@@ -73,6 +73,7 @@ PageMerge merge(NotedPage base, NotedPage mine, NotedPage theirs, {int time = 10
     mergePage(base, mine, theirs, registry(), theirsTime: time);
 
 void main() {
+  _sameRevTests();
   final a = box('a', 'test.merge', 'one');
   final b = box('b', 'test.plain', 'two');
   final base = pageOf([a, b]);
@@ -520,4 +521,122 @@ void main() {
     });
   });
 
+}
+
+/// A box with the given [rev] and any content, as another editor may leave it.
+BoxRecord _foreign(
+  String id,
+  String type,
+  String rev, {
+  required RawJson data,
+  required String text,
+  Bounds? at,
+}) => BoxRecord.create(
+  id: id,
+  typeId: type,
+  dataVersion: 1,
+  bounds: at ?? const Bounds(0, 0, 100, 50),
+  data: data,
+  snapshotText: text,
+  rev: rev,
+);
+
+void _sameRevTests() {
+  group('an equal rev with other content is a change (0199)', () {
+    final a = box('a', 'test.merge', 'one');
+    final b = box('b', 'test.plain', 'two');
+    final base = pageOf([a, b]);
+    BoxRecord theirsB(String data, {String? text}) => _foreign(
+      'b',
+      'test.plain',
+      b.rev!,
+      data: RawJson.encode(data),
+      text: text ?? 'snap:$data',
+    );
+    BoxRecord theirsA(RawJson data, String text) => _foreign('a', 'test.merge', a.rev!, data: data, text: text);
+
+    test('mine edited, theirs same rev other data: conflicted, mine kept', () {
+      final mine = base.replaceNode(edit(b, 'mine'));
+      final theirs = base.replaceNode(theirsB('foreign'));
+      final r = merge(base, mine, theirs, time: 9);
+      final n = r.page.node('b')! as BoxRecord;
+      expect(dataOf(n), 'mine');
+      expect(r.conflictedIds, {'b'});
+      expect(n.conflicts.single.node, theirs.node('b')!.toRaw());
+    });
+
+    test('S1: a mergeable codec does not merge a same-rev data change away', () {
+      final mine = base.replaceNode(edit(a, 'mine'));
+      final theirs = base.replaceNode(theirsA(RawJson.encode('foreign'), 'snap:foreign'));
+      final r = merge(base, mine, theirs);
+      expect(dataOf(r.page.node('a')), 'mine');
+      expect(r.conflictedIds, {'a'});
+      expect((r.page.node('a')! as BoxRecord).conflicts.single.node, theirs.node('a')!.toRaw());
+    });
+
+    test('S1 guard: theirs at a new rev is merged by the codec', () {
+      final mine = base.replaceNode(edit(a, 'mine'));
+      final theirs = base.replaceNode(edit(a, 'their'));
+      final r = merge(base, mine, theirs);
+      expect(dataOf(r.page.node('a')), 'mine+their');
+      expect(r.conflictedIds, isEmpty);
+    });
+
+    test('S1: a snapshot-only same-rev change is conflicted, not merged away', () {
+      final mine = base.replaceNode(edit(a, 'mine'));
+      final theirs = base.replaceNode(theirsA(RawJson.encode('one'), 'other text'));
+      final r = merge(base, mine, theirs);
+      expect(r.conflictedIds, {'a'});
+      expect(dataOf(r.page.node('a')), 'mine');
+    });
+
+    test('S1: reformatted data with other text at the same rev is conflicted', () {
+      final mine = base.replaceNode(edit(a, 'mine'));
+      final theirs = base.replaceNode(theirsA(const RawJson.trusted(' "one" '), 'other text'));
+      final r = merge(base, mine, theirs);
+      expect(r.conflictedIds, {'a'});
+      expect(dataOf(r.page.node('a')), 'mine');
+    });
+
+    test('mine unchanged, theirs same rev other content: theirs is taken', () {
+      final theirs = base.replaceNode(theirsB('foreign'));
+      final r = merge(base, base, theirs);
+      expect(r.page.node('b')!.toRaw(), theirs.node('b')!.toRaw());
+      expect(r.conflictedIds, isEmpty);
+    });
+
+    test('mine unchanged, only the snapshot text differs: theirs is taken', () {
+      final theirs = base.replaceNode(theirsB('two', text: 'other text'));
+      final r = merge(base, base, theirs);
+      expect((r.page.node('b')! as BoxRecord).snapshotText, 'other text');
+      expect(r.conflictedIds, isEmpty);
+    });
+
+    test('added on both sides, same id and rev, other content: conflicted', () {
+      final c = box('c', 'test.plain', 'mine');
+      final tc = _foreign('c', 'test.plain', c.rev!, data: RawJson.encode('foreign'), text: 'snap:foreign');
+      final r = merge(base, base.insertNode(c), base.insertNode(tc));
+      final n = r.page.node('c')! as BoxRecord;
+      expect(dataOf(n), 'mine');
+      expect(r.conflictedIds, {'c'});
+      expect(n.conflicts.single.node, tc.toRaw());
+    });
+
+    test('guard: mine edited, theirs only moved at the same rev', () {
+      final mine = base.replaceNode(edit(b, 'mine'));
+      final moved = b.withBounds(const Bounds(40, 40, 100, 50));
+      final r = merge(base, mine, base.replaceNode(moved));
+      final n = r.page.node('b')! as BoxRecord;
+      expect(dataOf(n), 'mine');
+      expect(n.bounds, const Bounds(40, 40, 100, 50));
+      expect(r.conflictedIds, isEmpty);
+    });
+
+    test('guard: both sides equal give the identical node', () {
+      final same = base.replaceNode(edit(b, 'same'));
+      final r = merge(base, same, same);
+      expect(r.page.node('b')!.toRaw(), same.node('b')!.toRaw());
+      expect(r.conflictedIds, isEmpty);
+    });
+  });
 }

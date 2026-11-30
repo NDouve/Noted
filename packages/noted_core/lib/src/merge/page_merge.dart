@@ -6,6 +6,7 @@ import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
 import '../model/ids.dart';
 import '../model/page.dart';
+import 'conflict_copy.dart' show sameBoxContent;
 import 'merge_rules.dart';
 import 'page_issues.dart';
 
@@ -185,14 +186,14 @@ bool _same(CanvasNode a, CanvasNode b) => a.toRaw() == b.toRaw();
 ) {
   if (m.toRaw() == t.toRaw()) return (m, false);
 
-  bool contentDiffers(BoxRecord x, BoxRecord y) {
-    if (x.rev != y.rev) return true;
-    if (x.rev != null) return false;
-    return x.typeId != y.typeId ||
-        x.dataVersion != y.dataVersion ||
-        x.data != y.data ||
-        x.snapshotText != y.snapshotText;
-  }
+  // A rev is only a field in the file: equal revs with other content come
+  // from another editor, so the content is compared too (0199).
+  bool contentDiffers(BoxRecord x, BoxRecord y) => x.rev != y.rev || !sameBoxContent(x, y);
+
+  // A side that changed content but kept base's rev was edited outside Noted
+  // (an edit in Noted always mints a rev). The codec sees only `data`, so it
+  // must not merge such an edit away (S1).
+  bool keptRevChanged(BoxRecord x, BoxRecord base) => x.rev == base.rev && !sameBoxContent(x, base);
 
   final mineChanged = b == null ? contentDiffers(m, t) : contentDiffers(m, b);
   final theirsChanged = b == null ? mineChanged : contentDiffers(t, b);
@@ -204,7 +205,7 @@ bool _same(CanvasNode a, CanvasNode b) => a.toRaw() == b.toRaw();
   } else if (!mineChanged) {
     r = t;
   } else {
-    final merged = _mergeContent(b, m, t, codecs);
+    final merged = b != null && (keptRevChanged(m, b) || keptRevChanged(t, b)) ? null : _mergeContent(b, m, t, codecs);
     if (merged != null) {
       r = merged;
     } else {

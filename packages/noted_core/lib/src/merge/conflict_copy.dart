@@ -178,7 +178,7 @@ RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
     r = c; // the copy is newer
   } else if (o.baseRev != null && o.baseRev == c.rev) {
     // the original is newer
-  } else if (!bothRev && _sameContent(o, c)) {
+  } else if (!bothRev && sameBoxContent(o, c)) {
     // No revisions to go by, but the content is the same.
   } else {
     isConflict = true;
@@ -268,7 +268,10 @@ bool _sameModuloId(CanvasNode n, ForeignNode c) =>
     n.toRaw() == c.toRaw() ||
     (c.raw.isObject && n.toRaw().isObject && c.copyWithId(n.id)?.toRaw() == n.toRaw());
 
-bool _sameContent(BoxRecord x, BoxRecord y) =>
+/// Whether [x] and [y] hold the same content: type, data version, the raw text
+/// of `data` and the snapshot text. A merge helper shared with [mergePage], not
+/// part of the Box API.
+bool sameBoxContent(BoxRecord x, BoxRecord y) =>
     x.typeId == y.typeId &&
     x.dataVersion == y.dataVersion &&
     x.data == y.data &&
@@ -467,7 +470,7 @@ String? consumedCopyHeld(
             switch (pass) {
               0 => sameBoxVersion(d, c),
               1 => d.rev == c.rev,
-              _ => _sameContent(d, c),
+              _ => sameBoxContent(d, c),
             },
       );
       if (i != null) claimedAt[c] = i;
@@ -505,7 +508,7 @@ bool _pairedAt(CanvasNode o, Map<String, CanvasNode> copyById) {
 /// its `rev`), or a rev missing on either side and the same content. A merge
 /// helper, not part of the Box API.
 bool sameBoxVersion(BoxRecord a, BoxRecord b) =>
-    a.rev != null && b.rev != null ? a.rev == b.rev && _sameContent(a, b) : _sameContent(a, b);
+    a.rev != null && b.rev != null ? a.rev == b.rev && sameBoxContent(a, b) : sameBoxContent(a, b);
 
 /// Whether [x] was edited from [m]'s version.
 bool _derivedFrom(BoxRecord x, BoxRecord m) => x.rev != null && m.rev != null && x.baseRev == m.rev;
