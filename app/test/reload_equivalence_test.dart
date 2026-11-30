@@ -268,6 +268,18 @@
 //     that draw either variant fail ("box ... should record the other version"),
 //     and only those: of the first 16, seeds 1, 2, 4, 5, 7, 8, 10, 11, 13, 15, 16.
 //
+// Row 41 is for an equal rev with other content being a change in the three-way
+// merge (run 2026-11-29-01, task 3): `merge:foreignSameRev` (another editor
+// changes a box of the open page under its rev; half the draws with an unsaved
+// user edit of the box, drawn by `_frng`, from `_foreignSameRevStep`).
+//
+// 41. `contentDiffers` in `mergePage` by revision alone (the content test
+//     removed): the seeds that draw the step fail ("the files and a fresh
+//     notebook equal the model"), seeds 1, 3-17, 19-27, 29-34, 36, 38-40 of the
+//     first 40 and the android seeds 1 and 3-8 and 914 (the same sequences);
+//     seed 28 also fails, in an `edit` step (a rev-less box's content is no
+//     longer compared); seeds 2, 18, 35 and 37 don't.
+//
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
 // watcher would, so a step is over when its calls return. Folder renames and
@@ -974,6 +986,9 @@ class _Run {
     // The old file is put back after a conflict copy's merge (own generator,
     // after the others).
     if (_crng.nextInt(100) < 20) await _revertedCopyStep(n);
+    // A foreign editor changes a box under its rev while the page is open (own
+    // generator, after the others).
+    if (_frng.nextInt(100) < 20) await _foreignSameRevStep(n);
     // The rename-based move, its crashes, the stray folder, the delete set-aside and
     // the stamp shortcut: scripted scenarios, drawn by a generator of their own.
     if (_xrng.nextInt(100) < 45) await _xStep(n);
@@ -2378,6 +2393,67 @@ class _Run {
     );
   }
 
+  /// The step `merge:foreignSameRev` after step [n] (run 2026-11-29-01, task 3):
+  /// while a page is open, another JSON Canvas editor replaces its file with box
+  /// z changed under the rev the disk has, built from raw fields as
+  /// [_sameRevOther] is (`commitBox` would issue a new rev). Half the draws have
+  /// the user edit z first, unsaved (the save stays pending, so the disk rev is
+  /// the base's): both edits replace z's one paragraph, so the note codec cannot
+  /// merge them, and z stays the user's with the foreign version recorded. The
+  /// other half has nothing to merge: the foreign version is taken.
+  Future<void> _foreignSameRevStep(int n) async {
+    // A conflict left in a page's first box would meet `_recoverOverwritten`,
+    // which expects that box clean: the box is any other (with the edit).
+    final edit = _frng.nextBool();
+    bool usable(_MPage m, String b) => !m.conflicts.containsKey(b) && (!edit || b != m.boxes.keys.first);
+    final cands = [
+      for (final e in model.entries)
+        if (e.value.boxes.keys.any((b) => usable(e.value, b))) e.key,
+    ];
+    if (cands.isEmpty) return;
+    final id = cands[_frng.nextInt(cands.length)];
+    final m = model[id]!;
+    final free = [
+      for (final b in m.boxes.keys)
+        if (usable(m, b)) b,
+    ];
+    final zId = free[_frng.nextInt(free.length)];
+    trace.add('foreign same-rev edit of box ${_short(zId)} on ${_short(id)} in ${m.loc}: ${edit ? 'with' : 'without'} a user edit');
+    _kind = 'merge:foreignSameRev';
+    await nb.open(id);
+    await nb.flush();
+    final disk = _disk(id);
+    final old = disk.node(zId)! as BoxRecord;
+    final o = _newBox(_text('foreign'));
+    final foreign = BoxRecord.create(
+      id: zId,
+      typeId: o.typeId,
+      dataVersion: o.dataVersion,
+      bounds: old.bounds,
+      data: o.data!,
+      snapshotText: o.snapshotText,
+      rev: old.rev!,
+    );
+    String? mine;
+    if (edit) {
+      mine = _text('mine');
+      nb.current!.editBox(zId, modules.codecs.codecFor('noted.note')!.decode(_doc(mine), 1));
+    }
+    await _externalWrite(id, disk.replaceNode(foreign));
+    await nb.checkFile(_pathOf(id)); // the watcher's event
+    if (edit) {
+      m.boxes[zId] = (text: mine!, bounds: old.bounds);
+      m.conflicts[zId] = _textOf(foreign);
+    } else {
+      m.boxes[zId] = _val(foreign);
+    }
+    trace.add('  (merge:foreignSameRev done)');
+    await _settle();
+    await verify('step $n (merge:foreignSameRev)');
+    kinds.add('merge:foreignSameRev');
+    _kind = null;
+  }
+
   /// The step `conflict:reverted*` after step [n]: a conflict copy of a page
   /// picked by its own generator, merged, and the old file put back after the
   /// merge (with [_opCopy]'s plain draws this reaches too few sequences).
@@ -3063,6 +3139,7 @@ class _Run {
   late final Random _kcrng = Random(seed * 23 + 7); // which moves take the copy path, and how (_opMove)
   late final Random _crng = Random(seed * 23 + 29); // which conflict copies get the old file put back (_opCopy)
   late final Random _vrng = Random(seed * 59 + 31); // which put-back copies change the box under its rev (_opCopy, _revertedCopyStep)
+  late final Random _frng = Random(seed * 61 + 41); // which open pages get a foreign same-rev edit, and whether the user edited it (_foreignSameRevStep)
   late final Random _xrng = Random(seed * 53 + 29); // the scripted move and delete kinds (_xStep)
   final Set<(String, String)> _extra = {}; // other names the scripted kinds leave in a place (place, name)
   int _xCounter = 0;
@@ -5361,6 +5438,7 @@ const _expectedKinds = {
   'conflict:plain', 'conflict:replacedMidMerge', 'conflict:originalChanged',
   'conflict:stealPublish', 'conflict:scan', 'conflict:revertedAfterVerify', 'conflict:revertedRestart',
   'conflict:revertedSameRev', 'conflict:revertedSameRevRestart', //
+  'merge:foreignSameRev', //
   'move:plain', 'move:pendingEdit', 'move:failDestination',
   'move:syncAtSource', //
   'move:copyKeepsOriginal', 'move:copyCrash', 'move:deleteOriginalCopyChanged', 'move:deleteOriginalCrash', //

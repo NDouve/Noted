@@ -156,4 +156,39 @@ void main() {
     expect(kept, hasLength(1));
     expectKeptMine(kept.single.page, boxOf(entryPage), boxOf(theirsPage));
   });
+
+  test('6 recovery replay: a box the file holds at the base rev with other content is kept, never overwritten', () async {
+    // The base, saved; then another editor changes the box and keeps its rev.
+    final nb0 = make();
+    await nb0.load();
+    final id = nb0.currentId!;
+    nb0.current!.insertBox(spyDrawingBox(boxId, [s0]));
+    await nb0.flush();
+    final baseText = pageFile(id).readAsStringSync();
+    nb0.dispose();
+    opened.remove(nb0);
+    final base = readPage(baseText);
+    final edited = withStrokes(boxOf(base), [s0, s2]);
+    final foreign = BoxRecord.create(
+      id: boxId,
+      typeId: edited.typeId,
+      dataVersion: edited.dataVersion,
+      bounds: edited.bounds,
+      data: edited.data!,
+      snapshotText: edited.snapshotText,
+      rev: boxOf(base).rev!,
+    );
+    pageFile(id).writeAsStringSync(writePage(base.replaceNode(foreign)));
+    // An entry that edited the same box (a new rev).
+    final mine = base.replaceNode(withStrokes(boxOf(base), [s0, s1]));
+    await RecoveryStore(rec).write(folder: pages.path, page: mine, baseText: baseText, time: DateTime.now());
+
+    final nb = make();
+    await nb.load();
+    await nb.flush();
+    final written = boxOf(disk(id));
+    expect(written.data!.text, boxOf(mine).data!.text, reason: 'the entry kept its edit');
+    expect(written.conflicts.single.node!.text, foreign.toRaw().text, reason: 'the file\'s version is recorded');
+    expect((await nb.pendingRecovery()).entries, isEmpty);
+  });
 }
