@@ -62,9 +62,20 @@ final class ZipReader {
       final local = d.getUint32(p + 42, Endian.little);
       if (p + 46 + nameLen + extraLen + commentLen > bytes.length) throw bad;
       final rawName = Uint8List.sublistView(bytes, p + 46, p + 46 + nameLen);
+      // A name flagged UTF-8 must be valid UTF-8. One that isn't keeps its
+      // lossy text for messages only, is listed with `invalidName` and isn't
+      // served by name, so nothing reads or writes a part under altered bytes.
+      var invalidName = false;
+      if (flags & 0x800 != 0) {
+        try {
+          utf8.decode(rawName);
+        } on FormatException {
+          invalidName = true;
+        }
+      }
       final name = utf8.decode(rawName, allowMalformed: true);
       if (csize == 0xFFFFFFFF || usize == 0xFFFFFFFF || local == 0xFFFFFFFF) throw zip64;
-      entries[name] = _Entry(flags, method, csize, usize, local, crc);
+      if (!invalidName) entries[name] = _Entry(flags, method, csize, usize, local, crc);
       listed.add(
         ZipEntryInfo(
           name: name,
@@ -77,6 +88,7 @@ final class ZipReader {
           madeBy: madeBy,
           externalAttributes: external,
           diskStart: diskStart,
+          invalidName: invalidName,
         ),
       );
       p += 46 + nameLen + extraLen + commentLen;
@@ -169,6 +181,7 @@ final class ZipEntryInfo {
     required this.madeBy,
     required this.externalAttributes,
     required this.diskStart,
+    this.invalidName = false,
   });
 
   /// The name as UTF-8 (malformed bytes replaced).
@@ -196,6 +209,10 @@ final class ZipEntryInfo {
 
   /// The disk the entry starts on.
   final int diskStart;
+
+  /// Whether the name is flagged as UTF-8 (bit 11) but isn't valid UTF-8.
+  /// [name] is then lossy, and the reader doesn't serve the entry by name.
+  final bool invalidName;
 
   /// Whether the name is flagged as UTF-8 (bit 11).
   bool get utf8Name => flags & 0x800 != 0;
