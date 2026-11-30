@@ -572,7 +572,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0051 — External file changes and per-box merging
 - **Date:** 2026-10-25
-- **Status:** Active (implements 0020); refined by 0120 (the manual-edit merge view is removed; the issue sequence replaces the badge) and 0121; unreadable replacements of the open page amended by 0124; mixed foreign and Noted nodes amended by 0128; node order amended by 0132 and 0134
+- **Status:** Active (implements 0020); refined by 0120 (the manual-edit merge view is removed; the issue sequence replaces the badge) and 0121; unreadable replacements of the open page amended by 0124; mixed foreign and Noted nodes amended by 0128; node order amended by 0132 and 0134; content under an equal revision amended by 0203
 - **Decision:**
   - **Watching:** every storage folder is watched. A changed page file is checked after 300 ms.
     - The app recognises its own writes by their exact text and ignores them.
@@ -1710,7 +1710,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0121 — Additions on both sides merge automatically
 - **Date:** 2026-11-01
-- **Status:** Active (approved by the maintainer; refines 0020 and 0051); disallowed box types amended by 0166
+- **Status:** Active (approved by the maintainer; refines 0020 and 0051); disallowed box types amended by 0166; an edit made outside Noted under the base's revision amended by 0203
 - **Decision:**
   - When both sides changed a box's content, the box type's `merge` (Box API, unchanged) decides; only when it can't is the box conflicted.
   - **Note and AI boxes:** merged when each side is the base's blocks unchanged and in order with blocks only inserted, or with text only appended to the base's last block or prepended to its first (as new runs; base runs and attributes unchanged). Additions at the same place keep mine first; identical additions on both sides are kept once. Anything else is a conflict: any edit, deletion, reorder, attribute or data change of a base block, a sub-item added under a base block, both sides extending the same end of a block with different text, or a base that is only an empty line typed into on both sides. Runs are joined only where an addition meets base text and both are plain. Other top-level keys merge three-way. AI marks stay with the blocks the AI wrote.
@@ -2784,7 +2784,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0199 — A revision match is the same version only with the same content
 - **Date:** 2026-11-26
-- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t3-revision-content`); amends 0053 and 0183
+- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t3-revision-content`); amends 0053 and 0183; the three-way merge amended by 0203
 - **Decision:**
   - Two boxes with a `rev` are the same version only when the rev **and** the content are equal. Content means the type, the data version, the raw text of `data` and the snapshot text, compared byte for byte. Position, size, `conflicts`, the landed marker, device and time don't count. A box without a `rev` is matched on content alone.
   - The rule applies wherever a version decides a conflict-copy merge, a retirement, a settled record or a recovery delete:
@@ -2859,6 +2859,16 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **PNG export (amends 0197).** An image box's PNG export goes through the same raster limits as JPEG and PDF. It is passed through unchanged only when its header is valid and within 4,096 px a side and 16 MP. Otherwise it is decoded within the caps, or refused over 100 MP. *Original* is unrestricted.
 - **Rationale:** a failed listing let a folder holding an evicted file be renamed; a large PNG bypassed the export caps.
 - **Alternatives considered:** refusing only in Apple mode (other platforms would still treat a failed listing as empty); refusing every PNG over the caps (stricter than JPEG and PDF for the same image).
+
+## 0203 — The three-way merge compares content under an equal revision
+- **Date:** 2026-11-29
+- **Status:** Active (the build team (PM), run 2026-11-29-01, from the reviewed note `2026-11-29-01-t3-merge-same-rev` revision 1.2); amends 0051, 0121 and 0199
+- **Decision:**
+  - **Same version.** In the three-way merge (0020, 0051) a side changed a box's content when its `rev` differs from the base's **or** its content differs: the type, the data version, the raw text of `data` and the snapshot text, byte for byte (0199's rule). Position, size, `conflicts`, the landed marker, device and time don't count. A missing `rev` on both sides compares content.
+  - **An edit made outside Noted is never merged away by a codec (amends 0121).** When both sides changed a box and either changed its content while keeping the base's `rev` (a missing `rev` on both counts as kept), the box type's `merge` is not tried: the box is conflicted, this side kept and the other recorded in `conflicts`. Edits made in Noted always mint a new `rev`, so their merges are unchanged.
+  - **Known limits:** the recovery check can report a lost edit, and keep the entry listed, when an entry changed only a box's non-content fields and the file's same-rev content is taken (no loss; also true today with a new rev). A snapshot-only outside edit of a box this device can run is taken but not shown, and the next edit in Noted rebuilds the snapshot (also true with a new rev).
+- **Rationale:** another JSON Canvas editor can change a box and keep its `rev`; comparing revisions alone dropped that edit with no conflict record. The box type's `merge` sees only `data`, so it would also drop an outside change to the snapshot text, alone or with a reformat of `data`.
+- **Alternatives considered:** leaving the merge revision-only (a silent loss); a content-only codec exception keyed on unchanged `data` bytes (misses a text edit with a `data` reformat).
 
 ---
 
