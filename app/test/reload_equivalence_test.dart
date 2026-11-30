@@ -277,8 +277,11 @@
 //     removed): the seeds that draw the step fail ("the files and a fresh
 //     notebook equal the model"), seeds 1, 3-17, 19-27, 29-34, 36, 38-40 of the
 //     first 40 and the android seeds 1 and 3-8 and 914 (the same sequences);
-//     seed 28 also fails, in an `edit` step (a rev-less box's content is no
-//     longer compared); seeds 2, 18, 35 and 37 don't.
+//     seed 28 fails too, without drawing the step: the static try-counters
+//     (`_layerTried`, `_swapTried`, `_tried`, `_xTried`) carry across seeds, so
+//     when earlier seeds abort at the new step it takes another path and meets an
+//     older lost-edit failure (it fails on dc2156e with those counters preset;
+//     run alone it draws the step); seeds 2, 18, 35 and 37 don't.
 //
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
@@ -1591,11 +1594,13 @@ class _Run {
   // their version with the entry's recorded as a conflict, in the live
   // notebook and in a fresh one, and no entry or notice is left. The step then
   // keeps the displayed version, as the user would, so the model stays free of
-  // conflicts. Null (not run) when the page has no note box.
+  // conflicts. Null (not run) when the page has no note box without a conflict.
   Future<String?> _recoverOverwritten(String id, String other) async {
     final m = model[id]!;
-    if (m.boxes.isEmpty) return null;
-    final target = m.boxes.keys.first;
+    // A box the model holds no conflict in (the entry's version is the one record).
+    final clean = [for (final b in m.boxes.keys) if (!m.conflicts.containsKey(b)) b];
+    if (clean.isEmpty) return null;
+    final target = clean.first;
     await nb.open(other);
     final codec = modules.codecs.codecFor('noted.note')!;
     final text = File(_pathOf(id)).readAsStringSync();
@@ -2402,10 +2407,8 @@ class _Run {
   /// merge them, and z stays the user's with the foreign version recorded. The
   /// other half has nothing to merge: the foreign version is taken.
   Future<void> _foreignSameRevStep(int n) async {
-    // A conflict left in a page's first box would meet `_recoverOverwritten`,
-    // which expects that box clean: the box is any other (with the edit).
     final edit = _frng.nextBool();
-    bool usable(_MPage m, String b) => !m.conflicts.containsKey(b) && (!edit || b != m.boxes.keys.first);
+    bool usable(_MPage m, String b) => !m.conflicts.containsKey(b);
     final cands = [
       for (final e in model.entries)
         if (e.value.boxes.keys.any((b) => usable(e.value, b))) e.key,
