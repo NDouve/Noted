@@ -240,6 +240,10 @@ void main() {
       await expectRefused([
         CraftedEntry('B/x.bin', 'x', rawName: [...utf8.encode('B/p.assets/x'), 0xFF, ...utf8.encode('.bin')]),
       ], notUtf8);
+      // A leading BOM, which a decoder drops silently.
+      await expectRefused([
+        CraftedEntry('B/x.bin', 'x', rawName: [0xEF, 0xBB, 0xBF, ...utf8.encode('B/p.canvas')]),
+      ], notUtf8);
       // A sequence cut short at the end of the name.
       await expectRefused([
         CraftedEntry('B/x.bin', 'x', rawName: [...utf8.encode('B/p.assets/x'), 0xC3]),

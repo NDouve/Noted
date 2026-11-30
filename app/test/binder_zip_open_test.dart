@@ -151,6 +151,29 @@ void main() {
       expect(staging.listSync(), isEmpty);
     });
 
+    test('a zip swapped for one with a BOM-prefixed name of the same text is "changed while it was opened"', () {
+      final zip = zipOf([
+        CraftedEntry('Shared/noted-binder.json', binderJson()),
+        CraftedEntry('Shared/$_pageA.canvas', pageText(_pageA)),
+      ]);
+      final plan = checkBinderZip(File(zip).readAsBytesSync());
+      File(zip).writeAsBytesSync(
+        craftZip([
+          CraftedEntry('Shared/noted-binder.json', binderJson()),
+          CraftedEntry(
+            'Shared/$_pageA.canvas',
+            pageText(_pageA),
+            rawName: [0xEF, 0xBB, 0xBF, ...utf8.encode('Shared/$_pageA.canvas')],
+          ),
+        ]),
+      );
+      final staging = Directory('${root.path}${sep}stage')..createSync();
+      final x = extractBinderZip(zip, staging.path, plan, plan.binderBytes);
+      expect(x.failure, 'it changed while it was opened');
+      expect(x.files, isEmpty);
+      expect(staging.listSync(), isEmpty);
+    });
+
     test('createTemp makes a fresh folder each time, its suffix within the length counted', () async {
       final a = await parent.createTemp('.Shared.noted-open-');
       final b = await parent.createTemp('.Shared.noted-open-');

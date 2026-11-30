@@ -67,11 +67,10 @@ final class ZipReader {
       // served by name, so nothing reads or writes a part under altered bytes.
       var invalidName = false;
       if (flags & 0x800 != 0) {
-        try {
-          utf8.decode(rawName);
-        } on FormatException {
-          invalidName = true;
-        }
+        // Any silent change counts: replaced bytes, a dropped leading BOM.
+        final decoded = utf8.decode(rawName, allowMalformed: true);
+        final again = utf8.encode(decoded);
+        invalidName = again.length != rawName.length || !_sameBytes(again, rawName);
       }
       final name = utf8.decode(rawName, allowMalformed: true);
       if (csize == 0xFFFFFFFF || usize == 0xFFFFFFFF || local == 0xFFFFFFFF) throw zip64;
@@ -219,6 +218,14 @@ final class ZipEntryInfo {
 
   /// Whether the entry is encrypted (bit 0 or bit 6).
   bool get encrypted => flags & 1 != 0 || flags & 0x40 != 0;
+}
+
+bool _sameBytes(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }
 
 /// The CRC-32 of [data], as zip stores it.
