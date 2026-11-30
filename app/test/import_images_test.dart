@@ -475,6 +475,20 @@ void main() {
       expect(e.notices, shortened);
     });
 
+    test('an xlsx of two sheets with a long cell each: both cut, one notice', () {
+      String row(String text) => '<row r="1"><c r="A1" t="inlineStr"><is><t>$text</t></is></c><c r="B1"><v>1</v></c></row>';
+      final book = buildXlsx({
+        'One': row('a' * (noteCellMaxBytes + 500)),
+        'Two': row('b' * (noteCellMaxBytes + 1)),
+      });
+      final r = convertToSheetsNow(ImportFormat.sheet, 'book.xlsx', book, ImportLimits.desktop);
+      expect(r.error, isNull);
+      expect(r.sheets, hasLength(2));
+      expect(r.sheets[0].rows.single.first, 'a' * noteCellMaxBytes);
+      expect(r.sheets[1].rows.single.first, 'b' * noteCellMaxBytes);
+      expect(r.notices, ['"book.xlsx": long cells were shortened.']);
+    });
+
     test('the table import of a 3,000 character cell still keeps the limit and notices', () {
       final r = convertToNotesNow(ImportFormat.csv, 'c.csv', Uint8List.fromList(utf8.encode('"${"m" * 3000}",b\n')), ImportLimits.desktop);
       expect(r.notices, shortened);
