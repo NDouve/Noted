@@ -225,6 +225,41 @@ void main() {
       expect(((await other.load(id)).node(box.id)! as BoxRecord).isConflicted, isFalse);
     });
 
+    test('a foreign edit that keeps the rev, of a box being edited here: conflict on disk', () async {
+      await start();
+      final id = nb.currentId!;
+      final c = nb.current!;
+      final box = c.createBoxAt(const Bounds(10, 10, 0, 0));
+      final codec = modules.codecs.codecFor('noted.note')!;
+      c.commit(box.id, codec.decode(doc('base'), 1));
+      await nb.flush();
+
+      // Another editor changes the box and keeps its rev.
+      final disk = await other.load(id);
+      final onDisk = disk.node(box.id)! as BoxRecord;
+      final theirs = BoxRecord.create(
+        id: box.id,
+        typeId: onDisk.typeId,
+        dataVersion: onDisk.dataVersion,
+        bounds: onDisk.bounds,
+        data: RawJson.encode(doc('foreign')),
+        snapshotText: 'foreign',
+        rev: onDisk.rev!,
+      );
+      await externalWrite(disk.replaceNode(theirs));
+      c.commit(box.id, codec.decode(doc('mine'), 1)); // not saved yet
+
+      await nb.checkFile(pathOf(id));
+      final now = c.page.node(box.id)! as BoxRecord;
+      expect(now.snapshotText, 'mine');
+      expect(now.conflicts.single.node, theirs.toRaw());
+
+      await nb.flush();
+      final saved = (await other.load(id)).node(box.id)! as BoxRecord;
+      expect(saved.snapshotText, 'mine');
+      expect(saved.conflicts.single.node, theirs.toRaw());
+    });
+
     test('a deleted file keeps the page open and the next save writes it again', () async {
       await start();
       final id = nb.currentId!;
