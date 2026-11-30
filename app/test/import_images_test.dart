@@ -450,12 +450,43 @@ void main() {
     await w.close(t);
   });
 
-  testWidgets('a cell the reader kept whole is drawn without the shortened notice; one it cut is noticed', (t) async {
-    final w = await open(t);
-    await importFile(t, w, 'mid.csv', Uint8List.fromList(utf8.encode('"${"m" * 3000}",b\n')), 'asImage');
-    expect(boxes(w), hasLength(1));
-    expect(notices, isEmpty);
-    await w.close(t);
+  group('a drawn cell keeps its first $noteCellMaxBytes bytes (0191)', () {
+    ConvertedSheets sheetsOf(String cell) => convertToSheetsNow(ImportFormat.csv, 'c.csv', Uint8List.fromList(utf8.encode('"$cell",b\n')), ImportLimits.desktop);
+    const shortened = ['"c.csv": long cells were shortened.'];
+
+    test('exactly the limit: drawn whole, no notice', () {
+      final r = sheetsOf('m' * noteCellMaxBytes);
+      expect(r.sheets.single.rows.single.first, 'm' * noteCellMaxBytes);
+      expect(r.notices, isEmpty);
+    });
+
+    test('one byte over: cut to the limit, noticed', () {
+      final r = sheetsOf('m' * (noteCellMaxBytes + 1));
+      expect(r.sheets.single.rows.single.first, 'm' * noteCellMaxBytes);
+      expect(r.notices, shortened);
+    });
+
+    test('a character straddling the limit is dropped whole', () {
+      final r = sheetsOf('${'m' * (noteCellMaxBytes - 1)}é');
+      expect(r.sheets.single.rows.single.first, 'm' * (noteCellMaxBytes - 1));
+      expect(r.notices, shortened);
+      final e = sheetsOf('${'m' * (noteCellMaxBytes - 2)}😀');
+      expect(e.sheets.single.rows.single.first, 'm' * (noteCellMaxBytes - 2));
+      expect(e.notices, shortened);
+    });
+
+    test('the table import of a 3,000 character cell still keeps the limit and notices', () {
+      final r = convertToNotesNow(ImportFormat.csv, 'c.csv', Uint8List.fromList(utf8.encode('"${"m" * 3000}",b\n')), ImportLimits.desktop);
+      expect(r.notices, shortened);
+    });
+
+    testWidgets('a 3,000 character cell imported as an image is noticed', (t) async {
+      final w = await open(t);
+      await importFile(t, w, 'mid.csv', Uint8List.fromList(utf8.encode('"${"m" * 3000}",b\n')), 'asImage');
+      expect(boxes(w), hasLength(1));
+      expect(notices, ['"mid.csv": long cells were shortened.']);
+      await w.close(t);
+    });
   });
 
   testWidgets('the layout of a big sheet stops at its first yield when the page changed', (t) async {
