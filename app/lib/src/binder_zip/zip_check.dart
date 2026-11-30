@@ -132,6 +132,11 @@ BinderZipPlan checkBinderZip(Uint8List bytes) {
   } on ImportException catch (e) {
     throw zipRefused(e.reason.contains('parts') ? 'it has too many files' : "it can't be read");
   }
+  // A name that isn't valid UTF-8 is refused first: no other rule may look at
+  // a name the reader had to alter.
+  for (final e in reader.entries) {
+    if (e.invalidName) throw zipRefused('a name in it is not UTF-8');
+  }
   // Each entry by itself.
   final names = <(ZipEntryInfo, List<String>, bool)>[];
   var total = 0;

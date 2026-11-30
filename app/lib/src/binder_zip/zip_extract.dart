@@ -107,7 +107,7 @@ ZipExtraction extractBinderZip(String zipPath, String staging, BinderZipPlan pla
       out.failure = "it can't be read";
       return out;
     }
-    final listed = {for (final e in reader.entries) e.name: e};
+    final listed = {for (final e in reader.entries) if (!e.invalidName) e.name: e};
     for (final f in plan.files) {
       final e = listed[f.archiveName];
       if (e == null || e.size != f.size || e.crc != f.crc) {

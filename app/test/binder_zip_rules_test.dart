@@ -235,6 +235,31 @@ void main() {
       expect(checkBinderZip(f.readAsBytesSync()).files, hasLength(2));
     });
 
+    test('bit 11 with a name that is not valid UTF-8, before any other rule', () async {
+      const notUtf8 = '${cant}a name in it is not UTF-8.';
+      await expectRefused([
+        CraftedEntry('B/x.bin', 'x', rawName: [...utf8.encode('B/p.assets/x'), 0xFF, ...utf8.encode('.bin')]),
+      ], notUtf8);
+      // A leading BOM, which a decoder drops silently.
+      await expectRefused([
+        CraftedEntry('B/x.bin', 'x', rawName: [0xEF, 0xBB, 0xBF, ...utf8.encode('B/p.canvas')]),
+      ], notUtf8);
+      // A sequence cut short at the end of the name.
+      await expectRefused([
+        CraftedEntry('B/x.bin', 'x', rawName: [...utf8.encode('B/p.assets/x'), 0xC3]),
+      ], notUtf8);
+      // After an entry that fails another rule, and itself a reserved name.
+      await expectRefused([
+        CraftedEntry('B/a:b.canvas', '{}'),
+        CraftedEntry('B/CON', 'x', rawName: [...utf8.encode('B/CON'), 0xFF]),
+      ], notUtf8);
+      // The reader serves no entry under the altered name.
+      final zip = craftZip([binder(), CraftedEntry('B/x.bin', 'x', rawName: [...utf8.encode('B/x'), 0xFF])]);
+      final r = ZipReader(zip, binderZipReadLimits);
+      expect(r.entries.where((e) => e.invalidName), hasLength(1));
+      expect(r.has('B/x�'), isFalse);
+    });
+
     test('absolute names, drive letters, colons and empty, . or .. components', () async {
       for (final n in ['/B/p.canvas', r'\B\p.canvas', '//server/B/p.canvas', 'C:/B/p.canvas', 'B/a:b.canvas', 'B/./p.canvas', 'B/../p.canvas', 'B//p.canvas', r'B\..\..\p.canvas']) {
         await expectRefused([CraftedEntry(n, '{}')], contains('is not a name Noted can use'));
