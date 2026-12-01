@@ -17,6 +17,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/fake_cloud_folder_channel.dart';
+import 'support/icloud_world.dart' show waitFor;
 import 'support/notebook_folder.dart';
 
 void main() {
@@ -203,7 +204,7 @@ void main() {
       final f = make();
       final nb = open(f);
       final load = nb.loadChecked();
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await waitFor(() => channel.callsOf('coordinate').isNotEmpty, what: 'the probe to ask to coordinate');
       expect(nb.firstLoadSucceeded, isFalse, reason: 'waiting for the probe');
       expect(nb.checkingICloud, isTrue);
       final id = channel.callsOf('coordinate').first.args['id']! as int;
