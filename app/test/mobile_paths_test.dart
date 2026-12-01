@@ -987,6 +987,37 @@ void _recoveryTests() {
     expect(entryFiles(), isEmpty);
   });
 
+  test('after a restart the aliases are found again from the files: a new store retires all three', () async {
+    final before = bytesOf(await writeAliases(['c1', 'c0', 'c9']));
+    final s1 = store();
+    s1.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    await s1.list();
+    final s2 = store();
+    s2.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    final l2 = await s2.list();
+    await s2.delete(l2.entries.single);
+    final l3 = await s2.list();
+    expect(bytesOf(entryFiles()), before, reason: 'the three aliases, untouched, and nothing else');
+    expect(l3.entries, hasLength(3));
+    for (final e in l3.entries) {
+      expect(s2.isLanded(e.gen), isTrue, reason: '${e.file.path} is landed');
+    }
+  });
+
+  test('after a restart the new-form entry was deleted: no re-keyed entry is offered unlanded', () async {
+    await writeAliases(['c1', 'c0', 'c9']);
+    final s1 = store();
+    s1.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    final l1 = await s1.list();
+    await s1.delete(l1.entries.single); // the page landed; the new-form entry is deleted
+    final s2 = store();
+    s2.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    final l2 = await s2.list();
+    for (final e in l2.entries) {
+      expect(s2.isLanded(e.gen), isTrue, reason: '${e.file.path} would replay the landed page again');
+    }
+  }, skip: 'known gap: consumption is not durable across restart; needs a recovery-format marker (maintainer)');
+
   test('repeated listings with failing deletions keep every alias', () async {
     final aliases = await writeAliases(['c1', 'c0']);
     final before = bytesOf(aliases);

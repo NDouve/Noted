@@ -282,7 +282,10 @@ class RecoveryStore {
   // the twin's generation -> the generations of all of them (one generation
   // can have several old aliases). When the twin lands, so did each alias's
   // generation (build note 3): none is re-keyed again, and their entries are
-  // offered as landed. Every listing rebuilds the set from the files on disk.
+  // offered as landed. Listings only add to it; nothing prunes it. After a
+  // restart it is found again only while the new-form twin entry is still on
+  // disk (the re-key pass or the listing of one generation once adds each
+  // alias whose delete fails again).
   final Map<String, Set<String>> _twinOf = {};
   final Set<String> _landedOld = {};
 
