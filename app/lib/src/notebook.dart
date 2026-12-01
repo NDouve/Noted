@@ -10570,11 +10570,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
     var toSave = page;
     var savedSeq = seq;
-    // The text of the page file as it was known when [toSave] was taken: the base
-    // a recovery entry of this snapshot is paired with [_known] moves on
-    // across the awaits below (a check taking in a newer file), and a base newer
-    // than its page would let a replay read what the snapshot lacks as deleted.
-    String? snapshotBase;
+    // The text of the page file as it was known when [toSave] was taken (the
+    // text is null when no file was known): the base a recovery entry of this
+    // snapshot is paired with. [_known] moves on across the awaits below (a
+    // check taking in a newer file, or its removal), and a base newer than its
+    // page would let a replay read what the snapshot lacks as deleted.
+    ({String? text})? snapshotBase;
     try {
       final path = st.pathFor(page.id);
       final key = _key(path);
@@ -10608,7 +10609,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // A Discard that came since this save began: nothing more is published.
         if (session != null && savedSeq < session.floor) return const SaveResult(SaveEnd.skipped);
         final known = _known[key];
-        snapshotBase = known;
+        snapshotBase = (text: known);
         try {
           // Over exactly the file last seen, checked at the moment of replacing
           // (0128): a version that landed since is not overwritten.
@@ -10682,7 +10683,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     Object? error,
     String? reason,
     bool folderGone = false,
-    String? baseText,
+    ({String? text})? baseText,
   }) async {
     _countSaveFailure(toSave.id);
     final KeepOutcome keep;
@@ -10916,7 +10917,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     bool exactBase = false,
     SaveSession? session,
     int seq = 0,
-    String? snapshotBase,
+    ({String? text})? snapshotBase,
   }) async {
     final rec = _recovery;
     if (rec == null) {
@@ -10926,13 +10927,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (session != null && seq <= session.newestWritten) return KeepOutcome.dropped;
     final problem = _lockProblem();
     if (problem != null) return KeepOutcome(KeepKind.refused, why: problem);
-    // [snapshotBase]: the file text known when [page] was taken, which a later
-    // [_known] may have moved past.
+    // [snapshotBase]: the file text known when [page] was taken (null text: no
+    // file was known), which a later [_known] may have moved past. A captured
+    // base is used as it is, null included: an entry with no base is replayed as
+    // a conflict-copy merge, which keeps every box only one side has, while a
+    // base of a newer file would read its boxes as deleted.
     var baseText = base != null
         ? writePage(base)
-        : (snapshotBase ?? (exactBase ? null : _known[_key(st.pathFor(page.id))]));
+        : snapshotBase != null
+        ? snapshotBase.text
+        : (exactBase ? null : _known[_key(st.pathFor(page.id))]);
     final b = _base;
-    if (baseText == null && !exactBase && b != null && session != null) baseText = writePage(b);
+    if (baseText == null && snapshotBase == null && !exactBase && b != null && session != null) baseText = writePage(b);
     final folder = _normalizePath(st.directory.path);
     try {
       return await rec.transaction((tx) async {
@@ -16704,7 +16710,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final st = _storeOrFolder(loc);
     // The file text known with `page`: a sync merge may move [_known] while the
     // save is waited for, and the entry of a timed out save pairs this base.
-    final snapshotBase = _known[_key(st.pathFor(page.id))];
+    final ({String? text}) snapshotBase = (text: _known[_key(st.pathFor(page.id))]);
     final SaveResult? res = await _enqueueSave(page, seq).then<SaveResult?>((r) => r).timeout(
       leaveSaveLimit,
       onTimeout: () => null,

@@ -568,13 +568,16 @@ void main() {
       final theirs = noteBox('theirs');
       final newer = writePage(onDisk(id).insertNode(theirs));
       final gate = Completer<void>();
+      var reached = false;
       counting.beforeReplaceOnce = () async {
+        reached = true;
         nb.setKnownTextForTest(path, newer);
         await gate.future;
         throw const FileSystemException('busy');
       };
       await nb.createPage();
       gate.complete();
+      expect(reached, isTrue, reason: 'the save was under way when the leave timed out');
       final entry = (await nb.pendingRecovery()).entries.where((e) => e.pageId == id).single;
       expect(entry.page.node(mine.id), isNotNull);
       expect(entry.baseText, atSnapshot);
@@ -586,6 +589,42 @@ void main() {
       final after = onDisk(id);
       expect(after.node(mine.id), isNotNull, reason: 'the kept edit lands');
       expect(after.node(theirs.id), isNotNull, reason: 'the newer file box stays');
+    });
+
+    // The page's file is removed by sync (the known text is dropped) and comes
+    // back with a box while the leave's save is stuck: the entry has no base
+    // (replayed as a conflict-copy merge, which deletes nothing).
+    test('a leave that timed out after the file went and came back keeps the returning file\'s box', () async {
+      await start(leaveLimit: const Duration(milliseconds: 200));
+      final id = nb.currentId!;
+      final path = pathOf(id);
+      final mine = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
+      final theirs = noteBox('theirs');
+      final newer = writePage(onDisk(id).insertNode(theirs));
+      File(path).deleteSync();
+      await nb.checkFile(path);
+      final gate = Completer<void>();
+      var reached = false;
+      counting.beforeReplaceOnce = () async {
+        reached = true;
+        File(path).writeAsStringSync(newer);
+        nb.setKnownTextForTest(path, newer);
+        await gate.future;
+        throw const FileSystemException('busy');
+      };
+      await nb.createPage();
+      gate.complete();
+      expect(reached, isTrue, reason: 'the save was under way when the leave timed out');
+      final entry = (await nb.pendingRecovery()).entries.where((e) => e.pageId == id).single;
+      expect(entry.page.node(mine.id), isNotNull);
+      expect(entry.baseText, isNull);
+      nb.dispose();
+      nb = makeNotebook();
+      await nb.load();
+      await nb.recoverNowForTest();
+      final after = onDisk(id);
+      expect(after.node(mine.id), isNotNull, reason: 'the kept edit lands');
+      expect(after.node(theirs.id), isNotNull, reason: 'the returning file box stays');
     });
   });
 
