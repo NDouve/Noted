@@ -340,7 +340,11 @@ class _Sim {
   // the failure's text. It sees what goes through `IOOverrides` (`File` and
   // `Directory` calls) and the primitives' FFI publishes and restores (noted by
   // `_Store`'s hooks: `ffiPublish` is the attempt, `ffiPublished` its landing (noted
-// at the first turn after the OS publish: the aside delete's start, before its  // kill point, so a killed life's landing is noted. On the `expected == null` path  // and in `saveNewText` it is noted after the coordinator's awaits, a narrower  // window, not a closed one. A publish with no `ffiPublished` after it was  // refused); it does not
+  // at the first turn after the OS publish: the aside delete's start, before its
+  // kill point, so a killed life's landing is noted. On the `expected == null` path
+  // and in `saveNewText` it is noted after the coordinator's awaits, a narrower
+  // window, not a closed one. A publish with no `ffiPublished` after it was
+  // refused); it does not
   // see `publishAtIfUnchanged` (no seam), the FFI calls of `_keepAsConflictCopy`,
   // `_keepForDelete` and the sweep's `_sweepNamed`, nor `stat`, `exists`,
   // `typeSync`, `length`, `setLastModified`, `Directory.create`, writes through
