@@ -6,9 +6,10 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:noted/src/icloud_folders.dart';
+
+import 'preservation.dart';
 
 /// How the fake answers `coordinate`.
 enum CoordinateMode {
@@ -130,40 +131,14 @@ class FakeCloudFolderChannel implements CloudFolderChannel {
   /// The resolves made while no version temp held the version's bytes.
   final List<String> resolveViolations = [];
 
-  // A temp that can not be read at the moment (a sharing violation) is not
-  // proof that none holds the bytes: it counts as holding them, but only when no
-  // readable temp does (the answer is true then anyway), and each such read is
-  // reported.
-  bool _tempHolds(String path, List<int> bytes) {
+  /// Whether a version temp of [path] holds [bytes]: preserved when one does.
+  /// A temp that can not be read, a truncated one or a folder that can not be
+  /// listed is unknown, never proof that the bytes are held: the resolve is a
+  /// violation then, and says why.
+  Held tempHolds(String path, List<int> bytes, {int attempts = 20}) {
     final f = File(path);
     final prefix = '.${f.uri.pathSegments.last}.noted-version-';
-    final List<FileSystemEntity> listed;
-    try {
-      listed = f.parent.listSync(followLinks: false);
-    } on FileSystemException {
-      return true;
-    }
-    var unreadable = false;
-    for (final e in listed) {
-      final n = e.uri.pathSegments.last;
-      if (e is! File || !n.startsWith(prefix) || !n.endsWith('.tmp')) continue;
-      for (var attempt = 0; ; attempt++) {
-        try {
-          final have = e.readAsBytesSync();
-          if (have.length == bytes.length && [for (var i = 0; i < have.length; i++) have[i] == bytes[i]].every((x) => x)) return true;
-          break;
-        } on FileSystemException catch (err) {
-          if (!e.existsSync()) break; // removed meanwhile: not a holder
-          if (attempt >= 20) {
-            debugPrint('fake channel: a version temp could not be read at a resolve, counted as a holder: $n: $err');
-            unreadable = true;
-            break;
-          }
-          sleep(const Duration(milliseconds: 5));
-        }
-      }
-    }
-    return unreadable;
+    return directoryHoldsBytes(f.parent, (n) => n.startsWith(prefix) && n.endsWith('.tmp'), bytes, attempts: attempts);
   }
 
   /// A `move` or `delete` intent on a file with unresolved versions is answered
@@ -380,7 +355,10 @@ class FakeCloudFolderChannel implements CloudFolderChannel {
         final rpath = a['path']! as String;
         for (final v in unresolvedOf(rpath)) {
           if (_matches(v, id)) {
-            if (tempHeldAtResolve && !_tempHolds(rpath, v.bytes)) resolveViolations.add('$rpath $id');
+            if (tempHeldAtResolve) {
+              final held = tempHolds(rpath, v.bytes);
+              if (!held.isPreserved) resolveViolations.add('$rpath $id (${held.state.name}: ${held.why})');
+            }
             onResolve?.call(rpath, id);
             v.resolved = true;
             if (resolveThenThrows) throw PlatformException(code: 'coordination');

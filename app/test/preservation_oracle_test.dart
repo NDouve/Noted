@@ -1,0 +1,175 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The preservation oracles of the test support are tri-state: only content that
+// was read and found is preserved. Unreadable, truncated and wrong-generation
+// content is never proof of preservation.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+import 'support/fake_cloud_folder_channel.dart';
+import 'support/preservation.dart';
+
+void main() {
+  late Directory dir;
+  final bytes = utf8.encode('the version bytes, long enough to cut');
+
+  setUp(() => dir = Directory.systemTemp.createTempSync('noted_preservation'));
+  tearDown(() => dir.deleteSync(recursive: true));
+
+  String page() => '${dir.path}${Platform.pathSeparator}p.canvas';
+  File temp(String hex) => File('${dir.path}${Platform.pathSeparator}.p.canvas.noted-version-$hex.tmp');
+
+  group('fileHoldsBytes', () {
+    test('the same bytes are preserved', () {
+      final f = File('${dir.path}/a')..writeAsBytesSync(bytes);
+      expect(fileHoldsBytes(f, bytes).state, Preservation.preserved);
+    });
+
+    test('a truncated file is unknown and says so', () {
+      final f = File('${dir.path}/a')..writeAsBytesSync(bytes.sublist(0, 10));
+      final h = fileHoldsBytes(f, bytes);
+      expect(h.state, Preservation.unknown);
+      expect(h.why, contains('truncated'));
+    });
+
+    test('other bytes (another generation) are not preserved', () {
+      final f = File('${dir.path}/a')..writeAsBytesSync(utf8.encode('another generation, the same sort of text'));
+      final h = fileHoldsBytes(f, bytes);
+      expect(h.state, Preservation.notPreserved);
+      expect(h.why, contains('another generation'));
+    });
+
+    test('longer bytes are not preserved', () {
+      final f = File('${dir.path}/a')..writeAsBytesSync([...bytes, 1]);
+      expect(fileHoldsBytes(f, bytes).state, Preservation.notPreserved);
+    });
+
+    test('a file that is gone is not preserved', () {
+      expect(fileHoldsBytes(File('${dir.path}/none'), bytes).state, Preservation.notPreserved);
+    });
+
+    test('an unreadable file is unknown', () {
+      // A directory where the file should be: it exists, and can not be read.
+      final f = Directory('${dir.path}/a')..createSync();
+      final h = fileHoldsBytes(File(f.path), bytes, attempts: 1, wait: Duration.zero);
+      expect(h.state, Preservation.unknown);
+      expect(h.why, contains('could not be read'));
+    });
+  });
+
+  group('the version temp oracle of the fake channel', () {
+    final channel = FakeCloudFolderChannel();
+
+    test('a temp holding the bytes is preserved', () {
+      temp('0011').writeAsBytesSync(bytes);
+      expect(channel.tempHolds(page(), bytes).state, Preservation.preserved);
+    });
+
+    test('one preserved temp is enough beside an unreadable one', () {
+      Directory(temp('0001').path).createSync(); // unreadable
+      temp('0002').writeAsBytesSync(bytes);
+      expect(channel.tempHolds(page(), bytes, attempts: 1).state, Preservation.preserved);
+    });
+
+    test('an unreadable temp is unknown, not a holder', () {
+      Directory(temp('0001').path).createSync();
+      final h = channel.tempHolds(page(), bytes, attempts: 1);
+      expect(h.state, Preservation.unknown);
+      expect(h.isPreserved, isFalse);
+    });
+
+    test('a truncated temp is unknown', () {
+      temp('0001').writeAsBytesSync(bytes.sublist(0, 5));
+      expect(channel.tempHolds(page(), bytes).state, Preservation.unknown);
+    });
+
+    test('a temp of another generation is not preserved', () {
+      temp('0001').writeAsBytesSync(utf8.encode('the bytes of the next version, not this'));
+      expect(channel.tempHolds(page(), bytes).state, Preservation.notPreserved);
+    });
+
+    test('a folder that can not be listed is unknown, not a holder', () {
+      final h = channel.tempHolds('${dir.path}/missing-folder/p.canvas', bytes);
+      expect(h.state, Preservation.unknown);
+      expect(h.why, contains('could not be listed'));
+    });
+
+    test('no temp is not preserved', () {
+      File('${dir.path}/other.tmp').writeAsBytesSync(bytes);
+      expect(channel.tempHolds(page(), bytes).state, Preservation.notPreserved);
+    });
+
+    test('a temp of another file is not a holder', () {
+      File('${dir.path}/.q.canvas.noted-version-0001.tmp').writeAsBytesSync(bytes);
+      expect(channel.tempHolds(page(), bytes).state, Preservation.notPreserved);
+    });
+
+    test('a resolve with an unknown temp is a violation naming why', () async {
+      final c = FakeCloudFolderChannel()..tempHeldAtResolve = true;
+      final path = page();
+      File(path).writeAsBytesSync(utf8.encode('current'));
+      final id = c.addVersion(path, bytes);
+      Directory(temp('0001').path).createSync();
+      await c.invoke('resolveVersion', {'path': path, 'id': id});
+      expect(c.resolveViolations, hasLength(1));
+      expect(c.resolveViolations.single, contains('unknown'));
+    });
+  });
+
+  group('markerIn', () {
+    test('a marker in a readable text is preserved', () {
+      expect(markerIn('m1-0001', {'a': 'xx m1-0001 yy'}).state, Preservation.preserved);
+    });
+
+    test('a marker in no file is not preserved', () {
+      expect(markerIn('m1-0001', {'a': 'nothing'}).state, Preservation.notPreserved);
+    });
+
+    test('a marker cut by a truncation is not preserved', () {
+      expect(markerIn('m1-0001', {'a': 'xx m1-00'}).state, Preservation.notPreserved);
+    });
+
+    test('a marker not found while a file could not be read is unknown', () {
+      final h = markerIn('m1-0001', {'a': 'nothing'}, unreadable: {'b': 'sharing violation'});
+      expect(h.state, Preservation.unknown);
+      expect(h.why, contains('b (sharing violation)'));
+    });
+
+    test('a marker found is preserved even when another file could not be read', () {
+      expect(markerIn('m1-0001', {'a': 'm1-0001'}, unreadable: {'b': 'x'}).state, Preservation.preserved);
+    });
+  });
+
+  group('fileHoldsMarker', () {
+    test('holds, lacks and unreadable', () {
+      final f = File('${dir.path}/a')..writeAsStringSync('xx m2-0003 yy');
+      expect(fileHoldsMarker(f, 'm2-0003').state, Preservation.preserved);
+      expect(fileHoldsMarker(f, 'm2-0004').state, Preservation.notPreserved);
+      expect(fileHoldsMarker(File('${dir.path}/none'), 'm2-0003').state, Preservation.notPreserved);
+      final d = Directory('${dir.path}/d')..createSync();
+      expect(fileHoldsMarker(File(d.path), 'm2-0003').state, Preservation.unknown);
+    });
+  });
+
+  group('Held', () {
+    test('only preserved passes expectPreserved; unknown fails and says why', () {
+      const Held.preserved('ok').expectPreserved('x');
+      expect(
+        () => const Held.unknown('b could not be read').expectPreserved('the bytes'),
+        throwsA(isA<TestFailure>().having((e) => e.message, 'message', allOf(contains('unknown'), contains('b could not be read')))),
+      );
+      expect(() => const Held.notPreserved('gone').expectPreserved('the bytes'), throwsA(isA<TestFailure>()));
+    });
+
+    test('best prefers preserved, then unknown, then not preserved', () {
+      expect(Held.best([const Held.notPreserved('a'), const Held.unknown('b')]).state, Preservation.unknown);
+      expect(Held.best([const Held.unknown('b'), const Held.preserved('c')]).state, Preservation.preserved);
+      expect(Held.best(const []).state, Preservation.notPreserved);
+    });
+  });
+}
