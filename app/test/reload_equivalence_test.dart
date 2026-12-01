@@ -277,11 +277,13 @@
 //     removed): the seeds that draw the step fail ("the files and a fresh
 //     notebook equal the model"), seeds 1, 3-17, 19-27, 29-34, 36, 38-40 of the
 //     first 40 and the android seeds 1 and 3-8 and 914 (the same sequences);
-//     seed 28 fails too, without drawing the step: the static try-counters
-//     (`_layerTried`, `_swapTried`, `_tried`, `_xTried`) carry across seeds, so
-//     when earlier seeds abort at the new step it takes another path and meets an
-//     older lost-edit failure (it fails on dc2156e with those counters preset;
-//     run alone it draws the step); seeds 2, 18, 35 and 37 don't.
+//     seed 28 failed too, without drawing the step, because the try-counters
+//     carried across seeds (they are reset for each seed now, so a seed's path
+//     no longer depends on the seeds before it) and its path then met an app bug:
+//     a delete that keeps the open page reopened it as a preview that nothing
+//     replayed (fixed in `_deleteGuarded`, with a test in `sync_race_test.dart`;
+//     run 2026-11-30-01, task 1; the test "seed 28 with the counts of the
+//     sequences before it" keeps the path). Seeds 2, 18, 35 and 37 did not fail.
 //
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
@@ -878,7 +880,7 @@ class _Run {
       final id = m.boxes.keys.elementAt(rng.nextInt(m.boxes.length));
       final codec = modules.codecs.codecFor('noted.note')!;
       final text = _text('edited');
-      c.editBox(id, codec.decode(_doc(text), 1));
+      expect(c.editBox(id, codec.decode(_doc(text), 1)), isNotNull, reason: 'seed $seed: the page takes the edit');
       m.boxes[id] = (text: text, bounds: m.boxes[id]!.bounds);
     } else {
       final id = m.boxes.keys.elementAt(rng.nextInt(m.boxes.length));
@@ -902,6 +904,14 @@ class _Run {
   /// at that moment, so nothing else could be reading it).
   void _externalWriteSync(String id, NotedPage page) =>
       File(_pathOf(id)).writeAsStringSync(writePage(page));
+
+  /// Opens page [id] for a local edit, which the page must take: a page that is
+  /// not open for editing refuses it (`editBox` returns null).
+  Future<void> _openEditable(String id) async {
+    await nb.open(id);
+    expect(nb.trouble.kind, isNot(TroubleKind.preview), reason: 'seed $seed: the page is not a preview');
+    expect(nb.current!.readOnly, isFalse, reason: 'seed $seed: the page is open for editing');
+  }
 
   String _pick(List<String> items) => items[rng.nextInt(items.length)];
 
@@ -1102,7 +1112,7 @@ class _Run {
     var fired = false;
     switch (variant) {
       case 'save':
-        await nb.open(id);
+        await _openEditable(id);
         final c = nb.current!;
         await nb.flush();
         _localEdit(m, c, addOnly: true);
@@ -1410,7 +1420,7 @@ class _Run {
     ]);
     trace.add('edit ${_short(id)} in ${m.loc}: $variant');
     _kind = 'edit:$variant';
-    await nb.open(id);
+    await _openEditable(id);
     final c = nb.current!;
     final st = storeOf(m.loc);
     final racing = variant == 'syncAtPublish' || variant == 'syncBeforeWrite';
@@ -1564,6 +1574,7 @@ class _Run {
   Future<CanvasController> _openEdit(String id, {bool addOnly = false}) async {
     await nb.open(id);
     final c = nb.current!;
+    expect(c.readOnly, isFalse, reason: 'seed $seed: the page is open for editing');
     _localEdit(model[id]!, c, addOnly: addOnly);
     return c;
   }
@@ -1585,7 +1596,7 @@ class _Run {
 
   Future<void> _replayAll() async {
     await nb.recoverNowForTest();
-    await _until(() => nb.recoveryStoreForTest!.indexEntries.isEmpty, 'the entries to be replayed');
+    await _untilNoEntries('the entries to be replayed');
   }
 
   // An entry edits a box of closed page [id]; another writer replaces the file
@@ -1654,6 +1665,21 @@ class _Run {
     m.boxes[target] = (text: theirsText, bounds: m.boxes[target]!.bounds);
     await nb.open(other);
     return 'recover:overwrittenAfterLanding';
+  }
+
+  /// Waits until recovery holds no entry of a change that is waiting. The entry
+  /// of a merged conflict copy is not one: it stays until its re-check, which
+  /// waits while its page is open in any form and is timed an hour ahead
+  /// (`copyRetireAfter`), so an earlier step can leave one for a page that this
+  /// step opens again, and no clock runs here. The re-checks are run first, as
+  /// `_settle` does, for the pages that have been left; only the open page's is excused.
+  Future<void> _untilNoEntries(Object what) async {
+    await nb.recheckConsumedCopiesForTest();
+    final rec = nb.recoveryStoreForTest!;
+    await _until(
+      () => rec.indexEntries.every((e) => e.pageId == nb.currentId && nb.consumedCopiesForTest.containsKey(e.gen)),
+      what,
+    );
   }
 
   /// Waits until [done]; [what] is the text of what it waits for, or a function
@@ -1738,7 +1764,7 @@ class _Run {
     // design, as in `_editStallLeave`); the files are final only once it ends.
     await _until(() => !nb.isBusy(id), 'the save left behind to end');
     await nb.flush();
-    await _until(() => nb.recoveryStoreForTest!.indexEntries.isEmpty, 'the entry to be retired');
+    await _untilNoEntries('the entry to be retired');
     return 'edit:failIoLeave';
   }
 
@@ -1774,7 +1800,7 @@ class _Run {
     st.stall = null;
     await _until(() => !nb.isBusy(id), 'the page to be free');
     await nb.flush();
-    await _until(() => nb.recoveryStoreForTest!.indexEntries.isEmpty, 'the entry to be retired');
+    await _untilNoEntries('the entry to be retired');
     return 'edit:stallLeave';
   }
 
@@ -5726,13 +5752,23 @@ class _DavWorld {
   }
 }
 
+/// Every seed starts with the same counts, so its path never depends on the seeds before it.
+void _resetTried() {
+  _Run._layerTried.clear();
+  _Run._swapTried.clear();
+  _Run._tried.clear();
+  _xTried.clear();
+}
+
 void main() {
   // A move is a rename (the sequences' `move:*` kinds); where a rename can't be
   // done it copies and keeps the originals, which the `move:copy*` and
   // `move:deleteOriginal*` kinds model as a page kept in both places (`_dups`).
 
-  Future<void> sequence(int seed, {bool mobile = false, bool android = false}) async {
+  Future<void> sequence(int seed, {bool mobile = false, bool android = false, void Function()? presets}) async {
     if (!android) _started++;
+    _resetTried();
+    presets?.call();
     final run = _Run(seed, mobile: mobile, android: android);
     try {
       await run.start();
@@ -5765,6 +5801,24 @@ void main() {
       timeout: const Timeout(Duration(minutes: 3)),
     );
   }
+
+  // Seed 28 with the counts the other seeds used to leave behind (the layer
+  // variants but `undo`, and the swap variants but `delete`, tried once): it takes
+  // `edit:failAlways` and then `sync:swapAside/delete` on the page that is open.
+  // The delete keeps the page, which must reopen for editing: it was reopened as a
+  // preview that nothing replayed, so the next edit was refused (run 2026-11-30-01,
+  // task 1; the app test is in `sync_race_test.dart`).
+  test(
+    'seed 28 with the counts of the sequences before it: the page a delete kept takes the next edit',
+    () => sequence(28, presets: () {
+      for (final v in ['local', 'externalOnly', 'both', 'vanish']) {
+        _Run._layerTried[v] = 1;
+      }
+      _Run._swapTried['save'] = 1;
+      _Run._swapTried['redundant'] = 1;
+    }),
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
 
   test('the seeds reach every kind of step', () {
     if (_started < _seeds.length + _extraSeeds) {

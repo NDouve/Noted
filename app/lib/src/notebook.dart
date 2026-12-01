@@ -4904,6 +4904,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     _lastDeleted = deleted;
     _touch(loc);
     _rebuildTree();
+    // A page kept because it changed is opened for editing, not as a preview
+    // of nothing: freed before the open, as the rollback path does.
+    for (final p in keptIds) {
+      _free(p, _busyDeleting);
+    }
     if (_current == null) await _openFallback(loc);
     return deleted;
   }
