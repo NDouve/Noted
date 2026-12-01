@@ -239,6 +239,7 @@ void main() {
     Duration? backoff,
     Duration? retire,
     RecoveryLock? lock,
+    Duration? leaveLimit,
   }) {
     clock = DateTime(2026, 11, 16, 12);
     final n = Notebook(
@@ -251,6 +252,7 @@ void main() {
       storeFactory: factory ?? PageStore.new,
       copyRetireAfter: retire ?? const Duration(hours: 1),
       recoveryLock: lock,
+      leaveSaveLimit: leaveLimit ?? const Duration(seconds: 5),
       folderLocks: locks,
     );
     // A test given a real wait for the re-check runs on the real clock.
@@ -264,6 +266,7 @@ void main() {
     Duration? backoff,
     Duration? retire,
     RecoveryLock? lock,
+    Duration? leaveLimit,
   }) async {
     root = await Directory.systemTemp.createTemp('noted_race');
     dir = await Directory('${root.path}${sep}pages').create();
@@ -271,7 +274,7 @@ void main() {
     modules = buildModules();
     counting = CountingStore(dir);
     locks = FolderLocks();
-    nb = makeNotebook(withRecovery: withRecovery, factory: factory, backoff: backoff, retire: retire, lock: lock);
+    nb = makeNotebook(withRecovery: withRecovery, factory: factory, backoff: backoff, retire: retire, lock: lock, leaveLimit: leaveLimit);
     nb.syncHook = (point, path) => point == 'new-before-publish' ? counting.pauseRestore() : Future<void>.value();
     other = PageStore(dir);
     await nb.load();
@@ -544,6 +547,37 @@ void main() {
       expect(entry.baseText, isNot(newer));
       // The app is restarted over the newer file: the replay must keep its box, which the
       // snapshot lacks, and add this edit.
+      nb.dispose();
+      File(path).writeAsStringSync(newer);
+      nb = makeNotebook();
+      await nb.load();
+      await nb.recoverNowForTest();
+      final after = onDisk(id);
+      expect(after.node(mine.id), isNotNull, reason: 'the kept edit lands');
+      expect(after.node(theirs.id), isNotNull, reason: 'the newer file box stays');
+    });
+
+    // The leave's own keep: the save is given leaveSaveLimit, a sync merge moves
+    // the known text meanwhile, and the save times out.
+    test('a leave whose save times out keeps the base captured with the page', () async {
+      await start(leaveLimit: const Duration(milliseconds: 200));
+      final id = nb.currentId!;
+      final path = pathOf(id);
+      final atSnapshot = File(path).readAsStringSync();
+      final mine = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
+      final theirs = noteBox('theirs');
+      final newer = writePage(onDisk(id).insertNode(theirs));
+      final gate = Completer<void>();
+      counting.beforeReplaceOnce = () async {
+        nb.setKnownTextForTest(path, newer);
+        await gate.future;
+        throw const FileSystemException('busy');
+      };
+      await nb.createPage();
+      gate.complete();
+      final entry = (await nb.pendingRecovery()).entries.where((e) => e.pageId == id).single;
+      expect(entry.page.node(mine.id), isNotNull);
+      expect(entry.baseText, atSnapshot);
       nb.dispose();
       File(path).writeAsStringSync(newer);
       nb = makeNotebook();

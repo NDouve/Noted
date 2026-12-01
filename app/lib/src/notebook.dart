@@ -16702,6 +16702,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // still have to be in recovery (the save runs the same rules).
     final loc = _loc[page.id] ?? _orphanLoc ?? _standalone;
     final st = _storeOrFolder(loc);
+    // The file text known with `page`: a sync merge may move [_known] while the
+    // save is waited for, and the entry of a timed out save pairs this base.
+    final snapshotBase = _known[_key(st.pathFor(page.id))];
     final SaveResult? res = await _enqueueSave(page, seq).then<SaveResult?>((r) => r).timeout(
       leaveSaveLimit,
       onTimeout: () => null,
@@ -16717,7 +16720,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       });
       // A pull-only page has no edits: there is nothing to keep (G1).
       if (_pullOnly(loc)) return true;
-      keep = await _keepForRecovery(loc, st, page, session: session, seq: seq);
+      keep = await _keepForRecovery(loc, st, page, session: session, seq: seq, snapshotBase: snapshotBase);
       _troubleFrom(session, page, keep, reason: "the drive isn't responding", folderGone: false);
     } else {
       keep = res.keep ?? KeepOutcome.dropped;
