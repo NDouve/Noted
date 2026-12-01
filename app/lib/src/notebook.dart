@@ -7061,17 +7061,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // True only while [target] (the copy) is a file that holds what the move
     // put there. It catches every error (a throw would leave the original under
     // its drop name) and never hydrates a copy that isn't downloaded.
-    bool copyHolds(String target, ContentIdentity identity) {
+    bool copyHolds(String target, ContentIdentity identity, {bool ask = false}) {
       final held = copyHeldSync(target, identity, isPlaceholder: _isPlaceholder);
       switch (held) {
         case CopyHeld.held:
           return true;
         case CopyHeld.notDownloaded:
           copyProblem = "The copy in $to isn't downloaded";
+          if (ask) askSafely(target, askDownload);
         case CopyHeld.changed:
           copyProblem = 'The copy in $to has changed since the move';
         case CopyHeld.unreadable:
-          copyProblem = 'The copy in $to could not be read';
+          // A copy that is gone has changed; only a read error after the file is
+          // there is "could not be read" (the move's messages are as before).
+          copyProblem = FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.notFound
+              ? 'The copy in $to has changed since the move'
+              : 'The copy in $to could not be read';
       }
       return false;
     }
@@ -7089,7 +7094,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           r = await deleteFileIfMatches(
             src,
             bytes: utf8.encode(pg.sourceText),
-            stillRedundant: () => copyHolds(dStore.pathFor(pg.id), ContentIdentity(want.length, contentHash(want))),
+            stillRedundant: () => copyHolds(dStore.pathFor(pg.id), ContentIdentity(want.length, contentHash(want)), ask: true),
             beforeFinalCheck: (path) async => syncHook?.call('originals-before-final-check', path),
           );
         } on Object catch (e) {
@@ -12307,6 +12312,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // is in the folder (an incomplete temp file, a file that arrived
         // meanwhile) keeps the folder.
         var allGone = true;
+        // This round's refusals say what is true now, not what an earlier one said.
+        _keptProblems.remove(kept.path);
         for (final f in done) {
           // A checked delete (one coordinated call, N4): the kept file goes only
           // while it still holds what was landed, and only while the target holds

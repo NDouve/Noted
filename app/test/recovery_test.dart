@@ -2304,6 +2304,27 @@ void main() {
       expect(keptDir().existsSync(), isFalse);
     });
 
+    test('a "changed" text of one round does not stay when the next round is refused for another reason', () async {
+      await pageOnly();
+      keep();
+      final nb = make()..askDownload = (p) async => null;
+      nb.keptLandedHook = (_) async => File(tPath()).writeAsBytesSync([9, 9, 9, 9]);
+      addTearDown(() => Notebook.placeholderMarksForTest = {});
+      await nb.load();
+      expect(problemHas(nb, 'changed before the kept one could be removed'), isTrue);
+
+      // Round 2: the copy is repaired, then evicted before the delete.
+      nb.keptLandedHook = (_) async => Notebook.placeholderMarksForTest = {fileStamp(tPath())!};
+      await nb.checkFolders();
+      expect(File('${keptDir().path}/$keptName').readAsBytesSync(), bytes, reason: 'refused again');
+      expect(nb.recoveryDamaged, isEmpty, reason: 'the old text is not left behind');
+
+      nb.keptLandedHook = null;
+      Notebook.placeholderMarksForTest = {};
+      await nb.checkFolders();
+      expect(keptDir().existsSync(), isFalse);
+    });
+
     test('two files in one kept folder: the first refused, the second deleted; the folder stays without the "other files" text', () async {
       await pageOnly();
       final other = Uint8List.fromList([8, 8, 8]);

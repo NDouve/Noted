@@ -340,7 +340,7 @@ void main() {
       expect(r.keptAside.map((p) => p.replaceAll(r'\', '/')), ['${from.path.replaceAll(r'\', '/')}/${left.path.split(RegExp(r'[\/]')).last}']);
     });
 
-    test('the duplicate leftover goes when the target still holds it', () async {
+    test('(regression) the duplicate leftover goes when the target still holds it', () async {
       f(from, hashName).writeAsBytesSync(data);
       final left = f(from, '$hashName.1700000000000-3.tmp')..writeAsBytesSync(data);
       final r = AttachmentCopy();
@@ -349,7 +349,7 @@ void main() {
       expect(r.keptAside, isEmpty);
     });
 
-    test('a duplicate leftover whose target is evicted is kept, and nothing is read from the target', () async {
+    test('a duplicate leftover whose target is evicted is kept', () async {
       f(from, hashName).writeAsBytesSync(data);
       final left = f(from, '$hashName.1700000000000-3.tmp')..writeAsBytesSync(data);
       final target = f(from, hashName).path;
@@ -359,7 +359,7 @@ void main() {
       expect(f(from, hashName).readAsBytesSync(), data);
     });
 
-    test('a -recovered- file in an assets folder is still copied (the shared rule is unchanged)', () async {
+    test('(regression) a -recovered- file in an assets folder is still copied (the shared rule is unchanged)', () async {
       f(from, 'photo-recovered-0123abcd.txt').writeAsStringSync('kept');
       await copyAttachmentTree(from, to, AttachmentCopy());
       expect(f(to, 'photo-recovered-0123abcd.txt').readAsStringSync(), 'kept');
