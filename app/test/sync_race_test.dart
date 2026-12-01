@@ -660,7 +660,7 @@ void main() {
       final second = await nb.createPage();
       await nb.open(id);
       final path = pathOf(id);
-      final first = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
+      nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
       final gate = Completer<void>();
       final reached = Completer<void>();
       counting.beforeReplaceOnce = () async {
@@ -672,6 +672,7 @@ void main() {
 
       final last = nb.current!.createBoxAt(const Bounds(30, 30, 0, 0));
       await nb.open(second).timeout(const Duration(seconds: 5)); // the leave's save waits behind it, times out, and the page closes
+      expect(nb.currentId, second, reason: 'the leave timed out and the page closed while the save is held');
       final theirs = noteBox('theirs');
       final newer = writePage(onDisk(id).insertNode(theirs));
       File(path).writeAsStringSync(newer);
@@ -687,7 +688,46 @@ void main() {
       final after = onDisk(id);
       expect(after.node(theirs.id), isNotNull, reason: 'the newer file box stays');
       expect(after.node(last.id), isNotNull, reason: 'the kept edit lands');
-      expect(first.id, isNotEmpty);
+    });
+
+    // The page's file was gone (nothing is known of it) when the save was queued;
+    // by the time it runs another writer's file is back and known.
+    test('a save queued while no file was known does not land over a file that returned', () async {
+      await start(leaveLimit: const Duration(milliseconds: 200));
+      final id = nb.currentId!;
+      final second = await nb.createPage();
+      await nb.open(id);
+      final path = pathOf(id);
+      final original = onDisk(id);
+      File(path).deleteSync();
+      await nb.checkFile(path); // the known text is dropped
+      nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      counting.beforeReplaceOnce = () async {
+        reached.complete();
+        await gate.future;
+      };
+      unawaited(nb.flush()); // a save that holds the queue
+      await reached.future.timeout(const Duration(seconds: 5));
+      final last = nb.current!.createBoxAt(const Bounds(30, 30, 0, 0));
+      await nb.open(second).timeout(const Duration(seconds: 5));
+      expect(nb.currentId, second, reason: 'the leave timed out and the page closed while the save is held');
+      final theirs = noteBox('theirs');
+      final back = writePage(original.insertNode(theirs));
+      File(path).writeAsStringSync(back);
+      nb.setKnownTextForTest(path, back);
+      gate.complete();
+      await nb.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(readPage(File(path).readAsStringSync()).node(theirs.id), isNotNull, reason: 'the returned file is not overwritten');
+      nb.dispose();
+      nb = makeNotebook();
+      await nb.load();
+      await nb.recoverNowForTest();
+      final after = onDisk(id);
+      expect(after.node(theirs.id), isNotNull, reason: 'the returned file box stays');
+      expect(after.node(last.id), isNotNull, reason: 'the kept edit lands');
     });
   });
 

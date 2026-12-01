@@ -10568,9 +10568,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final session = s != null && s.pageId == page.id && !s.ended ? s : null;
     // The file text known when [page] is queued: the save waits behind others,
     // and a page that is no longer the open one is written over exactly this.
-    String? queuedOver;
+    // (The text is null when no file was known: the page then expects no file.)
+    ({String? text})? queuedOver;
     final loc = _loc[page.id];
-    if (loc != null) queuedOver = _known[_key(_storeOrFolder(loc).pathFor(page.id))];
+    if (loc != null) {
+      var text = _known[_key(_storeOrFolder(loc).pathFor(page.id))];
+      // The page of an open session was set up up to [saveDelay] ago: when the
+      // known text is ahead of the page as last read or written, the page was
+      // taken against the older one.
+      final b = _base;
+      if (text != null && b != null && session != null && identical(session, _session) && _current?.page.id == page.id) {
+        final bt = writePage(b);
+        try {
+          if (writePage(readPage(text)) != bt) text = bt;
+        } on Object {
+          // An unreadable known text stays as it is.
+        }
+      }
+      queuedOver = (text: text);
+    }
     return _afterSaves(
       () => _saveNow(page, seq, session, wantIdentity: wantIdentity, queuedOver: queuedOver),
       what: 'save of page ${page.id}',
@@ -10585,7 +10601,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     int seq,
     SaveSession? session, {
     bool wantIdentity = false,
-    String? queuedOver,
+    ({String? text})? queuedOver,
   }) async {
     // A snapshot a Discard threw away is never published.
     if (session != null && seq < session.floor) return const SaveResult(SaveEnd.skipped);
@@ -10598,13 +10614,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (loc == null) {
       return session == null
           ? const SaveResult(SaveEnd.skipped)
-          : await _saveFailed(_standalone, store, page, seq, session, reason: 'its folder is not available', folderGone: true);
+          : await _saveFailed(_standalone, store, page, seq, session, reason: 'its folder is not available', folderGone: true, baseText: queuedOver);
     }
     final st = _storeOrFolder(loc);
     if (_loc[page.id] == null || _isLocked(loc)) {
       return session == null
           ? const SaveResult(SaveEnd.skipped)
-          : await _saveFailed(loc, st, page, seq, session, reason: 'its folder is not available', folderGone: true);
+          : await _saveFailed(loc, st, page, seq, session, reason: 'its folder is not available', folderGone: true, baseText: queuedOver);
     }
     var toSave = page;
     var savedSeq = seq;
@@ -10613,7 +10629,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // snapshot is paired with. [_known] moves on across the awaits below (a
     // check taking in a newer file, or its removal), and a base newer than its
     // page would let a replay read what the snapshot lacks as deleted.
-    ({String? text})? snapshotBase;
+    ({String? text})? snapshotBase = queuedOver;
     try {
       final path = st.pathFor(page.id);
       final key = _key(path);
@@ -10661,7 +10677,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // A page that is not the open one (its page closed while the save waited)
         // is only written over the file text it was queued against: a file that
         // moved on since is refused and kept in recovery, not overwritten.
-        final known = !isOpen && queuedOver != null ? queuedOver : _known[key];
+        final known = !isOpen && queuedOver != null ? queuedOver.text : _known[key];
         snapshotBase = (text: known ?? _baseTextIfOpen(session));
         try {
           // Over exactly the file last seen, checked at the moment of replacing
@@ -10731,7 +10747,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // file that returns newer is merged against it as a change, not as a base.
   String? _baseTextIfOpen(SaveSession? session) {
     final b = _base;
-    return b != null && session != null ? writePage(b) : null;
+    final open = session != null && identical(session, _session) && _current?.page.id == session.pageId;
+    return b != null && open ? writePage(b) : null;
   }
 
   // Merges the file text known for [key] into the open page [c] when the page
