@@ -118,4 +118,20 @@ void main() {
     expect(File('${pages.path}/$a.assets/one.bin').existsSync(), isFalse);
     expect(File('${extra.path}/$a.assets/one.bin').readAsBytesSync(), [1, 2, 3]);
   });
+
+  test('a copy that is gone just before the unlink keeps the original and says it could not be read', () async {
+    final (nb, a, _) = await setup();
+    final kept = await copied(nb, a);
+    hook = (point, path) async {
+      if (point != 'originals-file-before-final-check') return;
+      hook = null;
+      File('${extra.path}/$a.assets/one.bin').deleteSync();
+    };
+    await expectLater(
+      nb.deleteOriginals(kept),
+      throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('The copy in'))
+          .having((e) => e.message, 'message', contains('could not be read'))),
+    );
+    expect(File('${pages.path}/$a.assets/one.bin').readAsBytesSync(), [1, 2, 3]);
+  });
 }

@@ -2216,6 +2216,134 @@ void main() {
       expect(nb.recoveryProblems, isEmpty);
     });
 
+    // R-1 (t2): the kept source goes only while its target still holds it.
+    String tPath([String? name]) => '${assetsOf(id).path}/${name ?? keptName}';
+    bool problemHas(Notebook nb, String text) => nb.recoveryDamaged.any((d) => d.reason.contains(text));
+
+    test('a hash-named target replaced after the check keeps the source; the next landing repairs it', () async {
+      await pageOnly();
+      keep();
+      final nb = make();
+      nb.keptLandedHook = (_) async => File(tPath()).writeAsBytesSync([9, 9, 9, 9]);
+      await nb.load();
+      expect(File('${keptDir().path}/$keptName').readAsBytesSync(), bytes, reason: 'the only good copy stays');
+      expect(problemHas(nb, 'a copy in the page folder changed before the kept one could be removed; both are kept'), isTrue);
+
+      nb.keptLandedHook = null;
+      await nb.checkFolders();
+      expect(File(tPath()).readAsBytesSync(), bytes);
+      expect(namesIn(assetsOf(id)).where((n) => n.contains('.damaged-')), hasLength(1));
+      expect(keptDir().existsSync(), isFalse);
+      expect(nb.recoveryDamaged, isEmpty, reason: 'the later landing clears the problem');
+    });
+
+    test('a non-hash target replaced after the check keeps the source and reports the collision; nothing is replaced', () async {
+      await pageOnly();
+      keep(name: 'note.txt');
+      final nb = make();
+      nb.keptLandedHook = (_) async => File(tPath('note.txt')).writeAsBytesSync([4, 3, 2, 1]);
+      await nb.load();
+      expect(File('${keptDir().path}/note.txt').readAsBytesSync(), bytes);
+      expect(problemHas(nb, 'changed before the kept one could be removed'), isTrue);
+
+      nb.keptLandedHook = null;
+      await nb.checkFolders();
+      expect(File(tPath('note.txt')).readAsBytesSync(), [4, 3, 2, 1]);
+      expect(File('${keptDir().path}/note.txt').readAsBytesSync(), bytes);
+      expect(problemHas(nb, 'a different note.txt is already there; both are kept'), isTrue);
+    });
+
+    test('a target rewritten in place (same size, time put back) inside the checked delete keeps the source', () async {
+      await pageOnly();
+      keep();
+      final nb = make();
+      nb.landBeforeSourceDeleteHook = (_) async {
+        final t = File(tPath());
+        final when = t.lastModifiedSync();
+        t.writeAsBytesSync([9, 9, 9, 9]);
+        t.setLastModifiedSync(when);
+      };
+      await nb.load();
+      expect(File('${keptDir().path}/$keptName').readAsBytesSync(), bytes, reason: 'back at its name');
+      expect(namesIn(keptDir()), [keptName], reason: 'no aside left');
+      expect(File(tPath()).readAsBytesSync(), [9, 9, 9, 9]);
+      expect(problemHas(nb, 'changed before the kept one could be removed'), isTrue);
+    });
+
+    test('a target deleted after the check keeps the source; it lands again at the next check', () async {
+      await pageOnly();
+      keep();
+      final nb = make();
+      nb.keptLandedHook = (_) async => File(tPath()).deleteSync();
+      await nb.load();
+      expect(File('${keptDir().path}/$keptName').readAsBytesSync(), bytes);
+      expect(problemHas(nb, 'could not be checked; the kept one stays'), isTrue);
+
+      nb.keptLandedHook = null;
+      await nb.checkFolders();
+      expect(File(tPath()).readAsBytesSync(), bytes);
+      expect(keptDir().existsSync(), isFalse);
+      expect(nb.recoveryDamaged, isEmpty);
+    });
+
+    test('a target evicted after the check keeps the source, asks for the download and lists no problem', () async {
+      await pageOnly();
+      keep();
+      final asked = <String>[];
+      final nb = make()..askDownload = (p) async { asked.add(p); return null; };
+      nb.keptLandedHook = (_) async => Notebook.placeholderMarksForTest = {fileStamp(tPath())!};
+      addTearDown(() => Notebook.placeholderMarksForTest = {});
+      await nb.load();
+      expect(File('${keptDir().path}/$keptName').readAsBytesSync(), bytes);
+      expect(nb.recoveryDamaged, isEmpty);
+      expect(asked.map((p) => p.replaceAll('\\', '/')), contains(tPath().replaceAll('\\', '/')));
+
+      nb.keptLandedHook = null;
+      Notebook.placeholderMarksForTest = {};
+      await nb.checkFolders();
+      expect(keptDir().existsSync(), isFalse);
+    });
+
+    test('two files in one kept folder: the first refused, the second deleted; the folder stays without the "other files" text', () async {
+      await pageOnly();
+      final other = Uint8List.fromList([8, 8, 8]);
+      final otherName = attachmentFileName(contentHash(other), 'txt');
+      keep();
+      keep(name: otherName, content: other);
+      final nb = make();
+      // Whichever is deleted first or second, the one for [keptName] is refused.
+      nb.landBeforeSourceDeleteHook = (path) async {
+        if (path.contains(keptName)) File(tPath()).writeAsBytesSync([9, 9, 9, 9]);
+      };
+      await nb.load();
+      expect(namesIn(keptDir()), [keptName], reason: 'the second was deleted, the first stays');
+      expect(keptDir().existsSync(), isTrue);
+      expect(nb.recoveryDamaged, hasLength(1));
+      expect(problemHas(nb, 'other files stay'), isFalse);
+      expect(problemHas(nb, 'changed before the kept one could be removed'), isTrue);
+    });
+
+    test('a kept file that is a -recovered- name is not landed, keeps the folder and is listed', () async {
+      await pageOnly();
+      const stray = 'photo-recovered-0123abcd.txt';
+      keep();
+      keep(name: stray);
+      final nb = await launch();
+      expect(File('${assetsOf(id).path}/$stray').existsSync(), isFalse);
+      expect(File('${keptDir().path}/$stray').readAsBytesSync(), bytes);
+      expect(File(tPath()).readAsBytesSync(), bytes, reason: 'the others land');
+      expect(problemHas(nb, 'other files stay in the kept folder ($stray)'), isTrue);
+    });
+
+    test('a crash after the move-aside: the aside is put back at the next landing and lands (regression)', () async {
+      await pageOnly();
+      keep(name: '$keptName.4242-1a2b-3c4d.cas-old');
+      final nb = await launch();
+      expect(File(tPath()).readAsBytesSync(), bytes);
+      expect(keptDir().existsSync(), isFalse);
+      expect(nb.recoveryDamaged, isEmpty);
+    });
+
     test('a stale landing temp file of a file that has landed is removed', () async {
       await pageOnly();
       keep();

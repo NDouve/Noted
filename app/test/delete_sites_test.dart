@@ -87,12 +87,6 @@ const List<Site> deleteSites = [
     'a recovery-store transaction (app-private)',
   ),
   (
-    'app/lib/src/notebook.dart',
-    '() => f.source.delete(),',
-    1,
-    'coordinated: delete the file, write its folder (N4); a kept file in the recovery folder, after its copy was verified in place',
-  ),
-  (
     'app/lib/src/recovery_store.dart',
     'if (await f.exists()) await f.delete();',
     1,

@@ -14,7 +14,7 @@ import 'package:noted/src/attachment_copy.dart';
 import 'package:noted_core/noted_core.dart' show storedReadObserver;
 import 'support/notebook_folder.dart';
 import 'package:noted_canvas/noted_canvas.dart' show AttachmentState;
-import 'package:noted_core/noted_core.dart' show StorageBusy, contentHash;
+import 'package:noted_core/noted_core.dart' show ContentIdentity, StorageBusy, contentHash;
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 import 'support/io_trace.dart' show IoTrace, TracingIoOverrides;
 
@@ -314,6 +314,131 @@ void main() {
       expect(await restoreKeptCopy(to, name, contentHash(good), good.length, notDownloaded: held), isFalse);
       expect(_n(held), _n([kept.path]));
       expect(f(to, name).existsSync(), isFalse);
+    });
+  });
+
+  group('R-1 (t2): a delete justified by another copy re-checks that copy', () {
+    final data = Uint8List.fromList([1, 2, 3, 4]);
+    final hashName = '${contentHash(data)}.txt';
+    final id = ContentIdentity(data.length, contentHash(data));
+    bool never(String _) => false;
+
+    test('the duplicate leftover stays when the target is rewritten in place (same size, time put back) inside the checked delete', () async {
+      f(from, hashName).writeAsBytesSync(data);
+      final left = f(from, '$hashName.1700000000000-3.tmp')..writeAsBytesSync(data);
+      attachmentLeftoverBeforeFinalCheckHook = (_) async {
+        final t = f(from, hashName);
+        final when = t.lastModifiedSync();
+        t.writeAsBytesSync([9, 9, 9, 9]);
+        t.setLastModifiedSync(when);
+      };
+      addTearDown(() => attachmentLeftoverBeforeFinalCheckHook = null);
+      final r = AttachmentCopy();
+      await sweepAttachmentLeftovers(from, r);
+      expect(left.readAsBytesSync(), data, reason: 'the only good copy stays under its name');
+      expect(f(from, hashName).readAsBytesSync(), [9, 9, 9, 9]);
+      expect(r.keptAside.map((p) => p.replaceAll(r'\', '/')), ['${from.path.replaceAll(r'\', '/')}/${left.path.split(RegExp(r'[\/]')).last}']);
+    });
+
+    test('the duplicate leftover goes when the target still holds it', () async {
+      f(from, hashName).writeAsBytesSync(data);
+      final left = f(from, '$hashName.1700000000000-3.tmp')..writeAsBytesSync(data);
+      final r = AttachmentCopy();
+      await sweepAttachmentLeftovers(from, r);
+      expect(left.existsSync(), isFalse);
+      expect(r.keptAside, isEmpty);
+    });
+
+    test('a duplicate leftover whose target is evicted is kept, and nothing is read from the target', () async {
+      f(from, hashName).writeAsBytesSync(data);
+      final left = f(from, '$hashName.1700000000000-3.tmp')..writeAsBytesSync(data);
+      final target = f(from, hashName).path;
+      final r = AttachmentCopy();
+      await sweepAttachmentLeftovers(from, r, isPlaceholder: (p) => _n([p]).single == _n([target]).single);
+      expect(left.existsSync(), isTrue);
+      expect(f(from, hashName).readAsBytesSync(), data);
+    });
+
+    test('a -recovered- file in an assets folder is still copied (the shared rule is unchanged)', () async {
+      f(from, 'photo-recovered-0123abcd.txt').writeAsStringSync('kept');
+      await copyAttachmentTree(from, to, AttachmentCopy());
+      expect(f(to, 'photo-recovered-0123abcd.txt').readAsStringSync(), 'kept');
+    });
+
+    group('copyHeldSync', () {
+      test('a file that holds the identity is held', () {
+        f(from, 'a').writeAsBytesSync(data);
+        expect(copyHeldSync(f(from, 'a').path, id, isPlaceholder: never), CopyHeld.held);
+      });
+
+      test('a same-size rewrite with the time put back is changed', () {
+        final a = f(from, 'a')..writeAsBytesSync(data);
+        final when = a.lastModifiedSync();
+        a.writeAsBytesSync([9, 9, 9, 9]);
+        a.setLastModifiedSync(when);
+        expect(copyHeldSync(a.path, id, isPlaceholder: never), CopyHeld.changed);
+      });
+
+      test('another length is changed', () {
+        f(from, 'a').writeAsBytesSync([1, 2, 3]);
+        expect(copyHeldSync(f(from, 'a').path, id, isPlaceholder: never), CopyHeld.changed);
+      });
+
+      test('a folder is changed', () {
+        Directory('${from.path}/a').createSync();
+        expect(copyHeldSync('${from.path}/a', id, isPlaceholder: never), CopyHeld.changed);
+      });
+
+      test('a link is changed, not followed', () {
+        f(from, 'a').writeAsBytesSync(data);
+        try {
+          Link('${from.path}/l').createSync(f(from, 'a').path);
+        } on FileSystemException {
+          markTestSkipped('links need rights here');
+          return;
+        }
+        expect(copyHeldSync('${from.path}/l', id, isPlaceholder: never), CopyHeld.changed);
+      });
+
+      test('a placeholder is notDownloaded, also when its path is absent', () {
+        f(from, 'a').writeAsBytesSync(data);
+        expect(copyHeldSync(f(from, 'a').path, id, isPlaceholder: (_) => true), CopyHeld.notDownloaded);
+        expect(copyHeldSync(f(from, 'stub').path, id, isPlaceholder: (_) => true), CopyHeld.notDownloaded);
+      });
+
+      test('a dataless file is notDownloaded', () {
+        f(from, 'a').writeAsBytesSync(data);
+        debugMarkDataless(f(from, 'a').path);
+        addTearDown(() => debugDatalessPaths = null);
+        expect(copyHeldSync(f(from, 'a').path, id, isPlaceholder: never), CopyHeld.notDownloaded);
+      });
+
+      test('a missing file is unreadable, never a throw', () {
+        expect(copyHeldSync(f(from, 'nope').path, id, isPlaceholder: never), CopyHeld.unreadable);
+      });
+
+      test('a throwing placeholder check is unreadable, never a throw', () {
+        f(from, 'a').writeAsBytesSync(data);
+        expect(copyHeldSync(f(from, 'a').path, id, isPlaceholder: (_) => throw StateError('x')), CopyHeld.unreadable);
+      });
+
+      test('a file that can not be read is unreadable', () {
+        final a = f(from, 'a')..writeAsBytesSync(data);
+        final raf = a.openSync(mode: FileMode.append);
+        try {
+          raf.lockSync(FileLock.exclusive);
+        } on Object {
+          raf.closeSync();
+          markTestSkipped('a read-blocking lock is a Windows case');
+          return;
+        }
+        addTearDown(raf.closeSync);
+        if (!Platform.isWindows) {
+          markTestSkipped('a read-blocking lock is a Windows case');
+          return;
+        }
+        expect(copyHeldSync(a.path, id, isPlaceholder: never), CopyHeld.unreadable);
+      });
     });
   });
 }

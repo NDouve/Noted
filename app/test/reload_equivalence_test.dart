@@ -303,6 +303,16 @@
 //     `/late` probe fails ("the drag was undone over the other editor"); the
 //     other doesn't.
 //
+// Row 44 is for the landing's source delete (run 2026-12-01-01, task 2, R-1):
+// `kept:replaceTarget` (drawn by `_krng`, from `_keptReplaceStep`) rewrites a
+// landed target in place during `keptLandedHook`.
+//
+// 44. `stillRedundant` of the landing's delete in `_landKeptAssetsNow` always
+//     true (the target is not looked at again): 34 of the first 40 seeds fail
+//     (seeds 2-9, 11, 13-31, 34-39; 13 of the first 16, 21 of the 24), "the kept
+//     bytes are in neither recovery nor the page folder"; the coverage test
+//     fails too (the step never completes).
+//
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
 // watcher would, so a step is over when its calls return. Folder renames and
@@ -1026,6 +1036,9 @@ class _Run {
     // An undo after an outside change to what the step put there (own generator,
     // after the others).
     if (_nrng.nextInt(100) < 20) await _undoOutsideStep(n);
+    // A landed kept file's target is rewritten before the kept file is deleted
+    // (own generator, after the others).
+    if (_krng.nextInt(100) < 20) await _keptReplaceStep(n);
   }
 
   /// The step `recover:overwrittenAfterLanding` after step [n], on pages picked
@@ -1048,6 +1061,67 @@ class _Run {
     await _settle();
     await verify('step $n ($ran)');
     if (ran != null) kinds.add(ran);
+  }
+
+  /// The step `kept:replaceTarget` after step [n], on a page picked by its own
+  /// generator.
+  Future<void> _keptReplaceStep(int n) async {
+    final bare = [
+      for (final e in model.entries)
+        if (e.value.assetText == null && e.value.files.isEmpty && e.value.left.isEmpty && !e.value.hashFile) e.key,
+    ];
+    if (bare.isEmpty) return;
+    final id = bare[_krng.nextInt(bare.length)];
+    trace.add('kept:replaceTarget on ${_short(id)}');
+    final ran = await _keptReplaceTarget(id);
+    trace.add('  ($ran done)');
+    await _settle();
+    await verify('step $n ($ran)');
+    if (ran != null) kinds.add(ran);
+  }
+
+  /// A kept file lands in page [id]'s attachments folder; during the landing
+  /// (after the copy is verified, before the kept file is deleted) another
+  /// writer rewrites the landed copy in place with bytes of the same length.
+  /// The kept file must stay (0186: it goes only while the copy holds it), so its
+  /// bytes are in the source or in the page folder after every landing; the next
+  /// landing sets the damaged copy aside and puts the good one in its place.
+  /// Null (not run) when the landing didn't get as far as the hook.
+  Future<String?> _keptReplaceTarget(String id) async {
+    _giveAssets(id);
+    final m = model[id]!;
+    final assets = Directory(_assetsPath(id));
+    final kept = Directory('${rec.path}$sep${assetsFolderName(id)}')..createSync(recursive: true);
+    final source = File('${kept.path}$sep$_goodName')..writeAsBytesSync(_goodBytes);
+    final target = File('${assets.path}$sep$_goodName');
+    var fired = false;
+    nb.keptLandedHook = (_) async {
+      fired = true;
+      target.writeAsBytesSync(List.filled(_goodBytes.length, 7));
+    };
+    try {
+      await nb.recoverNowForTest();
+    } finally {
+      nb.keptLandedHook = null;
+    }
+    void expectHeld(String where) {
+      final inSource = source.existsSync() && contentHash(source.readAsBytesSync()) == contentHash(_goodBytes);
+      final inTarget = target.existsSync() && contentHash(target.readAsBytesSync()) == contentHash(_goodBytes);
+      expect(inSource || inTarget, isTrue, reason: '$where: the kept bytes are in neither recovery nor the page folder');
+    }
+
+    if (fired) {
+      expectHeld('after the landing that was rewritten');
+      expect(source.existsSync(), isTrue, reason: 'the kept file stays while its copy is damaged');
+      await nb.recoverNowForTest();
+      expectHeld('after the next landing');
+      expect(target.readAsBytesSync(), _goodBytes, reason: 'the verified copy is in place');
+    }
+    // Back to what the model holds: nothing is left of the step.
+    if (assets.existsSync()) await _busyRetry(() async => assets.deleteSync(recursive: true));
+    if (kept.existsSync()) await _busyRetry(() async => kept.deleteSync(recursive: true));
+    m.assetText = null;
+    return fired ? 'kept:replaceTarget' : null;
   }
 
   /// How often each variant of [_layerStep] was started, over all sequences:
@@ -3285,6 +3359,7 @@ class _Run {
   late final Random _vrng = Random(seed * 59 + 31); // which put-back copies change the box under its rev (_opCopy, _revertedCopyStep)
   late final Random _frng = Random(seed * 61 + 41); // which open pages get a foreign same-rev edit, and whether the user edited it (_foreignSameRevStep)
   late final Random _nrng = Random(seed * 67 + 23); // when and how an undo meets an outside change (_undoOutsideStep)
+  late final Random _krng = Random(seed * 71 + 19); // when a landed kept file's copy is rewritten before the kept file goes (_keptReplaceStep)
   late final Random _xrng = Random(seed * 53 + 29); // the scripted move and delete kinds (_xStep)
   final Set<(String, String)> _extra = {}; // other names the scripted kinds leave in a place (place, name)
   int _xCounter = 0;
@@ -5612,7 +5687,7 @@ const _expectedKinds = {
   'delete:crossVolumePutBackKeepsTrash', 'delete:restoredBeforeWatcherExpiry', //
   'delete:restoredBeforeWatcherQuit', 'delete:trashRestoredBeforeWatcherExpiry', //
   'delete:trashRestoredBeforeWatcherQuit', 'delete:restoredMidExpiry', 'delete:expiryKeptThenRestored', //
-  'delete:expiryHeld', 'delete:expiryListingFails', 'delete:subpageOtherFolder', //
+  'delete:expiryHeld', 'delete:expiryListingFails', 'delete:subpageOtherFolder', 'kept:replaceTarget', //
 };
 
 final Set<String> _seen = {};
