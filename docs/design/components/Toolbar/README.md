@@ -1,6 +1,6 @@
 # Toolbar
 
-The fixed bar across the top of the canvas, built only from registry commands.
+The fixed bar above the canvas (on desktop, above Details too), built only from registry commands.
 
 - Height `toolbar-height` (52px), background `surface`, bottom hairline `border`, side padding `space-4`, gap `space-1`.
 - Command buttons are `control` (36px) squares, `radius-md`, icon `icon` (18px) in `text`. Hover fills `surface-hover`. Active or checked (the current tool) fills `accent-soft` with the icon in `accent`, and sets `aria-pressed`.

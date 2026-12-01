@@ -4,10 +4,10 @@ An open-source, OneNote-style notebook for Windows, macOS, iPad and Android, bui
 ## What works
 - Pages and subpages, binders, templates, search, dark mode.
 - Note boxes (tables, formulas, equations, links), drawing boxes, image and file boxes.
-- Sync through a OneDrive folder on desktop, with conflicts merged box by box and unsaved edits kept in recovery.
+- Sync on desktop through a folder kept by a cloud client (OneDrive, iCloud Drive, Google Drive, Nextcloud), with conflicts merged box by box and unsaved edits kept in recovery.
 - AI boxes that an AI app reads and writes through Noted's MCP server, with per-page access levels.
 
-Mobile builds keep notes on the device.
+Mobile builds keep notes on the device. iPad and Android can also pull a OneDrive or WebDAV folder, read-only; iPad can use an iCloud Drive folder.
 
 ## Builds
 CI (`.github/workflows/ci.yml`) runs analyze and tests and builds Windows and macOS on every push and pull request; pushes to `main` also build an unsigned iOS `.ipa` and an Android `.apk`. Download them from the run's Artifacts (kept 14 days). A nightly workflow also builds macOS and the `.ipa`.

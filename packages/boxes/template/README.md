@@ -7,7 +7,7 @@ colour from a small palette. Copy it to start a new box type.
   commented.
 - `lib/src/sticky_label_module.dart`: the widgets (`BoxModule`) and a list of
   the optional hooks.
-- `test/`: codec, page format, pass-through of unknown data, and canvas tests.
+- `test/`: codec, page format, pass-through of unknown data, export and canvas tests.
 
 It is compiled into the app but switched off by default
 (`app/lib/main.dart`). The full guide for module authors is
