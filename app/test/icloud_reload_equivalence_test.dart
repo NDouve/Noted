@@ -328,7 +328,12 @@ class _Sim {
   final Map<int, String> inflight = {};
   final Stopwatch _clock = Stopwatch()..start();
   int _noteId = 0;
-  static const int _trailKeep = 6000;
+  // NOTED_RELOAD_TRAIL_KEEP raises the retention (a whole seed's trail).
+  static final int _trailKeep =
+      int.tryParse(Platform.environment['NOTED_RELOAD_TRAIL_KEEP']?.trim() ?? '') ?? 6000;
+  static final bool _traceTrail =
+      const bool.fromEnvironment('ICLOUD_TRACE') ||
+      (Platform.environment['NOTED_RELOAD_TRAIL_KEEP']?.trim().isNotEmpty ?? false);
   String? _rootNorm, _driveNorm;
 
   /// [p] relative to the world's root or to its drive (the drive is resolved
@@ -2557,9 +2562,9 @@ class _Sim {
         }
       }
       out.write(
-        '\nIO trail for $m (${durable[m]}), files $files (oldest retained #${trail.isEmpty ? '-' : trail.first.id}):',
+        '\nIO trail for $m (${durable[m]}), files $files (oldest retained #${trail.isEmpty ? '-' : trail.first.id}${_traceTrail ? ', ${trail.length} lines retained, $_noteId noted' : ''}):',
       );
-      for (final l in trailOf(files)) {
+      for (final l in trailOf(files, last: _traceTrail ? 1 << 30 : 60)) {
         out.write('\n  $l');
       }
     }

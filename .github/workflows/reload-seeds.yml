@@ -23,6 +23,13 @@ on:
         description: 'Under load: each step also runs test/notebook_test.dart and test/reload_equivalence_test.dart, in the same -j 6 invocation'
         type: boolean
         default: false
+      trace:
+        description: 'Trace: pass ICLOUD_TRACE=true and print the whole retained IO trail of a lost marker'
+        type: boolean
+        default: false
+      trail_keep:
+        description: 'IO trail lines to retain (empty: the test default, 6000)'
+        default: ''
 
 permissions:
   contents: read
@@ -58,11 +65,13 @@ jobs:
         env:
           NOTED_RELOAD_SEEDS: ${{ inputs.seeds }}
           NOTED_RELOAD_ONLY_SEEDS: ${{ inputs.load && '1' || '' }}
+          NOTED_RELOAD_TRAIL_KEEP: ${{ inputs.trail_keep }}
+          TRACE_DEFINE: ${{ inputs.trace && '--dart-define=ICLOUD_TRACE=true' || '' }}
         run: |
           if [ "${{ inputs.load }}" = "true" ]; then
-            flutter test -j 6 test/icloud_reload_equivalence_test.dart test/notebook_test.dart test/reload_equivalence_test.dart --reporter expanded
+            flutter test $TRACE_DEFINE -j 6 test/icloud_reload_equivalence_test.dart test/notebook_test.dart test/reload_equivalence_test.dart --reporter expanded
           else
-            flutter test test/icloud_reload_equivalence_test.dart --name "seed [0-9]+$" --reporter expanded
+            flutter test $TRACE_DEFINE test/icloud_reload_equivalence_test.dart --name "seed [0-9]+$" --reporter expanded
           fi
 
       - name: One seed, repeated
@@ -74,9 +83,11 @@ jobs:
           NOTED_RELOAD_REPEAT_SEED: ${{ inputs.repeat_seed }}
           NOTED_RELOAD_REPEAT_COUNT: ${{ inputs.repeat_count }}
           NOTED_RELOAD_ONLY_SEEDS: ${{ inputs.load && '1' || '' }}
+          NOTED_RELOAD_TRAIL_KEEP: ${{ inputs.trail_keep }}
+          TRACE_DEFINE: ${{ inputs.trace && '--dart-define=ICLOUD_TRACE=true' || '' }}
         run: |
           if [ "${{ inputs.load }}" = "true" ]; then
-            flutter test -j 6 test/icloud_reload_equivalence_test.dart test/notebook_test.dart test/reload_equivalence_test.dart --reporter expanded
+            flutter test $TRACE_DEFINE -j 6 test/icloud_reload_equivalence_test.dart test/notebook_test.dart test/reload_equivalence_test.dart --reporter expanded
           else
-            flutter test test/icloud_reload_equivalence_test.dart --name "seed ${NOTED_RELOAD_REPEAT_SEED}, run [0-9]+ of" --reporter expanded
+            flutter test $TRACE_DEFINE test/icloud_reload_equivalence_test.dart --name "seed ${NOTED_RELOAD_REPEAT_SEED}, run [0-9]+ of" --reporter expanded
           fi
