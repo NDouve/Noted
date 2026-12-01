@@ -171,8 +171,6 @@ abstract class CloudSync extends ChangeNotifier with WidgetsBindingObserver {
   bool get wantPoll => _wantPoll;
   @protected
   set problem(String? v) => _problem = v;
-  @protected
-  String? get problemText => _problem;
 
   /// Something stopped the setup (the folder choice could not be saved, or its folder not listed).
   bool get hasProblem => _problem != null;
@@ -183,7 +181,6 @@ abstract class CloudSync extends ChangeNotifier with WidgetsBindingObserver {
 
   GuardQuestion? get guardQuestion => _runner?.guardQuestion;
   List<SyncIssue> get issues => _runner?.issues ?? const [];
-  SyncStatus? get engineStatus => _runner?.status;
 
   /// One line for the status of the pull.
   String get statusLine {

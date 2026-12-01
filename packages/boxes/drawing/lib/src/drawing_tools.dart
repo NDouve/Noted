@@ -130,9 +130,6 @@ class _PenSession extends ToolSession {
   /// sample is kept: none are dropped or merged.
   final List<double> _points = [];
 
-  /// The input, for tests.
-  int get pointCount => _points.length ~/ 4;
-
   void _add(ToolPointer p) {
     _points
       ..add(p.position.dx)
