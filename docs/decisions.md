@@ -572,7 +572,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0051 — External file changes and per-box merging
 - **Date:** 2026-10-25
-- **Status:** Active (implements 0020); refined by 0120 (the manual-edit merge view is removed; the issue sequence replaces the badge) and 0121; unreadable replacements of the open page amended by 0124; mixed foreign and Noted nodes amended by 0128; node order amended by 0132 and 0134; content under an equal revision amended by 0203
+- **Status:** Active (implements 0020); refined by 0120 (the manual-edit merge view is removed; the issue sequence replaces the badge) and 0121; unreadable replacements of the open page amended by 0124; mixed foreign and Noted nodes amended by 0128; node order amended by 0132 and 0134; content under an equal revision amended by 0203; a save's expected file text amended by 0207
 - **Decision:**
   - **Watching:** every storage folder is watched. A changed page file is checked after 300 ms.
     - The app recognises its own writes by their exact text and ignores them.
@@ -841,7 +841,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0070 — Recovery store for edits that can't be saved
 - **Date:** 2026-10-26
-- **Status:** Active; extended by 0077 (damaged entries in the sidebar); entry layout, identity checks and replay amended by 0124 (the two-file layout below is replaced by one entry file); failed saves of the open page, one recovery owner and kept edits shown as a preview amended by 0137; the quit notice's wording amended by 0155
+- **Status:** Active; extended by 0077 (damaged entries in the sidebar); entry layout, identity checks and replay amended by 0124 (the two-file layout below is replaced by one entry file); failed saves of the open page, one recovery owner and kept edits shown as a preview amended by 0137; the quit notice's wording amended by 0155; a refused save's entry base amended by 0207
 - **Decision:**
   - **Writing an entry:** when a save can't land because its folder (standalone or binder) is unavailable (0064), the page is written at once to `%APPDATA%\Noted\recovery` as two files:
     - `<name>.canvas`: exactly the text a normal save would write, so it can never hold anything a page file wouldn't (invariant 3)
@@ -1746,7 +1746,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0124 — Saves, moves and recovery never overwrite or delete what they can't verify
 - **Date:** 2026-11-02
-- **Status:** Active (approved by the maintainer through the Codex data-integrity review, findings R-1 to R-7, R-9 and R-10; amends 0049, 0051, 0053, 0059, 0070, 0077, 0098 and 0106; amended by 0127 and 0130; amended by 0131; mobile recovery re-keying amended by 0142); replay's retirement after a landed write amended by 0156; a merged conflict copy's retirement amended by 0183; moves amended by 0186
+- **Status:** Active (approved by the maintainer through the Codex data-integrity review, findings R-1 to R-7, R-9 and R-10; amends 0049, 0051, 0053, 0059, 0070, 0077, 0098 and 0106; amended by 0127 and 0130; amended by 0131; mobile recovery re-keying amended by 0142); replay's retirement after a landed write amended by 0156; a merged conflict copy's retirement amended by 0183; moves amended by 0186; landing kept files amended by 0206
 - **Decision:**
   - **The open page's file (0051):** before every save of the open page, its file is read again, found by path. If it is unreadable, from a newer format, holds a different page, or can't be read for any reason other than not existing, nothing is written: the file stays as it is, the edits go to recovery, and the page becomes read-only with a plain reason and a way out ("Put back a readable version, or open another page"). The block is rechecked by the watcher and the folder timer; when a readable version appears it is merged three-way and the page is editable again, and the block's recovery entry is removed once the merged save reads back. A folder that comes back while the open page waits for it is handled the same way, with or without a recovery entry: a file that is there but unreadable blocks the page, and a missing file puts the page back in place so a file that lands later is merged.
   - **Conflict copies (0053):** a copy is deleted only if its bytes still equal the ones that were merged, and the original is replaced only if it still equals what the merge read. Otherwise the merge is redone, up to five times; then the copy is kept and listed under "Can't open".
@@ -1923,7 +1923,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0137 — Failed saves never lose edits; opening a same-id file in a joined folder; links when the note changes under the dialog
 - **Date:** 2026-11-05
-- **Status:** Active (the failed-save behaviour decided by the maintainer and built from the reviewed R-1 v5 design; the merge with one locally fixed pre-merge finding under the maintainer's merge rule; the rest decided by the PM and awaiting the maintainer's confirmation; amends 0070, 0130 and 0136); same-id file naming amended by 0171
+- **Status:** Active (the failed-save behaviour decided by the maintainer and built from the reviewed R-1 v5 design; the merge with one locally fixed pre-merge finding under the maintainer's merge rule; the rest decided by the PM and awaiting the maintainer's confirmation; amends 0070, 0130 and 0136); same-id file naming amended by 0171; a refused save's entry base amended by 0207
 - **Decision:**
   - **One process owns recovery (amends 0070).** At startup Noted takes an exclusive lock on `recovery.lock` beside the recovery folder and holds it for the life of the process. A second process shows "Noted is already open." and quits. If the lock can't be taken for another reason, Noted runs, but every recovery write and replay is refused with the cause shown, and the lock is tried again on Retry.
   - **A failed save stays on screen (amends 0070).** When a save of the open page fails while its folder exists, the page keeps its edits and shows a bar with Retry, Save a copy elsewhere… and Discard changes. Retries back off from 2 s to 30 s. Each failure keeps the edits as the page's own recovery generation. If recovery fails too, a persistent warning names the cause, offers Save a copy elsewhere, Copy page text and Retry, and stays until a save or a recovery write succeeds.
@@ -2423,7 +2423,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0172 — Kept files land and templates are deleted only through the checked primitives
 - **Date:** 2026-11-15
-- **Status:** Active (the build team (PM), run 2026-11-15-02, task 6 parts 1 to 3, from the reviewed note `2026-11-15-02-checked-deletes`, revision 3.1; Codex area-invariants R-1 part 4 is decided by 0185); amends 0127 "Recovery", 0131 and 0132; amended by 0185
+- **Status:** Active (the build team (PM), run 2026-11-15-02, task 6 parts 1 to 3, from the reviewed note `2026-11-15-02-checked-deletes`, revision 3.1; Codex area-invariants R-1 part 4 is decided by 0185); amends 0127 "Recovery", 0131 and 0132; amended by 0185; landing kept files amended by 0206
 - **Decision:**
   - **Landing kept attachments.** A kept file named by its hash is first checked against its own name (a source that doesn't hold it stays), then copied with the attachment copy's per-file path: a target that doesn't hold the hash is set aside as `<name>.damaged-<12 hex>`, the verified copy is published exclusively, a target that is still changing stays and the kept source stays too, and a different file at the name is reported. The damaged copy is posted as a notice, as in a move. Nothing is replaced or deleted by path. A kept file with another name is unchanged: it is published exclusively and never replaced.
   - **Template ids are plain names.** A template file whose `templateId` is not one plain name (letters, digits, `_` and `-`; no separator, no `.` or `..`) is listed as unreadable, and `<id>.assets` and a page's folder in it are used only when each name is plain and the path resolves inside the templates folder, so an id read from a file is never a path.
@@ -2890,6 +2890,28 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Decision:** before anything is written, a share runs the open's checks over the names it will put in the zip, in the open's order, after the size and count limits: names that are not UTF-8; names Windows can't hold, reserved names, `.`/`..` and empty components; case twins, a name twice (including two files that give the same name) and a file that is also a folder. It also runs the open's binder-file checks on the copy it zips: a duplicate key, or a file that can't be read as a binder. A refusal uses the open's message ("This .zip can't be opened as a binder: …"), and nothing is left behind.
 - **Rationale:** a share could say "Saved" for a zip that every open refuses.
 - **Alternatives considered:** leaving out the files with such names (a share that silently isn't the binder); leaving it (rare: Noted's own names are safe).
+
+## 0206 — A kept file leaves recovery only while its copy in the page folder still holds it
+- **Date:** 2026-12-01
+- **Status:** Active (the build team (PM), run 2026-12-01-01, task 2, from the reviewed note `2026-12-01-01-t2-landing-recheck`, revision 3.1; Codex area-data-integrity R-1); amends 0124 "Replay" and 0172 "Landing kept attachments"
+- **Decision:**
+  - **Landing kept files:** each kept file in recovery is deleted through `deleteFileIfMatches` with its own identity, and only while its target in the page's assets folder holds the same content, checked synchronously right before the unlink (placeholder, then a regular file, then length, then hash), as 0186 checks a move's copy. A target that changed, is missing or can't be read keeps the kept file, says so ("…a copy in the page folder changed before the kept one could be removed; both are kept" or "…could not be checked; the kept one stays"), and the landing is tried again; a target that isn't downloaded is asked for. The folder is removed only when every file went.
+  - Names a crashed delete left as `-recovered-` or `-conflict-` copies in a kept folder are not landed; they keep the folder and are listed.
+  - **Landing leftovers:** a complete duplicate temp of an attachment is deleted only while its target holds the same content at the unlink.
+  - **Not covered** (same class, queued): recovery entries retired because the page holds them, the sync engine's move keep, a move rollback's `removeCreated`, and `copyAttachmentFile`'s own copy.
+- **Rationale:** a check followed by awaits and then a delete by path can remove the only good copy when sync replaces the target in between.
+- **Alternatives considered:** a metadata stamp at the unlink (passed by a same-size rewrite with its time put back); re-checking once before the delete (leaves the gap the primitive's final check closes).
+
+## 0207 — A save never puts a page over a file newer than the page
+- **Date:** 2026-12-01
+- **Status:** Active (the build team (PM), run 2026-12-01-01, task 1, from iCloud reload seed 17); amends 0051, 0070 and 0137
+- **Decision:**
+  - **Base with the page.** A save's expected file text is captured with the page it saves, in one synchronous step. A queued save carries the text its page was taken against (the page's last-read text when the known file is ahead of it, and "no file" when none was known). A refused save, a leave that times out and a save that fails before writing keep that page in recovery with that base, never with the newest known text.
+  - **The open page.** Before a save of the open page expects the known file, a known text the page hasn't taken in is merged into it first (three-way against its last-read version).
+  - **A page that is no longer open**, including one that closed while its save was reading the folder, expects exactly the text its page was queued against: a file that moved on refuses the save, and the page is kept in recovery and replayed three-way.
+  - An own-copy merge replaces a pending save of the older page with the merged page.
+- **Rationale:** a save that paired an older page with a newer expected file passed its check and replaced another writer's change (seed 17: a version copy merged, then a save of the page as it was before the merge landed over it).
+- **Alternatives considered:** checking at replay that a base is an ancestor of its page (covers recovery only, not the save); one save per page at a time (a larger change to how saves are chained).
 
 ---
 
