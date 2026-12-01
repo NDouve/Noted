@@ -493,7 +493,22 @@ class _Sim {
         lacks.add(m);
       }
     }
-    return ' markers: $has held${lacks.isEmpty ? '' : ', LACKS ${lacks.join(' ')}'}';
+    // The open page on screen, when it is this page: what the next save of it holds.
+    var screen = '';
+    try {
+      final c = nb.current;
+      if (c != null && c.page.id == key) {
+        final onScreen = writePage(c.page);
+        final out = [
+          for (final m in durable.keys.toList()..sort())
+            if ((durable[m] ?? '').contains(key) && !onScreen.contains(m)) m,
+        ];
+        screen = '; screen ${out.isEmpty ? 'holds all' : 'LACKS ${out.join(' ')}'}';
+      }
+    } on Object {
+      // The notebook is being replaced: nothing to say of the screen.
+    }
+    return ' markers: $has held${lacks.isEmpty ? '' : ', LACKS ${lacks.join(' ')}'}$screen';
   }
 
   /// The page file the last replace was about (for the copy-gap seam).

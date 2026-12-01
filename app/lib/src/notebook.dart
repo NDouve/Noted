@@ -10636,6 +10636,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             _absorbKnown(key, c);
             toSave = c.page;
             savedSeq = session.seq;
+            // What the merge above made pending is this very save: not published
+            // again by the autosave.
+            if (identical(_pendingSave, toSave)) {
+              _pendingSave = null;
+              _saveTimer?.cancel();
+              _saveTimer = null;
+            }
           }
         }
         // A Discard that came since this save began: nothing more is published.

@@ -6002,6 +6002,7 @@ void main() {
       'icloud_reload_equivalence_test.dart:_appFrame': 'final regular expression',
       'icloud_reload_equivalence_test.dart:_tempName': 'final regular expression',
       'icloud_reload_equivalence_test.dart:_pageFile': 'final regular expression',
+      'icloud_reload_equivalence_test.dart:_pageTemp': 'final regular expression',
       'icloud_reload_equivalence_test.dart:_trailKeep': 'trail retention, read once from NOTED_RELOAD_TRAIL_KEEP; bounds what the failure text and trail checks see, picks no path',
       'icloud_reload_equivalence_test.dart:_traceTrail': 'whether the failure text prints the whole trail; read once from the environment, picks no path',
     };
