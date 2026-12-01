@@ -283,8 +283,15 @@
 //     older lost-edit failure (it fails on dc2156e with those counters preset;
 //     run alone it draws the step); seeds 2, 18, 35 and 37 don't.
 //
+// Note on rows 1-41: their counts and the seeds they name were taken before
+// the step `layer:undoAfterOutside` (rows 42 and 43) existed. That step adds a
+// box or moves one on the page it picks (and draws ids from the shared box
+// counter), so later steps of a sequence may pick other pages, boxes and texts
+// than they did; which seeds a row fails can differ from what is written there.
+// The suite passes (166 tests); the rows were not counted again.
+//
 // Rows 42 and 43 are for an undo after an outside change (run 2026-11-30-01,
-// task 2): `layer:undoAfterOutside` and `layer:undoAfterOutside/late`, drawn by
+// task 2):`layer:undoAfterOutside` and `layer:undoAfterOutside/late`, drawn by
 // `_nrng` from `_undoOutsideStep`; each probe of the same name runs one.
 //
 // 42. `PageHistory.changedElsewhere` does nothing: both probes fail ("the box
