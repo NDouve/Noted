@@ -10,6 +10,7 @@
 // to or removed from the binder folder.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -19,7 +20,7 @@ import 'package:noted_core/noted_core.dart';
 import '../attachment_copy.dart' show removeFolderCoordinated;
 import '../notebook.dart';
 import 'binder_set.dart';
-import 'zip_check.dart' show BinderZipException;
+import 'zip_check.dart' show BinderZipException, checkBinderKeys, checkEntryName, checkNameTwins, checkNameUtf8, zipRefused;
 import 'zip_writer.dart';
 
 /// "Some of this binder's files are still downloading…" (Apple) or "Make
@@ -32,6 +33,12 @@ String get binderZipDownloadingMessage => appleMode()
 /// set (production checks it on Windows only, with [placeholderState]).
 @visibleForTesting
 PlaceholderState Function(String path)? debugZipPlaceholderState;
+
+/// A test seam: names (below the top folder) checked as if the binder held
+/// them, for the ones the test's file system can't hold (case twins on
+/// Windows, a file that is also a folder, names Windows refuses).
+@visibleForTesting
+List<String> Function()? debugZipExtraEntries;
 
 const String binderZipTooLargeMessage = 'This binder is too large to save as a .zip.';
 const String binderZipUnsavedMessage = "Some edits in this binder aren't saved yet. Nothing was saved.";
@@ -77,7 +84,10 @@ Future<void> _removeEmpty(Directory d) async {
 // What the listing found: each file of the binder set by its path below the
 // binder folder, with its stamp.
 final class _Listing {
-  _Listing(this.files, this.notDownloaded, this.unreadable);
+  _Listing(this.files, this.notDownloaded, this.unreadable, this.twice);
+
+  // Keys that two listed paths made (the zip would hold the name twice).
+  final List<String> twice;
 
   final Map<String, ({List<String> rel, String path, FileStamp stamp})> files;
   final List<String> notDownloaded;
@@ -277,7 +287,41 @@ class BinderZipShare {
       total += f.stamp.size;
     }
     if (total > BinderZipLimits.totalBytes) throw const BinderZipException(binderZipTooLargeMessage);
+    _checkNames(l);
     return l;
+  }
+
+  // The open's own per-name checks over every entry this zip would hold, so a
+  // name the open refuses is refused here, with the same notice, before
+  // anything is read or written.
+  void _checkNames(_Listing l) {
+    // The open's order: every name's UTF-8 first, then each name by itself,
+    // then twins, so the first refusal is the same one.
+    final names = [for (final k in [...l.files.keys, ...l.twice, ...?debugZipExtraEntries?.call()]) '$topName/$k'];
+    for (final n in names) {
+      checkNameUtf8(n);
+    }
+    final entries = <(String, List<String>, bool)>[];
+    for (final n in names) {
+      final (:parts, :dir) = checkEntryName(n);
+      entries.add((n, parts, dir));
+    }
+    checkNameTwins(entries);
+  }
+
+  // The binder file's copy: no top-level key twice (the open's check).
+  void _checkBinderKeys(String copy) {
+    final String body;
+    try {
+      final text = utf8.decode(File(copy).readAsBytesSync());
+      body = text.isNotEmpty && text.codeUnitAt(0) == 0xFEFF ? text.substring(1) : text;
+      Binder.parse(text);
+    } on FormatException {
+      throw zipRefused("its binder file can't be read");
+    } on BinderFormatException {
+      throw zipRefused("its binder file can't be read");
+    }
+    checkBinderKeys(body);
   }
 
   // The binder set by name and metadata only (A1, A2): `folderWalk` over the
@@ -302,12 +346,17 @@ class BinderZipShare {
     }
     final files = <String, ({List<String> rel, String path, FileStamp stamp})>{};
     final folders = <String>{root};
+    final twice = <String>[];
     for (final p in walk.files) {
       final rel = relOf(p);
       if (!inBinderSet(rel)) continue;
       final stamp = zipStampOf(p);
       if (stamp == null) continue; // gone since the walk: the check sees it
-      files[rel.join('/')] = (rel: rel, path: p, stamp: stamp);
+      final key = rel.join('/');
+      // Two paths with one key (a name with a backslash on Linux or macOS
+      // next to a real subfolder): the zip would hold the name twice.
+      if (files.containsKey(key)) twice.add(key);
+      files[key] = (rel: rel, path: p, stamp: stamp);
       for (var i = 1; i < rel.length; i++) {
         folders.add('$root$_sep${rel.take(i).join(_sep)}');
       }
@@ -318,7 +367,7 @@ class BinderZipShare {
         if (state(p) != PlaceholderState.notPlaceholder) missing.add(p);
       }
     }
-    return _Listing(files, missing, unreadable);
+    return _Listing(files, missing, unreadable, twice);
   }
 
   // One round's capture of [keys] (in [listing]): Noted's own files each in a
@@ -382,6 +431,7 @@ class BinderZipShare {
       final id = c.identity;
       if (id != null) _locals.add(CreatedLocal(dst, id));
       if (c.state == ZipAddState.changed) continue;
+      if (c.state == ZipAddState.added && rel.length == 1 && rel.single == binderFileName) _checkBinderKeys(dst);
       return (state: c.state, stamp: c.stamp, local: c.state == ZipAddState.added ? dst : null);
     }
     return (state: ZipAddState.changed, stamp: null, local: null);
