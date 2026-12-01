@@ -650,6 +650,47 @@ void main() {
     });
   });
 
+  group('a save of a page that has closed expects the file it was queued against', () {
+    // The reload test's seed 17: the leave's save waited behind another save and
+    // timed out, the page closed, and a merge published the file meanwhile. The
+    // save, with the older page, expected the newer known text and landed over it.
+    test('a file that moved on while the save waited is kept, not overwritten', () async {
+      await start(leaveLimit: const Duration(milliseconds: 200));
+      final id = nb.currentId!;
+      final second = await nb.createPage();
+      await nb.open(id);
+      final path = pathOf(id);
+      final first = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      counting.beforeReplaceOnce = () async {
+        reached.complete();
+        await gate.future;
+      };
+      unawaited(nb.flush()); // a save that holds the queue
+      await reached.future.timeout(const Duration(seconds: 5));
+
+      final last = nb.current!.createBoxAt(const Bounds(30, 30, 0, 0));
+      await nb.open(second).timeout(const Duration(seconds: 5)); // the leave's save waits behind it, times out, and the page closes
+      final theirs = noteBox('theirs');
+      final newer = writePage(onDisk(id).insertNode(theirs));
+      File(path).writeAsStringSync(newer);
+      nb.setKnownTextForTest(path, newer);
+      gate.complete();
+      await nb.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(onDisk(id).node(theirs.id), isNotNull, reason: 'the newer file is not overwritten');
+      nb.dispose();
+      nb = makeNotebook();
+      await nb.load();
+      await nb.recoverNowForTest();
+      final after = onDisk(id);
+      expect(after.node(theirs.id), isNotNull, reason: 'the newer file box stays');
+      expect(after.node(last.id), isNotNull, reason: 'the kept edit lands');
+      expect(first.id, isNotEmpty);
+    });
+  });
+
   group('a delete that fails part way', () {
     // A parent with a subpage whose file can't be deleted: the parent, deleted
     // first, has to be put back.

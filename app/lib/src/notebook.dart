@@ -10566,8 +10566,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   Future<SaveResult> _enqueueSave(NotedPage page, int seq, {bool wantIdentity = false}) {
     final s = _session;
     final session = s != null && s.pageId == page.id && !s.ended ? s : null;
+    // The file text known when [page] is queued: the save waits behind others,
+    // and a page that is no longer the open one is written over exactly this.
+    String? queuedOver;
+    final loc = _loc[page.id];
+    if (loc != null) queuedOver = _known[_key(_storeOrFolder(loc).pathFor(page.id))];
     return _afterSaves(
-      () => _saveNow(page, seq, session, wantIdentity: wantIdentity),
+      () => _saveNow(page, seq, session, wantIdentity: wantIdentity, queuedOver: queuedOver),
       what: 'save of page ${page.id}',
       pages: {page.id},
     );
@@ -10575,7 +10580,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   // [wantIdentity]: the result carries the identity of what landed, hashed from
   // the text in hand before the lock (mergeRemote asks).
-  Future<SaveResult> _saveNow(NotedPage page, int seq, SaveSession? session, {bool wantIdentity = false}) async {
+  Future<SaveResult> _saveNow(
+    NotedPage page,
+    int seq,
+    SaveSession? session, {
+    bool wantIdentity = false,
+    String? queuedOver,
+  }) async {
     // A snapshot a Discard threw away is never published.
     if (session != null && seq < session.floor) return const SaveResult(SaveEnd.skipped);
     // The open page's place may be gone or locked: nothing can be written, so
@@ -10647,7 +10658,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         }
         // A Discard that came since this save began: nothing more is published.
         if (session != null && savedSeq < session.floor) return const SaveResult(SaveEnd.skipped);
-        final known = _known[key];
+        // A page that is not the open one (its page closed while the save waited)
+        // is only written over the file text it was queued against: a file that
+        // moved on since is refused and kept in recovery, not overwritten.
+        final known = !isOpen && queuedOver != null ? queuedOver : _known[key];
         snapshotBase = (text: known ?? _baseTextIfOpen(session));
         try {
           // Over exactly the file last seen, checked at the moment of replacing
