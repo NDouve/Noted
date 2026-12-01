@@ -10597,6 +10597,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
     var toSave = page;
     var savedSeq = seq;
+    // The text of the page file as it was known when [toSave] was taken (the
+    // text is null when no file was known): the base a recovery entry of this
+    // snapshot is paired with. [_known] moves on across the awaits below (a
+    // check taking in a newer file, or its removal), and a base newer than its
+    // page would let a replay read what the snapshot lacks as deleted.
+    ({String? text})? snapshotBase;
     try {
       final path = st.pathFor(page.id);
       final key = _key(path);
@@ -10605,7 +10611,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       for (var attempt = 0; !landed; attempt++) {
         if (attempt >= _maxWriteTries) {
           // The file changed under every attempt: the edits are kept.
-          final r = await _saveFailed(loc, st, toSave, savedSeq, session, reason: 'the page file keeps changing');
+          final r = await _saveFailed(loc, st, toSave, savedSeq, session, reason: 'the page file keeps changing', baseText: snapshotBase);
           return SaveResult(r.end, r.keep, null, true);
         }
         final isOpen = session != null && identical(session, _session) && _current?.page.id == page.id;
@@ -10630,6 +10636,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // A Discard that came since this save began: nothing more is published.
         if (session != null && savedSeq < session.floor) return const SaveResult(SaveEnd.skipped);
         final known = _known[key];
+        snapshotBase = (text: known);
         try {
           // Over exactly the file last seen, checked at the moment of replacing
           // (0128): a version that landed since is not overwritten.
@@ -10637,7 +10644,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           landed = w.landed;
           identity = w.identity;
         } on FolderUnavailableException {
-          return await _saveFailed(loc, st, toSave, savedSeq, session, folderGone: true);
+          return await _saveFailed(loc, st, toSave, savedSeq, session, folderGone: true, baseText: snapshotBase);
         } on FileSystemException catch (e) {
           if (e is StorageBusy && e.reason == StorageBusyReason.dataless) {
             // The page file is not downloaded (R5.5): ask for it and keep the
@@ -10646,7 +10653,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             for (final p in e.paths) {
               askSafely(p, askDownload);
             }
-            return await _saveFailed(loc, st, toSave, savedSeq, session, error: e, reason: 'the page file is still downloading');
+            return await _saveFailed(loc, st, toSave, savedSeq, session, error: e, reason: 'the page file is still downloading', baseText: snapshotBase);
           }
           // The folder may have vanished during the write.
           final folderGone = !await st.directory.exists();
@@ -10658,7 +10665,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
               stuck ??= icloud?.versionRowOf(p);
             }
           }
-          return await _saveFailed(loc, st, toSave, savedSeq, session, error: e, folderGone: folderGone, reason: stuck);
+          return await _saveFailed(loc, st, toSave, savedSeq, session, error: e, folderGone: folderGone, reason: stuck, baseText: snapshotBase);
         }
         if (landed) break;
         // The file is not what was last seen. The open page takes it in at the
@@ -10666,7 +10673,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // has nothing to merge against here: it is never written over; its
         // edits are kept in recovery, which merges them three-way later.
         if (isOpen && identical(session, _session) && _current?.page.id == page.id) continue;
-        final r = await _saveFailed(loc, st, toSave, savedSeq, session, reason: 'the page file changed');
+        final r = await _saveFailed(loc, st, toSave, savedSeq, session, reason: 'the page file changed', baseText: snapshotBase);
         await _checkFile(path);
         // Not merged here: the edits are in recovery, and the existing triggers
         // (load, a folder coming back) replay them three-way.
@@ -10680,16 +10687,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     } on _BinderUnreadableNow {
       // The binder file was half written or locked at the turn: kept, and
       // tried again (the folder is there).
-      return await _saveFailed(loc, st, toSave, savedSeq, session, reason: "its binder's file couldn't be read");
+      return await _saveFailed(loc, st, toSave, savedSeq, session, reason: "its binder's file couldn't be read", baseText: snapshotBase);
     } on NotebookException {
       // The location can't be written now (checked inside the write).
       return session == null
           ? const SaveResult(SaveEnd.skipped)
-          : await _saveFailed(loc, st, toSave, savedSeq, session, reason: 'its folder is not available', folderGone: true);
+          : await _saveFailed(loc, st, toSave, savedSeq, session, reason: 'its folder is not available', folderGone: true, baseText: snapshotBase);
     } on Object catch (e, s) {
       // Not an I/O error: also state 2, "an unexpected error" (build note 6).
       debugPrint('Saving page ${page.id} failed: $e\n$s');
-      return await _saveFailed(loc, st, toSave, savedSeq, session, error: e is IOException ? e : null);
+      return await _saveFailed(loc, st, toSave, savedSeq, session, error: e is IOException ? e : null, baseText: snapshotBase);
     }
   }
 
@@ -10703,11 +10710,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     Object? error,
     String? reason,
     bool folderGone = false,
+    ({String? text})? baseText,
   }) async {
     _countSaveFailure(toSave.id);
     final KeepOutcome keep;
     try {
-      keep = await _keepForRecovery(loc, st, toSave, session: session, seq: seq);
+      keep = await _keepForRecovery(loc, st, toSave, session: session, seq: seq, snapshotBase: baseText);
     } on Object catch (e) {
       debugPrint('Keeping page ${toSave.id} for recovery failed: $e');
       return SaveResult(SaveEnd.failed, KeepOutcome(KeepKind.failed, cause: e));
@@ -10936,6 +10944,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     bool exactBase = false,
     SaveSession? session,
     int seq = 0,
+    ({String? text})? snapshotBase,
   }) async {
     final rec = _recovery;
     if (rec == null) {
@@ -10945,9 +10954,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (session != null && seq <= session.newestWritten) return KeepOutcome.dropped;
     final problem = _lockProblem();
     if (problem != null) return KeepOutcome(KeepKind.refused, why: problem);
-    var baseText = base == null ? (exactBase ? null : _known[_key(st.pathFor(page.id))]) : writePage(base);
+    // [snapshotBase]: the file text known when [page] was taken (null text: no
+    // file was known), which a later [_known] may have moved past. A captured
+    // base is used as it is, null included: an entry with no base is replayed as
+    // a conflict-copy merge, which keeps every box only one side has, while a
+    // base of a newer file would read its boxes as deleted.
+    var baseText = base != null
+        ? writePage(base)
+        : snapshotBase != null
+        ? snapshotBase.text
+        : (exactBase ? null : _known[_key(st.pathFor(page.id))]);
     final b = _base;
-    if (baseText == null && !exactBase && b != null && session != null) baseText = writePage(b);
+    if (baseText == null && snapshotBase == null && !exactBase && b != null && session != null) baseText = writePage(b);
     final folder = _normalizePath(st.directory.path);
     try {
       return await rec.transaction((tx) async {
@@ -16759,6 +16777,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // still have to be in recovery (the save runs the same rules).
     final loc = _loc[page.id] ?? _orphanLoc ?? _standalone;
     final st = _storeOrFolder(loc);
+    // The file text known with `page`: a sync merge may move [_known] while the
+    // save is waited for, and the entry of a timed out save pairs this base.
+    final ({String? text}) snapshotBase = (text: _known[_key(st.pathFor(page.id))]);
     final SaveResult? res = await _enqueueSave(page, seq).then<SaveResult?>((r) => r).timeout(
       leaveSaveLimit,
       onTimeout: () => null,
@@ -16774,7 +16795,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       });
       // A pull-only page has no edits: there is nothing to keep (G1).
       if (_pullOnly(loc)) return true;
-      keep = await _keepForRecovery(loc, st, page, session: session, seq: seq);
+      keep = await _keepForRecovery(loc, st, page, session: session, seq: seq, snapshotBase: snapshotBase);
       _troubleFrom(session, page, keep, reason: "the drive isn't responding", folderGone: false);
     } else {
       keep = res.keep ?? KeepOutcome.dropped;
