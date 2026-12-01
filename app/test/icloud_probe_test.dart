@@ -323,9 +323,7 @@ void main() {
       await expectLater(nb.createPage(binderPath: bdir.path), throwsA(isA<NotebookException>()));
       // The platform recovers; nothing else calls retryBusy.
       channel.mode = CoordinateMode.go;
-      for (var i = 0; i < 40 && f.checkOf(drive.path) != CloudRootCheck.passed; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      }
+      await waitFor(() => f.checkOf(drive.path) == CloudRootCheck.passed, what: 'the self-test to pass');
       expect(f.checkOf(drive.path), CloudRootCheck.passed);
       final id = await nb.createPage(binderPath: bdir.path);
       expect(bdir.listSync().any((e) => e.path.endsWith('$id.canvas')), isTrue);
@@ -343,9 +341,7 @@ void main() {
       expect(f.checkOf(drive.path), CloudRootCheck.busy, reason: 'the minute is not over');
       clock = clock.add(const Duration(minutes: 1, seconds: 1));
       await channel.emit('changed', {'path': drive.resolveSymbolicLinksSync()});
-      for (var i = 0; i < 30 && f.checkOf(drive.path) != CloudRootCheck.passed; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
+      await waitFor(() => f.checkOf(drive.path) == CloudRootCheck.passed, what: 'the self-test to pass');
       expect(f.checkOf(drive.path), CloudRootCheck.passed);
     });
 
