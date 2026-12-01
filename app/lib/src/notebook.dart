@@ -175,11 +175,14 @@ class _KeptFolderNotEmpty implements Exception {
 
 // A kept file that is in place under [name] with verified content.
 class _LandedFile {
-  const _LandedFile(this.source, this.name, this.target);
+  const _LandedFile(this.source, this.name, this.target, this.identity);
 
   final File source;
   final String name;
   final File target;
+
+  /// What the kept file held when the target was verified.
+  final ContentIdentity identity;
 }
 
 // A save of a closed page was refused; [response] says why.
@@ -7058,21 +7061,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // True only while [target] (the copy) is a file that holds what the move
     // put there. It catches every error (a throw would leave the original under
     // its drop name) and never hydrates a copy that isn't downloaded.
-    bool copyHolds(String target, bool Function(String) holds) {
-      try {
-        if (_isPlaceholder(target)) {
+    bool copyHolds(String target, ContentIdentity identity) {
+      final held = copyHeldSync(target, identity, isPlaceholder: _isPlaceholder);
+      switch (held) {
+        case CopyHeld.held:
+          return true;
+        case CopyHeld.notDownloaded:
           copyProblem = "The copy in $to isn't downloaded";
-          return false;
-        }
-        if (FileSystemEntity.typeSync(target, followLinks: false) != FileSystemEntityType.file || !holds(target)) {
+        case CopyHeld.changed:
           copyProblem = 'The copy in $to has changed since the move';
-          return false;
-        }
-        return true;
-      } on Object {
-        copyProblem = 'The copy in $to could not be read';
-        return false;
+        case CopyHeld.unreadable:
+          copyProblem = 'The copy in $to could not be read';
       }
+      return false;
     }
 
     if (!pg.pageGone) {
@@ -7088,7 +7089,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           r = await deleteFileIfMatches(
             src,
             bytes: utf8.encode(pg.sourceText),
-            stillRedundant: () => copyHolds(dStore.pathFor(pg.id), (d) => _readHolds(d, want)),
+            stillRedundant: () => copyHolds(dStore.pathFor(pg.id), ContentIdentity(want.length, contentHash(want))),
             beforeFinalCheck: (path) async => syncHook?.call('originals-before-final-check', path),
           );
         } on Object catch (e) {
@@ -7125,10 +7126,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           f.source,
           identity: f.identity,
           beforeFinalCheck: (path) async => syncHook?.call('originals-file-before-final-check', path),
-          stillRedundant: () => copyHolds(
-            f.target,
-            (d) => ContentIdentity.ofFileSync(d) == f.identity,
-          ),
+          stillRedundant: () => copyHolds(f.target, f.identity),
         );
         if (r.deleted || r.outcome == DeleteOutcome.absent) {
           f.gone = true;
@@ -12308,18 +12306,46 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // Only what was verified is deleted, one file at a time; whatever else
         // is in the folder (an incomplete temp file, a file that arrived
         // meanwhile) keeps the folder.
+        var allGone = true;
         for (final f in done) {
-          // One coordinated call: the file goes, and its folder is written (N4).
-          await coordinated(
-            CoordinatedWrite([
-              CoordinationIntent(f.source.path, CoordinationKind.delete),
-              CoordinationIntent(f.source.parent.path, CoordinationKind.write),
-            ]),
-            () => f.source.delete(),
+          // A checked delete (one coordinated call, N4): the kept file goes only
+          // while it still holds what was landed, and only while the target holds
+          // it too, checked synchronously right before the unlink (0186).
+          CopyHeld? last;
+          final r = await deleteFileIfMatches(
+            f.source.path,
+            identity: f.identity,
+            beforeFinalCheck: landBeforeSourceDeleteHook,
+            stillRedundant: () {
+              final h = copyHeldSync(f.target.path, f.identity, isPlaceholder: _isPlaceholder);
+              last = h;
+              return h == CopyHeld.held;
+            },
           );
+          if (r.deleted || r.outcome == DeleteOutcome.absent) continue;
+          // The kept file stays, and so does the folder; the next round lands again.
+          allGone = false;
+          retry = true;
+          final title = _titleOrUntitled(_metas[id]?.title ?? '');
+          switch (last) {
+            case CopyHeld.notDownloaded:
+              askSafely(f.target.path, askDownload);
+            case CopyHeld.changed:
+              _keptProblems[kept.path] =
+                  'The files kept for "$title" were moved into place, but a copy in the page folder '
+                  'changed before the kept one could be removed; both are kept.';
+            case CopyHeld.unreadable:
+              _keptProblems[kept.path] =
+                  'The files kept for "$title" were moved into place, but the copy in the page folder '
+                  'could not be checked; the kept one stays.';
+            case CopyHeld.held || null:
+              break;
+          }
         }
-        await _removeEmptyDirs(kept, top: true);
-        _keptProblems.remove(kept.path);
+        if (allGone) {
+          await _removeEmptyDirs(kept, top: true);
+          _keptProblems.remove(kept.path);
+        }
         _attachments?.filesChanged();
       } on _KeptFolderNotEmpty catch (e) {
         debugPrint('Kept folder of page $id is not empty: ${e.left}');
@@ -12364,12 +12390,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   static final RegExp _hashName = RegExp(r'^([0-9a-f]{64})(\.[a-z0-9]+)?$');
 
+  // The pair `sweepAttachmentLeftovers` reports as kept under another name.
+  static final RegExp _keptSideCopy = RegExp(r'-(recovered|conflict)-[0-9a-f]{8}(\.[^.]*)?$');
+
   static String _baseName(String path) => path.split(RegExp(r'[\\/]')).last;
 
   /// Runs after the kept files of a folder are landed and verified, before
   /// they are deleted. For tests.
   @visibleForTesting
   Future<void> Function(String keptFolder)? keptLandedHook;
+
+  /// Runs inside the checked delete of a landed kept file, before its final
+  /// check (passed as `beforeFinalCheck`). For tests.
+  @visibleForTesting
+  Future<void> Function(String path)? landBeforeSourceDeleteHook;
 
   /// Runs just before a non-hash kept file is published at its target. For
   /// tests.
@@ -12431,7 +12465,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   static Future<void> _landFiles(Directory from, Directory to, List<_LandedFile> done, AttachmentCopy r) async {
     await createFolderCoordinated(to);
-    await sweepAttachmentLeftovers(from, r);
+    await sweepAttachmentLeftovers(from, r, isPlaceholder: _isPlaceholder);
     await for (final e in from.list()) {
       final raw = _baseName(e.path);
       final sep = Platform.pathSeparator;
@@ -12440,6 +12474,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         continue;
       }
       if (e is! File) continue;
+      // A source the checked delete could not put back under its own name
+      // (`-recovered-`) or a conflict copy is never landed: it keeps the folder
+      // and is listed.
+      if (_keptSideCopy.hasMatch(raw)) continue;
       final name = await attachmentNameToTake(e, raw, r);
       if (name == null) {
         if (r.notDownloaded.isNotEmpty) throw StorageBusy(StorageBusyReason.dataless, List.of(r.notDownloaded));
@@ -12475,7 +12513,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           } on FileSystemException {
             // Only a leftover; the landing goes on.
           }
-          done.add(_LandedFile(e, name, target));
+          done.add(_LandedFile(e, name, target, ContentIdentity(await e.length(), _hashName.firstMatch(name)!.group(1)!)));
         } else if (r.stillChanging.contains(target.path)) {
           throw FileSystemException('$name is still changing in the page folder', target.path);
         } else {
@@ -12486,7 +12524,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       final tmp = File('${target.path}.landing.tmp');
       if (await _holdsContent(e, name, target)) {
         await _removeLandingTemp(tmp); // left by an earlier try
-        done.add(_LandedFile(e, name, target));
+        done.add(_LandedFile(e, name, target, await ContentIdentity.ofFile(e.path)));
         continue;
       }
       if (await FileSystemEntity.type(target.path, followLinks: false) != FileSystemEntityType.notFound) {
@@ -12513,7 +12551,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         }
         rethrow;
       }
-      done.add(_LandedFile(e, name, target));
+      done.add(_LandedFile(e, name, target, await ContentIdentity.ofFile(e.path)));
     }
   }
 

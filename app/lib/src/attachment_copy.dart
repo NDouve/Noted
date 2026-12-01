@@ -447,6 +447,53 @@ Future<String?> attachmentNameToTake(File f, String raw, [AttachmentCopy? r]) as
   return _hashName.firstMatch(raw) != null ? raw : null;
 }
 
+/// What [copyHeldSync] found at a path.
+enum CopyHeld {
+  /// A regular file with the expected identity.
+  held,
+
+  /// A cloud placeholder: not read, the caller asks for it.
+  notDownloaded,
+
+  /// Something else is there: another kind of entry, other length or content.
+  changed,
+
+  /// Missing, or it could not be read.
+  unreadable,
+}
+
+/// Whether the copy at [path] holds [identity] right now: for a check that must
+/// not await anything (a `stillRedundant` callback). It never throws and never
+/// hydrates a placeholder. Order: the placeholder first (a stub's path may be
+/// absent), then the entry (links are not followed), then the length (a changed
+/// size is refused without hashing), then the hash.
+CopyHeld copyHeldSync(
+  String path,
+  ContentIdentity identity, {
+  required bool Function(String) isPlaceholder,
+}) {
+  try {
+    if (isPlaceholder(path)) return CopyHeld.notDownloaded;
+    final type = FileSystemEntity.typeSync(path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return CopyHeld.unreadable;
+    if (type != FileSystemEntityType.file) return CopyHeld.changed;
+    if (File(path).lengthSync() != identity.length) return CopyHeld.changed;
+    try {
+      return ContentIdentity.ofFileSync(path) == identity ? CopyHeld.held : CopyHeld.changed;
+    } on StorageBusy catch (e) {
+      return _isDataless(e) ? CopyHeld.notDownloaded : CopyHeld.unreadable;
+    }
+  } on Object {
+    return CopyHeld.unreadable;
+  }
+}
+
+bool _placeholderByState(String path) => placeholderState(path) == PlaceholderState.placeholder;
+
+/// Runs just before the final check of a duplicate leftover's delete. For tests.
+@visibleForTesting
+Future<void> Function(String path)? attachmentLeftoverBeforeFinalCheckHook;
+
 // `<name>.<micros>-<n>.tmp`: the unique temporary and set-aside names.
 final RegExp _uniqueTmp = RegExp(r'^(.+)\.\d+-\d+\.tmp$');
 
@@ -457,7 +504,11 @@ final RegExp _uniqueTmp = RegExp(r'^(.+)\.\d+-\d+\.tmp$');
 /// [deleteFileIfMatches] or [replaceIfUnchanged] set aside and never finished
 /// with (a crash) are put back first, never over anything: [sweepAsideFiles]
 /// does that, and PageStore.scan does not look inside attachments folders.
-Future<void> sweepAttachmentLeftovers(Directory dir, AttachmentCopy r) async {
+Future<void> sweepAttachmentLeftovers(
+  Directory dir,
+  AttachmentCopy r, {
+  bool Function(String)? isPlaceholder,
+}) async {
   final sep = Platform.pathSeparator;
   if (await dir.exists()) {
     try {
@@ -499,9 +550,13 @@ Future<void> sweepAttachmentLeftovers(Directory dir, AttachmentCopy r) async {
             await sameContent(f, File(target))) {
           // A duplicate of what is there: deleted only while it still holds
           // what the target holds.
+          // The target is checked again, synchronously, right before the unlink.
+          final id = await ContentIdentity.ofFile(target);
           final del = await deleteFileIfMatches(
             f.path,
-            identity: await ContentIdentity.ofFile(target),
+            identity: id,
+            beforeFinalCheck: attachmentLeftoverBeforeFinalCheckHook,
+            stillRedundant: () => copyHeldSync(target, id, isPlaceholder: isPlaceholder ?? _placeholderByState) == CopyHeld.held,
           );
           if (del.deleted || del.outcome == DeleteOutcome.absent) continue;
         }
