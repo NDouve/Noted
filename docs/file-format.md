@@ -13,7 +13,7 @@ or the files the AI integration keeps. Only two fields of `binders.json` are cov
 
 Source: `packages/noted_core` (`model/page.dart`, `format/page_format.dart`,
 `attachments/attachments.dart`, `binder/binder.dart`, `binder/binder_store.dart`,
-`merge/conflict_copy.dart`, `storage/page_store.dart`) and
+`merge/conflict_copy.dart`, `format/conflict_names.dart`, `storage/page_store.dart`) and
 `packages/boxes/attachments` (`attachment_ref.dart`).
 
 ## Contents
@@ -101,7 +101,7 @@ The top-level `noted` object. Required to be readable: `format` (integer) and
 | `background` | string | `"dots"`, `"graph"` or `"ruled"`. Absent means plain. A missing value, a non-string or an unknown name reads as plain; the stored value is kept as written until the user picks a background. Choosing plain removes the key. |
 | `attachments` | string | `"folder"` or `"embedded"`: where this page stores images and files (section 5). Absent or unknown means follow the parent page, then the binder, then `"folder"`. |
 | `boxTypes` | object | `{"<type id>": true\|false}`. `false` means the box type is not allowed on this page: its boxes are shown from their snapshot, read-only, and nothing is deleted. Absent types inherit; non-boolean values read as absent and are kept as written. |
-| `ai` | string | Per-page AI access setting (`"open"`, `"privileged"`, `"guarded"`; the older `"page"`, `"off"` and `"box"` are still read). Listed here because it lives in the header; the AI files themselves are not described here. |
+| `ai` | string | Per-page AI access setting (`"open"`, `"privileged"`, `"guarded"`; the older `"page"`, `"off"` and `"box"` are still read). |
 
 Header fields beyond these are kept in file order and written back unchanged.
 
@@ -235,7 +235,7 @@ string) is treated as a missing file: the box shows it as not found, and the
 app never reads, opens, copies or deletes anything for it.
 
 If the file has not arrived yet (for example the sync client has not
-delivered it), the box shows a waiting state until it appears.
+delivered it), the box shows "Still syncing" until it appears; a file the storage holds but hasn't downloaded shows "Downloading…" or "Can't download" with Retry (0196).
 
 ### Embedded mode
 
@@ -318,14 +318,14 @@ When a sync client keeps both versions of a page file edited on two machines,
 it saves the second as a copy with a suffix before the extension. OneDrive
 appends a hyphen and the computer name, and a number if that name is taken:
 `<stem>-<COMPUTERNAME>.canvas`, `<stem>-<COMPUTERNAME>-1.canvas`. This naming
-is not verified against other providers, so Noted accepts a wider shape. Noted's
+is not verified (0171). Noted also accepts ` (<n>)` (Drive for desktop), ` (conflicted copy [<words> ]<yyyy-mm-dd> <hhmmss>)` (Nextcloud), `_conflict-<yyyymmdd>-<hhmmss>` (older ownCloud) and ` <n>` (Finder-style), in any combination (`format/conflict_names.dart`). Noted's
 own copies use the same shape: `<id>-conflict-<hex>`, `<id>-recovered-<hex>`,
-`<id>-undo-<hex>` and, from the MCP server, `<id>-NOTED-MCP-<hex>`.
+`<id>-undo-<hex>`, `<id>-icloud-<hash>` (an iCloud version, 0194) and, from the MCP server, `<id>-NOTED-MCP-<hex>`.
 
 A file `<stem>-<suffix>.canvas` is treated as a conflict copy of
 `<stem>.canvas` when all of these hold:
 
-- the stem has a hyphen, and the text after it (taken from any hyphen in the
+- the name ends, before `.canvas`, in one or more of the suffixes above (every combination is tried, shortest stem first); for a hyphen suffix, the text after the hyphen (taken from any hyphen in the
   stem, shortest stem first) consists of letters, digits, `_` and `-`, starting
   with a letter or digit (page ids and computer names can both contain
   hyphens, so every hyphen is tried);
@@ -344,7 +344,7 @@ once the merged original has been written and read back correctly. With no
 common base, what each side did is derived from revisions. For a box on both
 sides:
 
-- identical text, or equal `rev`: the original is kept;
+- equal `rev` and equal content (type, `v`, `data` text and snapshot; 0199): the original is kept; an equal `rev` with other content is a conflict;
 - the copy's `baseRev` equals the original's `rev`: the copy edited it
   further, so the copy's box is taken;
 - the original's `baseRev` equals the copy's `rev`: the original is newer and
@@ -433,7 +433,7 @@ if either side has it.
   as the default (or, for `ai`, as the strictest value) and are kept as
   written until the user changes them.
 - **Atomic writes.** Pages and binder files are written to a temporary file
-  and then renamed; a half-written file is never left in place of a page.
+  and then published without replacing (a hard link; on Android a no-replace rename, 0193); a file being replaced is first set aside and compared (section 6). A half-written file is never left in place of a page.
 
 ## 9. The binder list (`binders.json`)
 

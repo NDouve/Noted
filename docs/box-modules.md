@@ -36,7 +36,7 @@ packages/boxes/template/
   lib/noted_box_template.dart     exports
   lib/src/sticky_label_codec.dart the data side
   lib/src/sticky_label_module.dart the widgets
-  test/                           codec, page format and canvas tests
+  test/                           codec, page format, export and canvas tests
   README.md
 ```
 
@@ -148,7 +148,7 @@ module knows is shown from its snapshot and not rewritten.
   secrets or anything the user would not want visible without your module.
 - **AI exposure is explicit.** `aiExposure` has no default. Return `AiText` for
   ordinary content, `AiPlaceholder` when the AI should know a box exists but not
-  what is in it, and `AiHidden` for nothing at all. The MCP server doesn't call it today.
+  what is in it, and `AiHidden` for nothing at all. Nothing calls it yet: the MCP server renders boxes itself.
 - **Encrypted content (invariant 3).** Encrypted content exists as plaintext only
   in the on-screen editor state of an unlocked box. It must never reach the
   page model, disk, autosave, a persistent undo history, search indexes, logs,

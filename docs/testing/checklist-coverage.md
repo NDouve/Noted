@@ -1,6 +1,6 @@
 # Hands-on checklist: automated coverage
 
-The hands-on checklist (steps 1 to 206, plus the new search and binder-from-template entries S1 to S5 and T1) is automated as far as a test can check it without human eyes, real hardware, the OS shell, a second machine or OneDrive. The tests drive the real `NotedApp` on a real Windows window with Flutter's `integration_test`.
+The hands-on checklist (steps 1 to 206, plus the search and binder-from-template entries S1 to S5 and T1; the shell, context-menu, link, page-settings, import and AI tests M1–M8, C1–C3, L1–L4, P1, I1 and AI1–AI6 have no checklist step) is automated as far as a test can check it without human eyes, real hardware, the OS shell, a second machine or OneDrive. The tests drive the real `NotedApp` on a real Windows window with Flutter's `integration_test`.
 
 ## How to run
 
@@ -8,12 +8,12 @@ From `app/`:
 
     flutter test integration_test -d windows
 
-This builds the Windows app, starts it and runs every `*_test.dart` in `integration_test/`: `checklist_test.dart` (all suites, one entry point), `link_log_test.dart` and `link_replaced_test.dart`. To run one test, add `--plain-name "step 112-116"`. Plain `flutter test` in `app/` only runs `app/test/` and does not touch `integration_test/`.
+This builds the Windows app, starts it and runs every `*_test.dart` in `integration_test/`: `checklist_test.dart` (all suites, one entry point), `link_log_test.dart`, `link_replaced_test.dart` and `android/first_launch_save_test.dart` (for the Android emulator job in CI). To run one test, add `--plain-name "step 112-116"`. Plain `flutter test` in `app/` only runs `app/test/` and does not touch `integration_test/`.
 
 Files:
 
 - `app/integration_test/checklist_test.dart`: the entry point.
-- `app/integration_test/suites/*.dart`: `page_tree_suite`, `folders_binders_suite`, `notes_suite`, `templates_suite`, `canvas_suite`, `search_suite`, `ai_suite`.
+- `app/integration_test/suites/*.dart`: `page_tree_suite`, `folders_binders_suite`, `notes_suite`, `templates_suite`, `canvas_suite`, `search_suite`, `shell_suite`, `ai_suite`, `import_suite`.
 - `app/integration_test/support/harness.dart`: the sandbox and session helpers. `note_helpers.dart`: putting content on a page and driving a note editor.
 - `app/integration_test/step_map.json`: the machine-readable map from test name to step numbers.
 - `app/integration_test/support/semantics_guard.dart`: see "Semantics flake". `perf_benchmark.dart` and `perf_driver.dart`: see "Performance benchmark" (not part of the checklist run).
@@ -121,7 +121,7 @@ At the start of every test `Env.assertIsolated` checks that the resolved pages, 
 | 77 | Enter creates page with same content | superseded by 0084 | step 074, 076-078, 081, 178 | Page created on choosing the template |
 | 78 | New subpage from template | automated | step 074, 076-078, 081, 178 | |
 | 79 | Binder Save as template, app-wide | automated | step 075, 079, 080 | |
-| 80 | New binder from template, empty folder | superseded by the post-0084 binder-from-template change | T1; step 075, 079, 080 | Now created in the default binder folder, named after the template; model-level check of color and pages |
+| 80 | New binder from template, empty folder | superseded by 0087 | T1; step 075, 079, 080 | Now created in the default binder folder, named after the template; model-level check of color and pages |
 | 81 | Delete template in picker | automated | step 074, 076-078, 081, 178 | |
 | 82 | Two-finger scroll pans | manual only | | Touchpad hardware |
 | 83 | Pinch zooms | manual only | | Touchpad hardware |
@@ -253,7 +253,7 @@ At the start of every test `Env.assertIsolated` checks that the resolved pages, 
 | S3 | Search all pages: results grouped by page | automated | S3-S5 | New (search) |
 | S4 | Clicking a result opens the page with find pre-filled | automated | S3-S5 | New (search) |
 | S5 | NOT SEARCHED lists an unavailable binder | automated | S3-S5 | New (search) |
-| T1 | New binder from template: no picker, named after the template, "Name 2", cover title focused | automated | T1 | New (binder from template, after 0084) |
+| T1 | New binder from template: no picker, named after the template, "Name 2", cover title focused | automated | T1 | 0087 |
 
 ## Step 143: the row handle
 

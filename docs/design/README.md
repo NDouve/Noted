@@ -45,7 +45,7 @@ Line icons, 2px stroke, rounded caps and joins, drawn at `icon` (18px) inside a 
 
 ## Page backgrounds
 
-Each page can draw one background on `bg-canvas`, chosen per page and saved in page and binder templates: **Plain** (default), **Dots** (`paper-dot`), **Graph** (square grid in `paper-line`), and **Ruled** (horizontal `paper-line` rules with a `paper-margin` rule). The pitch is `paper-pitch` (20px) at 100% zoom and scales with zoom. Backgrounds are decoration: they never reach snapshots, exports for AI, or the text snapshot.
+Each page draws one background on `bg-canvas`: Plain (default), Dots, Graph or Ruled. See PageBackground.
 
 ## Mapping to Flutter
 
@@ -53,7 +53,7 @@ Build one `ThemeData` per theme from these tokens. `ColorScheme`: `primary` = `a
 
 ## Components
 
-Toolbar, SidebarRow, BoxFrame, Menu, Button and PageBackground: each has guidelines and a live preview in this system. The toolbar is built from registry commands, so its contents grow as commands are added; the styling here covers any command.
+Toolbar, SidebarRow, BoxFrame, Menu, Button and PageBackground: each has guidelines and a live preview in this system.
 
 ### Folder wait note
 

@@ -15,10 +15,10 @@ The AI box is a note box plus a header strip and a mark on text an AI wrote. Chr
 28 px tall, `space-2` side padding, above the note. Left to right:
 
 1. The **AI** badge: `label` type in `text-muted` on `surface-hover`, `radius-sm`.
-2. The **connections indicator** (right side): a link icon and "No chats", "1 chat", "N chats" (expired codes are not counted), in `small` `text-muted`. It opens the connections panel. When the store can't be read it shows an alert icon and "Connections unavailable". Below 260 px it keeps only the icon.
+2. The **connections indicator** (right side): a link icon and "No chats", "1 chat", "N chats" (expired and revoked codes are not counted), in `small` `text-muted`. It opens the connections panel. When the store can't be read it shows an alert icon and "Connections unavailable".
 3. **Connect a chat**: a compact text button (24 px high) with an add-link icon. It is absent in a view that can't edit (a read-only page) and off when AI connections aren't available (a tooltip says why). Revoking, the Writer permission and the two switches stay usable on a read-only page: they change the local code store, not the page.
 
-All icons are `text-muted`, not `text`.
+Below 260 px the indicator and Connect a chat keep only their icons. The badge and indicator are `text-muted`; Connect a chat is a ghost button in `text`.
 
 ## Connect a chat
 

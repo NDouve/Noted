@@ -64,7 +64,7 @@ When the maintainer says **curate**, update `docs/decisions.md` and nothing else
 - links in notes (Ctrl+K)
 - binders without passwords
 - templates
-- file-based sync with per-box conflicts (OneDrive conflict copies)
+- file-based sync with per-box conflicts (every in-scope cloud's conflict copies)
 - the recovery store
 - dark mode and the design system in `docs/design`
 - the command registry and two built-in toolbar layouts (Tabs and Contextual), switchable in settings
