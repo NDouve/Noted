@@ -467,6 +467,12 @@ class _Sim {
     _add(id, 'end #$id ${_clock.elapsedMilliseconds}ms ${error == null ? 'ok' : 'failed'}${temp == null ? '' : _markersOf(temp)}');
   }
 
+  /// Under tracing, the notebook says how each save was queued: noted in the trail.
+  void traceSaves() {
+    if (!_traceTrail) return;
+    Notebook.saveTraceForTest = (m) => _add(++_noteId, '#$_noteId ${_clock.elapsedMilliseconds}ms $phase $m');
+  }
+
   // The page temps being written (by note id), under tracing: at the end of the
   // write the bytes are read for the durable markers of their page.
   final Map<int, String> _tempWrites = {};
@@ -819,6 +825,7 @@ class _Sim {
     f = await w.picked();
     _wrap();
     nb = _notebook(f);
+    traceSaves();
     channelHooks();
     _launched = true;
     await nb.load();

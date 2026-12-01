@@ -10560,6 +10560,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     _saveTimer = _spawnOutside(() => Timer(saveDelay, () => unawaited(flush())));
   }
 
+  /// A test seam (tracing only): told, for each save, how it was queued and
+  /// whether it ran for the open page.
+  @visibleForTesting
+  static void Function(String)? saveTraceForTest;
+
   // Saves run one after another, so an older version never lands last. The
   // job never throws: how it ended is the result. [seq] is the snapshot of the
   // page's session the save is for.
@@ -10587,8 +10592,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       }
       queuedOver = (text: text);
     }
+    String? by;
+    if (saveTraceForTest != null) {
+      by = [
+        for (final l in StackTrace.current.toString().split('\n'))
+          if (l.contains('notebook.dart') && !l.contains('_enqueueSave')) l.trim(),
+      ].take(4).join(' < ');
+    }
     return _afterSaves(
-      () => _saveNow(page, seq, session, wantIdentity: wantIdentity, queuedOver: queuedOver),
+      () => _saveNow(page, seq, session, wantIdentity: wantIdentity, queuedOver: queuedOver, queuedBy: by),
       what: 'save of page ${page.id}',
       pages: {page.id},
     );
@@ -10602,6 +10614,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     SaveSession? session, {
     bool wantIdentity = false,
     ({String? text})? queuedOver,
+    String? queuedBy,
   }) async {
     // A snapshot a Discard threw away is never published.
     if (session != null && seq < session.floor) return const SaveResult(SaveEnd.skipped);
@@ -10674,6 +10687,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         }
         // A Discard that came since this save began: nothing more is published.
         if (session != null && savedSeq < session.floor) return const SaveResult(SaveEnd.skipped);
+        saveTraceForTest?.call(
+          'save of page ${page.id}: ${isOpen ? 'open' : 'NOT OPEN'}, session ${session == null ? 'none' : session.seq}, '
+          'page${identical(toSave, _current?.page) ? '=' : '!='}screen, queued by $queuedBy',
+        );
         // A page that is not the open one (its page closed while the save waited)
         // is only written over the file text it was queued against: a file that
         // moved on since is refused and kept in recovery, not overwritten.
@@ -15174,6 +15191,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (identical(c.page, snapshot)) {
         _base = merged;
         c.applyExternal(merged, save: false);
+        // A save queued for the snapshot would put it over the merge it is older than.
+        if (identical(_pendingSave, snapshot)) _pendingSave = merged;
         _metas[id] = merged.meta;
         _setConflict(id, hasConflicts(merged));
       } else {
