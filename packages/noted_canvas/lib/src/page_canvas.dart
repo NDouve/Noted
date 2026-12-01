@@ -1001,8 +1001,14 @@ class PageCanvasState extends State<PageCanvas>
         ? e.buttons & kPrimaryButton != 0
         : e.buttons & kMiddleMouseButton == 0;
     if (!usable) return;
+    // The mark comes first: a tool's start can already change the page (the
+    // eraser's first erase), and its undo step is built from what it saw then.
+    _c.beginToolMark();
     final session = tool.start(this, _toolPointer(e));
-    if (session == null) return;
+    if (session == null) {
+      _c.abandonToolMark();
+      return;
+    }
     _c.beginToolSession();
     _inkSerial++;
     _session = session;

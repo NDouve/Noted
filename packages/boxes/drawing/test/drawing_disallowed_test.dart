@@ -121,9 +121,11 @@ void main() {
     expect(c.canUndo, isFalse);
     // The same drag on an allowed page erases.
     allow();
+    c.beginToolMark(); // as the canvas does before a tool starts
     final s2 = drawing.eraser.start(ctx, _at(250, 100))!;
     s2.update(_at(250, 300));
     s2.end();
+    c.endToolSession();
     expect(bytes(), isNot(before));
   });
 

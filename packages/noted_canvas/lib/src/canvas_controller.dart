@@ -52,7 +52,15 @@ class CanvasController extends ChangeNotifier {
   /// Called after every change to the page model, for autosave.
   final void Function(NotedPage page)? onChanged;
 
+  /// Called when undo or redo ([redo]) was refused because an outside change
+  /// altered what the step would have put back. The app shows a notice.
+  void Function(bool redo)? onHistoryRefused;
+
   final PageHistory _history = PageHistory();
+  // Marks for steps recorded after their "before" was captured: the open
+  // gesture's, and the open tool session's (the earliest, if nested).
+  int? _gestureMark;
+  int? _toolMark;
   NotedPage _page;
   String? _selectedId;
   final List<String> _multi = [];
@@ -109,9 +117,25 @@ class CanvasController extends ChangeNotifier {
       _autofocusId = null;
       _gestureId = null;
       _gestureStart = null;
+      _closeGestureMark();
+      _closeToolMark(); // _toolSessions is left as it is
       _multi.clear();
     }
     _notify();
+  }
+
+  void _closeGestureMark() {
+    final m = _gestureMark;
+    if (m == null) return;
+    _gestureMark = null;
+    _history.closeMark(m);
+  }
+
+  void _closeToolMark() {
+    final m = _toolMark;
+    if (m == null) return;
+    _toolMark = null;
+    _history.closeMark(m);
   }
 
   /// The box with the selection frame.
@@ -306,6 +330,8 @@ class CanvasController extends ChangeNotifier {
     // A disallowed box can be selected for Delete only (0166): never moved
     // or resized.
     if (box is! BoxRecord || _disallowed.contains(box.typeId)) return;
+    _closeGestureMark();
+    _gestureMark = _history.openMark();
     _gestureId = id;
     _gestureStart = box.bounds;
     _gestureStartFixed = box.fixedHeight;
@@ -334,10 +360,12 @@ class CanvasController extends ChangeNotifier {
     final start = _gestureStart!;
     final startFixed = _gestureStartFixed;
     final fixes = _gestureFixesHeight;
+    final mark = _gestureMark;
     _gestureId = null;
     _gestureStart = null;
     final box = _page.node(id);
     if (box is! BoxRecord) {
+      _closeGestureMark();
       _notify();
       return;
     }
@@ -350,13 +378,18 @@ class CanvasController extends ChangeNotifier {
       if (next.landed != null) {
         // The first move or resize places a landed box: the marker goes in
         // the same undo step.
-        _history.record(PageChange.group([change, PageChange.landed(id, next.landed)]));
+        _history.record(
+          PageChange.group([change, PageChange.landed(id, next.landed)], independent: true),
+          since: mark,
+        );
         next = next.withoutLanded();
       } else {
-        _history.record(change);
+        _history.record(change, since: mark);
       }
+      _closeGestureMark();
       _set(_page.replaceNode(next));
     } else {
+      _closeGestureMark();
       _notify();
     }
   }
@@ -457,15 +490,37 @@ class CanvasController extends ChangeNotifier {
       page = page.replaceNode(commitBox(box, codec, data, device: deviceName, at: _stampTime));
     });
     if (before.isEmpty) return 0;
-    _history.record(before.length == 1 ? before.single : PageChange.group(before));
+    _history.record(
+      before.length == 1
+          ? before.single
+          : PageChange.group(before, independent: true),
+    );
     _set(page);
     return before.length;
   }
 
   /// Records a change that has already been applied, for example several
   /// erasures made during one eraser drag, kept as one undo step.
+  ///
+  /// Inside a tool session the change's "before" was captured earlier, so it
+  /// is recorded stale if an outside change altered what it expects since the
+  /// session began.
   void recordChange(PageChange change) {
-    if (!_readOnly) _history.record(change);
+    if (!_readOnly) _history.record(change, since: _toolMark);
+  }
+
+  /// A tool is about to start (host only: the canvas calls it before
+  /// `Tool.start`, whose first action can already change the page). Takes the
+  /// tool session's mark, keeping the earliest if one is open.
+  void beginToolMark() {
+    if (_readOnly || _disposed) return;
+    _toolMark ??= _history.openMark();
+  }
+
+  /// `Tool.start` returned no session (host only): closes the mark unless
+  /// another session is running.
+  void abandonToolMark() {
+    if (_toolSessions == 0) _closeToolMark();
   }
 
   /// A tool session started or ended. While one is running, page bounds
@@ -479,6 +534,7 @@ class CanvasController extends ChangeNotifier {
 
   void endToolSession() {
     if (_toolSessions > 0) _toolSessions--;
+    if (_toolSessions == 0) _closeToolMark();
     _notify();
   }
 
@@ -498,10 +554,21 @@ class CanvasController extends ChangeNotifier {
   /// Undo puts the box back as it is now, or as [undoTo] if given: a tool
   /// that emptied a box before deleting it passes the box as it was before,
   /// so one undo restores it whole.
+  ///
+  /// [undoTo] was captured earlier, inside the open tool session, so the step
+  /// is recorded stale if an outside change altered the box since the session
+  /// began. Only a tool session passes it.
   void delete(String id, {BoxRecord? undoTo}) {
     if (!canDelete(id)) return;
+    assert(
+      undoTo == null || _toolMark != null,
+      'delete(undoTo:) is for a tool session',
+    );
     final box = _page.node(id)! as BoxRecord;
-    _history.record(PageChange.removed(undoTo ?? box, _page.indexOf(id)));
+    _history.record(
+      PageChange.removed(undoTo ?? box, _page.indexOf(id)),
+      since: undoTo == null ? null : _toolMark,
+    );
     if (_selectedId == id) _selectedId = null;
     if (_editingId == id) _editingId = null;
     _set(_page.removeNode(id));
@@ -509,14 +576,27 @@ class CanvasController extends ChangeNotifier {
 
   void undo() {
     if (_readOnly) return;
-    final next = _history.undo(_page, modules.codecs, blockedTypes: _disallowed);
-    if (next != null) _set(next);
+    _applyStep(
+      _history.undo(_page, modules.codecs, blockedTypes: _disallowed),
+      redo: false,
+    );
   }
 
   void redo() {
     if (_readOnly) return;
-    final next = _history.redo(_page, modules.codecs, blockedTypes: _disallowed);
-    if (next != null) _set(next);
+    _applyStep(
+      _history.redo(_page, modules.codecs, blockedTypes: _disallowed),
+      redo: true,
+    );
+  }
+
+  void _applyStep(HistoryStep step, {required bool redo}) {
+    final next = step.page;
+    if (next != null) {
+      _set(next);
+    } else if (step.isChangedElsewhere) {
+      onHistoryRefused?.call(redo);
+    }
   }
 
   /// Chooses the page background. One undo step; ignored on a read-only
@@ -534,11 +614,24 @@ class CanvasController extends ChangeNotifier {
     if (!_readOnly) _set(_page.withMeta(meta));
   }
 
+  /// Replaces the page header with one read back from disk, which can carry
+  /// another device's change (a closed-page header write). Steps that expect
+  /// what it changed become stale for undo and redo. For the page's own
+  /// header edits use [updateMeta].
+  void applyExternalMeta(PageMeta meta) {
+    if (_disposed) return;
+    final next = _page.withMeta(meta);
+    _history.changedElsewhere(_page, next);
+    if (!_readOnly) _set(next);
+  }
+
   /// Replaces the whole page with the result of merging a change made by
-  /// someone else (0020). Not recorded for undo. [save] says whether the
+  /// someone else (0020). Not recorded for undo; steps that expect what it
+  /// changed become stale. [save] says whether the
   /// merged page differs from what is on disk and must be written.
   void applyExternal(NotedPage page, {bool save = true}) {
     if (_disposed) return;
+    _history.changedElsewhere(_page, page);
     _page = page;
     if (_selectedId != null && _page.node(_selectedId!) == null) {
       _selectedId = null;
@@ -696,6 +789,9 @@ class CanvasController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _gestureMark = null;
+    _toolMark = null;
+    _history.dropMarks();
     editorFocusHold.dispose();
 
     super.dispose();
