@@ -488,6 +488,36 @@ void main() {
       await expectMerged(a, [e, b]);
     });
 
+    test('a save queued after the merge for the pending edit does not put the older snapshot over it once the page has closed', () async {
+      await start(leaveSaveLimit: const Duration(milliseconds: 300));
+      final next = await nb.createPage();
+      await nb.open(id);
+      final a = originalArrives();
+      final e = type('E'); // pending: the snapshot the merge is made over
+      await nb.checkFile(copyPath()).timeout(within);
+      expect(nb.pageFileForTest(id), originalPath());
+      // A save of what is pending is held in its look at the file; the leave's
+      // save waits behind it and times out, and the page closes.
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      var fired = false;
+      nb.syncHook = (point, _) async {
+        if (point != 'check-start' || fired) return;
+        fired = true;
+        reached.complete();
+        await gate.future;
+      };
+      unawaited(nb.flush());
+      await reached.future.timeout(within);
+      await nb.open(next).timeout(within);
+      expect(nb.currentId, next, reason: 'the page closed while the save was held');
+      nb.syncHook = null;
+      gate.complete();
+      await nb.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(ids(read(originalPath())), containsAll({baseBox.id, a.id, e.id}));
+    });
+
     test('the page left at that seam: nothing is re-pointed, and the copy merges closed later', () async {
       await start(leaveSaveLimit: const Duration(milliseconds: 300));
       final a = originalArrives();

@@ -406,10 +406,14 @@ class _Sim {
         : tag != life
         ? 'ZOMBIE(life $tag, now $life)'
         : 'app(life $tag)';
+    final traced = _traceTrail && !refused && (op == 'ffiPublished' || op == 'ffiRestore') && _pageKey(path) != null;
     final line =
-        '#$id ${_clock.elapsedMilliseconds}ms $phase $who $op ${_show(path)}${to == null ? '' : ' -> ${_show(to)}'}${refused ? ' (refused)' : ''}';
+        '#$id ${_clock.elapsedMilliseconds}ms $phase $who $op ${_show(path)}${to == null ? '' : ' -> ${_show(to)}'}${refused ? ' (refused)' : ''}${traced ? _markersOf(path) : ''}';
     _add(id, line);
     if (track && !refused) inflight[id] = line;
+    if (_traceTrail && track && !refused && (op == 'write' || op == 'writeSync') && _pageTemp.hasMatch(_base(path))) {
+      _tempWrites[id] = path;
+    }
     final app = by == null && Zone.current[#exempt] != true && tag != null;
     // The publish's frames are taken at the attempt: its landing is noted after
     // an await, which drops them.
@@ -459,7 +463,58 @@ class _Sim {
 
   void ended(int id, [Object? error]) {
     if (inflight.remove(id) == null) return;
-    _add(id, 'end #$id ${_clock.elapsedMilliseconds}ms ${error == null ? 'ok' : 'failed'}');
+    final temp = _tempWrites.remove(id);
+    _add(id, 'end #$id ${_clock.elapsedMilliseconds}ms ${error == null ? 'ok' : 'failed'}${temp == null ? '' : _markersOf(temp)}');
+  }
+
+  /// Under tracing, the notebook says how each save was queued: noted in the trail.
+  void traceSaves() {
+    if (!_traceTrail) return;
+    Notebook.saveTraceForTest = (m) => _add(++_noteId, '#$_noteId ${_clock.elapsedMilliseconds}ms $phase $m');
+  }
+
+  // The page temps being written (by note id), under tracing: at the end of the
+  // write the bytes are read for the durable markers of their page.
+  final Map<int, String> _tempWrites = {};
+  static final RegExp _pageTemp = RegExp(r'^[0-9a-f]{16}.canvas..*.tmp$');
+
+  /// Under tracing: `  markers: <✗ the durable markers of the page [path] holds
+  /// no longer ...>` for the bytes in [path] now (a page temp just written, or the
+  /// page file just published), to see which write first lacks a marker.
+  String _markersOf(String path) {
+    final key = _base(path).split('.').first;
+    final String text;
+    try {
+      text = untraced(() => File(path).readAsStringSync());
+    } on Object catch (e) {
+      return ' markers: unread (${e.runtimeType})';
+    }
+    final lacks = <String>[];
+    var has = 0;
+    for (final m in durable.keys.toList()..sort()) {
+      if (!(durable[m] ?? '').contains(key)) continue;
+      if (text.contains(m)) {
+        has++;
+      } else {
+        lacks.add(m);
+      }
+    }
+    // The open page on screen, when it is this page: what the next save of it holds.
+    var screen = '';
+    try {
+      final c = nb.current;
+      if (c != null && c.page.id == key) {
+        final onScreen = writePage(c.page);
+        final out = [
+          for (final m in durable.keys.toList()..sort())
+            if ((durable[m] ?? '').contains(key) && !onScreen.contains(m)) m,
+        ];
+        screen = '; screen ${out.isEmpty ? 'holds all' : 'LACKS ${out.join(' ')}'}';
+      }
+    } on Object {
+      // The notebook is being replaced: nothing to say of the screen.
+    }
+    return ' markers: $has held${lacks.isEmpty ? '' : ', LACKS ${lacks.join(' ')}'}$screen';
   }
 
   /// The page file the last replace was about (for the copy-gap seam).
@@ -770,6 +825,7 @@ class _Sim {
     f = await w.picked();
     _wrap();
     nb = _notebook(f);
+    traceSaves();
     channelHooks();
     _launched = true;
     await nb.load();
@@ -2302,6 +2358,14 @@ class _Sim {
       }
       await Future<void>.delayed(const Duration(milliseconds: 150));
     }
+    if (_traceTrail) {
+      // A copy that is still there after the rounds: what the app holds for its page.
+      for (final e in w.drive.listSync()) {
+        final m = RegExp(r'^([0-9a-f]{16})-icloud-[0-9a-f]+\.canvas$').firstMatch(_base(e.path));
+        if (m == null) continue;
+        log.add('COPY LEFT ${_base(e.path)}: ${untraced(() => nb.stuckStateForTest(m.group(1)!))}');
+      }
+    }
     // After the versions are settled: opening a page earlier would leave it open while a
     // version lands (the rest of the settle is what it always was).
     await settleAttachments();
@@ -2614,6 +2678,7 @@ class _Sim {
     debugAppleMode = null;
     attachmentBeforePublishHook = null;
     Notebook.strayQuiet = const Duration(seconds: 30);
+    Notebook.saveTraceForTest = null;
     await w.dispose();
     if (snapRoot.existsSync()) await deleteTestFolder(snapRoot);
   }

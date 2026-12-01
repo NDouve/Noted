@@ -1565,6 +1565,29 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   @visibleForTesting
   Map<String, bool> get consumedDeletingForTest => {for (final m in _consumedCopies.values) m.gen: m.deleting};
 
+  /// Test seam (diagnostics): what the notebook holds for page [id] that keeps
+  /// its copies and entries waiting: busy state, detached saves, consumed-copy
+  /// marks and the recovery entries. Read-only.
+  @visibleForTesting
+  String stuckStateForTest(String id) {
+    final rec = _recovery;
+    final marks = [
+      for (final m in _consumedCopies.values)
+        if (m.pageId == id)
+          '${m.gen} rounds=${m.rounds} parked=${m.parked} unparked=${m.unparked} deleting=${m.deleting} failed=${m.failed} decideNow=${m.decideNow} since=${m.since}',
+    ];
+    final entries = [
+      if (rec != null)
+        for (final e in rec.indexEntries)
+          if (e.pageId == id)
+            '${e.gen} landed=${rec.isLanded(e.gen)} consumed=${_consumedCopies.containsKey(e.gen)} waiting=${_waitingEntry(rec, e)} hasBase=${e.baseText != null}',
+    ];
+    final open = _current?.page.id == id;
+    return 'busy=${_busy[id]} detached=${_detached[id]} open=$open trouble=${_trouble.pageId == id ? _trouble.kind : 'none'} '
+        'unreadable=${unreadable.where((u) => u.path.contains(id)).map((u) => '${u.path.split(RegExp(r'[\/]')).last}: ${u.reason}').toList()} '
+        'marks=$marks entries=$entries';
+  }
+
   /// Test seam: whether a delete that Undo can still reach holds page [id].
   @visibleForTesting
   bool deleteHoldsForTest(String id) => _deleteHolds(id);
@@ -10560,14 +10583,35 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     _saveTimer = _spawnOutside(() => Timer(saveDelay, () => unawaited(flush())));
   }
 
+  /// A test seam (tracing only): told, for each save, how it was queued and
+  /// whether it ran for the open page.
+  @visibleForTesting
+  static void Function(String)? saveTraceForTest;
+
   // Saves run one after another, so an older version never lands last. The
   // job never throws: how it ended is the result. [seq] is the snapshot of the
   // page's session the save is for.
   Future<SaveResult> _enqueueSave(NotedPage page, int seq, {bool wantIdentity = false}) {
     final s = _session;
     final session = s != null && s.pageId == page.id && !s.ended ? s : null;
+    // The file text known when [page] is queued: the save waits behind others,
+    // and a page that is no longer the open one is written over exactly this.
+    // (The text is null when no file was known: the page then expects no file.)
+    ({String? text})? queuedOver;
+    final loc = _loc[page.id];
+    if (loc != null) {
+      final text = _knownWithPage(_key(_storeOrFolder(loc).pathFor(page.id)), session, page.id);
+      queuedOver = (text: text);
+    }
+    String? by;
+    if (saveTraceForTest != null) {
+      by = [
+        for (final l in StackTrace.current.toString().split('\n'))
+          if (l.contains('notebook.dart') && !l.contains('_enqueueSave')) l.trim(),
+      ].take(4).join(' < ');
+    }
     return _afterSaves(
-      () => _saveNow(page, seq, session, wantIdentity: wantIdentity),
+      () => _saveNow(page, seq, session, wantIdentity: wantIdentity, queuedOver: queuedOver, queuedBy: by),
       what: 'save of page ${page.id}',
       pages: {page.id},
     );
@@ -10575,7 +10619,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   // [wantIdentity]: the result carries the identity of what landed, hashed from
   // the text in hand before the lock (mergeRemote asks).
-  Future<SaveResult> _saveNow(NotedPage page, int seq, SaveSession? session, {bool wantIdentity = false}) async {
+  Future<SaveResult> _saveNow(
+    NotedPage page,
+    int seq,
+    SaveSession? session, {
+    bool wantIdentity = false,
+    ({String? text})? queuedOver,
+    String? queuedBy,
+  }) async {
     // A snapshot a Discard threw away is never published.
     if (session != null && seq < session.floor) return const SaveResult(SaveEnd.skipped);
     // The open page's place may be gone or locked: nothing can be written, so
@@ -10587,13 +10638,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (loc == null) {
       return session == null
           ? const SaveResult(SaveEnd.skipped)
-          : await _saveFailed(_standalone, store, page, seq, session, reason: 'its folder is not available', folderGone: true);
+          : await _saveFailed(_standalone, store, page, seq, session, reason: 'its folder is not available', folderGone: true, baseText: queuedOver);
     }
     final st = _storeOrFolder(loc);
     if (_loc[page.id] == null || _isLocked(loc)) {
       return session == null
           ? const SaveResult(SaveEnd.skipped)
-          : await _saveFailed(loc, st, page, seq, session, reason: 'its folder is not available', folderGone: true);
+          : await _saveFailed(loc, st, page, seq, session, reason: 'its folder is not available', folderGone: true, baseText: queuedOver);
     }
     var toSave = page;
     var savedSeq = seq;
@@ -10602,7 +10653,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // snapshot is paired with. [_known] moves on across the awaits below (a
     // check taking in a newer file, or its removal), and a base newer than its
     // page would let a replay read what the snapshot lacks as deleted.
-    ({String? text})? snapshotBase;
+    ({String? text})? snapshotBase = queuedOver;
     try {
       final path = st.pathFor(page.id);
       final key = _key(path);
@@ -10614,7 +10665,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           final r = await _saveFailed(loc, st, toSave, savedSeq, session, reason: 'the page file keeps changing', baseText: snapshotBase);
           return SaveResult(r.end, r.keep, null, true);
         }
-        final isOpen = session != null && identical(session, _session) && _current?.page.id == page.id;
+        var isOpen = session != null && identical(session, _session) && _current?.page.id == page.id;
         if (isOpen) {
           // Merge what someone else wrote since the last look first, so this
           // save doesn't overwrite it. A replacement this app can't read is
@@ -10629,14 +10680,37 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           }
           final c = _current;
           if (c != null && c.page.id == page.id && identical(session, _session)) {
+            // The text known for the file may be ahead of the screen (a write of
+            // the file that did not go through it): the page is merged with it
+            // now, or the compare-and-swap below, which expects that text, would
+            // put the older page over it.
+            _absorbKnown(key, c);
             toSave = c.page;
             savedSeq = session.seq;
+            // What the merge above made pending is this very save: not published
+            // again by the autosave.
+            if (identical(_pendingSave, toSave)) {
+              _pendingSave = null;
+              _saveTimer?.cancel();
+              _saveTimer = null;
+            }
+          } else {
+            // The page closed while the file was looked at: this save is now of a
+            // page that is not open, written over what it was queued against.
+            isOpen = false;
           }
         }
         // A Discard that came since this save began: nothing more is published.
         if (session != null && savedSeq < session.floor) return const SaveResult(SaveEnd.skipped);
-        final known = _known[key];
-        snapshotBase = (text: known);
+        saveTraceForTest?.call(
+          'save of page ${page.id}: ${isOpen ? 'open' : 'NOT OPEN'}, session ${session == null ? 'none' : session.seq}, '
+          'page${identical(toSave, _current?.page) ? '=' : '!='}screen, queued by $queuedBy',
+        );
+        // A page that is not the open one (its page closed while the save waited)
+        // is only written over the file text it was queued against: a file that
+        // moved on since is refused and kept in recovery, not overwritten.
+        final known = !isOpen && queuedOver != null ? queuedOver.text : _known[key];
+        snapshotBase = (text: known ?? _baseTextIfOpen(session));
         try {
           // Over exactly the file last seen, checked at the moment of replacing
           // (0128): a version that landed since is not overwritten.
@@ -10698,6 +10772,49 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       debugPrint('Saving page ${page.id} failed: $e\n$s');
       return await _saveFailed(loc, st, toSave, savedSeq, session, error: e is IOException ? e : null, baseText: snapshotBase);
     }
+  }
+
+  // The file text known for [key], for a page taken now: the page of an open
+  // session may be older than the known text (it was set up up to [saveDelay]
+  // ago, or a write moved the text without the screen), and when the known text
+  // is ahead of the page as last read or written, that page's text stands for
+  // the file the page was taken against.
+  String? _knownWithPage(String key, SaveSession? session, String pageId) {
+    final text = _known[key];
+    final b = _base;
+    if (text == null || b == null || session == null || !identical(session, _session) || _current?.page.id != pageId) return text;
+    final bt = writePage(b);
+    try {
+      return writePage(readPage(text)) != bt ? bt : text;
+    } on Object {
+      return text; // an unreadable known text stays as it is
+    }
+  }
+
+  // The text of the page as last read or written ([_base]), for a snapshot taken
+  // when no file text is known (its file was gone): taken with the snapshot, so a
+  // file that returns newer is merged against it as a change, not as a base.
+  String? _baseTextIfOpen(SaveSession? session) {
+    final b = _base;
+    final open = session != null && identical(session, _session) && _current?.page.id == session.pageId;
+    return b != null && open ? writePage(b) : null;
+  }
+
+  // Merges the file text known for [key] into the open page [c] when the page
+  // has not taken it in: [_base] is the page as last read or written, so a known
+  // text that differs from it is a file the screen has not merged. Synchronous.
+  void _absorbKnown(String key, CanvasController c) {
+    final text = _known[key];
+    final base = _base;
+    if (text == null || base == null) return;
+    final NotedPage theirs;
+    try {
+      theirs = readPage(text);
+    } on Object {
+      return;
+    }
+    if (theirs.id != c.page.id || writePage(theirs) == writePage(base)) return;
+    _mergeOpen(theirs, text, DateTime.now().millisecondsSinceEpoch);
   }
 
   // A save did not land: the edits go to recovery (3.4), and the bar says so.
@@ -15106,6 +15223,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (identical(c.page, snapshot)) {
         _base = merged;
         c.applyExternal(merged, save: false);
+        // A save queued for the snapshot would put it over the merge it is older than.
+        if (identical(_pendingSave, snapshot)) _pendingSave = merged;
         _metas[id] = merged.meta;
         _setConflict(id, hasConflicts(merged));
       } else {
@@ -16779,7 +16898,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final st = _storeOrFolder(loc);
     // The file text known with `page`: a sync merge may move [_known] while the
     // save is waited for, and the entry of a timed out save pairs this base.
-    final ({String? text}) snapshotBase = (text: _known[_key(st.pathFor(page.id))]);
+    final ({String? text}) snapshotBase = (text: _knownWithPage(_key(st.pathFor(page.id)), session, page.id) ?? _baseTextIfOpen(session));
     final SaveResult? res = await _enqueueSave(page, seq).then<SaveResult?>((r) => r).timeout(
       leaveSaveLimit,
       onTimeout: () => null,
