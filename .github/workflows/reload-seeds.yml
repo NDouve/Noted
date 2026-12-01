@@ -24,7 +24,7 @@ on:
         type: boolean
         default: false
       trace:
-        description: 'Trace: pass ICLOUD_TRACE=true and print the whole retained IO trail of a lost marker'
+        description: 'Trace: pass ICLOUD_TRACE=true (per-step listings, so extra IO per step, and the whole retained IO trail of a lost marker). trail_keep alone prints the whole trail without the listings'
         type: boolean
         default: false
       trail_keep:
