@@ -592,12 +592,13 @@ void main() {
     });
 
     // The page's file is removed by sync (the known text is dropped) and comes
-    // back with a box while the leave's save is stuck: the entry has no base
+    // back with a box while the leave's save is stuck: the entry's base is the page as last read
     // (replayed as a conflict-copy merge, which deletes nothing).
     test('a leave that timed out after the file went and came back keeps the returning file\'s box', () async {
       await start(leaveLimit: const Duration(milliseconds: 200));
       final id = nb.currentId!;
       final path = pathOf(id);
+      final atSnapshot = File(path).readAsStringSync();
       final mine = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
       final theirs = noteBox('theirs');
       final newer = writePage(onDisk(id).insertNode(theirs));
@@ -617,7 +618,7 @@ void main() {
       expect(reached, isTrue, reason: 'the save was under way when the leave timed out');
       final entry = (await nb.pendingRecovery()).entries.where((e) => e.pageId == id).single;
       expect(entry.page.node(mine.id), isNotNull);
-      expect(entry.baseText, isNull);
+      expect(entry.baseText, atSnapshot, reason: 'the page as last read, not the returning file');
       nb.dispose();
       nb = makeNotebook();
       await nb.load();
@@ -625,6 +626,27 @@ void main() {
       final after = onDisk(id);
       expect(after.node(mine.id), isNotNull, reason: 'the kept edit lands');
       expect(after.node(theirs.id), isNotNull, reason: 'the returning file box stays');
+    });
+  });
+
+  group('a save never puts the open page over a known file it has not merged', () {
+    // The reload test's seed 17: a merge of a version published the file and moved
+    // the known text, and the next save, expecting that text, landed the screen's
+    // older page over it (which lost the box the merge held).
+    test('the known file is merged into the page before the save expects it', () async {
+      await start();
+      final id = nb.currentId!;
+      final path = pathOf(id);
+      final mine = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
+      final theirs = noteBox('theirs');
+      final newer = writePage(onDisk(id).insertNode(theirs));
+      File(path).writeAsStringSync(newer);
+      nb.setKnownTextForTest(path, newer);
+      await nb.flush();
+      final after = onDisk(id);
+      expect(after.node(mine.id), isNotNull, reason: 'the edit lands');
+      expect(after.node(theirs.id), isNotNull, reason: 'the merged file box stays');
+      expect(nb.current!.page.node(theirs.id), isNotNull, reason: 'and is on screen');
     });
   });
 

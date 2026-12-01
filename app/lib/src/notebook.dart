@@ -10629,6 +10629,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           }
           final c = _current;
           if (c != null && c.page.id == page.id && identical(session, _session)) {
+            // The text known for the file may be ahead of the screen (a write of
+            // the file that did not go through it): the page is merged with it
+            // now, or the compare-and-swap below, which expects that text, would
+            // put the older page over it.
+            _absorbKnown(key, c);
             toSave = c.page;
             savedSeq = session.seq;
           }
@@ -10636,7 +10641,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // A Discard that came since this save began: nothing more is published.
         if (session != null && savedSeq < session.floor) return const SaveResult(SaveEnd.skipped);
         final known = _known[key];
-        snapshotBase = (text: known);
+        snapshotBase = (text: known ?? _baseTextIfOpen(session));
         try {
           // Over exactly the file last seen, checked at the moment of replacing
           // (0128): a version that landed since is not overwritten.
@@ -10698,6 +10703,31 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       debugPrint('Saving page ${page.id} failed: $e\n$s');
       return await _saveFailed(loc, st, toSave, savedSeq, session, error: e is IOException ? e : null, baseText: snapshotBase);
     }
+  }
+
+  // The text of the page as last read or written ([_base]), for a snapshot taken
+  // when no file text is known (its file was gone): taken with the snapshot, so a
+  // file that returns newer is merged against it as a change, not as a base.
+  String? _baseTextIfOpen(SaveSession? session) {
+    final b = _base;
+    return b != null && session != null ? writePage(b) : null;
+  }
+
+  // Merges the file text known for [key] into the open page [c] when the page
+  // has not taken it in: [_base] is the page as last read or written, so a known
+  // text that differs from it is a file the screen has not merged. Synchronous.
+  void _absorbKnown(String key, CanvasController c) {
+    final text = _known[key];
+    final base = _base;
+    if (text == null || base == null) return;
+    final NotedPage theirs;
+    try {
+      theirs = readPage(text);
+    } on Object {
+      return;
+    }
+    if (theirs.id != c.page.id || writePage(theirs) == writePage(base)) return;
+    _mergeOpen(theirs, text, DateTime.now().millisecondsSinceEpoch);
   }
 
   // A save did not land: the edits go to recovery (3.4), and the bar says so.
@@ -16779,7 +16809,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final st = _storeOrFolder(loc);
     // The file text known with `page`: a sync merge may move [_known] while the
     // save is waited for, and the entry of a timed out save pairs this base.
-    final ({String? text}) snapshotBase = (text: _known[_key(st.pathFor(page.id))]);
+    final ({String? text}) snapshotBase = (text: _known[_key(st.pathFor(page.id))] ?? _baseTextIfOpen(session));
     final SaveResult? res = await _enqueueSave(page, seq).then<SaveResult?>((r) => r).timeout(
       leaveSaveLimit,
       onTimeout: () => null,
