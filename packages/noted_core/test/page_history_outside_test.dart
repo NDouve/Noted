@@ -265,6 +265,29 @@ void main() {
     });
   });
 
+  test('pin: an undone replacement merged with another device edit is not a silent loss', () {
+    final r1 = box('a');
+    final r2 = edited(r1, ['two']);
+    final r3 = edited(r2, ['three']); // another device, from r2
+    final h = PageHistory()..record(PageChange.replaced(r1));
+    final window = empty.insertNode(r2);
+    final undone = h.undo(window, registry).page!; // r1 is put back
+    expect((undone.node('a')! as BoxRecord).rev, r1.rev);
+    final merged =
+        mergePage(
+              window, // what the window loaded
+              undone,
+              empty.insertNode(r3),
+              registry,
+              theirsTime: 1000,
+            ).page.node('a')!
+            as BoxRecord;
+    // Both sides changed it: merged or conflicted, never r1 alone.
+    expect(
+      merged.isConflicted || (merged.data!.decode()! as List).contains('three'),
+      isTrue,
+    );
+  });
   group('late records', () {
     test(
       'a step recorded since a mark that an outside change touched is stale',
