@@ -278,11 +278,12 @@ class RecoveryStore {
   // Generations whose page landed but whose entry could not be deleted yet.
   final Set<String> _landed = {};
 
-  // An old-form file whose re-keyed twin exists but which could not be deleted:
-  // the twin's generation -> the old file's. When the twin lands, so did the
-  // old file's generation (build note 3): it is not re-keyed again, and its
-  // entry is offered as landed.
-  final Map<String, String> _twinOf = {};
+  // Old-form files whose re-keyed twin exists but which could not be deleted:
+  // the twin's generation -> the generations of all of them (one generation
+  // can have several old aliases). When the twin lands, so did each alias's
+  // generation (build note 3): none is re-keyed again, and their entries are
+  // offered as landed. Every listing rebuilds the set from the files on disk.
+  final Map<String, Set<String>> _twinOf = {};
   final Set<String> _landedOld = {};
 
   /// Whether a listing has filled the index.
@@ -312,8 +313,8 @@ class RecoveryStore {
   /// Marks [gen] as landed: open and replay delete it and merge nothing.
   void markLanded(String gen) {
     _landed.add(gen);
-    final old = _twinOf[gen];
-    if (old != null) _landedOld.add(old);
+    final olds = _twinOf[gen];
+    if (olds != null) _landedOld.addAll(olds);
   }
 
   /// The landed generations that are still in the index.
@@ -330,8 +331,8 @@ class RecoveryStore {
   // A retired generation with an old-form twin that could not be deleted: the
   // twin is retired with it, so no later listing offers it again.
   void _retireTwin(String gen) {
-    final twin = _twinOf[gen];
-    if (twin != null) _landedOld.add(twin);
+    final twins = _twinOf[gen];
+    if (twins != null) _landedOld.addAll(twins);
   }
 
   void _indexRemove(RecoveryEntry e) {
@@ -1004,7 +1005,7 @@ class RecoveryStore {
           if (!r.deleted && r.outcome != DeleteOutcome.absent) continue; // changed: keep listing it
         } on FileSystemException {
           // Can't be deleted now: listed once all the same, and landed with its twin.
-          _twinOf[keep.gen] = other.gen;
+          (_twinOf[keep.gen] ??= {}).add(other.gen);
         }
         entries.remove(other);
       }
@@ -1107,7 +1108,7 @@ class RecoveryStore {
       if (r.outcome == DeleteOutcome.changed || r.outcome == DeleteOutcome.changedKept) return;
     } on FileSystemException {
       // The twin exists: this generation is one, and lands once.
-      _twinOf[newGen] = oldGen;
+      (_twinOf[newGen] ??= {}).add(oldGen);
     }
   }
 
