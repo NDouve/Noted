@@ -283,8 +283,8 @@
 //     a delete that keeps the open page reopened it as a preview that nothing
 //     replayed (fixed in `_deleteGuarded`, with a test in `sync_race_test.dart`;
 //     run 2026-11-30-01, task 1; the test "seed 28 with the counts of the
-//
 //     sequences before it" keeps the path). Seeds 2, 18, 35 and 37 did not fail.
+//
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
 // watcher would, so a step is over when its calls return. Folder renames and
