@@ -1596,7 +1596,7 @@ class _Run {
 
   Future<void> _replayAll() async {
     await nb.recoverNowForTest();
-    await _until(() => nb.recoveryStoreForTest!.indexEntries.isEmpty, 'the entries to be replayed');
+    await _untilNoEntries('the entries to be replayed');
   }
 
   // An entry edits a box of closed page [id]; another writer replaces the file
@@ -1665,6 +1665,18 @@ class _Run {
     m.boxes[target] = (text: theirsText, bounds: m.boxes[target]!.bounds);
     await nb.open(other);
     return 'recover:overwrittenAfterLanding';
+  }
+
+  /// Waits until recovery holds no entry of a change that is waiting. The entry
+  /// of a merged conflict copy is not one: it stays until its re-check, which
+  /// waits while its page is open in any form and is timed an hour ahead
+  /// (`copyRetireAfter`), so an earlier step can leave one for a page that this
+  /// step opens again, and no clock runs here. The re-checks are run first, as
+  /// `_settle` does, for the pages that have been left.
+  Future<void> _untilNoEntries(Object what) async {
+    await nb.recheckConsumedCopiesForTest();
+    final rec = nb.recoveryStoreForTest!;
+    await _until(() => rec.indexEntries.every((e) => nb.consumedCopiesForTest.containsKey(e.gen)), what);
   }
 
   /// Waits until [done]; [what] is the text of what it waits for, or a function
@@ -1749,7 +1761,7 @@ class _Run {
     // design, as in `_editStallLeave`); the files are final only once it ends.
     await _until(() => !nb.isBusy(id), 'the save left behind to end');
     await nb.flush();
-    await _until(() => nb.recoveryStoreForTest!.indexEntries.isEmpty, 'the entry to be retired');
+    await _untilNoEntries('the entry to be retired');
     return 'edit:failIoLeave';
   }
 
@@ -1785,7 +1797,7 @@ class _Run {
     st.stall = null;
     await _until(() => !nb.isBusy(id), 'the page to be free');
     await nb.flush();
-    await _until(() => nb.recoveryStoreForTest!.indexEntries.isEmpty, 'the entry to be retired');
+    await _untilNoEntries('the entry to be retired');
     return 'edit:stallLeave';
   }
 
