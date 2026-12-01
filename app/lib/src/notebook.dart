@@ -7061,23 +7061,47 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // True only while [target] (the copy) is a file that holds what the move
     // put there. It catches every error (a throw would leave the original under
     // its drop name) and never hydrates a copy that isn't downloaded.
-    bool copyHolds(String target, ContentIdentity identity, {bool ask = false}) {
+    bool copyHolds(String target, ContentIdentity identity) {
       final held = copyHeldSync(target, identity, isPlaceholder: _isPlaceholder);
       switch (held) {
         case CopyHeld.held:
           return true;
         case CopyHeld.notDownloaded:
           copyProblem = "The copy in $to isn't downloaded";
-          if (ask) askSafely(target, askDownload);
         case CopyHeld.changed:
           copyProblem = 'The copy in $to has changed since the move';
         case CopyHeld.unreadable:
           // A copy that is gone has changed; only a read error after the file is
           // there is "could not be read" (the move's messages are as before).
-          copyProblem = FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.notFound
-              ? 'The copy in $to has changed since the move'
-              : 'The copy in $to could not be read';
+          // This never throws: a failed look counts as a read error.
+          bool gone;
+          try {
+            gone = FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.notFound;
+          } on Object {
+            gone = false;
+          }
+          copyProblem = gone ? 'The copy in $to has changed since the move' : 'The copy in $to could not be read';
       }
+      return false;
+    }
+
+    // The page's copy, with the messages and asking of the old `_readHolds`
+    // check: a placeholder is "isn't downloaded" and not asked for; a copy that
+    // turned out not to be downloaded when read is asked for and "has changed";
+    // anything else that is not the text is "has changed". Never throws.
+    bool pageCopyHolds(String target, ContentIdentity identity) {
+      final held = copyHeldSync(target, identity, isPlaceholder: _isPlaceholder);
+      if (held == CopyHeld.held) return true;
+      var placeholder = false;
+      if (held == CopyHeld.notDownloaded) {
+        try {
+          placeholder = _isPlaceholder(target);
+        } on Object {
+          placeholder = false;
+        }
+        if (!placeholder) askSafely(target, askDownload);
+      }
+      copyProblem = placeholder ? "The copy in $to isn't downloaded" : 'The copy in $to has changed since the move';
       return false;
     }
 
@@ -7094,7 +7118,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           r = await deleteFileIfMatches(
             src,
             bytes: utf8.encode(pg.sourceText),
-            stillRedundant: () => copyHolds(dStore.pathFor(pg.id), ContentIdentity(want.length, contentHash(want)), ask: true),
+            stillRedundant: () => pageCopyHolds(dStore.pathFor(pg.id), ContentIdentity(want.length, contentHash(want))),
             beforeFinalCheck: (path) async => syncHook?.call('originals-before-final-check', path),
           );
         } on Object catch (e) {

@@ -162,4 +162,47 @@ void main() {
     held = null;
     expect(File('${pages.path}/$a.assets/one.bin').readAsBytesSync(), [1, 2, 3]);
   });
+
+  test('the page copy gone just before the unlink: the original stays, "has changed", nothing asked', () async {
+    final (nb, a, _) = await setup();
+    final asked = <String>[];
+    nb.askDownload = (p) async {
+      asked.add(p);
+      return null;
+    };
+    final kept = await copied(nb, a);
+    hook = (point, path) async {
+      if (point != 'originals-before-final-check') return;
+      hook = null;
+      File('${extra.path}/$a.canvas').deleteSync();
+    };
+    await expectLater(
+      nb.deleteOriginals(kept),
+      throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('The copy in'), contains('has changed since the move')))),
+    );
+    expect(has(pages, a), isTrue);
+    expect(asked, isEmpty);
+  });
+
+  test('the page copy a placeholder just before the unlink: the original stays, "isn\'t downloaded", not asked for', () async {
+    final (nb, a, _) = await setup();
+    final asked = <String>[];
+    nb.askDownload = (p) async {
+      asked.add(p);
+      return null;
+    };
+    addTearDown(() => Notebook.placeholderMarksForTest = {});
+    final kept = await copied(nb, a);
+    hook = (point, path) async {
+      if (point != 'originals-before-final-check') return;
+      hook = null;
+      Notebook.placeholderMarksForTest = {fileStamp('${extra.path}/$a.canvas')!};
+    };
+    await expectLater(
+      nb.deleteOriginals(kept),
+      throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('The copy in'), contains("isn't downloaded")))),
+    );
+    expect(has(pages, a), isTrue);
+    expect(asked, isEmpty);
+  });
 }
