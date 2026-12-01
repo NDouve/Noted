@@ -291,7 +291,7 @@
 // The suite passes (166 tests); the rows were not counted again.
 //
 // Rows 42 and 43 are for an undo after an outside change (run 2026-11-30-01,
-// task 2):`layer:undoAfterOutside` and `layer:undoAfterOutside/late`, drawn by
+// task 2): `layer:undoAfterOutside` and `layer:undoAfterOutside/late`, drawn by
 // `_nrng` from `_undoOutsideStep`; each probe of the same name runs one.
 //
 // 42. `PageHistory.changedElsewhere` does nothing: both probes fail ("the box

@@ -88,82 +88,95 @@ class _Module extends BoxModule<String> {
 }
 
 void main() {
-  testWidgets(
-    'a controller swapped in mid-drag leaves the session to the one that opened it',
-    (t) async {
-      t.view.physicalSize = const Size(1200, 800);
-      t.view.devicePixelRatio = 1;
-      addTearDown(t.view.reset);
-      final modules = ModuleRegistry()
-        ..register(_Module(_EmptyingTool()), isDefault: true);
-      CanvasController make() => CanvasController(
-        NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0))
-            .insertNode(
-              BoxRecord.create(
-                id: 'b',
-                typeId: 'test.text',
-                dataVersion: 1,
-                bounds: const Bounds(0, 0, 200, 100),
-                data: RawJson.encode('box'),
-                snapshotText: 'box',
-                rev: 'r',
+  for (final disposeFirst in [false, true]) {
+    testWidgets(
+      'a controller swapped in mid-drag leaves the session to the one that opened it'
+      '${disposeFirst ? ' (already disposed: nothing is deleted)' : ''}',
+      (t) async {
+        t.view.physicalSize = const Size(1200, 800);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        final modules = ModuleRegistry()
+          ..register(_Module(_EmptyingTool()), isDefault: true);
+        CanvasController make() => CanvasController(
+          NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0))
+              .insertNode(
+                BoxRecord.create(
+                  id: 'b',
+                  typeId: 'test.text',
+                  dataVersion: 1,
+                  bounds: const Bounds(0, 0, 200, 100),
+                  data: RawJson.encode('box'),
+                  snapshotText: 'box',
+                  rev: 'r',
+                ),
               ),
-            ),
-        modules,
-      );
-      final first = make();
-      final second = make();
-      final current = ValueNotifier<CanvasController>(first);
-      final selection = CanvasToolSelection();
-      addTearDown(selection.dispose);
-      await t.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ValueListenableBuilder<CanvasController>(
-              valueListenable: current,
-              builder: (context, c, _) => PageCanvas(
-                controller: c,
-                tools: selection,
-                toolbar: const ContextualToolbarLayout(
-                  leading: [],
-                  sections: [],
-                  trailing: [
-                    [CanvasCommands.select, 'test.tool'],
-                  ],
+          modules,
+        );
+        final first = make();
+        final second = make();
+        final current = ValueNotifier<CanvasController>(first);
+        final selection = CanvasToolSelection();
+        addTearDown(selection.dispose);
+        await t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ValueListenableBuilder<CanvasController>(
+                valueListenable: current,
+                builder: (context, c, _) => PageCanvas(
+                  controller: c,
+                  tools: selection,
+                  toolbar: const ContextualToolbarLayout(
+                    leading: [],
+                    sections: [],
+                    trailing: [
+                      [CanvasCommands.select, 'test.tool'],
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-      );
-      selection.select(selection.active ?? _toolOf(modules));
-      await t.pump();
-      final state = t.state<PageCanvasState>(find.byType(PageCanvas));
-      final at =
-          state.view!.toScreen(const Offset(50, 50)) +
-          const Offset(0, CommandToolbar.height);
-      final g = await t.startGesture(at, kind: PointerDeviceKind.mouse);
-      await g.moveBy(const Offset(5, 5));
-      expect(first.isInteracting, isTrue);
+        );
+        selection.select(selection.active ?? _toolOf(modules));
+        await t.pump();
+        final state = t.state<PageCanvasState>(find.byType(PageCanvas));
+        final at =
+            state.view!.toScreen(const Offset(50, 50)) +
+            const Offset(0, CommandToolbar.height);
+        final g = await t.startGesture(at, kind: PointerDeviceKind.mouse);
+        await g.moveBy(const Offset(5, 5));
+        expect(first.isInteracting, isTrue);
 
-      // The page is switched under the drag: its session is cancelled.
-      current.value = second;
-      await t.pump();
-      expect(
-        first.page.node('b'),
-        isNull,
-        reason: 'the session ended on the controller that opened it',
-      );
-      expect(first.isInteracting, isFalse);
-      expect(
-        second.page.node('b'),
-        isNotNull,
-        reason: 'the new controller is untouched',
-      );
-      expect(t.takeException(), isNull);
-      await g.up();
-    },
-  );
+        // The page is switched under the drag: its session is cancelled. The
+        // app disposes the old controller before the canvas rebuilds.
+        if (disposeFirst) first.dispose();
+        current.value = second;
+        await t.pump();
+        if (disposeFirst) {
+          expect(
+            first.page.node('b'),
+            isNotNull,
+            reason: 'a disposed controller deletes nothing',
+          );
+        } else {
+          expect(
+            first.page.node('b'),
+            isNull,
+            reason: 'the session ended on the controller that opened it',
+          );
+          expect(first.isInteracting, isFalse);
+        }
+        expect(
+          second.page.node('b'),
+          isNotNull,
+          reason: 'the new controller is untouched',
+        );
+        expect(t.takeException(), isNull);
+        await g.up();
+      },
+    );
+  }
 }
 
 CanvasTool _toolOf(ModuleRegistry modules) => modules.tools.first;

@@ -543,7 +543,7 @@ class CanvasController extends ChangeNotifier {
   /// Delete command and the context menu read it, so Delete is never offered
   /// for a node [delete] refuses.
   bool canDelete(String id) {
-    if (_readOnly) return false;
+    if (_disposed || _readOnly) return false;
     final box = _page.node(id);
     return box is BoxRecord && modules.codecs.codecFor(box.typeId) != null;
   }
