@@ -530,7 +530,8 @@ void main() {
       final path = pathOf(id);
       final atSnapshot = File(path).readAsStringSync();
       final mine = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
-      final newer = writePage(onDisk(id).insertNode(noteBox('theirs')));
+      final theirs = noteBox('theirs');
+      final newer = writePage(onDisk(id).insertNode(theirs));
       counting.beforeReplaceOnce = () async {
         // A check took the newer file in while the save was under way.
         nb.setKnownTextForTest(path, newer);
@@ -541,6 +542,16 @@ void main() {
       expect(entry.page.node(mine.id), isNotNull);
       expect(entry.baseText, atSnapshot);
       expect(entry.baseText, isNot(newer));
+      // The app is restarted over the newer file: the replay must keep its box, which the
+      // snapshot lacks, and add this edit.
+      nb.dispose();
+      File(path).writeAsStringSync(newer);
+      nb = makeNotebook();
+      await nb.load();
+      await nb.recoverNowForTest();
+      final after = onDisk(id);
+      expect(after.node(mine.id), isNotNull, reason: 'the kept edit lands');
+      expect(after.node(theirs.id), isNotNull, reason: 'the newer file box stays');
     });
   });
 
