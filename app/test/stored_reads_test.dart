@@ -105,6 +105,10 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/binder_zip/zip_writer.dart::_RafSink.close::openSync': (count: 1, reason: _ownTemp),
   'app/lib/src/binder_zip/zip_writer.dart::compactZip::openSync': (count: 2, reason: _ownTemp),
   'app/lib/src/binder_zip/zip_writer.dart::finishZip::openSync': (count: 1, reason: _ownTemp),
+  // The share's own copy of the binder file (written by _copyOwn in its temp
+  // folder, always a fresh OS temp folder: `workDir` must never be inside a
+  // storage location), read to run the open's binder-file checks (0205).
+  'app/lib/src/binder_zip/binder_share.dart::BinderZipShare._checkBinderKeys::readAsBytesSync': (count: 1, reason: _ownTemp),
   'app/lib/src/export/exclusive_create.dart::createExclusiveFromFile::openSync': (count: 1, reason: _ownTemp),
   'app/lib/src/export/exclusive_create.dart::createExclusiveFromFile::openRead': (count: 1, reason: _ownTemp),
   'app/lib/src/export/export_write.dart::ExportWriter._copyTo::openRead': (count: 1, reason: _ownTemp),
