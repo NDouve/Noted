@@ -16,7 +16,7 @@ void main() {
           body: SizedBox(
             height: 400,
             // The panel's content fits; only the list inside it scrolls.
-            child: ScrollCue(cueKey: const ValueKey('ai-scroll-cue'), 
+            child: ScrollCue(cueKey: const ValueKey('ai-scroll-cue'),
               child: SizedBox(
                 height: 200,
                 child: ListView(
