@@ -135,6 +135,14 @@ class _Store extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
   }) {
+    int? attempt;
+    var landed = false;
+    void noteLanded() {
+      if (landed) return;
+      landed = true;
+      sim.note('ffiPublished', pathFor(page.id), null, track: false, attempt: attempt);
+    }
+
     return super.saveIfUnchanged(
       page,
       expectedText,
@@ -145,7 +153,8 @@ class _Store extends PageStore {
       },
       afterRead: afterRead,
       beforePublish: () {
-        sim.note('ffiPublish', pathFor(page.id), null, track: false);
+        attempt = sim.note('ffiPublish', pathFor(page.id), null, track: false);
+        landed = false;
         sim.point('replace:beforePublish');
         beforePublish?.call();
       },
@@ -153,8 +162,14 @@ class _Store extends PageStore {
         sim.note('ffiRestore', pathFor(page.id), null, track: false);
         beforeRestore?.call();
       },
-      onPublishStamp: onPublishStamp,
+      onPublishStamp: (s) {
+        // Only when no aside was dropped (the landing is noted at the aside
+        // delete, before the awaits that follow the publish).
+        noteLanded();
+        onPublishStamp?.call(s);
+      },
       beforeAsideDelete: (p) async {
+        noteLanded();
         sim.point('replace:beforeAsideDelete');
         await beforeAsideDelete?.call(p);
       },
@@ -173,15 +188,19 @@ class _Store extends PageStore {
     Future<void> Function()? beforePublish,
     void Function(FileStamp?)? onPublishStamp,
   }) {
+    int? attempt;
     return super.saveNewText(
       page,
       text,
       beforePublish: () async {
-        sim.note('ffiPublish', pathFor(page.id), null, track: false);
+        attempt = sim.note('ffiPublish', pathFor(page.id), null, track: false);
         sim.point('saveNew:beforePublish');
         await beforePublish?.call();
       },
-      onPublishStamp: onPublishStamp,
+      onPublishStamp: (s) {
+        sim.note('ffiPublished', pathFor(page.id), null, track: false, attempt: attempt);
+        onPublishStamp?.call(s);
+      },
     );
   }
 }
@@ -320,7 +339,13 @@ class _Sim {
   // and not finished yet: when a marker is lost, what touched its file is in
   // the failure's text. It sees what goes through `IOOverrides` (`File` and
   // `Directory` calls) and the primitives' FFI publishes and restores (noted by
-  // `_Store`'s hooks); it does not see the FFI calls of `_keepAsConflictCopy`,
+  // `_Store`'s hooks: `ffiPublish` is the attempt, `ffiPublished` its landing (noted
+  // at the first turn after the OS publish: the aside delete's start, before its
+  // kill point, so a killed life's landing is noted. On the `expected == null` path
+  // and in `saveNewText` it is noted after the coordinator's awaits, a narrower
+  // window, not a closed one. A publish with no `ffiPublished` after it was
+  // refused); it does not
+  // see `publishAtIfUnchanged` (no seam), the FFI calls of `_keepAsConflictCopy`,
   // `_keepForDelete` and the sweep's `_sweepNamed`, nor `stat`, `exists`,
   // `typeSync`, `length`, `setLastModified`, `Directory.create`, writes through
   // a `RandomAccessFile` or listings of a plain directory.
@@ -328,7 +353,12 @@ class _Sim {
   final Map<int, String> inflight = {};
   final Stopwatch _clock = Stopwatch()..start();
   int _noteId = 0;
-  static const int _trailKeep = 6000;
+  int _evicted = 0;
+  // NOTED_RELOAD_TRAIL_KEEP raises the retention (a whole seed's trail).
+  static final int _trailKeep = _envTrailKeep() ?? 6000;
+  static final bool _traceTrail =
+      const bool.fromEnvironment('ICLOUD_TRACE') ||
+      (Platform.environment['NOTED_RELOAD_TRAIL_KEEP']?.trim().isNotEmpty ?? false);
   String? _rootNorm, _driveNorm;
 
   /// [p] relative to the world's root or to its drive (the drive is resolved
@@ -355,12 +385,13 @@ class _Sim {
     trail.add((id: id, line: line));
     while (trail.length > _trailKeep) {
       trail.removeFirst();
+      _evicted++;
     }
   }
 
   /// Notes an operation on [path]; returns its id. [track] false: not an
   /// operation with an end (an FFI call, made at once).
-  int note(String op, String path, String? to, {bool track = true, bool refused = false}) {
+  int note(String op, String path, String? to, {bool track = true, bool refused = false, int? attempt}) {
     final id = ++_noteId;
     if (Zone.current[#untraced] == true) return id;
     if (_relOf(path) == null && !(to != null && _relOf(to) != null)) return id;
@@ -379,9 +410,12 @@ class _Sim {
         '#$id ${_clock.elapsedMilliseconds}ms $phase $who $op ${_show(path)}${to == null ? '' : ' -> ${_show(to)}'}${refused ? ' (refused)' : ''}';
     _add(id, line);
     if (track && !refused) inflight[id] = line;
-    if (!refused && (_writeOps.contains(op) || op == 'ffiPublish' || op == 'ffiRestore')) {
-      final app = by == null && Zone.current[#exempt] != true && tag != null;
-      final stack = app ? _appFrames() : null;
+    final app = by == null && Zone.current[#exempt] != true && tag != null;
+    // The publish's frames are taken at the attempt: its landing is noted after
+    // an await, which drops them.
+    if (op == 'ffiPublish' && app && _pageKey(path) != null) _publishStack[id] = _appFrames();
+    if (!refused && (_writeOps.contains(op) || op == 'ffiPublished' || op == 'ffiRestore')) {
+      final stack = attempt != null ? _publishStack.remove(attempt) : (app ? _appFrames() : null);
       for (final p in [path, ?to]) {
         final key = _pageKey(p);
         if (key == null) continue;
@@ -397,6 +431,7 @@ class _Sim {
   /// frames, kept for writes only so the trail stays cheap).
   final Map<String, String> lastWrite = {};
   final Map<String, String> lastAppWrite = {};
+  final Map<int, String> _publishStack = {};
 
   /// The page id a world path is the page file of, else null (a temp, an aside
   /// or a verified copy beside it is no page write).
@@ -2557,9 +2592,9 @@ class _Sim {
         }
       }
       out.write(
-        '\nIO trail for $m (${durable[m]}), files $files (oldest retained #${trail.isEmpty ? '-' : trail.first.id}):',
+        '\nIO trail for $m (${durable[m]}), files $files (oldest retained #${trail.isEmpty ? '-' : trail.first.id}${_traceTrail ? ', ${trail.length} lines retained, $_evicted evicted, $_noteId noted' : ''}):',
       );
-      for (final l in trailOf(files)) {
+      for (final l in trailOf(files, last: _traceTrail ? 1 << 30 : 60)) {
         out.write('\n  $l');
       }
     }
@@ -2859,6 +2894,8 @@ void _windowsFolderTests() {
 // `reload-seeds.yml`): `NOTED_RELOAD_SEEDS` is a list of numbers and ranges
 // (`1-40`, `3,7,20-25`); `NOTED_RELOAD_REPEAT_SEED` and
 // `NOTED_RELOAD_REPEAT_COUNT` run one seed that many times, each its own test.
+// `NOTED_RELOAD_TRAIL_KEEP` raises the IO trail's retention and prints a lost
+// marker's whole trail.
 // With either set, the first failing seed stops the rest, and its failure is
 // printed whole.
 List<int>? _envSeeds() {
@@ -2875,6 +2912,18 @@ List<int>? _envSeeds() {
     }
   }
   return out;
+}
+
+/// `NOTED_RELOAD_TRAIL_KEEP`: how many IO trail lines a seed retains (a whole
+/// lost-marker trail needs more than the default 6000); unset or empty: null.
+int? _envTrailKeep() {
+  final raw = Platform.environment['NOTED_RELOAD_TRAIL_KEEP']?.trim() ?? '';
+  if (raw.isEmpty) return null;
+  final n = int.tryParse(raw);
+  if (n == null || n <= 0) {
+    throw ArgumentError('NOTED_RELOAD_TRAIL_KEEP "$raw" must be a positive whole number');
+  }
+  return n;
 }
 
 bool _stopped = false;
@@ -3159,6 +3208,44 @@ void main() {
         ),
       );
       expect(done, isTrue);
+    }, timeout: const Timeout(Duration(minutes: 4)));
+
+    // The trail's order in the replace path: the app's publish lands before the
+    // awaits of the aside drop, so a daemon write made there comes after it.
+    test('a daemon write at the aside delete is after the app\'s ffiPublished in the trail', () async {
+      var done = false;
+      List<String> lines = const [];
+      String? last;
+      await _sequence(
+        5,
+        setUp: (s) {
+          s.afterStep = (op) async {
+            if (done) return;
+            done = true;
+            final file = s.pageFiles().first;
+            final key = file.path.split(RegExp(r'[\\/]')).last.split('.').first;
+            await _Store(s.w.drive, s).saveIfUnchanged(
+              readPage(file.readAsStringSync()),
+              file.readAsStringSync(),
+              beforeAsideDelete: (_) async {
+                runZoned(
+                  () => s.daemonWrite(file, file.readAsStringSync()),
+                  zoneValues: {#exempt: true},
+                );
+              },
+            );
+            lines = s.trailOf([file.path]);
+            last = s.lastWrite[key];
+          };
+        },
+        plan: const ['appEdit', 'appCheck'],
+      );
+      expect(done, isTrue);
+      final published = lines.lastIndexWhere((l) => l.contains(' ffiPublished '));
+      final daemon = lines.lastIndexWhere((l) => l.contains(' daemon '));
+      expect(published, isNonNegative, reason: lines.join('\n'));
+      expect(daemon, greaterThan(published), reason: lines.join('\n'));
+      expect(last, contains(' daemon '));
     }, timeout: const Timeout(Duration(minutes: 4)));
 
     // A marker held only by a version temp (`.tmp`) between a resolve and its
