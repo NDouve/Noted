@@ -277,11 +277,12 @@
 //     removed): the seeds that draw the step fail ("the files and a fresh
 //     notebook equal the model"), seeds 1, 3-17, 19-27, 29-34, 36, 38-40 of the
 //     first 40 and the android seeds 1 and 3-8 and 914 (the same sequences);
-//     seed 28 fails too, without drawing the step: the static try-counters
-//     (`_layerTried`, `_swapTried`, `_tried`, `_xTried`) carry across seeds, so
-//     when earlier seeds abort at the new step it takes another path and meets an
-//     older lost-edit failure (it fails on dc2156e with those counters preset;
-//     run alone it draws the step); seeds 2, 18, 35 and 37 don't.
+//     seed 28 failed too, without drawing the step, because the try-counters
+//     carried across seeds (they are reset for each seed now, so a seed's path
+//     no longer depends on the seeds before it) and its path then met a lost edit
+//     that was the model's (an edit on a read-only preview; run 2026-11-30-01,
+//     task 1, and the test "seed 28 with the counts of the sequences before it");
+//     the counts here are from before the reset.
 //
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
@@ -903,6 +904,16 @@ class _Run {
   void _externalWriteSync(String id, NotedPage page) =>
       File(_pathOf(id)).writeAsStringSync(writePage(page));
 
+  /// Opens page [id] for a local edit. A page that a failed delete reopened shows
+  /// its kept changes as a read-only preview until the notebook's own replay
+  /// lands them (3.6); an edit made then is refused (`editBox` returns null), so
+  /// the model waits for the page to be open for editing, as a user would.
+  Future<void> _openEditable(String id) async {
+    await nb.open(id);
+    if (nb.trouble.kind == TroubleKind.preview) await _retryPreview(id);
+    expect(nb.current!.readOnly, isFalse, reason: 'seed $seed: the page is open for editing');
+  }
+
   String _pick(List<String> items) => items[rng.nextInt(items.length)];
 
   String _pickPage({bool Function(String id, _MPage m)? where}) {
@@ -1102,7 +1113,7 @@ class _Run {
     var fired = false;
     switch (variant) {
       case 'save':
-        await nb.open(id);
+        await _openEditable(id);
         final c = nb.current!;
         await nb.flush();
         _localEdit(m, c, addOnly: true);
@@ -1410,7 +1421,7 @@ class _Run {
     ]);
     trace.add('edit ${_short(id)} in ${m.loc}: $variant');
     _kind = 'edit:$variant';
-    await nb.open(id);
+    await _openEditable(id);
     final c = nb.current!;
     final st = storeOf(m.loc);
     final racing = variant == 'syncAtPublish' || variant == 'syncBeforeWrite';
@@ -5726,13 +5737,23 @@ class _DavWorld {
   }
 }
 
+/// Every seed starts with the same counts, so its path never depends on the seeds before it.
+void _resetTried() {
+  _Run._layerTried.clear();
+  _Run._swapTried.clear();
+  _Run._tried.clear();
+  _xTried.clear();
+}
+
 void main() {
   // A move is a rename (the sequences' `move:*` kinds); where a rename can't be
   // done it copies and keeps the originals, which the `move:copy*` and
   // `move:deleteOriginal*` kinds model as a page kept in both places (`_dups`).
 
-  Future<void> sequence(int seed, {bool mobile = false, bool android = false}) async {
+  Future<void> sequence(int seed, {bool mobile = false, bool android = false, void Function()? presets}) async {
     if (!android) _started++;
+    _resetTried();
+    presets?.call();
     final run = _Run(seed, mobile: mobile, android: android);
     try {
       await run.start();
@@ -5765,6 +5786,24 @@ void main() {
       timeout: const Timeout(Duration(minutes: 3)),
     );
   }
+
+  // Seed 28 with the counts the other seeds used to leave behind (the layer
+  // variants but `undo`, and the swap variants but `delete`, tried once): it takes
+  // `edit:failAlways` and then `sync:swapAside/delete` on the page that is open,
+  // and the delete keeps the page and reopens it as a preview of the kept changes.
+  // The model's next edit was made on that read-only page and was refused (run
+  // 2026-11-30-01, task 1); the model now waits for the page to be editable.
+  test(
+    'seed 28 with the counts of the sequences before it: an edit after a kept delete lands',
+    () => sequence(28, presets: () {
+      for (final v in ['local', 'externalOnly', 'both', 'vanish']) {
+        _Run._layerTried[v] = 1;
+      }
+      _Run._swapTried['save'] = 1;
+      _Run._swapTried['redundant'] = 1;
+    }),
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
 
   test('the seeds reach every kind of step', () {
     if (_started < _seeds.length + _extraSeeds) {
