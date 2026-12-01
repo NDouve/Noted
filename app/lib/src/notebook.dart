@@ -1476,7 +1476,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   final StreamController<String> _notices = StreamController<String>.broadcast();
 
-  /// One-line notices about attachments (a file too large to embed).
+  /// One-line notices: about attachments (a file too large to embed) and an
+  /// undo or redo refused because the page changed elsewhere.
   Stream<String> get attachmentNotices => _notices.stream;
 
   PageAttachments? _attachments;
@@ -12646,7 +12647,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // this write: its editor takes the change too, or its next autosave would
       // put the old header back.
       final c = _current;
-      if (c != null && c.page.id == id && c.page.meta != next.meta) c.updateMeta(next.meta);
+      if (c != null && c.page.id == id && c.page.meta != next.meta) c.applyExternalMeta(next.meta);
       return next;
     }
     throw const NotebookException(
@@ -16994,6 +16995,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       },
       deviceName: deviceName,
     );
+    controller.onHistoryRefused = (redo) {
+      if (_notices.isClosed) return;
+      _notices.add('Not ${redo ? 'redone' : 'undone'}: this was changed elsewhere since.');
+    };
     _current = controller;
     _attachments = _makeAttachments(id, loc);
     _setTrouble(TroubleState.saved);
