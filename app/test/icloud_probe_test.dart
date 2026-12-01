@@ -17,6 +17,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/fake_cloud_folder_channel.dart';
+import 'support/icloud_world.dart' show waitFor;
 import 'support/notebook_folder.dart';
 
 void main() {
@@ -203,7 +204,7 @@ void main() {
       final f = make();
       final nb = open(f);
       final load = nb.loadChecked();
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await waitFor(() => channel.callsOf('coordinate').isNotEmpty, what: 'the probe to ask to coordinate');
       expect(nb.firstLoadSucceeded, isFalse, reason: 'waiting for the probe');
       expect(nb.checkingICloud, isTrue);
       final id = channel.callsOf('coordinate').first.args['id']! as int;
@@ -322,9 +323,7 @@ void main() {
       await expectLater(nb.createPage(binderPath: bdir.path), throwsA(isA<NotebookException>()));
       // The platform recovers; nothing else calls retryBusy.
       channel.mode = CoordinateMode.go;
-      for (var i = 0; i < 40 && f.checkOf(drive.path) != CloudRootCheck.passed; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      }
+      await waitFor(() => f.checkOf(drive.path) == CloudRootCheck.passed, what: 'the self-test to pass');
       expect(f.checkOf(drive.path), CloudRootCheck.passed);
       final id = await nb.createPage(binderPath: bdir.path);
       expect(bdir.listSync().any((e) => e.path.endsWith('$id.canvas')), isTrue);
@@ -342,9 +341,7 @@ void main() {
       expect(f.checkOf(drive.path), CloudRootCheck.busy, reason: 'the minute is not over');
       clock = clock.add(const Duration(minutes: 1, seconds: 1));
       await channel.emit('changed', {'path': drive.resolveSymbolicLinksSync()});
-      for (var i = 0; i < 30 && f.checkOf(drive.path) != CloudRootCheck.passed; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
+      await waitFor(() => f.checkOf(drive.path) == CloudRootCheck.passed, what: 'the self-test to pass');
       expect(f.checkOf(drive.path), CloudRootCheck.passed);
     });
 
