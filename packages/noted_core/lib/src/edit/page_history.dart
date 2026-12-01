@@ -436,6 +436,7 @@ final class PageHistory {
   /// differs between the two pages (compared by stored bytes) becomes stale.
   /// Own changes never call this.
   void changedElsewhere(NotedPage before, NotedPage after) {
+    if (_undo.isEmpty && _redo.isEmpty && _openMarks.isEmpty) return;
     final keys = _changedKeys(before, after);
     if (keys.isEmpty) return;
     _changes++;

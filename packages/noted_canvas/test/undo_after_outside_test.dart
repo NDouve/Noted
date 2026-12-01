@@ -230,13 +230,51 @@ void main() {
   });
 
   group('pen', () {
-    test('a stroke after a union merge into its box undoes', () {
-      final c = controllerOf([_box('a', 'x')]);
-      c.applyExternal(editedOutside(c.page, 'a', 'x+theirs'));
-      c.editBox('a', 'x+theirs+mine', undo: const _SetText('x+theirs'));
+    test(
+      'a stroke after a union merge into its box undoes (in a tool session)',
+      () {
+        final c = controllerOf([_box('a', 'x')]);
+        c.beginToolMark();
+        c.beginToolSession();
+        c.applyExternal(editedOutside(c.page, 'a', 'x+theirs'));
+        // The pen diffs from the current data at the end of the stroke: never
+        // stale, so editBox gets no `since`.
+        c.editBox('a', 'x+theirs+mine', undo: const _SetText('x+theirs'));
+        c.endToolSession();
+        c.undo();
+        expect(refused, isEmpty);
+        expect(textOf(c, 'a'), 'x+theirs');
+      },
+    );
+  });
+
+  group('after a refusal', () {
+    test('listeners are told, and nothing is saved', () {
+      final saved = <NotedPage>[];
+      final c = CanvasController(
+        base.insertNode(_box('a', 'x')),
+        modules,
+        onChanged: saved.add,
+      )..onHistoryRefused = refused.add;
+      c.beginGesture('a');
+      c.updateGesture('a', const Bounds(150, 100, 200, 60));
+      c.endGesture('a');
+      c.applyExternal(
+        movedOutside(c.page, 'a', const Bounds(400, 400, 200, 60)),
+      );
+      saved.clear();
+      expect(c.canUndo, isTrue);
+      var told = 0;
+      var undoWasOn = true;
+      c.addListener(() {
+        told++;
+        undoWasOn = c.canUndo;
+      });
       c.undo();
-      expect(refused, isEmpty);
-      expect(textOf(c, 'a'), 'x+theirs');
+      expect(refused, [false]);
+      expect(told, 1);
+      expect(undoWasOn, isFalse, reason: 'the stack is empty now');
+      expect(saved, isEmpty);
     });
   });
 

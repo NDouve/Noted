@@ -288,6 +288,16 @@ void main() {
       isTrue,
     );
   });
+  test('with nothing to protect an outside change is not counted', () {
+    final h = PageHistory();
+    final page = empty.insertNode(box('a'));
+    h.changedElsewhere(
+      page,
+      page.replaceNode(edited(page.node('a')! as BoxRecord, ['q'])),
+    );
+    expect(h.mark, 0);
+  });
+
   group('late records', () {
     test(
       'a step recorded since a mark that an outside change touched is stale',

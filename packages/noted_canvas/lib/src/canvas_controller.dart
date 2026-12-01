@@ -595,6 +595,8 @@ class CanvasController extends ChangeNotifier {
     if (next != null) {
       _set(next);
     } else if (step.isChangedElsewhere) {
+      // The stacks changed (Undo or Redo may now be off): listeners, no save.
+      _notify();
       onHistoryRefused?.call(redo);
     }
   }

@@ -764,7 +764,7 @@ class PageCanvasState extends State<PageCanvas>
   ToolSession? get toolSession => _session;
 
   @override
-  CanvasController get controller => _c;
+  CanvasController get controller => _endingOn ?? _c;
 
   @override
   double get scale => _view?.scale ?? 1;
@@ -851,7 +851,7 @@ class PageCanvasState extends State<PageCanvas>
     }
     if (oldWidget.controller != widget.controller) {
       _showIssuesOnOpen();
-      _cancelSession();
+      _cancelSession(on: oldWidget.controller);
       oldWidget.controller.removeListener(_changed);
       widget.controller.addListener(_changed);
       _view = null;
@@ -1041,12 +1041,21 @@ class PageCanvasState extends State<PageCanvas>
     _overlay.repaint();
   }
 
-  void _cancelSession() {
+  // The controller the tool session that is ending runs on, while it ends:
+  // the one that opened it (a swapped-in controller has no mark for it).
+  CanvasController? _endingOn;
+
+  void _cancelSession({CanvasController? on}) {
     final session = _session;
     if (session == null) return;
     _endSession();
-    session.cancel();
-    _c.endToolSession();
+    _endingOn = on;
+    try {
+      session.cancel();
+    } finally {
+      _endingOn = null;
+    }
+    (on ?? _c).endToolSession();
     _overlay.repaint();
   }
 
