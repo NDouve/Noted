@@ -10774,6 +10774,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
   }
 
+  // The text [b] is written as, kept for the page last asked about: [_base] moves
+  // seldom, and each save compares the known text with it.
+  NotedPage? _baseWrittenOf;
+  String _baseWrittenText = '';
+  String _baseWritten(NotedPage b) {
+    if (!identical(_baseWrittenOf, b)) {
+      _baseWrittenText = writePage(b);
+      _baseWrittenOf = b;
+    }
+    return _baseWrittenText;
+  }
+
   // The file text known for [key], for a page taken now: the page of an open
   // session may be older than the known text (it was set up up to [saveDelay]
   // ago, or a write moved the text without the screen), and when the known text
@@ -10783,7 +10795,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final text = _known[key];
     final b = _base;
     if (text == null || b == null || session == null || !identical(session, _session) || _current?.page.id != pageId) return text;
-    final bt = writePage(b);
+    final bt = _baseWritten(b);
+    if (text == bt) return text; // the common case: nothing is parsed
     try {
       return writePage(readPage(text)) != bt ? bt : text;
     } on Object {
@@ -10797,7 +10810,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   String? _baseTextIfOpen(SaveSession? session) {
     final b = _base;
     final open = session != null && identical(session, _session) && _current?.page.id == session.pageId;
-    return b != null && open ? writePage(b) : null;
+    return b != null && open ? _baseWritten(b) : null;
   }
 
   // Merges the file text known for [key] into the open page [c] when the page
@@ -10807,13 +10820,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final text = _known[key];
     final base = _base;
     if (text == null || base == null) return;
+    final written = _baseWritten(base);
+    if (text == written) return; // the common case: nothing is parsed
     final NotedPage theirs;
     try {
       theirs = readPage(text);
     } on Object {
       return;
     }
-    if (theirs.id != c.page.id || writePage(theirs) == writePage(base)) return;
+    if (theirs.id != c.page.id || writePage(theirs) == written) return;
     _mergeOpen(theirs, text, DateTime.now().millisecondsSinceEpoch);
   }
 
