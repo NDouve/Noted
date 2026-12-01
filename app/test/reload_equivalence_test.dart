@@ -5929,15 +5929,23 @@ void main() {
       'icloud_reload_equivalence_test.dart:_pageFile': 'final regular expression',
     };
     final topLevel = RegExp(
-      r'^(?=\S)(?!(?:import|export|part|library|typedef|const|abstract|class|enum|mixin|extension|sealed|void)\b)'
-      r'(?:(?:late|final|var)\s+)*(?:[\w<>?,. ]+?\s+)?(\w+)\s*(?:=(?!>)|;)',
+      r'^(?=\S)(?!(?:import|export|part|library|typedef|const|abstract|class|enum|mixin|extension|sealed)\b)'
+      r'(?:(?:late|final|var)\s+)*(?:[\w<>?,.(){} ]+?\s+)?(\w+)\s*(?:=(?!>)|;|,)',
     );
-    final staticField = RegExp(r'^  static\s+(?!const\b)(?:(?:late|final)\s+)*(?:[\w<>?,. ]+?\s+)?(\w+)\s*(?:=(?!>)|;)');
+    final staticField = RegExp(r'^  static\s+(?!const\b)(?:(?:late|final)\s+)*(?:[\w<>?,.(){} ]+?\s+)?(\w+)\s*(?:=(?!>)|;|,)');
+    // A `(` right after a name (not `Function`) before any `=` or `;` is a function declaration.
+    final functionDecl = RegExp(r'^[^=;]*(?<!Function)(?<=\w)\(');
+    // The further names of `int _a = 0, _b = 0;`.
+    final moreNames = RegExp(r',\s*(\w+)\s*(?:=(?!>)|;|,)');
     final found = <String>{};
     for (final file in ['reload_equivalence_test.dart', 'icloud_reload_equivalence_test.dart']) {
       for (final line in File('test/$file').readAsLinesSync()) {
         final m = topLevel.firstMatch(line) ?? staticField.firstMatch(line);
-        if (m != null) found.add('$file:${m.group(1)}');
+        if (m == null || functionDecl.hasMatch(line)) continue;
+        found.add('$file:${m.group(1)}');
+        for (final more in moreNames.allMatches(line.substring(m.end - 1))) {
+          found.add('$file:${more.group(1)}');
+        }
       }
     }
     final registered = _triedCounters.keys.map((k) => 'reload_equivalence_test.dart:$k').toSet();
