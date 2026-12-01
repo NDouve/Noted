@@ -2308,7 +2308,9 @@ class _Sim {
     for (final p in evicted.keys.toList()) {
       await daemonMaterialize(path: p, told: true); // its own event
     }
-    for (var round = 0; round < 6; round++) {
+    // Up to twelve rounds: a copy the last landing published needs a round of its own to be
+    // merged, and under load the landings come late. A settle that is done leaves at round 1.
+    for (var round = 0; round < 12; round++) {
       // The backstop: the clock moves past the scan interval and the largest
       // backoff, and the folder tick scans for versions (no launch pass, no
       // event for a file the daemon did not materialise).
@@ -2670,6 +2672,7 @@ class _Sim {
     debugAppleMode = null;
     attachmentBeforePublishHook = null;
     Notebook.strayQuiet = const Duration(seconds: 30);
+    Notebook.saveTraceForTest = null;
     await w.dispose();
     if (snapRoot.existsSync()) await deleteTestFolder(snapRoot);
   }
