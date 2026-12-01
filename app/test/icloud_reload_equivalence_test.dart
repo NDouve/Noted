@@ -2308,9 +2308,7 @@ class _Sim {
     for (final p in evicted.keys.toList()) {
       await daemonMaterialize(path: p, told: true); // its own event
     }
-    // Up to twelve rounds: a copy the last landing published needs a round of its own to be
-    // merged, and under load the landings come late. A settle that is done leaves at round 1.
-    for (var round = 0; round < 12; round++) {
+    for (var round = 0; round < 6; round++) {
       // The backstop: the clock moves past the scan interval and the largest
       // backoff, and the folder tick scans for versions (no launch pass, no
       // event for a file the daemon did not materialise).
@@ -2359,6 +2357,14 @@ class _Sim {
         break;
       }
       await Future<void>.delayed(const Duration(milliseconds: 150));
+    }
+    if (_traceTrail) {
+      // A copy that is still there after the rounds: what the app holds for its page.
+      for (final e in w.drive.listSync()) {
+        final m = RegExp(r'^([0-9a-f]{16})-icloud-[0-9a-f]+\.canvas$').firstMatch(_base(e.path));
+        if (m == null) continue;
+        log.add('COPY LEFT ${_base(e.path)}: ${untraced(() => nb.stuckStateForTest(m.group(1)!))}');
+      }
     }
     // After the versions are settled: opening a page earlier would leave it open while a
     // version lands (the rest of the settle is what it always was).

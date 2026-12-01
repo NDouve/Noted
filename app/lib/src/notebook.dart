@@ -1565,6 +1565,29 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   @visibleForTesting
   Map<String, bool> get consumedDeletingForTest => {for (final m in _consumedCopies.values) m.gen: m.deleting};
 
+  /// Test seam (diagnostics): what the notebook holds for page [id] that keeps
+  /// its copies and entries waiting: busy state, detached saves, consumed-copy
+  /// marks and the recovery entries. Read-only.
+  @visibleForTesting
+  String stuckStateForTest(String id) {
+    final rec = _recovery;
+    final marks = [
+      for (final m in _consumedCopies.values)
+        if (m.pageId == id)
+          '${m.gen} rounds=${m.rounds} parked=${m.parked} unparked=${m.unparked} deleting=${m.deleting} failed=${m.failed} decideNow=${m.decideNow} since=${m.since}',
+    ];
+    final entries = [
+      if (rec != null)
+        for (final e in rec.indexEntries)
+          if (e.pageId == id)
+            '${e.gen} landed=${rec.isLanded(e.gen)} consumed=${_consumedCopies.containsKey(e.gen)} waiting=${_waitingEntry(rec, e)} hasBase=${e.baseText != null}',
+    ];
+    final open = _current?.page.id == id;
+    return 'busy=${_busy[id]} detached=${_detached[id]} open=$open trouble=${_trouble.pageId == id ? _trouble.kind : 'none'} '
+        'unreadable=${unreadable.where((u) => u.path.contains(id)).map((u) => '${u.path.split(RegExp(r'[\/]')).last}: ${u.reason}').toList()} '
+        'marks=$marks entries=$entries';
+  }
+
   /// Test seam: whether a delete that Undo can still reach holds page [id].
   @visibleForTesting
   bool deleteHoldsForTest(String id) => _deleteHolds(id);
