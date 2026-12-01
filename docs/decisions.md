@@ -2819,7 +2819,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0201 — Share and open a binder as a `.zip` (desktop)
 - **Date:** 2026-11-26
-- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t6-binder-zip` revision 3 and its build rules); not on phones and tablets (iOS, Android) yet
+- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t6-binder-zip` revision 3 and its build rules); not on phones and tablets (iOS, Android) yet; the share's name checks amended by 0205
 - **Decision:**
   - **Entry points:** File → Save binder as .zip… and Open binder from .zip…, and Save as .zip… in a binder row's menu.
   - **What a share holds:** one top folder named after the binder, holding the binder file and its copies, every page file (conflict copies included), every `*.assets` folder except set-asides, and `templates/`. Each file is copied byte for byte and never parsed (invariant 2). Noted's own temporaries, links and other files are left out.
@@ -2869,6 +2869,27 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Known limits:** the recovery check can report a lost edit, and keep the entry listed, when an entry changed only a box's non-content fields and the file's same-rev content is taken (no loss; also true today with a new rev). A snapshot-only outside edit of a box this device can run is taken but not shown, and the next edit in Noted rebuilds the snapshot (also true with a new rev).
 - **Rationale:** another JSON Canvas editor can change a box and keep its `rev`; comparing revisions alone dropped that edit with no conflict record. The box type's `merge` sees only `data`, so it would also drop an outside change to the snapshot text, alone or with a reformat of `data`.
 - **Alternatives considered:** leaving the merge revision-only (a silent loss); a content-only codec exception keyed on unchanged `data` bytes (misses a text edit with a `data` reformat).
+
+## 0204 — Undo and redo never revert over a change made elsewhere
+- **Date:** 2026-12-01
+- **Status:** Active (the build team (PM), run 2026-11-30-01, from the reviewed note `2026-11-30-01-t2-undo-outside` revision 3)
+- **Decision:**
+  - **The rule.** A page undo or redo step puts back a value only if the page still holds what this window last left there. When a change made elsewhere has replaced that value, the step is refused: nothing is reverted or written, and Noted says "Not undone: this was changed elsewhere since." (or "Not redone: …"). The other version stays on the page.
+  - **"Elsewhere"** is everything that reaches the open page from outside this window: a merge of the page's file (another device, another editor, the MCP server writing while Noted was closed, a conflict copy, the page's own conflict copy) and a header read back after a write to the page while it was closed. This window's own edits, recorded or not (typing in a note box included), and AI writes made through the app are not.
+  - **What each step expects.** Each step names the values it puts back, compared by their stored bytes: a whole box (resolving a conflict, AI and attachment replacements, adding or deleting a box); a box's revision and content (a module's edit); its bounds; its landed marker; its place in the z-order; the page background.
+  - **Late steps.** A step whose earlier state was captured before the outside change and recorded after it (a drag, an eraser stroke, an eraser that empties and deletes a box) is refused the same way.
+  - **Groups.** Steps made together are refused together, except where they are independent (several boxes' replacements in one step, a drag's bounds and landed marker): then only the changed parts are refused and the rest undoes on the next press.
+  - A refused step is dropped; earlier steps on other values still undo. Undo history is still memory only.
+  - **Known limits:** after a merge into a box during an eraser drag, that drag's erase of the box can't be undone; an outside move of a box blocks the undo of its conflict resolution; an outside reorder that keeps a box next to the same neighbour isn't seen.
+- **Rationale:** a step that put back a whole box, removed an added box or replayed a content diff could revert another device's or editor's change, or drop a conflict's other version, with no conflict and no notice.
+- **Alternatives considered:** conflicting instead of refusing (only boxes and content have a conflict form, and a conflicted undo would need its own undo); storing each step's expected values (would refuse after this window's own typing).
+
+## 0205 — A binder `.zip` share refuses what the open would refuse
+- **Date:** 2026-12-01
+- **Status:** Active (the build team (PM), run 2026-11-30-01, task 3); amends 0201
+- **Decision:** before anything is written, a share runs the open's checks over the names it will put in the zip, in the open's order, after the size and count limits: names that are not UTF-8; names Windows can't hold, reserved names, `.`/`..` and empty components; case twins, a name twice (including two files that give the same name) and a file that is also a folder. It also runs the open's binder-file checks on the copy it zips: a duplicate key, or a file that can't be read as a binder. A refusal uses the open's message ("This .zip can't be opened as a binder: …"), and nothing is left behind.
+- **Rationale:** a share could say "Saved" for a zip that every open refuses.
+- **Alternatives considered:** leaving out the files with such names (a share that silently isn't the binder); leaving it (rare: Noted's own names are safe).
 
 ---
 
