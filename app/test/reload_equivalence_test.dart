@@ -5871,11 +5871,20 @@ class _DavWorld {
 
 /// Every seed starts with the same counts, so its path never depends on the seeds before it.
 void _resetTried() {
-  _Run._layerTried.clear();
-  _Run._swapTried.clear();
-  _Run._tried.clear();
-  _xTried.clear();
+  for (final counter in _triedCounters.values) {
+    counter.clear();
+  }
 }
+
+/// Every counter that steers which variant a seed picks, by its declared name.
+/// A new `Map<String, int>` counter must be added here (a test scans the source).
+final Map<String, Map<String, int>> _triedCounters = {
+  '_layerTried': _Run._layerTried,
+  '_swapTried': _Run._swapTried,
+  '_tried': _Run._tried,
+  '_undoOutTried': _Run._undoOutTried,
+  '_xTried': _xTried,
+};
 
 void main() {
   // A move is a rename (the sequences' `move:*` kinds); where a rename can't be
@@ -5902,6 +5911,23 @@ void main() {
       await run.stop();
     }
   }
+
+  test('every static counter is registered and cleared by _resetTried', () {
+    final source = File('test/reload_equivalence_test.dart').readAsStringSync();
+    final declared = RegExp(r'^\s*(?:static\s+)?final Map<String, int> (_\w+)\s*=', multiLine: true)
+        .allMatches(source)
+        .map((m) => m.group(1)!)
+        .toSet();
+    expect(declared, isNotEmpty);
+    expect(_triedCounters.keys.toSet(), declared, reason: 'a counter is missing from (or extra in) _triedCounters');
+    for (final counter in _triedCounters.values) {
+      counter['k'] = 1;
+    }
+    _resetTried();
+    for (final e in _triedCounters.entries) {
+      expect(e.value, isEmpty, reason: '${e.key} survives _resetTried');
+    }
+  });
 
   for (final seed in _seeds) {
     test(
