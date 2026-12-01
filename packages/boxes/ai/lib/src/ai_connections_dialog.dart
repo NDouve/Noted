@@ -4,12 +4,11 @@
 
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart'
-    show NotedMetrics, notedDestructiveButtonStyle;
+    show NotedMetrics, ScrollCue, notedDestructiveButtonStyle;
 import 'package:noted_core/noted_core.dart';
 
 import 'ai_box_access.dart';
 import 'ai_focus_ring.dart';
-import 'ai_scroll_cue.dart';
 
 /// Box header → connections: the box's codes (approved or not), the Writer
 /// permission, the Ask before each write and closed-app write switches, and
@@ -137,7 +136,7 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
         width: 520,
         child: ListenableBuilder(
           listenable: access,
-          builder: (context, _) => AiScrollCue(child: _body(context)),
+          builder: (context, _) => ScrollCue(cueKey: const ValueKey('ai-scroll-cue'), child: _body(context)),
         ),
       ),
       actions: [

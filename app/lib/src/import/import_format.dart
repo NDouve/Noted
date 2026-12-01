@@ -28,9 +28,6 @@ enum ImportFormat {
     }
     return null;
   }
-
-  /// Every extension an import takes.
-  static Set<String> get allExtensions => {for (final f in values) ...f.extensions};
 }
 
 /// The extensions the open dialog offers.
@@ -53,9 +50,6 @@ enum ImportChoice {
 
   /// The type of the box it makes.
   final String typeId;
-
-  /// Whether it is made of note blocks.
-  bool get makesNotes => this == asText || this == asTable;
 }
 
 const String _note = 'noted.note';

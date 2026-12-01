@@ -4,7 +4,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:noted_box_ai/src/ai_scroll_cue.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 
 void main() {
   double cue(WidgetTester t) => t.widget<AnimatedOpacity>(find.byKey(const ValueKey('ai-scroll-cue'))).opacity;
@@ -16,7 +16,7 @@ void main() {
           body: SizedBox(
             height: 400,
             // The panel's content fits; only the list inside it scrolls.
-            child: AiScrollCue(
+            child: ScrollCue(cueKey: const ValueKey('ai-scroll-cue'),
               child: SizedBox(
                 height: 200,
                 child: ListView(
@@ -42,7 +42,7 @@ void main() {
         home: Scaffold(
           body: SizedBox(
             height: 200,
-            child: AiScrollCue(child: Column(children: [for (var i = 0; i < 20; i++) SizedBox(height: 40, child: Text('row $i'))])),
+            child: ScrollCue(cueKey: const ValueKey('ai-scroll-cue'), child: Column(children: [for (var i = 0; i < 20; i++) SizedBox(height: 40, child: Text('row $i'))])),
           ),
         ),
       ),

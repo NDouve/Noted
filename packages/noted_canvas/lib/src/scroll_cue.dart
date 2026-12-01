@@ -6,17 +6,18 @@ import 'package:flutter/material.dart';
 
 /// A scrolling [child] that shows a rule and a soft shade along its bottom
 /// edge while more content continues below, so a long panel does not look cut
-/// off (the same cue as the settings panel's).
-class AiScrollCue extends StatefulWidget {
-  const AiScrollCue({super.key, required this.child});
+/// off. [cueKey] is the key of the cue itself (its [AnimatedOpacity]).
+class ScrollCue extends StatefulWidget {
+  const ScrollCue({super.key, this.cueKey, required this.child});
 
+  final Key? cueKey;
   final Widget child;
 
   @override
-  State<AiScrollCue> createState() => _AiScrollCueState();
+  State<ScrollCue> createState() => _ScrollCueState();
 }
 
-class _AiScrollCueState extends State<AiScrollCue> {
+class _ScrollCueState extends State<ScrollCue> {
   bool _more = false;
 
   bool _update(ScrollMetrics metrics, int depth) {
@@ -48,7 +49,7 @@ class _AiScrollCueState extends State<AiScrollCue> {
               bottom: 0,
               child: IgnorePointer(
                 child: AnimatedOpacity(
-                  key: const ValueKey('ai-scroll-cue'),
+                  key: widget.cueKey,
                   opacity: _more ? 1 : 0,
                   duration: const Duration(milliseconds: 120),
                   child: DecoratedBox(
