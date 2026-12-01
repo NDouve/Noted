@@ -2735,6 +2735,26 @@ void main() {
       expect(deleted.keptNote, contains('not deleted'));
     });
 
+    test('an open page kept by a delete is open for editing, not as a preview, and an edit lands', () async {
+      await start();
+      final id = nb.currentId!; // open, and the only page
+      await nb.flush();
+      final theirs = noteBox('from the other device', at: const Bounds(400, 10, 200, 40));
+      final base = onDisk(id);
+      counting.beforeDeleteOnce = () => File(pathOf(id)).writeAsStringSync(writePage(base.insertNode(theirs)));
+
+      final deleted = await nb.delete(id);
+
+      expect(deleted.keptNote, contains('not deleted'));
+      expect(nb.currentId, id);
+      expect(nb.trouble.kind, isNot(TroubleKind.preview));
+      expect(nb.readOnlyReason, isNull);
+      expect(nb.current!.readOnly, isFalse);
+      final mine = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
+      await nb.flush();
+      expect(idsOnDisk(id), {theirs.id, mine.id});
+    });
+
     test('an undone page whose file came back meanwhile is merged into it, not lost', () async {
       await start();
       final id = nb.currentId!;
