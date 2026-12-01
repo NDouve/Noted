@@ -122,6 +122,71 @@ final class BinderZipPlan {
 
 String _quote(String name) => '"${name.length > 80 ? '${name.substring(0, 80)}…' : name}"';
 
+/// Checks one archive name by itself: no absolute path, drive letter or
+/// colon, and every component a name Noted can use. Returns its components
+/// and whether it names a folder (a trailing slash). Throws like the open.
+({List<String> parts, bool dir}) checkEntryName(String entryName) {
+  var name = entryName.replaceAll(r'\', '/');
+  if (name.startsWith('/') || name.contains(':') || RegExp(r'^[A-Za-z]:').hasMatch(name)) {
+    throw zipRefused('${_quote(entryName)} is not a name Noted can use');
+  }
+  final dir = name.endsWith('/');
+  if (dir) name = name.substring(0, name.length - 1);
+  final parts = name.split('/');
+  for (final c in parts) {
+    if (componentProblem(c) != null) throw zipRefused('${_quote(entryName)} is not a name Noted can use');
+  }
+  return (parts: parts, dir: dir);
+}
+
+/// Refuses a name that is not well-formed UTF-16, which would not survive
+/// being written as UTF-8 (the open's "not UTF-8").
+void checkNameUtf8(String entryName) {
+  final u = entryName.codeUnits;
+  for (var i = 0; i < u.length; i++) {
+    final c = u[i];
+    if (c >= 0xD800 && c <= 0xDBFF && i + 1 < u.length && u[i + 1] >= 0xDC00 && u[i + 1] <= 0xDFFF) {
+      i++;
+    } else if (c >= 0xD800 && c <= 0xDFFF) {
+      throw zipRefused('a name in it is not UTF-8');
+    }
+  }
+}
+
+/// Twins after case folding, a name twice, and a file at a folder's path.
+/// [entries] are (archive name, components, is a folder).
+void checkNameTwins(List<(String, List<String>, bool)> entries) {
+  final seen = <String, String>{};
+  final files = <String, String>{};
+  final folders = <String>{};
+  for (final (name, parts, dir) in entries) {
+    final key = parts.join('/').toLowerCase();
+    final before = seen[key];
+    if (before != null) {
+      throw zipRefused(
+        before == name ? '${_quote(name)} is in it twice' : '${_quote(before)} and ${_quote(name)} differ only in case',
+      );
+    }
+    seen[key] = name;
+    if (!dir) files[key] = name;
+    for (var i = 1; i < parts.length; i++) {
+      folders.add(parts.sublist(0, i).join('/').toLowerCase());
+    }
+    if (dir) folders.add(key);
+  }
+  for (final f in files.keys) {
+    if (folders.contains(f)) throw zipRefused('${_quote(files[f]!)} is both a file and a folder');
+  }
+}
+
+/// Refuses a binder file (its text without a BOM) with a top-level key twice.
+void checkBinderKeys(String body) {
+  final keys = <String>{};
+  for (final (k, _) in RawObject.parse(body).entries) {
+    if (!keys.add(k)) throw zipRefused('its binder file has a field twice');
+  }
+}
+
 /// Checks the archive [bytes] against every rule of A4 and reads its binder
 /// file (inflated, CRC checked, read as a binder, no top-level key twice).
 /// Throws a [BinderZipException] with the notice when it can't be opened.
@@ -145,16 +210,7 @@ BinderZipPlan checkBinderZip(Uint8List bytes) {
     if (e.diskStart != 0) throw zipRefused('it spans several disks');
     if (e.method != 0 && e.method != 8) throw zipRefused("it uses a compression Noted can't read");
     if (!e.utf8Name && e.rawName.any((b) => b >= 0x80)) throw zipRefused('a name in it is not UTF-8');
-    var name = e.name.replaceAll(r'\', '/');
-    if (name.startsWith('/') || name.contains(':') || RegExp(r'^[A-Za-z]:').hasMatch(name)) {
-      throw zipRefused('${_quote(e.name)} is not a name Noted can use');
-    }
-    final dir = name.endsWith('/');
-    if (dir) name = name.substring(0, name.length - 1);
-    final parts = name.split('/');
-    for (final c in parts) {
-      if (componentProblem(c) != null) throw zipRefused('${_quote(e.name)} is not a name Noted can use');
-    }
+    final (:parts, :dir) = checkEntryName(e.name);
     final host = e.madeBy >> 8;
     if (host == 3) {
       final type = (e.externalAttributes >> 16) & 0xF000;
@@ -169,27 +225,7 @@ BinderZipPlan checkBinderZip(Uint8List bytes) {
     names.add((e, parts, dir));
   }
   // Twins and files at a folder's path, after case folding.
-  final seen = <String, String>{};
-  final files = <String, String>{};
-  final folders = <String>{};
-  for (final (e, parts, dir) in names) {
-    final key = parts.join('/').toLowerCase();
-    final before = seen[key];
-    if (before != null) {
-      throw zipRefused(
-        before == e.name ? '${_quote(e.name)} is in it twice' : '${_quote(before)} and ${_quote(e.name)} differ only in case',
-      );
-    }
-    seen[key] = e.name;
-    if (!dir) files[key] = e.name;
-    for (var i = 1; i < parts.length; i++) {
-      folders.add(parts.sublist(0, i).join('/').toLowerCase());
-    }
-    if (dir) folders.add(key);
-  }
-  for (final f in files.keys) {
-    if (folders.contains(f)) throw zipRefused('${_quote(files[f]!)} is both a file and a folder');
-  }
+  checkNameTwins([for (final (e, parts, dir) in names) (e.name, parts, dir)]);
 
   // The top folder: every entry that counts under one first component that
   // holds the binder file.
@@ -259,10 +295,7 @@ BinderZipPlan checkBinderZip(Uint8List bytes) {
     throw zipRefused("its binder file can't be read");
   }
   final body = text.isNotEmpty && text.codeUnitAt(0) == 0xFEFF ? text.substring(1) : text;
-  final keys = <String>{};
-  for (final (k, _) in RawObject.parse(body).entries) {
-    if (!keys.add(k)) throw zipRefused('its binder file has a field twice');
-  }
+  checkBinderKeys(body);
   return BinderZipPlan(
     top: top,
     files: planned,

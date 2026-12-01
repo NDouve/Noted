@@ -10,6 +10,7 @@
 // to or removed from the binder folder.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -19,7 +20,7 @@ import 'package:noted_core/noted_core.dart';
 import '../attachment_copy.dart' show removeFolderCoordinated;
 import '../notebook.dart';
 import 'binder_set.dart';
-import 'zip_check.dart' show BinderZipException;
+import 'zip_check.dart' show BinderZipException, checkBinderKeys, checkEntryName, checkNameTwins, checkNameUtf8;
 import 'zip_writer.dart';
 
 /// "Some of this binder's files are still downloading…" (Apple) or "Make
@@ -32,6 +33,12 @@ String get binderZipDownloadingMessage => appleMode()
 /// set (production checks it on Windows only, with [placeholderState]).
 @visibleForTesting
 PlaceholderState Function(String path)? debugZipPlaceholderState;
+
+/// A test seam: names (below the top folder) checked as if the binder held
+/// them, for the ones the test's file system can't hold (case twins on
+/// Windows, a file that is also a folder, names Windows refuses).
+@visibleForTesting
+List<String> Function()? debugZipExtraEntries;
 
 const String binderZipTooLargeMessage = 'This binder is too large to save as a .zip.';
 const String binderZipUnsavedMessage = "Some edits in this binder aren't saved yet. Nothing was saved.";
@@ -270,6 +277,7 @@ class BinderZipShare {
       throw BinderZipException(binderZipDownloadingMessage);
     }
     if (l.unreadable.isNotEmpty) throw const BinderZipException(binderZipUnreadableMessage);
+    _checkNames(l);
     if (l.files.length > BinderZipLimits.entries) throw const BinderZipException(binderZipTooLargeMessage);
     var total = 0;
     for (final f in l.files.values) {
@@ -278,6 +286,39 @@ class BinderZipShare {
     }
     if (total > BinderZipLimits.totalBytes) throw const BinderZipException(binderZipTooLargeMessage);
     return l;
+  }
+
+  // The open's own per-name checks over every entry this zip would hold, so a
+  // name the open refuses is refused here, with the same notice, before
+  // anything is read or written.
+  void _checkNames(_Listing l) {
+    final entries = <(String, List<String>, bool)>[];
+    for (final k in [...l.files.keys, ...?debugZipExtraEntries?.call()]) {
+      final name = '$topName/$k';
+      checkNameUtf8(name);
+      final (:parts, :dir) = checkEntryName(name);
+      entries.add((name, parts, dir));
+    }
+    checkNameTwins(entries);
+  }
+
+  // The binder file's copy: no top-level key twice (the open's check).
+  void _checkBinderKeys(String copy) {
+    final String body;
+    try {
+      final text = utf8.decode(File(copy).readAsBytesSync());
+      body = text.isNotEmpty && text.codeUnitAt(0) == 0xFEFF ? text.substring(1) : text;
+      Binder.parse(text);
+    } on FormatException {
+      return; // not readable as a binder: left as the open finds it
+    } on BinderFormatException {
+      return;
+    }
+    try {
+      checkBinderKeys(body);
+    } on FormatException {
+      return;
+    }
   }
 
   // The binder set by name and metadata only (A1, A2): `folderWalk` over the
@@ -382,6 +423,7 @@ class BinderZipShare {
       final id = c.identity;
       if (id != null) _locals.add(CreatedLocal(dst, id));
       if (c.state == ZipAddState.changed) continue;
+      if (c.state == ZipAddState.added && rel.length == 1 && rel.single == binderFileName) _checkBinderKeys(dst);
       return (state: c.state, stamp: c.stamp, local: c.state == ZipAddState.added ? dst : null);
     }
     return (state: ZipAddState.changed, stamp: null, local: null);

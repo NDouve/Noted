@@ -30,7 +30,9 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugMarkDataless, debugDatalessPaths;
 import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode, debugListDir;
 
+import 'support/crafted_zip.dart' show binderJson;
 import 'support/notebook_folder.dart';
+import 'support/zip_builder.dart' show buildZip;
 import 'support/trouble_world.dart';
 
 void main() {
@@ -153,6 +155,115 @@ void main() {
       expect(zipped[k], disk[k], reason: k);
     }
     await made.remove();
+  });
+
+  group('names the open would refuse', () {
+    // What the open says of a zip holding [names] under "Work/" and a valid
+    // binder file.
+    String openSays(List<String> names, {String? binder, String top = 'Work'}) {
+      final zip = buildZip({
+        '$top/$binderFileName': binder ?? binderJson(),
+        for (final n in names) '$top/$n': 'x',
+      });
+      try {
+        checkBinderZip(zip);
+      } on BinderZipException catch (e) {
+        return e.message;
+      }
+      fail('the open accepted $names');
+    }
+
+    Future<void> refused(String expected, {String top = 'Work'}) async {
+      final w = await world();
+      Object? err;
+      try {
+        await BinderZipShare(w.nb, w.b.path, topName: top, workDir: work).run();
+      } on BinderZipException catch (e) {
+        err = e;
+      }
+      expect(err, isA<BinderZipException>());
+      expect((err! as BinderZipException).message, expected);
+      expect(work.listSync(), isEmpty, reason: 'no temp file or zip is left');
+    }
+
+    test('a name with a character Windows cannot hold', () async {
+      final page = (await world()).page;
+      debugZipExtraEntries = () => ['$page.assets/a:b.txt'];
+      addTearDown(() => debugZipExtraEntries = null);
+      final says = openSays(['$page.assets/a:b.txt']);
+      expect(says, contains('is not a name Noted can use'));
+      await refused(says);
+    });
+
+    test('a reserved name, a trailing dot, and an empty component', () async {
+      final page = (await world()).page;
+      addTearDown(() => debugZipExtraEntries = null);
+      for (final bad in ['$page.assets/con.txt', '$page.assets/x.', '$page.assets//y', '$page.assets/../y']) {
+        debugZipExtraEntries = () => [bad];
+        final says = openSays([bad]);
+        expect(says, contains('is not a name Noted can use'), reason: bad);
+        await refused(says);
+      }
+    });
+
+    test('a top folder name Windows cannot hold', () async {
+      // Which entry the open names first depends on the order; the notice is the open's.
+      final open = openSays([], top: 'CON');
+      expect(open, contains('is not a name Noted can use'));
+      final w = await world();
+      await expectLater(
+        BinderZipShare(w.nb, w.b.path, topName: 'CON', workDir: work).run(),
+        throwsA(isA<BinderZipException>().having((e) => e.message, 'm', startsWith("This .zip can't be opened as a binder: \"CON/"))),
+      );
+      expect(work.listSync(), isEmpty);
+    });
+
+    test('case twins and a name twice', () async {
+      final page = (await world()).page;
+      addTearDown(() => debugZipExtraEntries = null);
+      final twin = ['$page.assets/a.txt', '$page.assets/A.TXT'];
+      debugZipExtraEntries = () => twin;
+      await refused(openSays(twin));
+      // The same name as a listed file.
+      debugZipExtraEntries = () => ['$page.canvas'];
+      await refused('This .zip can\x27t be opened as a binder: "Work/$page.canvas" is in it twice.');
+    });
+
+    test('a file that is also a folder', () async {
+      final page = (await world()).page;
+      addTearDown(() => debugZipExtraEntries = null);
+      final names = ['$page.assets/q', '$page.assets/q/r.txt'];
+      debugZipExtraEntries = () => names;
+      final says = openSays(names);
+      expect(says, contains('is both a file and a folder'));
+      await refused(says);
+    });
+
+    test('a name that is not UTF-8 (a lone surrogate)', () async {
+      final page = (await world()).page;
+      addTearDown(() => debugZipExtraEntries = null);
+      debugZipExtraEntries = () => ['$page.assets/a${String.fromCharCode(0xD800)}b.txt'];
+      await refused("This .zip can't be opened as a binder: a name in it is not UTF-8.");
+    });
+
+    test('a binder file with a field twice', () async {
+      final w = await world();
+      final file = File('${w.folder.path}$sep$binderFileName');
+      final text = file.readAsStringSync();
+      final twice = text.replaceFirst(RegExp(r'\}\s*$'), ',"title":"again"}');
+      expect(twice, isNot(text));
+      file.writeAsStringSync(twice);
+      final says = openSays([], binder: twice);
+      expect(says, contains('its binder file has a field twice'));
+      Object? err;
+      try {
+        await share(w.nb, w.b).run();
+      } on BinderZipException catch (e) {
+        err = e;
+      }
+      expect((err! as BinderZipException).message, says);
+      expect(work.listSync(), isEmpty);
+    });
   });
 
   group('refusals before anything is read', () {
