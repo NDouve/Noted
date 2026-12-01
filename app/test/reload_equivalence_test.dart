@@ -5912,14 +5912,48 @@ void main() {
     }
   }
 
-  test('every static counter is registered and cleared by _resetTried', () {
-    final source = File('test/reload_equivalence_test.dart').readAsStringSync();
-    final declared = RegExp(r'^\s*(?:static\s+)?final Map<String, int> (_\w+)\s*=', multiLine: true)
-        .allMatches(source)
-        .map((m) => m.group(1)!)
-        .toSet();
-    expect(declared, isNotEmpty);
-    expect(_triedCounters.keys.toSet(), declared, reason: 'a counter is missing from (or extra in) _triedCounters');
+  test('every static or top-level variable in the reload suites is a registered counter or allowlisted', () {
+    // State that does not steer which variant a seed picks, with why.
+    const allowed = <String, String>{
+      'reload_equivalence_test.dart:_goodBytes': 'immutable fixture bytes',
+      'reload_equivalence_test.dart:_goodName': 'immutable fixture name',
+      'reload_equivalence_test.dart:_seen': 'coverage record: written after each seed, read only by the final coverage test',
+      'reload_equivalence_test.dart:_started': 'seed count: read only by the final coverage test',
+      'reload_equivalence_test.dart:_davBoxCounter': 'box ids of the WebDAV page helpers; picks no scenario',
+      'reload_equivalence_test.dart:_triedCounters': 'the registry itself',
+      'icloud_reload_equivalence_test.dart:_killed': 'kill kinds reached: read only by the final coverage test',
+      'icloud_reload_equivalence_test.dart:_ranSeeds': 'seed record: read only to skip the final coverage test',
+      'icloud_reload_equivalence_test.dart:_stopped': 'set by a failed seed to skip later seeds; picks no path',
+      'icloud_reload_equivalence_test.dart:_appFrame': 'final regular expression',
+      'icloud_reload_equivalence_test.dart:_tempName': 'final regular expression',
+      'icloud_reload_equivalence_test.dart:_pageFile': 'final regular expression',
+    };
+    final topLevel = RegExp(
+      r'^(?=\S)(?!(?:import|export|part|library|typedef|const|abstract|class|enum|mixin|extension|sealed|void)\b)'
+      r'(?:(?:late|final|var)\s+)*(?:[\w<>?,. ]+?\s+)?(\w+)\s*(?:=(?!>)|;)',
+    );
+    final staticField = RegExp(r'^  static\s+(?!const\b)(?:(?:late|final)\s+)*(?:[\w<>?,. ]+?\s+)?(\w+)\s*(?:=(?!>)|;)');
+    final found = <String>{};
+    for (final file in ['reload_equivalence_test.dart', 'icloud_reload_equivalence_test.dart']) {
+      for (final line in File('test/$file').readAsLinesSync()) {
+        final m = topLevel.firstMatch(line) ?? staticField.firstMatch(line);
+        if (m != null) found.add('$file:${m.group(1)}');
+      }
+    }
+    final registered = _triedCounters.keys.map((k) => 'reload_equivalence_test.dart:$k').toSet();
+    expect(found, containsAll(registered), reason: 'a registered counter is no longer declared (stale registry entry)');
+    for (final name in found) {
+      expect(
+        registered.contains(name) || allowed.containsKey(name),
+        isTrue,
+        reason: '$name is static or top-level state: register it in _triedCounters (it is cleared per seed) '
+            'or add it to the allowlist here with the reason it steers no seed',
+      );
+    }
+    expect(found.length, greaterThanOrEqualTo(registered.length + allowed.length), reason: 'an allowlisted name was not found; remove it');
+  });
+
+  test('_resetTried clears every registered counter', () {
     for (final counter in _triedCounters.values) {
       counter['k'] = 1;
     }
