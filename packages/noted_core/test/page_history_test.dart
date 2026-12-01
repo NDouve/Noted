@@ -36,19 +36,19 @@ void main() {
     page = page.removeNode('b');
     h.record(PageChange.removed(box('b'), bIndex));
 
-    page = h.undo(page, codecs)!; // remove b undone
+    page = h.undo(page, codecs).page!; // remove b undone
     expect(page.node('b'), isNotNull);
-    page = h.undo(page, codecs)!; // add b undone
+    page = h.undo(page, codecs).page!; // add b undone
     expect(page.node('b'), isNull);
-    page = h.undo(page, codecs)!; // move undone
+    page = h.undo(page, codecs).page!; // move undone
     expect(page.node('a')!.bounds!.x, 0);
-    page = h.redo(page, codecs)!;
+    page = h.redo(page, codecs).page!;
     expect(page.node('a')!.bounds!.x, 50);
-    page = h.undo(page, codecs)!;
-    page = h.undo(page, codecs)!; // add a undone
+    page = h.undo(page, codecs).page!;
+    page = h.undo(page, codecs).page!; // add a undone
     expect(page.nodes, isEmpty);
-    expect(h.undo(page, codecs), isNull);
-    page = h.redo(page, codecs)!;
+    expect(h.undo(page, codecs).page, isNull);
+    page = h.redo(page, codecs).page!;
     expect(page.node('a'), isNotNull);
   });
 
@@ -57,7 +57,7 @@ void main() {
     var page = empty.insertNode(box('a'));
     h.record(const PageChange.added('a'));
     h.record(const PageChange.bounds('gone', Bounds.zero));
-    page = h.undo(page, codecs)!;
+    page = h.undo(page, codecs).page!;
     expect(page.nodes, isEmpty);
   });
 
@@ -74,7 +74,7 @@ void main() {
       ..record(const PageChange.added('b'));
     h.forgetAdded('a');
     var page = empty.insertNode(box('b'));
-    page = h.undo(page, codecs)!;
+    page = h.undo(page, codecs).page!;
     expect(page.nodes, isEmpty);
     expect(h.canUndo, isFalse);
   });
@@ -84,11 +84,11 @@ void main() {
     final a = box('a');
     var page = empty.insertNode(a.withBounds(const Bounds(0, 0, 10, 50)).withFixedHeight(true));
     h.record(PageChange.bounds('a', a.bounds));
-    page = h.undo(page, codecs)!;
+    page = h.undo(page, codecs).page!;
     final undone = page.node('a')! as BoxRecord;
     expect(undone.bounds.height, 10);
     expect(undone.fixedHeight, isFalse);
-    page = h.redo(page, codecs)!;
+    page = h.redo(page, codecs).page!;
     expect((page.node('a')! as BoxRecord).fixedHeight, isTrue);
   });
 
@@ -110,19 +110,19 @@ void main() {
     var page = empty.insertNode(after);
     h.record(PageChange.content('s', const _SetEdit(remove: ['b']), boundsBefore: before.bounds));
 
-    page = h.undo(page, registry)!;
+    page = h.undo(page, registry).page!;
     var box = page.node('s')! as BoxRecord;
     expect(box.data!.decode(), ['a']);
     expect(box.bounds.width, 10);
     expect(box.rev, isNot(after.rev));
 
-    page = h.redo(page, registry)!;
+    page = h.redo(page, registry).page!;
     box = page.node('s')! as BoxRecord;
     expect(box.data!.decode(), ['a', 'b']);
     expect(box.bounds.width, 20);
 
     // Without the box's codec the change can't apply and is skipped.
-    expect(h.undo(page, CodecRegistry()), isNull);
+    expect(h.undo(page, CodecRegistry()).page, isNull);
   });
 }
 
@@ -174,11 +174,11 @@ void orderTests() {
     h.record(const PageChange.order('a', index: 0));
     page = page.moveNode('a', 2);
     expect(ids(page), ['b', 'c', 'a']);
-    page = h.undo(page, codecs)!;
+    page = h.undo(page, codecs).page!;
     expect(ids(page), ['a', 'b', 'c']);
-    page = h.redo(page, codecs)!;
+    page = h.redo(page, codecs).page!;
     expect(ids(page), ['b', 'c', 'a']);
-    page = h.undo(page, codecs)!;
+    page = h.undo(page, codecs).page!;
     expect(ids(page), ['a', 'b', 'c']);
   });
 
@@ -188,7 +188,7 @@ void orderTests() {
     h.record(const PageChange.order('c', after: 'b', index: 2));
     page = page.moveNode('c', 0); // c sent to back
     page = page.moveNode('b', 2); // then b moved away: [c, a, b]
-    page = h.undo(page, codecs)!;
+    page = h.undo(page, codecs).page!;
     expect(ids(page), ['a', 'b', 'c']);
   });
 
@@ -197,20 +197,20 @@ void orderTests() {
     var page = three();
     h.record(const PageChange.order('c', after: 'gone', index: 9));
     page = page.moveNode('c', 0);
-    page = h.undo(page, codecs)!;
+    page = h.undo(page, codecs).page!;
     expect(ids(page), ['a', 'b', 'c']);
   });
 
   test('with no predecessor id recorded, undo goes by the index', () {
     final h = PageHistory()..record(const PageChange.order('c', index: 1));
     var page = three().moveNode('c', 0);
-    page = h.undo(page, codecs)!;
+    page = h.undo(page, codecs).page!;
     expect(ids(page), ['a', 'c', 'b']);
   });
 
   test('a node that is gone is skipped', () {
     final h = PageHistory()..record(const PageChange.order('zz', index: 0));
-    expect(h.undo(three(), codecs), isNull);
+    expect(h.undo(three(), codecs).page, isNull);
     expect(h.canRedo, isFalse);
   });
 
@@ -221,7 +221,7 @@ void orderTests() {
       ..record(const PageChange.order('b', index: 0));
     h.forgetAdded('a');
     var page = three().moveNode('b', 2);
-    page = h.undo(page, codecs)!;
+    page = h.undo(page, codecs).page!;
     expect(ids(page), ['b', 'a', 'c']);
     expect(h.canUndo, isFalse);
   });

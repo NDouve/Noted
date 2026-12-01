@@ -9,6 +9,14 @@ import '../model/bounds.dart';
 import '../model/page.dart';
 import 'stacking.dart' show hasOwnId;
 
+// The values a step can expect the page to hold (see PageChange.expects).
+String _nodeKey(String id) => 'node:$id';
+String _contentKey(String id) => 'content:$id';
+String _boundsKey(String id) => 'bounds:$id';
+String _landedKey(String id) => 'landed:$id';
+String _order(String id) => 'order:$id';
+const _backgroundKey = 'background';
+
 /// One undoable page-level change: a box moved, resized, added or removed,
 /// or a module's own edit to a box's content.
 ///
@@ -60,8 +68,13 @@ sealed class PageChange {
       _Order;
 
   /// Several changes made together, undone together. [changes] are in the
-  /// order they were made.
-  const factory PageChange.group(List<PageChange> changes) = _Group;
+  /// order they were made. A group is dependent by default: when an outside
+  /// change makes any member stale, the whole group is refused and dropped. An
+  /// [independent] group loses only its stale members and keeps the rest.
+  const factory PageChange.group(
+    List<PageChange> changes, {
+    bool independent,
+  }) = _Group;
 
   /// Records that the page background was changed from [before], the stored
   /// `background` value (null: none). Reverting restores exactly that text;
@@ -71,6 +84,12 @@ sealed class PageChange {
   /// Reverts this change on [page]. Returns null if the change no longer
   /// applies, for example because its box is gone.
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs);
+
+  /// The values this change expects the page to still hold, as keys:
+  /// `node:<id>`, `content:<id>`, `bounds:<id>`, `landed:<id>`, `order:<id>`
+  /// and `background`. An outside change to one of them makes this change
+  /// stale ([PageHistory.changedElsewhere]).
+  Set<String> get expects;
 
   /// Whether reverting this change on [page] would go through the codec of a
   /// box whose type is in [off]. Steps that move a record as it is (add,
@@ -84,6 +103,9 @@ final class _Order extends PageChange {
   final String id;
   final String? after;
   final int index;
+
+  @override
+  Set<String> get expects => {_order(id)};
 
   @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
@@ -107,6 +129,9 @@ final class _BackgroundChanged extends PageChange {
   final RawJson? before;
 
   @override
+  Set<String> get expects => const {_backgroundKey};
+
+  @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) => (
     page.withMeta(page.meta.withRawBackground(before)),
     PageChange.background(page.meta.rawBackground),
@@ -118,6 +143,9 @@ final class _LandedChanged extends PageChange {
 
   final String id;
   final BoxLanded? before;
+
+  @override
+  Set<String> get expects => {_landedKey(id)};
 
   @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
@@ -134,6 +162,9 @@ final class _Replaced extends PageChange {
   final CanvasNode before;
 
   @override
+  Set<String> get expects => {_nodeKey(before.id)};
+
+  @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
     final current = page.node(before.id);
     if (current == null) return null;
@@ -142,9 +173,13 @@ final class _Replaced extends PageChange {
 }
 
 final class _Group extends PageChange {
-  const _Group(this.changes);
+  const _Group(this.changes, {this.independent = false});
 
   final List<PageChange> changes;
+  final bool independent;
+
+  @override
+  Set<String> get expects => {for (final c in changes) ...c.expects};
 
   // A group is reverted whole or not at all.
   @override
@@ -162,7 +197,7 @@ final class _Group extends PageChange {
       inverses.add(r.$2);
     }
     if (inverses.isEmpty) return null;
-    return (p, PageChange.group(inverses));
+    return (p, PageChange.group(inverses, independent: independent));
   }
 }
 
@@ -170,6 +205,9 @@ final class _Added extends PageChange {
   const _Added(this.id);
 
   final String id;
+
+  @override
+  Set<String> get expects => {_nodeKey(id)};
 
   @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
@@ -186,6 +224,9 @@ final class _Removed extends PageChange {
   final int index;
 
   @override
+  Set<String> get expects => {_nodeKey(node.id)};
+
+  @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
     if (page.indexOf(node.id) >= 0) return null;
     return (page.insertNode(node, index), PageChange.added(node.id));
@@ -198,6 +239,9 @@ final class _BoundsChanged extends PageChange {
   final String id;
   final Bounds before;
   final bool fixedHeightBefore;
+
+  @override
+  Set<String> get expects => {_boundsKey(id)};
 
   @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
@@ -216,6 +260,12 @@ final class _ContentChanged extends PageChange {
   final String id;
   final BoxEdit undo;
   final Bounds? boundsBefore;
+
+  @override
+  Set<String> get expects => {
+    _contentKey(id),
+    if (boundsBefore != null) _boundsKey(id),
+  };
 
   @override
   bool _blockedBy(NotedPage page, Set<String> off) {
@@ -240,39 +290,184 @@ final class _ContentChanged extends PageChange {
   }
 }
 
+/// The result of [PageHistory.undo] and [PageHistory.redo]. Host only.
+final class HistoryStep {
+  const HistoryStep._(this.page, this.isChangedElsewhere);
+
+  /// A step was reverted; [page] is the result.
+  const HistoryStep.done(NotedPage this.page) : isChangedElsewhere = false;
+
+  /// Nothing to revert, or the top step is blocked and stays.
+  static const none = HistoryStep._(null, false);
+
+  /// The top step expects what an outside change replaced: nothing was
+  /// reverted and the stale part was dropped.
+  static const changedElsewhere = HistoryStep._(null, true);
+
+  /// The reverted page, or null when nothing was reverted.
+  final NotedPage? page;
+
+  /// Whether the press was refused because of an outside change.
+  final bool isChangedElsewhere;
+}
+
+class _Member {
+  _Member(this.change);
+  final PageChange change;
+  bool stale = false;
+}
+
+// One press of undo or redo: a single step, or the members of a group.
+class _Entry {
+  _Entry(this.members, {this.independent = false});
+
+  factory _Entry.of(PageChange change) => change is _Group
+      ? _Entry([for (final c in change.changes) _Member(c)], independent: change.independent)
+      : _Entry([_Member(change)]);
+
+  final List<_Member> members;
+  final bool independent;
+
+  bool get anyStale => members.any((m) => m.stale);
+
+  PageChange? get single => members.length == 1 ? members.single.change : null;
+
+  bool blockedBy(NotedPage page, Set<String> off) =>
+      members.any((m) => m.change._blockedBy(page, off));
+
+  (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
+    var p = page;
+    final inverses = <PageChange>[];
+    for (final m in members.reversed) {
+      final r = m.change.revert(p, codecs);
+      if (r == null) continue;
+      p = r.$1;
+      inverses.add(r.$2);
+    }
+    if (inverses.isEmpty) return null;
+    if (members.length == 1) return (p, inverses.single);
+    return (p, PageChange.group(inverses, independent: independent));
+  }
+
+  bool expectsAny(Set<String> keys) =>
+      members.any((m) => m.change.expects.any(keys.contains));
+}
+
 /// Page-level undo and redo stacks.
 ///
 /// Held in memory only and dropped with the page. Undo history never
 /// persists (invariant 3 forbids persisted undo for encrypted content, and
 /// Prototype 1 doesn't persist any).
+///
+/// A revert is only applied if the page still holds what the step left. An
+/// outside change ([changedElsewhere]) marks the steps that expect the values
+/// it changed as stale; a stale step is refused and dropped, never applied.
 final class PageHistory {
   PageHistory({this.limit = 200});
 
   final int limit;
-  final List<PageChange> _undo = [];
-  final List<PageChange> _redo = [];
+  final List<_Entry> _undo = [];
+  final List<_Entry> _redo = [];
+
+  // Outside changes seen so far, and, while a mark is open, the keys each
+  // changed (by change number), for steps recorded late.
+  int _changes = 0;
+  final List<int> _openMarks = [];
+  final Map<int, Set<String>> _log = {};
 
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;
 
-  void record(PageChange change) {
-    _undo.add(change);
+  /// The number of outside changes seen so far.
+  int get mark => _changes;
+
+  /// Opens a mark at the current [mark] and returns it. A step whose "before"
+  /// was captured at that point passes it to [record] as `since`. Every mark
+  /// opened must be closed with [closeMark].
+  int openMark() {
+    _openMarks.add(_changes);
+    return _changes;
+  }
+
+  /// Closes one mark opened by [openMark]. The key log is cleared when none
+  /// is left open.
+  void closeMark(int mark) {
+    _openMarks.remove(mark);
+    if (_openMarks.isEmpty) _log.clear();
+  }
+
+  /// Closes every open mark.
+  void dropMarks() {
+    _openMarks.clear();
+    _log.clear();
+  }
+
+  /// Records [change]. [since] is given when the change's "before" was
+  /// captured earlier than now (a mark from [openMark]): members that expect
+  /// a value an outside change altered after [since] are recorded stale.
+  void record(PageChange change, {int? since}) {
+    final entry = _Entry.of(change);
+    if (since != null && since < _changes) {
+      final keys = _keysSince(since);
+      for (final m in entry.members) {
+        if (keys == null || m.change.expects.any(keys.contains)) m.stale = true;
+      }
+    }
+    _undo.add(entry);
     if (_undo.length > limit) _undo.removeAt(0);
     _redo.clear();
+  }
+
+  // The keys changed after [since], or null if they weren't kept (no mark was
+  // open): then everything counts as changed.
+  Set<String>? _keysSince(int since) {
+    final keys = <String>{};
+    for (var n = since + 1; n <= _changes; n++) {
+      final k = _log[n];
+      if (k == null) return null;
+      keys.addAll(k);
+    }
+    return keys;
+  }
+
+  /// Tells the history that the open page was replaced from outside, from
+  /// [before] to [after]: another device's merge, another editor, a header
+  /// read back from disk. Every step on both stacks that expects a value that
+  /// differs between the two pages (compared by stored bytes) becomes stale.
+  /// Own changes never call this.
+  void changedElsewhere(NotedPage before, NotedPage after) {
+    if (_undo.isEmpty && _redo.isEmpty && _openMarks.isEmpty) return;
+    final keys = _changedKeys(before, after);
+    if (keys.isEmpty) return;
+    _changes++;
+    if (_openMarks.isNotEmpty) _log[_changes] = keys;
+    for (final e in [..._undo, ..._redo]) {
+      if (!e.expectsAny(keys)) continue;
+      for (final m in e.members) {
+        if (m.change.expects.any(keys.contains)) m.stale = true;
+      }
+    }
   }
 
   /// Forgets the record of adding [id], and any later changes to it. Used
   /// when an empty box is discarded, so undo doesn't stop on a no-op. Safe
   /// because no other change can depend on a box that was never filled.
   void forgetAdded(String id) {
-    final i = _undo.lastIndexWhere((c) => c is _Added && c.id == id);
+    final i = _undo.lastIndexWhere(
+      (e) => switch (e.single) {
+        _Added(id: final x) => x == id,
+        _ => false,
+      },
+    );
     if (i < 0) return;
     _undo.removeAt(i);
     _undo.removeWhere(
-      (c) =>
-          (c is _BoundsChanged && c.id == id) ||
-          (c is _ContentChanged && c.id == id) ||
-          (c is _Order && c.id == id),
+      (e) => switch (e.single) {
+        _BoundsChanged(id: final x) => x == id,
+        _ContentChanged(id: final x) => x == id,
+        _Order(id: final x) => x == id,
+        _ => false,
+      },
     );
   }
 
@@ -280,40 +475,101 @@ final class PageHistory {
   /// non-empty and its top doesn't revert through a codec of a type in
   /// [blockedTypes] (a type the page disallows).
   bool canUndoOn(NotedPage page, {Set<String> blockedTypes = const {}}) =>
-      _undo.isNotEmpty && !_undo.last._blockedBy(page, blockedTypes);
+      _undo.isNotEmpty && !_undo.last.blockedBy(page, blockedTypes);
 
   bool canRedoOn(NotedPage page, {Set<String> blockedTypes = const {}}) =>
-      _redo.isNotEmpty && !_redo.last._blockedBy(page, blockedTypes);
+      _redo.isNotEmpty && !_redo.last.blockedBy(page, blockedTypes);
 
-  /// Undoes the latest change that still applies. Returns null if none does.
-  /// Content changes are replayed through [codecs]. A top step blocked by
-  /// [blockedTypes] stays where it is and nothing is undone.
-  NotedPage? undo(
+  /// Undoes the latest change that still applies. Content changes are
+  /// replayed through [codecs]. A top step blocked by [blockedTypes] stays
+  /// where it is and nothing is undone ([HistoryStep.none]). A stale step is
+  /// refused ([HistoryStep.changedElsewhere]).
+  HistoryStep undo(
     NotedPage page,
     CodecRegistry codecs, {
     Set<String> blockedTypes = const {},
   }) => _step(page, codecs, _undo, _redo, blockedTypes);
 
-  NotedPage? redo(
+  HistoryStep redo(
     NotedPage page,
     CodecRegistry codecs, {
     Set<String> blockedTypes = const {},
   }) => _step(page, codecs, _redo, _undo, blockedTypes);
 
-  NotedPage? _step(
+  HistoryStep _step(
     NotedPage page,
     CodecRegistry codecs,
-    List<PageChange> from,
-    List<PageChange> to,
+    List<_Entry> from,
+    List<_Entry> to,
     Set<String> blockedTypes,
   ) {
     while (from.isNotEmpty) {
-      if (from.last._blockedBy(page, blockedTypes)) return null;
-      final result = from.removeLast().revert(page, codecs);
+      final top = from.last;
+      if (top.blockedBy(page, blockedTypes)) return HistoryStep.none;
+      if (top.anyStale) {
+        // A dependent entry goes whole; an independent group keeps the rest.
+        if (top.independent) {
+          top.members.removeWhere((m) => m.stale);
+          if (top.members.isEmpty) from.removeLast();
+        } else {
+          from.removeLast();
+        }
+        return HistoryStep.changedElsewhere;
+      }
+      from.removeLast();
+      final result = top.revert(page, codecs);
       if (result == null) continue;
-      to.add(result.$2);
-      return result.$1;
+      to.add(_Entry.of(result.$2));
+      return HistoryStep.done(result.$1);
     }
-    return null;
+    return HistoryStep.none;
   }
+}
+
+// The keys whose stored bytes differ between [a] and [b].
+Set<String> _changedKeys(NotedPage a, NotedPage b) {
+  final sa = _signatures(a);
+  final sb = _signatures(b);
+  final keys = <String>{};
+  for (final id in {...sa.keys, ...sb.keys}) {
+    final x = sa[id];
+    final y = sb[id];
+    if (x == null || y == null) {
+      keys.addAll(_allKeys(id));
+      continue;
+    }
+    final names = _keyNames;
+    for (var i = 0; i < names.length; i++) {
+      if (x[i] != y[i]) keys.add('${names[i]}:$id');
+    }
+  }
+  if (a.meta.rawBackground?.text != b.meta.rawBackground?.text) {
+    keys.add(_backgroundKey);
+  }
+  return keys;
+}
+
+const _keyNames = ['node', 'content', 'bounds', 'landed', 'order'];
+
+Iterable<String> _allKeys(String id) => [for (final n in _keyNames) '$n:$id'];
+
+// Per node id: the stored text of each key, in _keyNames order.
+Map<String, List<String?>> _signatures(NotedPage page) {
+  final out = <String, List<String?>>{};
+  final nodes = page.nodes;
+  for (var i = 0; i < nodes.length; i++) {
+    final n = nodes[i];
+    final after = i == 0 || !hasOwnId(nodes[i - 1]) ? null : nodes[i - 1].id;
+    out[n.id] = [
+      n.toRaw().text,
+      if (n is BoxRecord)
+        '${n.rev}\u0000${n.typeId}\u0000${n.dataVersion}\u0000${n.data?.text}\u0000${n.snapshotText}'
+      else
+        null,
+      if (n is BoxRecord) '${n.bounds.x},${n.bounds.y},${n.bounds.width},${n.bounds.height},${n.fixedHeight}' else null,
+      if (n is BoxRecord) n.noted['landed']?.text else null,
+      after,
+    ];
+  }
+  return out;
 }

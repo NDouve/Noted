@@ -205,6 +205,37 @@ void main() {
     expect(c.editingId, 'n');
   });
 
+  testWidgets('Ctrl+Z and redo in a note editor at the start of its history are refused after an outside change', (t) async {
+    await pump(t);
+    final refused = <bool>[];
+    c.onHistoryRefused = refused.add;
+    c.setBackground(PageBackground.graph);
+    await focusNote(t);
+
+    Future<void> ctrl(LogicalKeyboardKey key) async {
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(key);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await frames(t);
+    }
+
+    // Another device sets another background: our step is stale.
+    c.applyExternalMeta(c.page.meta.withBackground(PageBackground.dots));
+    await ctrl(LogicalKeyboardKey.keyZ);
+    expect(refused, [false]);
+    expect(c.page.meta.background, PageBackground.dots);
+    expect(c.editingId, 'n', reason: 'the press was handled; the editor stays open');
+
+    // Redo: one step done here, then another outside change.
+    c.setBackground(PageBackground.ruled);
+    await ctrl(LogicalKeyboardKey.keyZ);
+    expect(c.page.meta.background, PageBackground.dots);
+    c.applyExternalMeta(c.page.meta.withBackground(PageBackground.graph));
+    await ctrl(LogicalKeyboardKey.keyY);
+    expect(refused, [false, true]);
+    expect(c.page.meta.background, PageBackground.graph);
+  });
+
   testWidgets('Ctrl+Z that undoes the creation of the edited box leaves no stale editing id', (t) async {
     await pump(t);
     c.setBackground(PageBackground.graph);

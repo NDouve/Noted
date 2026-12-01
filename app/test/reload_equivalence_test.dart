@@ -285,6 +285,24 @@
 //     run 2026-11-30-01, task 1; the test "seed 28 with the counts of the
 //     sequences before it" keeps the path). Seeds 2, 18, 35 and 37 did not fail.
 //
+// Note on rows 1-41: their counts and the seeds they name were taken before
+// the step `layer:undoAfterOutside` (rows 42 and 43) existed. That step adds a
+// box or moves one on the page it picks (and draws ids from the shared box
+// counter), so later steps of a sequence may pick other pages, boxes and texts
+// than they did; which seeds a row fails can differ from what is written there.
+// The suite passes (166 tests); the rows were not counted again.
+//
+// Rows 42 and 43 are for an undo after an outside change (run 2026-11-30-01,
+// task 2): `layer:undoAfterOutside` and `layer:undoAfterOutside/late`, drawn by
+// `_nrng` from `_undoOutsideStep`; each probe of the same name runs one.
+//
+// 42. `PageHistory.changedElsewhere` does nothing: both probes fail ("the box
+//     was undone over the other editor", "the drag was undone over the other
+//     editor").
+// 43. `PageHistory.record` ignores `since` (the late-record check removed): the
+//     `/late` probe fails ("the drag was undone over the other editor"); the
+//     other doesn't.
+//
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
 // watcher would, so a step is over when its calls return. Folder renames and
@@ -1005,6 +1023,9 @@ class _Run {
     // The rename-based move, its crashes, the stray folder, the delete set-aside and
     // the stamp shortcut: scripted scenarios, drawn by a generator of their own.
     if (_xrng.nextInt(100) < 45) await _xStep(n);
+    // An undo after an outside change to what the step put there (own generator,
+    // after the others).
+    if (_nrng.nextInt(100) < 20) await _undoOutsideStep(n);
   }
 
   /// The step `recover:overwrittenAfterLanding` after step [n], on pages picked
@@ -2483,6 +2504,100 @@ class _Run {
     _kind = null;
   }
 
+  // ---- layer:undoAfterOutside: an undo after an outside change (run 2026-11-30-01, task 2) ----
+  //
+  // A step of this window that another writer's change has since replaced is
+  // never undone (design 2026-11-30-01): the press is refused with a notice
+  // and the outside version stays, on screen, on disk and after a reload.
+  //  - `layer:undoAfterOutside`: a box is added here and saved, another editor
+  //    edits it and the file is merged in, then Undo is pressed.
+  //  - `layer:undoAfterOutside/late`: a box is grabbed (gesture begun) but not
+  //    yet moved, another editor moves it and the file is merged in, then the
+  //    drag ends: the step's "before" is older than the merge, so Undo of the
+  //    drag is refused and the other editor's move is not undone.
+
+  static final Map<String, int> _undoOutTried = {};
+  static const _undoOutVariants = ['', '/late'];
+
+  Future<void> _undoOutsideStep(int n) async {
+    final sorted = [..._undoOutVariants]..shuffle(_nrng);
+    sorted.sort((a, b) => (_undoOutTried[a] ?? 0).compareTo(_undoOutTried[b] ?? 0));
+    final variant = sorted.first;
+    final id = _undoOutsidePick(variant);
+    if (id == null) return;
+    final ran = await _undoOutside(id, variant);
+    _undoOutTried[variant] = (_undoOutTried[variant] ?? 0) + 1;
+    trace.add('  ($ran done)');
+    await _settle();
+    await verify('step $n ($ran)');
+    kinds.add(ran);
+  }
+
+  String? _undoOutsidePick(String variant) {
+    final ids = [
+      for (final e in model.entries)
+        if (variant.isEmpty || e.value.boxes.keys.any((b) => !e.value.conflicts.containsKey(b))) e.key,
+    ];
+    return ids.isEmpty ? null : ids[_nrng.nextInt(ids.length)];
+  }
+
+  /// Runs `layer:undoAfterOutside[variant]` on page [id]; returns its kind.
+  Future<String> _undoOutside(String id, String variant) async {
+    final m = model[id]!;
+    final kind = 'layer:undoAfterOutside$variant';
+    trace.add('$kind on ${_short(id)} in ${m.loc}');
+    final codec = modules.codecs.codecFor('noted.note')!;
+    await nb.open(id);
+    await nb.flush();
+    final c = nb.current!;
+    final notices = <String>[];
+    final sub = nb.attachmentNotices.listen(notices.add);
+    Future<void> pressUndo() async {
+      c.undo();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
+    try {
+      if (variant.isEmpty) {
+        final y = _newBox(_text('local'));
+        c.insertBox(y);
+        m.boxes[y.id] = _val(y);
+        await nb.flush();
+        final theirs = commitBox(_disk(id).node(y.id)! as BoxRecord, codec, codec.decode(_doc(_text('outside')), 1));
+        await _externalWrite(id, _disk(id).replaceNode(theirs));
+        await nb.checkFile(_pathOf(id)); // the watcher's event
+        m.boxes[y.id] = _val(theirs);
+        await pressUndo();
+        expect(c.page.node(y.id), isNotNull, reason: 'seed $seed: the box was undone over the other editor');
+        expect(_textOf(c.page.node(y.id)! as BoxRecord), _textOf(theirs), reason: 'seed $seed: the outside version is on screen');
+      } else {
+        final free = [
+          for (final b in m.boxes.keys)
+            if (!m.conflicts.containsKey(b)) b,
+        ];
+        final x = free[_nrng.nextInt(free.length)];
+        c.beginGesture(x);
+        final start = c.page.node(x)!.bounds!;
+        final moved = Bounds(start.x + 100, start.y + 100, start.width, start.height);
+        await _externalWrite(id, _disk(id).replaceNode((_disk(id).node(x)! as BoxRecord).withBounds(moved)));
+        await nb.checkFile(_pathOf(id)); // unmoved here, so the other editor's move is taken
+        expect(c.page.node(x)!.bounds, moved, reason: 'seed $seed: the outside move was merged');
+        final dropped = Bounds(start.x + 130, start.y + 130, start.width, start.height);
+        c.updateGesture(x, dropped);
+        c.endGesture(x);
+        await nb.flush();
+        m.boxes[x] = (text: m.boxes[x]!.text, bounds: dropped);
+        await pressUndo();
+        expect(c.page.node(x)!.bounds, dropped, reason: 'seed $seed: the drag was undone over the other editor');
+      }
+      expect(notices.where((s) => s.startsWith('Not undone')), ['Not undone: this was changed elsewhere since.'], reason: 'seed $seed: the notice');
+      await nb.flush();
+    } finally {
+      await sub.cancel();
+    }
+    return kind;
+  }
+
   /// The step `conflict:reverted*` after step [n]: a conflict copy of a page
   /// picked by its own generator, merged, and the old file put back after the
   /// merge (with [_opCopy]'s plain draws this reaches too few sequences).
@@ -3169,6 +3284,7 @@ class _Run {
   late final Random _crng = Random(seed * 23 + 29); // which conflict copies get the old file put back (_opCopy)
   late final Random _vrng = Random(seed * 59 + 31); // which put-back copies change the box under its rev (_opCopy, _revertedCopyStep)
   late final Random _frng = Random(seed * 61 + 41); // which open pages get a foreign same-rev edit, and whether the user edited it (_foreignSameRevStep)
+  late final Random _nrng = Random(seed * 67 + 23); // when and how an undo meets an outside change (_undoOutsideStep)
   late final Random _xrng = Random(seed * 53 + 29); // the scripted move and delete kinds (_xStep)
   final Set<(String, String)> _extra = {}; // other names the scripted kinds leave in a place (place, name)
   int _xCounter = 0;
@@ -5461,6 +5577,7 @@ const _expectedKinds = {
   'move:withEntrySettleFails', 'delete:withEntry', 'delete:withEntryAsk', //
   'launch:pageInBothKeys', 'launch:pageInNeither', 'recover:overwrittenAfterLanding', 'recover:landedMovedIntoEntry', //
   'layer:local', 'layer:externalOnly', 'layer:both', 'layer:undo', 'layer:vanish', //
+  'layer:undoAfterOutside', 'layer:undoAfterOutside/late', //
   'edit:plain', 'edit:syncAtPublish', 'edit:syncBeforeWrite', 'edit:externalBeforeFlush',
   'edit:failOnce', 'edit:failAlways', //
   'external', 'rename:plain', 'rename:syncAtPublish', 'rename:syncBeforeWrite',
@@ -6772,6 +6889,27 @@ void main() {
           // A second reorder on top of the first, then a restart.
           expect(await run._layer(id, variant), 'layer:$variant');
           await run.verify('after the second step', fresh: true);
+          await run._opRestart();
+          await run.verify('after a restart', fresh: true);
+        } finally {
+          await run.stop();
+        }
+      });
+    }
+
+    for (final variant in ['', '/late']) {
+      test('layer:undoAfterOutside$variant: the outside version stays, on disk, in the open page and in a fresh notebook', () async {
+        final run = _Run(914);
+        try {
+          await run.start();
+          final id = run.model.entries.firstWhere((e) => e.value.loc == 'a').key;
+          await run.nb.open(id);
+          while (run.model[id]!.boxes.length < 2) {
+            run._addBox(run.model[id]!, run.nb.current!);
+          }
+          await run.nb.flush();
+          expect(await run._undoOutside(id, variant), 'layer:undoAfterOutside$variant');
+          await run.verify('after the step', fresh: true);
           await run._opRestart();
           await run.verify('after a restart', fresh: true);
         } finally {
