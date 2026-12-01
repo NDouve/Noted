@@ -118,4 +118,91 @@ void main() {
     expect(File('${pages.path}/$a.assets/one.bin').existsSync(), isFalse);
     expect(File('${extra.path}/$a.assets/one.bin').readAsBytesSync(), [1, 2, 3]);
   });
+
+  test('a copy that is gone just before the unlink keeps the original and says it has changed (as before)', () async {
+    final (nb, a, _) = await setup();
+    final kept = await copied(nb, a);
+    hook = (point, path) async {
+      if (point != 'originals-file-before-final-check') return;
+      hook = null;
+      File('${extra.path}/$a.assets/one.bin').deleteSync();
+    };
+    await expectLater(
+      nb.deleteOriginals(kept),
+      throwsA(
+        isA<NotebookException>().having((e) => e.message, 'message', contains('The copy in')).having(
+          (e) => e.message,
+          'message',
+          allOf(contains('has changed since the move'), isNot(contains('could not be read'))),
+        ),
+      ),
+    );
+    expect(File('${pages.path}/$a.assets/one.bin').readAsBytesSync(), [1, 2, 3]);
+  });
+
+  test('a copy that can not be read just before the unlink keeps the original and says so', () async {
+    if (!Platform.isWindows) {
+      markTestSkipped('a read-blocking lock is a Windows case');
+      return;
+    }
+    final (nb, a, _) = await setup();
+    final kept = await copied(nb, a);
+    RandomAccessFile? held;
+    addTearDown(() => held?.closeSync());
+    hook = (point, path) async {
+      if (point != 'originals-file-before-final-check') return;
+      hook = null;
+      held = File('${extra.path}/$a.assets/one.bin').openSync(mode: FileMode.append)..lockSync(FileLock.exclusive);
+    };
+    await expectLater(
+      nb.deleteOriginals(kept),
+      throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('The copy in'), contains('could not be read')))),
+    );
+    held?.closeSync();
+    held = null;
+    expect(File('${pages.path}/$a.assets/one.bin').readAsBytesSync(), [1, 2, 3]);
+  });
+
+  test('the page copy gone just before the unlink: the original stays, "has changed", nothing asked', () async {
+    final (nb, a, _) = await setup();
+    final asked = <String>[];
+    nb.askDownload = (p) async {
+      asked.add(p);
+      return null;
+    };
+    final kept = await copied(nb, a);
+    hook = (point, path) async {
+      if (point != 'originals-before-final-check') return;
+      hook = null;
+      File('${extra.path}/$a.canvas').deleteSync();
+    };
+    await expectLater(
+      nb.deleteOriginals(kept),
+      throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('The copy in'), contains('has changed since the move')))),
+    );
+    expect(has(pages, a), isTrue);
+    expect(asked, isEmpty);
+  });
+
+  test('the page copy a placeholder just before the unlink: the original stays, "isn\'t downloaded", not asked for', () async {
+    final (nb, a, _) = await setup();
+    final asked = <String>[];
+    nb.askDownload = (p) async {
+      asked.add(p);
+      return null;
+    };
+    addTearDown(() => Notebook.placeholderMarksForTest = {});
+    final kept = await copied(nb, a);
+    hook = (point, path) async {
+      if (point != 'originals-before-final-check') return;
+      hook = null;
+      Notebook.placeholderMarksForTest = {fileStamp('${extra.path}/$a.canvas')!};
+    };
+    await expectLater(
+      nb.deleteOriginals(kept),
+      throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains('The copy in'), contains("isn't downloaded")))),
+    );
+    expect(has(pages, a), isTrue);
+    expect(asked, isEmpty);
+  });
 }
