@@ -5,6 +5,8 @@
 // Web spike entry point (throwaway): one page held in memory, a note box and a
 // drawing box on the canvas. No storage, sync or sign-in.
 
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -91,6 +93,11 @@ class _WebSpikeState extends State<_WebSpike> {
       ),
     );
     controller = CanvasController(page, modules);
+    // Probe hook: the in-memory page's nodes as JSON text, for the automation.
+    globalContext['__notedDump'] = (() {
+      return '[${controller.page.nodes.map((n) => n.toRaw().text).join(',')}]'
+          .toJS;
+    }).toJS;
   }
 
   @override
