@@ -50,6 +50,9 @@ class CountingStore extends PageStore {
   // original and publishing the new file.
   void Function()? beforePublishOnce;
 
+  // Runs once, first in the next compare-and-swap replace (it may throw).
+  Future<void> Function()? beforeReplaceOnce;
+
   // Runs once, just before the next compare-and-delete.
   void Function()? beforeDeleteOnce;
 
@@ -155,12 +158,15 @@ class CountingStore extends PageStore {
     Future<void> Function(String path)? beforeAsideDelete,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
-  }) {
+  }) async {
     saves++;
     _fire();
+    final gate = beforeReplaceOnce;
+    beforeReplaceOnce = null;
+    await gate?.call();
     final hook = beforePublishOnce;
     beforePublishOnce = null;
-    return super.saveIfUnchanged(
+    return await super.saveIfUnchanged(
       page,
       expectedText,
       beforeMoveAside: beforeMoveAside,
@@ -510,6 +516,31 @@ void main() {
       expect(nb.readOnlyReason, isNull);
       await nb.flush();
       expect(onDisk(id).node(mine.id), isNotNull);
+    });
+  });
+
+  group('a save that is refused keeps the base it started from', () {
+    // The reload test's seed 17 under load: a save is refused (versions of the
+    // page pending) after a check has taken a newer file in. The entry paired
+    // that newer text with the older snapshot, and a replay read what the
+    // snapshot lacks (the newer file's box) as deleted.
+    test('a recovery entry holds the file text known when its snapshot was taken', () async {
+      await start();
+      final id = nb.currentId!;
+      final path = pathOf(id);
+      final atSnapshot = File(path).readAsStringSync();
+      final mine = nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
+      final newer = writePage(onDisk(id).insertNode(noteBox('theirs')));
+      counting.beforeReplaceOnce = () async {
+        // A check took the newer file in while the save was under way.
+        nb.setKnownTextForTest(path, newer);
+        throw const FileSystemException('busy');
+      };
+      await nb.flush();
+      final entry = (await nb.pendingRecovery()).entries.single;
+      expect(entry.page.node(mine.id), isNotNull);
+      expect(entry.baseText, atSnapshot);
+      expect(entry.baseText, isNot(newer));
     });
   });
 
