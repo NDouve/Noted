@@ -246,6 +246,66 @@ void main() {
       await refused("This .zip can't be opened as a binder: a name in it is not UTF-8.");
     });
 
+    test('the open\'s order: every name\'s UTF-8 before any name by itself', () async {
+      final page = (await world()).page;
+      addTearDown(() => debugZipExtraEntries = null);
+      debugZipExtraEntries = () => ['$page.assets/a:b.txt', '$page.assets/a${String.fromCharCode(0xD800)}b.txt'];
+      await refused("This .zip can't be opened as a binder: a name in it is not UTF-8.");
+    });
+
+    test('a binder over a limit is refused as too large before its names are', () async {
+      final w = await world();
+      addTearDown(() => debugZipExtraEntries = null);
+      final big = File('${w.folder.path}$sep${w.page}.assets${sep}big.bin');
+      final raf = big.openSync(mode: FileMode.write);
+      raf.truncateSync(BinderZipLimits.fileBytes + 1);
+      raf.closeSync();
+      debugZipExtraEntries = () => ['${w.page}.assets/a:b.txt'];
+      await expectLater(
+        BinderZipShare(w.nb, w.b.path, topName: 'Work', workDir: work).run(),
+        throwsA(isA<BinderZipException>().having((e) => e.message, 'm', binderZipTooLargeMessage)),
+      );
+      expect(work.listSync(), isEmpty);
+    });
+
+    test('a binder file that is not a binder is refused as the open refuses it', () async {
+      final w = await world();
+      // Changed after the listing (the notebook's own read refuses an unreadable file earlier).
+      final says = openSays([], binder: 'not json at all');
+      expect(says, "This .zip can't be opened as a binder: its binder file can't be read.");
+      Object? err;
+      try {
+        await share(w.nb, w.b, beforeOwnRead: (rel) async {
+          if (rel.length == 1 && rel.single == binderFileName) File('${w.folder.path}$sep$binderFileName').writeAsStringSync('not json at all');
+        }).run();
+      } on BinderZipException catch (e) {
+        err = e;
+      }
+      expect((err! as BinderZipException).message, says);
+      expect(work.listSync(), isEmpty);
+    });
+
+    test('two paths with one name are refused as "in it twice"', () async {
+      final w = await world();
+      // The assets file listed a second time under another spelling of its path
+      // (a backslash name beside a real subfolder on Linux and macOS).
+      debugListDir = (d) {
+        final real = Directory(d).listSync(followLinks: false);
+        if (!d.endsWith('.assets')) return real;
+        return [...real, for (final e in real) File(e.path.replaceAll(r'\', '/'))];
+      };
+      Object? err;
+      try {
+        await share(w.nb, w.b).run();
+      } on BinderZipException catch (e) {
+        err = e;
+      }
+      expect(err, isA<BinderZipException>());
+      expect((err! as BinderZipException).message, matches(r'is in it twice\.$'));
+      expect((err as BinderZipException).message, startsWith("This .zip can't be opened as a binder: \"Work/${w.page}.assets/"));
+      expect(work.listSync(), isEmpty);
+    });
+
     test('a binder file with a field twice', () async {
       final w = await world();
       final file = File('${w.folder.path}$sep$binderFileName');
