@@ -135,6 +135,14 @@ class _Store extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
   }) {
+    int? attempt;
+    var landed = false;
+    void noteLanded() {
+      if (landed) return;
+      landed = true;
+      sim.note('ffiPublished', pathFor(page.id), null, track: false, attempt: attempt);
+    }
+
     return super.saveIfUnchanged(
       page,
       expectedText,
@@ -145,7 +153,8 @@ class _Store extends PageStore {
       },
       afterRead: afterRead,
       beforePublish: () {
-        sim.note('ffiPublish', pathFor(page.id), null, track: false);
+        attempt = sim.note('ffiPublish', pathFor(page.id), null, track: false);
+        landed = false;
         sim.point('replace:beforePublish');
         beforePublish?.call();
       },
@@ -154,10 +163,13 @@ class _Store extends PageStore {
         beforeRestore?.call();
       },
       onPublishStamp: (s) {
-        sim.note('ffiPublished', pathFor(page.id), null, track: false);
+        // Only when no aside was dropped (the landing is noted at the aside
+        // delete, before the awaits that follow the publish).
+        noteLanded();
         onPublishStamp?.call(s);
       },
       beforeAsideDelete: (p) async {
+        noteLanded();
         sim.point('replace:beforeAsideDelete');
         await beforeAsideDelete?.call(p);
       },
@@ -176,16 +188,17 @@ class _Store extends PageStore {
     Future<void> Function()? beforePublish,
     void Function(FileStamp?)? onPublishStamp,
   }) {
+    int? attempt;
     return super.saveNewText(
       page,
       text,
       beforePublish: () async {
-        sim.note('ffiPublish', pathFor(page.id), null, track: false);
+        attempt = sim.note('ffiPublish', pathFor(page.id), null, track: false);
         sim.point('saveNew:beforePublish');
         await beforePublish?.call();
       },
       onPublishStamp: (s) {
-        sim.note('ffiPublished', pathFor(page.id), null, track: false);
+        sim.note('ffiPublished', pathFor(page.id), null, track: false, attempt: attempt);
         onPublishStamp?.call(s);
       },
     );
@@ -326,8 +339,10 @@ class _Sim {
   // and not finished yet: when a marker is lost, what touched its file is in
   // the failure's text. It sees what goes through `IOOverrides` (`File` and
   // `Directory` calls) and the primitives' FFI publishes and restores (noted by
-  // `_Store`'s hooks: `ffiPublish` is the attempt, `ffiPublished` its landing, so
-  // a publish with no `ffiPublished` after it was refused); it does not see the FFI calls of `_keepAsConflictCopy`,
+  // `_Store`'s hooks: `ffiPublish` is the attempt, `ffiPublished` its landing (noted
+  // at the aside delete's start, before its kill point, so a killed life's landing
+  // is noted; a publish with no `ffiPublished` after it was refused); it does not
+  // see `publishAtIfUnchanged` (no seam), the FFI calls of `_keepAsConflictCopy`,
   // `_keepForDelete` and the sweep's `_sweepNamed`, nor `stat`, `exists`,
   // `typeSync`, `length`, `setLastModified`, `Directory.create`, writes through
   // a `RandomAccessFile` or listings of a plain directory.
@@ -373,7 +388,7 @@ class _Sim {
 
   /// Notes an operation on [path]; returns its id. [track] false: not an
   /// operation with an end (an FFI call, made at once).
-  int note(String op, String path, String? to, {bool track = true, bool refused = false}) {
+  int note(String op, String path, String? to, {bool track = true, bool refused = false, int? attempt}) {
     final id = ++_noteId;
     if (Zone.current[#untraced] == true) return id;
     if (_relOf(path) == null && !(to != null && _relOf(to) != null)) return id;
@@ -395,13 +410,9 @@ class _Sim {
     final app = by == null && Zone.current[#exempt] != true && tag != null;
     // The publish's frames are taken at the attempt: its landing is noted after
     // an await, which drops them.
-    if (op == 'ffiPublish' && app) {
-      final key = _pageKey(path);
-      if (key != null) _publishStack[key] = _appFrames();
-    }
+    if (op == 'ffiPublish' && app && _pageKey(path) != null) _publishStack[id] = _appFrames();
     if (!refused && (_writeOps.contains(op) || op == 'ffiPublished' || op == 'ffiRestore')) {
-      final pubKey = op == 'ffiPublished' ? _pageKey(path) : null;
-      final stack = pubKey != null ? _publishStack.remove(pubKey) : (app ? _appFrames() : null);
+      final stack = attempt != null ? _publishStack.remove(attempt) : (app ? _appFrames() : null);
       for (final p in [path, ?to]) {
         final key = _pageKey(p);
         if (key == null) continue;
@@ -417,7 +428,7 @@ class _Sim {
   /// frames, kept for writes only so the trail stays cheap).
   final Map<String, String> lastWrite = {};
   final Map<String, String> lastAppWrite = {};
-  final Map<String, String> _publishStack = {};
+  final Map<int, String> _publishStack = {};
 
   /// The page id a world path is the page file of, else null (a temp, an aside
   /// or a verified copy beside it is no page write).
@@ -3194,6 +3205,44 @@ void main() {
         ),
       );
       expect(done, isTrue);
+    }, timeout: const Timeout(Duration(minutes: 4)));
+
+    // The trail's order in the replace path: the app's publish lands before the
+    // awaits of the aside drop, so a daemon write made there comes after it.
+    test('a daemon write at the aside delete is after the app\'s ffiPublished in the trail', () async {
+      var done = false;
+      List<String> lines = const [];
+      String? last;
+      await _sequence(
+        5,
+        setUp: (s) {
+          s.afterStep = (op) async {
+            if (done) return;
+            done = true;
+            final file = s.pageFiles().first;
+            final key = file.path.split(RegExp(r'[\\/]')).last.split('.').first;
+            await _Store(s.w.drive, s).saveIfUnchanged(
+              readPage(file.readAsStringSync()),
+              file.readAsStringSync(),
+              beforeAsideDelete: (_) async {
+                runZoned(
+                  () => s.daemonWrite(file, file.readAsStringSync()),
+                  zoneValues: {#exempt: true},
+                );
+              },
+            );
+            lines = s.trailOf([file.path]);
+            last = s.lastWrite[key];
+          };
+        },
+        plan: const ['appEdit', 'appCheck'],
+      );
+      expect(done, isTrue);
+      final published = lines.indexWhere((l) => l.contains(' ffiPublished '));
+      final daemon = lines.lastIndexWhere((l) => l.contains(' daemon '));
+      expect(published, isNonNegative, reason: lines.join('\n'));
+      expect(daemon, greaterThan(published), reason: lines.join('\n'));
+      expect(last, contains(' daemon '));
     }, timeout: const Timeout(Duration(minutes: 4)));
 
     // A marker held only by a version temp (`.tmp`) between a resolve and its
