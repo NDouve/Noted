@@ -194,7 +194,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
         width: 560,
         child: ListenableBuilder(
           listenable: Listenable.merge([nb, ?ai]),
-          builder: (context, _) => _ScrollCue(child: _body(context)),
+          builder: (context, _) => ScrollCue(cueKey: const ValueKey('settings-scroll-cue'), child: _body(context)),
         ),
       ),
       actions: [
@@ -699,72 +699,6 @@ class _SettingsPanelState extends State<SettingsPanel> {
                   Expanded(child: choices),
                 ],
               ),
-      ),
-    );
-  }
-}
-
-/// A scrolling [child] that shows a rule and a soft shade along its bottom
-/// edge while more content continues below, so a long panel does not look cut
-/// off.
-class _ScrollCue extends StatefulWidget {
-  const _ScrollCue({required this.child});
-
-  final Widget child;
-
-  @override
-  State<_ScrollCue> createState() => _ScrollCueState();
-}
-
-class _ScrollCueState extends State<_ScrollCue> {
-  bool _more = false;
-
-  bool _update(ScrollMetrics metrics) {
-    final more = metrics.extentAfter > 0.5;
-    if (more != _more) {
-      // Notifications can arrive during layout.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && more != _more) setState(() => _more = more);
-      });
-    }
-    return false;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return NotificationListener<ScrollMetricsNotification>(
-      onNotification: (n) => _update(n.metrics),
-      child: NotificationListener<ScrollNotification>(
-        onNotification: (n) => _update(n.metrics),
-        child: Stack(
-          children: [
-            SingleChildScrollView(child: widget.child),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: IgnorePointer(
-                child: AnimatedOpacity(
-                  key: const ValueKey('settings-scroll-cue'),
-                  opacity: _more ? 1 : 0,
-                  duration: const Duration(milliseconds: 120),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [scheme.surface.withValues(alpha: 0), scheme.shadow.withValues(alpha: 0.12)],
-                      ),
-                    ),
-                    child: const SizedBox(height: 16),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
