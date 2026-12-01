@@ -78,10 +78,10 @@ void main() {
     h.record(PageChange.background(page.meta.rawBackground));
     page = page.withMeta(page.meta.withBackground(PageBackground.graph));
     page = page.withMeta(page.meta.withTitle('Renamed'));
-    page = h.undo(page, codecs)!;
+    page = h.undo(page, codecs).page!;
     expect(page.meta.rawBackground!.text, '"hexagons"');
     expect(page.meta.title, 'Renamed');
-    page = h.redo(page, codecs)!;
+    page = h.redo(page, codecs).page!;
     expect(page.meta.background, PageBackground.graph);
   });
 

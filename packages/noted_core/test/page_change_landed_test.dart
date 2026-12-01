@@ -41,11 +41,11 @@ void main() {
     page = page.replaceNode(
       b.withContent(data: RawJson.nullValue, dataVersion: 1, snapshotText: 'typed', newRev: 'r2'),
     );
-    page = h.undo(page, CodecRegistry())!;
+    page = h.undo(page, CodecRegistry()).page!;
     final back = page.node('a')! as BoxRecord;
     expect(back.landed, landed);
     expect(back.snapshotText, 'typed');
-    page = h.redo(page, CodecRegistry())!;
+    page = h.redo(page, CodecRegistry()).page!;
     expect((page.node('a')! as BoxRecord).landed, isNull);
     expect((page.node('a')! as BoxRecord).snapshotText, 'typed');
   });

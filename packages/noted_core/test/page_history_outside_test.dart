@@ -1,0 +1,394 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core.dart';
+
+BoxRecord box(String id, {String rev = 'r1'}) => BoxRecord.create(
+  id: id,
+  typeId: 'test.set',
+  dataVersion: 1,
+  bounds: const Bounds(0, 0, 10, 10),
+  data: RawJson.encode(['a']),
+  snapshotText: 'a',
+  rev: rev,
+);
+
+final registry = CodecRegistry()..register(const _SetCodec());
+final empty = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0));
+
+BoxRecord edited(BoxRecord b, List<String> data) =>
+    commitBox(b, const _SetCodec(), data);
+
+/// What every step type expects, and an outside change that alters it.
+void main() {
+  group('expects names the keys of every step type', () {
+    test('keys per step', () {
+      Set<String> keys(PageChange c) => c.expects;
+      expect(keys(const PageChange.added('a')), {'node:a'});
+      expect(keys(PageChange.removed(box('a'), 0)), {'node:a'});
+      expect(keys(PageChange.replaced(box('a'))), {'node:a'});
+      expect(keys(const PageChange.bounds('a', Bounds.zero)), {'bounds:a'});
+      expect(keys(PageChange.landed('a', null)), {'landed:a'});
+      expect(keys(const PageChange.order('a', index: 0)), {'order:a'});
+      expect(keys(const PageChange.background(null)), {'background'});
+      expect(keys(const PageChange.content('a', _SetEdit())), {'content:a'});
+      expect(
+        keys(
+          const PageChange.content('a', _SetEdit(), boundsBefore: Bounds.zero),
+        ),
+        {'content:a', 'bounds:a'},
+      );
+      expect(
+        keys(
+          const PageChange.group([
+            PageChange.added('a'),
+            PageChange.added('b'),
+          ]),
+        ),
+        {'node:a', 'node:b'},
+      );
+    });
+  });
+
+  // One case per step type: [make] returns the page after the own change and
+  // the step; [outside] the page after another device changed what it expects.
+  final cases = <String, _Case>{
+    'added': _Case(
+      own: () => empty.insertNode(box('a')),
+      step: const PageChange.added('a'),
+      outside: (p) => p.node('a') == null
+          ? p.insertNode(box('a', rev: 'r9'))
+          : p.replaceNode(edited(p.node('a')! as BoxRecord, ['a', 'x'])),
+    ),
+    'replaced': _Case(
+      own: () => empty.insertNode(edited(box('a'), ['b'])),
+      step: PageChange.replaced(box('a')),
+      outside: (p) => p.replaceNode(edited(p.node('a')! as BoxRecord, ['c'])),
+    ),
+    'removed': _Case(
+      own: () => empty,
+      step: PageChange.removed(box('a'), 0),
+      outside: (p) => p.node('a') == null
+          ? p.insertNode(box('a'))
+          : p.replaceNode(edited(p.node('a')! as BoxRecord, ['q'])),
+    ),
+    'bounds': _Case(
+      own: () =>
+          empty.insertNode(box('a').withBounds(const Bounds(5, 0, 10, 10))),
+      step: const PageChange.bounds('a', Bounds(0, 0, 10, 10)),
+      outside: (p) => p.replaceNode(
+        (p.node('a')! as BoxRecord).withBounds(const Bounds(9, 9, 10, 10)),
+      ),
+    ),
+    'landed': _Case(
+      own: () => empty.insertNode(box('a')),
+      step: PageChange.landed('a', BoxLanded(at: 1)),
+      outside: (p) => p.replaceNode(
+        (p.node('a')! as BoxRecord).withLanded(BoxLanded(at: 7)),
+      ),
+    ),
+    'order': _Case(
+      own: () =>
+          empty.insertNode(box('a')).insertNode(box('b')).insertNode(box('c')),
+      step: const PageChange.order('c', after: 'a', index: 1),
+      // A node inserted directly below c changes what sits under it.
+      outside: (p) => p.insertNode(box('x'), p.indexOf('c')),
+    ),
+    'background': _Case(
+      own: () => empty.withMeta(empty.meta.withBackground(PageBackground.dots)),
+      step: const PageChange.background(null),
+      outside: (p) => p.withMeta(p.meta.withBackground(PageBackground.graph)),
+    ),
+    'content': _Case(
+      own: () => empty.insertNode(edited(box('a'), ['a', 'b'])),
+      step: const PageChange.content('a', _SetEdit(remove: ['b'])),
+      outside: (p) =>
+          p.replaceNode(edited(p.node('a')! as BoxRecord, ['a', 'b', 'z'])),
+    ),
+  };
+
+  for (final MapEntry(key: name, value: c) in cases.entries) {
+    test(
+      '$name: undo after an outside change is refused and changes nothing',
+      () {
+        final h = PageHistory()..record(c.step);
+        final page = c.own();
+        final outside = c.outside(page);
+        h.changedElsewhere(page, outside);
+        expect(h.canUndo, isTrue);
+        final r = h.undo(outside, registry);
+        expect(r.isChangedElsewhere, isTrue);
+        expect(r.page, isNull);
+        // The stale step is dropped: the next press has nothing.
+        expect(h.canUndo, isFalse);
+        expect(h.undo(outside, registry).isChangedElsewhere, isFalse);
+      },
+    );
+
+    test('$name: redo after an outside change is refused', () {
+      final h = PageHistory()..record(c.step);
+      var page = c.own();
+      final undone = h.undo(page, registry).page;
+      expect(
+        undone,
+        isNotNull,
+        reason: 'the step applies before any outside change',
+      );
+      page = undone!;
+      final outside = c.outside(page);
+      h.changedElsewhere(page, outside);
+      expect(h.canRedo, isTrue);
+      final r = h.redo(outside, registry);
+      expect(r.isChangedElsewhere, isTrue);
+      expect(r.page, isNull);
+      expect(h.canRedo, isFalse);
+    });
+  }
+
+  test('an outside change to an unrelated box leaves undo working', () {
+    final h = PageHistory()
+      ..record(const PageChange.bounds('a', Bounds(0, 0, 10, 10)));
+    final page = empty
+        .insertNode(box('a').withBounds(const Bounds(5, 0, 10, 10)))
+        .insertNode(box('z'));
+    final outside = page.replaceNode(
+      edited(page.node('z')! as BoxRecord, ['q']),
+    );
+    h.changedElsewhere(page, outside);
+    expect(h.undo(outside, registry).page!.node('a')!.bounds!.x, 0);
+  });
+
+  test(
+    'an outside change to another key of the same box leaves undo working',
+    () {
+      final h = PageHistory()
+        ..record(const PageChange.bounds('a', Bounds(0, 0, 10, 10)));
+      final page = empty.insertNode(
+        box('a').withBounds(const Bounds(5, 0, 10, 10)),
+      );
+      final outside = page.replaceNode(
+        edited(page.node('a')! as BoxRecord, ['q']),
+      );
+      h.changedElsewhere(page, outside);
+      final r = h.undo(outside, registry).page!;
+      expect(r.node('a')!.bounds!.x, 0);
+      expect((r.node('a')! as BoxRecord).data!.decode(), ['q']);
+    },
+  );
+
+  test('an outside change that leaves every byte as it was marks nothing', () {
+    final h = PageHistory()..record(const PageChange.added('a'));
+    final page = empty.insertNode(box('a'));
+    h.changedElsewhere(page, empty.insertNode(box('a')));
+    expect(h.undo(page, registry).page, isNotNull);
+  });
+
+  test('a stale step under a skipped one is refused, not applied', () {
+    final h = PageHistory()
+      ..record(const PageChange.bounds('a', Bounds(0, 0, 10, 10)))
+      ..record(const PageChange.bounds('gone', Bounds.zero));
+    final page = empty.insertNode(
+      box('a').withBounds(const Bounds(5, 0, 10, 10)),
+    );
+    final outside = page.replaceNode(
+      (page.node('a')! as BoxRecord).withBounds(const Bounds(9, 9, 10, 10)),
+    );
+    h.changedElsewhere(page, outside);
+    final r = h.undo(outside, registry);
+    expect(r.isChangedElsewhere, isTrue);
+    expect(h.canUndo, isFalse);
+  });
+
+  test('a blocked top entry stays and nothing happens, stale or not', () {
+    final h = PageHistory()..record(const PageChange.content('a', _SetEdit()));
+    final page = empty.insertNode(box('a'));
+    final outside = page.replaceNode(
+      edited(page.node('a')! as BoxRecord, ['z']),
+    );
+    h.changedElsewhere(page, outside);
+    final r = h.undo(outside, registry, blockedTypes: {'test.set'});
+    expect(r.page, isNull);
+    expect(r.isChangedElsewhere, isFalse);
+    expect(h.canUndo, isTrue);
+  });
+
+  group('groups', () {
+    // Keep both: the box is replaced and a copy is added.
+    test('a dependent group with one stale member is refused whole', () {
+      final h = PageHistory()
+        ..record(
+          PageChange.group([
+            PageChange.replaced(box('a')),
+            const PageChange.added('copy'),
+          ]),
+        )
+        ..record(const PageChange.added('below'));
+      var page = empty
+          .insertNode(box('a'))
+          .insertNode(box('copy'))
+          .insertNode(box('below'));
+      page = h.undo(page, registry).page!; // below
+      final outside = page.replaceNode(
+        edited(page.node('a')! as BoxRecord, ['q']),
+      );
+      h.changedElsewhere(page, outside);
+      expect(h.undo(outside, registry).isChangedElsewhere, isTrue);
+      // The copy stays and the group is gone.
+      expect(outside.node('copy'), isNotNull);
+      expect(h.canUndo, isFalse);
+    });
+
+    test('an independent group loses only its stale members', () {
+      final h = PageHistory()
+        ..record(
+          PageChange.group([
+            const PageChange.bounds('a', Bounds(0, 0, 10, 10)),
+            PageChange.landed('a', BoxLanded(at: 1)),
+          ], independent: true),
+        );
+      final page = empty.insertNode(
+        box('a').withBounds(const Bounds(5, 0, 10, 10)),
+      );
+      final outside = page.replaceNode(
+        (page.node('a')! as BoxRecord).withLanded(BoxLanded(at: 9)),
+      );
+      h.changedElsewhere(page, outside);
+      expect(h.undo(outside, registry).isChangedElsewhere, isTrue);
+      expect(h.canUndo, isTrue);
+      final r = h.undo(outside, registry).page!;
+      expect(r.node('a')!.bounds!.x, 0);
+      expect((r.node('a')! as BoxRecord).landed!.at, 9);
+      // The rest redoes as one step.
+      expect(h.redo(r, registry).page!.node('a')!.bounds!.x, 5);
+    });
+  });
+
+  group('late records', () {
+    test(
+      'a step recorded since a mark that an outside change touched is stale',
+      () {
+        final h = PageHistory();
+        final mark = h.openMark();
+        final page = empty.insertNode(box('a'));
+        final outside = page.replaceNode(
+          (page.node('a')! as BoxRecord).withBounds(const Bounds(9, 9, 10, 10)),
+        );
+        h.changedElsewhere(page, outside);
+        h.record(
+          const PageChange.bounds('a', Bounds(0, 0, 10, 10)),
+          since: mark,
+        );
+        h.closeMark(mark);
+        expect(h.undo(outside, registry).isChangedElsewhere, isTrue);
+      },
+    );
+
+    test('an outside change to another key leaves the late step applying', () {
+      final h = PageHistory();
+      final mark = h.openMark();
+      final page = empty.insertNode(box('a'));
+      final outside = page.replaceNode(
+        edited(page.node('a')! as BoxRecord, ['z']),
+      );
+      h.changedElsewhere(page, outside);
+      h.record(const PageChange.bounds('a', Bounds(0, 0, 10, 10)), since: mark);
+      h.closeMark(mark);
+      expect(h.undo(outside, registry).page, isNotNull);
+    });
+
+    test('an outside change before the mark does not count', () {
+      final h = PageHistory();
+      final page = empty.insertNode(box('a'));
+      final outside = page.replaceNode(
+        (page.node('a')! as BoxRecord).withBounds(const Bounds(9, 9, 10, 10)),
+      );
+      h.changedElsewhere(page, outside);
+      final mark = h.openMark();
+      h.record(const PageChange.bounds('a', Bounds(0, 0, 10, 10)), since: mark);
+      h.closeMark(mark);
+      expect(h.undo(outside, registry).page, isNotNull);
+    });
+
+    test('the key log is kept while any mark is open and cleared after', () {
+      final h = PageHistory();
+      final m1 = h.openMark();
+      final page = empty.insertNode(box('a'));
+      final outside = page.replaceNode(
+        (page.node('a')! as BoxRecord).withBounds(const Bounds(9, 9, 10, 10)),
+      );
+      final m2 = h.openMark();
+      h.changedElsewhere(page, outside);
+      h.closeMark(m2);
+      h.record(const PageChange.bounds('a', Bounds.zero), since: m1);
+      expect(h.undo(outside, registry).isChangedElsewhere, isTrue);
+      h.closeMark(m1);
+      expect(h.mark, 1);
+    });
+
+    test('a late record in a group marks only the stale members', () {
+      final h = PageHistory();
+      final mark = h.openMark();
+      final page = empty.insertNode(box('a'));
+      final outside = page.replaceNode(
+        (page.node('a')! as BoxRecord).withBounds(const Bounds(9, 9, 10, 10)),
+      );
+      h.changedElsewhere(page, outside);
+      h.record(
+        PageChange.group([
+          const PageChange.bounds('a', Bounds(0, 0, 10, 10)),
+          PageChange.landed('a', BoxLanded(at: 1)),
+        ], independent: true),
+        since: mark,
+      );
+      h.closeMark(mark);
+      expect(h.undo(outside, registry).isChangedElsewhere, isTrue);
+      expect(h.undo(outside, registry).page, isNotNull);
+    });
+  });
+}
+
+class _Case {
+  _Case({required this.own, required this.step, required this.outside});
+  final NotedPage Function() own;
+  final PageChange step;
+  final NotedPage Function(NotedPage) outside;
+}
+
+class _SetCodec extends BoxCodec<List<String>> {
+  const _SetCodec();
+  @override
+  String get typeId => 'test.set';
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  List<String> create() => const [];
+  @override
+  List<String> decode(Object? json, int storedVersion) =>
+      (json! as List).cast<String>();
+  @override
+  Object? encode(List<String> data) => data;
+  @override
+  String snapshotText(List<String> data) => data.join(',');
+  @override
+  AiExposure aiExposure(List<String> data) => const AiHidden();
+}
+
+class _SetEdit implements BoxEdit {
+  const _SetEdit({this.add = const [], this.remove = const []});
+  final List<String> add;
+  final List<String> remove;
+  @override
+  (Object?, BoxEdit) apply(Object? data) {
+    final items =
+        (data! as List<String>).where((e) => !remove.contains(e)).toList()
+          ..addAll(add)
+          ..sort();
+    return (items, _SetEdit(add: remove, remove: add));
+  }
+}
