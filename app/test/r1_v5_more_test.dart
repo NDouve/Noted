@@ -214,8 +214,9 @@ void main() {
   });
 
   group('snapshots of a page are ordered', () {
-    test('a stalled save, more typing, a leave: the leave entry holds the newest; the old save lands and keeps it', () async {
-      final nb = w.make();
+    test('a stalled save, more typing, a leave: the leave entry holds the newest; the old save of the closed page is refused and kept, and its replay lands it', () async {
+      // The backoff is short here: the entry the refused save keeps is replayed by it.
+      final nb = w.make(backoffFirst: const Duration(milliseconds: 200), backoffMax: const Duration(seconds: 1));
       final id = await w.editedPage(nb);
       await nb.addStandaloneFolder(w.other.path); // (this saves the first box)
       nb.current!.createBoxAt(const Bounds(60, 60, 0, 0)); // a2
@@ -239,9 +240,9 @@ void main() {
         hasLength(4),
         reason: 'the leave entry holds the newest snapshot',
       );
-      // The stalled save and the leave's own save (queued behind it) land in
-      // order; the retire of the older one keeps the newer generation until
-      // the newer one has landed too. Nothing is lost.
+      // The stalled save lands; the leave's own save (queued behind it) expects the
+      // file it was queued against, is refused and kept, and the backoff replays it,
+      // which retires the entries. Nothing is lost and nothing waits for ever.
       store.stall!.complete();
       await until(() => !nb.isBusy(id), what: 'the page to be free');
       await until(() => w.recFiles().isEmpty, what: 'the entry to be retired');

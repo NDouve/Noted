@@ -690,6 +690,40 @@ void main() {
       expect(after.node(last.id), isNotNull, reason: 'the kept edit lands');
     });
 
+    // A closed page has no failing bar: the entry its refused save kept is
+    // replayed by the running app (the backoff), not only at the next start.
+    test('the entry a refused save of a closed page kept is replayed by the running app', () async {
+      await start(leaveLimit: const Duration(milliseconds: 200), backoff: const Duration(milliseconds: 200));
+      final id = nb.currentId!;
+      final second = await nb.createPage();
+      await nb.open(id);
+      final path = pathOf(id);
+      nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      counting.beforeReplaceOnce = () async {
+        reached.complete();
+        await gate.future;
+      };
+      unawaited(nb.flush());
+      await reached.future.timeout(const Duration(seconds: 5));
+      final last = nb.current!.createBoxAt(const Bounds(30, 30, 0, 0));
+      await nb.open(second).timeout(const Duration(seconds: 5));
+      final theirs = noteBox('theirs');
+      final newer = writePage(onDisk(id).insertNode(theirs));
+      File(path).writeAsStringSync(newer);
+      nb.setKnownTextForTest(path, newer);
+      gate.complete();
+      final end = DateTime.now().add(const Duration(seconds: 10));
+      while ((await nb.pendingRecovery()).entries.isNotEmpty && DateTime.now().isBefore(end)) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect((await nb.pendingRecovery()).entries, isEmpty, reason: 'the kept entry was replayed and retired');
+      final after = onDisk(id);
+      expect(after.node(theirs.id), isNotNull);
+      expect(after.node(last.id), isNotNull);
+    });
+
     // The page's file was gone (nothing is known of it) when the save was queued;
     // by the time it runs another writer's file is back and known.
     test('a save queued while no file was known does not land over a file that returned', () async {
