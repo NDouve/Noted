@@ -3803,12 +3803,16 @@ class _Run {
     if (leg != 'missing') expect(nb.isReadOnlyPage(id), isTrue, reason: 'seed $seed: its pages are read-only');
 
     // The folder's files and the recovery entries kept for it, by path.
+    // An entry that can not be read is unknown, not an entry of another folder:
+    // it would drop out of the before/after comparison and hide a change.
     bool forA(File f) {
       try {
         final m = jsonDecode(f.readAsStringSync());
         return m is Map && m['folder'] is String && _norm(m['folder'] as String) == _norm(pathA);
+      } on FileSystemException catch (e) {
+        throw TestFailure('the recovery entry ${f.path} could not be read, so it is unknown whether it is kept for A: $e');
       } on Object {
-        return false;
+        return false; // read, and not an entry of a folder
       }
     }
 
