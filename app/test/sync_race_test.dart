@@ -729,6 +729,46 @@ void main() {
       expect(after.node(theirs.id), isNotNull, reason: 'the returned file box stays');
       expect(after.node(last.id), isNotNull, reason: 'the kept edit lands');
     });
+
+    // The save was queued for the open page (as the backoff's retry is) and the
+    // page closed while the save looked at the file: it is a save of a closed page.
+    test('a save whose page closes while it looks at the file does not land over a newer file', () async {
+      await start(leaveLimit: const Duration(milliseconds: 200));
+      final id = nb.currentId!;
+      final second = await nb.createPage();
+      await nb.open(id);
+      final path = pathOf(id);
+      nb.current!.createBoxAt(const Bounds(10, 10, 0, 0));
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      var fired = false;
+      nb.syncHook = (point, p) async {
+        if (point != 'check-start' || fired) return;
+        fired = true;
+        reached.complete();
+        await gate.future;
+      };
+      unawaited(nb.flush()); // the save, held in its look at the file
+      await reached.future.timeout(const Duration(seconds: 5));
+      final last = nb.current!.createBoxAt(const Bounds(30, 30, 0, 0));
+      final theirs = noteBox('theirs');
+      final newer = writePage(onDisk(id).insertNode(theirs));
+      File(path).writeAsStringSync(newer);
+      nb.setKnownTextForTest(path, newer);
+      await nb.open(second).timeout(const Duration(seconds: 5)); // the leave times out and the page closes
+      expect(nb.currentId, second, reason: 'the page closed while the save was held');
+      gate.complete();
+      await nb.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(readPage(File(path).readAsStringSync()).node(theirs.id), isNotNull, reason: 'the newer file is not overwritten');
+      nb.dispose();
+      nb = makeNotebook();
+      await nb.load();
+      await nb.recoverNowForTest();
+      final after = onDisk(id);
+      expect(after.node(theirs.id), isNotNull, reason: 'the newer file box stays');
+      expect(after.node(last.id), isNotNull, reason: 'the kept edit lands');
+    });
   });
 
   group('a delete that fails part way', () {
