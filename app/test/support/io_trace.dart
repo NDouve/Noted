@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -390,6 +391,17 @@ class TracingFile implements File {
   Directory get parent => TracingDirectory(_f.parent, _t);
 }
 
+/// `NOTED_LIST_ORDER` (`sort`, `reverse`, `shuffle<seed>`) fixes the order a
+/// folder listing comes back in, to test a filesystem that does not list
+/// sorted (ext4 does not; NTFS does). Unset: the order the system gives.
+List<FileSystemEntity> listingOrder(List<FileSystemEntity> all) {
+  final o = Platform.environment['NOTED_LIST_ORDER'];
+  if (o == null || o.isEmpty) return all;
+  final out = [...all]..sort((a, b) => o == 'reverse' ? b.path.compareTo(a.path) : a.path.compareTo(b.path));
+  if (o.startsWith('shuffle')) out.shuffle(math.Random(int.parse(o.substring(7))));
+  return out;
+}
+
 class TracingDirectory implements Directory {
   TracingDirectory(this._d, this._t);
   final Directory _d;
@@ -423,14 +435,15 @@ class TracingDirectory implements Directory {
 
   @override
   Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) async* {
-    await for (final e in _d.list(recursive: recursive, followLinks: followLinks)) {
+    final all = await _d.list(recursive: recursive, followLinks: followLinks).toList();
+    for (final e in listingOrder(all)) {
       yield _wrap(e);
     }
   }
 
   @override
   List<FileSystemEntity> listSync({bool recursive = false, bool followLinks = true}) => [
-    for (final e in _d.listSync(recursive: recursive, followLinks: followLinks)) _wrap(e),
+    for (final e in listingOrder(_d.listSync(recursive: recursive, followLinks: followLinks))) _wrap(e),
   ];
 
   @override

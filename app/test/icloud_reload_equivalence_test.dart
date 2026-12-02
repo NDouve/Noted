@@ -294,6 +294,10 @@ class _Sim {
   _Sim(this.seed) : rnd = Random(seed * 7919 + 13) {
     killKind = _killKinds[(seed - 1) % _killKinds.length];
     killNth = 1 + rnd.nextInt(3);
+    // A seed's kill is the Nth hit of its kind, and which step that falls in
+    // depends on timing (a save's debounce); this pins N to replay a run
+    // whose kill fell in a later step than the seed's usual one.
+    killNth = int.tryParse(Platform.environment['NOTED_RELOAD_KILL_NTH'] ?? '') ?? killNth;
   }
 
   final int seed;
