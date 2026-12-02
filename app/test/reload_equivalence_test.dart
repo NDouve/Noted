@@ -352,6 +352,7 @@ import 'support/real_io.dart' show realIoUntil;
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
+import 'support/preservation.dart' show recoveryEntryIsFor;
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -3803,14 +3804,10 @@ class _Run {
     if (leg != 'missing') expect(nb.isReadOnlyPage(id), isTrue, reason: 'seed $seed: its pages are read-only');
 
     // The folder's files and the recovery entries kept for it, by path.
-    bool forA(File f) {
-      try {
-        final m = jsonDecode(f.readAsStringSync());
-        return m is Map && m['folder'] is String && _norm(m['folder'] as String) == _norm(pathA);
-      } on Object {
-        return false;
-      }
-    }
+    // An entry that can not be read or parsed is unknown, not an entry of
+    // another folder: it would drop out of the before/after comparison and hide
+    // a change (see recoveryEntryIsFor).
+    bool forA(File f) => recoveryEntryIsFor(f, pathA, _norm);
 
     Map<String, String> bytes() => {
       for (final f in dirA.listSync(recursive: true).whereType<File>()) f.path: base64Encode(f.readAsBytesSync()),
