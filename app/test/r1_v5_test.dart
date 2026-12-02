@@ -585,10 +585,19 @@ void main() {
     // merges nothing; quitting retries the delete.
     test('a move whose old key can not be deleted marks it landed: replay deletes it and merges nothing; quit retries the delete', () async {
       final nb = w.make();
-      final id = await w.editedPage(nb);
-      final store = w.storeFor(w.pages)..failWith = accessDenied();
+      await nb.load();
+      final id = nb.currentId!;
       await nb.flush();
-      store.failWith = null;
+      // An entry for the page (not superseded by a save of this session).
+      final text = w.pageFile(id).readAsStringSync();
+      final kept = readPage(text);
+      await RecoveryStore(w.rec).write(
+        folder: w.pages.path,
+        page: kept.withMeta(kept.meta.withTitle('Kept')),
+        baseText: text,
+        time: DateTime.now(),
+      );
+      await nb.refreshRecoveryIndexForTest();
       nb.recoveryStoreForTest!.hook = (point) async {
         if (point == 'delete') throw accessDenied();
       };
@@ -627,7 +636,7 @@ void main() {
     }
 
     // The edits are in the page, or still in an entry: after every restart.
-    Future<void> restartsKeepEdits(Notebook first, String id, String box, {bool pageReadable = true}) async {
+    Future<void> restartsKeepEdits(Notebook first, String id, String box, {bool pageReadable = true, bool edits = true}) async {
       var nb = first;
       for (var i = 0; i < 3; i++) {
         w.crash(nb);
@@ -636,9 +645,9 @@ void main() {
         await nb.checkFolders();
         final inPage = textOf(w.pageFile(id)).contains(box);
         final inEntry = w.recFiles().any((f) => textOf(f).contains(box));
-        expect(inPage || inEntry, isTrue, reason: 'restart ${i + 1}: the box $box is recoverable');
+        if (edits) expect(inPage || inEntry, isTrue, reason: 'restart ${i + 1}: the box $box is recoverable');
       }
-      if (pageReadable) expect(textOf(w.pageFile(id)), contains(box), reason: 'and in the page after three restarts');
+      if (pageReadable && edits) expect(textOf(w.pageFile(id)), contains(box), reason: 'and in the page after three restarts');
     }
 
     final changes = <String, void Function(File)>{
@@ -683,6 +692,53 @@ void main() {
       await nb.flush();
       expect(w.recFiles(), isEmpty, reason: 'the next landed save retired it');
       expect(w.pageFile(id).readAsStringSync(), contains(box));
+    });
+
+    // The sequence of the pre-merge review (R-1): a kept retirement must not let
+    // a later reopen merge the old addition back over the user's deletion.
+    Future<(Notebook, String, String)> deletedAfterKeptRetire() async {
+      final (nb, id, x) = await keptEdit(); // X added; the save failed once
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave(); // the save lands; the retirement is kept
+      expect(w.recFiles(), hasLength(1));
+      expect(textOf(w.pageFile(id)), contains(x));
+      nb.current!.delete(x); // the user deletes X and saves; deletes still fail
+      await nb.flush();
+      expect(textOf(w.pageFile(id)), isNot(contains(x)));
+      expect(w.recFiles(), hasLength(1));
+      expect(nb.supersededCountForTest, 1);
+      expect(nb.recoveryStoreForTest!.landedEntries, isEmpty, reason: 'superseded is not landed: no unchecked delete');
+      return (nb, id, x);
+    }
+
+    test('the user deletes X after a kept retirement and the failure clears before the page is reopened: X stays absent and the entry is retired', () async {
+      final (nb, id, x) = await deletedAfterKeptRetire();
+      await nb.createPage(); // leave the page
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.open(id);
+      expect(nb.current!.page.node(x), isNull, reason: 'the old addition was not merged back');
+      expect(textOf(w.pageFile(id)), isNot(contains(x)));
+      await nb.createPage(); // an open page is skipped; the backoff's pass on the closed page tries the guarded delete again
+      await nb.recoverNowForTest();
+      expect(w.recFiles(), isEmpty, reason: 'retired through the guarded delete');
+      await restartsKeepEdits(nb, id, x, pageReadable: true, edits: false);
+      expect(textOf(w.pageFile(id)), isNot(contains(x)), reason: 'and X stays absent after three restarts');
+    });
+
+    // The mark is in memory only (the P6 gap, 0137): while the failure lasts
+    // through a restart the entry is merged again, and X comes back.
+    test('P6 gap: the failure lasts through a restart, the entry is merged again after it (the edit is recoverable, X returns)', () async {
+      final (nb, id, x) = await deletedAfterKeptRetire();
+      await nb.createPage();
+      expect(textOf(w.pageFile(id)), isNot(contains(x)), reason: 'no merge in the running notebook');
+      expect(w.recFiles(), hasLength(1));
+      w.crash(nb);
+      final again = w.make();
+      await again.load();
+      await again.checkFolders();
+      expect(textOf(w.pageFile(id)), contains(x), reason: 'a restart merges the entry again (P6)');
     });
 
     test('no recovery lock at the delete: the entry stays and is not marked landed', () async {

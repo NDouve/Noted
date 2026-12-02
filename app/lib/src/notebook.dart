@@ -1664,10 +1664,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // the text it holds (a retried delete reuses it).
   final Map<String, ({String text, _ConsumedCopy mark})> _consumedForCopy = {};
 
+  // Generations whose edits a later successful save of the open page has
+  // superseded (the file read back as published), but whose entry is still on
+  // disk because its guarded delete was kept. In memory only, and apart from
+  // markLanded (which leads to unchecked deletes): replay and open never merge
+  // such a generation, and its physical delete goes only through the guarded
+  // _deleteEntry/_deleteGens. After a restart the mark is gone and the entry is
+  // merged again (the P6 gap, 0137).
+  final Set<String> _superseded = {};
+
+  /// Test seam: how many generations are marked superseded.
+  @visibleForTesting
+  int get supersededCountForTest => _superseded.length;
+
   // Whether [e] is an edit waiting to land: not landed, and not a consumed
   // copy kept only until its merge is seen to hold.
   bool _waitingEntry(RecoveryStore rec, RecoveryEntry e) =>
-      !rec.isLanded(e.gen) && !_consumedCopies.containsKey(e.gen);
+      !rec.isLanded(e.gen) && !_superseded.contains(e.gen) && !_consumedCopies.containsKey(e.gen);
 
   /// Test seam: the generations kept as consumed conflict copies, and whether
   /// each is parked (sync kept putting an older file back).
@@ -5125,6 +5138,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       for (final e in rec.entriesFor(fromFolder, p)) {
         if (rec.isLanded(e.gen)) {
           landed.add(e.gen);
+        } else if (_superseded.contains(e.gen)) {
+          // Superseded: neither merged nor carried to the new key (a copy would
+          // be a fresh, unmarked generation); it stays until its guarded delete.
+          continue;
         } else {
           olds.add(e);
         }
@@ -8086,7 +8103,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final rec = _recovery;
     if (rec != null) {
       for (final e in rec.indexEntries) {
-        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.gen)) return true;
+        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.gen) && !_superseded.contains(e.gen)) return true;
       }
     }
     return false;
@@ -11438,7 +11455,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // A consumed copy's entry is left alone: not folded in, replaced or deleted.
     final consumed = {for (final e in entries) if (_consumedCopies.containsKey(e.gen)) e.gen};
     for (final e in sorted) {
-      if (rec.isLanded(e.gen) || consumed.contains(e.gen)) continue; // deleted, never merged
+      if (rec.isLanded(e.gen) || _superseded.contains(e.gen) || consumed.contains(e.gen)) continue; // deleted, never merged
       final NotedPage eb;
       if (e.baseText == null) {
         eb = NotedPage.create(e.page.meta);
@@ -11515,6 +11532,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             for (final en in session.own.entries)
               if (en.value <= upTo) en.key,
           ];
+          // The page holds these generations' edits (read back as published): they
+          // are superseded from here, however long the guarded delete is kept.
+          _superseded.addAll(gens);
           await _deleteGens(rec, gens, session, pageHolds: _pageHolds(st.pathFor(saved.id), back));
           await _landKeptAssets(rec);
         }
@@ -11579,7 +11599,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           } finally {
             if (pageHolds != null) {
               final o = rec.takeRetire(e.gen);
-              if (o == RetireOutcome.deleted || o == RetireOutcome.gone || o == RetireOutcome.newer) session?.own.remove(e.gen);
+              if (o == RetireOutcome.deleted || o == RetireOutcome.gone || o == RetireOutcome.newer) {
+                session?.own.remove(e.gen);
+                _superseded.remove(e.gen);
+              }
             }
           }
           if (!justified) session?.own.remove(e.gen);
@@ -11659,6 +11682,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (listing.problems.isEmpty && listing.damaged.isEmpty) {
       final liveGens = {for (final e in rec.indexEntries) e.gen};
       _landedText.removeWhere((g, _) => !liveGens.contains(g));
+      _superseded.removeWhere((g) => !liveGens.contains(g));
       for (final g in [..._consumedCopies.keys]) {
         if (!liveGens.contains(g)) _dropConsumed(g);
       }
@@ -11694,6 +11718,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         if (_busy.containsKey(id) || _isEditableOpen(id)) continue;
         final loc = _locOfFolder(e.folder);
         if (loc == null || _isLocked(loc) || (onlyLoc != null && loc != onlyLoc)) continue;
+        if (_superseded.contains(e.gen)) {
+          await _retireSuperseded(rec, e);
+          continue;
+        }
         _busy[id] = _busyReplaying;
         try {
           await _replayEntry(rec, e, loc);
@@ -11723,6 +11751,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         all = false;
         continue;
       }
+      if (_superseded.contains(e.gen)) {
+        await _retireSuperseded(rec, e);
+        continue;
+      }
       if (!await _replayEntry(rec, e, loc)) all = false;
     }
     return all;
@@ -11738,7 +11770,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         _replayProblems.remove(key);
         _replayHardFailure.remove(e.pageId);
         // The notice goes once the last kept entry of the page has replayed.
-        if (!rec.entriesOfPage(e.pageId).any((x) => x.gen != e.gen && isKeptEdit(x) && !rec.isLanded(x.gen))) {
+        if (!rec.entriesOfPage(e.pageId).any((x) => x.gen != e.gen && isKeptEdit(x) && !rec.isLanded(x.gen) && !_superseded.contains(x.gen))) {
           _clearKeptNotice(e.pageId);
         }
         return true;
@@ -11759,6 +11791,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       );
     }
     return false;
+  }
+
+  // Tries the delete of a superseded generation again: the page is read, and
+  // the entry goes only if that page is a readable page of this id that is
+  // still the same bytes at the unlink. Never merges; a kept entry stays marked.
+  Future<void> _retireSuperseded(RecoveryStore rec, RecoveryEntry e) async {
+    try {
+      final loc = _locOfFolder(e.folder);
+      if (loc == null || _isLocked(loc)) return;
+      final path = _storeOf(loc).pathFor(e.pageId);
+      final read = await _read(path);
+      if (read is! StoredBytes) return;
+      final text = read.text;
+      if (readPage(text).id != e.pageId) return;
+      await _deleteEntry(rec, e, _pageHolds(path, text));
+    } on Object catch (ex) {
+      debugPrint('Retiring a superseded kept generation failed: $ex');
+    }
   }
 
   // Deletes the entry of a replay that landed, by its exact generation; one
@@ -11791,10 +11841,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // Only a guarded call takes: it must not end another caller's guard.
       if (guarded) outcome = rec.takeRetire(e.gen);
     }
-    if (!guarded) return true;
+    if (!guarded) {
+      _superseded.remove(e.gen);
+      return true;
+    }
     if (outcome != RetireOutcome.deleted && outcome != RetireOutcome.gone && outcome != RetireOutcome.newer) return false;
     _landedText.remove(e.gen);
     _dropConsumed(e.gen);
+    _superseded.remove(e.gen);
     return true;
   }
 
