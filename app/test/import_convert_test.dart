@@ -130,6 +130,26 @@ void main() {
       expect(dataOf(tables[1])['rowsLen'], 2);
     });
 
+    test('the note byte limit cuts a table too (convert passes maxBytes)', () {
+      // 10 rows x 2 cells of ~1 KiB: 20 KiB, over a 8 KiB limit, far under 2,000 cells.
+      final big = 'x' * 1000;
+      final md = '| a | b |\n|---|---|\n${[for (var i = 0; i < 9; i++) '| $big | $big |'].join('\n')}';
+      const limits = ImportLimits(
+        sourceBytes: 1 << 20,
+        entryBytes: 1 << 20,
+        archiveBytes: 1 << 20,
+        noteBytes: 8 * 1024,
+      );
+      final r = conv(ImportFormat.markdown, 'n.md', utf8.encode(md), limits);
+      final tables = tablesOf(r);
+      expect(tables.length, greaterThan(1));
+      expect(tables.map((t) => rowsOf(t).first), everyElement(['a', 'b']));
+      expect(tables.fold<int>(0, (n, t) => n + rowsOf(t).length - 1), 9);
+      for (final t in tables) {
+        expect(noteBlockBytes(t), lessThanOrEqualTo(8 * 1024));
+      }
+    });
+
     test('a table that fits stays next to the other blocks in one note', () {
       final r = conv(ImportFormat.markdown, 'n.md', utf8.encode('# T\n\n${mdTable(5, 10)}\n\ntail'));
       expect(r.boxes, hasLength(1));

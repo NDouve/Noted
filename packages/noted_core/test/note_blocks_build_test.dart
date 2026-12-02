@@ -209,6 +209,34 @@ void main() {
       expect(parts.map(noteBlockCells), everyElement(10));
     });
 
+    test('the byte limit cuts too: one part per body row, header repeated', () {
+      // The header's cells are 4 bytes ("h0", "h1"), each body row's 8.
+      final parts = splitNoteTable(md(2, 5), maxBytes: 4 + 8);
+      expect(parts, hasLength(4));
+      for (final p in parts) {
+        expect((p['data']! as Map)['rowsLen'], 2);
+        expect(noteBlockCells(p), 4);
+      }
+    });
+
+    test('a malformed table is returned unchanged', () {
+      Map<String, Object?> broken(void Function(List<Object?> cells) f) {
+        final t = jsonDecode(jsonEncode(md(50, 41))) as Map<String, Object?>;
+        f(t['children']! as List<Object?>);
+        return t;
+      }
+
+      for (final t in [
+        broken((c) => c[3] = 'x'),
+        broken((c) => (c[3]! as Map).remove('data')),
+        broken((c) => ((c[3]! as Map)['data']! as Map).remove('rowPosition')),
+        broken((c) => ((c[3]! as Map)['data']! as Map)['colPosition'] = 99),
+        broken((c) => ((c[3]! as Map)['data']! as Map)['rowPosition'] = -1),
+      ]) {
+        expect(splitNoteTable(t).single, same(t));
+      }
+    });
+
     test('other blocks are returned as they are', () {
       final p = markdownToNoteBlocks('x').single;
       expect(splitNoteTable(p).single, same(p));

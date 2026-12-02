@@ -181,7 +181,9 @@ List<List<int>> _tableParts(
 /// [table] (a `table` block, as the Markdown converter makes it) as one
 /// table, or as several of at most [maxCells] cells and [maxBytes] of text
 /// cut by rows with the first row repeated, like [noteTables]. The cells keep
-/// their content and styles. Anything that isn't a table is returned as is.
+/// their content and styles. Anything that isn't a table, or a table whose cells
+/// aren't all maps with a `data` map and `rowPosition` and `colPosition` inside
+/// the table, is returned as is.
 List<Map<String, Object?>> splitNoteTable(
   Map<String, Object?> table, {
   int maxCells = noteTableMaxCells,
@@ -192,12 +194,18 @@ List<Map<String, Object?>> splitNoteTable(
   if (table['type'] != 'table' || data is! Map<String, Object?> || kids is! List) return [table];
   final rowCount = data['rowsLen'], cols = data['colsLen'];
   if (rowCount is! int || cols is! int || rowCount < 2) return [table];
-  final cells = [for (final k in kids) if (k is Map<String, Object?>) k];
-  int pos(Map<String, Object?> c, String key) {
-    final d = c['data'];
-    final v = d is Map ? d[key] : null;
-    return v is int ? v : 0;
+  final cells = <Map<String, Object?>>[];
+  for (final k in kids) {
+    if (k is! Map<String, Object?>) return [table];
+    final d = k['data'];
+    final r = d is Map ? d['rowPosition'] : null;
+    final c = d is Map ? d['colPosition'] : null;
+    if (d is! Map<String, Object?> || r is! int || c is! int || r < 0 || r >= rowCount || c < 0 || c >= cols) {
+      return [table];
+    }
+    cells.add(k);
   }
+  int pos(Map<String, Object?> c, String key) => (c['data']! as Map<String, Object?>)[key]! as int;
 
   final byRow = <int, List<Map<String, Object?>>>{};
   for (final c in cells) {
