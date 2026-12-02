@@ -1640,7 +1640,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // Entries that were read but couldn't be applied, by the entry's path
   // without extension and its time (a newer generation in the same file starts
   // clean): the path and why. Cleared once the entry is replayed (0077).
-  final Map<String, ({String path, String why, String? line})> _replayProblems = {};
+  final Map<String, ({String path, String why, String? line, bool transient})> _replayProblems = {};
 
   // Pages whose recovered edits landed and were retired, but whose file was
   // then changed so that it can no longer be read as the page (the edits are
@@ -1752,7 +1752,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   /// entries that couldn't be applied and kept files that couldn't be landed.
   List<UnreadablePage> get recoveryOwnDamaged => [
     for (final p in _replayProblems.values)
-      UnreadablePage(p.path, p.line ?? "Recovery can't finish: ${p.why}${p.why.endsWith(')') ? '' : '.'}"),
+      UnreadablePage(
+        p.path,
+        p.line ?? "Recovery ${p.transient ? 'is waiting' : "can't finish"}: ${p.why}${p.why.endsWith(')') ? '' : '.'}",
+      ),
     for (final p in _landedProblems.values) UnreadablePage(p.path, '${p.why}.'),
     for (final p in _keptProblems.entries) UnreadablePage(p.key, p.value),
   ];
@@ -4104,21 +4107,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       for (final k in c.retained) {
         final name = _baseName(k.path);
         out.add(switch (k.reason) {
-          RetainReason.sourceChanged => 'the original of "$name" changed; the copy in ${k.folder} is kept',
-          RetainReason.sourceNotDownloaded => 'the original of "$name" is not downloaded; the copy in ${k.folder} is kept',
-          RetainReason.sourceUnreadable => 'the original of "$name" could not be read; the copy in ${k.folder} is kept',
-          RetainReason.targetChanged => 'the copy of "$name" in ${k.folder} changed; it is kept',
-          RetainReason.uncertain => 'the copy of "$name" in ${k.folder} could not be checked; it is kept',
-          RetainReason.blocked => 'the copy of "$name" in ${k.folder} is kept, because another copy of the template or the binder changed',
+          RetainReason.sourceChanged => 'The original of "$name" changed; the copy in ${k.folder} is kept.',
+          RetainReason.sourceNotDownloaded => 'The original of "$name" is not downloaded; the copy in ${k.folder} is kept.',
+          RetainReason.sourceUnreadable => 'The original of "$name" could not be read; the copy in ${k.folder} is kept.',
+          RetainReason.targetChanged => 'The copy of "$name" in ${k.folder} changed; it is kept.',
+          RetainReason.uncertain => 'The copy of "$name" in ${k.folder} could not be checked; it is kept.',
+          RetainReason.blocked => 'The copy of "$name" in ${k.folder} is kept, because another copy of the template or the binder changed.',
         });
       }
       for (final s in c.sourceChanged) {
         out.add(
-          'the original of "${_baseName(s.target.path)}" changed while it was copied; both are kept, the copy is in ${s.target.parent.path}',
+          'The original of "${_baseName(s.target.path)}" changed while it was copied; both are kept, and the copy is in ${s.target.parent.path}.',
         );
       }
     }
-    return out.isEmpty ? '' : '${out.join('; ')}.';
+    return out.join(' ');
   }
 
   /// [e], or, when copies were kept (see [_retainedNote]), a [NotebookException]
@@ -11781,7 +11784,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       }
     } on _ReplayFailure catch (ex) {
       debugPrint('Recovered page ${e.pageId} not accepted: ${ex.detail ?? ex.why}');
-      _replayProblems[key] = (path: path, why: ex.why, line: null);
+      _replayProblems[key] = (path: path, why: ex.why, line: null, transient: ex.transient);
       if (!ex.transient) _replayHardFailure.add(e.pageId);
     } on Object catch (ex) {
       // A write failure; the reading failures are _ReplayFailures above.
@@ -11792,6 +11795,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             'the edits kept for "${_titleOrUntitled(e.page.meta.title)}" could not be saved into '
             'the page file${_osReason(ex)}',
         line: null,
+        transient: false,
       );
     }
     return false;
@@ -11872,7 +11876,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   Never _retireKept(String label) {
     if (!_disposed) _backoff.schedule();
     throw _ReplayFailure(
-      'the edits kept for $label were saved, but the page could not be checked just now; they are kept',
+      'the edits kept for $label were saved, but the page can\'t be checked just now. They stay kept and are tried again',
       detail: 'the page changed, or could not be read, between its check and the delete of the entry',
       transient: true,
     );
@@ -12163,6 +12167,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         why: 'Sync keeps putting back an older version of $label; the merged copy is kept in recovery',
         // The sidebar says it as two sentences, with no "can't finish": it is kept.
         line: 'Sync keeps putting back an older version of $label. The merged copy is kept in recovery.',
+        transient: false,
       );
     } else {
       _armConsumed(m);
@@ -12711,7 +12716,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             earlierRead = null;
           }
           if (earlierRead is! StoredBytes && earlierRead is! StoredMissing) {
-            wait("the saved page of $label can't be checked just now", 'the copy beside the file can not be read');
+            wait("the saved page of $label can't be checked just now", "the copy beside the file can't be read");
           }
         }
         if (earlier != null && earlierRead is StoredBytes && _pageHolds(earlier, mergedText)()) {
@@ -13103,8 +13108,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           // good copy.
           if (!r.sourceChanged.any((c) => c.target.path == target.path)) rethrow;
           throw FileSystemException(
-            'The kept file $name changed while it was copied to the page folder; both are kept, and the copy is at '
-            '${target.path}${r.differing.contains(target.path) ? ' (it does not match its name and can be removed)' : ''}',
+            'The kept file "$name" changed while it was copied to the page folder; both are kept, and the copy is in '
+            '${target.parent.path}${r.differing.contains(target.path) ? ' (it is damaged and can be deleted)' : ''}',
             target.path,
           );
         }
