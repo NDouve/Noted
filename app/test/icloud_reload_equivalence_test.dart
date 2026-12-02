@@ -63,6 +63,7 @@ import 'support/busy_retry.dart';
 import 'support/icloud_world.dart';
 import 'support/io_trace.dart' show IoTrace, TracingIoOverrides;
 import 'support/notebook_folder.dart' show deleteTestFolder, inFlightOf;
+import 'support/preservation.dart';
 
 const int _extraSeeds = int.fromEnvironment('ICLOUD_SEEDS', defaultValue: 0);
 const int _fixedSeeds = 40;
@@ -680,11 +681,16 @@ class _Sim {
         final name = e.uri.pathSegments.where((s) => s.isNotEmpty).last;
         if (e is! File || first.contains(name) || copied.contains(name) || skip.contains(name)) continue;
         copied.add(name);
-        try {
-          if (have.contains(base64Encode(e.readAsBytesSync()))) continue;
-        } on FileSystemException {
-          continue;
+        // An unreadable candidate is tried again like a busy file in copyOne,
+        // and is a harness error when it stays so: never "already in the
+        // snapshot".
+        final r = readBytesRetrying(e, attempts: 40, wait: const Duration(milliseconds: 10));
+        if (r.error != null) {
+          _said(what, '$name busy, not read');
+          throw _HarnessError('$what: $name could not be read after 41 attempts, so it is unknown whether the snapshot has it: ${r.error}');
         }
+        if (r.bytes == null) continue; // went away again: nothing to copy
+        if (have.contains(base64Encode(r.bytes!))) continue;
         final before = vanished;
         copyOne(e, name);
         if (vanished == before) vanished--;
@@ -1054,28 +1060,45 @@ class _Sim {
   // The markers that are in no file of the folder or the app's data, not
   // counting a version that is still unresolved in iCloud or a file that is
   // only a stub (the daemon has its text).
-  /// Every file of the world that holds [marker], excluded ones too.
+  /// Every file of the world that holds [marker], excluded ones too; a file
+  /// that could not be read is listed as `name (unreadable)`, never as a holder
+  /// and never as a file without it.
   List<String> where(String marker) => [
     for (final e in w.root.listSync(recursive: true, followLinks: false))
-      if (e is File && _holds(e, marker)) _base(e.path),
+      if (e is File && !_isAsset(e.path))
+        ...switch (_holds(e, marker).state) {
+          Preservation.preserved => [_base(e.path)],
+          Preservation.unknown => ['${_base(e.path)} (unreadable)'],
+          Preservation.notPreserved => const <String>[],
+        },
   ];
 
   bool _isAsset(String path) => _norm(path).contains('.assets/');
 
-  bool _holds(File e, String marker) {
-    if (_isAsset(e.path)) return false;
-    try {
-      return latin1.decode(e.readAsBytesSync()).contains(marker);
-    } on FileSystemException {
-      return false;
-    }
+  /// Test seam: files that can not be read (a sharing violation that stays).
+  final Set<String> unreadablePaths = {};
+
+  List<int> _readFile(File f) {
+    if (unreadablePaths.contains(f.path)) throw FileSystemException('locked by another program', f.path);
+    return f.readAsBytesSync();
   }
+
+  // Only a file that was read and holds the marker is preserved; one that can
+  // not be read is unknown, which is not a holder.
+  Held _holds(File e, String marker) => fileHoldsMarker(e, marker, read: _readFile);
 
   // [withTemps]: a `.tmp` (the version temp landing keeps a version in between
   // a resolve and its re-publish) holds a marker too: the per-step check counts
   // it, the end check does not.
-  List<String> missing({bool withTemps = false, Set<String> staleTemps = const {}}) {
-    final texts = StringBuffer();
+  List<String> missing({bool withTemps = false, Set<String> staleTemps = const {}}) =>
+      unpreserved(withTemps: withTemps, staleTemps: staleTemps).keys.toList();
+
+  /// The durable markers that are not preserved (not found) or whose
+  /// preservation is unknown (not found, and a file of the world could not be
+  /// read), with why. Both fail the checks; unknown is never proof.
+  Map<String, Held> unpreserved({bool withTemps = false, Set<String> staleTemps = const {}}) {
+    final texts = <String, String>{};
+    final unreadable = <String, String>{};
     for (final e in w.root.listSync(recursive: true, followLinks: false)) {
       if (e is! File) continue;
       // Attachments hold no marker (and one that is not downloaded is not read).
@@ -1088,18 +1111,20 @@ class _Sim {
         continue;
       }
       try {
-        texts.write(latin1.decode(e.readAsBytesSync()));
-      } on FileSystemException {
-        // A temp that went away.
+        texts[e.path] = latin1.decode(_readFile(e));
+      } on FileSystemException catch (err) {
+        // A temp that went away is nothing; any other file that can not be
+        // read is unknown, not a file without the marker.
+        if (FileSystemEntity.typeSync(e.path, followLinks: false) != FileSystemEntityType.notFound) unreadable[e.path] = err.message;
       }
     }
-    for (final t in evicted.values) {
-      texts.write(t);
+    for (final t in evicted.entries) {
+      texts['evicted:${t.key}'] = t.value;
     }
-    final all = texts.toString();
-    final out = <String>[];
+    final out = <String, Held>{};
     for (final e in durable.entries) {
-      if (all.contains(e.key)) continue;
+      final h = markerIn(e.key, texts, unreadable: unreadable, show: (k) => k.startsWith('evicted:') ? 'evicted ${_base(k)}' : _base(k));
+      if (h.isPreserved) continue;
       final v = versionOfMarker[e.key];
       if (v != null &&
           w.channel
@@ -1107,7 +1132,7 @@ class _Sim {
               .any((x) => x.id == v.id && !x.resolved)) {
         continue;
       }
-      out.add(e.key);
+      out[e.key] = h;
     }
     return out;
   }
@@ -1240,12 +1265,13 @@ class _Sim {
     final clock = Stopwatch()..start();
     // A `.tmp` that was already there at the previous step is not a holder
     // (one left by a killed life would hide a later loss).
-    List<String> look() => untraced(() => missing(withTemps: true, staleTemps: _prevTemps));
-    var lost = look();
-    while (lost.isNotEmpty && clock.elapsed < const Duration(seconds: 5)) {
+    Map<String, Held> look() => untraced(() => unpreserved(withTemps: true, staleTemps: _prevTemps));
+    var why = look();
+    while (why.isNotEmpty && clock.elapsed < const Duration(seconds: 5)) {
       await Future<void>.delayed(const Duration(milliseconds: 25));
-      lost = look();
+      why = look();
     }
+    final lost = why.keys.toList();
     _prevTemps = untraced(
       () => {
         for (final e in w.root.listSync(recursive: true, followLinks: false))
@@ -1257,7 +1283,7 @@ class _Sim {
       if (reportedMissing.add(m)) {
         gone.add(m);
         log.add(
-          'MISSING $m (${durable[m]}) after $op; it was in ${_held[m]}, the files are ${listing().join(' ')}',
+          'MISSING $m (${durable[m]}) after $op [${why[m]}]; it was in ${_held[m]}, the files are ${listing().join(' ')}',
         );
       }
     }
@@ -1265,7 +1291,7 @@ class _Sim {
       // Fail at the step that lost it, not at the end: the last write to its
       // files is the one to look at.
       fail(
-        'seed $seed (kill at $killKind #$killNth) failed: ${gone.join(', ')} disappeared after step $op '
+        'seed $seed (kill at $killKind #$killNth) failed: ${gone.join(', ')} disappeared after step $op [${why[gone.first]}] '
         '(it was in ${_held[gone.first]}; a marker moved into a conflict copy or a version counts as present)'
         '\nsteps: ${log.join(', ')}${_lostTrail()}',
       );
@@ -2521,8 +2547,8 @@ class _Sim {
     await nb.flush();
     // 2. every version is a page or a listed copy: before the reload, in a
     // file or in recovery (what a restart would replay).
-    for (final m in missing()) {
-      problems.add('$m (${durable[m]}) is in no file before the reload');
+    for (final e in unpreserved().entries) {
+      problems.add('${e.key} (${durable[e.key]}) is in no file before the reload [${e.value}]');
     }
     for (final v in versions) {
       for (final x in w.channel.versionsOf(v.path)) {
@@ -2608,10 +2634,11 @@ class _Sim {
         );
       }
     }
-    for (final m in missing()) {
+    for (final e in unpreserved().entries) {
+      final m = e.key;
       if (!problems.any((p) => p.startsWith('$m '))) {
         problems.add(
-          '$m (${durable[m]}) is in no file after the reload; now: ${listing().join(' ')}',
+          '$m (${durable[m]}) is in no file after the reload [${e.value}]; now: ${listing().join(' ')}',
         );
       }
     }
@@ -3380,6 +3407,45 @@ void main() {
         ),
       );
       expect(tmp, isNotNull);
+    }, timeout: const Timeout(Duration(minutes: 4)));
+
+    // Unreadable is unknown, never proof (and never a file without the marker):
+    // with every file of the world unreadable and the marker in no other place,
+    // the step fails and says it could not be read; `where` lists the files as
+    // unreadable.
+    test('an unreadable world file with the marker absent elsewhere is unknown and fails the step', () async {
+      var done = false;
+      List<String> where = const [];
+      await expectLater(
+        () => _sequence(
+          5,
+          setUp: (s) {
+            s.afterStep = (op) async {
+              final m = [
+                for (final e in s.durable.entries)
+                  if (e.value.startsWith('an app edit')) e.key,
+              ].firstOrNull;
+              if (done || m == null) return;
+              done = true;
+              s.unreadablePaths.addAll([
+                for (final e in s.w.root.listSync(recursive: true, followLinks: false))
+                  if (e is File) e.path,
+              ]);
+              where = s.where(m);
+            };
+          },
+          plan: const ['appEdit', 'appCheck'],
+        ),
+        throwsA(
+          isA<TestFailure>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('disappeared after step'), contains('could not be read')),
+          ),
+        ),
+      );
+      expect(done, isTrue);
+      expect(where.any((x) => x.endsWith('(unreadable)')), isTrue, reason: '$where');
     }, timeout: const Timeout(Duration(minutes: 4)));
 
     // A copy that keeps failing while the file is there is a harness error, not
