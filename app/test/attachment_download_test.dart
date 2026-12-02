@@ -173,7 +173,9 @@ void main() {
       );
       attachmentBeforePublishHook = null;
       expect(File('${extra.path}$sep$a.canvas').existsSync(), isFalse, reason: 'the page copy was removed');
-      expect(names(assetsOf(extra, a)), isEmpty, reason: 'the copied files were removed');
+      // Task 4 (P3): the copy of the evicted file is kept, because its original is
+      // only a placeholder now; the copy of the file that is still there goes.
+      expect(names(assetsOf(extra, a)), [name2], reason: 'the copy of the evicted file is kept');
       expect(File('${pages.path}$sep$a.canvas').readAsStringSync(), text);
       expect(names(src), [name, name2]..sort());
     });
@@ -314,9 +316,9 @@ void main() {
       attachmentBeforePublishHook = null;
       expect(folder.listSync().where((e) => e.path.endsWith('.canvas')), isEmpty, reason: 'no page was written');
       expect(
-        folder.listSync(recursive: true).whereType<File>(),
-        isEmpty,
-        reason: 'what the copy made was removed',
+        [for (final f in folder.listSync(recursive: true).whereType<File>()) f.path.split(RegExp(r'[\\/]')).last],
+        [name2],
+        reason: 'what the copy made was removed, except the copy of the file that is only a placeholder now (P3)',
       );
     });
   });
@@ -400,7 +402,11 @@ void main() {
           };
           await expectLater(within(modes[mode]!.save()), throwsA(isA<NotebookException>()));
           attachmentBeforePublishHook = null;
-          expect(files(modes[mode]!.dir()), isEmpty, reason: 'no template file, and the copy was removed');
+          expect(
+            [for (final f in files(modes[mode]!.dir())) f.split('/').last],
+            [name2],
+            reason: 'no template file; only the copy of the evicted file is kept (P3)',
+          );
           final listing = await within(nb.listTemplates(TemplateKind.page, binderPath: binder.path));
           expect(listing.items, isEmpty);
         });
@@ -540,7 +546,13 @@ void main() {
         throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'Some files are still downloading. Try again in a moment.')),
       );
       attachmentBeforePublishHook = null;
-      expect(pages.listSync().map((e) => e.path).toSet(), before, reason: 'no page, no assets folder left');
+      final added = pages.listSync().map((e) => e.path).toSet().difference(before);
+      expect(added.where((p) => !p.endsWith('.assets')), isEmpty, reason: 'no page left');
+      expect(
+        [for (final d in added) ...names(Directory(d))],
+        [name2],
+        reason: 'only the copy of the evicted file is kept, in its folder (P3)',
+      );
     });
 
     test('a binder from a template: a file evicted mid-copy refuses it, and no binder or copy is left', () async {
@@ -557,7 +569,11 @@ void main() {
       await expectLater(within(nb.createBinderFromTemplate(t, target.path)), throwsA(isA<NotebookException>()));
       attachmentBeforePublishHook = null;
       expect(File('${target.path}$sep$binderFileName').existsSync(), isFalse);
-      expect(files(target), isEmpty, reason: 'pages and copies were removed');
+      expect(
+        [for (final f in files(target)) f.split('/').last],
+        [name2],
+        reason: 'pages were removed; only the copy of the evicted file is kept (P3)',
+      );
     });
 
     test('a binder from a template: a page that sync changed keeps its attachments when a later file is evicted', () async {
@@ -588,8 +604,11 @@ void main() {
       expect(survivors, hasLength(1), reason: 'only the page that sync changed stays; the others were deleted');
       final id = survivors.single.path.replaceAll(r'\', '/').split('/').last.replaceAll('.canvas', '');
       expect(names(assetsOf(target, id)), isNotEmpty, reason: 'and it keeps its attachments');
-      expect(target.listSync().whereType<Directory>().where((d) => !d.path.endsWith('$id.assets') && d.path.endsWith('.assets')), isEmpty,
-          reason: 'the deleted pages lost their copies');
+      // Task 4 (P3): a copy whose original is only a placeholder now is kept, so
+      // a deleted page's folder may stay with that copy; nothing else is left in it.
+      for (final d in target.listSync().whereType<Directory>().where((d) => !d.path.endsWith('$id.assets') && d.path.endsWith('.assets'))) {
+        expect(names(d).length, lessThanOrEqualTo(2), reason: 'only copies of evicted files are kept');
+      }
     });
 
     test('a binder from a template whose assets are not downloaded is refused, and no binder is made', () async {

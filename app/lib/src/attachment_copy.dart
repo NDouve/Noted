@@ -51,6 +51,18 @@ class AttachmentCopy {
   /// rollback deletes it only while it still holds that (see [removeCreated]).
   final Map<String, ContentIdentity> createdIdentity = {};
 
+  /// The source path each file in [created] was copied from, so a rollback
+  /// deletes the copy only while that source still holds its bytes.
+  final Map<String, String> createdFrom = {};
+
+  /// Copies the last rollback ([removeCreated]) kept because their source no
+  /// longer holds the bytes, or the copy changed.
+  final List<RetainedCopy> retained = [];
+
+  /// Copies that were published and kept because their source changed while
+  /// they were copied. Both files stay; the source is untouched.
+  final List<CopiedFile> sourceChanged = [];
+
   /// Source files whose target holds exactly their bytes.
   final List<CopiedFile> verified = [];
 
@@ -410,6 +422,11 @@ int _counter = 0;
 @visibleForTesting
 Future<bool> Function(File tmp, String target)? attachmentPublishHook;
 
+/// Runs in [copyAttachmentFile] after the copy was published at [target] and
+/// before the target and the source are checked. For tests.
+@visibleForTesting
+Future<void> Function(File src, String target)? attachmentAfterPublishHook;
+
 /// Runs after a target was found missing and before the copy is published. For
 /// tests.
 @visibleForTesting
@@ -689,11 +706,21 @@ Future<void> copyAttachmentFile(File src, String target, String name, Attachment
     final writtenHash = await contentHashOfStream(tmp.openRead());
     if (attachmentBeforePublishHook != null) await attachmentBeforePublishHook!(target);
     if (await _publish(tmp, target)) {
+      final published = ContentIdentity(written, writtenHash);
       r.created.add(target);
-      r.createdIdentity[target] = ContentIdentity(written, writtenHash);
-      final bool same;
+      r.createdIdentity[target] = published;
+      r.createdFrom[target] = src.path;
+      await attachmentAfterPublishHook?.call(src, target);
+      void notOurs() {
+        r.created.remove(target);
+        r.createdIdentity.remove(target);
+        r.createdFrom.remove(target);
+      }
+
+      // What is at the target now: only the published bytes are ours.
+      final ContentIdentity atTarget;
       try {
-        same = await sameContent(src, File(target));
+        atTarget = await ContentIdentity.ofFile(target);
       } on StorageBusy catch (e) {
         if (!_isDataless(e)) rethrow;
         // Evicted since it was copied: what was published stays in `created`, for
@@ -701,20 +728,33 @@ Future<void> copyAttachmentFile(File src, String target, String name, Attachment
         r.notDownloaded.addAll(e.paths);
         return;
       }
-      if (!same) {
-        // Ours, and wrong: take it away again and let the move fail.
-        r.created.removeLast();
-        r.createdIdentity.remove(target);
-        try {
-          // Only while it is still what was written (size and hash); a file
-          // somebody else put there since is not ours to remove.
-          await deleteFileIfMatches(target, identity: ContentIdentity(written, writtenHash));
-        } on StorageBusy {
-          // The rollback reports what is left.
-        } on FileSystemException {
-          // The rollback reports what is left.
-        }
-        throw FileSystemException('The copy of $name differs from the original', src.path);
+      if (atTarget != published) {
+        // Somebody replaced it: not ours to delete, and not trusted.
+        notOurs();
+        r.differing.add(target);
+        throw FileSystemException('The copy of $name was replaced while it was copied; it is kept', target);
+      }
+      ContentIdentity? atSource;
+      try {
+        atSource = await ContentIdentity.ofFile(src.path);
+      } on StorageBusy catch (e) {
+        if (!_isDataless(e)) rethrow;
+        r.notDownloaded.addAll(e.paths);
+        return;
+      } on FileSystemException {
+        atSource = null; // unreadable: the copy is kept with it
+      }
+      if (atSource != published) {
+        // The published bytes may be the only good copy: not deleted here, and
+        // no rollback deletes them. The source is not touched.
+        notOurs();
+        r.sourceChanged.add(CopiedFile(src, File(target)));
+        final hash = attachmentNameHash(name);
+        if (hash != null && hash != writtenHash) r.differing.add(target); // not what its name says
+        throw FileSystemException(
+          'The original of $name changed while it was copied; both are kept (the copy can be removed by hand)',
+          src.path,
+        );
       }
       r.verified.add(CopiedFile(src, File(target)));
       return;
@@ -950,30 +990,101 @@ Future<bool> _createExclusive(File tmp, String target) async {
   }
 }
 
+/// Why a rollback kept a copy.
+enum RetainReason {
+  /// The source no longer holds the copy's bytes.
+  sourceChanged,
+
+  /// The source is a placeholder (not downloaded): nothing was read.
+  sourceNotDownloaded,
+
+  /// The source is missing or could not be read.
+  sourceUnreadable,
+
+  /// The copy itself changed since it was published.
+  targetChanged,
+}
+
+/// A copy a rollback kept (see [removeCreated]).
+class RetainedCopy {
+  const RetainedCopy(this.path, this.source, this.reason);
+
+  /// The copy's path.
+  final String path;
+
+  /// The source it was copied from, when known.
+  final String? source;
+
+  final RetainReason reason;
+
+  /// The folder that holds the copy.
+  String get folder {
+    final i = path.lastIndexOf(RegExp(r'[\\/]'));
+    return i < 0 ? '.' : path.substring(0, i);
+  }
+}
+
+/// What a rollback did: [complete] when everything it made is gone.
+class RemoveResult {
+  const RemoveResult(this.complete, this.retained);
+
+  final bool complete;
+  final List<RetainedCopy> retained;
+}
+
+/// [removeCreatedDetailed] reduced to whether everything was removed. The
+/// copies it kept are in [AttachmentCopy.retained].
+Future<bool> removeCreated(AttachmentCopy? copy, {bool Function(String)? isPlaceholder}) async =>
+    (await removeCreatedDetailed(copy, isPlaceholder: isPlaceholder)).complete;
+
 /// Removes what [copyAttachmentTree] recorded in `created`: the files, then
 /// the folders it made (deepest first), each only if it is empty by then.
 /// A file goes only while it still holds the content identity it was published
-/// with ([AttachmentCopy.createdIdentity]), checked at the moment of deleting;
-/// one that changed since is kept (0124). Returns whether everything was
-/// removed; false means something was kept (or could not be removed).
-Future<bool> removeCreated(AttachmentCopy? copy) async {
-  if (copy == null) return true;
+/// with ([AttachmentCopy.createdIdentity]) and only while its source still
+/// holds those bytes ([AttachmentCopy.createdFrom]), both checked at the moment
+/// of deleting; one that changed since, or whose source did, is kept (0124): the
+/// copy may be the only good one. The source is never written. [isPlaceholder]
+/// says whether a source is a cloud placeholder (default: the platform's state).
+/// What was kept is in [RemoveResult.retained] and [AttachmentCopy.retained].
+Future<RemoveResult> removeCreatedDetailed(AttachmentCopy? copy, {bool Function(String)? isPlaceholder}) async {
+  if (copy == null) return const RemoveResult(true, []);
   var all = true;
+  copy.retained.clear();
   for (final p in copy.created.reversed) {
     try {
       final type = FileSystemEntity.typeSync(p, followLinks: false);
       if (type == FileSystemEntityType.notFound) continue;
       if (type == FileSystemEntityType.file) {
         final identity = copy.createdIdentity[p];
+        final src = copy.createdFrom[p];
         if (identity == null) {
           all = false;
+          copy.retained.add(RetainedCopy(p, src, RetainReason.targetChanged));
           debugPrint('Keeping $p: what it held when it was published is not known');
           continue;
         }
-        final res = await deleteFileIfMatches(p, identity: identity);
+        CopyHeld? last; // this file's own last look at its source
+        final res = await deleteFileIfMatches(
+          p,
+          identity: identity,
+          stillRedundant: () {
+            last = src == null
+                ? CopyHeld.unreadable
+                : copyHeldSync(src, identity, isPlaceholder: isPlaceholder ?? _placeholderByState);
+            return last == CopyHeld.held;
+          },
+        );
         if (!res.deleted && res.outcome != DeleteOutcome.absent) {
           all = false;
-          debugPrint('Keeping $p: it changed after it was copied');
+          copy.retained.add(
+            RetainedCopy(p, src, switch (last) {
+              CopyHeld.changed => RetainReason.sourceChanged,
+              CopyHeld.notDownloaded => RetainReason.sourceNotDownloaded,
+              CopyHeld.unreadable => RetainReason.sourceUnreadable,
+              _ => RetainReason.targetChanged,
+            }),
+          );
+          debugPrint('Keeping $p: it, or its source, changed after it was copied');
         } else {
           // The good copy is gone again: what was kept aside is all that is left there.
           for (final k in copy.damagedKept) {
@@ -988,5 +1099,5 @@ Future<bool> removeCreated(AttachmentCopy? copy) async {
       debugPrint('Removing $p failed: $e');
     }
   }
-  return all;
+  return RemoveResult(all, List.unmodifiable(copy.retained));
 }

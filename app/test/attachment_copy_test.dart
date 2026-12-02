@@ -14,7 +14,7 @@ import 'package:noted/src/attachment_copy.dart';
 import 'package:noted_core/noted_core.dart' show storedReadObserver;
 import 'support/notebook_folder.dart';
 import 'package:noted_canvas/noted_canvas.dart' show AttachmentState;
-import 'package:noted_core/noted_core.dart' show ContentIdentity, StorageBusy, contentHash;
+import 'package:noted_core/noted_core.dart' show ContentIdentity, StorageBusy, attachmentFileName, contentHash;
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 import 'support/io_trace.dart' show IoTrace, TracingIoOverrides;
 
@@ -439,6 +439,156 @@ void main() {
         }
         expect(copyHeldSync(a.path, id, isPlaceholder: never), CopyHeld.unreadable);
       });
+    });
+  });
+
+  group('a copy is deleted only while its other copy holds the bytes (run 2026-12-01-02, task 4)', () {
+    tearDown(() {
+      attachmentAfterPublishHook = null;
+      debugDatalessPaths = null;
+    });
+
+    // Equal-length other bytes with the modified time put back: only a read sees it.
+    void rewrite(File file, List<int> bytes) {
+      final t = file.lastModifiedSync();
+      file.writeAsBytesSync(bytes);
+      file.setLastModifiedSync(t);
+    }
+
+    test('P2: a source that changed after the publish keeps the copy and the source', () async {
+      final src = f(from, 'x.txt')..writeAsStringSync('original');
+      final published = ContentIdentity(8, contentHash(Uint8List.fromList('original'.codeUnits)));
+      attachmentAfterPublishHook = (s, t) async => rewrite(s, 'OTHERBYT'.codeUnits);
+      await to.create();
+      final r = AttachmentCopy();
+      await expectLater(
+        copyAttachmentFile(src, '${to.path}/x.txt', 'x.txt', r),
+        throwsA(isA<FileSystemException>().having((e) => e.message, 'message', contains('both are kept'))),
+      );
+      expect(f(to, 'x.txt').readAsStringSync(), 'original', reason: 'the published bytes are kept');
+      expect(await ContentIdentity.ofFile(f(to, 'x.txt').path), published);
+      expect(src.readAsStringSync(), 'OTHERBYT', reason: 'the source is not touched');
+      expect(r.sourceChanged.single.target.path, f(to, 'x.txt').path);
+      expect(r.created, isEmpty, reason: 'no rollback deletes it');
+      expect(r.verified, isEmpty);
+      expect(await removeCreated(r), isTrue);
+      expect(f(to, 'x.txt').existsSync(), isTrue);
+    });
+
+    test('P2: a target replaced after the publish is not deleted and is reported as differing', () async {
+      final src = f(from, 'x.txt')..writeAsStringSync('original');
+      attachmentAfterPublishHook = (s, t) async => rewrite(File(t), 'someone!'.codeUnits);
+      await to.create();
+      final r = AttachmentCopy();
+      await expectLater(copyAttachmentFile(src, '${to.path}/x.txt', 'x.txt', r), throwsA(isA<FileSystemException>()));
+      expect(f(to, 'x.txt').readAsStringSync(), 'someone!');
+      expect(r.differing, [f(to, 'x.txt').path]);
+      expect(r.created, isEmpty);
+      expect(r.sourceChanged, isEmpty);
+    });
+
+    test('P2: a hash-named copy whose source changed during the stream is also differing', () async {
+      final good = Uint8List.fromList(List.generate(30, (i) => i));
+      final name = attachmentFileName(contentHash(good), 'bin');
+      final src = f(from, name)..writeAsBytesSync(List.filled(30, 7)); // not the bytes its name says
+      attachmentAfterPublishHook = (s, t) async => rewrite(s, List.filled(30, 8));
+      await to.create();
+      final r = AttachmentCopy();
+      await expectLater(copyAttachmentFile(src, '${to.path}/$name', name, r), throwsA(isA<FileSystemException>()));
+      expect(f(to, name).readAsBytesSync(), List.filled(30, 7), reason: 'kept');
+      expect(r.sourceChanged, hasLength(1));
+      expect(r.differing, [f(to, name).path], reason: 'not trusted under its name');
+    });
+
+    test('P2: a target that is not downloaded after the publish stays in created (regression)', () async {
+      final src = f(from, 'x.txt')..writeAsStringSync('original');
+      attachmentAfterPublishHook = (s, t) async => debugMarkDataless(t);
+      await to.create();
+      final r = AttachmentCopy();
+      await copyAttachmentFile(src, '${to.path}/x.txt', 'x.txt', r);
+      expect(r.notDownloaded, contains(f(to, 'x.txt').path));
+      expect(r.created, [f(to, 'x.txt').path]);
+      expect(r.verified, isEmpty);
+      expect(r.sourceChanged, isEmpty);
+    });
+
+    test('P2: an unchanged source verifies the copy (regression)', () async {
+      final src = f(from, 'x.txt')..writeAsStringSync('original');
+      await to.create();
+      final r = AttachmentCopy();
+      await copyAttachmentFile(src, '${to.path}/x.txt', 'x.txt', r);
+      expect(r.verified, hasLength(1));
+      expect(r.sourceChanged, isEmpty);
+      expect(r.created, [f(to, 'x.txt').path]);
+      expect(r.createdFrom[f(to, 'x.txt').path], src.path);
+    });
+
+    Future<AttachmentCopy> copied([Map<String, String> files = const {'x.txt': 'one'}]) async {
+      for (final e in files.entries) {
+        f(from, e.key).writeAsStringSync(e.value);
+      }
+      final r = AttachmentCopy();
+      await copyAttachmentTree(from, to, r);
+      return r;
+    }
+
+    test('P3: a source replaced with other bytes keeps the copy, with its reason and folder', () async {
+      final r = await copied();
+      rewrite(f(from, 'x.txt'), 'two'.codeUnits);
+      final res = await removeCreatedDetailed(r);
+      expect(res.complete, isFalse);
+      expect(res.retained.single.reason, RetainReason.sourceChanged);
+      expect(res.retained.single.folder.replaceAll(r'\', '/'), to.path.replaceAll(r'\', '/'));
+      expect(r.retained, hasLength(1));
+      expect(f(to, 'x.txt').readAsStringSync(), 'one', reason: 'the copy is the only good one');
+      expect(to.existsSync(), isTrue, reason: 'its folder stays');
+    });
+
+    test('P3: a deleted, evicted or unreadable source keeps the copy', () async {
+      var r = await copied();
+      f(from, 'x.txt').deleteSync();
+      var res = await removeCreatedDetailed(r);
+      expect(res.retained.single.reason, RetainReason.sourceUnreadable);
+      expect(f(to, 'x.txt').existsSync(), isTrue);
+
+      to.deleteSync(recursive: true);
+      r = await copied();
+      res = await removeCreatedDetailed(r, isPlaceholder: (p) => p.endsWith('x.txt'));
+      expect(res.retained.single.reason, RetainReason.sourceNotDownloaded);
+      expect(f(to, 'x.txt').existsSync(), isTrue);
+      expect(f(from, 'x.txt').readAsStringSync(), 'one', reason: 'a placeholder is not read');
+    });
+
+    test('P3: a copy that changed itself is targetChanged, and the last look is per file', () async {
+      final r = await copied({'a.txt': 'aaa', 'b.txt': 'bbb'});
+      // created reversed: b.txt goes first (its source changed), then a.txt (its copy changed).
+      rewrite(f(from, 'b.txt'), 'BBB'.codeUnits);
+      rewrite(f(to, 'a.txt'), 'AAA'.codeUnits);
+      final res = await removeCreatedDetailed(r);
+      final byName = {for (final c in res.retained) c.path.split(RegExp(r'[\\/]')).last: c.reason};
+      expect(byName, {'b.txt': RetainReason.sourceChanged, 'a.txt': RetainReason.targetChanged});
+    });
+
+    test('P3: a held source removes the copy (regression), and damagedKept.replaced follows the copy', () async {
+      final good = Uint8List.fromList(List.generate(30, (i) => i + 1));
+      final name = attachmentFileName(contentHash(good), 'bin');
+      f(from, name).writeAsBytesSync(good);
+      to.createSync();
+      f(to, name).writeAsBytesSync(List.filled(30, 9)); // a damaged file at the hash name
+      final r = AttachmentCopy();
+      await copyAttachmentTree(from, to, r);
+      expect(r.damagedKept.single.replaced, isTrue);
+
+      rewrite(f(from, name), List.filled(30, 5));
+      var res = await removeCreatedDetailed(r);
+      expect(res.complete, isFalse);
+      expect(r.damagedKept.single.replaced, isTrue, reason: 'the good copy is still in place');
+
+      rewrite(f(from, name), good);
+      res = await removeCreatedDetailed(r);
+      expect(res.complete, isTrue);
+      expect(f(to, name).existsSync(), isFalse);
+      expect(r.damagedKept.single.replaced, isFalse);
     });
   });
 }
