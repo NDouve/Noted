@@ -17809,15 +17809,28 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
   }
 
+  // Whether [theirs] holds every box of [published], written identically and in order.
+  bool _holdsAllBoxes(NotedPage published, NotedPage theirs) {
+    final ids = {for (final n in published.nodes) n.id};
+    final kept = [for (final n in theirs.nodes) if (ids.contains(n.id)) n.toRaw().text];
+    final was = [for (final n in published.nodes) n.toRaw().text];
+    if (kept.length != was.length) return false;
+    for (var i = 0; i < was.length; i++) {
+      if (kept[i] != was[i]) return false;
+    }
+    return true;
+  }
+
   // A superseded mark holds only while the page the editor works from derives
   // from the text the superseding save published. When [text] (what the page
   // was opened from, or an outside writer's file the open page absorbed) is
   // another text, the mark goes and the entry is settled from the published
   // text as in _retireSuperseded (0156): what the page lacks of it comes back
   // as a version, never silently retired.
-  // With [theirs] (an outside file absorbed by the open page) the mark goes only if
-  // that file lacks a box the published text held: a file that still holds all of
-  // them (a touched stamp, a changed title) leaves the mark.
+  // With [theirs] (an outside file absorbed by the open page) the mark stays only if
+  // every box of the published text is in that file, written identically (bounds,
+  // data, version, conflicts) and in the same order. A header-only change by another
+  // writer (a title) keeps the mark: the limit of 0156, which settles by boxes.
   void _dropStaleSuperseded(String pageId, String text, {NotedPage? theirs}) {
     final rec = _recovery;
     if (rec == null || _superseded.isEmpty) return;
@@ -17827,7 +17840,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (published == null || published == text) continue;
       if (theirs != null) {
         try {
-          if (!readPage(published).nodes.any((n) => theirs.node(n.id) == null)) continue;
+          if (_holdsAllBoxes(readPage(published), theirs)) continue;
         } on PageFormatException {
           // unreadable published text: drop the mark
         }

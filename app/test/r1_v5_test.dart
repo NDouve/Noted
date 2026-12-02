@@ -681,7 +681,12 @@ void main() {
       nb.recoveryStoreForTest!.hook = (p) async {
         if (p == 'delete' && !changed) {
           changed = true;
-          rewriteInPlace(w.pageFile(id));
+          // Another writer changes the header only (same length, time put back): no box differs,
+          // so the superseded mark stays and the next landed save retires the entry.
+          final f = w.pageFile(id);
+          final stamp = f.lastModifiedSync();
+          f.writeAsStringSync(f.readAsStringSync().replaceFirst('Untitled page', 'Untitled pagf'));
+          f.setLastModifiedSync(stamp);
         }
       };
       await nb.retrySave();
@@ -800,6 +805,7 @@ void main() {
       await nb.createPage();
       w.pageFile(id).writeAsStringSync(before);
       await nb.open(id);
+      expect(nb.current!.readOnly, isTrue, reason: 'opened through replay (a preview), not editable');
       await editAndSaveIfEditable(nb);
       await expectXKept(nb, id, x);
     });
@@ -810,6 +816,7 @@ void main() {
       w.pageFile(id).writeAsStringSync(before);
       await nb.moveToFolder(id, w.other.path);
       await nb.open(id);
+      expect(nb.supersededCountForTest, 0, reason: 'the mark was dropped at open: the entry was settled, not trusted');
       await editAndSaveIfEditable(nb);
       await expectXKept(nb, id, x);
     });
@@ -821,6 +828,114 @@ void main() {
       nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
       await nb.flush();
       await expectXKept(nb, id, x);
+    });
+
+    // Second review: an outside revert that keeps every box but changes one (its bounds,
+    // its content) must not let a later save refresh the mark with text lacking the edit.
+    for (final reopen in [true, false]) {
+      test('a kept move of a box, an outside revert keeps every box (reopen=$reopen): the move is not lost', () async {
+        final nb = w.make();
+        final id = await w.editedPage(nb);
+        await nb.flush();
+        final y = nb.current!.page.nodes.single.id;
+        final before = textOf(w.pageFile(id));
+        final b = (nb.current!.page.node(y) as BoxRecord).bounds;
+        nb.current!.requestBounds(y, Bounds(500, 500, b.width, b.height));
+        final store = w.storeFor(w.pages)..failWith = accessDenied();
+        await nb.flush();
+        store.failWith = null;
+        expect(w.recFiles(), hasLength(1));
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+        };
+        await nb.retrySave();
+        expect(nb.supersededCountForTest, 1);
+        if (reopen) {
+          await nb.createPage();
+          await nb.open(id);
+          expect(nb.supersededCountForTest, 1, reason: 'the page opened from the published text: the mark is kept');
+        }
+        w.pageFile(id).writeAsStringSync(before); // sync restores the pre-move page
+        await nb.checkFile(w.pageFile(id).path);
+        expect(nb.supersededCountForTest, 0, reason: 'the absorbed file differs in a box: the mark is dropped');
+        nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+        await nb.flush();
+        await nb.createPage();
+        nb.recoveryStoreForTest!.hook = null;
+        await nb.recoverNowForTest();
+        await nb.recoverNowForTest();
+        final yb = readPage(textOf(w.pageFile(id))).node(y) as BoxRecord;
+        final inEntry = w.recFiles().any((f) => textOf(f).contains('"x":500'));
+        expect(yb.bounds.x == 500 || yb.conflicts.isNotEmpty || inEntry, isTrue, reason: 'the kept move is not lost');
+      });
+    }
+
+    test('a kept content edit, the old content restored after a reopen, an unrelated save: the edit is not lost', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      await nb.flush();
+      final y = nb.current!.page.nodes.single.id;
+      final codec = nb.current!.modules.codecs.codecFor('noted.note')!;
+      Map<String, Object?> doc(String t) => {
+        'document': {
+          'type': 'page',
+          'children': [
+            {
+              'type': 'paragraph',
+              'data': {
+                'delta': [
+                  {'insert': t},
+                ],
+              },
+            },
+          ],
+        },
+      };
+      nb.current!.commit(y, codec.decode(doc('content A'), 1));
+      await nb.flush();
+      final before = textOf(w.pageFile(id));
+      nb.current!.commit(y, codec.decode(doc('content B'), 1));
+      final store = w.storeFor(w.pages)..failWith = accessDenied();
+      await nb.flush();
+      store.failWith = null;
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      expect(nb.supersededCountForTest, 1);
+      await nb.createPage();
+      await nb.open(id);
+      w.pageFile(id).writeAsStringSync(before);
+      await nb.checkFile(w.pageFile(id).path);
+      expect(nb.supersededCountForTest, 0);
+      nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+      await nb.flush();
+      await nb.createPage();
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      final inPage = textOf(w.pageFile(id)).contains('content B');
+      final inEntry = w.recFiles().any((f) => textOf(f).contains('content B'));
+      final conflicted = (readPage(textOf(w.pageFile(id))).node(y) as BoxRecord).conflicts.isNotEmpty;
+      expect(inPage || inEntry || conflicted, isTrue, reason: 'content B is not lost');
+    });
+
+    test('reopened with the mark kept, a later failed keep leaves the superseded entry byte for byte', () async {
+      final (nb, id, x) = await keptEdit();
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      await nb.createPage();
+      await nb.open(id);
+      expect(nb.supersededCountForTest, 1);
+      final held = w.recFiles().single.readAsStringSync();
+      nb.recoveryStoreForTest!.hook = null;
+      nb.current!.delete(x);
+      w.storeFor(w.pages).failWith = accessDenied();
+      await nb.flush();
+      w.storeFor(w.pages).failWith = null;
+      expect(w.recFiles().any((f) => f.readAsStringSync() == held), isTrue, reason: 'the entry holding X is still on disk');
     });
 
     // The mark is in memory only (the P6 gap, 0137): while the failure lasts
