@@ -499,7 +499,14 @@ void main() {
       );
       final e = type('E');
       late String snapshotText;
+      final contentCalls = <String>[];
+      nb.onPageContent = (_, page) => contentCalls.add(page.id);
+      var originalAtDelete = <String>{};
       nb.syncHook = (point, _) async {
+        if (point == 'copy-deleted') {
+          // The copy goes only once the original holds its content.
+          originalAtDelete = ids(read(originalPath()));
+        }
         if (point != 'own-copy-published') return;
         // The original holds the snapshot's content. Edit after the snapshot,
         // then the screen's merge fails.
@@ -510,6 +517,8 @@ void main() {
       await nb.checkFile(copyPath()).timeout(within);
       nb.syncHook = null;
       final pageAfter = nb.current!.page;
+      expect(contentCalls, isNot(contains(id)), reason: 'no content for the failed apply');
+      expect(originalAtDelete, containsAll({a.id, e.id, x.id}));
       expect(
         (pageAfter.node(x.id)! as BoxRecord).snapshotText,
         'x late',
