@@ -315,6 +315,11 @@ class _Sim {
   // each was made (A1: what excuses a live notebook that lags a reload).
   final List<OutsideWrite> outsideWrites = [];
 
+  /// The life of the live process and a copy of the outside writes made so far:
+  /// what excuses a live page that lags a reload. Taken at the live capture, before
+  /// quit() and launch() start another life and the reload writes more.
+  ({int life, List<OutsideWrite> writes}) liveEvidence() => (life: life, writes: [...outsideWrites]);
+
   // See [_Store.readText].
   Future<void> Function()? beforeReadOnce;
 
@@ -2563,6 +2568,11 @@ class _Sim {
     // now (before the reload touches them): the only things that may excuse a
     // reload that has a box the live page lacks.
     final pendingAtLive = nb.pendingReconcileForTest;
+    // The life and the outside writes of the live process, fixed here: quit() and
+    // launch() below start another life, and what the reload writes is not evidence.
+    final evidence = liveEvidence();
+    final lifeAtLive = evidence.life;
+    final outsideAtLive = evidence.writes;
     final rowsAtLive = {for (final u in nb.unreadable) _norm(u.path)};
     final evictedAtLive = {for (final p in evicted.keys) _norm(p)};
     final copySnapshots = <String, Map<String, String>>{};
@@ -2662,8 +2672,8 @@ class _Sim {
                 pageId: id,
                 pending: pendingAtLive,
                 visibleRows: rowsAtLive,
-                life: life,
-                outsideWrites: outsideWrites,
+                life: lifeAtLive,
+                outsideWrites: outsideAtLive,
                 armedFaults: armedFaults,
                 stillEvicted: evictedAtLive,
                 onlyInReload: {for (final k in b.difference(a)) k: texts[k] ?? ''},
@@ -3308,6 +3318,45 @@ void main() {
       );
       return fired;
     }
+
+    // The excuse's evidence is the live process's, fixed at the live capture (the
+    // path `verify()` takes): a restart after it, and the writes of the reload,
+    // change neither the life nor the writes the rule is given.
+    test('the live evidence is kept across a restart (the capture verify() uses)', () {
+      final s = _Sim(1);
+      s.life = 3;
+      s.outsideWrites.add((path: 'p/copy.canvas', life: 3, seq: 9));
+      final ev = s.liveEvidence();
+      s.life = 5; // quit() and launch()
+      s.outsideWrites.add((path: 'p/other.canvas', life: 5, seq: 0));
+      expect(ev.life, 3);
+      expect(ev.writes, [(path: 'p/copy.canvas', life: 3, seq: 9)]);
+      PendingReconcile item() => PendingReconcile(
+        kind: PendingKind.transient,
+        cause: PendingCause.none,
+        reason: 'r',
+        ownedCopy: 'p/p1-icloud-ab.canvas',
+        triggers: const {RetryOn.folderCheck},
+        originalPath: 'p/copy.canvas',
+        lastError: '_PassingFailure',
+        failedSeq: 4,
+      );
+      String? rule(int life, List<OutsideWrite> writes) => pendingExcuseFailure(
+        pageId: 'p1',
+        pending: [item()],
+        visibleRows: {normPath('p/p1-icloud-ab.canvas')},
+        life: life,
+        outsideWrites: writes,
+        armedFaults: const [],
+        stillEvicted: const {},
+        onlyInReload: const {'b@1': 't'},
+        copySnapshots: {
+          normPath('p/p1-icloud-ab.canvas'): {'b@1': 't'},
+        },
+      );
+      expect(rule(ev.life, ev.writes), isNull, reason: 'the live life and writes excuse it');
+      expect(rule(s.life, s.outsideWrites), contains('its cause is not in force'), reason: 'the restarted life would not (the false failure of before)');
+    });
 
     test('a replacement before a merge\'s read-back: the folder check merges the copy again and a reload agrees', () async {
       expect(await replacementBeforeReadBack(), isTrue, reason: 'the replacement was injected');

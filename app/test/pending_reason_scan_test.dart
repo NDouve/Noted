@@ -43,50 +43,48 @@ void main() {
     ('zip_check.dart', "e.reason.contains('parts')", 1),
   ];
 
-  test(
-    'no new comparison of a row\'s or an error\'s reason text in app/lib',
-    () {
-      final found = <String, int>{};
-      final pattern = RegExp(
-        r"[.]reason[ ]*(==|!=)|[.]reason[.](startsWith|contains)[(]|[.]reason [?][?] ''[)][.]contains[(]",
-      );
-      for (final e in Directory('lib').listSync(recursive: true)) {
-        if (e is! File || !e.path.endsWith('.dart')) continue;
-        final name = e.uri.pathSegments.last;
-        for (final line in e.readAsLinesSync()) {
-          if (!pattern.hasMatch(line) || line.contains('StorageBusyReason')) {
-            continue;
-          }
-          final t = line.trim();
-          if (t.startsWith('//') || t.startsWith('///')) continue;
-          found['$name: $t'] = (found['$name: $t'] ?? 0) + 1;
+  test('no new comparison of a row\'s or an error\'s reason text in app/lib', () {
+    final found = <String, int>{};
+    final pattern = RegExp(
+      r"[.]reason[ ]*(==|!=)|[.]reason[.](startsWith|contains)[(]|[.]reason [?][?] ''[)][.]contains[(]",
+    );
+    for (final e in Directory('lib').listSync(recursive: true)) {
+      if (e is! File || !e.path.endsWith('.dart')) continue;
+      final name = e.uri.pathSegments.last;
+      for (final line in e.readAsLinesSync()) {
+        if (!pattern.hasMatch(line) || line.contains('StorageBusyReason')) {
+          continue;
         }
+        final t = line.trim();
+        if (t.startsWith('//') || t.startsWith('///')) continue;
+        found['$name: $t'] = (found['$name: $t'] ?? 0) + 1;
       }
-      final unexplained = <String>[];
-      final used = <(String, String, int)>{};
-      for (final entry in found.entries) {
-        final colon = entry.key.indexOf(': ');
-        final file = entry.key.substring(0, colon);
-        final text = entry.key.substring(colon + 2);
-        final match = allowed.where((a) => a.$1 == file && text.contains(a.$2));
-        if (match.isEmpty) {
-          unexplained.add('${entry.key} (x${entry.value})');
-        } else {
-          used.add(match.first);
-        }
+    }
+    final unexplained = <String>[];
+    final counted = <(String, String, int), int>{};
+    for (final entry in found.entries) {
+      final colon = entry.key.indexOf(': ');
+      final file = entry.key.substring(0, colon);
+      final text = entry.key.substring(colon + 2);
+      final match = allowed.where((a) => a.$1 == file && text.contains(a.$2));
+      if (match.isEmpty) {
+        unexplained.add('${entry.key} (x${entry.value})');
+      } else {
+        counted[match.first] = (counted[match.first] ?? 0) + entry.value;
       }
+    }
+    expect(
+      unexplained,
+      isEmpty,
+      reason: 'a row\'s reason text is compared: use the typed PendingReconcile, or add the line to the allowlist with why',
+    );
+    for (final a in allowed) {
       expect(
-        unexplained,
-        isEmpty,
-        reason: 'a row\'s reason text is compared: use the typed PendingReconcile, or add the line to the allowlist with why',
+        counted[a] ?? 0,
+        a.$3,
+        reason:
+            'the allowlist entry $a is declared for ${a.$3} line(s) and matches ${counted[a] ?? 0}: a new comparison of the same shape needs a look, or the count is stale',
       );
-      for (final a in allowed) {
-        expect(
-          used,
-          contains(a),
-          reason: 'the allowlist entry $a matches no line: remove it',
-        );
-      }
-    },
-  );
+    }
+  });
 }
