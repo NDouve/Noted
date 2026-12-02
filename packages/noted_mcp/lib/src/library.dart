@@ -44,8 +44,9 @@ final class LibraryPage {
   final NotedPage page;
 
   /// The switchable box types this page disallows (the page, a page above it
-  /// or the binder says so; module availability, 0166). Such a box is
-  /// unsupported here: never decoded. The note type is always on in the app,
+  /// or the binder says so; module availability, 0166). Merge requests
+  /// treat such a box as unsupported and never decode it; reads and search
+  /// still show it (0111). The note type is always on in the app,
   /// so it is never in the set.
   final Set<String> disallowed;
 

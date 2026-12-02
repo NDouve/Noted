@@ -115,7 +115,6 @@ void main() {
     });
   });
 
-
   group('strict reading of the page tree', () {
     void listFolders({List<Directory> standalone = const [], List<Directory> binders = const []}) {
       File('${data.path}/binders.json').writeAsStringSync(
@@ -199,7 +198,6 @@ void main() {
       expect(decoded, isEmpty);
     });
   });
-
 
   group('merge requests', () {
     Future<NotedTools> conflicted({required bool off}) async {

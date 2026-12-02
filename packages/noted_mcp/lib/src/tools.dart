@@ -252,7 +252,8 @@ final class NotedTools {
   String _boxBlock(CanvasNode n, [Set<String> off = const {}]) => '**${boxType(n, off)}** · box `${n.id}`\n\n${boxText(n, off)}';
 
   /// The kind of box [n] is: note, drawing, image, file, ai, encrypted or
-  /// unsupported (a type the page disallows, [off], is unsupported).
+  /// unsupported (a type in [off], passed by merge requests only, is
+  /// unsupported).
   String boxType(CanvasNode n, [Set<String> off = const {}]) {
     if (n is! BoxRecord) return 'unsupported';
     if (isEncrypted(n)) return 'encrypted';
