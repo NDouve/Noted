@@ -602,7 +602,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0053 — Cloud conflict-copy files (OneDrive)
 - **Date:** 2026-10-25
-- **Status:** Active; extended by 0120 (landed boxes); deletion of a copy amended by 0124 and 0183; verification amended by 0132; other providers amended by 0163; conflict-copy names amended by 0171; the merged header's AI access amended by 0183; "same `rev`: the same version" amended by 0199 (also the same content); the header of an open page's own-copy merge amended by 0200
+- **Status:** Active; extended by 0120 (landed boxes); deletion of a copy amended by 0124 and 0183; verification amended by 0132; other providers amended by 0163; conflict-copy names amended by 0171; the merged header's AI access amended by 0183; "same `rev`: the same version" amended by 0199 (also the same content); the header of an open page's own-copy merge amended by 0200; a page with no base amended by 0209
 - **Decision:**
   - **Detection:** a file `<stem>-<suffix>.canvas` is a conflict copy when `<stem>.canvas` exists in the same folder and both have the same page id. OneDrive appends `-<COMPUTERNAME>`, then `-<COMPUTERNAME>-<n>`. This naming is *unverified*, so a broader suffix pattern is accepted. *(Amended by 0171: the recognised suffixes now also include Drive for desktop ` (n)`, Nextcloud ` (conflicted copy …)`, older ownCloud `_conflict-…` and Finder-style ` n`, and every combination of suffixes is tried, shortest stem first. A chosen file (0137, 0149) is never a copy and is preferred as the original.)*
   - **Merge**, box by box into the original. There is no common base, so revisions decide:
@@ -1710,7 +1710,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0121 — Additions on both sides merge automatically
 - **Date:** 2026-11-01
-- **Status:** Active (approved by the maintainer; refines 0020 and 0051); disallowed box types amended by 0166; an edit made outside Noted under the base's revision amended by 0203
+- **Status:** Active (approved by the maintainer; refines 0020 and 0051); disallowed box types amended by 0166; an edit made outside Noted under the base's revision amended by 0203; a page with no base amended by 0209
 - **Decision:**
   - When both sides changed a box's content, the box type's `merge` (Box API, unchanged) decides; only when it can't is the box conflicted.
   - **Note and AI boxes:** merged when each side is the base's blocks unchanged and in order with blocks only inserted, or with text only appended to the base's last block or prepended to its first (as new runs; base runs and attributes unchanged). Additions at the same place keep mine first; identical additions on both sides are kept once. Anything else is a conflict: any edit, deletion, reorder, attribute or data change of a base block, a sub-item added under a base block, both sides extending the same end of a block with different text, or a base that is only an empty line typed into on both sides. Runs are joined only where an addition meets base text and both are plain. Other top-level keys merge three-way. AI marks stay with the blocks the AI wrote.
@@ -1820,7 +1820,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0130 — Mobile storage, pen and touch, compact toolbar; replay, moves and attachment copies that verify before they act
 - **Date:** 2026-11-03
-- **Status:** Active (mobile work and the stylus rule decided by the maintainer for this run; storage rules from the accepted Codex data-integrity findings; the replay rule after a landed write decided by the PM and awaiting the maintainer's confirmation; amends 0033, 0124, 0128 and 0129); conflict copies, moves and attachment copies amended by 0131; the quit-time trade-off for landed entries amended by 0137; mobile stored folders amended by 0142; the small-screen drawer width amended for desktop by 0178; "Replay"'s retirement after a landed write and its notice, and the matching alternatives, superseded by 0156; "One folder at a time" and "Moves" amended by 0186
+- **Status:** Active (mobile work and the stylus rule decided by the maintainer for this run; storage rules from the accepted Codex data-integrity findings; the replay rule after a landed write decided by the PM and awaiting the maintainer's confirmation; amends 0033, 0124, 0128 and 0129); conflict copies, moves and attachment copies amended by 0131; the quit-time trade-off for landed entries amended by 0137; mobile stored folders amended by 0142; the small-screen drawer width amended for desktop by 0178; "Replay"'s retirement after a landed write and its notice, and the matching alternatives, superseded by 0156; "One folder at a time" and "Moves" amended by 0186; copies whose source changed amended by 0210
 - **Decision:**
   - **Storage on mobile (0129):** pages and binders live in the app's documents folder (`Noted/`), `settings.json` and recovery in its support folder (`Noted/`), the attachment cache in its cache folder. `NOTED_PAGES_DIR` keeps the desktop layout. If the folders can't be found at launch, a plain screen names the failure. Desktop is unchanged.
   - **Off on mobile (0129):** drag and drop, the AI link server and its running lock, folder watching beyond the app's storage, and the folder picker.
@@ -1839,7 +1839,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0131 — One safe write path; collisions keep a conflict copy; the MCP server's replacement
 - **Date:** 2026-11-03
-- **Status:** Active (approved by the maintainer through the Codex data-integrity and run-diff reviews of 2026-11-03; the MCP amendment to invariant 4 approved by the maintainer; supersedes the compare-and-swap leftover rule of 0128, the "app doesn't use it yet" note of 0128 and 0130's "Conflict copies" bullet; amends 0117 "How it writes", 0124 and 0130 "Moves" and "Attachment copies"); binder files brought under it by 0165; aside re-check added in run 2026-11-15-01; template deletes and the landing of kept files brought under it by 0172; amended by 0185 (the MCP server's aside re-check)
+- **Status:** Active (approved by the maintainer through the Codex data-integrity and run-diff reviews of 2026-11-03; the MCP amendment to invariant 4 approved by the maintainer; supersedes the compare-and-swap leftover rule of 0128, the "app doesn't use it yet" note of 0128 and 0130's "Conflict copies" bullet; amends 0117 "How it writes", 0124 and 0130 "Moves" and "Attachment copies"); binder files brought under it by 0165; aside re-check added in run 2026-11-15-01; template deletes and the landing of kept files brought under it by 0172; amended by 0185 (the MCP server's aside re-check); the rollback's source check amended by 0210
 - **Decision:**
   - **Two primitives (noted_core), used by every writer.** *Publish if unchanged:* the target is moved aside under a unique name, the aside is compared with the expected bytes, and the new file is published exclusively. If the aside differs it is put back (never over anything) and the result is "changed". *Delete if unchanged:* a file is deleted only if it still holds the bytes, or the content identity (length and SHA-256), that this operation published or verified; otherwise it is kept and reported. *(Amended by 0172: a template file and the attachment files of its assets folder are deleted the same way, and `PageStore.delete` no longer exists.)*
     - **Re-check before deleting an aside** (run 2026-11-15-01, build team, from the reviewed note `2026-11-15-01-aside-recheck`; Codex area-data-integrity-3 R-1). Both primitives delete a verified aside only after moving it to a fresh name only that call knows (`.cas-verified`), reading it again and comparing it with what was verified, with its size and time unchanged across the read; a delete that depends on another copy checks that copy again in the same step. The unlink follows with no wait. On any doubt the aside is kept: a replace keeps it as `<id>-recovered-<8 hex>.canvas`, a delete puts it back (or keeps a `-recovered-` copy if the target is occupied), and the user is told. A file that arrives at the old name meanwhile is kept the same way. **Limit:** a sync write in the moment between the last check and the unlink is still lost.
@@ -2200,7 +2200,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0156 — Recovered edits overwritten right after landing become a version conflict
 - **Date:** 2026-11-09
-- **Status:** Active (decided by the maintainer; details decided by the build team from the reviewed note `2026-11-09-01-landed-conflict`; supersedes 0130 "Replay"'s sentences from "Once replay's write has landed…" to "…removes its binder or folder", except for a file that can't be read); "Limits"' landed-text sentence amended by 0158
+- **Status:** Active (decided by the maintainer; details decided by the build team from the reviewed note `2026-11-09-01-landed-conflict`; supersedes 0130 "Replay"'s sentences from "Once replay's write has landed…" to "…removes its binder or folder", except for a file that can't be read); "Limits"' landed-text sentence amended by 0158; page-justified retirement amended by 0210
 - **Decision:**
   - **Settle, don't retire.** After replay's write lands, the page is read back. A recovery entry is deleted only once a read shows every edit it holds is in the file or recorded there as a conflict, or its page is in a published copy.
   - **What is put back.**
@@ -2423,7 +2423,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0172 — Kept files land and templates are deleted only through the checked primitives
 - **Date:** 2026-11-15
-- **Status:** Active (the build team (PM), run 2026-11-15-02, task 6 parts 1 to 3, from the reviewed note `2026-11-15-02-checked-deletes`, revision 3.1; Codex area-invariants R-1 part 4 is decided by 0185); amends 0127 "Recovery", 0131 and 0132; amended by 0185; landing kept files amended by 0206
+- **Status:** Active (the build team (PM), run 2026-11-15-02, task 6 parts 1 to 3, from the reviewed note `2026-11-15-02-checked-deletes`, revision 3.1; Codex area-invariants R-1 part 4 is decided by 0185); amends 0127 "Recovery", 0131 and 0132; amended by 0185; landing kept files amended by 0206; template rollback amended by 0210
 - **Decision:**
   - **Landing kept attachments.** A kept file named by its hash is first checked against its own name (a source that doesn't hold it stays), then copied with the attachment copy's per-file path: a target that doesn't hold the hash is set aside as `<name>.damaged-<12 hex>`, the verified copy is published exclusively, a target that is still changing stays and the kept source stays too, and a different file at the name is reported. The damaged copy is posted as a notice, as in a move. Nothing is replaced or deleted by path. A kept file with another name is unchanged: it is published exclusively and never replaced.
   - **Template ids are plain names.** A template file whose `templateId` is not one plain name (letters, digits, `_` and `-`; no separator, no `.` or `..`) is listed as unreadable, and `<id>.assets` and a page's folder in it are used only when each name is plain and the path resolves inside the templates folder, so an id read from a file is never a path.
@@ -2725,7 +2725,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0194 — Reading a stored file that may not be downloaded; iCloud version temps; new iCloud versions; conflict-copy retries
 - **Date:** 2026-11-26
-- **Status:** Active (the build team (PM), run 2026-11-25-01, from the reviewed notes `2026-11-25-01-t3a-evicted-reads`, `2026-11-25-01-t3c-resolve-keep` and `2026-11-24-01-t2b-icloud-new-versions`); amends 0190; an open page's own conflict-copy file amended by 0200
+- **Status:** Active (the build team (PM), run 2026-11-25-01, from the reviewed notes `2026-11-25-01-t3a-evicted-reads`, `2026-11-25-01-t3c-resolve-keep` and `2026-11-24-01-t2b-icloud-new-versions`); amends 0190; an open page's own conflict-copy file amended by 0200; conflict-copy retries amended by 0208
 - **Decision:**
   - **One guarded read (amends 0190's "never read").** The app and the core read a page, binder, template, recovery or attachment file only through `readStored` / `openStoredRead` / `openStoredFile` (`noted_core/lib/src/storage/stored_read.dart`). Each checks first, with metadata only, that the file is downloaded. The answer is the bytes, *not downloaded* (the file's download is asked for, and nothing is read), *missing* (no file and no stub), or a failure. No separate `exists` or `type` check decides that a file is gone. A test (`stored_reads_test.dart`) scans every raw file read in the app and packages and fails on one that isn't routed or allow-listed with a reason. The MCP server keeps its own check (0190) and isn't routed.
   - **What the user sees:** an open page whose file is no longer downloaded becomes read-only, "This page is read-only while its file downloads. Your edits are kept in recovery."; a conflict copy whose page is not downloaded is listed "A copy; its page is still downloading" and merged once it is.
@@ -2800,7 +2800,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0200 — An open page saved to its own conflict-copy file: no merge inside a save, the original merged from outside
 - **Date:** 2026-11-26
-- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t8-rev4`); amends 0053, 0183 and 0194
+- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t8-rev4`); amends 0053, 0183 and 0194; the refused own-file merge's state amended by 0208
 - **Decision:**
   - **The case.** The open page's file is a conflict copy, for example `<id>-NOTED-MCP-x.canvas`, and its original `<id>.canvas` comes back.
   - **Inside a save.** The save's own check of its file does nothing: no merge, nothing listed or scheduled, and the save's expected bytes are unchanged. The save keeps writing the copy.
@@ -2912,6 +2912,43 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - An own-copy merge replaces a pending save of the older page with the merged page.
 - **Rationale:** a save that paired an older page with a newer expected file passed its check and replaced another writer's change (seed 17: a version copy merged, then a save of the page as it was before the merge landed over it).
 - **Alternatives considered:** checking at replay that a base is an ancestor of its page (covers recovery only, not the save); one save per page at a time (a larger change to how saves are chained).
+
+## 0208 — A conflict copy that couldn't be merged keeps a typed pending state with a retry trigger
+- **Date:** 2026-12-02
+- **Status:** Active (the build team (PM), run 2026-12-01-02, task 3, A1); amends 0194 and 0200
+- **Decision:**
+  - Each conflict copy that is not merged yet has one pending state: a kind (transient, versions pending, not downloaded, still downloading, duplicate, permanent), a cause for permanent ones (the copy is bad, the merge would drop data, the original is bad), and the triggers that retry it (the copy changes, the original changes, the folder check, the duplicate resolves). Retries and the download ask go by kind, never by the row's text.
+  - After a merge is published, a valid page read back that differs (another writer replaced it) is transient: the copy stays and is merged again at the next folder check or change of the original. A read-back that doesn't parse, is another page's or is of a newer format is "original bad", retried when the original changes. A merge that would drop data is refused before publishing, as before.
+  - Transient items are retried with no limit. A missing or unreadable original at read or read-back is transient.
+  - A refused own-file merge (0200) is recorded in the same state but stays unlisted, only while that file is the open page's own copy.
+- **Rationale:** a changed read-back after a closed page's merge was a permanent error, so the copy left every retry and the live page lacked content a restart merged (Codex diagnose, 2026-12-01).
+- **Alternatives considered:** a retry limit that turns transient items permanent (leaves a stuck row with no trigger); excusing any reload superset in the tests (hides real retry failures).
+
+## 0209 — A page with no base merges an arriving file as replay does
+- **Date:** 2026-12-02
+- **Status:** Active (the build team (PM), run 2026-12-01-02, task 2, B6); amends 0053 and 0121
+- **Decision:** when the open page has no base (today only a recovery preview), an arriving file is merged as recovery replay merges a base-less entry: as a conflict copy, the file's header winning and the stricter AI access kept (0053, 0183). A preview is rebuilt from the file and its waiting entries. The base, the known file text and the screen change together only after the merge succeeds; a failed merge changes nothing and the next check or save retries, and a save over a known text it couldn't take in is kept in recovery.
+- **Rationale:** the old path moved the base to the arriving file and left its boxes unapplied, so a later save could treat them as taken in.
+- **Alternatives considered:** a three-way merge against an empty base (a new no-base rule that kept the screen's header and ignored revisions).
+
+## 0210 — A delete justified by another copy re-checks that copy, and an uncertain copy is kept
+- **Date:** 2026-12-02
+- **Status:** Active (the build team (PM), run 2026-12-01-02, task 4, B2–B5); amends 0130, 0131, 0156 and 0172
+- **Decision:**
+  - **Checked deletes** end with a full read of the file being deleted, synchronously before the unlink, so a same-length rewrite with its time put back is kept. This narrows, and does not close, the gap with another process.
+  - **Sync move keep:** the keep is deleted only while the new path, the old path, a restored or `-recovered-` copy, or the base blob still holds the snapshot. With no holder the move is cleared and the keep is retained and reported; the sweep keeps every complete keep. A keep set aside under its aside name keeps the move pending.
+  - **Attachment copies:** a published copy is checked against the bytes published; when its source changed meanwhile, both are kept and the message names the copy. A move or template rollback deletes a copy only while its source still holds it (and, for templates, while no other copy of the template and no binder change needs it); a copy whose source changed, is missing, not downloaded or unreadable is kept and named.
+  - **Recovery entries** that a page justifies are deleted only while the page still holds what was saved, read at the unlink. A refused retirement is retried, never reported as settled; within a session its entry is not replayed again, and it is kept from later saves into recovery.
+- **Rationale:** each of these deleted a file because another copy had held the same bytes moments earlier, which another writer can change (independent review, 2026-12-01).
+- **Alternatives considered:** quarantine folders and a retention policy (new saved state; for the maintainer); keeping everything until the user removes it (unbounded growth).
+- **Limits:** a retained keep or copy stays until the user removes it. After a restart a kept recovery entry is merged again (0137): remembering its settlement needs a recovery-format change.
+
+## 0211 — The MCP server reads and writes only box data versions it supports
+- **Date:** 2026-12-02
+- **Status:** Active (the build team (PM), run 2026-12-01-02, task 5, C1 and C2); applies invariant 2
+- **Decision:** the server keeps a table of box types and the data versions it renders (version 1 for every module today). A box outside it is never decoded: reads and search show the existing placeholder, a conflict with an unsupported version is listed as unavailable, and a closed-app write is refused before decoding, both before taking the write hold and again on the bytes it re-reads. A test fails when a module's data version and the table differ.
+- **Rationale:** reads, search and the closed write decoded future versions before checking them.
+- **Alternatives considered:** a shared gate in `noted_core` (the server can't import the box modules).
 
 ---
 
