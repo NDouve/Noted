@@ -3274,8 +3274,6 @@ void main() {
       }
     });
 
-    // A disposal that hangs fails the seed, naming what is in flight (it used
-    // to be cut off after 15 s and the seed passed).
     // A1 (design test 7): a daemon replaces the original between a version's merge
     // publish and its read-back. The merge must not give up the copy: the settle's
     // folder check merges it again, so the live notebook and a reload agree. The
@@ -3315,6 +3313,8 @@ void main() {
       expect(await replacementBeforeReadBack(), isTrue, reason: 'the replacement was injected');
     }, timeout: const Timeout(Duration(minutes: 4)));
 
+    // A disposal that hangs fails the seed, naming what is in flight (it used
+    // to be cut off after 15 s and the seed passed).
     test('a disposal that does not finish fails the seed', () async {
       final gate = Completer<void>();
       await expectLater(
