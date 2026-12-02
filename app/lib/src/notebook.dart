@@ -108,6 +108,116 @@ class _PassingFailure extends FormatException {
   _PassingFailure(super.message);
 }
 
+// A merge that would drop data of the original or of the copy: refused before
+// anything is published (permanent until the copy or the original changes).
+class _DropsData extends FormatException {
+  _DropsData(super.message);
+}
+
+// The original of a conflict copy can't be used: unreadable as a page, another
+// page's, or from a newer version. The copy waits for the original to change.
+class _OriginalBad extends FormatException {
+  _OriginalBad(super.message);
+}
+
+// The conflict copy itself can't be read as a page.
+class _CopyBad extends FormatException {
+  _CopyBad(super.message);
+}
+
+/// What a conflict copy that is not merged yet is waiting for (A1). The kind
+/// is read from the exception's type where the failure is caught, never from
+/// the words of a message.
+enum PendingKind { transient, versionsPending, dataless, stillDownloading, duplicate, permanent }
+
+/// Why a permanent item is permanent.
+enum PendingCause { none, copyBad, dropsData, originalBad }
+
+/// What makes the app look at a pending copy again.
+enum RetryOn { originalChanged, folderCheck, copyChanged, duplicateResolved }
+
+/// A conflict copy (or an open page's own-file merge) that is not merged, with
+/// the durable content it owns (the copy file) and what retries it.
+class PendingReconcile {
+  PendingReconcile({
+    required this.kind,
+    required this.cause,
+    required this.reason,
+    required this.ownedCopy,
+    required this.triggers,
+    this.originalPath,
+    this.lastError = '',
+    this.attemptSeq = 0,
+    this.originalStamp,
+    this.attempts = 1,
+    this.retries = 1,
+    this.copyHash = 0,
+    this.own = false,
+    this.waitsForOriginalDownload = false,
+  });
+
+  final PendingKind kind;
+  final PendingCause cause;
+
+  /// The text of the row (display only).
+  final String reason;
+
+  /// The copy file, whose bytes hold the content that is not merged yet.
+  final String ownedCopy;
+  final Set<RetryOn> triggers;
+  final String? originalPath;
+
+  /// The runtime type of the exception of the last attempt.
+  final String lastError;
+
+  /// The value of the merge-attempt counter when the last attempt began.
+  final int attemptSeq;
+
+  /// The original's size and time when the last attempt failed.
+  final String? originalStamp;
+
+  /// Failed attempts since the copy's or the original's bytes last changed.
+  final int attempts;
+
+  /// Every failed attempt of this copy, never reset.
+  final int retries;
+  final int copyHash;
+
+  /// The open page's own file is this copy: kept as the page's file, not listed.
+  final bool own;
+
+  /// The copy waits for its original to be downloaded (selected at the folder
+  /// check only once it is).
+  final bool waitsForOriginalDownload;
+
+  /// This item as the next attempt after [prev] (the same copy): [retries]
+  /// keeps counting; [attempts] starts again when the copy's or the original's
+  /// bytes are not those of the last attempt.
+  PendingReconcile after(PendingReconcile? prev) {
+    if (prev == null) return this;
+    final same = prev.copyHash == copyHash && prev.originalStamp == originalStamp;
+    return PendingReconcile(
+      kind: kind,
+      cause: cause,
+      reason: reason,
+      ownedCopy: ownedCopy,
+      triggers: triggers,
+      originalPath: originalPath,
+      lastError: lastError,
+      attemptSeq: attemptSeq,
+      originalStamp: originalStamp,
+      attempts: same ? prev.attempts + 1 : 1,
+      retries: prev.retries + 1,
+      copyHash: copyHash,
+      own: own,
+      waitsForOriginalDownload: waitsForOriginalDownload,
+    );
+  }
+
+  @override
+  String toString() => '$kind${cause == PendingCause.none ? '' : '/${cause.name}'} $ownedCopy ($reason) on ${triggers.map((t) => t.name).join('+')}, retries $retries, last $lastError';
+}
+
 // How a compare-and-swap page write ended: whether it landed, the identity
 // published (null when nobody asked and the feed wasn't live), and whether
 // nothing was written because the page's file is at another path.
@@ -13534,46 +13644,119 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // downloaded when they were looked at) are looked at again now it is there.
   Future<void> _recheckCopiesWaitingFor(String path) => _inFlight('recheckCopiesWaitingFor', () => _recheckCopiesWaitingForInner(path));
 
-  // Copies listed "Could not be merged" for a reason that passes, by key of the
-  // copy file: the folder or the file was busy (a StorageBusy, or an OS busy
-  // code), the original changed under the merge, or an open page's read-back
-  // was another writer's. Set where the failure is caught, by its type; a copy
-  // whose merge was refused for good (unreadable, invalid, or one that dropped
-  // something) stays listed and is not retried.
-  final Set<String> _passingCopies = {};
+  // Conflict copies that are not merged yet, by the key of the copy file: what
+  // each waits for and what retries it (A1). Set where the failure is caught, by
+  // the type of the exception, and only by [_knownUnreadable] (the copy is listed
+  // as a row that can't be merged), [_recordOwnCopyRefusal] (the open page's own
+  // file is the copy: not listed) and cleared by [_dropUnreadable]. A copy that
+  // fails for a reason that passes is retried without limit when its original
+  // is seen again and at the folder check (0194).
+  final Map<String, PendingReconcile> _pending = {};
 
-  static bool _passingFailure(Object e) => e is _SourceChanged || e is _PassingFailure || e is _NotNow || e is StorageBusy || isBusyError(e);
+  // Counts the merge attempts of conflict copies, for [PendingReconcile.attemptSeq].
+  int _mergeAttemptSeq = 0;
 
-  Future<void> _recheckCopiesWaitingForInner(String path) async {
-    final name = path.split(RegExp(r'[\/]')).last;
+  /// Test seam: the conflict copies not merged yet and what they wait for.
+  @visibleForTesting
+  List<PendingReconcile> get pendingReconcileForTest => [..._pending.values];
+
+  /// Test seam: the merge-attempt counter (an outside write is "after the failed
+  /// attempt began" when it is noted with a value at least the item's [PendingReconcile.attemptSeq]).
+  @visibleForTesting
+  int get mergeAttemptSeqForTest => _mergeAttemptSeq;
+
+  // The size and time of [path], or null.
+  static String? _stampOf(String? path) {
+    if (path == null) return null;
+    try {
+      final s = File(path).statSync();
+      if (s.type == FileSystemEntityType.notFound) return null;
+      return '${s.size}:${s.modified.microsecondsSinceEpoch}';
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  // How a failed merge of [copyPath] is listed, from the type of [e].
+  PendingReconcile _classify(Object e, String copyPath, String? originalPath, int attemptSeq, int copyHash) {
+    PendingKind kind = PendingKind.transient;
+    var cause = PendingCause.none;
+    var triggers = const {RetryOn.originalChanged, RetryOn.folderCheck};
+    var reason = 'Could not be merged into its page: $e';
+    if (e is _DropsData) {
+      kind = PendingKind.permanent;
+      cause = PendingCause.dropsData;
+      triggers = const {RetryOn.copyChanged, RetryOn.originalChanged};
+    } else if (e is _OriginalBad) {
+      kind = PendingKind.permanent;
+      cause = PendingCause.originalBad;
+      triggers = const {RetryOn.originalChanged};
+    } else if (e is _CopyBad) {
+      kind = PendingKind.permanent;
+      cause = PendingCause.copyBad;
+      triggers = const {RetryOn.copyChanged};
+    } else if (e is _NotDownloaded) {
+      kind = PendingKind.stillDownloading;
+      triggers = const {RetryOn.copyChanged, RetryOn.folderCheck};
+      reason = stillDownloading;
+    } else if (e is StorageBusy && e.reason == StorageBusyReason.versionsPending) {
+      kind = PendingKind.versionsPending;
+    } else if (e is StorageBusy && e.reason == StorageBusyReason.dataless) {
+      kind = PendingKind.dataless;
+    }
+    return PendingReconcile(
+      kind: kind,
+      cause: cause,
+      reason: reason,
+      ownedCopy: copyPath,
+      triggers: triggers,
+      originalPath: originalPath,
+      lastError: e.runtimeType.toString(),
+      attemptSeq: attemptSeq,
+      originalStamp: _stampOf(originalPath),
+      copyHash: copyHash,
+    );
+  }
+
+  // The key of the copy file of every pending item that is listed (not an open
+  // page's own file) whose row is still there.
+  Iterable<MapEntry<String, PendingReconcile>> _listedPending() {
     final lists = [
       _unreadable,
       for (final f in _folders.values) f.unreadable,
       for (final b in _binders.values) b.unreadable,
     ];
+    final keys = {for (final list in lists) for (final u in list) _key(u.path)};
+    return [
+      for (final e in _pending.entries)
+        if (!e.value.own && keys.contains(e.key)) e,
+    ];
+  }
+
+  Future<void> _recheckCopiesWaitingForInner(String path) async {
+    final name = path.split(RegExp(r'[\/]')).last;
     final waiting = <String>[
-      for (final list in lists)
-        for (final u in list)
-          if ((u.reason == PageStore.copyOfDatalessReason || (_passingCopies.contains(_key(u.path)) && u.reason.startsWith('Could not be merged'))) &&
-              conflictCopyOriginalNames(u.path.split(RegExp(r'[\/]')).last).contains(name))
-            u.path,
+      for (final e in _listedPending())
+        if (e.value.triggers.contains(RetryOn.originalChanged) && conflictCopyOriginalNames(e.value.ownedCopy.split(RegExp(r'[\/]')).last).contains(name)) e.value.ownedCopy,
     ];
     await _recheckPaths(waiting);
   }
 
-  // The copies listed as not merged for a passing reason are tried again (the
-  // folder check).
+  // The copies listed as not merged are tried again at the folder check when
+  // that is what retries them: the failure passes, the copy is still being
+  // downloaded, a duplicate may have been resolved, a copy waited for its
+  // original to be downloaded and it is, or the original changed (its stamp)
+  // since an unusable one was seen.
   Future<void> _recheckTransientCopies() async {
-    final lists = [
-      _unreadable,
-      for (final f in _folders.values) f.unreadable,
-      for (final b in _binders.values) b.unreadable,
-    ];
+    // A row that is gone (its folder was removed) holds nothing.
+    final listed = {for (final e in _listedPending()) e.key};
+    _pending.removeWhere((k, v) => !v.own && !listed.contains(k));
     await _recheckPaths(inQueue: true, [
-      for (final list in lists)
-        for (final u in list)
-          // A copy that waited for its original, which has arrived without an event.
-          if ((_passingCopies.contains(_key(u.path)) && u.reason.startsWith('Could not be merged')) || (u.reason == PageStore.copyOfDatalessReason && !PageStore.hasDatalessOriginal(u.path))) u.path,
+      for (final e in _pending.entries)
+        if (!e.value.own &&
+            (e.value.triggers.contains(RetryOn.folderCheck) && !(e.value.waitsForOriginalDownload && PageStore.hasDatalessOriginal(e.value.ownedCopy)) ||
+                (e.value.cause == PendingCause.originalBad && e.value.originalPath != null && _stampOf(e.value.originalPath) != e.value.originalStamp)))
+          e.value.ownedCopy,
     ]);
     // The open page's own file, named as a copy of a file that is there: its
     // check merges that file into the page ([_mergeOwnCopy]). Checked directly,
@@ -14679,7 +14862,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (waiting) {
         // The original is not downloaded: this copy waits; nothing is promoted or dropped.
         _known.remove(key);
-        _knownUnreadable(loc, key, path, stillDownloading);
+        _knownUnreadable(loc, key, path, stillDownloading, pending: _classify(const _NotDownloaded(), path, original, ++_mergeAttemptSeq, text.hashCode));
         return true;
       }
       if (op != null && op.id == copy.id) {
@@ -14756,7 +14939,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
     if (!isOwn && PageStore.hasDatalessOriginal(path)) {
       _known.remove(key);
-      _knownUnreadable(loc, key, path, PageStore.copyOfDatalessReason);
+      _knownUnreadable(loc, key, path, PageStore.copyOfDatalessReason, pending: _datalessOriginalPending(path, null, text.hashCode));
       return true;
     }
     var originalPath = await PageStore.findConflictOriginal(path, copy, preferred: _adoptedFiles[copy.id]);
@@ -14772,10 +14955,29 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     ];
     if (dupes.any((u) => _key(u.path) == ok && u.reason.startsWith('duplicate page id'))) {
       _known.remove(key);
-      _knownUnreadable(loc, key, path, 'conflict copy of a duplicate file; not merged');
+      _knownUnreadable(
+        loc,
+        key,
+        path,
+        'conflict copy of a duplicate file; not merged',
+        pending: PendingReconcile(
+          kind: PendingKind.duplicate,
+          cause: PendingCause.none,
+          reason: 'conflict copy of a duplicate file; not merged',
+          ownedCopy: path,
+          triggers: const {RetryOn.duplicateResolved, RetryOn.originalChanged, RetryOn.folderCheck},
+          originalPath: originalPath,
+          lastError: 'duplicate',
+          attemptSeq: ++_mergeAttemptSeq,
+          originalStamp: _stampOf(originalPath),
+          copyHash: text.hashCode,
+        ),
+      );
       return true;
     }
     var waiting = false;
+    final attemptSeq = ++_mergeAttemptSeq;
+    final copyHash = text.hashCode;
     try {
       // The sync client may change the copy or the original while this runs.
       // The copy is deleted only if it still holds what was merged, and the
@@ -14800,22 +15002,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           } on FileSystemException {
             // The time stays.
           }
-          copy = readPage(text);
+          try {
+            copy = readPage(text);
+          } on PageFormatException catch (e) {
+            throw _CopyBad(e.message);
+          }
           originalPath = await PageStore.findConflictOriginal(path, copy, preferred: _adoptedFiles[copy.id]);
           if (originalPath == null) throw const FormatException('its page file is gone');
         }
       }
       if (waiting) {
         _known.remove(key);
-        _knownUnreadable(loc, key, path, stillDownloading);
+        final p = _classify(const _NotDownloaded(), path, originalPath, attemptSeq, copyHash);
+        _knownUnreadable(loc, key, path, p.reason, pending: p);
         return true;
       }
       _known.remove(key);
-      _passingCopies.remove(key);
       _dropUnreadable(loc, path);
-    } on _NotDownloaded {
-      _known.remove(key);
-      _knownUnreadable(loc, key, path, stillDownloading);
     } on Object catch (e) {
       debugPrint('Merging conflict copy $path failed, keeping it: $e');
       _known.remove(key);
@@ -14825,21 +15028,68 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           e.reason == StorageBusyReason.dataless &&
           originalPath != null &&
           e.paths.any((p) => _key(p) == _key(originalPath!))) {
-        _passingCopies.remove(key);
-        _knownUnreadable(loc, key, path, PageStore.copyOfDatalessReason);
+        _knownUnreadable(loc, key, path, PageStore.copyOfDatalessReason, pending: _datalessOriginalPending(path, originalPath, copyHash, attemptSeq: attemptSeq));
         return true;
       }
-      // Retried when the original is seen and at the folder check only if the
-      // failure is one that passes, by its type (not by its words).
-      if (_passingFailure(e)) {
-        _passingCopies.add(key);
-      } else {
-        _passingCopies.remove(key);
-      }
-      _knownUnreadable(loc, key, path, 'Could not be merged into its page: $e');
+      // What retries it follows from the type of the failure, never from its words.
+      final p = _classify(e, path, originalPath, attemptSeq, copyHash);
+      _knownUnreadable(loc, key, path, p.reason, pending: p);
     }
     return true;
   }
+
+  // The read-back of a closed merge differs from what was written: another
+  // writer's valid page passes (the copy is merged again against it); a file
+  // that is not a page, or is another page's, is the original being unusable.
+  Object _readBackDiffers(String back, String id) {
+    try {
+      if (readPage(back).id != id) return _OriginalBad('the page file holds another page');
+    } on PageFormatException catch (e) {
+      return _OriginalBad(e.message);
+    }
+    return _PassingFailure('the saved page differs from what was written');
+  }
+
+  // The open page's own file is the conflict copy and merging the original into
+  // it was refused (it would drop [why]): kept as the page's file and not listed
+  // (0200), with the typed refusal observable. Tried again only when either text
+  // changes, as before.
+  void _recordOwnCopyRefusal(String copyPath, String originalPath, String why, int copyHash) {
+    _pending[_key(copyPath)] = PendingReconcile(
+      kind: PendingKind.permanent,
+      cause: PendingCause.dropsData,
+      reason: 'merging its original would drop $why',
+      ownedCopy: copyPath,
+      triggers: const {RetryOn.copyChanged, RetryOn.originalChanged},
+      originalPath: originalPath,
+      lastError: '_DropsData',
+      attemptSeq: ++_mergeAttemptSeq,
+      originalStamp: _stampOf(originalPath),
+      copyHash: copyHash,
+      own: true,
+    ).after(_pending[_key(copyPath)]);
+  }
+
+  void _clearOwnCopyRefusal(String copyKey) {
+    if (_pending[copyKey]?.own == true) _pending.remove(copyKey);
+  }
+
+
+  // A copy whose original is not downloaded: retried when the original is seen
+  // again, and at the folder check once it is downloaded.
+  PendingReconcile _datalessOriginalPending(String copyPath, String? originalPath, int copyHash, {int? attemptSeq}) => PendingReconcile(
+    kind: PendingKind.dataless,
+    cause: PendingCause.none,
+    reason: PageStore.copyOfDatalessReason,
+    ownedCopy: copyPath,
+    triggers: const {RetryOn.originalChanged, RetryOn.folderCheck},
+    originalPath: originalPath,
+    lastError: 'StorageBusy',
+    attemptSeq: attemptSeq ?? ++_mergeAttemptSeq,
+    originalStamp: _stampOf(originalPath),
+    copyHash: copyHash,
+    waitsForOriginalDownload: true,
+  );
 
   // [consumed] is the text of the copy that [copy] was read from. Once the
   // merge is verified, the copy is kept in recovery (_keepConsumedCopy) and only
@@ -14885,7 +15135,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       await flush();
       // What was read back after the save differing from it can be another
       // writer's file: that failure passes.
-      return (failure: verifyConflictCopyMerge(readPage(await st.readText(id)), original, copy, topOfChain: top), passing: true);
+      // What was read back may be another writer's file: a valid page that differs passes.
+      final String backText = await st.readText(id);
+      final NotedPage backPage;
+      try {
+        backPage = readPage(backText);
+      } on PageFormatException catch (e) {
+        throw _PassingFailure(e.message);
+      }
+      return (failure: verifyConflictCopyMerge(backPage, original, copy, topOfChain: top), passing: true);
     }
 
 
@@ -14909,7 +15167,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           throw error;
       }
       _noteDiskText(originalPath, text);
-      final original = readPage(text);
+      final NotedPage original;
+      try {
+        original = readPage(text);
+      } on PageFormatException catch (e) {
+        throw _OriginalBad(e.message);
+      }
       final top = _topOfChain(loc, original);
       final merged = (conflictMergeHook ?? (p) => p)(
         mergeConflictCopy(
@@ -14939,7 +15202,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       await syncHook?.call('original-read', originalPath);
       if (!await _writeIfUnchanged(loc, merged, text)) throw const _SourceChanged();
       final back = await st.readText(id);
-      if (back != out) throw const FormatException('the saved page differs from what was written');
+      if (back != out) throw _readBackDiffers(back, id);
       final failure = verifyConflictCopyMerge(readPage(back), original, copy, topOfChain: top);
       if (_loc[id] != loc) {
         await _applyClosed(merged, loc, _key(originalPath), originalPath);
@@ -14980,7 +15243,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
     // Opened and closed again every round: leave the copy for the next check.
     if (!settled) throw const _SourceChanged();
-    if (failure != null) throw fromOpen ? _PassingFailure(failure) : FormatException(failure);
+    if (failure != null) throw fromOpen ? _PassingFailure(failure) : _DropsData(failure);
     if (copyPath == null) return; // a redo: the entry is the copy
     // Delete the copy only if it is still exactly what was merged.
     await syncHook?.call('copy-merged', copyPath);
@@ -15169,6 +15432,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (refused != null) {
         if (refused.ofCopy == copyText.hashCode && refused.ofOriginal == originalText.hashCode) return false;
         _ownCopyRefused.remove(copyKey);
+        _clearOwnCopyRefusal(copyKey);
       }
       var originalTime = DateTime.now().millisecondsSinceEpoch;
       try {
@@ -15196,6 +15460,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (dropped != null) {
         debugPrint('Merging $originalPath into the open page would drop $dropped: not merged');
         _ownCopyRefused[copyKey] = (ofCopy: copyText.hashCode, ofOriginal: originalText.hashCode);
+        _recordOwnCopyRefusal(copyPath, originalPath, dropped, copyText.hashCode);
         return false;
       }
       await syncHook?.call('own-copy-merged', originalPath);
@@ -15227,6 +15492,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       st.adopt(id, originalPath);
       run.repointed = true;
       _pathId.remove(copyKey);
+      _clearOwnCopyRefusal(copyKey);
       _pathId[originalKey] = id;
       _known[originalKey] = out;
       _recordStamp(originalKey, stamp);
@@ -15268,12 +15534,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             return NotedPage.fromParts(now.top, snapshot.meta, now.nodes);
           },
         );
-        _passingCopies.remove(copyKey);
       } on Object catch (e) {
         debugPrint('Retiring $copyPath after its merge failed, keeping it: $e');
         if (!_disposed) {
-          _passingCopies.add(copyKey);
-          _knownUnreadable(loc, copyKey, copyPath, 'Could not be merged into its page: $e');
+          final p = _classify(e, copyPath, originalPath, ++_mergeAttemptSeq, copyText.hashCode);
+          _knownUnreadable(loc, copyKey, copyPath, p.reason, pending: p);
         }
       }
       return true;
@@ -15471,16 +15736,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   /// The file can't be read as a page. An open page stays as it is; any
   /// other page is taken out of the tree and listed as one that can't be
   /// opened.
-  void _knownUnreadable(String loc, String key, String path, String reason) {
+  //
+  // [pending] says what a conflict copy that is not merged waits for (A1): the
+  // only place besides [_recordOwnCopyRefusal] that sets `_pending`.
+  void _knownUnreadable(String loc, String key, String path, String reason, {PendingReconcile? pending}) {
     final id = _pathId[key];
     if (id != null && id == currentId) return;
+    final p = pending?.after(_pending[key]);
     // Already listed for this reason and not in the index: nothing changes, so
     // no touch and no rebuild (a damaged chosen file is looked at every tick).
     if (id == null) {
       final listed = loc == _standalone
           ? _unreadable
           : (_folders[loc]?.unreadable ?? _binders[loc]?.unreadable ?? const <UnreadablePage>[]);
-      if (listed.any((u) => _key(u.path) == key && u.reason == reason)) return;
+      if (listed.any((u) => _key(u.path) == key && u.reason == reason)) {
+        if (p != null) _pending[key] = p;
+        return;
+      }
     }
     if (id != null && _loc[id] == loc) {
       _metas.remove(id);
@@ -15490,6 +15762,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
     _pathId.remove(key);
     _dropUnreadable(loc, path, rebuild: false);
+    if (p != null) _pending[key] = p;
     final entry = UnreadablePage(path, reason);
     if (loc == _standalone) {
       _unreadable = [..._unreadable, entry];
@@ -15505,6 +15778,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   void _dropUnreadable(String loc, String path, {bool rebuild = true}) {
     final key = _key(path);
+    if (_pending[key]?.own != true) _pending.remove(key);
     bool other(UnreadablePage u) => _key(u.path) != key;
     var removed = false;
     if (loc == _standalone) {
@@ -17855,6 +18129,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   void dispose() {
     _disposed = true;
     _ownCopyRefused.clear();
+    _pending.clear();
     for (final t in _waitTimers) {
       t.cancel();
     }
