@@ -142,6 +142,35 @@ void main() {
       expect(names(src), [name, name2]..sort());
     });
 
+    test('P2: an original that changes while a move copies it keeps the copy, and the message names its folder', () async {
+      final (nb, a, x) = await scanned();
+      final src = assetsOf(pages, a);
+      put(src, name, good);
+      attachmentAfterPublishHook = (s, t) async {
+        final stamp = s.lastModifiedSync();
+        s.writeAsBytesSync([for (final b in good) b ^ 0xff]);
+        s.setLastModifiedSync(stamp);
+      };
+      addTearDown(() => attachmentAfterPublishHook = null);
+      Object? error;
+      try {
+        await nb.move(a, parentId: x);
+      } on NotebookException catch (e) {
+        error = e;
+      }
+      attachmentAfterPublishHook = null;
+      final folder = assetsOf(extra, a).path.replaceAll(r'\', '/');
+      expect(
+        error,
+        isA<NotebookException>().having(
+          (e) => e.message.replaceAll(r'\', '/'),
+          'message',
+          allOf(contains('both are kept'), contains(folder)),
+        ),
+      );
+      expect(File('${assetsOf(extra, a).path}$sep$name').readAsBytesSync(), good, reason: 'the copy holds the verified bytes');
+    });
+
     test('off Apple a folder that cannot be read refuses the move and says so', () async {
       final (nb, a, x) = await scanned();
       final src = assetsOf(pages, a);
@@ -311,7 +340,7 @@ void main() {
       };
       await expectLater(
         nb.saveCopyElsewhere(),
-        throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'Some files are still downloading. Try again in a moment.')),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(startsWith('Some files are still downloading. Try again in a moment.'), contains('is not downloaded; the copy in')))),
       );
       attachmentBeforePublishHook = null;
       expect(folder.listSync().where((e) => e.path.endsWith('.canvas')), isEmpty, reason: 'no page was written');
@@ -543,7 +572,7 @@ void main() {
       };
       await expectLater(
         within(nb.createPageFromTemplate(t)),
-        throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'Some files are still downloading. Try again in a moment.')),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(startsWith('Some files are still downloading. Try again in a moment.'), contains('is not downloaded; the copy in')))),
       );
       attachmentBeforePublishHook = null;
       final added = pages.listSync().map((e) => e.path).toSet().difference(before);

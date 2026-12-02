@@ -2066,6 +2066,35 @@ void main() {
       expect(keptDir().existsSync(), isFalse);
     });
 
+    // Run 2026-12-01-02, task 4 (P2, 0206): the kept file is rewritten (same length,
+    // time put back) after its copy was published. The copy holds the verified
+    // bytes and is not deleted; the kept file stays in recovery; the problem names
+    // both and the path, and does not call the copy removable.
+    test('a kept file that changes while it is copied: both are kept, and the problem names the copy', () async {
+      await pageOnly();
+      keep();
+      final kept = File('${keptDir().path}/$keptName');
+      final other = [for (final b in bytes) b ^ 0xff];
+      var fired = false;
+      attachmentAfterPublishHook = (src, t) async {
+        if (fired || !t.endsWith(keptName)) return;
+        fired = true;
+        final stamp = src.lastModifiedSync();
+        src.writeAsBytesSync(other);
+        src.setLastModifiedSync(stamp);
+      };
+      addTearDown(() => attachmentAfterPublishHook = null);
+      final nb = await launch();
+      attachmentAfterPublishHook = null;
+      expect(fired, isTrue);
+      final copy = File('${assetsOf(id).path}/$keptName');
+      expect(copy.readAsBytesSync(), bytes, reason: 'the page folder holds the verified bytes');
+      expect(kept.readAsBytesSync(), other, reason: 'the kept file is still in recovery');
+      final problem = nb.recoveryProblems.singleWhere((p) => p.contains('both are kept'));
+      expect(problem.replaceAll(r'\', '/'), contains(copy.path.replaceAll(r'\', '/')));
+      expect(problem, isNot(contains('can be removed')), reason: 'the copy may be the only good one');
+    });
+
     test('a wrong-hash source is not landed even when its target is free, and nothing is created', () async {
       await pageOnly();
       keep(content: [7, 7, 7, 7]);

@@ -3967,7 +3967,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   Future<void> _copyRefusal(AttachmentCopy copy, {String? page, String? place}) async {
     if (copy.notDownloaded.isEmpty) return;
     await removeCreated(copy);
-    throw _downloadRefusal(copy.notDownloaded, page: page, place: place);
+    throw _keptReport(_downloadRefusal(copy.notDownloaded, page: page, place: place), [copy]);
   }
 
   /// Moves [from] to [to] by rename (2c's rule, H), never copying and deleting.
@@ -4083,6 +4083,44 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     return d.parent;
   }
 
+  /// What a rollback kept (task 4, P3) or a copy kept because its original
+  /// changed (P2): the copies, with their folder, in one sentence each.
+  static String _retainedNote(Iterable<AttachmentCopy> copies) {
+    final out = <String>[];
+    for (final c in copies) {
+      for (final k in c.retained) {
+        final name = _baseName(k.path);
+        out.add(switch (k.reason) {
+          RetainReason.sourceChanged => 'the original of "$name" changed; the copy in ${k.folder} is kept',
+          RetainReason.sourceNotDownloaded => 'the original of "$name" is not downloaded; the copy in ${k.folder} is kept',
+          RetainReason.sourceUnreadable => 'the original of "$name" could not be read; the copy in ${k.folder} is kept',
+          RetainReason.targetChanged => 'the copy of "$name" in ${k.folder} changed; it is kept',
+          RetainReason.uncertain => 'the copy of "$name" in ${k.folder} could not be checked; it is kept',
+        });
+      }
+      for (final s in c.sourceChanged) {
+        out.add(
+          'the original of "${_baseName(s.target.path)}" changed while it was copied; both are kept, the copy is in ${s.target.parent.path}',
+        );
+      }
+    }
+    return out.isEmpty ? '' : '${out.join('; ')}.';
+  }
+
+  /// [e], or, when copies were kept (see [_retainedNote]), a [NotebookException]
+  /// that says so with their folders: for any type of [e], so a failed copy
+  /// never ends without naming what it left. Throw it with `throw` when it is
+  /// not [e] itself.
+  Object _keptReport(Object e, Iterable<AttachmentCopy> copies) {
+    final note = _retainedNote(copies);
+    if (note.isEmpty) return e;
+    if (e is NotebookException) {
+      return e.message.contains(note) ? e : NotebookException('${e.message} $note', needsAction: true);
+    }
+    debugPrint('Copying images and files failed: $e');
+    return NotebookException('Could not copy the images and files.${_osReason(e)} $note', needsAction: true);
+  }
+
   /// The notices for what a copy kept or left alone (see [_moveDir]).
   static List<String> _copyNotices(AttachmentCopy c, String targetPlace, String sourcePlace) {
     String shown(Iterable<String> names) {
@@ -4135,6 +4173,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   void _postIncomplete(_IncompleteAttachments e, String targetPlace, String sourcePlace) {
     _postCopyNotices(e.copy, targetPlace, sourcePlace);
     if (_notices.isClosed) return;
+    final kept = _retainedNote([e.copy]); // a put-back's copy whose original changed
+    if (kept.isNotEmpty) _notices.add(kept);
     if (e.copy.differing.isNotEmpty) {
       final n = e.copy.differing.length;
       _notices.add(
@@ -7039,7 +7079,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
               : ' Some of the copies made for the move in ${_placeName(toLoc)} were kept, because they '
                     'changed after they were made or could not be checked; you can delete what you do '
                     'not need.') +
-          keptFilesNote();
+          keptFilesNote() +
+          (_retainedNote(copies.values).isEmpty ? '' : ' ${_retainedNote(copies.values)}');
       return note.isEmpty ? e : NotebookException('${e.message}$note', needsAction: true);
     }
 
@@ -8404,17 +8445,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         into: copy,
       );
       await _copyRefusal(copy); // a file evicted since the listing: nothing is saved
-    } on Object {
+    } on Object catch (e) {
       await removeCreated(copy); // no template file was written yet
-      rethrow;
+      final out = _keptReport(e, [copy]);
+      if (identical(out, e)) rethrow;
+      throw out;
     }
     try {
       await _templateLocked(binder, snap, 'saveTemplate', () => _saveTemplate(dir, template));
-    } on Object {
+    } on Object catch (e) {
       // The turn is held when the page is saved into a binder (see
       // [savePageAsTemplate]); otherwise the rollback takes its own.
       await _undoTemplateSave(dir, template, binder, snap, [copy], turnHeld: binder != null);
-      rethrow;
+      final out = _keptReport(e, [copy]);
+      if (identical(out, e)) rethrow;
+      throw out;
     }
     return template;
   }
@@ -8514,15 +8559,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           final (:held, :unreadable) = _notDownloadedIn([src]);
           if (held.isNotEmpty) throw _downloadRefusal(held, unreadable: unreadable);
           final c = AttachmentCopy();
-          await _copyDirNotify(
-            src,
-            _assetsDir(loc, toId),
-            'the new page',
-            'the template',
-            sweepSource: sweepSource,
-            into: c,
-          );
-          await _copyRefusal(c);
+          try {
+            await _copyDirNotify(
+              src,
+              _assetsDir(loc, toId),
+              'the new page',
+              'the template',
+              sweepSource: sweepSource,
+              into: c,
+            );
+            await _copyRefusal(c);
+          } on Object catch (e) {
+            // A copy whose original changed while it was copied is kept: the other
+            // copies of this call are rolled back (or kept and named) too.
+            await removeCreated(c);
+            final out = _keptReport(e, [c]);
+            if (identical(out, e)) rethrow;
+            throw out;
+          }
           return;
         }
       }
@@ -8578,17 +8632,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         );
         if (c.notDownloaded.isNotEmpty) throw _downloadRefusal(c.notDownloaded);
       }
-    } on Object {
+    } on Object catch (e) {
       for (final c in copies) {
         await removeCreated(c); // no template file was written yet
       }
-      rethrow;
+      final out = _keptReport(e, copies);
+      if (identical(out, e)) rethrow;
+      throw out;
     }
     try {
       await _templateLocked(null, snap, 'saveTemplate', () => _saveTemplate(dir, template));
-    } on Object {
+    } on Object catch (e) {
       await _undoTemplateSave(dir, template, null, snap, copies, turnHeld: false);
-      rethrow;
+      final out = _keptReport(e, copies);
+      if (identical(out, e)) rethrow;
+      throw out;
     }
     return template;
   }
@@ -8981,9 +9039,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           debugPrint('Removing binder file failed: $e2');
         }
       }
-      if (e is NotebookException) rethrow;
+      // Copies kept by the rollback (their original changed, or could not be
+      // checked) stay in the new folder: said with their folders.
+      final kept = _retainedNote(copies.values);
+      if (e is NotebookException) {
+        if (kept.isEmpty) rethrow;
+        throw NotebookException('${e.message} $kept', needsAction: true);
+      }
       debugPrint('Creating the binder failed: $e');
-      throw NotebookException('Could not create the binder.${_osReason(e)}');
+      throw NotebookException('Could not create the binder.${_osReason(e)}${kept.isEmpty ? '' : ' $kept'}', needsAction: kept.isNotEmpty);
     }
     final section = await addBinder(path);
     if (openCover && section.available) showCover(section.path);
@@ -12796,7 +12860,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         if (!await _holdsContent(e, name, e)) {
           throw FileSystemException('The copy of $name differs from the kept file', e.path);
         }
-        await copyAttachmentFile(e, target.path, name, r);
+        try {
+          await copyAttachmentFile(e, target.path, name, r);
+        } on FileSystemException {
+          // The kept file changed while it was copied: the copy at the page folder
+          // is kept too, and the message names it (0206). It is called removable
+          // only when its bytes don't match its name; otherwise it may be the only
+          // good copy.
+          if (!r.sourceChanged.any((c) => c.target.path == target.path)) rethrow;
+          throw FileSystemException(
+            'The kept file $name changed while it was copied to the page folder; both are kept, and the copy is at '
+            '${target.path}${r.differing.contains(target.path) ? ' (it does not match its name and can be removed)' : ''}',
+            target.path,
+          );
+        }
         if (r.notDownloaded.isNotEmpty) throw StorageBusy(StorageBusyReason.dataless, List.of(r.notDownloaded));
         if (r.verified.any((c) => c.target.path == target.path)) {
           // A landing temp left by an earlier version goes only while it holds the
@@ -17957,6 +18034,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (await target.readText(newPageId) != writePage(copy)) {
         throw const NotebookException('The copy was not written correctly.');
       }
+      // A copy kept because its original changed while it was copied is named,
+      // once the page is written (a refused or failed copy reports it itself).
+      final keptNote = _retainedNote([result]);
+      if (keptNote.isNotEmpty && !_notices.isClosed) _notices.add(keptNote);
     } on StorageBusy {
       throw const NotebookException("Couldn't save the copy: the folder is busy. Try again.", needsAction: true);
     } on FileSystemException catch (e) {
