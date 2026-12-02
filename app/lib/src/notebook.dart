@@ -11403,10 +11403,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final gen = rec.generationFor(folder, time, baseText, writePage(page));
     // Recorded before writing: a tmp file that gets promoted is recognised.
     session.own[gen] = seq;
-    // A consumed copy's entry is never replaced: its slot is passed over.
-    final consumed = {for (final e in entries) if (_consumedCopies.containsKey(e.gen)) e.gen};
+    // A consumed copy's entry, and a superseded one (its guarded delete is only
+    // kept), is never replaced: its slot is passed over.
+    final consumed = {for (final e in entries) if (_consumedCopies.containsKey(e.gen) || _superseded.containsKey(e.gen)) e.gen};
     final replaceable = {
-      ...session.own.keys,
+      ...session.own.keys.where((g) => !_superseded.containsKey(g)),
       for (final e in entries) if (!consumed.contains(e.gen)) e.gen,
     };
     final written = await tx.write(
@@ -11423,6 +11424,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     for (final e in rec.entriesFor(folder, page.id)) {
       if (e.gen == written.gen) continue;
       if (!session.own.containsKey(e.gen) && !rec.isLanded(e.gen)) continue;
+      if (_superseded.containsKey(e.gen)) continue; // only its guarded delete removes it
       try {
         await tx.delete(e);
       } on Object catch (ex) {
@@ -11453,7 +11455,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     var np = page;
     final sorted = [...entries]..sort((a, b) => a.time.compareTo(b.time));
     // A consumed copy's entry is left alone: not folded in, replaced or deleted.
-    final consumed = {for (final e in entries) if (_consumedCopies.containsKey(e.gen)) e.gen};
+    final consumed = {for (final e in entries) if (_consumedCopies.containsKey(e.gen) || _superseded.containsKey(e.gen)) e.gen};
     for (final e in sorted) {
       if (rec.isLanded(e.gen) || _superseded.containsKey(e.gen) || consumed.contains(e.gen)) continue; // deleted, never merged
       final NotedPage eb;
@@ -11811,8 +11813,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       final read = await _read(path);
       if (read is StoredBytes && read.text == published) {
         await _deleteEntry(rec, e, _pageHolds(path, published));
-      } else if (read is StoredBytes || read is StoredMissing) {
+      } else if (read is StoredBytes || (read is StoredMissing && _storeOf(loc).directory.existsSync())) {
+        // Another text, or no file with its folder there: the mark goes, nothing
+        // is deleted, and the next pass settles the entry from the text that was
+        // published (so what the page lacks of it is recorded as a version, 0156,
+        // not merged in plainly). An absent folder waits: mark and entry stay.
         _superseded.remove(e.gen);
+        _landedText[e.gen] = (out: published, theirs: null, copyPath: null);
       }
     } on Object catch (ex) {
       debugPrint('Retiring a superseded kept generation failed: $ex');

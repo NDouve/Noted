@@ -816,6 +816,49 @@ void main() {
       expect(textOf(w.pageFile(id, w.other)), contains(x));
     });
 
+    test('superseded, then another writer replaces the page: X comes back recorded as a version (0156), not merged in plainly', () async {
+      final (nb, id, x) = await keptEdit();
+      final before = textOf(w.pageFile(id));
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      await nb.createPage();
+      // Another writer's page: the pre-edit one with its title changed.
+      final other = readPage(before);
+      w.pageFile(id).writeAsStringSync(writePage(other.withMeta(other.meta.withTitle('Theirs'))));
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      expect(w.recFiles(), isEmpty, reason: 'settled and retired');
+      final page = readPage(textOf(w.pageFile(id)));
+      final box = page.node(x) as BoxRecord?;
+      expect(box, isNotNull, reason: 'X is recoverable');
+      expect(box!.conflicts, hasLength(1), reason: 'recorded as a version, not merged in plainly');
+    });
+
+    test('a superseded entry is not replaced or deleted by a later keep of the same page (the only copy of X stays)', () async {
+      // kept, closed, sync restores the pre-edit page, reopened, a save fails again.
+      final (nb, id, x) = await keptEdit();
+      final before = textOf(w.pageFile(id));
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave(); // the page holds X; its entry is superseded and kept
+      await nb.createPage(); // closed
+      w.pageFile(id).writeAsStringSync(before); // sync restores the pre-edit page
+      final held = w.recFiles().single.readAsStringSync();
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.open(id);
+      nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+      w.storeFor(w.pages).failWith = accessDenied();
+      await nb.flush(); // a new kept entry for the page
+      w.storeFor(w.pages).failWith = null;
+      final files = w.recFiles();
+      expect(files.any((f) => f.readAsStringSync() == held), isTrue, reason: 'the entry holding X is still on disk');
+      expect(files.any((f) => textOf(f).contains(x)), isTrue);
+    });
+
     test('no recovery lock at the delete: the entry stays and is not marked landed', () async {
       final lock = _LostLock(File('${w.root.path}/app/recovery.lock'))..acquireSync(tries: 1);
       addTearDown(lock.releaseForTest);
