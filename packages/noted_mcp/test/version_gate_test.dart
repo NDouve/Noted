@@ -184,13 +184,17 @@ void main() {
   });
 
   group('closed write', () {
-    NotedToolbox toolbox() => NotedToolbox(
+    NotedToolbox toolbox({bool refuses = false}) => NotedToolbox(
       data,
       session: 's',
       app: 'Test App 1.2',
       greetingTimeout: const Duration(milliseconds: 500),
       responseTimeout: const Duration(seconds: 5),
       boxDecode: counting,
+      // A refusal at the pre-check comes before the hold, the re-check and the replace.
+      beforeClosedHold: refuses ? (_) async => fail('the hold was taken') : null,
+      beforeClosedRecheck: refuses ? (_) async => fail('the re-check ran') : null,
+      beforeClosedReplace: refuses ? (_) async => fail('the page was replaced') : null,
     );
 
     void allow(String box) => writeStore(
@@ -220,8 +224,15 @@ void main() {
         allow(id);
         final before = File(pagePath()).readAsBytesSync();
         final filesBefore = files();
-        final out = await toolbox().writeBox(boxId: id, code: token(idWriter), mode: 'append', content: 'more');
+        final out = await toolbox(refuses: true).writeBox(boxId: id, code: token(idWriter), mode: 'append', content: 'more');
         expect(out.isError, isTrue, reason: id);
+        // A malformed v is a foreign node: no such box. A v2 or v0 box is refused as not writable.
+        final foreign = id == 'aS' || id == 'aF';
+        expect(
+          out.text,
+          startsWith(foreign ? 'No such box' : 'This box does not take writes from an AI right now'),
+          reason: id,
+        );
         expect(File(pagePath()).readAsBytesSync(), before, reason: id);
         expect(files(), filesBefore, reason: 'no aside or conflict copy: $id');
       }
@@ -257,11 +268,11 @@ void main() {
     // Each module's codec, found by its type id; the scan reads the sources
     // the server can't import.
     final codecFiles = [
-      '../boxes/note/lib/src/note_codec.dart',
-      '../boxes/ai/lib/src/ai_codec.dart',
-      '../boxes/attachments/lib/src/attachment_codecs.dart',
-      '../boxes/drawing/lib/src/drawing_codec.dart',
+      for (final f in Directory('../boxes').listSync(recursive: true).whereType<File>())
+        if (f.path.endsWith('.dart') && f.path.replaceAll('\\', '/').contains('/lib/')) f.path,
     ];
+    // Box types with a codec that the server deliberately doesn't render.
+    const unrendered = {'noted.template.sticky-label'};
 
     /// type id -> data version, for every codec class in [codecFiles].
     Map<String, int> moduleVersions() {
@@ -290,7 +301,11 @@ void main() {
         final top = e.value.reduce((a, b) => a > b ? a : b);
         expect(top, v, reason: '${e.key}: update the MCP renderer for v$v, then add $v');
       }
-      expect(modules.keys.toSet(), boxDataVersions.keys.toSet(), reason: 'a box module the server doesn\'t list');
+      expect(
+        modules.keys.toSet().difference(unrendered),
+        boxDataVersions.keys.toSet(),
+        reason: 'a box module the server neither lists nor deliberately leaves unrendered',
+      );
     });
 
     test('supported is exactly {1} today', () {
@@ -304,16 +319,37 @@ void main() {
     });
 
     test('box data is decoded only by the gated helper in noted_mcp/lib', () {
-      final found = <String>[];
-      for (final f in Directory('lib').listSync(recursive: true).whereType<File>()) {
-        if (!f.path.endsWith('.dart')) continue;
-        final lines = f.readAsStringSync().split(RegExp(r'\r?\n'));
-        for (var i = 0; i < lines.length; i++) {
-          if (lines[i].trimLeft().startsWith('//')) continue;
-          if (RegExp(r'\.decode\(\)').hasMatch(lines[i])) found.add('${f.uri.pathSegments.last}: ${lines[i].trim()}');
-        }
+      // Comments are cut first (a `//` not after a colon), so a call split over
+      // lines or after a comment is judged as code.
+      final sources = {
+        for (final f in Directory('lib').listSync(recursive: true).whereType<File>())
+          if (f.path.endsWith('.dart')) f.uri.pathSegments.last: f.readAsStringSync().replaceAll(RegExp(r'(?<!:)//[^\n]*'), ''),
+      };
+      int count(String src, RegExp re) => re.allMatches(src).length;
+      final methodDecode = RegExp(r'\.\s*decode\s*\(\s*\)');
+      final injected = RegExp(r'(?<![\w.])decode\s*\(');
+      final jsonDecodeCall = RegExp(r'\bjsonDecode\s*\(');
+      final dataText = RegExp(r'\bdata\s*[?!]?\s*\.\s*text\b');
+      for (final e in sources.entries) {
+        // RawJson.decode(): only the helper.
+        expect(count(e.value, methodDecode), e.key == 'tools.dart' ? 1 : 0, reason: '.decode() in ${e.key}');
+        // The injected function: one call in _decodeSafe (tools) and one in _spliced (closed_access).
+        expect(
+          count(e.value, injected),
+          const {'tools.dart', 'closed_access.dart'}.contains(e.key) ? 1 : 0,
+          reason: 'decode( in ${e.key}',
+        );
+        // jsonDecode: only the two envelope readers of library.dart (the allowlist).
+        expect(count(e.value, jsonDecodeCall), e.key == 'library.dart' ? 2 : 0, reason: 'jsonDecode in ${e.key}');
+        expect(count(e.value, dataText), 0, reason: 'data.text in ${e.key}');
       }
-      expect(found, ['tools.dart: Object? decodeBoxData(RawJson data) => data.decode();']);
+      // The two injected calls sit in the gated methods.
+      for (final (file, method) in [('tools.dart', 'Object? _decodeSafe('), ('closed_access.dart', 'Object? _spliced(')]) {
+        final src = sources[file]!;
+        final at = src.indexOf(method);
+        expect(at, isNonNegative, reason: method);
+        expect(injected.firstMatch(src)!.start, greaterThan(at), reason: '$method holds the call');
+      }
     });
   });
 }
