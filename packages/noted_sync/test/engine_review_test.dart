@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 import 'package:noted_sync/noted_sync.dart';
 
 import 'fake_graph.dart';
@@ -776,9 +777,12 @@ void _cases(RemoteKind kind) {
       expect(h.has('a.canvas'), isFalse);
       expect(h.stateFiles('keep'), hasLength(1));
       h.write('b.canvas', 'someone else');
+      final settled = <String>[];
+      h.engine = h.newEngine(onStep: settled.add);
       await h.round();
       expect(h.read('a.canvas'), 'A edited in Files');
       expect(h.read('b.canvas'), 'someone else');
+      expect(settled, contains('keepDeleted'), reason: 'the settled keep was deleted');
       expect(h.engine.issues, hasIssue('a.canvas'));
       // The settled entry's keep went (its holder was checked). The page is then
       // re-pathed again onto someone else's file, which leaves a keep that no
@@ -792,11 +796,14 @@ void _cases(RemoteKind kind) {
       await killed('oldDeleted');
       h.write('b.canvas', 'someone else');
       h.write('a.canvas', 'squatter');
+      final settled = <String>[];
+      h.engine = h.newEngine(onStep: settled.add);
       await h.round();
       expect(h.read('a.canvas'), 'squatter');
       final copies = h.tree().where((p) => p.contains('a-recovered-')).toList();
       expect(copies, hasLength(1));
       expect(h.read(copies.single), 'A edited in Files');
+      expect(settled, contains('keepDeleted'), reason: 'the settled keep was deleted');
       expect(h.stateFiles('keep'), hasLength(1), reason: 'the orphan of the second re-path stays');
     });
 
@@ -971,9 +978,13 @@ void _cases(RemoteKind kind) {
       expect(readJournal()['moving'], isNotNull);
       expect(h.stateFiles('keep'), hasLength(1));
       expect(h.has('a.canvas'), isFalse);
-      h.restart();
+      var deleted = false;
+      h.engine = h.newEngine(onStep: (s) {
+        if (s == 'keepDeleted') deleted = true;
+      });
       await h.round();
       expect(h.read('a.canvas'), 'A edited in Files');
+      expect(deleted, isTrue, reason: 'the settled keep was deleted');
       expect(h.stateFiles('keep'), hasLength(1), reason: 'the orphan of the second re-path stays');
       expect(readJournal()['moving'], isNull);
     });
@@ -1049,6 +1060,33 @@ void _cases(RemoteKind kind) {
       expect(h.read('b.canvas'), 'rewritten behind our back');
       expect(readJournal()['moving'], isNull);
       expect(h.tree().where((p) => p.contains('-recovered-')), isEmpty);
+    });
+
+    test('a holder that is unreadable (not downloaded) at the keep delete: the keep is retained', () async {
+      await setUpEdited();
+      await killed('oldDeleted');
+      addTearDown(() => debugDatalessPaths = null);
+      var marked = false;
+      int? keepsAtRestore;
+      bool? namedAtRestore;
+      h.engine = h.newEngine(
+        onStep: (s) {
+          if (s == 'keepBeforeFinalCheck' && !marked) {
+            marked = true;
+            debugMarkDataless(h.path('b.canvas'));
+          }
+          if (s == 'restoreCopy' && marked && keepsAtRestore == null) {
+            keepsAtRestore = h.stateFiles('keep').length;
+            namedAtRestore = readJournal()['moving'] != null;
+            debugDatalessPaths = null;
+          }
+        },
+      );
+      await h.round();
+      expect(marked, isTrue);
+      expect(keepsAtRestore, 1, reason: 'the keep was put back, not deleted');
+      expect(namedAtRestore, isTrue);
+      expect(snapshotInTree(), isTrue);
     });
 
     test('a throwing journal store at the clear: the move stays named, the next start clears it, nothing is lost', () async {

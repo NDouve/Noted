@@ -645,7 +645,9 @@ class PullEngine {
     if (recovered != null) return _MoveHolder(recovered, wait: false);
     final j = _journal!;
     // A snapshot that is what OneDrive had needs no restoring: only one with
-    // local edits does. Its holder is the base copy, when this device has it.
+    // local edits does. Its holder is the base copy when this device has it, a
+    // momentary one: the blob is swept at the end of a round when no record
+    // has that base. The remote itself is trusted (design note 7).
     final rec = j.files[m.oldKey] ?? j.files[m.newKey];
     if (rec?.base == m.identity) {
       final blob = _blobs.fileFor(m.identity.sha256);

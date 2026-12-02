@@ -365,9 +365,23 @@ class BlobStore {
   /// Keeps a copy of [src] under [sha] (the SHA-256 of its bytes). The copy
   /// is read back before it gets its name: when it isn't [sha] (the source
   /// changed meanwhile) it is dropped and false is returned. True when the
-  /// blob is there.
+  /// blob is there. A file already at the name must hold [sha]; one that
+  /// doesn't is moved aside to a `<sha>-conflict-<hex>` name (never deleted)
+  /// and the copy is written.
   Future<bool> put(File src, String sha) async {
-    if (await has(sha)) return true;
+    if (await has(sha)) {
+      final held = fileFor(sha);
+      try {
+        if ((await ContentIdentity.ofFile(held.path)).sha256 == sha) return true;
+      } on FileSystemException {
+        return true; // not readable now (or not downloaded): leave it, as before
+      }
+      final name = conflictCopyName(sha, label: 'conflict', extension: '');
+      if (!await publishExclusive(held, '${dir.path}${Platform.pathSeparator}$name') &&
+          await has(sha)) {
+        return false;
+      }
+    }
     await dir.create(recursive: true);
     final part = File(
       '${dir.path}${Platform.pathSeparator}$sha.part-${_random.nextInt(1 << 32)}',

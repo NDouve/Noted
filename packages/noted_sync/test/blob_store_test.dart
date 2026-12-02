@@ -84,6 +84,17 @@ void main() {
     });
   });
 
+  test('a file at the name that does not hold the hash is set aside, never deleted, and the copy is written', () async {
+    final other = File('${root.path}/other')..writeAsStringSync('changed keep');
+    Directory('${root.path}/base').createSync(recursive: true);
+    await other.copy(blobs.fileFor(shaOf('AAA')).path);
+    expect(await blobs.put(src, shaOf('AAA')), isTrue);
+    expect(blobs.fileFor(shaOf('AAA')).readAsStringSync(), 'AAA');
+    final aside = names().where((n) => n.startsWith('${shaOf('AAA')}-conflict-')).toList();
+    expect(aside, hasLength(1));
+    expect(File('${blobs.dir.path}/${aside.single}').readAsStringSync(), 'changed keep');
+  });
+
   test('completeNames lists complete files only, never partial copies', () async {
     Directory('${root.path}/base').createSync(recursive: true);
     File('${root.path}/base/${'b2' * 32}').writeAsStringSync('X');

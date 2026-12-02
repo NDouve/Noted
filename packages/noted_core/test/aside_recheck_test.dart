@@ -12,6 +12,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 import 'support/coordination_support.dart';
 import 'support/page_save.dart';
 
@@ -710,6 +711,21 @@ void suite() {
       expect(r.deleted, isFalse);
       expect(allBytes(), [
         [1],
+      ]);
+    });
+
+    test('a drop that is not downloaded at the final read: kept', () async {
+      seed();
+      addTearDown(() => debugDatalessPaths = null);
+      final r = await deleteFileIfMatches(
+        p('a.bin'),
+        bytes: [1, 2, 3],
+        afterFinalRead: (path) async => debugMarkDataless(path),
+      );
+      expect(r.deleted, isFalse);
+      debugDatalessPaths = null;
+      expect(allBytes(), [
+        [1, 2, 3],
       ]);
     });
   });
