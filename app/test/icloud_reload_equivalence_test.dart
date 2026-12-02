@@ -62,6 +62,7 @@ import '../../packages/noted_mcp/lib/src/closed_writer.dart';
 import 'support/busy_retry.dart';
 import 'support/icloud_world.dart';
 import 'support/io_trace.dart' show IoTrace, TracingIoOverrides;
+import 'support/pending_excuse.dart';
 import 'support/notebook_folder.dart' show deleteTestFolder, inFlightOf;
 import 'support/preservation.dart';
 
@@ -299,6 +300,15 @@ class _Sim {
   late IcloudFolders f;
   late Notebook nb;
 
+  // Writes by the harness's own actors (the daemon, the server, the test: not the
+  // app) to the world's files, with the live notebook's merge-attempt counter when
+  // each was made (A1: what excuses a live notebook that lags a reload).
+  final List<OutsideWrite> outsideWrites = [];
+
+  // Faults the harness holds armed against a path, with the exception type they
+  // throw. None is: its faults are one-shot (a replace, a kill), gone once fired.
+  final List<ArmedFault> armedFaults = [];
+
   /// What the sequence claims is kept: marker -> what it was.
   final Map<String, String> durable = {};
   final Set<String> pageIds = {};
@@ -407,6 +417,11 @@ class _Sim {
         : tag != life
         ? 'ZOMBIE(life $tag, now $life)'
         : 'app(life $tag)';
+    if (!refused && _writeOps.contains(op) && !who.startsWith('app(') && !who.startsWith('ZOMBIE')) {
+      for (final p in [path, ?to]) {
+        outsideWrites.add((path: _norm(p), life: life, seq: _launched ? nb.mergeAttemptSeqForTest : 0));
+      }
+    }
     final traced = _traceTrail && !refused && (op == 'ffiPublished' || op == 'ffiRestore') && _pageKey(path) != null;
     final line =
         '#$id ${_clock.elapsedMilliseconds}ms $phase $who $op ${_show(path)}${to == null ? '' : ' -> ${_show(to)}'}${refused ? ' (refused)' : ''}${traced ? _markersOf(path) : ''}';
@@ -2531,6 +2546,24 @@ class _Sim {
     await nb.discoveryIdle;
     await nb.flush();
     final live = summary(nb);
+    // A1: what the live notebook holds pending, and the copies it owns as they are
+    // now (before the reload touches them): the only things that may excuse a
+    // reload that has a box the live page lacks.
+    final pendingAtLive = nb.pendingReconcileForTest;
+    final rowsAtLive = {for (final u in nb.unreadable) _norm(u.path)};
+    final evictedAtLive = {for (final p in evicted.keys) _norm(p)};
+    final copySnapshots = <String, Map<String, String>>{};
+    for (final p in pendingAtLive) {
+      try {
+        final page = readPage(await exemptAsync(() async => File(p.ownedCopy).readAsString()));
+        copySnapshots[_norm(p.ownedCopy)] = {
+          for (final n in page.nodes)
+            if (n is BoxRecord) '${n.id}@${n.rev}': n.snapshotText,
+        };
+      } on Object {
+        // Not readable now: it holds nothing the difference can be checked against.
+      }
+    }
     final liveIds = {
       for (final r in nb.tree.roots) r.id,
       for (final r in nb.tree.roots) ...nb.tree.descendantsOf(r.id),
@@ -2601,23 +2634,32 @@ class _Sim {
         await nb.open(id);
         final b = boxesOf(nb);
         final a = liveBoxes[id];
-        // The live notebook may lag a restart for a copy whose merge was
-        // refused (`Could not be merged … versionsPending`, tried again at the
-        // next scan): a restart merges it, so the reload has every box the live
-        // page has, and more. No other row excuses a difference.
-        final lagging = live.any(
-          (l) =>
-              (l.startsWith('unreadable $id-') ||
-                  l.startsWith('unreadable $id.')) &&
-              l.contains('Could not be merged') &&
-              l.contains('versionsPending'),
-        );
+        // The live notebook may lag a restart for a conflict copy it lists as not
+        // merged yet (A1): a restart merges it, so the reload has every box the
+        // live page has, and more. Only a pending copy that the live notebook
+        // owns the content of, whose cause is in force (an armed fault, a harness
+        // writer after the attempt began, an original still evicted), excuses it
+        // (see support/pending_excuse.dart). Any other row, or none, does not.
         final same = a != null && a.length == b.length && a.containsAll(b);
         final superset = a != null && b.containsAll(a);
-        if (a != null && !(lagging ? superset : same)) {
-          final texts = {for (final n in nb.current!.page.nodes) if (n is BoxRecord) '${n.id}@${n.rev}': n.snapshotText};
+        final texts = {for (final n in nb.current!.page.nodes) if (n is BoxRecord) '${n.id}@${n.rev}': n.snapshotText};
+        final String? notExcused = same || !superset
+            ? 'not a superset'
+            : pendingExcuseFailure(
+                pageId: id,
+                pending: pendingAtLive,
+                visibleRows: rowsAtLive,
+                life: life,
+                outsideWrites: outsideWrites,
+                armedFaults: armedFaults,
+                stillEvicted: evictedAtLive,
+                onlyInReload: {for (final k in b.difference(a)) k: texts[k] ?? ''},
+                copySnapshots: copySnapshots,
+              );
+        if (a != null && !same && notExcused != null) {
           problems.add(
             'page $id: live ${a.length} boxes, reload ${b.length}; only in the reload: ${[for (final k in b.difference(a)) '$k ${texts[k]}']}; '
+            'not excused: $notExcused; pending at the live capture: $pendingAtLive; '
             'only in the reload, where it is kept: ${[for (final k in b.difference(a)) '${texts[k]} -> ${durable[texts[k]]}: now ${where(texts[k] ?? '')}, at the end of the settle ${heldAtSettle[texts[k]]}']}; only live: ${[for (final k in a.difference(b)) k]}; recovery entries ${await _entriesOf(id)}; page is at ${pageLoc(id) == drivePath ? 'drive' : 'Sub'}; moved: ${log.where((l) => l == 'appMove').length}',
           );
         }

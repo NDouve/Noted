@@ -45,8 +45,9 @@ void main() {
         if (e is! File || !e.path.endsWith('.dart')) continue;
         final name = e.uri.pathSegments.last;
         for (final line in e.readAsLinesSync()) {
-          if (!pattern.hasMatch(line) || line.contains('StorageBusyReason'))
+          if (!pattern.hasMatch(line) || line.contains('StorageBusyReason')) {
             continue;
+          }
           final t = line.trim();
           if (t.startsWith('//') || t.startsWith('///')) continue;
           found['$name: $t'] = (found['$name: $t'] ?? 0) + 1;

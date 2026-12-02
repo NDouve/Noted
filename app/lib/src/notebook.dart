@@ -13658,7 +13658,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   /// Test seam: the conflict copies not merged yet and what they wait for.
   @visibleForTesting
-  List<PendingReconcile> get pendingReconcileForTest => [..._pending.values];
+  List<PendingReconcile> get pendingReconcileForTest => [..._pending.values, for (final e in _listedPending()) if (!_pending.containsKey(e.key)) e.value];
 
   /// Test seam: the merge-attempt counter (an outside write is "after the failed
   /// attempt began" when it is noted with a value at least the item's [PendingReconcile.attemptSeq]).
@@ -13718,19 +13718,41 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     );
   }
 
-  // The key of the copy file of every pending item that is listed (not an open
-  // page's own file) whose row is still there.
+  // Every conflict copy not merged yet whose row is listed (not an open page's
+  // own file): the typed state kept by [_pending], and the waits the store itself
+  // reported when it scanned the folder (a copy of a page that is not downloaded,
+  // a file still being downloaded: the store's own two texts, read here once, at
+  // the place the scan's rows are taken in).
   Iterable<MapEntry<String, PendingReconcile>> _listedPending() {
     final lists = [
       _unreadable,
       for (final f in _folders.values) f.unreadable,
       for (final b in _binders.values) b.unreadable,
     ];
-    final keys = {for (final list in lists) for (final u in list) _key(u.path)};
-    return [
-      for (final e in _pending.entries)
-        if (!e.value.own && keys.contains(e.key)) e,
-    ];
+    final out = <String, PendingReconcile>{};
+    for (final list in lists) {
+      for (final u in list) {
+        final key = _key(u.path);
+        final typed = _pending[key];
+        if (typed != null) {
+          if (!typed.own) out[key] = typed;
+        } else if (u.reason == PageStore.copyOfDatalessReason) {
+          out[key] = _datalessOriginalPending(u.path, null, 0, attemptSeq: 0);
+        } else if (u.reason == stillDownloading) {
+          out[key] = PendingReconcile(
+            kind: PendingKind.stillDownloading,
+            cause: PendingCause.none,
+            reason: stillDownloading,
+            ownedCopy: u.path,
+            triggers: const {RetryOn.copyChanged, RetryOn.folderCheck},
+            lastError: 'StoredNotDownloaded',
+            retries: 0,
+            attempts: 0,
+          );
+        }
+      }
+    }
+    return out.entries;
   }
 
   Future<void> _recheckCopiesWaitingForInner(String path) async {
@@ -13752,7 +13774,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final listed = {for (final e in _listedPending()) e.key};
     _pending.removeWhere((k, v) => !v.own && !listed.contains(k));
     await _recheckPaths(inQueue: true, [
-      for (final e in _pending.entries)
+      for (final e in _listedPending())
         if (!e.value.own &&
             (e.value.triggers.contains(RetryOn.folderCheck) && !(e.value.waitsForOriginalDownload && PageStore.hasDatalessOriginal(e.value.ownedCopy)) ||
                 (e.value.cause == PendingCause.originalBad && e.value.originalPath != null && _stampOf(e.value.originalPath) != e.value.originalStamp)))

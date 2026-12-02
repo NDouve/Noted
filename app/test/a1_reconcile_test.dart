@@ -20,6 +20,7 @@ import 'package:noted_core/src/storage/dataless.dart'
 
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
+import 'support/pending_excuse.dart';
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -658,6 +659,91 @@ void main() {
       final page = onDisk(s.id);
       expect(textOf(page, s.x.id), s.x.snapshotText);
       expect(page.node(typed.id), isNotNull);
+    });
+  });
+
+  group('the harness rule on a real notebook (live lacks, reload has)', () {
+    // The reload equivalence harness's check, on the state this notebook holds:
+    // live lacks X while a transient item owns it; a restart merges it.
+    test('excused only while the cause is in force; after convergence live equals the reload', () async {
+      final s = await closedWithCopy();
+      gate.failReplace = StorageBusy(StorageBusyReason.coordination, const []);
+      await nb.checkFile(s.copy);
+      final items = nb.pendingReconcileForTest;
+      final rows = {for (final u in nb.unreadable) normPath(u.path)};
+      final snapshot = readPage(File(s.copy).readAsStringSync());
+      final snapshots = {
+        normPath(s.copy): {
+          for (final n in snapshot.nodes)
+            if (n is BoxRecord) '${n.id}@${n.rev}': n.snapshotText,
+        },
+      };
+      final live = {
+        for (final n in onDisk(s.id).nodes)
+          if (n is BoxRecord) '${n.id}@${n.rev}',
+      };
+      nb.dispose();
+      gate.failReplace = null;
+      nb = makeNotebook();
+      await nb.load();
+      await nb.checkFolders();
+      await nb.flush();
+      final reload = {
+        for (final n in onDisk(s.id).nodes)
+          if (n is BoxRecord) '${n.id}@${n.rev}': n.snapshotText,
+      };
+      final onlyInReload = {
+        for (final k in reload.keys.toSet().difference(live)) k: reload[k]!,
+      };
+      expect(onlyInReload.keys, [
+        '${s.x.id}@${s.x.rev}',
+      ], reason: 'live lacked X, the reload has it');
+      String? excuse({
+        List<OutsideWrite> writes = const [],
+        List<ArmedFault> faults = const [],
+      }) => pendingExcuseFailure(
+        pageId: s.id,
+        pending: items,
+        visibleRows: rows,
+        life: 1,
+        outsideWrites: writes,
+        armedFaults: faults,
+        stillEvicted: const {},
+        onlyInReload: onlyInReload,
+        copySnapshots: snapshots,
+      );
+      expect(
+        excuse(),
+        isNotNull,
+        reason:
+            'a failing retry with no armed fault and no writer is not excused',
+      );
+      expect(
+        excuse(faults: [(path: normPath(pathOf(s.id)), type: 'StorageBusy')]),
+        isNull,
+      );
+      expect(
+        excuse(
+          faults: [(path: normPath(pathOf(s.id)), type: 'FormatException')],
+        ),
+        isNotNull,
+      );
+      expect(
+        excuse(
+          writes: [
+            (path: normPath(s.copy), life: 1, seq: items.single.attemptSeq),
+          ],
+        ),
+        isNull,
+      );
+      expect(
+        excuse(
+          writes: [
+            (path: normPath(s.copy), life: 1, seq: items.single.attemptSeq - 1),
+          ],
+        ),
+        isNotNull,
+      );
     });
   });
 }
