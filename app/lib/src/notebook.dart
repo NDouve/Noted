@@ -16561,15 +16561,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (ask == null) return;
     // The open page's attachments are listed again and asked for (a closed page's never).
     _attachments?.rescan();
-    final lists = [
-      _unreadable,
-      for (final f in _folders.values) f.unreadable,
-      for (final b in _binders.values) b.unreadable,
-    ];
-    for (final list in lists) {
-      for (final u in list) {
-        if (u.reason == stillDownloading) askSafely(u.path, ask);
-      }
+    // The copies that are still being downloaded (by kind, not by the row's text).
+    for (final e in _listedPending()) {
+      if (e.value.kind == PendingKind.stillDownloading) askSafely(e.value.ownedCopy, ask);
     }
     for (final b in _binders.values) {
       if ((b.reason ?? '').contains('still downloading')) askSafely('${b.path}${Platform.pathSeparator}$binderFileName', ask);

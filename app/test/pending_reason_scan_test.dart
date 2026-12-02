@@ -1,0 +1,82 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// A1 (design 2026-12-01-02-t3-a1-reconcile, test 8): what a conflict copy that
+// is not merged waits for is read from its typed state (`PendingReconcile`),
+// never from the words of a row's reason. A new comparison of a `.reason` text
+// in app/lib fails here until it is looked at and added to the allowlist.
+
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  // Each entry: a file, a piece of the line, and how many lines have it. All are
+  // the display or dedupe of a row, a different kind of row (a duplicate page id,
+  // a binder's section), or the reason of an exception (an enum), not a copy's wait.
+  const allowed = <(String, String, int)>[
+    (
+      'notebook.dart',
+      "u.reason.startsWith('duplicate page id')",
+      2,
+    ), // a duplicate row, not a copy's
+    ('notebook.dart', "u.reason == 'duplicate page id \$id'", 1),
+    ('notebook.dart', "u.reason != 'duplicate page id \$id'", 1),
+    ('notebook.dart', 'section.reason != unreadable', 2), // a binder section
+    (
+      'notebook.dart',
+      'u.reason == reason',
+      1,
+    ), // a row already listed for the same text
+    ('save_trouble.dart', 'other.reason == reason', 1),
+    ('search_scope.dart', 'other.reason == reason', 1),
+    ('zip_check.dart', "e.reason.contains('parts')", 1),
+  ];
+
+  test(
+    'no new comparison of a row\'s or an error\'s reason text in app/lib',
+    () {
+      final found = <String, int>{};
+      final pattern = RegExp(
+        r'\.reason\s*(==|!=)|\.reason\.(startsWith|contains)\(',
+      );
+      for (final e in Directory('lib').listSync(recursive: true)) {
+        if (e is! File || !e.path.endsWith('.dart')) continue;
+        final name = e.uri.pathSegments.last;
+        for (final line in e.readAsLinesSync()) {
+          if (!pattern.hasMatch(line) || line.contains('StorageBusyReason'))
+            continue;
+          final t = line.trim();
+          if (t.startsWith('//') || t.startsWith('///')) continue;
+          found['$name: $t'] = (found['$name: $t'] ?? 0) + 1;
+        }
+      }
+      final unexplained = <String>[];
+      final used = <(String, String, int)>{};
+      for (final entry in found.entries) {
+        final colon = entry.key.indexOf(': ');
+        final file = entry.key.substring(0, colon);
+        final text = entry.key.substring(colon + 2);
+        final match = allowed.where((a) => a.$1 == file && text.contains(a.$2));
+        if (match.isEmpty) {
+          unexplained.add('${entry.key} (x${entry.value})');
+        } else {
+          used.add(match.first);
+        }
+      }
+      expect(
+        unexplained,
+        isEmpty,
+        reason: 'a row\'s reason text is compared: use the typed PendingReconcile, or add the line to the allowlist with why',
+      );
+      for (final a in allowed) {
+        expect(
+          used,
+          contains(a),
+          reason: 'the allowlist entry $a matches no line: remove it',
+        );
+      }
+    },
+  );
+}

@@ -608,6 +608,17 @@ void main() {
       nb.conflictMergeHook = null;
       expect(File(originalPath()).readAsStringSync(), originalText);
       expectNotMerged(a);
+      // A1 (design 3.1, 0200): recorded through the own-copy writer, not listed:
+      // the page keeps saving to its own file.
+      final p = nb.pendingReconcileForTest.single;
+      expect(p.own, isTrue);
+      expect(p.kind, PendingKind.permanent);
+      expect(p.cause, PendingCause.dropsData);
+      expect(p.triggers, {RetryOn.copyChanged, RetryOn.originalChanged});
+      expect(p.ownedCopy, copyPath());
+      expect(p.lastError, '_DropsData');
+      expect(nb.unreadable, isEmpty, reason: 'the own file is never listed');
+      expect(nb.pageFileForTest(id), copyPath());
       await nb.folderTickForTest().timeout(within);
       expectNotMerged(a);
       // The page's next save changes the copy's text: tried again.
@@ -615,6 +626,24 @@ void main() {
       await nb.flush();
       await nb.folderTickForTest().timeout(within);
       await expectMerged(a, [e]);
+      expect(nb.pendingReconcileForTest, isEmpty, reason: 'merged: nothing pending');
+    });
+
+    test('A1: the retire of the copy fails after the merge: listed as pending (transient), the next check retires it', () async {
+      await start();
+      final a = originalArrives();
+      nb.recoveryStoreForTest!.hook = (p) async => throw const FileSystemException('recovery is full');
+      await nb.checkFile(copyPath()).timeout(within);
+      nb.recoveryStoreForTest!.hook = null;
+      expect(nb.pageFileForTest(id), originalPath(), reason: 'the page is at the original: merged');
+      expect(ids(read(originalPath())), contains(a.id));
+      final p = nb.pendingReconcileForTest.single;
+      expect(p.kind, PendingKind.transient);
+      expect(p.ownedCopy, copyPath());
+      expect(File(copyPath()).existsSync(), isTrue, reason: 'never deleted without the keep');
+      await nb.folderTickForTest().timeout(within);
+      expect(File(copyPath()).existsSync(), isFalse);
+      expect(nb.pendingReconcileForTest, isEmpty);
     });
   });
 }
