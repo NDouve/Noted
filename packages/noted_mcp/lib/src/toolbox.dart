@@ -106,7 +106,11 @@ final class NotedToolbox {
     this.closedHoldLimit,
     this.onLinkSend,
     this.linkRetryDelay = const Duration(seconds: 1),
+    this.boxDecode = decodeBoxData,
   }) : session = session ?? newSessionId();
+
+  /// How box data is decoded (a test counts the calls).
+  final BoxDecode boxDecode;
 
   /// Test hook: see [ClosedAccess.beforeReplace].
   final Future<void> Function(int attempt)? beforeClosedReplace;
@@ -165,6 +169,7 @@ final class NotedToolbox {
     beforeRecheck: beforeClosedRecheck,
     holdLimit: closedHoldLimit ?? defaultClosedHoldLimit,
     greets: () => _client.greets(),
+    decode: boxDecode,
   );
 
   // Why Noted counts as running for a write: its lock is held (or can't be used), or
@@ -232,16 +237,16 @@ final class NotedToolbox {
   /// unique per page); a box code ignores it.
   Future<ToolOutput> readBox(String boxId, {String? code, String? pageId}) async {
     final c = _clean(code);
-    if (c == null) return NotedTools(await _load()).readBox(boxId, pageId: pageId);
+    if (c == null) return NotedTools(await _load(), decode: boxDecode).readBox(boxId, pageId: pageId);
     final grant = await _grant(c, AiLinkAction.readBox, boxId);
     if (grant is ToolOutput) return grant;
     switch (grant) {
       case AiLinkBoxGrant():
         // The app granted one box; it must be the one asked for.
         if (grant.box != boxId) return _error(noSuchBox(boxId));
-        return NotedTools(await _load(), openPages: false).readGrantedBox(grant);
+        return NotedTools(await _load(), openPages: false, decode: boxDecode).readGrantedBox(grant);
       case AiLinkPagesGrant():
-        return NotedTools(await _load(), granted: grant.pages.toSet()).readBox(boxId, pageId: pageId);
+        return NotedTools(await _load(), granted: grant.pages.toSet(), decode: boxDecode).readBox(boxId, pageId: pageId);
       default:
         return _error("Noted's answer wasn't understood.");
     }
@@ -268,7 +273,7 @@ final class NotedToolbox {
           return _error("Noted's answer wasn't understood.");
       }
     }
-    return run(NotedTools(await _load(), granted: granted));
+    return run(NotedTools(await _load(), granted: granted, decode: boxDecode));
   }
 
   /// Asks the app for a grant: an [AiLinkGrant], or the [ToolOutput] error to
@@ -355,7 +360,7 @@ final class NotedToolbox {
   // each page's access in the saved settings. A request this server can't
   // show is listed as unavailable, never dropped.
   Future<ToolOutput> _mergeOutput(List<AiLinkMergeItem> items) async {
-    final tools = NotedTools(await _load(), granted: {for (final i in items) i.page});
+    final tools = NotedTools(await _load(), granted: {for (final i in items) i.page}, decode: boxDecode);
     Map<String, Object?> label(AiLinkMergeVersion v) => {'device': v.device, 'at': v.at};
     final out = <Map<String, Object?>>[];
     for (final i in items) {

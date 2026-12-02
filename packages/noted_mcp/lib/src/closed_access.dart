@@ -46,8 +46,10 @@ const String aiMcpResultBinderUnusable = 'binder_unusable';
 /// taken until the page is first changed (run 2026-11-06-02).
 const Duration defaultClosedHoldLimit = Duration(seconds: 5);
 
-/// The data version of an AI box this build writes.
-const int _aiBoxDataVersion = 1;
+/// The data version of an AI box this build writes, and the only one it
+/// writes into. Apart from the read table ([boxDataVersions]): what the server
+/// can show never decides what it stamps. A test keeps it in that table.
+const int aiWriteVersion = 1;
 
 final Random _random = Random.secure();
 
@@ -81,7 +83,9 @@ final class ClosedAccess {
     this.beforeRecheck,
     this.holdLimit = defaultClosedHoldLimit,
     this.greets,
-  }) : _clock = clock ?? DateTime.now;
+    this.decode = decodeBoxData,
+  }) :
+       _clock = clock ?? DateTime.now;
 
   final Directory dataDir;
 
@@ -103,6 +107,8 @@ final class ClosedAccess {
   final String? app;
 
   final DateTime Function() _clock;
+  /// How box data is decoded (a test counts the calls).
+  final BoxDecode decode;
 
   /// Called before each try to replace the page file, with the try's number
   /// (0 or 1). Tests use it to change the file at the worst moment.
@@ -398,6 +404,9 @@ final class ClosedAccess {
     if (chainAmbiguous(chain) || others.any((o) => chainAmbiguous(o.$1))) return ambiguous(page);
     final box = page.page.node(boxId);
     if (box is! BoxRecord || box.typeId != aiBoxTypeId || isEncrypted(box)) return done(AiLinkCode.notWritable, page);
+    // A box saved by another data version is refused before the hold; _spliced
+    // checks again on the exact bytes.
+    if (box.dataVersion != aiWriteVersion) return done(AiLinkCode.notWritable, page);
     if (!effectiveBoxTypeAllowed(box.typeId, chain.metas, binder: page.location.binder).allowed ||
         others.any((o) => !effectiveBoxTypeAllowed(box.typeId, o.$1.metas, binder: o.$2).allowed)) {
       return done(AiLinkCode.notWritable, page);
@@ -732,6 +741,8 @@ final class ClosedAccess {
     final box = page.node(boxId);
     if (box is! BoxRecord) return AiLinkCode.noBox;
     if (box.typeId != aiBoxTypeId || isEncrypted(box)) return AiLinkCode.notWritable;
+    // The version before any parse of the data.
+    if (box.dataVersion != aiWriteVersion) return AiLinkCode.notWritable;
     if (!effectiveBoxTypeAllowed(box.typeId, [page.meta, ...parents], binder: binder).allowed ||
         otherViews.any((v) => !effectiveBoxTypeAllowed(box.typeId, [page.meta, ...v.$1], binder: v.$2).allowed)) {
       return AiLinkCode.notWritable;
@@ -739,8 +750,9 @@ final class ClosedAccess {
     if (box.isConflicted) return AiLinkCode.conflict;
     final Map<String, Object?> json;
     try {
-      final d = box.data?.decode();
-      if (box.dataVersion != _aiBoxDataVersion || d is! Map || d['document'] is! Map) return AiLinkCode.notWritable;
+      final raw = box.data;
+      final d = raw == null ? null : decode(raw);
+      if (d is! Map || d['document'] is! Map) return AiLinkCode.notWritable;
       json = d.cast<String, Object?>();
     } on Object {
       return AiLinkCode.notWritable;
@@ -751,7 +763,7 @@ final class ClosedAccess {
       text,
       boxId,
       data: RawJson.encode(next),
-      dataVersion: _aiBoxDataVersion,
+      dataVersion: aiWriteVersion,
       snapshotText: noteToMarkdown(next, markAi: true),
       newRev: _newRev(),
       device: device,
