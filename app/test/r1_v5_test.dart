@@ -764,6 +764,65 @@ void main() {
 
     test('closed and reopened twice before the deletion: X stays deleted and the entry is retired', () => reopenDeleteRetire(reopenings: 2));
 
+    // Review of the per-page refresh: the refresh may follow only text derived from the
+    // published text. Sync restores the pre-edit page, so X is in no file but the entry.
+    Future<(Notebook, String, String, String)> supersededThenRestored() async {
+      final (nb, id, x) = await keptEdit();
+      final before = textOf(w.pageFile(id));
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      expect(nb.supersededCountForTest, 1);
+      return (nb, id, x, before);
+    }
+
+    // A page with a settled-but-kept entry opens through replay (a preview, read-only) when the
+    // file no longer holds the published text; an editable one is edited and saved.
+    Future<void> editAndSaveIfEditable(Notebook nb) async {
+      if (nb.current!.readOnly) return;
+      nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+      await nb.flush();
+    }
+
+    Future<void> expectXKept(Notebook nb, String id, String x) async {
+      await nb.createPage();
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      final inPage = textOf(w.pageFile(id)).contains(x) || textOf(w.pageFile(id, w.other)).contains(x);
+      final inEntry = w.recFiles().any((f) => textOf(f).contains(x));
+      expect(inPage || inEntry, isTrue, reason: 'X was not lost');
+    }
+
+    test('sync restores the pre-edit page, the page is reopened and a later save lands: X is not lost', () async {
+      final (nb, id, x, before) = await supersededThenRestored();
+      await nb.createPage();
+      w.pageFile(id).writeAsStringSync(before);
+      await nb.open(id);
+      await editAndSaveIfEditable(nb);
+      await expectXKept(nb, id, x);
+    });
+
+    test('sync restores the pre-edit page, the page is moved, reopened and saved: X is not lost', () async {
+      final (nb, id, x, before) = await supersededThenRestored();
+      await nb.createPage();
+      w.pageFile(id).writeAsStringSync(before);
+      await nb.moveToFolder(id, w.other.path);
+      await nb.open(id);
+      await editAndSaveIfEditable(nb);
+      await expectXKept(nb, id, x);
+    });
+
+    test('sync restores the pre-edit page while the page is open and a later save lands: X is not lost', () async {
+      final (nb, id, x, before) = await supersededThenRestored();
+      w.pageFile(id).writeAsStringSync(before);
+      await nb.checkFile(w.pageFile(id).path);
+      nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+      await nb.flush();
+      await expectXKept(nb, id, x);
+    });
+
     // The mark is in memory only (the P6 gap, 0137): while the failure lasts
     // through a restart the entry is merged again, and X comes back.
     test('P6 gap: the failure lasts through a restart, the entry is merged again after it (the edit is recoverable, X returns)', () async {
@@ -884,7 +943,6 @@ void main() {
       await nb.retrySave(); // the page holds X; its entry is superseded and kept
       await nb.createPage(); // closed
       w.pageFile(id).writeAsStringSync(before); // sync restores the pre-edit page
-      final held = w.recFiles().single.readAsStringSync();
       nb.recoveryStoreForTest!.hook = null;
       await nb.open(id);
       nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
@@ -892,8 +950,9 @@ void main() {
       await nb.flush(); // a new kept entry for the page
       w.storeFor(w.pages).failWith = null;
       final files = w.recFiles();
-      expect(files.any((f) => f.readAsStringSync() == held), isTrue, reason: 'the entry holding X is still on disk');
-      expect(files.any((f) => textOf(f).contains(x)), isTrue);
+      // The restored page no longer holds the published text, so the open settled the entry
+      // (0156) instead of trusting the mark: X is in the page or in an entry, never in neither.
+      expect(textOf(w.pageFile(id)).contains(x) || files.any((f) => textOf(f).contains(x)), isTrue, reason: 'X was not lost');
     });
 
     test('no recovery lock at the delete: the entry stays and is not marked landed', () async {

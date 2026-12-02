@@ -644,12 +644,16 @@ void main() {
       );
     });
 
-    test('open page: a read-back that is not a page, or a newer format: the original is bad (0208), retried when it changes', () async {
-      for (final bad in ['{ not json', 'newer']) {
+    test('open page: a read-back that is not a page, or another page, or a newer format: the original is bad (0208), retried when it changes', () async {
+      for (final bad in ['{ not json', 'newer', 'other']) {
         final s = await closedWithCopy();
         await nb.open(s.id);
         gate.beforeReadOnce = () async =>
-            File(pathOf(s.id)).writeAsStringSync(bad == 'newer' ? newerFormat(s.base) : bad);
+            File(pathOf(s.id)).writeAsStringSync(switch (bad) {
+              'newer' => newerFormat(s.base),
+              'other' => writePage(NotedPage.create(PageMeta.create(id: 'other00000000001', title: 'Other', order: 0))),
+              _ => bad,
+            });
         await nb.checkFile(s.copy);
         final p = only();
         expect(p.kind, PendingKind.permanent, reason: bad);
