@@ -12,6 +12,7 @@ import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_core/src/storage/dataless.dart' show isDataless, stubTargetName;
 
 import 'running_probe.dart';
+import 'tools.dart' show boxDataVersions;
 
 /// Where Noted keeps this device's files: `settings.json`, `binders.json`
 /// and the default `pages` folder (`%APPDATA%\Noted` on Windows,
@@ -295,7 +296,15 @@ final class NotedLibrary {
     for (var i = 0; i < standaloneCount; i++) {
       final a = pages[i];
       if (unusableShared.contains(a.location.path)) {
-        pages[i] = LibraryPage(a.page, a.location, AiAccess.guarded, locked: true, path: a.path, disallowed: a.disallowed);
+        pages[i] = LibraryPage(
+          a.page,
+          a.location,
+          AiAccess.guarded,
+          locked: true,
+          path: a.path,
+          // The binder's choices are unknown: every switchable type is off.
+          disallowed: {...a.disallowed, for (final t in boxDataVersions.keys) if (t != alwaysOnBoxType) t},
+        );
       }
     }
     // A folder listed both as standalone and as a binder is served with the
@@ -364,7 +373,17 @@ final class NotedLibrary {
               l = pages[k].locked;
               upL = pages[k].page.meta.parentId;
             }
-            set(i, a, l);
+            // Every disallowed type of a page above reaches the page too.
+            final o = {...p.disallowed};
+            final seenO = <String>{p.id};
+            var upO = p.page.meta.parentId;
+            while (upO != null && seenO.add(upO)) {
+              final k = at[upO];
+              if (k == null) break;
+              o.addAll(pages[k].disallowed);
+              upO = pages[k].page.meta.parentId;
+            }
+            set(i, a, l, o);
           }
         }
       }
@@ -382,7 +401,9 @@ final class NotedLibrary {
     // disagree, the strictest access of any copy applies.
     final metas = <String, PageMeta>{};
     final first = <String, (NotedPage, LibraryLocation, String)>{};
+    final copies = <String, List<PageMeta>>{};
     for (final e in pages) {
+      copies.putIfAbsent(e.$1.id, () => []).add(e.$1.meta);
       metas.putIfAbsent(e.$1.id, () => e.$1.meta);
       first.putIfAbsent(e.$1.id, () => e);
     }
@@ -408,15 +429,27 @@ final class NotedLibrary {
       final a = unsure ? AiAccess.guarded : effectiveAiAccess(chain, binder: binder).value;
       final before = access[p.id];
       access[p.id] = before == null ? a : AiAccess.strictest(before, a);
-      // Module availability by the core's rule; a copy that disallows a type
-      // makes it off for the page.
+      // Module availability by the core's rule, read strictly: every copy of
+      // the page and of every page above it counts, so a type any of them
+      // disallows is off for the page (never decoded when unsure).
+      final all = <PageMeta>[];
+      final walked = <String>{};
+      final queue = <String>[p.id];
+      while (queue.isNotEmpty) {
+        final id = queue.removeLast();
+        if (!walked.add(id)) continue;
+        for (final m in copies[id] ?? const <PageMeta>[]) {
+          all.add(m);
+          if (m.parentId != null) queue.add(m.parentId!);
+        }
+      }
       final types = <String>{
         if (binder != null) ...binder.boxTypeChoices.keys,
-        for (final m in chain) ...m.boxTypeChoices.keys,
+        for (final m in all) ...m.boxTypeChoices.keys,
       };
       (off[p.id] ??= {}).addAll([
         for (final t in types)
-          if (t != alwaysOnBoxType && !effectiveBoxTypeAllowed(t, chain, binder: binder).allowed) t,
+          if (t != alwaysOnBoxType && !effectiveBoxTypeAllowed(t, [p.meta, ...all], binder: binder).allowed) t,
       ]);
     }
     return [

@@ -373,7 +373,7 @@ final class NotedToolbox {
         if (v == null)
           'unavailable':
               'These versions cannot be shown (the page is not readable by an AI, the box is encrypted, '
-              'a version is too large, or the conflict has been settled).'
+              'its box type is not allowed on the page, a version is too large, or the conflict has been settled).'
         else ...{
           'mine': {...label(i.mine), 'markdown': v.mine},
           'theirs': {...label(i.theirs), 'markdown': v.theirs},

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -138,6 +139,66 @@ void main() {
       expect(hit, isNot(contains('box ai')));
       expect(hit, isNot(contains('zebra ai')));
       expect(decoded.where((d) => d.contains('zebra ai')), isEmpty);
+    });
+  });
+
+  group('strict reading of the page tree', () {
+    void listFolders({List<Directory> standalone = const [], List<Directory> binders = const []}) {
+      File('${data.path}/binders.json').writeAsStringSync(
+        jsonEncode({
+          'format': 1,
+          'binders': [for (final b in binders) b.path],
+          'standaloneFolders': [for (final s in standalone) s.path],
+        }),
+      );
+    }
+
+    void save(Directory dir, NotedPage p) => File(pagePath(dir, p.id)).writeAsStringSync(writePage(p));
+
+    NotedPage withOff(NotedPage p, String type) => p.withMeta(p.meta.withBoxType(type, false));
+
+    test('a parent with two copies: a type disallowed by either copy is off for the subpage', () async {
+      final a = Directory('${root.path}/CopyA')..createSync();
+      final b = Directory('${root.path}/CopyB')..createSync();
+      final parent = page(_pageId, 'Parent', ai: 'open');
+      save(a, parent); // the first copy allows everything
+      save(b, withOff(parent, 'noted.image'));
+      save(a, page(_childId, 'Child', ai: 'open', parent: _pageId, nodes: boxes()));
+      listFolders(standalone: [a, b]);
+      final library = await NotedLibrary.load(data);
+      expect(library.page(_childId)!.disallowed, contains('noted.image'));
+    });
+
+    test('a type a binder disallows reaches a subpage in another folder through a shared folder', () async {
+      final shared = Directory('${root.path}/Shared')..createSync();
+      final other = Directory('${root.path}/Other')..createSync();
+      File('${shared.path}/$binderFileName').writeAsStringSync(
+        Binder.create(title: 'Shared', color: binderPalette.first)
+            .withAiAccess(AiAccess.open)
+            .withBoxType('noted.image', false)
+            .write(),
+      );
+      save(shared, page(_pageId, 'Parent', ai: 'open'));
+      save(other, page(_childId, 'Child', ai: 'open', parent: _pageId, nodes: boxes()));
+      listFolders(standalone: [shared, other], binders: [shared]);
+      final library = await NotedLibrary.load(data);
+      expect(library.page(_pageId)!.disallowed, contains('noted.image'));
+      expect(library.page(_childId)!.disallowed, contains('noted.image'));
+    });
+
+    test('a shared folder whose binder file cannot be read: every switchable type is off, the note stays', () async {
+      final shared = Directory('${root.path}/Shared')..createSync();
+      File('${shared.path}/$binderFileName').writeAsStringSync('{ not a binder');
+      save(shared, page(_pageId, 'Shared page', ai: 'open', nodes: boxes()));
+      listFolders(standalone: [shared], binders: [shared]);
+      final t = NotedTools(await NotedLibrary.load(data), openPages: false, decode: counting);
+      for (final id in ['ai']) {
+        expectPlaceholder(t.readGrantedBox(AiLinkBoxGrant(page: _pageId, box: id)).text, id);
+      }
+      expect(decoded, isEmpty);
+      final p = NotedLibrary.load(data);
+      expect((await p).page(_pageId)!.disallowed, containsAll([aiBoxTypeId, 'noted.image', 'noted.file', 'noted.drawing']));
+      expect((await p).page(_pageId)!.disallowed, isNot(contains('noted.note')));
     });
   });
 
