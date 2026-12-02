@@ -2347,7 +2347,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0166 — Box types a page disallows are never decoded in merges, edits or undo
 - **Date:** 2026-11-14
-- **Status:** Active (decided by the build team, run 2026-11-14-02); amends 0111 and 0121; Delete of a disallowed box added in run 2026-11-15-01; amended by 0173 (its menu) and 0174 (its panel line)
+- **Status:** Active (decided by the build team, run 2026-11-14-02); amends 0111 and 0121; Delete of a disallowed box added in run 2026-11-15-01; amended by 0173 (its menu) and 0174 (its panel line); MCP merge requests: 0213
 - **Decision:**
   - A box type disallowed on the page, as this device knows it or in the header of any version a merge reads, is merged as a switched-off module's box (0035): it is never decoded. When both sides changed the box, this device's version is kept and the other is recorded in its conflicts. This holds for sync merges, conflict copies, recovery replay and its preview, and AI merge requests.
   - The canvas never decodes such a box: it shows its saved read-only display, and edits, the pen and the eraser leave it unchanged.
@@ -2686,7 +2686,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0191 — Document import
 - **Date:** 2026-11-23
-- **Status:** Active (the build team (PM), run 2026-11-23-01, from the reviewed note `2026-11-23-01-import` revision 2.1, under 0161); amends 0098 for one import's images
+- **Status:** Active (the build team (PM), run 2026-11-23-01, from the reviewed note `2026-11-23-01-import` revision 2.1, under 0161); amends 0098 for one import's images; Markdown tables split by 0212
 - **Decision:**
   - **What.** Dropping a document on the canvas (desktop) or the Import… command asks how to bring it in: text and markdown files as a note; a Word document (`.docx`) as text; a spreadsheet (`.xlsx`, `.csv`, `.tsv`) as a table or as an image; PDF pages as images (Windows, macOS, iOS and Android, through each system's own PDF renderer); or any of them as a file box, as before. Images go straight in as image boxes. Old binary Office formats stay file boxes.
   - **Each import is a box made by a module through the Box API.** Text, Word documents and tables become note boxes; the app hands the note module the blocks in a file named `<stem>.noted-blocks.json`, which the note module accepts only through the import path (its file affinity stays 0, so a dropped or pasted file of that name is a file box). Images of pages and sheets are PNGs stored through the image module.
@@ -2949,6 +2949,21 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Decision:** the server keeps a table of box types and the data versions it renders (version 1 for every module today). A box outside it is never decoded: reads and search show the existing placeholder, a conflict with an unsupported version is listed as unavailable, and a closed-app write is refused before decoding, both before taking the write hold and again on the bytes it re-reads. A test fails when a module's data version and the table differ.
 - **Rationale:** reads, search and the closed write decoded future versions before checking them.
 - **Alternatives considered:** a shared gate in `noted_core` (the server can't import the box modules).
+
+## 0212 — Markdown tables are split by the per-note table limit
+- **Date:** 2026-12-02
+- **Status:** Active (the build team (PM), run 2026-12-02-01, task 6); applies 0191 to Markdown imports
+- **Decision:** an imported Markdown table over 0191's per-note limit (2,000 cells or 256 KiB) is cut by rows with its header repeated, before the blocks are grouped into notes, by the same rule as spreadsheet tables. Cell content and styles are kept.
+- **Rationale:** Markdown imports produced one table of any size, over the limit (independent review, 2026-12-02).
+- **Alternatives considered:** rebuilding the table as plain cells through the spreadsheet path (loses bold, links and other styles).
+- **Limits:** a single row over the limit gets a note of its own and can exceed it, as in a spreadsheet; Markdown tables have no column cap, so a table more than 1,000 columns wide, or one cell over 256 KiB, still makes an oversized note.
+
+## 0213 — MCP merge requests never decode a box type the page disallows
+- **Date:** 2026-12-02
+- **Status:** Active (the build team (PM), run 2026-12-02-01, task 5); applies 0166 to the MCP server
+- **Decision:** `merge_requests` lists a conflicted box whose type the page or binder disallows as unavailable ("its box type is not allowed on the page") and never decodes either version. The allowed types are read strictly: a type is disallowed when any copy of the page or of a page above it, including same-folder conflict copies, or its binder disallows it, and a folder listed both as a standalone folder and as a binder passes the union down the tree; when such a binder file can't be read, every switchable type is treated as disallowed. The note type is always on (0111). Reads, `read_box` and search still show such boxes (0111); closed writes to them were already refused.
+- **Rationale:** merge requests decoded a disallowed box, which 0166 forbids for AI merge requests.
+- **Alternatives considered:** also hiding such boxes from reads and search (contradicts 0111; for the maintainer); using only the first copy of each page (less strict than AI access, which treats several copies as unsure).
 
 ---
 
