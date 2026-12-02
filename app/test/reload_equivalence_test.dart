@@ -5834,6 +5834,95 @@ extension _XSteps on _Run {
   }
 }
 
+// Run 2026-12-01-02, task 2 (B6): a preview with no readable file is shown from
+// the kept edits alone. When its folder goes and comes back with a file that
+// landed meanwhile (R), the preview takes that file in (`_mergeOpen` with no
+// base rebuilds it from R and the entries), so it shows what replay lands.
+extension _PreviewReturnSteps on _Run {
+  /// Kept edits L of page [id] (no base, or based on the file text when
+  /// [based]), the file unreadable at open (a preview from the entry alone), the
+  /// page's folder gone and back with R. With replay held at `recover-reread`,
+  /// the preview already shows L and R; the page replay lands and reopens equals
+  /// it byte for byte. Then U is typed, saved, and a fresh notebook reads L, R
+  /// and U.
+  Future<String?> _recoverPreviewReturn(String id, String other, {required bool based}) async {
+    final m = model[id]!;
+    final dir = dirs[m.loc]!;
+    final path = _pathOf(id);
+    final text0 = File(path).readAsStringSync();
+    final p0 = readPage(text0);
+    final l = _newBox(_text('kept'));
+    final r = _newBox(_text('arrived'));
+    final u = _newBox(_text('typed'));
+    await nb.open(other);
+    await RecoveryStore(rec).write(
+      folder: dir.path,
+      page: p0.insertNode(l),
+      baseText: based ? text0 : null,
+      time: DateTime.now(),
+    );
+    await nb.refreshRecoveryIndexForTest();
+    // Unreadable when the page opens, with its folder there: a null-page preview.
+    File(path).writeAsStringSync('not a page');
+    await nb.open(id);
+    expect(nb.trouble.kind, TroubleKind.preview, reason: 'the kept edits are shown from the entry');
+    expect(nb.baseTextForTest, isNull, reason: 'the preview has no file to be based on');
+    expect(nb.current!.page.node(r.id), isNull);
+    final merges = nb.noBaseMergesForTest;
+    final rebuilds = nb.previewRebuildsForTest;
+    // The folder goes away; R lands there; the folder comes back.
+    final away = '${dir.path}-away';
+    await _busyRetry(() async => dir.renameSync(away));
+    await nb.checkFolders();
+    await _busyRetry(() => PageStore(Directory(away)).save(p0.insertNode(r)));
+    final reached = Completer<void>();
+    final gate = Completer<void>();
+    final prev = nb.syncHook;
+    nb.syncHook = (point, p) async {
+      await prev?.call(point, p);
+      if (point != 'recover-reread' || reached.isCompleted) return;
+      reached.complete();
+      await gate.future;
+    };
+    final Future<void> back;
+    try {
+      await _busyRetry(() async => Directory(away).renameSync(dir.path));
+      back = nb.checkFolders();
+      await reached.future.timeout(const Duration(seconds: 10), onTimeout: () => fail('replay never reached its re-read'));
+      // Replay is held: this is what the preview shows now.
+      expect(nb.noBaseMergesForTest, merges + 1, reason: 'the file was merged with no base');
+      expect(nb.previewRebuildsForTest, rebuilds + 1, reason: 'the preview was rebuilt from the file');
+      expect(nb.trouble.kind, TroubleKind.preview);
+      final held = nb.current!.page;
+      expect({for (final n in held.nodes) n.id}, containsAll([l.id, r.id]), reason: 'the preview shows the kept edit and the arrived box');
+      gate.complete();
+      await back;
+      nb.syncHook = prev;
+      await _until(
+        () => nb.current?.page.id == id && !nb.trouble.isTrouble && !nb.current!.readOnly,
+        'the page to reopen for editing',
+      );
+      expect(writePage(nb.current!.page), writePage(held), reason: 'the reopened page is what the preview showed');
+      // Counted once each: the page reopening and a look at the folder add no more.
+      expect(nb.noBaseMergesForTest, merges + 1, reason: 'one merge in all');
+      expect(nb.previewRebuildsForTest, rebuilds + 1, reason: 'one rebuild in all');
+      await nb.checkFolders();
+      expect(nb.noBaseMergesForTest, merges + 1);
+      expect(nb.previewRebuildsForTest, rebuilds + 1);
+    } finally {
+      if (!gate.isCompleted) gate.complete();
+      nb.syncHook = prev;
+    }
+    m.boxes[l.id] = _val(l);
+    m.boxes[r.id] = _val(r);
+    nb.current!.insertBox(u);
+    m.boxes[u.id] = _val(u);
+    await nb.flush();
+    await _untilNoEntries('the entry to be retired');
+    return 'recover:previewReturn:${based ? 'based' : 'noBase'}';
+  }
+}
+
 /// Every kind of step and variant the seeds must reach between them, so a
 /// change to the generator can't quietly stop exercising one.
 const _expectedKinds = {
@@ -7210,6 +7299,23 @@ void main() {
         await run.stop();
       }
     });
+
+    for (final based in [false, true]) {
+      test('recover:previewReturn:${based ? 'based' : 'noBase'}: the preview shows what replay lands, then L, R and U are kept', () async {
+        final run = _Run(915);
+        try {
+          await run.start();
+          final id = run.model.entries.firstWhere((e) => e.value.loc == 'x').key;
+          final other = run.model.keys.firstWhere((i) => i != id);
+          expect(await run._recoverPreviewReturn(id, other, based: based), 'recover:previewReturn:${based ? 'based' : 'noBase'}');
+          await run.verify('after the step', fresh: true);
+          await run._opRestart();
+          await run.verify('after a restart', fresh: true);
+        } finally {
+          await run.stop();
+        }
+      });
+    }
 
     for (final variant in ['local', 'externalOnly', 'both', 'undo', 'vanish']) {
       test('layer:$variant: the stacking order is the model\'s on disk, in the open page and in a fresh notebook', () async {
