@@ -69,6 +69,113 @@ void main() {
       final r = conv(ImportFormat.markdown, 'n.md', utf8.encode(md));
       expect(blocksOf(r), markdownToNoteBlocks(md));
     });
+
+    // A table of [cols] columns and [rows] rows, the header included.
+    String mdTable(int cols, int rows) {
+      String line(String Function(int c) f) => '| ${[for (var c = 0; c < cols; c++) f(c)].join(' | ')} |';
+      return [
+        line((c) => 'h$c'),
+        line((_) => '---'),
+        for (var r = 1; r < rows; r++) line((c) => 'r${r}c$c'),
+      ].join('\n');
+    }
+
+    List<Map<String, Object?>> tablesOf(ConvertedNotes r) => blocksOf(r).where((b) => b['type'] == 'table').toList();
+
+    int cellsIn(List<Map<String, Object?>> box) => box.fold(0, (n, b) => n + noteBlockCells(b));
+
+    test('a table of exactly 2,000 cells stays one table in one note', () {
+      final r = conv(ImportFormat.markdown, 'n.md', utf8.encode(mdTable(50, 40)));
+      expect(r.boxes, hasLength(1));
+      expect(tablesOf(r), hasLength(1));
+      expect(rowsOf(tablesOf(r).single), hasLength(40));
+    });
+
+    test('a table of 50 x 41 (2,050 cells) is cut by rows, header repeated, nothing lost', () {
+      final r = conv(ImportFormat.markdown, 'n.md', utf8.encode(mdTable(50, 41)));
+      expect(r.notices, isEmpty);
+      expect(r.boxes.length, greaterThan(1));
+      for (final box in r.boxes) {
+        expect(cellsIn(box), lessThanOrEqualTo(2000));
+      }
+      final tables = tablesOf(r);
+      final header = [for (var c = 0; c < 50; c++) 'h$c'];
+      final body = <List<String>>[];
+      for (final t in tables) {
+        final rows = rowsOf(t);
+        expect(rows.first, header);
+        body.addAll(rows.skip(1));
+      }
+      expect(body, [
+        for (var i = 1; i < 41; i++) [for (var c = 0; c < 50; c++) 'r${i}c$c'],
+      ]);
+    });
+
+    test('a split keeps the cells\' styles and positions', () {
+      const md = '| a | b |\n|---|---|\n| **x** | y |\n| z | [l](https://e.com) |\n| 1 | 2 |';
+      final tables = blocksOf(conv(ImportFormat.markdown, 'n.md', utf8.encode(md), const ImportLimits(sourceBytes: 1 << 20, entryBytes: 1 << 20, archiveBytes: 1 << 20, noteCells: 6)))
+          .where((b) => b['type'] == 'table')
+          .toList();
+      expect(tables, hasLength(2));
+      expect(rowsOf(tables[0]), [
+        ['a', 'b'],
+        ['x', 'y'],
+        ['z', 'l'],
+      ]);
+      expect(rowsOf(tables[1]), [
+        ['a', 'b'],
+        ['1', '2'],
+      ]);
+      expect(jsonEncode(tables[0]), contains('bold'));
+      expect(dataOf(tables[1])['rowsLen'], 2);
+    });
+
+    test('the note byte limit cuts a table too (convert passes maxBytes)', () {
+      // 10 rows x 2 cells of ~1 KiB: 20 KiB, over a 8 KiB limit, far under 2,000 cells.
+      final big = 'x' * 1000;
+      final md = '| a | b |\n|---|---|\n${[for (var i = 0; i < 9; i++) '| $big | $big |'].join('\n')}';
+      const limits = ImportLimits(
+        sourceBytes: 1 << 20,
+        entryBytes: 1 << 20,
+        archiveBytes: 1 << 20,
+        noteBytes: 8 * 1024,
+      );
+      final r = conv(ImportFormat.markdown, 'n.md', utf8.encode(md), limits);
+      final tables = tablesOf(r);
+      expect(tables.length, greaterThan(1));
+      expect(tables.map((t) => rowsOf(t).first), everyElement(['a', 'b']));
+      expect(tables.fold<int>(0, (n, t) => n + rowsOf(t).length - 1), 9);
+      for (final t in tables) {
+        expect(noteBlockBytes(t), lessThanOrEqualTo(8 * 1024));
+      }
+    });
+
+    test('a table that fits stays next to the other blocks in one note', () {
+      final r = conv(ImportFormat.markdown, 'n.md', utf8.encode('# T\n\n${mdTable(5, 10)}\n\ntail'));
+      expect(r.boxes, hasLength(1));
+      expect(r.boxes.single.map((b) => b['type']), ['heading', 'table', 'paragraph']);
+    });
+
+    test('a table next to other blocks is split and the rest follows', () {
+      final r = conv(ImportFormat.markdown, 'n.md', utf8.encode('# T\n\n${mdTable(50, 41)}\n\ntail'));
+      for (final box in r.boxes) {
+        expect(cellsIn(box), lessThanOrEqualTo(2000));
+      }
+      expect(r.boxes.first.first['type'], 'heading');
+      expect(r.boxes.last.last['type'], 'paragraph');
+      expect(tablesOf(r).length, greaterThan(1));
+    });
+  });
+
+  group('spreadsheet tables are unchanged', () {
+    test('a csv of 50 x 41 splits as before', () {
+      final text = [for (var r = 0; r < 41; r++) [for (var c = 0; c < 50; c++) 'r${r}c$c'].join(',')].join('\n');
+      final tables = blocksOf(conv(ImportFormat.csv, 'a.csv', utf8.encode(text)));
+      expect(tables.length, greaterThan(1));
+      expect(tables.map((t) => rowsOf(t).first), everyElement([for (var c = 0; c < 50; c++) 'r0c$c']));
+      expect(tables.fold<int>(0, (n, t) => n + rowsOf(t).length - 1), 40);
+      expect(tables.map(noteBlockCells), everyElement(lessThanOrEqualTo(2000)));
+    });
   });
 
   group('csv and tsv', () {
