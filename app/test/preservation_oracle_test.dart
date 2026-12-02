@@ -205,6 +205,40 @@ void main() {
     });
   });
 
+  group('recoveryEntryIsFor (the recovery entries kept for a folder)', () {
+    String norm(String p) => p.replaceAll(r'\', '/').toLowerCase();
+    File entry(String text) => File('${dir.path}/e.entry')..writeAsStringSync(text);
+
+    test('an entry of the folder is for it, one of another folder is not', () {
+      expect(recoveryEntryIsFor(entry(r'{"folder":"C:\\A"}'), 'c:/a', norm), isTrue);
+      expect(recoveryEntryIsFor(entry('{"folder":"/b"}'), 'c:/a', norm), isFalse);
+    });
+
+    test('an entry that is gone is skipped', () {
+      expect(recoveryEntryIsFor(File('${dir.path}/none.entry'), 'c:/a', norm), isFalse);
+    });
+
+    test('an unreadable entry fails as unknown', () {
+      final d = Directory('${dir.path}/e.entry')..createSync();
+      expect(
+        () => recoveryEntryIsFor(File(d.path), 'c:/a', norm),
+        throwsA(isA<TestFailure>().having((e) => e.message, 'message', contains('could not be read'))),
+      );
+    });
+
+    test('a truncated entry fails as unknown, it does not drop out', () {
+      expect(
+        () => recoveryEntryIsFor(entry('{"folder":"c:/a", "pa'), 'c:/a', norm),
+        throwsA(isA<TestFailure>().having((e) => e.message, 'message', contains('does not parse'))),
+      );
+    });
+
+    test('an entry with no string folder fails as unknown', () {
+      expect(() => recoveryEntryIsFor(entry('{"folder":3}'), 'c:/a', norm), throwsA(isA<TestFailure>()));
+      expect(() => recoveryEntryIsFor(entry('[1]'), 'c:/a', norm), throwsA(isA<TestFailure>()));
+    });
+  });
+
   group('Held', () {
     test('only preserved passes expectPreserved; unknown fails and says why', () {
       const Held.preserved('ok').expectPreserved('x');

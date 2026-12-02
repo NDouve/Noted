@@ -55,10 +55,10 @@ class Held {
 /// Reads [f], trying again while it can not be read and still exists (a sharing
 /// violation). A file that went away is `null` bytes with no error; one that
 /// stays unreadable is the error.
-({List<int>? bytes, Object? error}) readBytesRetrying(File f, {int attempts = 20, Duration wait = const Duration(milliseconds: 5)}) {
+({List<int>? bytes, Object? error}) readBytesRetrying(File f, {int attempts = 20, Duration wait = const Duration(milliseconds: 5), List<int> Function(File)? read}) {
   for (var attempt = 0; ; attempt++) {
     try {
-      return (bytes: f.readAsBytesSync(), error: null);
+      return (bytes: read != null ? read(f) : f.readAsBytesSync(), error: null);
     } on FileSystemException catch (e) {
       if (FileSystemEntity.typeSync(f.path, followLinks: false) == FileSystemEntityType.notFound) return (bytes: null, error: null);
       if (attempt >= attempts) return (bytes: null, error: e);
@@ -108,25 +108,51 @@ Held directoryHoldsBytes(Directory dir, bool Function(String name) named, List<i
   ], ifNone: 'no file of the folder to look at');
 }
 
+String _same(String s) => s;
+
 /// Whether [marker] is in one of [texts] (the readable files, by name), when the
 /// files in [unreadable] (name -> why) could not be read. A marker found is
 /// preserved; one not found while something could not be read is unknown.
-Held markerIn(String marker, Map<String, String> texts, {Map<String, String> unreadable = const {}}) {
+Held markerIn(String marker, Map<String, String> texts, {Map<String, String> unreadable = const {}, String Function(String key) show = _same}) {
   for (final e in texts.entries) {
-    if (e.value.contains(marker)) return Held.preserved('$marker is in ${e.key}');
+    if (e.value.contains(marker)) return Held.preserved('$marker is in ${show(e.key)}');
   }
   if (unreadable.isNotEmpty) {
-    return Held.unknown('$marker is in no readable file, and ${unreadable.entries.map((e) => '${e.key} (${e.value})').join(', ')} could not be read');
+    return Held.unknown('$marker is in no readable file, and ${unreadable.entries.map((e) => '${show(e.key)} (${e.value})').join(', ')} could not be read');
   }
   return Held.notPreserved('$marker is in no file');
 }
 
 /// Whether the file [f] holds [marker] (read as latin1, as the harnesses do).
-Held fileHoldsMarker(File f, String marker) {
+Held fileHoldsMarker(File f, String marker, {List<int> Function(File)? read}) {
   final name = f.uri.pathSegments.last;
-  final r = readBytesRetrying(f, attempts: 0);
+  final r = readBytesRetrying(f, attempts: 0, read: read);
   if (r.error != null) return Held.unknown('$name could not be read: ${r.error}');
   final have = r.bytes;
   if (have == null) return Held.notPreserved('$name is gone');
   return latin1.decode(have).contains(marker) ? Held.preserved('$marker is in $name') : Held.notPreserved('$marker is not in $name');
+}
+
+/// Whether the recovery entry [f] is kept for [folder] (its `folder` member,
+/// compared through [norm]). An entry that is gone is skipped (false); one that
+/// stays unreadable, does not parse, or has no string `folder` is unknown and
+/// fails: it would otherwise drop out of a before/after comparison and hide a
+/// change. Only valid JSON naming another folder is false.
+bool recoveryEntryIsFor(File f, String folder, String Function(String) norm) {
+  final r = readBytesRetrying(f);
+  if (r.error != null) {
+    throw TestFailure('the recovery entry ${f.path} could not be read, so it is unknown whether it is kept for the folder: ${r.error}');
+  }
+  final have = r.bytes;
+  if (have == null) return false;
+  final Object? m;
+  try {
+    m = jsonDecode(utf8.decode(have));
+  } on FormatException catch (e) {
+    throw TestFailure('the recovery entry ${f.path} does not parse (truncated or damaged), so it is unknown whether it is kept for the folder: $e');
+  }
+  if (m is! Map || m['folder'] is! String) {
+    throw TestFailure('the recovery entry ${f.path} has no folder, so it is unknown whether it is kept for the folder');
+  }
+  return norm(m['folder'] as String) == norm(folder);
 }
