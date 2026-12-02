@@ -56,4 +56,40 @@ void main() {
     );
     expect(names(), isEmpty);
   });
+
+  group('sweepAsideFiles on extensionless names (the keep folder)', () {
+    final sha = 'a1' * 32;
+    Directory dir() => blobs.dir..createSync(recursive: true);
+
+    test('an aside whose name is free is put back under it', () async {
+      File('${dir().path}/$sha.77-1-2.cas-old').writeAsStringSync('KEEP');
+      final out = await sweepAsideFiles(blobs.dir, extension: '');
+      expect(out, hasLength(1));
+      expect(names(), [sha]);
+      expect(blobs.fileFor(sha).readAsStringSync(), 'KEEP');
+    });
+
+    test('with the name taken, an aside is kept as <sha>-recovered-<8 hex> and a verified one as <sha>-conflict-<8 hex>', () async {
+      File('${dir().path}/$sha').writeAsStringSync('OTHER');
+      File('${dir().path}/$sha.77-1-2.cas-old').writeAsStringSync('ONE');
+      File('${dir().path}/$sha.77-3-4.cas-verified').writeAsStringSync('TWO');
+      await sweepAsideFiles(blobs.dir, extension: '');
+      expect(blobs.fileFor(sha).readAsStringSync(), 'OTHER');
+      final all = names()..sort();
+      expect(all, hasLength(3));
+      final recovered = all.singleWhere((n) => RegExp('^$sha-recovered-[0-9a-f]{8}\$').hasMatch(n));
+      final conflict = all.singleWhere((n) => RegExp('^$sha-conflict-[0-9a-f]{8}\$').hasMatch(n));
+      expect(File('${blobs.dir.path}/$recovered').readAsStringSync(), 'ONE');
+      expect(File('${blobs.dir.path}/$conflict').readAsStringSync(), 'TWO');
+    });
+  });
+
+  test('completeNames lists complete files only, never partial copies', () async {
+    Directory('${root.path}/base').createSync(recursive: true);
+    File('${root.path}/base/${'b2' * 32}').writeAsStringSync('X');
+    File('${root.path}/base/${'b2' * 32}.part-12').writeAsStringSync('P');
+    expect(await blobs.completeNames(), {'b2' * 32});
+    await blobs.sweep(await blobs.completeNames());
+    expect(names(), ['b2' * 32]);
+  });
 }

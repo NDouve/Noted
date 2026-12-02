@@ -27,6 +27,15 @@ class _Download {
 
 enum _Local { absent, aside, same, differs, notFile }
 
+/// What [PullEngine._confirmMoving] found: the path of a file holding the
+/// snapshot's bytes, none (nothing to restore from, or no restore possible), or
+/// [wait] (a restore failed this round: try again next round).
+class _MoveHolder {
+  _MoveHolder(this.path, {required this.wait});
+  final String? path;
+  final bool wait;
+}
+
 /// The read-only pull of one remote folder into a working copy (stage 3),
 /// through a [RemoteDriver].
 ///
@@ -505,35 +514,150 @@ class PullEngine {
   }
 
   /// Confirms a file with the entry's bytes is on disk (putting the kept copy
-  /// back when neither the new nor the old path has them), then clears the
-  /// entry and drops the kept copy. Until confirmed the entry stays.
+  /// back when no holder has them), then clears the entry and, only when a
+  /// holder still holds the bytes at the unlink, deletes the kept copy. With no
+  /// holder the entry is cleared and the kept copy stays in `keep/`. Until
+  /// confirmed the entry stays.
   Future<void> _settleMoving() async {
     final j = _journal!;
     final m = j.moving;
     if (m == null) return;
-    if (!await _confirmMoving(m)) return;
-    j.moving = null;
-    await _save();
-    await _keep.remove(m.keep);
+    String? holder;
+    File? keep;
+    var cleared = false;
+    try {
+      // A kept copy left mid-delete is put back first; one whose name was taken
+      // is counted under its conflict-copy name.
+      await sweepAsideFiles(_keep.dir, extension: '');
+      final h = await _confirmMoving(m);
+      if (h.wait) return;
+      holder = h.path;
+      keep = await _findKeep(m);
+      if (holder != null && keep != null) {
+        _step('beforeKeepDelete');
+        final r = await deleteFileIfMatches(
+          keep.path,
+          identity: m.identity,
+          stillRedundant: () => _holdsSync(holder!, m.identity),
+          beforeFinalCheck: (_) async => _step('keepBeforeFinalCheck'),
+        );
+        if (r.outcome != DeleteOutcome.deleted &&
+            r.outcome != DeleteOutcome.absent) {
+          return;
+        }
+        _step('keepDeleted');
+        cleared = true;
+      } else if (holder == null && keep != null) {
+        _issue(
+          m.oldPath,
+          "The earlier copy of this page is kept in Noted's sync folder",
+        );
+      }
+    } on FileSystemException {
+      // The entry and the kept copy stay; the next round confirms again.
+      return;
+    }
+    // No holder, or the holder held the bytes: the entry goes (a throwing save
+    // puts it back in memory, and the saved journal still names the move).
+    if (holder == null || cleared || keep == null) {
+      j.moving = null;
+      try {
+        await _save();
+      } catch (_) {
+        j.moving = m;
+        rethrow;
+      }
+    }
   }
 
-  Future<bool> _confirmMoving(Moving m) async {
+  /// Whether the file at [abs] is a regular file holding [id], read
+  /// synchronously (for a check right before an unlink); any failure is no.
+  bool _holdsSync(String abs, ContentIdentity id) {
+    try {
+      if (FileSystemEntity.typeSync(abs, followLinks: false) !=
+          FileSystemEntityType.file) {
+        return false;
+      }
+      if (File(abs).lengthSync() != id.length) return false;
+      return ContentIdentity.ofFileSync(abs) == id;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// The kept copy of [m]'s snapshot: under its name, or under the
+  /// `<sha>-recovered-*` / `<sha>-conflict-*` name a sweep gave it when the name
+  /// was taken; null when none holds the bytes.
+  Future<File?> _findKeep(Moving m) async {
+    final exact = _keep.fileFor(m.keep);
+    if (exact.existsSync() &&
+        await ContentIdentity.ofFile(exact.path) == m.identity) {
+      return exact;
+    }
+    if (!_keep.dir.existsSync()) return null;
+    await for (final e in _keep.dir.list(followLinks: false)) {
+      if (e is! File) continue;
+      final n = _basename(e.path);
+      if (!n.startsWith('${m.keep}-recovered-') &&
+          !n.startsWith('${m.keep}-conflict-')) {
+        continue;
+      }
+      if (await ContentIdentity.ofFile(e.path) == m.identity) return e;
+    }
+    return null;
+  }
+
+  /// A `<stem>-recovered-<8 hex><ext>` file beside the old or the new path
+  /// holding [m]'s bytes (what an earlier restore published), or null.
+  Future<String?> _findRecovered(Moving m) async {
     final oldAbs = _abs(m.oldPath);
     final newAbs = _abs(m.newPath);
-    if (await _hasIdentity(newAbs, m.identity) ||
-        await _hasIdentity(oldAbs, m.identity)) {
-      return true;
+    final seen = <String>{};
+    for (final dirPath in {File(oldAbs).parent.path, File(newAbs).parent.path}) {
+      final dir = Directory(dirPath);
+      if (!dir.existsSync()) continue;
+      for (final base in {_basename(oldAbs), _basename(newAbs)}) {
+        final dot = base.lastIndexOf('.');
+        final ext = dot > 0 ? base.substring(dot) : '';
+        final stem = dot > 0 ? base.substring(0, dot) : base;
+        final pattern = RegExp(
+          '^${RegExp.escape(stem)}-recovered-[0-9a-f]{8}${RegExp.escape(ext)}\$',
+        );
+        for (final e in dir.listSync(followLinks: false)) {
+          if (e is! File || !pattern.hasMatch(_basename(e.path))) continue;
+          if (!seen.add(e.path)) continue;
+          if (await _hasIdentity(e.path, m.identity)) return e.path;
+        }
+      }
     }
+    return null;
+  }
+
+  /// Where a file with [m]'s bytes is, putting the kept copy back when no one
+  /// has them: the holder's path; no holder (nothing to restore from, or no
+  /// restore possible); or wait (a restore failed this round).
+  Future<_MoveHolder> _confirmMoving(Moving m) async {
+    final oldAbs = _abs(m.oldPath);
+    final newAbs = _abs(m.newPath);
+    if (await _hasIdentity(newAbs, m.identity)) return _MoveHolder(newAbs, wait: false);
+    if (await _hasIdentity(oldAbs, m.identity)) return _MoveHolder(oldAbs, wait: false);
+    final recovered = await _findRecovered(m);
+    if (recovered != null) return _MoveHolder(recovered, wait: false);
     final j = _journal!;
     // A snapshot that is what OneDrive had needs no restoring: only one with
-    // local edits does.
+    // local edits does. Its holder is the base copy, when this device has it.
     final rec = j.files[m.oldKey] ?? j.files[m.newKey];
-    if (rec?.base == m.identity) return true;
-    final keep = _keep.fileFor(m.keep);
-    if (!keep.existsSync() ||
-        await ContentIdentity.ofFile(keep.path) != m.identity) {
+    if (rec?.base == m.identity) {
+      final blob = _blobs.fileFor(m.identity.sha256);
+      if (rec!.blob && _holdsSync(blob.path, m.identity)) {
+        return _MoveHolder(blob.path, wait: false);
+      }
+      return _MoveHolder(null, wait: false);
+    }
+    final keep = await _findKeep(m);
+    if (keep == null) {
       _issue(m.oldPath, 'The earlier copy of this page could not be found');
-      return true;
+      return _MoveHolder(null, wait: false);
     }
     // Back at the old path if its folder is there and the name is free; else
     // beside it, or beside the new path when the old folder is gone.
@@ -567,16 +691,16 @@ class PullEngine {
             _relOf(dest),
             'Put back: the new copy of this page changed before the old one was removed',
           );
-          return true;
+          return _MoveHolder(dest, wait: false);
         }
       } on FileSystemException {
-        return false;
+        return _MoveHolder(null, wait: true);
       } finally {
         _dropTemp(tmp);
       }
       target = sibling();
     }
-    return false;
+    return _MoveHolder(null, wait: false);
   }
 
   /// Under the locks of both paths (in [FolderLocks.keyOf] order, when they
@@ -865,7 +989,10 @@ class PullEngine {
 
     await _pruneFolders(view);
     await _listStrays(view);
-    await _keep.sweep({if (j.moving != null) j.moving!.keep});
+    // Complete kept copies and orphans are never deleted here: they stay in
+    // keep/ (app-private, outside the working copy) until a retention policy
+    // exists. Only partial copies go.
+    await _keep.sweep(await _keep.completeNames());
     await _blobs.sweep({
       for (final r in j.files.values)
         if (r.blob && r.base != null) r.base!.sha256,

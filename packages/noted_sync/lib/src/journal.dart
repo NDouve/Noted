@@ -403,6 +403,20 @@ class BlobStore {
     }
   }
 
+  /// The names of the files in the folder, except partial copies
+  /// (`<sha>.part-<n>`): a set to give [sweep] when nothing complete may go.
+  Future<Set<String>> completeNames() async {
+    final out = <String>{};
+    if (!await dir.exists()) return out;
+    await for (final f in dir.list(followLinks: false)) {
+      if (f is! File) continue;
+      final name = f.path.split(RegExp(r'[\\/]')).last;
+      if (RegExp(r'\.part-\d+$').hasMatch(name)) continue;
+      out.add(name);
+    }
+    return out;
+  }
+
   /// Deletes every blob whose name is not in [keep], and stray partial copies.
   Future<void> sweep(Set<String> keep) async {
     if (!await dir.exists()) return;
