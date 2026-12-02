@@ -10891,7 +10891,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             // the file that did not go through it): the page is merged with it
             // now, or the compare-and-swap below, which expects that text, would
             // put the older page over it.
-            _absorbKnown(key, c);
+            if (!_absorbKnown(key, c)) {
+              final r = await _saveFailed(loc, st, c.page, session.seq, session, reason: 'the page file changed and could not be merged', baseText: (text: _baseTextIfOpen(session)));
+              return SaveResult(r.end, r.keep, null, true);
+            }
             toSave = c.page;
             savedSeq = session.seq;
             // What the merge above made pending is this very save: not published
@@ -11023,20 +11026,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // Merges the file text known for [key] into the open page [c] when the page
   // has not taken it in: [_base] is the page as last read or written, so a known
   // text that differs from it is a file the screen has not merged. Synchronous.
-  void _absorbKnown(String key, CanvasController c) {
+  // With no base every readable known text is a file the screen has not taken
+  // in. False only when the merge failed (nothing changed): the save must not
+  // go on over a text it has not taken in.
+  bool _absorbKnown(String key, CanvasController c) {
     final text = _known[key];
     final base = _base;
-    if (text == null || base == null) return;
-    final written = _baseWritten(base);
-    if (text == written) return; // the common case: nothing is parsed
+    if (text == null) return true;
+    final written = base == null ? null : _baseWritten(base);
+    if (text == written) return true; // the common case: nothing is parsed
     final NotedPage theirs;
     try {
       theirs = readPage(text);
     } on Object {
-      return;
+      return true;
     }
-    if (theirs.id != c.page.id || writePage(theirs) == written) return;
-    _mergeOpen(theirs, text, DateTime.now().millisecondsSinceEpoch);
+    if (theirs.id != c.page.id || (written != null && writePage(theirs) == written)) return true;
+    return _mergeOpen(theirs, text, DateTime.now().millisecondsSinceEpoch);
   }
 
   // A save did not land: the edits go to recovery (3.4), and the bar says so.
@@ -14025,6 +14031,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   @visibleForTesting
   String? knownTextForTest(String path) => _known[_key(path)];
 
+  /// The text of the open page as last read or written ([_base]); null when
+  /// there is none.
+  @visibleForTesting
+  String? get baseTextForTest => _base == null ? null : writePage(_base!);
+
+  /// How many merges of a changed file ran with no base, and how many of them
+  /// rebuilt a preview.
+  @visibleForTesting
+  int noBaseMergesForTest = 0;
+  @visibleForTesting
+  int previewRebuildsForTest = 0;
+
   /// The file the store reads and writes for page [id] (null: not listed).
   @visibleForTesting
   String? pageFileForTest(String id) {
@@ -14822,7 +14840,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // The store follows, so the page can be opened again from this file.
         _storeOf(loc).adopt(page.id, path);
       }
-      _mergeOpen(page, text, time);
+      if (!_mergeOpen(page, text, time)) {
+        // Nothing changed: the text is not taken in, so the next check retries.
+        if (_known[key] == text) {
+          if (previous == null) {
+            _known.remove(key);
+          } else {
+            _known[key] = previous;
+          }
+        }
+        return false;
+      }
       final cp = _current;
       if (saveAfterMerge && cp != null && cp.page.id == page.id) _pageChanged(cp.page);
     } else if (await _openPageSurvivesElsewhere(page, loc, key, path)) {
@@ -16010,20 +16038,69 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   }
 
   /// The open page's file changed: merge it into the page on screen.
-  void _mergeOpen(NotedPage theirs, String text, int time) {
+  ///
+  /// The merge is computed first; only when it works do the base, the screen and
+  /// the metas change, together. Returns false, with nothing changed, for a
+  /// file that is not this page or a merge that throws. With no base, an
+  /// editable page merges as a conflict copy (0053), as replay does; a preview is
+  /// rebuilt from the file and its kept entries.
+  bool _mergeOpen(NotedPage theirs, String text, int time) {
     final c = _current!;
+    if (theirs.id != c.page.id) return false;
+    assert(_base != null || _preview != null, 'an editable page has a base');
     final base = _base;
-    _base = theirs;
-    if (base == null) return;
-    final result = mergePage(base, c.page, theirs, _mergeCodecs(c.page.id, [base, c.page, theirs]), theirsTime: time);
-    final merged = result.page;
+    final p = _preview;
+    if (base == null) noBaseMergesForTest++;
+    if (base == null && p != null) {
+      final id = p.id;
+      final st = _storeOf(p.loc);
+      final rec = _recovery;
+      final folder = _normalizePath(st.directory.path);
+      final List<RecoveryEntry> entries;
+      final ({NotedPage shown, NotedPage merged, String? unlandable}) built;
+      try {
+        entries = rec == null
+            ? const <RecoveryEntry>[]
+            : [for (final e in rec.entriesFor(folder, id)) if (_waitingEntry(rec, e)) e];
+        built = _previewMerge(id, p.loc, theirs, entries, null);
+      } on Object catch (e) {
+        debugPrint('Merging the changed file of page $id failed: $e');
+        return false;
+      }
+      // The orphan and return state stay (this isn't _disposeCurrent).
+      c.dispose();
+      _attachments?.dispose();
+      _attachments = null;
+      previewRebuildsForTest++;
+      _installBuiltPreview(id, p.loc, st, text, theirs, entries, built);
+      return true;
+    }
+    final NotedPage merged;
+    try {
+      final loc = _loc[c.page.id] ?? _orphanLoc ?? _standalone;
+      merged = base == null
+          ? mergeConflictCopy(
+              theirs,
+              c.page,
+              _mergeCodecs(c.page.id, [theirs, c.page]),
+              copyTime: time,
+              topOfChain: _topOfChain(loc, theirs),
+              forRecovery: true,
+            ).page
+          : mergePage(base, c.page, theirs, _mergeCodecs(c.page.id, [base, c.page, theirs]), theirsTime: time).page;
+    } on Object catch (e) {
+      debugPrint('Merging the changed file of page ${c.page.id} failed: $e');
+      return false;
+    }
     final save = writePage(merged) != text || _pendingSave?.id == merged.id;
+    _base = theirs;
     _metas[merged.id] = merged.meta;
     c.applyExternal(merged, save: save);
-    final loc = _loc[merged.id];
-    if (loc != null) onPageContent?.call(loc, merged);
+    final at = _loc[merged.id];
+    if (at != null) onPageContent?.call(at, merged);
     _setConflict(merged.id, hasConflicts(merged));
     _rebuildTree();
+    return true;
   }
 
   // Binder discovery (0050) ----------------------------------------------------
@@ -17194,8 +17271,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         return (ran: false, theirs: null);
       }
       _noteDiskText(path, text);
-      _known[_key(path)] = text;
-      if (_current == c) _mergeOpen(page, text, time);
+      final knownKey = _key(path);
+      final previous = _known[knownKey];
+      _known[knownKey] = text;
+      if (_current == c && !_mergeOpen(page, text, time)) {
+        // Nothing changed: the text is not taken in, so the next check retries.
+        if (_known[knownKey] == text) {
+          if (previous == null) {
+            _known.remove(knownKey);
+          } else {
+            _known[knownKey] = previous;
+          }
+        }
+        return (ran: false, theirs: null);
+      }
       return (ran: true, theirs: page);
     } on Object catch (e) {
       debugPrint('Reading the open page after its folder came back failed: $e');
@@ -17686,15 +17775,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     List<RecoveryEntry> entries, {
     String? unreadable,
   }) {
+    // Computed first: a merge that throws changes nothing.
+    final built = _previewMerge(id, loc, page, entries, unreadable);
+    _installBuiltPreview(id, loc, st, text, page, entries, built);
+  }
+
+  // The page a preview shows: the file (or, with no readable file, the newest
+  // entry's page) with the kept [entries] merged in memory. Changes no state.
+  ({NotedPage shown, NotedPage merged, String? unlandable}) _previewMerge(
+    String id,
+    String loc,
+    NotedPage? page,
+    List<RecoveryEntry> entries,
+    String? unreadable,
+  ) {
     final sortedEntries = [...entries]..sort((a, b) => a.time.compareTo(b.time));
     // With no readable file, the newest entry's page stands in for it.
     final shown = page ?? sortedEntries.last.page;
-    if (text != null) {
-      _noteDiskText(st.pathFor(id), text);
-      _known[_key(st.pathFor(id))] = text;
-    }
-    _base = page;
-    _metas[id] = shown.meta;
     var merged = shown;
     String? unlandable = unreadable;
     final sorted = [...entries]..sort((a, b) => a.time.compareTo(b.time));
@@ -17732,6 +17829,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         markLanded: false,
       ).page;
     }
+    return (shown: shown, merged: merged, unlandable: unlandable);
+  }
+
+  void _installBuiltPreview(
+    String id,
+    String loc,
+    PageStore st,
+    String? text,
+    NotedPage? page,
+    List<RecoveryEntry> entries,
+    ({NotedPage shown, NotedPage merged, String? unlandable}) built,
+  ) {
+    final merged = built.merged;
+    final unlandable = built.unlandable;
+    if (text != null) {
+      _noteDiskText(st.pathFor(id), text);
+      _known[_key(st.pathFor(id))] = text;
+    }
+    _base = page;
+    _metas[id] = built.shown.meta;
     final problem = _replayProblems.entries
         .where((p) => entries.any((e) => p.key == _entryKey(e)))
         .map((p) => p.value.why)
