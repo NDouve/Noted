@@ -11529,10 +11529,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // next landed save). A delete that fails marks the generation landed.
   Future<void> _retireOwn(SaveSession session, PageStore st, NotedPage saved, int upTo) async {
     final rec = _recovery;
-    if (rec != null && session.own.values.any((s) => s <= upTo)) {
+    // Entries of this page that an earlier save (perhaps in an earlier opening of
+    // the page) superseded and whose delete was kept: tracked by the page, not by
+    // the session, so a later landed save refreshes their published text too.
+    final carried = rec == null ? const <String>[] : [for (final e in rec.indexEntries) if (e.pageId == saved.id && _superseded.containsKey(e.gen)) e.gen];
+    if (rec != null && (carried.isNotEmpty || session.own.values.any((s) => s <= upTo))) {
       try {
         final back = await st.readText(saved.id);
         if (back == writePage(saved)) {
+          for (final g in carried) {
+            _superseded[g] = back;
+          }
           final gens = [
             for (final en in session.own.entries)
               if (en.value <= upTo) en.key,
@@ -15548,8 +15555,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       try {
         backPage = readPage(backText);
       } on PageFormatException catch (e) {
-        throw _PassingFailure(e.message);
+        // The original is not a page now: permanent, retried when it changes (0208).
+        throw _OriginalBad(e.message);
       }
+      if (backPage.id != id) throw _OriginalBad('the page file holds another page');
       return (failure: verifyConflictCopyMerge(backPage, original, copy, topOfChain: top), passing: true);
     }
 
@@ -16303,6 +16312,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       return false;
     }
     final save = writePage(merged) != text || _pendingSave?.id == merged.id;
+    _dropStaleSuperseded(merged.id, text);
     _base = theirs;
     _metas[merged.id] = merged.meta;
     c.applyExternal(merged, save: save);
@@ -17799,6 +17809,30 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
   }
 
+  // A superseded mark holds only while the page the editor works from derives
+  // from the text the superseding save published. When [text] (what the page
+  // was opened from, or an outside writer's file the open page absorbed) is
+  // another text, the mark goes and the entry is settled from the published
+  // text as in _retireSuperseded (0156): what the page lacks of it comes back
+  // as a version, never silently retired.
+  // Strict: any text other than the published one drops the mark, also for a file an
+  // open page absorbed (a box changed, put back or deleted, a header reverted); at
+  // worst a conflict shows (0156). The same text (a stamp touch) is not a change.
+  void _dropStaleSuperseded(String pageId, String text) {
+    final rec = _recovery;
+    if (rec == null || _superseded.isEmpty) return;
+    for (final e in rec.indexEntries) {
+      if (e.pageId != pageId) continue;
+      final published = _superseded[e.gen];
+      if (published == null || published == text) continue;
+      _superseded.remove(e.gen);
+      _landedText[e.gen] = (out: published, theirs: null, copyPath: null);
+      // No longer the session's to supersede: a later save must not mark it again.
+      final s = _session;
+      if (s != null && s.pageId == pageId) s.own.remove(e.gen);
+    }
+  }
+
   Future<void> _openFreshRead(String id, void Function() sawOtherPage) async {
     final loc = _loc[id] ?? _standalone;
     final st = _storeOf(loc);
@@ -17808,6 +17842,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       final (:text, :readError, page: parsed) = await _readForOpen(st, id);
       if (readError?.why == _holdsOtherPage) sawOtherPage();
       await syncHook?.call('open-read', st.pathFor(id));
+      if (text != null) _dropStaleSuperseded(id, text);
       final entries = rec == null ? const <RecoveryEntry>[] : rec.entriesFor(folder, id);
       final landed = [for (final e in entries) if (rec != null && rec.isLanded(e.gen)) e];
       // A consumed copy's entry is not an edit waiting: the page opens editable.
@@ -17870,6 +17905,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     await _afterSaves(() async {
       final (:text, :readError, page: parsed) = await _readForOpen(st, id);
       if (readError?.why == _holdsOtherPage) sawOtherPage();
+      if (text != null) _dropStaleSuperseded(id, text);
       final pending = rec == null
           ? const <RecoveryEntry>[]
           : [for (final e in rec.entriesFor(folder, id)) if (_waitingEntry(rec, e)) e];
