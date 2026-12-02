@@ -718,6 +718,13 @@ void main() {
               .reason,
           'conflict copy of a duplicate file; not merged',
         );
+        // A1: typed as a duplicate wait, retried at the folder check while it lasts.
+        final p = s.nb.pendingReconcileForTest.single;
+        expect(p.kind, PendingKind.duplicate);
+        expect(p.triggers, {RetryOn.duplicateResolved, RetryOn.originalChanged, RetryOn.folderCheck});
+        expect(p.ownedCopy, cc);
+        await s.nb.checkFolders();
+        expect(s.nb.pendingReconcileForTest.single.retries, 2, reason: 'the folder check tries it again');
         expect(File(cc).existsSync(), isTrue);
         expect(File(s.orig).readAsBytesSync(), origBytes);
       });

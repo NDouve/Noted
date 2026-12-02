@@ -1,0 +1,60 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:noted_core/noted_core.dart';
+
+// A store whose next compare-and-swap replace first runs [beforeReplaceOnce].
+class GateStore extends PageStore {
+  GateStore(super.directory);
+
+  Future<void> Function()? beforeReplaceOnce;
+  int replaces = 0;
+
+  // Runs once, first in the next read of a page's text (another writer landing).
+  Future<void> Function()? beforeReadOnce;
+
+  // Thrown by every replace while set (a passing failure that persists).
+  Object? failReplace;
+
+  @override
+  Future<String> readText(String pageId) async {
+    final hook = beforeReadOnce;
+    beforeReadOnce = null;
+    await hook?.call();
+    return super.readText(pageId);
+  }
+
+  @override
+  Future<ReplaceResult> saveIfUnchanged(
+    NotedPage page,
+    String? expectedText, {
+    void Function()? beforeMoveAside,
+    void Function()? afterRead,
+    void Function()? beforePublish,
+    void Function()? beforeRestore,
+    Future<void> Function(String path)? beforeAsideDelete,
+    Future<void> Function(String path)? beforeFinalCheck,
+    Future<void> Function(String path)? afterFinalRead,
+    void Function(FileStamp?)? onPublishStamp,
+  }) async {
+    replaces++;
+    final fail = failReplace;
+    if (fail != null) throw fail;
+    final gate = beforeReplaceOnce;
+    beforeReplaceOnce = null;
+    await gate?.call();
+    return super.saveIfUnchanged(
+      page,
+      expectedText,
+      beforeMoveAside: beforeMoveAside,
+      afterRead: afterRead,
+      beforePublish: beforePublish,
+      beforeRestore: beforeRestore,
+      beforeAsideDelete: beforeAsideDelete,
+      beforeFinalCheck: beforeFinalCheck,
+      afterFinalRead: afterFinalRead,
+      onPublishStamp: onPublishStamp,
+    );
+  }
+}
