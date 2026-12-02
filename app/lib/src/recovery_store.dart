@@ -1167,23 +1167,91 @@ class RecoveryStore {
   /// Removes [entry]'s file.
   Future<void> delete(RecoveryEntry entry) => _serial((tx) => _deleteNow(entry, tx));
 
+  // Page checks for deletes the page justifies, by generation. A caller sets
+  // one with [guardRetire] just before its delete and reads the outcome with
+  // [takeRetire] just after, which also removes the guard. _deleteNow only
+  // reads the guard, so an unguarded delete of the same generation can't
+  // consume another caller's; a second guard on a generation composes with the
+  // first (every guard must pass).
+  final Map<String, List<bool Function()>> _retireGuards = {};
+  final Map<String, RetireOutcome> _retireOutcomes = {};
+
+  /// Requires [stillHeld] (synchronous, nothing awaited) to be true at the
+  /// unlink of generation [gen]'s file, in the next delete of it.
+  void guardRetire(String gen, bool Function() stillHeld) {
+    _retireOutcomes.remove(gen); // an old outcome is not this delete's
+    (_retireGuards[gen] ??= []).add(stillHeld);
+  }
+
+  /// What the last delete of [gen] did, if one ran; ends the guards of [gen].
+  RetireOutcome? takeRetire(String gen) {
+    _retireGuards.remove(gen);
+    return _retireOutcomes.remove(gen);
+  }
+
   Future<void> _deleteNow(RecoveryEntry entry, [RecoveryTx? tx]) async {
+    // An outcome is kept only for a generation that a caller guarded (and will
+    // take); an unguarded delete leaves none behind.
+    void note(RetireOutcome o) {
+      if (_retireGuards.containsKey(entry.gen)) _retireOutcomes[entry.gen] = o;
+    }
+
     // Only the generation that was listed: a newer one written since stays.
     final f = entry.file;
     final e = await _peek(f);
     if (e == null) {
       // Gone or unreadable: nothing of ours to remove; forget it if it's gone.
-      if (!await f.exists()) _indexRemove(entry);
+      if (!await f.exists()) {
+        _indexRemove(entry);
+        note(RetireOutcome.gone);
+      } else {
+        note(RetireOutcome.kept);
+      }
       return;
     }
     if (e.text == entry.pageText && e.base == entry.baseText && e.time == entry.time) {
       await hook?.call('delete');
       if (tx?.abandoned ?? false) throw const RecoveryTimeout();
+      // The page check, then the unlink, with nothing awaited between.
+      final guards = _retireGuards[entry.gen];
+      if (guards != null) {
+        var held = true;
+        for (final g in [...guards]) {
+          try {
+            held = g();
+          } on Object {
+            held = false;
+          }
+          if (!held) break;
+        }
+        if (!held) {
+          note(RetireOutcome.kept);
+          return;
+        }
+      }
       await f.delete();
       _retireTwin(entry.gen);
       _indexRemove(entry);
+      note(RetireOutcome.deleted);
+    } else {
+      note(RetireOutcome.newer);
     }
   }
+}
+
+/// What a delete of one entry generation did (see [RecoveryStore.guardRetire]).
+enum RetireOutcome {
+  /// The file was removed.
+  deleted,
+
+  /// There was no file.
+  gone,
+
+  /// The file is there and stays: unreadable, or the page check refused.
+  kept,
+
+  /// A newer generation is in the slot, and stays.
+  newer,
 }
 
 /// What a recovery transaction can do ([RecoveryStore.transaction]).

@@ -1861,6 +1861,78 @@ void main() {
       expect(File(pathOf(id)).readAsStringSync(), merged);
     });
 
+    // P5 (run 2026-12-01-02, task 4): the entry of a consumed copy is retired
+    // only while the page still holds what the re-check read, checked at the
+    // unlink.
+    test('(c2) the page replaced by the old file at the entry\'s delete: the entry and its mark stay; the next pass merges again, then retires', () async {
+      await start();
+      await withCopy();
+      await nb.checkFile(copy);
+      var fired = false;
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p != 'delete' || fired) return;
+        fired = true;
+        revert();
+      };
+      await recheck();
+      nb.recoveryStoreForTest!.hook = null;
+      expect(fired, isTrue, reason: 'the delete was reached');
+      expect(await entries(), hasLength(1), reason: 'the page changed at the unlink: the entry stays');
+      expect(nb.consumedCopiesForTest, hasLength(1), reason: 'and its mark');
+      expect(ids(), {box.id});
+      await recheck();
+      expect(ids(), {box.id, extra.id}, reason: 'merged again');
+      await recheck();
+      expect(await entries(), isEmpty);
+      expect(nb.consumedCopiesForTest, isEmpty);
+      expect(ids(), {box.id, extra.id});
+    });
+
+    test('(c3) the page recreated at the entry\'s delete after it was found gone: the entry and its mark stay; the next passes reconcile', () async {
+      await start();
+      await withCopy();
+      await nb.checkFile(copy);
+      File(pathOf(id)).deleteSync();
+      await nb.checkFile(pathOf(id));
+      await nb.checkFolders();
+      var fired = false;
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p != 'delete' || fired) return;
+        fired = true;
+        revert();
+      };
+      await recheck();
+      nb.recoveryStoreForTest!.hook = null;
+      expect(fired, isTrue, reason: 'the delete was reached');
+      expect(await entries(), hasLength(1), reason: 'the page is there again at the unlink: the entry stays');
+      expect(nb.consumedCopiesForTest, hasLength(1));
+      await nb.checkFile(pathOf(id));
+      for (var i = 0; i < 4 && (await entries()).isNotEmpty; i++) {
+        await recheck();
+      }
+      expect(await entries(), isEmpty);
+      expect(ids(), {box.id, extra.id}, reason: 'the copy\'s box is in the page');
+    });
+
+    test('(c4) at quit, a deleted page whose file is back at the entry\'s delete: the entry and its mark stay', () async {
+      await start();
+      await withCopy();
+      await nb.checkFile(copy);
+      await nb.delete(id);
+      expect(File(pathOf(id)).existsSync(), isFalse);
+      var fired = false;
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p != 'delete' || fired) return;
+        fired = true;
+        revert();
+      };
+      await nb.discardPendingDelete();
+      nb.recoveryStoreForTest!.hook = null;
+      expect(fired, isTrue, reason: 'the delete was reached');
+      expect(await entries(), hasLength(1), reason: 'the page is there at the unlink: the entry stays');
+      expect(nb.consumedCopiesForTest, hasLength(1));
+    });
+
     test('(d) recovery locked: the copy stays listed; once it is back a revert at the retry is undone', () async {
       final lock = _SwitchLock(File('${Directory.systemTemp.path}${sep}noted_race_unused.lock'));
       await start(lock: lock);
