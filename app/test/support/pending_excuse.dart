@@ -72,7 +72,7 @@ String? pendingExcuseFailure({
     final written = outsideWrites.any(
       (w) =>
           w.life == life &&
-          w.seq >= p.attemptSeq &&
+          w.seq >= p.failedSeq &&
           (w.path == copy || w.path == original),
     );
     final evicted =
@@ -81,7 +81,7 @@ String? pendingExcuseFailure({
         stillEvicted.contains(original);
     if (!faulted && !written && !evicted) {
       why.add(
-        '${p.ownedCopy}: its cause is not in force (${p.kind.name}, ${p.lastError}, attempt ${p.attemptSeq}, retries ${p.retries}; no armed fault of that type, no outside write after the attempt began, not still evicted)',
+        '${p.ownedCopy}: its cause is not in force (${p.kind.name}, ${p.lastError}, attempt ${p.attemptSeq}, retries ${p.retries}; no armed fault of that type, no outside write after the failure was recorded, not still evicted)',
       );
       continue;
     }

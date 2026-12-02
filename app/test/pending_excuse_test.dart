@@ -35,7 +35,7 @@ void main() {
   PendingReconcile item({
     PendingKind kind = PendingKind.transient,
     String lastError = '_PassingFailure',
-    int attemptSeq = 5,
+    int failedSeq = 5,
     bool own = false,
     String path = copy,
   }) => PendingReconcile(
@@ -48,7 +48,7 @@ void main() {
     triggers: const {RetryOn.originalChanged, RetryOn.folderCheck},
     originalPath: original,
     lastError: lastError,
-    attemptSeq: attemptSeq,
+    failedSeq: failedSeq,
     own: own,
   );
 
@@ -82,7 +82,7 @@ void main() {
     (path: normPath(original), life: 2, seq: 5),
   ];
 
-  test('a transient copy with a harness writer after its attempt began excuses the difference', () {
+  test('a transient copy with a harness writer after the failure was recorded excuses the difference', () {
     expect(run(writes: writeAfter), isNull);
     expect(run(writes: [(path: normPath(copy), life: 2, seq: 9)]), isNull);
   });
@@ -91,7 +91,7 @@ void main() {
     expect(run(), contains('its cause is not in force'));
   });
 
-  test('a write before the attempt began, in another life, or to another file does not count', () {
+  test('a write before the failure was recorded (the attempt itself, such as a replacement before the read-back), in another life, or to another file does not count', () {
     expect(
       run(writes: [(path: normPath(original), life: 2, seq: 4)]),
       isNotNull,

@@ -629,6 +629,18 @@ void main() {
       expect(nb.pendingReconcileForTest, isEmpty, reason: 'merged: nothing pending');
     });
 
+    test('A1: an own-file refusal is dropped when the page is no longer the open one, and never shadows a listed row', () async {
+      await start();
+      final a = originalArrives();
+      nb.conflictMergeHook = (p) => p.removeNode(a.id);
+      await nb.checkFile(copyPath()).timeout(within);
+      nb.conflictMergeHook = null;
+      expect(nb.pendingReconcileForTest.where((p) => p.own), hasLength(1));
+      await nb.createPage(); // the page closes
+      await nb.folderTickForTest().timeout(within);
+      expect(nb.pendingReconcileForTest.where((p) => p.own), isEmpty, reason: 'nothing stale is kept for a page that is not open');
+    });
+
     test('A1: the retire of the copy fails after the merge: listed as pending (transient), the next check retires it', () async {
       await start();
       final a = originalArrives();

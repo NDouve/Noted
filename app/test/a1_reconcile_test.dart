@@ -169,6 +169,68 @@ void main() {
       );
     });
 
+    test('the replacement between the publish and the read-back is the failure itself: a writer noted then does not excuse the item', () async {
+      final s = await closedWithCopy();
+      final w = noteBox(
+        'written by the other writer',
+        at: const Bounds(100, 100, 200, 40),
+      );
+      final writes = <OutsideWrite>[];
+      var armed = true;
+      nb.syncHook = (point, p) async {
+        if (point == 'original-read' && armed) {
+          armed = false;
+          gate.beforeReadOnce = () async {
+            File(pathOf(s.id))
+                .writeAsStringSync(writePage(s.base.insertNode(w)));
+            // As the reload harness logs it: with the notebook's counter at that moment.
+            writes.add((
+              path: normPath(pathOf(s.id)),
+              life: 1,
+              seq: nb.mergeAttemptSeqForTest,
+            ));
+          };
+        }
+      };
+      await nb.checkFile(s.copy);
+      final p = only();
+      expect(writes, hasLength(1));
+      expect(
+        writes.single.seq,
+        lessThan(p.failedSeq),
+        reason: 'the write was made before the failure was recorded',
+      );
+      String? excuse() => pendingExcuseFailure(
+        pageId: s.id,
+        pending: [p],
+        visibleRows: {normPath(s.copy)},
+        life: 1,
+        outsideWrites: writes,
+        armedFaults: const [],
+        stillEvicted: const {},
+        onlyInReload: {'${s.x.id}@${s.x.rev}': s.x.snapshotText},
+        copySnapshots: {
+          normPath(s.copy): {'${s.x.id}@${s.x.rev}': s.x.snapshotText},
+        },
+      );
+      expect(
+        excuse(),
+        contains('its cause is not in force'),
+        reason:
+            'if the folder check stopped retrying it, the harness must fail',
+      );
+      writes.add((
+        path: normPath(pathOf(s.id)),
+        life: 1,
+        seq: nb.mergeAttemptSeqForTest,
+      ));
+      expect(
+        excuse(),
+        isNull,
+        reason: 'a write after the failure does excuse it',
+      );
+    });
+
     test('the read-back is not a page, another page\'s, or a newer format: the original is bad, retried when it changes', () async {
       for (final bad in ['{ not json', 'newer', 'other']) {
         final s = await closedWithCopy();
@@ -250,6 +312,23 @@ void main() {
       await nb.filesChanged([pathOf(s.id)]);
       expectMerged(s);
       expect(merges, 1);
+    });
+
+    test('a refused merge that dropped data is retried when the watcher sees the original change (not only filesChanged)', () async {
+      final s = await closedWithCopy();
+      nb.conflictMergeHook = (merged) => merged.removeNode(s.x.id);
+      await nb.checkFile(s.copy);
+      expect(only().cause, PendingCause.dropsData);
+      nb.conflictMergeHook = null;
+      File(pathOf(s.id)).writeAsStringSync(
+        writePage(
+          s.base.insertNode(
+            noteBox('other', at: const Bounds(50, 50, 100, 40)),
+          ),
+        ),
+      );
+      await nb.watcherLookForTest(pathOf(s.id));
+      expectMerged(s);
     });
 
     test('a copy that changes is retried', () async {
@@ -734,6 +813,15 @@ void main() {
             (path: normPath(s.copy), life: 1, seq: items.single.attemptSeq),
           ],
         ),
+        isNotNull,
+        reason: 'a write made while the attempt ran is not a write after its failure',
+      );
+      expect(
+        excuse(
+          writes: [
+            (path: normPath(s.copy), life: 1, seq: items.single.failedSeq),
+          ],
+        ),
         isNull,
       );
       expect(
@@ -744,6 +832,103 @@ void main() {
         ),
         isNotNull,
       );
+    });
+  });
+
+  group('the mutation rows of the design: the harness rule must fail a broken retry', () {
+    // R-1's state, then the retry broken by a test-only switch. The live notebook
+    // lacks X after the folder check; the rule (the function the reload harness
+    // calls) must not excuse it: the only writer wrote before the failure.
+    Future<
+      ({
+        PendingReconcile item,
+        Set<String> rows,
+        ({String id, BoxRecord x, String copy, NotedPage base}) s,
+        List<OutsideWrite> writes,
+      })
+    >
+    r1State() async {
+      final s = await closedWithCopy();
+      final w = noteBox(
+        'written by the other writer',
+        at: const Bounds(100, 100, 200, 40),
+      );
+      final writes = <OutsideWrite>[];
+      var armed = true;
+      nb.syncHook = (point, p) async {
+        if (point == 'original-read' && armed) {
+          armed = false;
+          gate.beforeReadOnce = () async {
+            File(pathOf(s.id))
+                .writeAsStringSync(writePage(s.base.insertNode(w)));
+            writes.add((
+              path: normPath(pathOf(s.id)),
+              life: 1,
+              seq: nb.mergeAttemptSeqForTest,
+            ));
+          };
+        }
+      };
+      await nb.checkFile(s.copy);
+      await nb.checkFolders();
+      await nb.checkFolders();
+      return (
+        item: only(),
+        rows: {for (final u in nb.unreadable) normPath(u.path)},
+        s: s,
+        writes: writes,
+      );
+    }
+
+    String? rule(
+      ({
+        PendingReconcile item,
+        Set<String> rows,
+        ({String id, BoxRecord x, String copy, NotedPage base}) s,
+        List<OutsideWrite> writes,
+      })
+      r,
+    ) => pendingExcuseFailure(
+      pageId: r.s.id,
+      pending: [r.item],
+      visibleRows: r.rows,
+      life: 1,
+      outsideWrites: r.writes,
+      armedFaults: const [],
+      stillEvicted: const {},
+      onlyInReload: {'${r.s.x.id}@${r.s.x.rev}': r.s.x.snapshotText},
+      copySnapshots: {
+        normPath(r.s.copy): {'${r.s.x.id}@${r.s.x.rev}': r.s.x.snapshotText},
+      },
+    );
+
+    tearDown(() {
+      Notebook.skipFolderCheckRetryForTest = false;
+      Notebook.failEveryRetryForTest = false;
+    });
+
+    test('row 1: the folder check does not retry pending copies: live still lacks X and the rule fails', () async {
+      Notebook.skipFolderCheckRetryForTest = true;
+      final r = await r1State();
+      expect(
+        onDisk(r.s.id).node(r.s.x.id),
+        isNull,
+        reason: 'live lacks X after two folder checks',
+      );
+      expect(rule(r), contains('its cause is not in force'));
+    });
+
+    test('row 2: every retry throws a _PassingFailure and no outside writer comes after: the rule fails', () async {
+      Notebook.failEveryRetryForTest = true;
+      final r = await r1State();
+      expect(r.item.lastError, '_PassingFailure');
+      expect(
+        r.item.retries,
+        greaterThan(1),
+        reason: 'it was retried, and failed each time',
+      );
+      expect(onDisk(r.s.id).node(r.s.x.id), isNull);
+      expect(rule(r), contains('its cause is not in force'));
     });
   });
 }

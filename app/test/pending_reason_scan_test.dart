@@ -33,6 +33,11 @@ void main() {
     // file still downloading: typed once, where the scan's rows are taken in.
     ('notebook.dart', 'u.reason == PageStore.copyOfDatalessReason', 1),
     ('notebook.dart', 'u.reason == stillDownloading', 1),
+    (
+      'notebook.dart',
+      "(b.reason ?? '').contains('still downloading')",
+      1,
+    ), // a binder's own reason, not a copy's
     ('save_trouble.dart', 'other.reason == reason', 1),
     ('search_scope.dart', 'other.reason == reason', 1),
     ('zip_check.dart', "e.reason.contains('parts')", 1),
@@ -43,7 +48,7 @@ void main() {
     () {
       final found = <String, int>{};
       final pattern = RegExp(
-        r'\.reason\s*(==|!=)|\.reason\.(startsWith|contains)\(',
+        r"[.]reason[ ]*(==|!=)|[.]reason[.](startsWith|contains)[(]|[.]reason [?][?] ''[)][.]contains[(]",
       );
       for (final e in Directory('lib').listSync(recursive: true)) {
         if (e is! File || !e.path.endsWith('.dart')) continue;

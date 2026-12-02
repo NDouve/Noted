@@ -148,6 +148,7 @@ class PendingReconcile {
     this.originalPath,
     this.lastError = '',
     this.attemptSeq = 0,
+    this.failedSeq = 0,
     this.originalStamp,
     this.attempts = 1,
     this.retries = 1,
@@ -173,6 +174,11 @@ class PendingReconcile {
   /// The value of the merge-attempt counter when the last attempt began.
   final int attemptSeq;
 
+  /// The value of the counter when this failure was recorded: a harness writer's
+  /// write noted with a value below it was made before the failure (it may be its
+  /// cause, not a reason to expect a later retry to differ).
+  final int failedSeq;
+
   /// The original's size and time when the last attempt failed.
   final String? originalStamp;
 
@@ -193,9 +199,9 @@ class PendingReconcile {
   /// This item as the next attempt after [prev] (the same copy): [retries]
   /// keeps counting; [attempts] starts again when the copy's or the original's
   /// bytes are not those of the last attempt.
-  PendingReconcile after(PendingReconcile? prev) {
-    if (prev == null) return this;
-    final same = prev.copyHash == copyHash && prev.originalStamp == originalStamp;
+  PendingReconcile after(PendingReconcile? prev, {required int failedSeq}) {
+
+    final same = prev != null && prev.copyHash == copyHash && prev.originalStamp == originalStamp;
     return PendingReconcile(
       kind: kind,
       cause: cause,
@@ -205,9 +211,10 @@ class PendingReconcile {
       originalPath: originalPath,
       lastError: lastError,
       attemptSeq: attemptSeq,
+      failedSeq: failedSeq,
       originalStamp: originalStamp,
       attempts: same ? prev.attempts + 1 : 1,
-      retries: prev.retries + 1,
+      retries: (prev?.retries ?? 0) + 1,
       copyHash: copyHash,
       own: own,
       waitsForOriginalDownload: waitsForOriginalDownload,
@@ -13565,9 +13572,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     _debounce[key]?.cancel();
     _debounce[key] = Timer(watchDebounce, () {
       _debounce.remove(key);
-      _spawnOutside(() => unawaited(binderFile ? checkBinderFile(path) : checkFile(path)));
+      _spawnOutside(() => unawaited(binderFile ? checkBinderFile(path) : _watcherLook(path)));
     });
   }
+
+  // What the watcher does for a page file after the quiet time: it is checked,
+  // and the copies that wait for it as their original are tried again, as for
+  // any other way of learning that it changed (A1: a refused merge of a copy is
+  // retried when its original is seen again, whichever way it is seen).
+  Future<void> _watcherLook(String path) async {
+    await checkFile(path);
+    if (!_disposed && !isDataless(path)) await _recheckCopiesWaitingFor(path);
+  }
+
+  /// Test seam: what the watcher does when the quiet time after an event on
+  /// [path] has passed.
+  @visibleForTesting
+  Future<void> watcherLookForTest(String path) => _watcherLook(path);
 
   bool _isBinderFile(String path) =>
       path.split(RegExp(r'[\\/]')).last == binderFileName;
@@ -13658,7 +13679,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   /// Test seam: the conflict copies not merged yet and what they wait for.
   @visibleForTesting
-  List<PendingReconcile> get pendingReconcileForTest => [..._pending.values, for (final e in _listedPending()) if (!_pending.containsKey(e.key)) e.value];
+  List<PendingReconcile> get pendingReconcileForTest => [
+    for (final e in _listedPending()) e.value,
+    for (final p in _pending.values)
+      if (p.own && _ownCopyIsCurrent(p)) p,
+  ];
+
 
   /// Test seam: the merge-attempt counter (an outside write is "after the failed
   /// attempt began" when it is noted with a value at least the item's [PendingReconcile.attemptSeq]).
@@ -13734,8 +13760,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       for (final u in list) {
         final key = _key(u.path);
         final typed = _pending[key];
-        if (typed != null) {
-          if (!typed.own) out[key] = typed;
+        if (typed != null && !typed.own) {
+          out[key] = typed;
         } else if (u.reason == PageStore.copyOfDatalessReason) {
           out[key] = _datalessOriginalPending(u.path, null, 0, attemptSeq: 0);
         } else if (u.reason == stillDownloading) {
@@ -13764,6 +13790,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     await _recheckPaths(waiting);
   }
 
+  /// Test seam (the A1 design's mutation rows): the folder check does not retry
+  /// pending copies. Off in production.
+  @visibleForTesting
+  static bool skipFolderCheckRetryForTest = false;
+
+  /// Test seam (the A1 design's mutation rows): every retry of a pending copy
+  /// throws a [_PassingFailure]. Off in production.
+  @visibleForTesting
+  static bool failEveryRetryForTest = false;
+
   // The copies listed as not merged are tried again at the folder check when
   // that is what retries them: the failure passes, the copy is still being
   // downloaded, a duplicate may have been resolved, a copy waited for its
@@ -13772,20 +13808,30 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   Future<void> _recheckTransientCopies() async {
     // A row that is gone (its folder was removed) holds nothing.
     final listed = {for (final e in _listedPending()) e.key};
-    _pending.removeWhere((k, v) => !v.own && !listed.contains(k));
-    await _recheckPaths(inQueue: true, [
-      for (final e in _listedPending())
-        if (!e.value.own &&
-            (e.value.triggers.contains(RetryOn.folderCheck) && !(e.value.waitsForOriginalDownload && PageStore.hasDatalessOriginal(e.value.ownedCopy)) ||
-                (e.value.cause == PendingCause.originalBad && e.value.originalPath != null && _stampOf(e.value.originalPath) != e.value.originalStamp)))
-          e.value.ownedCopy,
-    ]);
+    _pending.removeWhere((k, v) => v.own ? !_ownCopyIsCurrent(v) : !listed.contains(k));
+    if (!skipFolderCheckRetryForTest) {
+      await _recheckPaths(inQueue: true, [
+        for (final e in _listedPending())
+          if (!e.value.own &&
+              (e.value.triggers.contains(RetryOn.folderCheck) && !(e.value.waitsForOriginalDownload && PageStore.hasDatalessOriginal(e.value.ownedCopy)) ||
+                  (e.value.cause == PendingCause.originalBad && e.value.originalPath != null && _stampOf(e.value.originalPath) != e.value.originalStamp)))
+            e.value.ownedCopy,
+      ]);
+    }
     // The open page's own file, named as a copy of a file that is there: its
     // check merges that file into the page ([_mergeOwnCopy]). Checked directly,
     // not by _recheckPaths, which would forget the page's `_known`.
     final own = _openOwnCopyFile();
     if (own != null && !_disposed) await _checkFile(own);
   }
+
+  // An own-file refusal is kept only while that file is the open page's own and
+  // is named as a copy of a file that is there.
+  bool _ownCopyIsCurrent(PendingReconcile p) {
+    final c = _openOwnCopyFile();
+    return c != null && _key(c) == _key(p.ownedCopy);
+  }
+
 
   // The open page's file, when it is named as a conflict copy of a file in its
   // folder that is there (downloaded or not); else null.
@@ -15001,6 +15047,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final attemptSeq = ++_mergeAttemptSeq;
     final copyHash = text.hashCode;
     try {
+      if (failEveryRetryForTest && _pending.containsKey(key)) throw _PassingFailure('every retry fails (test)');
       // The sync client may change the copy or the original while this runs.
       // The copy is deleted only if it still holds what was merged, and the
       // original is replaced only if it still holds what was read; otherwise
@@ -15089,7 +15136,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       originalStamp: _stampOf(originalPath),
       copyHash: copyHash,
       own: true,
-    ).after(_pending[_key(copyPath)]);
+    ).after(_pending[_key(copyPath)], failedSeq: ++_mergeAttemptSeq);
   }
 
   void _clearOwnCopyRefusal(String copyKey) {
@@ -15764,7 +15811,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   void _knownUnreadable(String loc, String key, String path, String reason, {PendingReconcile? pending}) {
     final id = _pathId[key];
     if (id != null && id == currentId) return;
-    final p = pending?.after(_pending[key]);
+    final p = pending?.after(_pending[key], failedSeq: ++_mergeAttemptSeq);
     // Already listed for this reason and not in the index: nothing changes, so
     // no touch and no rebuild (a damaged chosen file is looked at every tick).
     if (id == null) {

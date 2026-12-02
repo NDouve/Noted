@@ -182,6 +182,16 @@ class _Store extends PageStore {
       afterFinalRead: afterFinalRead,
     );
   }
+  // A test's one-shot step before the next read of a page's text (a daemon write
+  // landing between a merge's publish and its read-back).
+  @override
+  Future<String> readText(String pageId) async {
+    final hook = sim.beforeReadOnce;
+    sim.beforeReadOnce = null;
+    await hook?.call();
+    return super.readText(pageId);
+  }
+
 
   @override
   Future<bool> saveNewText(
@@ -304,6 +314,9 @@ class _Sim {
   // app) to the world's files, with the live notebook's merge-attempt counter when
   // each was made (A1: what excuses a live notebook that lags a reload).
   final List<OutsideWrite> outsideWrites = [];
+
+  // See [_Store.readText].
+  Future<void> Function()? beforeReadOnce;
 
   // Faults the harness holds armed against a path, with the exception type they
   // throw. None is: its faults are one-shot (a replace, a kill), gone once fired.
@@ -3263,6 +3276,45 @@ void main() {
 
     // A disposal that hangs fails the seed, naming what is in flight (it used
     // to be cut off after 15 s and the seed passed).
+    // A1 (design test 7): a daemon replaces the original between a version's merge
+    // publish and its read-back. The merge must not give up the copy: the settle's
+    // folder check merges it again, so the live notebook and a reload agree. The
+    // mutation rows of this scenario (the retry broken) are in a1_reconcile_test.dart,
+    // on the real notebook and the real rule (support/pending_excuse.dart): the
+    // random steps after the injection could write the page and excuse the item.
+    Future<bool> replacementBeforeReadBack() async {
+      var fired = false;
+      await _sequence(
+        7,
+        setUp: (s) {
+          var armed = false;
+          s.afterStep = (op) async {
+            if (armed || op != 'daemonConflict') return;
+            armed = true;
+            s.nb.syncHook = (point, path) async {
+              if (point != 'original-read' || fired) return;
+              fired = true;
+              s.beforeReadOnce = () async {
+                // The other writer: the original with one more box of its own.
+                final file = File(path);
+                final text = s.readText(file);
+                if (text == null) return;
+                final m = s.marker();
+                s.daemonWrite(file, writePage(readPage(text).insertNode(s.box(m))));
+                s.claim(m, 'a daemon replace between a merge\'s publish and its read-back');
+              };
+            };
+          };
+        },
+        plan: const ['appEdit', 'daemonConflict', 'appCheck', 'daemonConflict', 'appCheck'],
+      );
+      return fired;
+    }
+
+    test('a replacement before a merge\'s read-back: the folder check merges the copy again and a reload agrees', () async {
+      expect(await replacementBeforeReadBack(), isTrue, reason: 'the replacement was injected');
+    }, timeout: const Timeout(Duration(minutes: 4)));
+
     test('a disposal that does not finish fails the seed', () async {
       final gate = Completer<void>();
       await expectLater(
