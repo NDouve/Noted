@@ -927,6 +927,148 @@ void _recoveryTests() {
     expect(s.isLanded(l.entries.single.gen), isTrue, reason: 'still landed: replay only deletes it');
   });
 
+  // Several old app containers' forms of one generation (they all resolve to
+  // the current folder).
+  String oldFolderIn(String container, String rel) => '${root.path}/$container/Documents/Noted/$rel';
+
+  Future<List<File>> writeAliases(List<String> containers) async {
+    for (final c in containers) {
+      await writeOld(oldFolderIn(c, 'pages'), _page('p1', 'one'), t1);
+    }
+    return entryFiles();
+  }
+
+  Map<String, List<int>> bytesOf(Iterable<File> files) => {for (final f in files) f.path: f.readAsBytesSync()};
+
+  test('three old aliases of one generation that cannot be deleted are all retired with it', () async {
+    final aliases = await writeAliases(['c1', 'c0', 'c9']);
+    final before = bytesOf(aliases);
+    expect(before, hasLength(3));
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    final l1 = await s.list();
+    expect(l1.entries, hasLength(1), reason: 'one generation');
+    expect(entryFiles(), hasLength(4), reason: 'three aliases and the re-keyed file');
+    await s.delete(l1.entries.single); // the page landed; the entry is deleted
+    final l2 = await s.list();
+    expect(entryFiles().map((f) => f.path).toSet(), before.keys.toSet(), reason: 'no new file: nothing re-keyed again');
+    expect(bytesOf(entryFiles()), before, reason: 'aliases are untouched');
+    expect(l2.entries, isNotEmpty);
+    for (final e in l2.entries) {
+      expect(s.isLanded(e.gen), isTrue, reason: '${e.file.path} is offered as landed');
+    }
+  });
+
+  test('some alias deletions fail: the failed ones stay retired and are deleted once the failure ends', () async {
+    final aliases = await writeAliases(['c1', 'c0', 'c9']);
+    final before = bytesOf(aliases);
+    final held = (before.keys.toList()..sort()).take(2).toSet();
+    final s = store();
+    s.deleteForTest = (path, expected) async {
+      if (held.contains(path)) throw FileSystemException('held', path);
+      return deleteFileIfUnchanged(path, expected);
+    };
+    final l1 = await s.list();
+    expect(l1.entries, hasLength(1));
+    expect(entryFiles().map((f) => f.path).toSet(), {...held, l1.entries.single.file.path});
+    await s.delete(l1.entries.single);
+    final l2 = await s.list();
+    expect(entryFiles().map((f) => f.path).toSet(), held, reason: 'only the held aliases are left, not re-keyed');
+    expect(bytesOf(entryFiles()), {for (final k in held) k: before[k]!});
+    expect(l2.entries, hasLength(2));
+    for (final e in l2.entries) {
+      expect(s.isLanded(e.gen), isTrue);
+    }
+    // The failure ends: the retired aliases are deleted without a merge.
+    s.deleteForTest = null;
+    for (final e in l2.entries) {
+      await s.delete(e);
+    }
+    expect(entryFiles(), isEmpty);
+  });
+
+  test('after a restart the aliases are found again from the files: a new store retires all three', () async {
+    final before = bytesOf(await writeAliases(['c1', 'c0', 'c9']));
+    final s1 = store();
+    s1.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    await s1.list();
+    final s2 = store();
+    s2.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    final l2 = await s2.list();
+    await s2.delete(l2.entries.single);
+    final l3 = await s2.list();
+    expect(bytesOf(entryFiles()), before, reason: 'the three aliases, untouched, and nothing else');
+    expect(l3.entries, hasLength(3));
+    for (final e in l3.entries) {
+      expect(s2.isLanded(e.gen), isTrue, reason: '${e.file.path} is landed');
+    }
+  });
+
+  test('after a restart the new-form entry was deleted: no re-keyed entry is offered unlanded', () async {
+    await writeAliases(['c1', 'c0', 'c9']);
+    final s1 = store();
+    s1.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    final l1 = await s1.list();
+    await s1.delete(l1.entries.single); // the page landed; the new-form entry is deleted
+    final s2 = store();
+    s2.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    final l2 = await s2.list();
+    for (final e in l2.entries) {
+      expect(s2.isLanded(e.gen), isTrue, reason: '${e.file.path} would replay the landed page again');
+    }
+  }, skip: 'known gap: consumption is not durable across restart; needs a recovery-format marker (maintainer)');
+
+  test('repeated listings with failing deletions keep every alias', () async {
+    final aliases = await writeAliases(['c1', 'c0']);
+    final before = bytesOf(aliases);
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    await s.list();
+    await s.list();
+    final l = await s.list();
+    final entry = l.entries.single;
+    expect(entryFiles(), hasLength(3));
+    await s.delete(entry);
+    await s.list();
+    final again = await s.list();
+    expect(bytesOf(entryFiles()), before);
+    for (final e in again.entries) {
+      expect(s.isLanded(e.gen), isTrue);
+    }
+  });
+
+  test('an alias file replaced by other content before the retirement is kept and still offered', () async {
+    final aliases = await writeAliases(['c1', 'c0', 'c9']);
+    final before = bytesOf(aliases);
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    final l1 = await s.list();
+    // A different edit of the same page lands in the first alias's file.
+    final other = Directory('${root.path}/other')..createSync();
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      await RecoveryStore(other).write(
+        folder: oldFolderIn('c1', 'pages'),
+        page: _page('p1', 'different'),
+        baseText: null,
+        time: t1.add(const Duration(hours: 1)),
+      );
+    } finally {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    }
+    final written = other.listSync().whereType<File>().single;
+    final newBytes = written.readAsBytesSync();
+    final replaced = before.keys.singleWhere((k) => k.endsWith(written.uri.pathSegments.last));
+    File(replaced).writeAsBytesSync(newBytes);
+    await s.delete(l1.entries.single);
+    final l2 = await s.list();
+    expect(File(replaced).readAsBytesSync(), newBytes, reason: 'the replaced alias is not deleted');
+    for (final e in l2.entries) {
+      expect(s.isLanded(e.gen), e.page.meta.title == 'one', reason: '${e.page.meta.title}: only the landed generation is retired');
+    }
+    expect(l2.entries.map((e) => e.page.meta.title), contains('different'));
+  });
+
   test('a newer keep that replaces a twinned entry\'s slot retires the undeletable old-form twin too', () async {
     await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
     final s = store();
