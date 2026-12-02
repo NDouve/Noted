@@ -258,13 +258,19 @@ final class NotedLibrary {
     final pages = <LibraryPage>[];
     // Standalone folders share one tree, as in the app.
     final loose = <(NotedPage, LibraryLocation, String)>[];
+    // Every header found, copies [choosePages] drops included: they count for
+    // the box type rules (strict reading), though they are not served.
+    final looseHeaders = <PageMeta>[];
     for (final path in standalone) {
       final loc = LibraryLocation(path);
+      for (final (p, _) in scanOf(path).found) {
+        looseHeaders.add(p.meta);
+      }
       for (final (p, file) in choosePages(scanOf(path).found)) {
         loose.add((p, loc, file));
       }
     }
-    pages.addAll(_withAccess(loose, binder: null, locked: false, isAmb: isAmb));
+    pages.addAll(_withAccess(loose, binder: null, locked: false, isAmb: isAmb, allHeaders: looseHeaders));
     final standaloneCount = pages.length;
     // The binder entries of a folder that is listed as standalone too.
     final alsoStandalone = <String, int>{};
@@ -287,7 +293,13 @@ final class NotedLibrary {
       }
       final loc = LibraryLocation(path, binder: binder);
       final own = [for (final (p, file) in choosePages(scanOf(path).found)) (p, loc, file)];
-      final made = _withAccess(own, binder: binder, locked: isLockedBinder(binder), isAmb: isAmb);
+      final made = _withAccess(
+        own,
+        binder: binder,
+        locked: isLockedBinder(binder),
+        isAmb: isAmb,
+        allHeaders: [for (final (p, _) in scanOf(path).found) p.meta],
+      );
       for (final p in made) {
         if (standalone.contains(path) && p.path != null) alsoStandalone[p.path!] = pages.length;
         pages.add(p);
@@ -396,14 +408,19 @@ final class NotedLibrary {
     required Binder? binder,
     required bool locked,
     required bool Function(String id) isAmb,
+    Iterable<PageMeta> allHeaders = const [],
   }) {
     // One entry per page id (the first copy is kept). If copies of an id
     // disagree, the strictest access of any copy applies.
     final metas = <String, PageMeta>{};
     final first = <String, (NotedPage, LibraryLocation, String)>{};
+    // Every header found for the box type rules (copies not served included).
     final copies = <String, List<PageMeta>>{};
+    for (final m in allHeaders) {
+      copies.putIfAbsent(m.id, () => []).add(m);
+    }
     for (final e in pages) {
-      copies.putIfAbsent(e.$1.id, () => []).add(e.$1.meta);
+      if (allHeaders.isEmpty) copies.putIfAbsent(e.$1.id, () => []).add(e.$1.meta);
       metas.putIfAbsent(e.$1.id, () => e.$1.meta);
       first.putIfAbsent(e.$1.id, () => e);
     }

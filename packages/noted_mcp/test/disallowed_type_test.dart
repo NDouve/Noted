@@ -13,9 +13,9 @@ import 'closed_test.dart' show codeOf, idWriter, token, writeStore;
 import 'fixture.dart';
 
 // A box type the page or binder disallows behaves like a switched-off module
-// (0166): the same gate as an unsupported version, so the box is never decoded,
-// reads show the placeholder, search skips it, merge requests list it as
-// unavailable and the closed write refuses. The note type is always on.
+// for merge requests (0166): never decoded, listed unavailable. Reads and
+// search still show it (0111, they only show what a switched-off module still
+// renders), and the closed write refuses it. The note type is always on.
 
 const _pageId = 'f0000000000000b1';
 const _childId = 'f0000000000000b2';
@@ -73,43 +73,30 @@ void main() {
   });
   tearDown(() => root.deleteSync(recursive: true));
 
-  void expectPlaceholder(String text, String id) {
-    expect(text, contains('**unsupported** · box `$id`'), reason: id);
-    expect(text, contains('[unsupported box]'));
-  }
-
-  group('reads and search', () {
-    test('the page disallows AI, image and file boxes: placeholders, no decode, note still read', () async {
+  group('reads and search still show a disallowed box (0111)', () {
+    test('a disallowed AI box is decoded, read and found by search; only merge requests gate it', () async {
       writePageIn(pages(), _pageId, off: [aiBoxTypeId, 'noted.image', 'noted.file']);
       final t = await tools();
-      final out = t.readPage(_pageId).text;
-      for (final id in ['ai', 'img', 'file']) {
-        expectPlaceholder(out, id);
-        expectPlaceholder(t.readBox(id, pageId: _pageId).text, id);
-      }
-      expectPlaceholder(t.readGrantedBox(AiLinkBoxGrant(page: _pageId, box: 'ai')).text, 'ai');
-      expect(out, contains('zebra note'));
-      expect(out, isNot(contains('zebra ai')));
-      expect(out, isNot(contains('[image:')));
-      expect(out, isNot(contains('[file:')));
-      expect(decoded.where((d) => d.contains('zebra ai') || d.contains('cat.png')), isEmpty);
-      expect(decoded, isNotEmpty, reason: 'the allowed note is decoded');
-    });
-
-    test('a page that allows the types reads them all (guard)', () async {
-      writePageIn(pages(), _pageId);
-      final t = await tools();
+      expect(t.library.page(_pageId)!.disallowed, containsAll([aiBoxTypeId, 'noted.image', 'noted.file']));
       final out = t.readPage(_pageId).text;
       expect(out, contains('zebra ai'));
       expect(out, contains('[image: $_secret]'));
       expect(out, contains('[file: $_secret.pdf]'));
+      expect(t.readBox('ai', pageId: _pageId).text, contains('zebra ai'));
+      expect(t.readGrantedBox(AiLinkBoxGrant(page: _pageId, box: 'ai')).text, contains('zebra ai'));
+      expect(t.search('zebra').text, contains('box ai'));
+    });
+
+    test('a page that allows the types has an empty disallowed set (guard)', () async {
+      writePageIn(pages(), _pageId);
+      final t = await tools();
       expect(t.library.page(_pageId)!.disallowed, isEmpty);
     });
 
-    test('the note type is always on: a stored false for it changes nothing', () async {
+    test('the note type is always on: a stored false for it is ignored', () async {
       writePageIn(pages(), _pageId, off: ['noted.note']);
       final t = await tools();
-      expect(t.readPage(_pageId).text, contains('zebra note'));
+      expect(t.library.page(_pageId)!.disallowed, isNot(contains('noted.note')));
     });
 
     test('a binder disallows the type, the page and its subpage inherit; a page cannot allow it again', () async {
@@ -123,24 +110,11 @@ void main() {
       File(pagePath(trips, _childId)).writeAsStringSync(writePage(child));
       final t = await tools();
       for (final id in [_pageId, _childId]) {
-        final out = t.readPage(id).text;
-        expectPlaceholder(out, 'img');
-        expect(out, contains('zebra ai'));
-        expect(out, contains('[file: $_secret.pdf]'), reason: 'other types stay');
+        expect(t.library.page(id)!.disallowed, {'noted.image'}, reason: id);
       }
-      expect(decoded.where((d) => d.contains('cat.png')), isEmpty);
-    });
-
-    test('search never reads the text of a disallowed box', () async {
-      writePageIn(pages(), _pageId, off: [aiBoxTypeId]);
-      final t = await tools();
-      final hit = t.search('zebra').text;
-      expect(hit, contains('box note'));
-      expect(hit, isNot(contains('box ai')));
-      expect(hit, isNot(contains('zebra ai')));
-      expect(decoded.where((d) => d.contains('zebra ai')), isEmpty);
     });
   });
+
 
   group('strict reading of the page tree', () {
     void listFolders({List<Directory> standalone = const [], List<Directory> binders = const []}) {
@@ -191,16 +165,41 @@ void main() {
       File('${shared.path}/$binderFileName').writeAsStringSync('{ not a binder');
       save(shared, page(_pageId, 'Shared page', ai: 'open', nodes: boxes()));
       listFolders(standalone: [shared], binders: [shared]);
-      final t = NotedTools(await NotedLibrary.load(data), openPages: false, decode: counting);
-      for (final id in ['ai']) {
-        expectPlaceholder(t.readGrantedBox(AiLinkBoxGrant(page: _pageId, box: id)).text, id);
-      }
+      final library = await NotedLibrary.load(data);
+      final off = library.page(_pageId)!.disallowed;
+      expect(off, containsAll([aiBoxTypeId, 'noted.image', 'noted.file', 'noted.drawing']));
+      expect(off, isNot(contains('noted.note')));
+      // Reads still show the box (0111).
+      final t = NotedTools(library, openPages: false, decode: counting);
+      expect(t.readGrantedBox(AiLinkBoxGrant(page: _pageId, box: 'ai')).text, contains('zebra ai'));
+    });
+
+    test('a same-folder conflict copy of the parent that disallows AI counts for the subpage (copy not served)', () async {
+      final dir = Directory('${root.path}/Same')..createSync();
+      final parent = page(_pageId, 'Parent', ai: 'open');
+      save(dir, parent); // the served copy allows everything
+      File('${dir.path}/parent-conflict-copy.canvas').writeAsStringSync(writePage(withOff(parent, aiBoxTypeId)));
+      final mine = box('cn', aiBoxTypeId, aiBoxData('mine'), at);
+      final theirs = box('cn', aiBoxTypeId, aiBoxData('theirs $_secret'), at);
+      save(
+        dir,
+        page(
+          _childId,
+          'Child',
+          ai: 'open',
+          parent: _pageId,
+          nodes: [mine.withConflict(BoxConflict.other(node: theirs.toRaw(), at: 5, device: 'PC-B'))],
+        ),
+      );
+      listFolders(standalone: [dir]);
+      final library = await NotedLibrary.load(data);
+      expect(library.page(_childId)!.disallowed, contains(aiBoxTypeId));
+      final t = NotedTools(library, granted: {_pageId, _childId}, decode: counting);
+      expect(t.conflictVersions(_childId, 'cn'), isNull);
       expect(decoded, isEmpty);
-      final p = NotedLibrary.load(data);
-      expect((await p).page(_pageId)!.disallowed, containsAll([aiBoxTypeId, 'noted.image', 'noted.file', 'noted.drawing']));
-      expect((await p).page(_pageId)!.disallowed, isNot(contains('noted.note')));
     });
   });
+
 
   group('merge requests', () {
     Future<NotedTools> conflicted({required bool off}) async {

@@ -55,8 +55,8 @@ const Map<String, Set<int>> boxDataVersions = {
 
 /// Whether the server supports box [b]: its type is known and its data
 /// version is one of [boxDataVersions]. Checked before any decode.
-/// A type its page or binder disallows ([off], from [LibraryPage.disallowed])
-/// behaves like a switched-off module: unsupported too.
+/// [off] (from [LibraryPage.disallowed]) is passed by merge requests only: a type its page or binder disallows
+/// behaves like a switched-off module there (0166). Reads and search still show it (0111).
 bool isSupportedBox(BoxRecord b, [Set<String> off = const {}]) =>
     !off.contains(b.typeId) && (boxDataVersions[b.typeId]?.contains(b.dataVersion) ?? false);
 
@@ -170,7 +170,7 @@ final class NotedTools {
     final nodes = readingOrder(p.page.nodes);
     if (nodes.isEmpty) b.write('\n(This page has no boxes.)\n');
     for (final n in nodes) {
-      b.write('\n${_boxBlock(n, p.disallowed)}\n');
+      b.write('\n${_boxBlock(n)}\n');
     }
     return (text: b.toString(), isError: false);
   }
@@ -183,7 +183,7 @@ final class NotedTools {
     for (final p in visible) {
       if (pageId != null && pageId.isNotEmpty && p.id != pageId) continue;
       for (final n in p.page.nodes) {
-        if (n.id == boxId) return (text: _boxBlock(n, p.disallowed), isError: false);
+        if (n.id == boxId) return (text: _boxBlock(n), isError: false);
       }
     }
     return (text: noSuchBox(boxId), isError: true);
@@ -206,7 +206,7 @@ final class NotedTools {
     if (node is! BoxRecord || node.typeId != aiBoxTypeId) {
       return (text: noSuchBox(grant.box), isError: true);
     }
-    return (text: _boxBlock(node, p!.disallowed), isError: false);
+    return (text: _boxBlock(node), isError: false);
   }
 
   /// The two versions of the note or AI box [boxId] on page [pageId], from the
@@ -249,7 +249,7 @@ final class NotedTools {
     return (mine: mine, theirs: theirs);
   }
 
-  String _boxBlock(CanvasNode n, Set<String> off) => '**${boxType(n, off)}** · box `${n.id}`\n\n${boxText(n, off)}';
+  String _boxBlock(CanvasNode n, [Set<String> off = const {}]) => '**${boxType(n, off)}** · box `${n.id}`\n\n${boxText(n, off)}';
 
   /// The kind of box [n] is: note, drawing, image, file, ai, encrypted or
   /// unsupported (a type the page disallows, [off], is unsupported).
@@ -322,7 +322,7 @@ final class NotedTools {
       final matches = <String>[];
       if (q.rangesIn(p.title) != null) matches.add('title: ${p.title}');
       for (final n in readingOrder(p.page.nodes)) {
-        final text = boxText(n, p.disallowed);
+        final text = boxText(n);
         final ranges = q.rangesIn(text);
         if (ranges != null) matches.add('box ${n.id}: ${snippetOf(text, ranges).text}');
       }
