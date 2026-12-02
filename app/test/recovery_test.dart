@@ -2342,8 +2342,8 @@ void main() {
       expect(copy.readAsBytesSync(), bytes, reason: 'the page folder holds the verified bytes');
       expect(kept.readAsBytesSync(), other, reason: 'the kept file is still in recovery');
       final problem = nb.recoveryProblems.singleWhere((p) => p.contains('both are kept'));
-      expect(problem.replaceAll(r'\', '/'), contains(copy.path.replaceAll(r'\', '/')));
-      expect(problem, isNot(contains('can be removed')), reason: 'the copy may be the only good one');
+      expect(problem.replaceAll(r'\', '/'), contains('the copy is in ${copy.parent.path.replaceAll(r'\', '/')}'));
+      expect(problem, isNot(contains('can be deleted')), reason: 'the copy may be the only good one');
     });
 
     test('a wrong-hash source is not landed even when its target is free, and nothing is created', () async {

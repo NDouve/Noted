@@ -754,8 +754,8 @@ Future<void> copyAttachmentFile(File src, String target, String name, Attachment
         // The copy may hold the only good bytes (a kept file rewritten after the
         // publish): it is called removable only when it doesn't match its name.
         throw FileSystemException(
-          'The original of $name changed while it was copied; both are kept'
-          '${r.differing.contains(target) ? ' (the copy does not match its name and can be removed)' : ''}',
+          'The original of "$name" changed while it was copied; both are kept'
+          '${r.differing.contains(target) ? ' (the copy is damaged and can be deleted)' : ''}',
           src.path,
         );
       }

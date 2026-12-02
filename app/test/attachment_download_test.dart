@@ -487,7 +487,7 @@ void main() {
               isA<NotebookException>().having(
                 (e) => e.message,
                 'message',
-                allOf(contains('the original of "$name" changed'), contains('the copy in')),
+                allOf(contains('The original of "$name" changed'), contains('the copy in')),
               ),
             ),
           );

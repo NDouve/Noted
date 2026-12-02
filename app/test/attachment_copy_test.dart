@@ -609,7 +609,7 @@ void main() {
       } on FileSystemException catch (e) {
         plain = e.message;
       }
-      expect(plain, allOf(contains('both are kept'), isNot(contains('removed'))));
+      expect(plain, allOf(contains('both are kept'), isNot(contains('deleted'))));
     });
 
     test('P3: the callers allow check keeps a copy, checked per file just before the unlink', () async {
