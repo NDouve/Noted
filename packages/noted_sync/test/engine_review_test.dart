@@ -1104,6 +1104,9 @@ void _cases(RemoteKind kind) {
       expect(readJournal()['moving'], isNotNull, reason: 'the entry is not cleared');
       expect(aside.existsSync(), isTrue);
       expect(issueHas('could not be found'), isFalse);
+      expect(issueHas("set aside in Noted's sync folder"), isTrue);
+      await h.round();
+      expect(issueHas("set aside in Noted's sync folder"), isFalse, reason: 'reported once');
       coordinator.refuse = false;
       h.restart();
       await h.round();
@@ -1112,6 +1115,26 @@ void _cases(RemoteKind kind) {
       h.restart();
       await h.round();
       expect(snapshotInTree(), isTrue);
+    });
+
+    test('a keep that cannot be taken (the copy changed meanwhile): listed, the old file stays, nothing moves', () async {
+      seedMany(3);
+      h.remote.addFile('Noted/a.canvas', Harness.b('A'));
+      await h.round();
+      h.write('a.canvas', 'A edited in Files');
+      h.remote.rename('Noted/a.canvas', 'b.canvas');
+      h.engine = h.newEngine(
+        onStep: (s) {
+          if (s != 'beforeKeepPut') return;
+          for (final e in Directory('${h.state.path}/tmp').listSync().whereType<File>()) {
+            if (e.path.endsWith('.rp')) e.writeAsStringSync('changed under us');
+          }
+        },
+      );
+      await h.round();
+      expect(issueHas("Can't keep a copy before moving it"), isTrue);
+      expect(h.read('a.canvas'), edited);
+      expect(readJournal()['moving'], isNull);
     });
 
     test('a throwing journal store at the clear: the move stays named, the next start clears it, nothing is lost', () async {

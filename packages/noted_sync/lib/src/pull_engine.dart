@@ -112,6 +112,9 @@ class PullEngine {
   Set<String> _binderKeys = {};
   int _tmpCounter = 0;
 
+  /// Kept copies whose set-aside file was reported (once per run).
+  final Set<String> _asideWarned = {};
+
   static const String _sep = '/';
 
   // --- Public API ----------------------------------------------------------
@@ -531,7 +534,15 @@ class PullEngine {
       await sweepAsideFiles(_keep.dir, extension: '');
       // A set-aside kept copy the sweep could not put back (a failure that may
       // pass) is still the snapshot: wait, so the entry is retried next round.
-      if (_asideOfKeep(m)) return;
+      if (_asideOfKeep(m)) {
+        if (_asideWarned.add(m.keep)) {
+          _issue(
+            m.oldPath,
+            "The earlier copy of this page is set aside in Noted's sync folder and can't be put back yet",
+          );
+        }
+        return;
+      }
       final h = await _confirmMoving(m);
       if (h.wait) return;
       holder = h.path;
@@ -1665,7 +1676,11 @@ class PullEngine {
         // A durable copy of the snapshot, before anything can be deleted (an
         // attachment's source is never deleted, so it needs none).
         try {
-          await _keep.put(copy, identity.sha256);
+          _step('beforeKeepPut');
+          if (!await _keep.put(copy, identity.sha256)) {
+            _issue(oldRel, 'Can\x27t keep a copy before moving it: it changed meanwhile');
+            return;
+          }
         } on FileSystemException catch (e) {
           _issue(oldRel, 'Can\'t keep a copy before moving it: ${e.message}');
           return;
