@@ -184,13 +184,14 @@ void main() {
   });
 
   group('closed write', () {
-    NotedToolbox toolbox({bool refuses = false}) => NotedToolbox(
+    NotedToolbox toolbox({bool refuses = false, Future<void> Function(int attempt)? beforeRead}) => NotedToolbox(
       data,
       session: 's',
       app: 'Test App 1.2',
       greetingTimeout: const Duration(milliseconds: 500),
       responseTimeout: const Duration(seconds: 5),
       boxDecode: counting,
+      beforeClosedRead: beforeRead,
       // A refusal at the pre-check comes before the hold, the re-check and the replace.
       beforeClosedHold: refuses ? (_) async => fail('the hold was taken') : null,
       beforeClosedRecheck: refuses ? (_) async => fail('the re-check ran') : null,
@@ -237,6 +238,27 @@ void main() {
         expect(files(), filesBefore, reason: 'no aside or conflict copy: $id');
       }
       expect(decoded, isEmpty);
+    });
+
+    test('a v1 box that becomes v2 after the pre-check is refused by _spliced: no decode, replacement bytes kept', () async {
+      writeGatePage([boxV('aSwap', aiBoxTypeId, aiBoxData('okapi ok'), 1)]);
+      allow('aSwap');
+      var swapped = false;
+      late List<int> replacement;
+      final out = await toolbox(
+        beforeRead: (_) async {
+          // After the library load (the early check passed on v1), before the bytes are read.
+          if (swapped) return;
+          swapped = true;
+          writeGatePage([boxV('aSwap', aiBoxTypeId, aiBoxData('zebra $_bigSecret'), 2)]);
+          replacement = File(pagePath()).readAsBytesSync();
+        },
+      ).writeBox(boxId: 'aSwap', code: token(idWriter), mode: 'append', content: 'more');
+      expect(swapped, isTrue);
+      expect(out.isError, isTrue);
+      expect(out.text, startsWith('This box does not take writes from an AI right now'));
+      expect(decoded, isEmpty);
+      expect(File(pagePath()).readAsBytesSync(), replacement);
     });
 
     test('a v1 AI box beside a v2 note is written; every byte outside the box is as it was', () async {
