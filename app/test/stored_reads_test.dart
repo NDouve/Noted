@@ -147,7 +147,7 @@ const Map<String, _Allowed> _allowed = {
 
   'app/lib/src/import/import_source.dart::ImportSource.ImportSource.fromFile::readAsBytes': (count: 1, reason: _picked),
   'app/lib/src/notebook.dart::Notebook._mergeConflictCopy::open': (count: 1, reason: _notFile),
-  'app/lib/src/notebook.dart::Notebook._postIncomplete::copy': (count: 4, reason: _notFile),
+  'app/lib/src/notebook.dart::Notebook._postIncomplete::copy': (count: 5, reason: _notFile),
   'app/lib/src/notebook.dart::Notebook._undoDeleteNow::copy': (count: 1, reason: _notFile),
   'app/lib/src/notebook.dart::Notebook.pagesThatLostAiAccess::open': (count: 1, reason: _notFile),
   'app/lib/src/notebook.dart::_ReplayFailure.toString::copy': (count: 1, reason: _notFile),

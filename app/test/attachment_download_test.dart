@@ -142,6 +142,35 @@ void main() {
       expect(names(src), [name, name2]..sort());
     });
 
+    test('P2: an original that changes while a move copies it keeps the copy, and the message names its folder', () async {
+      final (nb, a, x) = await scanned();
+      final src = assetsOf(pages, a);
+      put(src, name, good);
+      attachmentAfterPublishHook = (s, t) async {
+        final stamp = s.lastModifiedSync();
+        s.writeAsBytesSync([for (final b in good) b ^ 0xff]);
+        s.setLastModifiedSync(stamp);
+      };
+      addTearDown(() => attachmentAfterPublishHook = null);
+      Object? error;
+      try {
+        await nb.move(a, parentId: x);
+      } on NotebookException catch (e) {
+        error = e;
+      }
+      attachmentAfterPublishHook = null;
+      final folder = assetsOf(extra, a).path.replaceAll(r'\', '/');
+      expect(
+        error,
+        isA<NotebookException>().having(
+          (e) => e.message.replaceAll(r'\', '/'),
+          'message',
+          allOf(contains('both are kept'), contains(folder)),
+        ),
+      );
+      expect(File('${assetsOf(extra, a).path}$sep$name').readAsBytesSync(), good, reason: 'the copy holds the verified bytes');
+    });
+
     test('off Apple a folder that cannot be read refuses the move and says so', () async {
       final (nb, a, x) = await scanned();
       final src = assetsOf(pages, a);
@@ -173,7 +202,9 @@ void main() {
       );
       attachmentBeforePublishHook = null;
       expect(File('${extra.path}$sep$a.canvas').existsSync(), isFalse, reason: 'the page copy was removed');
-      expect(names(assetsOf(extra, a)), isEmpty, reason: 'the copied files were removed');
+      // Task 4 (P3): the copy of the evicted file is kept, because its original is
+      // only a placeholder now; the copy of the file that is still there goes.
+      expect(names(assetsOf(extra, a)), [name2], reason: 'the copy of the evicted file is kept');
       expect(File('${pages.path}$sep$a.canvas').readAsStringSync(), text);
       expect(names(src), [name, name2]..sort());
     });
@@ -309,14 +340,14 @@ void main() {
       };
       await expectLater(
         nb.saveCopyElsewhere(),
-        throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'Some files are still downloading. Try again in a moment.')),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(startsWith('Some files are still downloading. Try again in a moment.'), contains('is not downloaded; the copy in')))),
       );
       attachmentBeforePublishHook = null;
       expect(folder.listSync().where((e) => e.path.endsWith('.canvas')), isEmpty, reason: 'no page was written');
       expect(
-        folder.listSync(recursive: true).whereType<File>(),
-        isEmpty,
-        reason: 'what the copy made was removed',
+        [for (final f in folder.listSync(recursive: true).whereType<File>()) f.path.split(RegExp(r'[\\/]')).last],
+        [name2],
+        reason: 'what the copy made was removed, except the copy of the file that is only a placeholder now (P3)',
       );
     });
   });
@@ -400,7 +431,11 @@ void main() {
           };
           await expectLater(within(modes[mode]!.save()), throwsA(isA<NotebookException>()));
           attachmentBeforePublishHook = null;
-          expect(files(modes[mode]!.dir()), isEmpty, reason: 'no template file, and the copy was removed');
+          expect(
+            [for (final f in files(modes[mode]!.dir())) f.split('/').last],
+            [name2],
+            reason: 'no template file; only the copy of the evicted file is kept (P3)',
+          );
           final listing = await within(nb.listTemplates(TemplateKind.page, binderPath: binder.path));
           expect(listing.items, isEmpty);
         });
@@ -437,6 +472,82 @@ void main() {
           expect(files(modes[mode]!.dir()), isEmpty);
           await within(nb.listTemplates(TemplateKind.page, binderPath: binder.path));
         });
+
+        test('a publish that fails after writing keeps a copy whose original was replaced, and names it', () async {
+          nb.templatePublishedHook = (path) async {
+            final src = File('${srcAssets().path}$sep$name');
+            final stamp = src.lastModifiedSync();
+            src.writeAsBytesSync([for (final b in good) b ^ 0xff]); // the original is damaged
+            src.setLastModifiedSync(stamp);
+            throw FileSystemException('the folder went away', path);
+          };
+          await expectLater(
+            within(modes[mode]!.save()),
+            throwsA(
+              isA<NotebookException>().having(
+                (e) => e.message,
+                'message',
+                allOf(contains('the original of "$name" changed'), contains('the copy in')),
+              ),
+            ),
+          );
+          nb.templatePublishedHook = null;
+          expect(templateFiles(modes[mode]!.dir()), isEmpty, reason: 'the template file was rolled back');
+          final kept = files(modes[mode]!.dir()).where((f) => f.endsWith(name)).toList();
+          expect(kept, hasLength(1), reason: 'the only good copy is kept');
+          expect(File(kept.single).readAsBytesSync(), good);
+          expect(files(modes[mode]!.dir()).where((f) => f.endsWith(name2)), isEmpty, reason: 'the other copy went');
+        });
+
+        test('a sibling template copy published between the two asset deletes keeps the second (0172)', () async {
+          String? written;
+          nb.templatePublishedHook = (path) async {
+            written = path;
+            throw FileSystemException('the folder went away', path);
+          };
+          var calls = 0;
+          attachmentBeforeRemoveHook = (p) async {
+            // Before the second file is looked at: sync publishes another copy.
+            if (++calls == 2) File('$written.sync-copy').writeAsStringSync(File(written!).existsSync() ? 'x' : 'copy');
+          };
+          addTearDown(() => attachmentBeforeRemoveHook = null);
+          Object? error;
+          try {
+            await within(modes[mode]!.save());
+          } on NotebookException catch (e) {
+            error = e;
+          }
+          nb.templatePublishedHook = null;
+          attachmentBeforeRemoveHook = null;
+          expect(calls, 2, reason: 'both copies were looked at');
+          expect(error, isA<NotebookException>().having((e) => e.message, 'message', contains('another copy of the template')));
+          expect(files(modes[mode]!.dir()).where((f) => f.endsWith('.bin')), hasLength(1), reason: 'the second copy was kept');
+        });
+
+        if (mode == 'in a binder') {
+          test('a binder replaced between the two asset deletes stops the rollback', () async {
+            nb.templatePublishedHook = (path) async => throw FileSystemException('the folder went away', path);
+            var calls = 0;
+            attachmentBeforeRemoveHook = (p) async {
+              if (++calls != 2) return;
+              File('${binderDir.path}$sep$binderFileName')
+                  .writeAsStringSync(Binder.create(title: 'Other', id: newId(), color: binderPalette.first).write());
+              await nb.checkBinderFile('${binderDir.path}$sep$binderFileName');
+            };
+            addTearDown(() => attachmentBeforeRemoveHook = null);
+            Object? error;
+            try {
+              await within(modes[mode]!.save());
+            } on NotebookException catch (e) {
+              error = e;
+            }
+            nb.templatePublishedHook = null;
+            attachmentBeforeRemoveHook = null;
+            expect(calls, 2);
+            expect(error, isA<NotebookException>());
+            expect(files(modes[mode]!.dir()).where((f) => f.endsWith('.bin')), hasLength(1), reason: 'the second copy was kept');
+          });
+        }
 
         test('the rollback refuses when the template changed since it was written', () async {
           nb.templatePublishedHook = (path) async {
@@ -537,10 +648,16 @@ void main() {
       };
       await expectLater(
         within(nb.createPageFromTemplate(t)),
-        throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'Some files are still downloading. Try again in a moment.')),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(startsWith('Some files are still downloading. Try again in a moment.'), contains('is not downloaded; the copy in')))),
       );
       attachmentBeforePublishHook = null;
-      expect(pages.listSync().map((e) => e.path).toSet(), before, reason: 'no page, no assets folder left');
+      final added = pages.listSync().map((e) => e.path).toSet().difference(before);
+      expect(added.where((p) => !p.endsWith('.assets')), isEmpty, reason: 'no page left');
+      expect(
+        [for (final d in added) ...names(Directory(d))],
+        [name2],
+        reason: 'only the copy of the evicted file is kept, in its folder (P3)',
+      );
     });
 
     test('a binder from a template: a file evicted mid-copy refuses it, and no binder or copy is left', () async {
@@ -557,7 +674,11 @@ void main() {
       await expectLater(within(nb.createBinderFromTemplate(t, target.path)), throwsA(isA<NotebookException>()));
       attachmentBeforePublishHook = null;
       expect(File('${target.path}$sep$binderFileName').existsSync(), isFalse);
-      expect(files(target), isEmpty, reason: 'pages and copies were removed');
+      expect(
+        [for (final f in files(target)) f.split('/').last],
+        [name2],
+        reason: 'pages were removed; only the copy of the evicted file is kept (P3)',
+      );
     });
 
     test('a binder from a template: a page that sync changed keeps its attachments when a later file is evicted', () async {
@@ -588,8 +709,15 @@ void main() {
       expect(survivors, hasLength(1), reason: 'only the page that sync changed stays; the others were deleted');
       final id = survivors.single.path.replaceAll(r'\', '/').split('/').last.replaceAll('.canvas', '');
       expect(names(assetsOf(target, id)), isNotEmpty, reason: 'and it keeps its attachments');
-      expect(target.listSync().whereType<Directory>().where((d) => !d.path.endsWith('$id.assets') && d.path.endsWith('.assets')), isEmpty,
-          reason: 'the deleted pages lost their copies');
+      // Task 4 (P3): the copy of a file whose original is only a placeholder now is
+      // kept, so the deleted page's folder stays with exactly that one copy.
+      final others = target
+          .listSync()
+          .whereType<Directory>()
+          .where((d) => !d.path.endsWith('$id.assets') && d.path.endsWith('.assets'))
+          .toList();
+      expect(others, hasLength(1), reason: 'one deleted page kept a folder');
+      expect(names(others.single), hasLength(1), reason: 'with the one copy of an evicted file');
     });
 
     test('a binder from a template whose assets are not downloaded is refused, and no binder is made', () async {

@@ -322,6 +322,19 @@
 //     33 of the 40 seeds fail (15 of the first 16); "the files and a fresh notebook equal the model"
 //     (the rewritten text is in no file).
 //
+// Rows 46 and 47 are for a copy whose original changed (run 2026-12-01-02, task
+// 4, P2 and P3): `copy:sourceChanged` and `move:sourceReplacedBeforeRollback`,
+// each a probe test of its own (not in the random sequences), with a copy-path
+// move that fails after an attachment was copied.
+//
+// 46. `copyAttachmentFile` deletes the published copy again when its original
+//     differs (the delete before this task restored): the step fails ("the files
+//     in" the target folder: the kept copy's folder is missing); the probe
+//     `copy:sourceChanged` fails.
+// 47. `removeCreated`'s `stillRedundant` always true (the original is not looked
+//     at again): the probe `move:sourceReplacedBeforeRollback` fails ("the files
+//     in" the target folder).
+//
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
 // watcher would, so a step is over when its calls return. Folder renames and
@@ -342,7 +355,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_running_lock.dart' show WaitingForLockApp;
 import 'package:noted/src/device_storage.dart';
-import 'package:noted/src/attachment_copy.dart' show attachmentAfterHashHook, attachmentBeforeCreateHook, damagedCopyName;
+import 'package:noted/src/attachment_copy.dart' show attachmentAfterHashHook, attachmentAfterPublishHook, attachmentBeforeCreateHook, damagedCopyName;
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/open_files.dart';
 import 'package:noted/src/recovery_store.dart';
@@ -1078,6 +1091,7 @@ class _Run {
     await verify('step $n ($ran)');
     if (ran != null) kinds.add(ran);
   }
+
 
   /// The step `kept:replaceTarget` after step [n], on a page picked by its own
   /// generator.
@@ -4456,6 +4470,8 @@ extension _XSteps on _Run {
     Notebook.placeholderMarksForTest = {};
     Notebook.unhydratableForTest = {};
     Notebook.syncRootOfForTest = null;
+    attachmentAfterPublishHook = null;
+    attachmentBeforeCreateHook = null;
     Notebook.forceCopyMoveForTest = false;
     Notebook.forcePutBackCannotRenameForTest = false;
     Notebook.pairLockLimit = const Duration(seconds: 5);
@@ -4488,6 +4504,10 @@ extension _XSteps on _Run {
         return _xDamaged(kind);
       case 'move:renameRollback':
         return _xRollback(kind);
+      case 'copy:sourceChanged':
+        return _xCopySourceChanged(kind);
+      case 'move:sourceReplacedBeforeRollback':
+        return _xSourceReplacedBeforeRollback(kind);
       case 'move:watcherMidMove':
         return _xWatcher(kind);
       case 'move:rollbackStalled':
@@ -5081,6 +5101,108 @@ extension _XSteps on _Run {
     for (final p in sub) {
       await _xClear(p);
     }
+    return kind;
+  }
+
+  /// Other bytes of the same length put in [file], its modified time put back:
+  /// only a read of the content sees it.
+  void _xRewriteSame(File file, List<int> bytes) {
+    final stamp = file.lastModifiedSync();
+    file.writeAsBytesSync(bytes);
+    file.setLastModifiedSync(stamp);
+  }
+
+  // `copy:sourceChanged` (run 2026-12-01-02, task 4, P2): a copy-path move's
+  // attachment is published, and the original is rewritten (equal length, time
+  // back) before the copy is checked against it. The move fails, and the
+  // published copy is kept, not deleted: it may be the only good one. The
+  // original is untouched by the app.
+  Future<String?> _xCopySourceChanged(String kind) async {
+    final id = await _xTree(1);
+    final to = _xTarget(id);
+    if (to == null) return null;
+    await _xFreshen();
+    _xGive(id, 1);
+    final m = model[id]!;
+    final name = m.files.keys.single;
+    final orig = List<int>.of(m.files[name]!);
+    final other = [for (final b in orig) b ^ 0xff];
+    var fired = false;
+    attachmentAfterPublishHook = (src, target) async {
+      if (!src.path.endsWith(name) || fired) return;
+      fired = true;
+      _xRewriteSame(src, other);
+    };
+    Notebook.forceCopyMoveForTest = true;
+    final e = await _xMove(id, to);
+    attachmentAfterPublishHook = null;
+    expect(fired, isTrue, reason: 'the copy was made');
+    expect(e, isNotNull, reason: 'the copy could not be verified, so the move failed');
+    m.files[name] = other;
+    m.left[to] = {name: orig};
+    await verify('after the original changed under its copy (seed $seed)', fresh: true);
+    await _xClear(id);
+    await _opRestart(); // the app keeps no memory of the kept copy's folder (its stray-folder watch)
+    return kind;
+  }
+
+  // `move:sourceReplacedBeforeRollback` (task 4, P3): the second page of a
+  // copy-path move fails, and before the first page's copy is rolled back its
+  // original is replaced (equal length, time back). The copy of the original
+  // bytes is kept, not deleted.
+  Future<String?> _xSourceReplacedBeforeRollback(String kind, {bool stray = false}) async {
+    final id = await _xTree(2);
+    final order = _xOrder(id);
+    if (order.length < 2) return null;
+    final to = _xTarget(id);
+    if (to == null) return null;
+    await _xFreshen();
+    _xGive(order[0], 1);
+    _xGive(order[1], 1);
+    final first = model[order[0]]!;
+    final name = first.files.keys.single;
+    final orig = List<int>.of(first.files[name]!);
+    final other = [for (final b in orig) b ^ 0xff];
+    var fired = false;
+    attachmentBeforeCreateHook = (path) {
+      if (fired || !path.contains(assetsFolderName(order[1]))) return;
+      fired = true;
+      _xRewriteSame(File('${_assetsPath(order[0])}$sep$name'), other);
+      throw const FileSystemException('injected');
+    };
+    Notebook.forceCopyMoveForTest = true;
+    final e = await _xMove(id, to);
+    attachmentBeforeCreateHook = null;
+    expect(fired, isTrue, reason: 'the second page was copied');
+    expect(e, isNotNull, reason: 'the move failed and was rolled back');
+    first.files[name] = other;
+    first.left[to] = {name: orig};
+    await verify('after the source was replaced before the rollback (seed $seed)', fresh: true);
+    if (stray) {
+      // 0186: the kept copy's folder at the target looks like a stray one. After
+      // the quiet time its move is tried; the name is taken at the page's folder
+      // (the replaced original is there).
+      var t = DateTime.now();
+      nb.now = () => t;
+      await nb.checkFolders();
+      t = t.add(const Duration(seconds: 31));
+      await nb.checkFolders();
+      await nb.checkFolders();
+      // The file under the hash name in the page's folder holds other bytes, so
+      // 0186 sets it aside as `.damaged-` and the copy takes its name, or leaves
+      // the folder where it is: either way both byte strings exist, none deleted.
+      final held = <String>[
+        for (final loc in [model[order[0]]!.loc, to])
+          if (Directory(_assetsPath(order[0], loc)).existsSync())
+            for (final f in Directory(_assetsPath(order[0], loc)).listSync().whereType<File>())
+              contentHash(f.readAsBytesSync()),
+      ];
+      expect(held, containsAll([contentHash(Uint8List.fromList(orig)), contentHash(Uint8List.fromList(other))]));
+    }
+    for (final p in order) {
+      await _xClear(p);
+    }
+    await _opRestart(); // the app keeps no memory of the kept copy's folder (its stray-folder watch)
     return kind;
   }
 
@@ -7142,6 +7264,44 @@ void main() {
       await run.start();
     });
     tearDown(() => run.stop());
+
+    // Run 2026-12-01-02, task 4 (rows 45 and 46): a copy whose original changed
+    // is kept, and is there after a reload. Each probe runs its step on a few
+    // pages; the step compares the files, the open notebook and a fresh one with
+    // the model.
+    for (final kind in ['copy:sourceChanged', 'move:sourceReplacedBeforeRollback']) {
+      test('$kind: the copy of the original bytes is kept, and is there after a reload', () async {
+        for (var i = 0; i < 3; i++) {
+          String? ran;
+          // The step picks its pages and target at random and skips a draw that
+          // can't be moved (a binder keeps a page): another draw follows.
+          for (var tries = 0; ran == null && tries < 12; tries++) {
+            try {
+              ran = await run._xDo(kind);
+            } finally {
+              run._xReset();
+            }
+          }
+          expect(ran, kind, reason: 'the step ran (round $i)');
+          await run._opRestart();
+          await run.verify('after a reload (round $i)', fresh: true);
+        }
+      });
+    }
+
+    // 0186 with the kept copy: its folder is a stray folder at the target; after
+    // the quiet time the name is taken, and both bytes are still there.
+    test('move:sourceReplacedBeforeRollback: a stray-folder check past 30 s leaves both copies', () async {
+      String? ran;
+      for (var tries = 0; ran == null && tries < 12; tries++) {
+        try {
+          ran = await run._xSourceReplacedBeforeRollback('move:sourceReplacedBeforeRollback', stray: true);
+        } finally {
+          run._xReset();
+        }
+      }
+      expect(ran, isNotNull, reason: 'the step ran');
+    });
 
     // Run 2026-11-06-03: a binders.json that can't be read at launch is held;
     // changes are refused, nothing is written, and after the retry a removal is
