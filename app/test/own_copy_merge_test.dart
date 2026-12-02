@@ -19,6 +19,7 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart'
     show debugMarkDataless, debugUnmarkDataless, debugDatalessPaths;
 
+import 'support/armed_module.dart';
 import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
 
@@ -109,12 +110,14 @@ void main() {
 
   // The page exists only as its copy-named file, and is open from it.
   Future<void> start({
+    bool armed = false,
     PageStore Function(Directory)? store,
     Duration leaveSaveLimit = const Duration(seconds: 5),
   }) async {
     dir = await Directory.systemTemp.createTemp('noted_own_copy');
     recDir = Directory('${dir.path}-rec');
     modules = buildModules();
+    if (armed) modules.register(ArmedModule(modules.moduleFor('noted.note')!));
     baseBox = noteBox('base');
     final page = NotedPage.create(
       PageMeta.create(id: id, title: 'Page', order: 0),
@@ -128,6 +131,7 @@ void main() {
   }
 
   tearDown(() async {
+    ArmedCodec.armed = false;
     nb.dispose();
     await deleteTestFolder(dir);
     if (recDir.existsSync()) {
@@ -466,6 +470,80 @@ void main() {
       nb.syncHook = null;
       expect(late, isNotNull);
       await expectMerged(a, [e, late!]);
+    });
+
+    test('Codex R-1: a merge that fails on the screen after the re-point is skipped, the copy retires, and the next save and a reload hold everything', () async {
+      await start(armed: true);
+      final armedCodec = modules.codecs.codecFor('test.armed')!;
+      final c = nb.current!;
+      final x = commitBox(
+        createBox(armedCodec, const Bounds(10, 700, 200, 40)),
+        armedCodec,
+        armedCodec.decode(doc('x base'), 1),
+      );
+      c.insertBox(x);
+      await nb.flush();
+      final a = originalArrives();
+      // The original also changed the armed box, so the later edit conflicts.
+      final orig = read(originalPath());
+      File(originalPath()).writeAsStringSync(
+        writePage(
+          orig.replaceNode(
+            commitBox(
+              orig.node(x.id)! as BoxRecord,
+              armedCodec,
+              armedCodec.decode(doc('x theirs'), 1),
+            ),
+          ),
+        ),
+      );
+      final e = type('E');
+      late String snapshotText;
+      nb.syncHook = (point, _) async {
+        if (point != 'own-copy-published') return;
+        // The original holds the snapshot's content. Edit after the snapshot,
+        // then the screen's merge fails.
+        snapshotText = writePage(nb.current!.page);
+        nb.current!.commit(x.id, armedCodec.decode(doc('x late'), 1));
+        ArmedCodec.armed = true;
+      };
+      await nb.checkFile(copyPath()).timeout(within);
+      nb.syncHook = null;
+      final pageAfter = nb.current!.page;
+      expect(
+        (pageAfter.node(x.id)! as BoxRecord).snapshotText,
+        'x late',
+        reason: 'the late edit is on screen',
+      );
+      expect(pageAfter.node(a.id), isNull, reason: 'the screen did not take it in');
+      expect(nb.baseTextForTest, snapshotText, reason: 'the base is the snapshot');
+      // Published and re-pointed; the copy retired only after its content was
+      // in the original.
+      expect(nb.pageFileForTest(id), originalPath());
+      final disk = read(originalPath());
+      expect(ids(disk), containsAll({baseBox.id, a.id, e.id, x.id}));
+      expect((disk.node(x.id)! as BoxRecord).snapshotText, 'x theirs');
+      expect(File(copyPath()).existsSync(), isFalse);
+      expect(await entries(), contains(id));
+      expect(nb.unreadable, isEmpty);
+
+      // The fault goes away: the next save takes the original in.
+      ArmedCodec.armed = false;
+      await nb.flush();
+      final saved = read(originalPath());
+      expect(ids(saved), containsAll({baseBox.id, a.id, e.id, x.id}));
+      expect((saved.node(x.id)! as BoxRecord).snapshotText, 'x late');
+      expect(ids(nb.current!.page), containsAll({a.id, e.id}));
+      // A reload holds the copy's content and the later edit.
+      nb.dispose();
+      modules = buildModules();
+      modules.register(ArmedModule(modules.moduleFor('noted.note')!));
+      nb = make(PageStore(dir));
+      await nb.load();
+      if (nb.currentId != id) await nb.open(id);
+      final reloaded = nb.current!.page;
+      expect(ids(reloaded), containsAll({baseBox.id, a.id, e.id, x.id}));
+      expect((reloaded.node(x.id)! as BoxRecord).snapshotText, 'x late');
     });
 
     test('the original replaced before the publish: refused, merged again, nothing lost', () async {

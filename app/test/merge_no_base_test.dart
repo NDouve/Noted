@@ -9,13 +9,13 @@
 
 import 'dart:io';
 
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/armed_module.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_save.dart';
 
@@ -34,56 +34,6 @@ Map<String, Object?> doc(String text) => {
     ],
   },
 };
-
-/// The note codec under its own type id, whose `dataVersion` throws while armed:
-/// `CodecRegistry.resolve` reads it outside its decode guard, so a merge that
-/// resolves a box of this type throws.
-class _ArmedCodec extends BoxCodec<Object?> {
-  _ArmedCodec(this.inner);
-  final BoxCodec<Object?> inner;
-  static bool armed = false;
-
-  @override
-  String get typeId => 'test.armed';
-  @override
-  int get dataVersion {
-    if (armed) throw StateError('armed codec');
-    return inner.dataVersion;
-  }
-
-  @override
-  BoxApiVersion get apiVersion => inner.apiVersion;
-  @override
-  BoxSizing get sizing => inner.sizing;
-  @override
-  Object? create() => inner.create();
-  @override
-  Object? decode(Object? json, int storedVersion) =>
-      inner.decode(json, storedVersion);
-  @override
-  Object? encode(Object? data) => inner.encode(data);
-  @override
-  String snapshotText(Object? data) => inner.snapshotText(data);
-  @override
-  AiExposure aiExposure(Object? data) => inner.aiExposure(data);
-}
-
-class _ArmedModule extends BoxModule<Object?> {
-  _ArmedModule(BoxModule<Object?> inner)
-    : inner = inner,
-      codec = _ArmedCodec(inner.codec);
-  final BoxModule<Object?> inner;
-  @override
-  final BoxCodec<Object?> codec;
-  @override
-  BoxFrameStyle get frameStyle => inner.frameStyle;
-  @override
-  Widget buildEditor(BuildContext context, BoxContext<Object?> box) =>
-      inner.buildEditor(context, box);
-  @override
-  Widget buildView(BuildContext context, BoxContext<Object?> box) =>
-      inner.buildView(context, box);
-}
 
 void main() {
   late ModuleRegistry modules;
@@ -269,7 +219,7 @@ void main() {
           .create();
       modules = buildModules();
       if (armed) {
-        modules.register(_ArmedModule(modules.moduleFor('noted.note')!));
+        modules.register(ArmedModule(modules.moduleFor('noted.note')!));
       }
       nb = Notebook(
         PageStore(pages),
@@ -285,7 +235,7 @@ void main() {
     }
 
     tearDown(() async {
-      _ArmedCodec.armed = false;
+      ArmedCodec.armed = false;
       nb.dispose();
       await deleteTestFolder(dir);
     });
@@ -427,7 +377,7 @@ void main() {
       final knownBefore = nb.knownTextForTest(path);
       final merges = nb.noBaseMergesForTest;
 
-      _ArmedCodec.armed = true;
+      ArmedCodec.armed = true;
       await nb.checkFile(path); // does not throw
       expect(
         identical(c.page, pageBefore),
@@ -461,7 +411,7 @@ void main() {
       );
 
       // The fault goes away: the next check merges.
-      _ArmedCodec.armed = false;
+      ArmedCodec.armed = false;
       await nb.checkFile(path);
       expect(nb.baseTextForTest, theirsText);
       final merged = nb.current!.page.node(box.id)! as BoxRecord;
@@ -513,7 +463,7 @@ void main() {
       // The file's text is known, so the save's look at the file finds nothing
       // new; only _absorbKnown sees that the screen has not merged it.
       nb.setKnownTextForTest(w.path, w.theirsText);
-      _ArmedCodec.armed = true;
+      ArmedCodec.armed = true;
       await nb.flush();
       expect(
         File(w.path).readAsStringSync(),
@@ -538,13 +488,13 @@ void main() {
       final pages = Directory('${dir.path}${Platform.pathSeparator}pages');
       final away = '${pages.path}-away';
       pages.renameSync(away);
-      _ArmedCodec.armed = true;
+      ArmedCodec.armed = true;
       await nb.checkFolders(); // notices the folder is gone (its flush meets the armed merge too)
       // The file changes while the folder is away.
       Directory(away).renameSync(pages.path);
       final before = nb.knownTextForTest(w.path);
       final baseBefore = nb.baseTextForTest;
-      _ArmedCodec.armed = true;
+      ArmedCodec.armed = true;
       await nb
           .checkFolders(); // the folder is back: the page is resumed and merged
       expect(
@@ -554,7 +504,7 @@ void main() {
       );
       expect(nb.knownTextForTest(w.path), before);
       expect(nb.baseTextForTest, baseBefore);
-      _ArmedCodec.armed = false;
+      ArmedCodec.armed = false;
       await nb.checkFile(w.path);
       expect(nb.baseTextForTest, w.theirsText, reason: 'the retry merges it');
     });
