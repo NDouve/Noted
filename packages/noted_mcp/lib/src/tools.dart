@@ -40,6 +40,30 @@ const Map<String, String> boxTypeNames = {
   aiBoxTypeId: 'ai',
 };
 
+/// The data versions of each box type the server can render, by type id: a
+/// box is shown only when its type is here and its `v` is in the set, so the
+/// data of any other version is never parsed (invariant 2). The MCP server
+/// can't import the box modules; `invariant_test.dart` checks that the highest
+/// version here is each module's `dataVersion`.
+const Map<String, Set<int>> boxDataVersions = {
+  'noted.note': {1},
+  'noted.drawing': {1},
+  'noted.image': {1},
+  'noted.file': {1},
+  aiBoxTypeId: {1},
+};
+
+/// Whether the server supports box [b]: its type is known and its data
+/// version is one of [boxDataVersions]. Checked before any decode.
+bool isSupportedBox(BoxRecord b) => boxDataVersions[b.typeId]?.contains(b.dataVersion) ?? false;
+
+/// Decodes a box's data. The one place the server parses box data, so only
+/// after [isSupportedBox] (a source scan in `invariant_test.dart` keeps it so).
+Object? decodeBoxData(RawJson data) => data.decode();
+
+/// How box data is decoded: [decodeBoxData], or a counting stand-in in tests.
+typedef BoxDecode = Object? Function(RawJson data);
+
 /// The page-reading tools of the MCP server, over [library].
 ///
 /// Enforced on every call, from the page AI access (0100):
@@ -61,12 +85,19 @@ final class NotedTools {
   /// [granted] are the ids of the Privileged pages the app said the code
   /// may read. With [openPages] false no page is visible at all (a box code:
   /// the AI sees that box and nothing else).
-  NotedTools(this.library, {Set<String> granted = const {}, this.openPages = true})
-    : granted = Set.unmodifiable(granted);
+  NotedTools(
+    this.library, {
+    Set<String> granted = const {},
+    this.openPages = true,
+    this.decode = decodeBoxData,
+  }) :
+       granted = Set.unmodifiable(granted);
 
   final NotedLibrary library;
   final Set<String> granted;
   final bool openPages;
+  /// How box data is decoded (a test counts the calls).
+  final BoxDecode decode;
 
   bool _canRead(LibraryPage p) {
     if (p.locked) return false;
@@ -191,7 +222,10 @@ final class NotedTools {
     for (final n in p.page.nodes) {
       if (n.id == boxId) node = n;
     }
-    if (node is! BoxRecord || (node.typeId != 'noted.note' && node.typeId != aiBoxTypeId) || isEncrypted(node)) {
+    if (node is! BoxRecord ||
+        (node.typeId != 'noted.note' && node.typeId != aiBoxTypeId) ||
+        isEncrypted(node) ||
+        !isSupportedBox(node)) {
       return null;
     }
     BoxConflict? conflict;
@@ -203,7 +237,9 @@ final class NotedTools {
     }
     if (conflict == null) return null;
     final other = readNode(conflict.node!, fallbackId: boxId);
-    if (other is! BoxRecord || other.typeId != node.typeId || isEncrypted(other)) return null;
+    if (other is! BoxRecord || other.typeId != node.typeId || isEncrypted(other) || !isSupportedBox(other)) {
+      return null;
+    }
     final mine = boxText(node);
     final theirs = boxText(other);
     if (utf8.encode(mine).length > maxBytes || utf8.encode(theirs).length > maxBytes) return null;
@@ -217,6 +253,7 @@ final class NotedTools {
   String boxType(CanvasNode n) {
     if (n is! BoxRecord) return 'unsupported';
     if (isEncrypted(n)) return 'encrypted';
+    if (!isSupportedBox(n)) return 'unsupported';
     return boxTypeNames[n.typeId] ?? 'unsupported';
   }
 
@@ -233,7 +270,7 @@ final class NotedTools {
         return '[drawing]';
     }
     final box = n as BoxRecord;
-    final data = _decode(box);
+    final data = _decodeSafe(box);
     switch (box.typeId) {
       case 'noted.note':
         return noteToMarkdown(data, linkTarget: _linkTarget);
@@ -250,9 +287,11 @@ final class NotedTools {
     return '[unsupported box]';
   }
 
-  Object? _decode(BoxRecord box) {
+  // Only reached for a box [boxType] found supported.
+  Object? _decodeSafe(BoxRecord box) {
     try {
-      return box.data?.decode();
+      final raw = box.data;
+      return raw == null ? null : decode(raw);
     } on Object {
       return null;
     }

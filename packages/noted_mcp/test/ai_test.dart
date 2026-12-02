@@ -736,6 +736,32 @@ void main() {
       expect(out.text, isNot(contains(secret)));
     });
 
+    test('a version saved by another data version is unavailable and its text never shown', () async {
+      const pageId = 'c0000000000000f8';
+      final mine = box('cn', 'noted.note', simpleNote('mine'), const Bounds(0, 0, 100, 40));
+      final newer = BoxRecord.create(
+        id: 'cn',
+        typeId: 'noted.note',
+        dataVersion: 2,
+        bounds: const Bounds(0, 0, 100, 40),
+        data: RawJson.encode(simpleNote('FUTURE-ONLY-TEXT')),
+        snapshotText: '',
+        rev: 'r',
+      );
+      final file = File('${data.path}/pages/$pageId.canvas');
+      file.writeAsStringSync(
+        writePage(page(pageId, 'Newer', ai: 'privileged', nodes: [mine.withConflict(BoxConflict.other(node: newer.toRaw(), at: 5))])),
+      );
+      addTearDown(() => file.deleteSync());
+      final f = await fake();
+      f.answer = (_) => AiLinkResponse.merges([itemFor(pageId)]).encode();
+      final out = await toolbox().mergeRequests(codeR);
+      final listed = (jsonDecode(out.text)['requests'] as List).single as Map;
+      expect(listed['unavailable'], isA<String>());
+      expect(listed.containsKey('mine'), isFalse);
+      expect(out.text, isNot(contains('FUTURE-ONLY-TEXT')));
+    });
+
     test('a version over the size limit is unavailable', () async {
       const pageId = 'c0000000000000f7';
       await withConflictPage(pageId, other: simpleNote('word ' * 30000));
