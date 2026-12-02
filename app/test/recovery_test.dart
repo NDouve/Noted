@@ -597,6 +597,7 @@ void main() {
       expect(recFiles(), isNotEmpty, reason: 'never read back: the edits are held only by the entry');
       expect(again.recoveryProblems, hasLength(1));
       expect(again.recoveryProblems.single, contains("can't be checked just now"));
+      expect(again.recoveryDamaged.map((d) => d.reason).join('\n'), contains('Recovery is waiting:'));
       failing = false;
       await again.recoverNowForTest();
       expect(recFiles(), isEmpty, reason: 'settled once the file reads');
@@ -2808,6 +2809,7 @@ void main() {
       expect(recFiles().where((p) => p.endsWith('.entry')), isNotEmpty, reason: 'the entry stays');
       final reason = again.recoveryDamaged.map((d) => d.reason).join('\n');
       expect(reason, contains("Recovery can't finish: the saved file of"));
+      expect(reason, isNot(contains('is waiting')));
       expect(
         reason,
         contains(kind == 'newer' ? 'is from a newer version of Noted' : "isn't a valid page file"),
