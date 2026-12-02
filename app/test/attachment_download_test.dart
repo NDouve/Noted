@@ -499,6 +499,56 @@ void main() {
           expect(files(modes[mode]!.dir()).where((f) => f.endsWith(name2)), isEmpty, reason: 'the other copy went');
         });
 
+        test('a sibling template copy published between the two asset deletes keeps the second (0172)', () async {
+          String? written;
+          nb.templatePublishedHook = (path) async {
+            written = path;
+            throw FileSystemException('the folder went away', path);
+          };
+          var calls = 0;
+          attachmentBeforeRemoveHook = (p) async {
+            // Before the second file is looked at: sync publishes another copy.
+            if (++calls == 2) File('$written.sync-copy').writeAsStringSync(File(written!).existsSync() ? 'x' : 'copy');
+          };
+          addTearDown(() => attachmentBeforeRemoveHook = null);
+          Object? error;
+          try {
+            await within(modes[mode]!.save());
+          } on NotebookException catch (e) {
+            error = e;
+          }
+          nb.templatePublishedHook = null;
+          attachmentBeforeRemoveHook = null;
+          expect(calls, 2, reason: 'both copies were looked at');
+          expect(error, isA<NotebookException>().having((e) => e.message, 'message', contains('another copy of the template')));
+          expect(files(modes[mode]!.dir()).where((f) => f.endsWith('.bin')), hasLength(1), reason: 'the second copy was kept');
+        });
+
+        if (mode == 'in a binder') {
+          test('a binder replaced between the two asset deletes stops the rollback', () async {
+            nb.templatePublishedHook = (path) async => throw FileSystemException('the folder went away', path);
+            var calls = 0;
+            attachmentBeforeRemoveHook = (p) async {
+              if (++calls != 2) return;
+              File('${binderDir.path}$sep$binderFileName')
+                  .writeAsStringSync(Binder.create(title: 'Other', id: newId(), color: binderPalette.first).write());
+              await nb.checkBinderFile('${binderDir.path}$sep$binderFileName');
+            };
+            addTearDown(() => attachmentBeforeRemoveHook = null);
+            Object? error;
+            try {
+              await within(modes[mode]!.save());
+            } on NotebookException catch (e) {
+              error = e;
+            }
+            nb.templatePublishedHook = null;
+            attachmentBeforeRemoveHook = null;
+            expect(calls, 2);
+            expect(error, isA<NotebookException>());
+            expect(files(modes[mode]!.dir()).where((f) => f.endsWith('.bin')), hasLength(1), reason: 'the second copy was kept');
+          });
+        }
+
         test('the rollback refuses when the template changed since it was written', () async {
           nb.templatePublishedHook = (path) async {
             File(path).writeAsStringSync('{"changed": true}');

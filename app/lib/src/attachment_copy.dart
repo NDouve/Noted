@@ -993,6 +993,11 @@ Future<bool> _createExclusive(File tmp, String target) async {
   }
 }
 
+/// Runs in [removeCreatedDetailed] before each file of the rollback is looked at
+/// (the awaits between two deletes). For tests.
+@visibleForTesting
+Future<void> Function(String path)? attachmentBeforeRemoveHook;
+
 /// Why a rollback kept a copy.
 enum RetainReason {
   /// The source no longer holds the copy's bytes.
@@ -1009,6 +1014,10 @@ enum RetainReason {
 
   /// The checked delete failed (an error, a busy folder): nothing is known.
   uncertain,
+
+  /// The caller's own check refused (for instance another template copy or a
+  /// binder that changed): kept, not looked at further.
+  blocked,
 }
 
 /// A copy a rollback kept (see [removeCreated]).
@@ -1040,8 +1049,8 @@ class RemoveResult {
 
 /// [removeCreatedDetailed] reduced to whether everything was removed. The
 /// copies it kept are in [AttachmentCopy.retained].
-Future<bool> removeCreated(AttachmentCopy? copy, {bool Function(String)? isPlaceholder}) async =>
-    (await removeCreatedDetailed(copy, isPlaceholder: isPlaceholder)).complete;
+Future<bool> removeCreated(AttachmentCopy? copy, {bool Function(String)? isPlaceholder, bool Function()? allow}) async =>
+    (await removeCreatedDetailed(copy, isPlaceholder: isPlaceholder, allow: allow)).complete;
 
 /// Removes what [copyAttachmentTree] recorded in `created`: the files, then
 /// the folders it made (deepest first), each only if it is empty by then.
@@ -1051,8 +1060,14 @@ Future<bool> removeCreated(AttachmentCopy? copy, {bool Function(String)? isPlace
 /// of deleting; one that changed since, or whose source did, is kept (0124): the
 /// copy may be the only good one. The source is never written. [isPlaceholder]
 /// says whether a source is a cloud placeholder (default: the platform's state).
+/// [allow] is the caller's own synchronous check, asked just before each unlink
+/// with the source check; a false keeps the file ([RetainReason.blocked]).
 /// What was kept is in [RemoveResult.retained] and [AttachmentCopy.retained].
-Future<RemoveResult> removeCreatedDetailed(AttachmentCopy? copy, {bool Function(String)? isPlaceholder}) async {
+Future<RemoveResult> removeCreatedDetailed(
+  AttachmentCopy? copy, {
+  bool Function(String)? isPlaceholder,
+  bool Function()? allow,
+}) async {
   if (copy == null) return const RemoveResult(true, []);
   var all = true;
   copy.retained.clear();
@@ -1070,12 +1085,18 @@ Future<RemoveResult> removeCreatedDetailed(AttachmentCopy? copy, {bool Function(
           continue;
         }
         CopyHeld? last; // this file's own last look at its source
+        var blocked = false;
+        await attachmentBeforeRemoveHook?.call(p);
         final DeleteResult res;
         try {
           res = await deleteFileIfMatches(
             p,
             identity: identity,
             stillRedundant: () {
+              if (allow != null && !allow()) {
+                blocked = true;
+                return false;
+              }
               last = src == null
                   ? CopyHeld.unreadable
                   : copyHeldSync(src, identity, isPlaceholder: isPlaceholder ?? _placeholderByState);
@@ -1097,6 +1118,7 @@ Future<RemoveResult> removeCreatedDetailed(AttachmentCopy? copy, {bool Function(
               CopyHeld.changed => RetainReason.sourceChanged,
               CopyHeld.notDownloaded => RetainReason.sourceNotDownloaded,
               CopyHeld.unreadable => RetainReason.sourceUnreadable,
+              _ when blocked => RetainReason.blocked,
               _ => RetainReason.targetChanged,
             }),
           );

@@ -612,6 +612,19 @@ void main() {
       expect(plain, allOf(contains('both are kept'), isNot(contains('removed'))));
     });
 
+    test('P3: the callers allow check keeps a copy, checked per file just before the unlink', () async {
+      final r = await copied({'a.txt': 'aaa', 'b.txt': 'bbb'});
+      var calls = 0;
+      attachmentBeforeRemoveHook = (p) async {
+        if (++calls == 2) f(root, 'marker').writeAsStringSync('x'); // between the two deletes
+      };
+      addTearDown(() => attachmentBeforeRemoveHook = null);
+      final res = await removeCreatedDetailed(r, allow: () => !f(root, 'marker').existsSync());
+      attachmentBeforeRemoveHook = null;
+      expect(res.retained.single.reason, RetainReason.blocked);
+      expect(to.listSync().whereType<File>(), hasLength(1), reason: 'the first went, the second was refused');
+    });
+
     test('P3: a held source removes the copy (regression), and damagedKept.replaced follows the copy', () async {
       final good = Uint8List.fromList(List.generate(30, (i) => i + 1));
       final name = attachmentFileName(contentHash(good), 'bin');

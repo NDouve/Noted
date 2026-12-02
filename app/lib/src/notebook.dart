@@ -4096,6 +4096,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           RetainReason.sourceUnreadable => 'the original of "$name" could not be read; the copy in ${k.folder} is kept',
           RetainReason.targetChanged => 'the copy of "$name" in ${k.folder} changed; it is kept',
           RetainReason.uncertain => 'the copy of "$name" in ${k.folder} could not be checked; it is kept',
+          RetainReason.blocked => 'the copy of "$name" in ${k.folder} is kept, because another copy of the template or the binder changed',
         });
       }
       for (final s in c.sourceChanged) {
@@ -8508,8 +8509,29 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       return;
     }
     if (assetsKept) return; // the survivor check kept them: another copy of the template may need them
+    // Each copy goes only while its source still holds it (removeCreated) and,
+    // checked just before each unlink, while no copy of the template survives
+    // (0172) and the binder is the one the save started in (0184).
+    final id = template.id;
+    if (!_plainName.hasMatch(id) || !_mayTouch(dir.path)) return;
+    final known = <String, String>{};
+    if (await _templateAssetsShared(dir, id, known)) {
+      _templateNotice(_assetsKeptShared);
+      return;
+    }
+    bool allow() => !_templateSurvivorNow(dir, id, known) && _templateGateProblem(binder, snap) == null && (binder == null || !_isLocked(binder));
     for (final c in copies) {
-      await removeCreated(c);
+      await removeCreated(c, allow: allow);
+    }
+    // The emptied `<id>.assets` goes too, never recursively: one that still holds
+    // something stays.
+    final assets = Directory('${dir.path}${Platform.pathSeparator}$id.assets');
+    if (allow() && assets.existsSync()) {
+      try {
+        await _templateLocked(binder, snap, 'dirDelete', () => removeFolderCoordinated(assets));
+      } on Object catch (e) {
+        debugPrint('Not removing ${assets.path}: $e');
+      }
     }
   }
 
@@ -8678,7 +8700,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // Returns whether any of the template's assets were kept (shared with a copy that
   // survives, changed, or the binder changed).
   // With [rollback] (a failed save undoing itself) the assets are not cleaned by
-  // their own identities: only the shared check runs, and the caller removes the
+  // their own identities: the caller removes the
   // copies it made through [removeCreated], which looks at each source first.
   Future<bool> _deleteTemplateNow(TemplateItem item, _TemplateSnap snap, {bool rollback = false}) async {
     final binder = item.binderPath;
@@ -8689,15 +8711,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         throw const NotebookException('The template changed since it was listed; it was not deleted.');
       }
       try {
-        if (rollback) {
-          final id = item.template.id;
-          if (!_plainName.hasMatch(id) || !_mayTouch(dir.path)) return true;
-          if (await _templateAssetsShared(dir, id, <String, String>{})) {
-            _templateNotice(_assetsKeptShared);
-            return true;
-          }
-          return false;
-        }
+        if (rollback) return false; // the caller removes its copies, source by source
         return await _cleanTemplateAssets(dir, item, binder, snap);
       } on NotebookException {
         // The file is gone and the picker drops it; what is left stays.
