@@ -55,7 +55,10 @@ const Map<String, Set<int>> boxDataVersions = {
 
 /// Whether the server supports box [b]: its type is known and its data
 /// version is one of [boxDataVersions]. Checked before any decode.
-bool isSupportedBox(BoxRecord b) => boxDataVersions[b.typeId]?.contains(b.dataVersion) ?? false;
+/// [off] (from [LibraryPage.disallowed]) is passed by merge requests only: a type its page or binder disallows
+/// behaves like a switched-off module there (0166). Reads and search still show it (0111).
+bool isSupportedBox(BoxRecord b, [Set<String> off = const {}]) =>
+    !off.contains(b.typeId) && (boxDataVersions[b.typeId]?.contains(b.dataVersion) ?? false);
 
 /// Decodes a box's data. The one place the server parses box data, so only
 /// after [isSupportedBox] (a source scan in `invariant_test.dart` keeps it so).
@@ -225,7 +228,7 @@ final class NotedTools {
     if (node is! BoxRecord ||
         (node.typeId != 'noted.note' && node.typeId != aiBoxTypeId) ||
         isEncrypted(node) ||
-        !isSupportedBox(node)) {
+        !isSupportedBox(node, p.disallowed)) {
       return null;
     }
     BoxConflict? conflict;
@@ -237,31 +240,32 @@ final class NotedTools {
     }
     if (conflict == null) return null;
     final other = readNode(conflict.node!, fallbackId: boxId);
-    if (other is! BoxRecord || other.typeId != node.typeId || isEncrypted(other) || !isSupportedBox(other)) {
+    if (other is! BoxRecord || other.typeId != node.typeId || isEncrypted(other) || !isSupportedBox(other, p.disallowed)) {
       return null;
     }
-    final mine = boxText(node);
-    final theirs = boxText(other);
+    final mine = boxText(node, p.disallowed);
+    final theirs = boxText(other, p.disallowed);
     if (utf8.encode(mine).length > maxBytes || utf8.encode(theirs).length > maxBytes) return null;
     return (mine: mine, theirs: theirs);
   }
 
-  String _boxBlock(CanvasNode n) => '**${boxType(n)}** · box `${n.id}`\n\n${boxText(n)}';
+  String _boxBlock(CanvasNode n, [Set<String> off = const {}]) => '**${boxType(n, off)}** · box `${n.id}`\n\n${boxText(n, off)}';
 
   /// The kind of box [n] is: note, drawing, image, file, ai, encrypted or
-  /// unsupported.
-  String boxType(CanvasNode n) {
+  /// unsupported (a type in [off], passed by merge requests only, is
+  /// unsupported).
+  String boxType(CanvasNode n, [Set<String> off = const {}]) {
     if (n is! BoxRecord) return 'unsupported';
     if (isEncrypted(n)) return 'encrypted';
-    if (!isSupportedBox(n)) return 'unsupported';
+    if (!isSupportedBox(n, off)) return 'unsupported';
     return boxTypeNames[n.typeId] ?? 'unsupported';
   }
 
   /// The content of box [n] as text for AI: a note as markdown, a drawing
   /// as `[drawing]`, an image as `[image: alt]`, a file as `[file: name]`,
   /// and any other box as a placeholder that holds none of its data.
-  String boxText(CanvasNode n) {
-    switch (boxType(n)) {
+  String boxText(CanvasNode n, [Set<String> off = const {}]) {
+    switch (boxType(n, off)) {
       case 'encrypted':
         return '[encrypted box]';
       case 'unsupported':
