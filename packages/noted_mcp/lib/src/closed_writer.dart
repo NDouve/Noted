@@ -250,6 +250,7 @@ final class ClosedWriter {
           aside,
           drop,
           (f) async => !isDataless(f.path) && _same(await f.readAsBytes(), expected),
+          (f) => !isDataless(f.path) && _same(f.readAsBytesSync(), expected),
           beforeRename: beforeAsideDelete == null ? null : (_) => beforeAsideDelete!(aside),
           beforeFinalCheck: beforeFinalCheck,
           afterFinalRead: afterFinalRead,

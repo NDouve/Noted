@@ -1057,6 +1057,20 @@ void main() {
       expect(verifiedText(verified().single), 'old');
     });
 
+    test('equal-length other bytes with the time put back at the final read are kept', () async {
+      final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+      w.afterFinalRead = (path) async {
+        final file = File(path);
+        final time = file.lastModifiedSync();
+        file.writeAsStringSync('xyz');
+        file.setLastModifiedSync(time);
+      };
+      expect(await w.replacePage(f.path, expected: old, text: fresh), PageReplace.done);
+      expect(f.readAsStringSync(), 'new');
+      expect(verified(), hasLength(1));
+      expect(verifiedText(verified().single), 'xyz');
+    });
+
     test('a kept drop is swept by Noted into a conflict copy that maps to the page', () async {
       final f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
       w.beforeAsideDelete = (aside) async => aside.writeAsStringSync('other');

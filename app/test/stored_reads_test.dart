@@ -96,6 +96,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_mcp/lib/src/running_probe.dart::LockIdentity.readBytes::readAsBytes': (count: 1, reason: _mcp),
   'packages/noted_mcp/lib/src/running_probe.dart::LockGate.take::open': (count: 1, reason: _mcp),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.replacePage::readAsBytes': (count: 3, reason: _mcp),
+  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.replacePage::readAsBytesSync': (count: 1, reason: _mcp),
 
   // A binder .zip: the zip a share builds in its own temp folder, read back by
   // the same share (compacted, finished) and by its publish.

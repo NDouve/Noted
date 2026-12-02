@@ -313,6 +313,15 @@
 //     bytes are in neither recovery nor the page folder"; the coverage test
 //     fails too (the step never completes).
 //
+// Row 45 is for the final full-content read of a drop (run 2026-12-01-02, task 4,
+// P1): `drop:sameLengthRewrite` (drawn by `_drng`, from `_dropRewriteStep`)
+// rewrites a save's drop at `afterFinalRead` with other text of the same length
+// and puts its time back.
+//
+// 45. `dropVerified` without the final read (`matchesSync` not asked):
+//     33 of the 40 seeds fail (15 of the first 16); "the files and a fresh notebook equal the model"
+//     (the rewritten text is in no file).
+//
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
 // watcher would, so a step is over when its calls return. Folder renames and
@@ -450,6 +459,7 @@ class _Chaos extends PageStore {
   /// re-check (a sync client rewriting the aside, run 2026-11-15-01).
   Future<void> Function(String path)? beforeAsideDeleteOnce;
   Future<void> Function(String path)? beforeFinalCheckOnce;
+  Future<void> Function(String path)? afterFinalReadOnce;
 
   /// Pages whose new file can't be written (a destination that went away).
   final Set<String> failNew = {};
@@ -499,6 +509,8 @@ class _Chaos extends PageStore {
     beforeAsideDeleteOnce = null;
     final finalOnce = beforeFinalCheckOnce;
     beforeFinalCheckOnce = null;
+    final readOnce = afterFinalReadOnce;
+    afterFinalReadOnce = null;
     return super.saveIfUnchanged(
       page,
       expectedText,
@@ -513,7 +525,7 @@ class _Chaos extends PageStore {
       onPublishStamp: onPublishStamp,
       beforeAsideDelete: asideOnce ?? beforeAsideDelete,
       beforeFinalCheck: finalOnce ?? beforeFinalCheck,
-      afterFinalRead: afterFinalRead,
+      afterFinalRead: readOnce ?? afterFinalRead,
     );
   }
 
@@ -1039,6 +1051,9 @@ class _Run {
     // A landed kept file's target is rewritten before the kept file is deleted
     // (own generator, after the others).
     if (_krng.nextInt(100) < 20) await _keptReplaceStep(n);
+    // A sync client rewrites the save's drop with other bytes of the same length
+    // and puts the time back (own generator, after the others).
+    if (_drng.nextInt(100) < 20) await _dropRewriteStep(n);
   }
 
   /// The step `recover:overwrittenAfterLanding` after step [n], on pages picked
@@ -1122,6 +1137,64 @@ class _Run {
     if (kept.existsSync()) await _busyRetry(() async => kept.deleteSync(recursive: true));
     m.assetText = null;
     return fired ? 'kept:replaceTarget' : null;
+  }
+
+  // ---- drop:sameLengthRewrite: the save's drop rewritten, same length (run 2026-12-01-02, task 4, P1) ----
+  //
+  // After a save published, a sync client rewrites the set-aside old version
+  // (the drop) with other bytes of the same length and puts its modified time
+  // back, during the final read. Size and time are the first stat's, so only a
+  // read of the content sees it; the drop is kept as a `-recovered-` copy, the
+  // page merges it, and the rewritten text is in the page after a reload.
+
+  /// [text] with its first letter changed: another text of the same length.
+  static String _sameLength(String text) => '${text.startsWith('Z') ? 'Y' : 'Z'}${text.substring(1)}';
+
+  Future<void> _dropRewriteStep(int n) async {
+    final cands = [
+      for (final e in model.entries)
+        if (_subtree(e.key).length == 1 && e.value.boxes.keys.any((b) => !e.value.conflicts.containsKey(b))) e.key,
+    ];
+    if (cands.isEmpty) return;
+    final id = cands[_drng.nextInt(cands.length)];
+    final m = model[id]!;
+    final free = [
+      for (final b in m.boxes.keys)
+        if (!m.conflicts.containsKey(b)) b,
+    ];
+    final zId = free[_drng.nextInt(free.length)];
+    final old = m.boxes[zId]!.text;
+    await _openEditable(id);
+    await nb.flush();
+    // The drop holds the page's text as it is now: the box's text has to be in
+    // it to be rewritten with the same length.
+    if (!File(_pathOf(id)).readAsStringSync().contains(old)) return;
+    // Only this box's text may change (another one could contain it).
+    if (m.boxes.entries.any((e) => e.key != zId && e.value.text.contains(old))) return;
+    final replacement = _sameLength(old);
+    trace.add('drop:sameLengthRewrite of box ${_short(zId)} on ${_short(id)} in ${m.loc}');
+    final st = storeOf(m.loc);
+    _localEdit(m, nb.current!, addOnly: true);
+    var fired = false;
+    DateTime? time;
+    st.beforeFinalCheckOnce = (path) async => time = File(path).lastModifiedSync();
+    st.afterFinalReadOnce = (path) async {
+      fired = true;
+      final f = File(path);
+      f.writeAsStringSync(f.readAsStringSync().replaceAll(old, replacement));
+      f.setLastModifiedSync(time!);
+    };
+    await nb.flush();
+    st.beforeFinalCheckOnce = null;
+    st.afterFinalReadOnce = null;
+    expect(fired, isTrue, reason: 'the sync writer never got its turn');
+    // A copy has no base: the same rev with other content is a change on both
+    // sides, so the box keeps its text and the copy's version is recorded.
+    m.conflicts[zId] = replacement;
+    trace.add('  (drop:sameLengthRewrite done)');
+    await _settle();
+    await verify('step $n (drop:sameLengthRewrite)');
+    kinds.add('drop:sameLengthRewrite');
   }
 
   /// How often each variant of [_layerStep] was started, over all sequences:
@@ -3359,6 +3432,7 @@ class _Run {
   late final Random _vrng = Random(seed * 59 + 31); // which put-back copies change the box under its rev (_opCopy, _revertedCopyStep)
   late final Random _frng = Random(seed * 61 + 41); // which open pages get a foreign same-rev edit, and whether the user edited it (_foreignSameRevStep)
   late final Random _nrng = Random(seed * 67 + 23); // when and how an undo meets an outside change (_undoOutsideStep)
+  late final Random _drng = Random(seed * 73 + 23); // which saves have their drop rewritten at the final read (_dropRewriteStep)
   late final Random _krng = Random(seed * 71 + 19); // when a landed kept file's copy is rewritten before the kept file goes (_keptReplaceStep)
   late final Random _xrng = Random(seed * 53 + 29); // the scripted move and delete kinds (_xStep)
   final Set<(String, String)> _extra = {}; // other names the scripted kinds leave in a place (place, name)
@@ -5688,6 +5762,7 @@ const _expectedKinds = {
   'delete:restoredBeforeWatcherQuit', 'delete:trashRestoredBeforeWatcherExpiry', //
   'delete:trashRestoredBeforeWatcherQuit', 'delete:restoredMidExpiry', 'delete:expiryKeptThenRestored', //
   'delete:expiryHeld', 'delete:expiryListingFails', 'delete:subpageOtherFolder', 'kept:replaceTarget', //
+  'drop:sameLengthRewrite', //
 };
 
 final Set<String> _seen = {};
