@@ -1089,6 +1089,31 @@ void _cases(RemoteKind kind) {
       expect(snapshotInTree(), isTrue);
     });
 
+    test('the keep under its aside name that cannot be put back now, the holder replaced: the entry waits, and restores once it can', () async {
+      await setUpEdited();
+      await killed('oldDeleted');
+      h.write('b.canvas', 'someone else');
+      final keep = File('${keepDir().path}/${keepName()}');
+      final aside = File('${keep.path}.77-1-2.cas-verified');
+      keep.renameSync(aside.path);
+      final coordinator = _RefusingCoordinator();
+      final root = keepDir().resolveSymbolicLinksSync();
+      registerCoordinator(root, coordinator); // the put-back is refused for now
+      addTearDown(() => unregisterCoordinator(root));
+      await h.round();
+      expect(readJournal()['moving'], isNotNull, reason: 'the entry is not cleared');
+      expect(aside.existsSync(), isTrue);
+      expect(issueHas('could not be found'), isFalse);
+      coordinator.refuse = false;
+      h.restart();
+      await h.round();
+      expect(snapshotInTree(), isTrue, reason: 'restored after the obstruction went');
+      expect(readJournal()['moving'], isNull);
+      h.restart();
+      await h.round();
+      expect(snapshotInTree(), isTrue);
+    });
+
     test('a throwing journal store at the clear: the move stays named, the next start clears it, nothing is lost', () async {
       await setUpEdited();
       await killed('oldDeleted');
@@ -1378,5 +1403,16 @@ class _NestingLocks extends FolderLocks {
         _held.removeLast();
       }
     });
+  }
+}
+
+/// Refuses every coordinated call on its folder while [refuse] is set.
+class _RefusingCoordinator implements StorageCoordinator {
+  bool refuse = true;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    if (refuse) throw StorageBusy(StorageBusyReason.coordination, [for (final i in write.intents) i.path]);
+    return body();
   }
 }

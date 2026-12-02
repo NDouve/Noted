@@ -529,6 +529,9 @@ class PullEngine {
       // A kept copy left mid-delete is put back first; one whose name was taken
       // is counted under its conflict-copy name.
       await sweepAsideFiles(_keep.dir, extension: '');
+      // A set-aside kept copy the sweep could not put back (a failure that may
+      // pass) is still the snapshot: wait, so the entry is retried next round.
+      if (_asideOfKeep(m)) return;
       final h = await _confirmMoving(m);
       if (h.wait) return;
       holder = h.path;
@@ -568,6 +571,20 @@ class PullEngine {
         rethrow;
       }
     }
+  }
+
+  /// Whether a set-aside file of [m]'s kept copy (`<sha>.<n>.cas-old` or
+  /// `.cas-verified`) is still in `keep/`.
+  bool _asideOfKeep(Moving m) {
+    if (!_keep.dir.existsSync()) return false;
+    for (final e in _keep.dir.listSync(followLinks: false)) {
+      final n = _basename(e.path);
+      if (n.startsWith('${m.keep}.') &&
+          (n.endsWith(asideSuffix) || n.endsWith(verifiedSuffix))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Whether the file at [abs] is a regular file holding [id], read
