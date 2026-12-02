@@ -1671,7 +1671,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // such a generation, and its physical delete goes only through the guarded
   // _deleteEntry/_deleteGens. After a restart the mark is gone and the entry is
   // merged again (the P6 gap, 0137).
-  final Set<String> _superseded = {};
+  final Map<String, String> _superseded = {}; // gen -> the exact page text the superseding save published
 
   /// Test seam: how many generations are marked superseded.
   @visibleForTesting
@@ -1680,7 +1680,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // Whether [e] is an edit waiting to land: not landed, and not a consumed
   // copy kept only until its merge is seen to hold.
   bool _waitingEntry(RecoveryStore rec, RecoveryEntry e) =>
-      !rec.isLanded(e.gen) && !_superseded.contains(e.gen) && !_consumedCopies.containsKey(e.gen);
+      !rec.isLanded(e.gen) && !_superseded.containsKey(e.gen) && !_consumedCopies.containsKey(e.gen);
 
   /// Test seam: the generations kept as consumed conflict copies, and whether
   /// each is parked (sync kept putting an older file back).
@@ -5138,7 +5138,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       for (final e in rec.entriesFor(fromFolder, p)) {
         if (rec.isLanded(e.gen)) {
           landed.add(e.gen);
-        } else if (_superseded.contains(e.gen)) {
+        } else if (_superseded.containsKey(e.gen)) {
           // Superseded: neither merged nor carried to the new key (a copy would
           // be a fresh, unmarked generation); it stays until its guarded delete.
           continue;
@@ -8103,7 +8103,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final rec = _recovery;
     if (rec != null) {
       for (final e in rec.indexEntries) {
-        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.gen) && !_superseded.contains(e.gen)) return true;
+        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.gen) && !_superseded.containsKey(e.gen)) return true;
       }
     }
     return false;
@@ -11455,7 +11455,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // A consumed copy's entry is left alone: not folded in, replaced or deleted.
     final consumed = {for (final e in entries) if (_consumedCopies.containsKey(e.gen)) e.gen};
     for (final e in sorted) {
-      if (rec.isLanded(e.gen) || _superseded.contains(e.gen) || consumed.contains(e.gen)) continue; // deleted, never merged
+      if (rec.isLanded(e.gen) || _superseded.containsKey(e.gen) || consumed.contains(e.gen)) continue; // deleted, never merged
       final NotedPage eb;
       if (e.baseText == null) {
         eb = NotedPage.create(e.page.meta);
@@ -11534,7 +11534,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           ];
           // The page holds these generations' edits (read back as published): they
           // are superseded from here, however long the guarded delete is kept.
-          _superseded.addAll(gens);
+          for (final g in gens) {
+            _superseded[g] = back;
+          }
           await _deleteGens(rec, gens, session, pageHolds: _pageHolds(st.pathFor(saved.id), back));
           await _landKeptAssets(rec);
         }
@@ -11682,7 +11684,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (listing.problems.isEmpty && listing.damaged.isEmpty) {
       final liveGens = {for (final e in rec.indexEntries) e.gen};
       _landedText.removeWhere((g, _) => !liveGens.contains(g));
-      _superseded.removeWhere((g) => !liveGens.contains(g));
+      _superseded.removeWhere((g, _) => !liveGens.contains(g));
       for (final g in [..._consumedCopies.keys]) {
         if (!liveGens.contains(g)) _dropConsumed(g);
       }
@@ -11718,7 +11720,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         if (_busy.containsKey(id) || _isEditableOpen(id)) continue;
         final loc = _locOfFolder(e.folder);
         if (loc == null || _isLocked(loc) || (onlyLoc != null && loc != onlyLoc)) continue;
-        if (_superseded.contains(e.gen)) {
+        if (_superseded.containsKey(e.gen)) {
           await _retireSuperseded(rec, e);
           continue;
         }
@@ -11751,7 +11753,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         all = false;
         continue;
       }
-      if (_superseded.contains(e.gen)) {
+      if (_superseded.containsKey(e.gen)) {
         await _retireSuperseded(rec, e);
         continue;
       }
@@ -11770,7 +11772,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         _replayProblems.remove(key);
         _replayHardFailure.remove(e.pageId);
         // The notice goes once the last kept entry of the page has replayed.
-        if (!rec.entriesOfPage(e.pageId).any((x) => x.gen != e.gen && isKeptEdit(x) && !rec.isLanded(x.gen) && !_superseded.contains(x.gen))) {
+        if (!rec.entriesOfPage(e.pageId).any((x) => x.gen != e.gen && isKeptEdit(x) && !rec.isLanded(x.gen) && !_superseded.containsKey(x.gen))) {
           _clearKeptNotice(e.pageId);
         }
         return true;
@@ -11793,19 +11795,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     return false;
   }
 
-  // Tries the delete of a superseded generation again: the page is read, and
-  // the entry goes only if that page is a readable page of this id that is
-  // still the same bytes at the unlink. Never merges; a kept entry stays marked.
+  // Tries the delete of a superseded generation again. The entry goes only
+  // while the page still holds exactly the text the superseding save published
+  // (checked at the unlink). If the page holds anything else (sync put an older
+  // page back, another writer replaced it), the mark is dropped and nothing is
+  // deleted: the next replay merges the entry as for any kept edit (0156). A
+  // page that can't be read now leaves the mark and the entry alone.
   Future<void> _retireSuperseded(RecoveryStore rec, RecoveryEntry e) async {
     try {
-      final loc = _locOfFolder(e.folder);
-      if (loc == null || _isLocked(loc)) return;
+      final published = _superseded[e.gen];
+      // Where the page is listed now (a move doesn't strand it), else the entry's folder.
+      final loc = _loc[e.pageId] ?? _locOfFolder(e.folder);
+      if (published == null || loc == null || _isLocked(loc)) return;
       final path = _storeOf(loc).pathFor(e.pageId);
       final read = await _read(path);
-      if (read is! StoredBytes) return;
-      final text = read.text;
-      if (readPage(text).id != e.pageId) return;
-      await _deleteEntry(rec, e, _pageHolds(path, text));
+      if (read is StoredBytes && read.text == published) {
+        await _deleteEntry(rec, e, _pageHolds(path, published));
+      } else if (read is StoredBytes || read is StoredMissing) {
+        _superseded.remove(e.gen);
+      }
     } on Object catch (ex) {
       debugPrint('Retiring a superseded kept generation failed: $ex');
     }
@@ -18512,6 +18520,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         onTimeout: () {},
       );
       _exitLandedLeft = rec.landedEntries.isNotEmpty;
+    }
+    // Superseded entries (a kept retirement, 0137) get the same bounded, guarded
+    // try; those still present are merged again at the next start, so the quit
+    // notice warns like it does for a landed entry that is left.
+    if (rec != null && _superseded.isNotEmpty) {
+      await Future(() async {
+        for (final e in [...rec.indexEntries]) {
+          if (_superseded.containsKey(e.gen)) await _retireSuperseded(rec, e);
+        }
+      }).timeout(const Duration(seconds: 3), onTimeout: () {});
+      if (rec.indexEntries.any((e) => _superseded.containsKey(e.gen))) _exitLandedLeft = true;
     }
     return true;
   }

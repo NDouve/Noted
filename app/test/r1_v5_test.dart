@@ -741,6 +741,81 @@ void main() {
       expect(textOf(w.pageFile(id)), contains(x), reason: 'a restart merges the entry again (P6)');
     });
 
+    test('sync puts the pre-edit page back while the entry is superseded: the entry is not deleted, X stays recoverable', () async {
+      final (nb, id, x) = await keptEdit();
+      final before = textOf(w.pageFile(id)); // the page as it was before the edit
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      expect(textOf(w.pageFile(id)), contains(x));
+      expect(nb.supersededCountForTest, 1);
+      await nb.createPage(); // leave the page
+      w.pageFile(id).writeAsStringSync(before); // sync restores the pre-edit page
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.recoverNowForTest();
+      final inPage = textOf(w.pageFile(id)).contains(x);
+      final inEntry = w.recFiles().any((f) => textOf(f).contains(x));
+      expect(inPage || inEntry, isTrue, reason: 'X was not lost');
+      expect(nb.supersededCountForTest, 0, reason: 'the mark is dropped: normal replay takes over');
+      await nb.recoverNowForTest();
+      expect(textOf(w.pageFile(id)), contains(x), reason: 'replayed into the restored page');
+    });
+
+    test('quit: a superseded entry still there after the guarded retry makes the notice warn', () async {
+      final (nb, _, _) = await deletedAfterKeptRetire();
+      expect(await nb.prepareToExit(), isTrue);
+      expect(w.recFiles(), hasLength(1), reason: 'the delete still fails');
+      expect(nb.landedEntryLeft, isTrue, reason: 'it would be merged again at the next start');
+    });
+
+    test('quit: a superseded entry is retried through the guarded delete and retired when the failure has cleared', () async {
+      final (nb, _, _) = await deletedAfterKeptRetire();
+      nb.recoveryStoreForTest!.hook = null;
+      expect(await nb.prepareToExit(), isTrue);
+      expect(w.recFiles(), isEmpty, reason: 'retired at the quit');
+      expect(nb.landedEntryLeft, isFalse);
+    });
+
+    test('superseded, then two more saves, then the failure clears: the entry is retired against the latest saved text', () async {
+      final (nb, id, x) = await keptEdit();
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      for (var i = 0; i < 2; i++) {
+        nb.current!.createBoxAt(Bounds(100.0 + 90 * i, 200, 0, 0));
+        await nb.flush();
+        expect(w.recFiles(), hasLength(1), reason: 'save ${i + 1}: still kept');
+      }
+      expect(nb.supersededCountForTest, 1);
+      await nb.createPage();
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.recoverNowForTest();
+      expect(w.recFiles(), isEmpty, reason: 'the page held the latest recorded text');
+      expect(textOf(w.pageFile(id)), contains(x));
+    });
+
+    test('a superseded entry is retired where the page is listed now, after a move', () async {
+      final (nb, id, x) = await keptEdit();
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      await nb.createPage();
+      await nb.moveToFolder(id, w.other.path);
+      expect(w.pageFile(id).existsSync(), isFalse);
+      expect(w.pageFile(id, w.other).existsSync(), isTrue);
+      nb.recoveryStoreForTest!.hook = null;
+      // A move rewrites the page, so its bytes are not the published ones: the mark is
+      // dropped (nothing deleted) and replay settles the entry in the moved page.
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      expect(nb.supersededCountForTest, 0);
+      expect(w.recFiles(), isEmpty, reason: 'read where the page is now; replayed into it, then retired');
+      expect(textOf(w.pageFile(id, w.other)), contains(x));
+    });
+
     test('no recovery lock at the delete: the entry stays and is not marked landed', () async {
       final lock = _LostLock(File('${w.root.path}/app/recovery.lock'))..acquireSync(tries: 1);
       addTearDown(lock.releaseForTest);

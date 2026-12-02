@@ -383,7 +383,6 @@ void main() {
     test('a read error is not treated as a missing file', () async {
       final (id, mine) = await editedPage();
       File(pathOf(id)).deleteSync();
-      await nb.checkFile(pathOf(id));
       Directory(pathOf(id)).createSync(); // present, but can't be read as a file
       final writes = counting.saves;
       await nb.flush();
@@ -397,7 +396,6 @@ void main() {
       final (id, mine) = await editedPage();
       final original = File(pathOf(id)).readAsStringSync();
       File(pathOf(id)).deleteSync();
-      await nb.checkFile(pathOf(id));
       Directory(pathOf(id)).createSync();
       await nb.flush();
       expect(nb.readOnlyReason, isNotNull);
@@ -440,7 +438,6 @@ void main() {
     test('a file that is really absent is written', () async {
       final (id, mine) = await editedPage();
       File(pathOf(id)).deleteSync();
-      await nb.checkFile(pathOf(id));
       await nb.checkFile(pathOf(id));
       await nb.flush();
       expect(nb.readOnlyReason, isNull);
@@ -518,7 +515,6 @@ void main() {
       await nb.flush();
       expect(nb.readOnlyReason, isNotNull);
       File(pathOf(id)).deleteSync();
-      await nb.checkFile(pathOf(id));
       await nb.checkFile(pathOf(id));
       expect(nb.readOnlyReason, isNull);
       await nb.flush();
