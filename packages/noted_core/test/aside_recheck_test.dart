@@ -12,6 +12,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 import 'support/coordination_support.dart';
 import 'support/page_save.dart';
 
@@ -37,6 +38,13 @@ class _StatFile implements File {
 
   @override
   Future<Uint8List> readAsBytes() => _f.readAsBytes();
+
+  @override
+  Uint8List readAsBytesSync() => _f.readAsBytesSync();
+
+  @override
+  RandomAccessFile openSync({FileMode mode = FileMode.read}) =>
+      _f.openSync(mode: mode);
 
   @override
   Future<int> length() => _f.length();
@@ -588,6 +596,138 @@ void suite() {
         expect(names(), isEmpty);
       },
     );
+  });
+
+  group('the final full-content read (equal length, time put back)', () {
+    // Rewrites [path] with other bytes of the same length and puts the
+    // modified time back: only a read of the content can see it.
+    Future<void> Function(String) sneak(List<int> bytes) {
+      DateTime? time;
+      return (path) async {
+        final f = File(path);
+        time ??= f.lastModifiedSync();
+        f.writeAsBytesSync(bytes);
+        f.setLastModifiedSync(time!);
+      };
+    }
+
+    List<List<int>> allBytes() => [
+      for (final f in dir.listSync().whereType<File>()) f.readAsBytesSync(),
+    ];
+
+    test('replace by bytes: kept as -recovered-', () async {
+      seed();
+      final r = await replaceIfUnchanged(
+        tmpFile(),
+        p('a.bin'),
+        [1, 2, 3],
+        afterFinalRead: sneak([9, 9, 9]),
+      );
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(r.keptPath, contains('-recovered-'));
+      expect(File(r.keptPath!).readAsBytesSync(), [9, 9, 9]);
+    });
+
+    test('replace by identity: kept as -recovered-', () async {
+      seed();
+      final r = await replaceIfUnchanged(
+        tmpFile(),
+        p('a.bin'),
+        null,
+        identity: ContentIdentity.ofBytes([1, 2, 3]),
+        afterFinalRead: sneak([9, 9, 9]),
+      );
+      expect(File(r.keptPath!).readAsBytesSync(), [9, 9, 9]);
+    });
+
+    for (final byIdentity in [false, true]) {
+      test('delete by ${byIdentity ? 'identity' : 'bytes'}: put back', () async {
+        seed();
+        final r = await deleteFileIfMatches(
+          p('a.bin'),
+          bytes: byIdentity ? null : [1, 2, 3],
+          identity: byIdentity ? ContentIdentity.ofBytes([1, 2, 3]) : null,
+          afterFinalRead: sneak([9, 9, 9]),
+        );
+        expect(r.deleted, isFalse);
+        expect(allBytes(), [
+          [9, 9, 9],
+        ]);
+      });
+    }
+
+    test('a lock held for one try only is redone: deleted, no -recovered-', () async {
+      seed();
+      RandomAccessFile? hold;
+      var calls = 0;
+      final r = await deleteFileIfMatches(
+        p('a.bin'),
+        bytes: [1, 2, 3],
+        afterFinalRead: (path) async {
+          if (++calls > 1) return;
+          hold = File(path).openSync()..lockSync(FileLock.exclusive);
+          Timer(const Duration(milliseconds: 40), () {
+            hold!.closeSync();
+            hold = null;
+          });
+        },
+      );
+      hold?.closeSync();
+      expect(calls, greaterThan(1));
+      expect(r.deleted, isTrue);
+      expect(names(), isEmpty);
+    }, skip: Platform.isWindows ? false : 'needs a read that fails (lock, Windows)');
+
+    test('a lock held for every try: kept, never deleted', () async {
+      seed();
+      RandomAccessFile? hold;
+      DeleteResult? r;
+      Object? error;
+      try {
+        r = await deleteFileIfMatches(
+          p('a.bin'),
+          bytes: [1, 2, 3],
+          afterFinalRead: (path) async {
+            hold ??= File(path).openSync()..lockSync(FileLock.exclusive);
+          },
+        );
+      } on Object catch (e) {
+        error = e;
+      }
+      hold?.closeSync();
+      expect(r?.deleted ?? false, isFalse, reason: '$error');
+      expect(allBytes(), [
+        [1, 2, 3],
+      ]);
+    }, skip: Platform.isWindows ? false : 'needs a read that fails (lock, Windows)');
+
+    test('truncated after the read: kept', () async {
+      seed();
+      final r = await deleteFileIfMatches(
+        p('a.bin'),
+        identity: ContentIdentity.ofBytes([1, 2, 3]),
+        afterFinalRead: (path) async => File(path).writeAsBytesSync([1]),
+      );
+      expect(r.deleted, isFalse);
+      expect(allBytes(), [
+        [1],
+      ]);
+    });
+
+    test('a drop that is not downloaded at the final read: kept', () async {
+      seed();
+      addTearDown(() => debugDatalessPaths = null);
+      final r = await deleteFileIfMatches(
+        p('a.bin'),
+        bytes: [1, 2, 3],
+        afterFinalRead: (path) async => debugMarkDataless(path),
+      );
+      expect(r.deleted, isFalse);
+      debugDatalessPaths = null;
+      expect(allBytes(), [
+        [1, 2, 3],
+      ]);
+    });
   });
 
   group('PageStore', () {
