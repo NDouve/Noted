@@ -187,4 +187,31 @@ void main() {
     expect(decodeNoteBlocksFile(utf8.encode('not json')), isNull);
     expect(decodeNoteBlocksFile([0xFF, 0xFE]), isNull);
   });
+
+  group('splitNoteTable', () {
+    Map<String, Object?> md(int cols, int rows) => markdownToNoteBlocks(
+      [
+        '| ${[for (var c = 0; c < cols; c++) 'h$c'].join(' | ')} |',
+        '|${'---|' * cols}',
+        for (var r = 1; r < rows; r++) '| ${[for (var c = 0; c < cols; c++) 'r${r}c$c'].join(' | ')} |',
+      ].join('\n'),
+    ).single;
+
+    test('2,000 cells stay one table; 2,001 or more are cut', () {
+      expect(splitNoteTable(md(50, 40)), hasLength(1));
+      expect(splitNoteTable(md(50, 41)).map(noteBlockCells), everyElement(lessThanOrEqualTo(2000)));
+      expect(splitNoteTable(md(50, 41)), hasLength(2));
+    });
+
+    test('a row wider than the limit gets a table of its own with the header', () {
+      final parts = splitNoteTable(md(5, 4), maxCells: 8);
+      expect(parts, hasLength(3));
+      expect(parts.map(noteBlockCells), everyElement(10));
+    });
+
+    test('other blocks are returned as they are', () {
+      final p = markdownToNoteBlocks('x').single;
+      expect(splitNoteTable(p).single, same(p));
+    });
+  });
 }
