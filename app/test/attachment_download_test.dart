@@ -473,6 +473,32 @@ void main() {
           await within(nb.listTemplates(TemplateKind.page, binderPath: binder.path));
         });
 
+        test('a publish that fails after writing keeps a copy whose original was replaced, and names it', () async {
+          nb.templatePublishedHook = (path) async {
+            final src = File('${srcAssets().path}$sep$name');
+            final stamp = src.lastModifiedSync();
+            src.writeAsBytesSync([for (final b in good) b ^ 0xff]); // the original is damaged
+            src.setLastModifiedSync(stamp);
+            throw FileSystemException('the folder went away', path);
+          };
+          await expectLater(
+            within(modes[mode]!.save()),
+            throwsA(
+              isA<NotebookException>().having(
+                (e) => e.message,
+                'message',
+                allOf(contains('the original of "$name" changed'), contains('the copy in')),
+              ),
+            ),
+          );
+          nb.templatePublishedHook = null;
+          expect(templateFiles(modes[mode]!.dir()), isEmpty, reason: 'the template file was rolled back');
+          final kept = files(modes[mode]!.dir()).where((f) => f.endsWith(name)).toList();
+          expect(kept, hasLength(1), reason: 'the only good copy is kept');
+          expect(File(kept.single).readAsBytesSync(), good);
+          expect(files(modes[mode]!.dir()).where((f) => f.endsWith(name2)), isEmpty, reason: 'the other copy went');
+        });
+
         test('the rollback refuses when the template changed since it was written', () async {
           nb.templatePublishedHook = (path) async {
             File(path).writeAsStringSync('{"changed": true}');

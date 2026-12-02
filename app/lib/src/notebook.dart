@@ -8492,9 +8492,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         if (await ContentIdentity.ofFile(file.path) == written) {
           final item = TemplateItem(template, file.path, binder, written, binderId: snap.id);
           if (turnHeld) {
-            assetsKept = await _deleteTemplateNow(item, snap);
+            assetsKept = await _deleteTemplateNow(item, snap, rollback: true);
           } else {
-            assetsKept = await _templateTurn(() => _deleteTemplateNow(item, snap));
+            assetsKept = await _templateTurn(() => _deleteTemplateNow(item, snap, rollback: true));
           }
         }
       }
@@ -8677,7 +8677,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   // Returns whether any of the template's assets were kept (shared with a copy that
   // survives, changed, or the binder changed).
-  Future<bool> _deleteTemplateNow(TemplateItem item, _TemplateSnap snap) async {
+  // With [rollback] (a failed save undoing itself) the assets are not cleaned by
+  // their own identities: only the shared check runs, and the caller removes the
+  // copies it made through [removeCreated], which looks at each source first.
+  Future<bool> _deleteTemplateNow(TemplateItem item, _TemplateSnap snap, {bool rollback = false}) async {
     final binder = item.binderPath;
     final dir = _templatesDirFor(binder);
     try {
@@ -8686,6 +8689,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         throw const NotebookException('The template changed since it was listed; it was not deleted.');
       }
       try {
+        if (rollback) {
+          final id = item.template.id;
+          if (!_plainName.hasMatch(id) || !_mayTouch(dir.path)) return true;
+          if (await _templateAssetsShared(dir, id, <String, String>{})) {
+            _templateNotice(_assetsKeptShared);
+            return true;
+          }
+          return false;
+        }
         return await _cleanTemplateAssets(dir, item, binder, snap);
       } on NotebookException {
         // The file is gone and the picker drops it; what is left stays.
