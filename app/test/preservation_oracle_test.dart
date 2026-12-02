@@ -6,13 +6,46 @@
 // was read and found is preserved. Unreadable, truncated and wrong-generation
 // content is never proof of preservation.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/preservation.dart';
+
+/// A file whose reads throw "this process is gone" unless the zone is exempt,
+/// as the reload harness's IO override does for a killed life.
+base class _Real extends IOOverrides {}
+
+T _real<T>(T Function() body) => IOOverrides.runWithIOOverrides(body, _Real());
+
+class _GoneFile implements File {
+  _GoneFile(this.path);
+
+  @override
+  final String path;
+
+  @override
+  Uri get uri => Uri.file(path);
+
+  @override
+  Directory get parent => Directory(path).parent;
+
+  @override
+  Uint8List readAsBytesSync() {
+    if (Zone.current[#exempt] != true) throw FileSystemException('this process is gone', path);
+    return _real(() => File(path).readAsBytesSync());
+  }
+
+  @override
+  bool existsSync() => _real(() => File(path).existsSync());
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('${invocation.memberName}');
+}
 
 void main() {
   late Directory dir;
@@ -107,6 +140,22 @@ void main() {
     test('a temp of another file is not a holder', () {
       File('${dir.path}/.q.canvas.noted-version-0001.tmp').writeAsBytesSync(bytes);
       expect(channel.tempHolds(page(), bytes).state, Preservation.notPreserved);
+    });
+
+    test('the platform read of a present temp is preserved while the app zone is gated', () {
+      temp('0011').writeAsBytesSync(bytes);
+      // A zone where every file read of the app throws, as after a kill.
+      final h = IOOverrides.runZoned(() => channel.tempHoldsAsPlatform(page(), bytes), createFile: (path) => _GoneFile(path));
+      expect(h.state, Preservation.preserved);
+      // Without the exemption the same read is unknown (the gate is real).
+      final gated = IOOverrides.runZoned(() => channel.tempHolds(page(), bytes, attempts: 1), createFile: (path) => _GoneFile(path));
+      expect(gated.state, Preservation.unknown);
+    });
+
+    test('a temp unreadable for the platform itself is still unknown', () {
+      Directory(temp('0001').path).createSync();
+      final h = channel.tempHoldsAsPlatform(page(), bytes, attempts: 1);
+      expect(h.state, Preservation.unknown);
     });
 
     test('a resolve with an unknown temp is a violation naming why', () async {

@@ -131,6 +131,13 @@ class FakeCloudFolderChannel implements CloudFolderChannel {
   /// The resolves made while no version temp held the version's bytes.
   final List<String> resolveViolations = [];
 
+  /// [tempHolds] as the platform makes it: the platform is not the app's
+  /// process, so a harness that kills the app (its IO override throws "this
+  /// process is gone" in the dead life's zone) does not gate this read. Only the
+  /// read path is exempt; the tri-state rule is the same.
+  Held tempHoldsAsPlatform(String path, List<int> bytes, {int attempts = 20}) =>
+      runZoned(() => tempHolds(path, bytes, attempts: attempts), zoneValues: {#exempt: true});
+
   /// Whether a version temp of [path] holds [bytes]: preserved when one does.
   /// A temp that can not be read, a truncated one or a folder that can not be
   /// listed is unknown, never proof that the bytes are held: the resolve is a
@@ -356,7 +363,7 @@ class FakeCloudFolderChannel implements CloudFolderChannel {
         for (final v in unresolvedOf(rpath)) {
           if (_matches(v, id)) {
             if (tempHeldAtResolve) {
-              final held = tempHolds(rpath, v.bytes);
+              final held = tempHoldsAsPlatform(rpath, v.bytes);
               if (!held.isPreserved) resolveViolations.add('$rpath $id (${held.state.name}: ${held.why})');
             }
             onResolve?.call(rpath, id);
