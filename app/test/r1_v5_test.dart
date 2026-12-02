@@ -5,11 +5,13 @@
 // R-1 v5: failed saves never lose edits (runs/designs/2026-11-05-r1-v5.md).
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_lock.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted/src/save_trouble.dart';
 import 'package:noted_core/noted_core.dart';
@@ -537,7 +539,7 @@ void main() {
 
   group('entries that landed but could not be deleted', () {
     test(
-      'open and replay delete them and merge nothing; quit retries the delete',
+      'a retirement the page justified that fails marks nothing landed; the next landed save retires it',
       () async {
         final nb = w.make();
         final id = await w.editedPage(nb);
@@ -552,16 +554,19 @@ void main() {
         await nb.retrySave();
         expect(readPage(w.pageFile(id).readAsStringSync()).nodes, hasLength(1));
         expect(w.recFiles(), hasLength(1));
-        expect(nb.recoveryStoreForTest!.landedEntries, hasLength(1));
-        // The user deletes the box and saves.
+        // The page justified this delete, so the entry is not marked landed (a
+        // landed entry is deleted later with no page check): it waits for the
+        // next landed save.
+        expect(nb.recoveryStoreForTest!.landedEntries, isEmpty);
+        // The user deletes the box and saves; the delete works now.
+        nb.recoveryStoreForTest!.hook = null;
         nb.current!.delete(box);
         await nb.flush();
         expect(readPage(w.pageFile(id).readAsStringSync()).nodes, isEmpty);
-        // Quitting retries the delete; it fails again, and the notice will say so.
+        expect(w.recFiles(), isEmpty, reason: 'the next landed save retired it');
         expect(await nb.prepareToExit(), isTrue);
-        expect(nb.landedEntryLeft, isTrue);
-        // Leaving and coming back: the entry is deleted, not merged.
-        nb.recoveryStoreForTest!.hook = null;
+        expect(nb.landedEntryLeft, isFalse);
+        // Leaving and coming back: the box did not come back.
         final other = await nb.createPage();
         await nb.open(id);
         expect(
@@ -574,6 +579,107 @@ void main() {
         expect(other, isNot(id));
       },
     );
+  });
+
+  group('P5 a retirement the saved page justifies is checked again at the unlink', () {
+    // An edit that failed to save is kept; the page lands on Retry. Returns the
+    // notebook, the page and the box that only the entry (and the page) hold.
+    Future<(Notebook, String, String)> keptEdit() async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      final box = nb.current!.page.nodes.single.id;
+      final store = w.storeFor(w.pages)..failWith = accessDenied();
+      await nb.flush();
+      store.failWith = null;
+      expect(w.recFiles(), hasLength(1));
+      return (nb, id, box);
+    }
+
+    String textOf(File f) => f.existsSync() ? utf8.decode(f.readAsBytesSync(), allowMalformed: true) : '';
+
+    void rewriteInPlace(File f) {
+      final stamp = f.lastModifiedSync();
+      f.writeAsStringSync(f.readAsStringSync().replaceFirst('"x":40', '"x":41'));
+      f.setLastModifiedSync(stamp);
+    }
+
+    // The edits are in the page, or still in an entry: after every restart.
+    Future<void> restartsKeepEdits(Notebook first, String id, String box, {bool pageReadable = true}) async {
+      var nb = first;
+      for (var i = 0; i < 3; i++) {
+        w.crash(nb);
+        nb = w.make();
+        await nb.load();
+        await nb.checkFolders();
+        final inPage = textOf(w.pageFile(id)).contains(box);
+        final inEntry = w.recFiles().any((f) => textOf(f).contains(box));
+        expect(inPage || inEntry, isTrue, reason: 'restart ${i + 1}: the box $box is recoverable');
+      }
+      if (pageReadable) expect(textOf(w.pageFile(id)), contains(box), reason: 'and in the page after three restarts');
+    }
+
+    final changes = <String, void Function(File)>{
+      'rewritten in place, same length, time put back': rewriteInPlace,
+      'replaced by another writer with a longer page': (f) => f.writeAsStringSync('${f.readAsStringSync()}\n'),
+      'missing': (f) => f.deleteSync(),
+      'truncated': (f) => f.writeAsStringSync('{ "nodes": ['),
+      'not UTF-8': (f) => f.writeAsBytesSync([0xff, 0xfe, 0x00]),
+    };
+    for (final c in changes.entries) {
+      test('${c.key} after the read-back: the entry stays, nothing is marked landed', () async {
+        final (nb, id, box) = await keptEdit();
+        final entryBytes = w.recFiles().single.readAsBytesSync();
+        var changed = 0;
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete' && changed++ == 0) c.value(w.pageFile(id));
+        };
+        await nb.retrySave();
+        expect(changed, greaterThan(0), reason: 'the hook ran');
+        expect(w.recFiles(), hasLength(1), reason: 'the entry was not deleted');
+        expect(w.recFiles().single.readAsBytesSync(), entryBytes);
+        expect(nb.recoveryStoreForTest!.landedEntries, isEmpty, reason: 'a kept delete marks nothing landed');
+        nb.recoveryStoreForTest!.hook = null;
+        await restartsKeepEdits(nb, id, box, pageReadable: !c.key.startsWith('truncated') && !c.key.startsWith('not UTF'));
+      });
+    }
+
+    test('the delete that failed is tried at the next landed save, not marked landed', () async {
+      final (nb, id, box) = await keptEdit();
+      var changed = false;
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete' && !changed) {
+          changed = true;
+          rewriteInPlace(w.pageFile(id));
+        }
+      };
+      await nb.retrySave();
+      expect(w.recFiles(), hasLength(1));
+      nb.recoveryStoreForTest!.hook = null;
+      nb.current!.createBoxAt(const Bounds(90, 90, 0, 0));
+      await nb.flush();
+      await nb.flush();
+      expect(w.recFiles(), isEmpty, reason: 'the next landed save retired it');
+      expect(w.pageFile(id).readAsStringSync(), contains(box));
+    });
+
+    test('no recovery lock at the delete: the entry stays and is not marked landed', () async {
+      final lock = _LostLock(File('${w.root.path}/app/recovery.lock'))..acquireSync(tries: 1);
+      addTearDown(lock.releaseForTest);
+      final nb = w.make(lock: lock);
+      final id = await w.editedPage(nb);
+      final box = nb.current!.page.nodes.single.id;
+      final store = w.storeFor(w.pages)..failWith = accessDenied();
+      await nb.flush();
+      store.failWith = null;
+      expect(w.recFiles(), hasLength(1));
+      lock.lost = true;
+      await nb.retrySave();
+      lock.lost = false;
+      expect(readPage(w.pageFile(id).readAsStringSync()).nodes, hasLength(1), reason: 'the page landed');
+      expect(w.recFiles(), hasLength(1), reason: 'no lock: nothing deleted');
+      expect(nb.recoveryStoreForTest!.landedEntries, isEmpty, reason: 'and not marked landed');
+      await restartsKeepEdits(nb, id, box);
+    });
   });
 
   group('a preview that cannot land', () {
@@ -920,4 +1026,17 @@ void main() {
       expect(w.recFiles(), hasLength(1));
     });
   });
+}
+
+/// A lock that can be lost on demand: [lost] makes it report the folder as unusable.
+class _LostLock extends RecoveryLock {
+  _LostLock(super.file);
+
+  bool lost = false;
+
+  @override
+  bool check() => !lost && super.check();
+
+  @override
+  bool ensure() => !lost && super.ensure();
 }

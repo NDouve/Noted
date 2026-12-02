@@ -1654,7 +1654,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // keeps failing, a write that threw), by generation: the text published and
   // the file it was merged against. A retry settles these without merging
   // again. Memory only; cleared with the entry.
-  final Map<String, ({String out, NotedPage? theirs})> _landedText = {};
+  final Map<String, ({String out, NotedPage? theirs, String? copyPath})> _landedText = {};
 
   // Conflict copies a merge consumed, kept as recovery entries until a later
   // read of the page file holds them (_recheckConsumedCopy), by generation.
@@ -11515,7 +11515,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             for (final en in session.own.entries)
               if (en.value <= upTo) en.key,
           ];
-          await _deleteGens(rec, gens, session);
+          await _deleteGens(rec, gens, session, pageHolds: _pageHolds(st.pathFor(saved.id), back));
           await _landKeptAssets(rec);
         }
       } on Object catch (e) {
@@ -11532,20 +11532,38 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   // Deletes the entries holding generations [gens] (of [session], if given),
   // by exact generation. Ones that can't be deleted are marked landed.
-  Future<void> _deleteGens(RecoveryStore rec, Iterable<String> gens, SaveSession? session) async {
+  //
+  // With [pageHolds] the page justifies the delete (the file was read back as
+  // published), and it is checked again synchronously at each unlink. In that
+  // mode nothing is marked landed (a landed entry is deleted later with no page
+  // check), and a generation leaves [session]'s own set only once it is deleted
+  // or gone: a kept one (refused, a throw, no lock) waits for the next landed
+  // save. With no lock the generations are therefore not marked landed, so a
+  // page reopened before the lock returns opens as a preview and replays them.
+  Future<void> _deleteGens(RecoveryStore rec, Iterable<String> gens, SaveSession? session, {bool Function()? pageHolds}) async {
+    final justified = pageHolds != null;
     final entries = [
       for (final g in gens)
         for (final e in rec.indexEntries)
           if (e.gen == g) e,
     ];
+    // Page-justified: a generation with no entry is already gone.
+    if (justified) {
+      for (final g in gens) {
+        if (!entries.any((e) => e.gen == g)) session?.own.remove(g);
+      }
+    }
     if (entries.isNotEmpty && _lockProblem() != null) {
       // Without the lock nothing is deleted (a handle that is lost is taken
-      // again first, build note 4); the generations wait, marked landed.
-      for (final e in entries) {
-        rec.markLanded(e.gen);
-      }
-      for (final g in gens) {
-        session?.own.remove(g);
+      // again first, build note 4); the generations wait, marked landed unless
+      // the page justified the delete (then they simply stay).
+      if (!justified) {
+        for (final e in entries) {
+          rec.markLanded(e.gen);
+        }
+        for (final g in gens) {
+          session?.own.remove(g);
+        }
       }
       return;
     }
@@ -11553,23 +11571,33 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       await rec.transaction((tx) async {
         for (final e in entries) {
           try {
+            if (pageHolds != null) rec.guardRetire(e.gen, pageHolds);
             await tx.delete(e);
           } on Object catch (ex) {
             debugPrint('Deleting a kept generation failed: $ex');
-            rec.markLanded(e.gen);
+            if (!justified) rec.markLanded(e.gen);
+          } finally {
+            if (pageHolds != null) {
+              final o = rec.takeRetire(e.gen);
+              if (o == RetireOutcome.deleted || o == RetireOutcome.gone || o == RetireOutcome.newer) session?.own.remove(e.gen);
+            }
           }
-          session?.own.remove(e.gen);
+          if (!justified) session?.own.remove(e.gen);
         }
       });
     } on Object catch (ex) {
       debugPrint('Deleting kept generations failed: $ex');
-      for (final e in entries) {
-        rec.markLanded(e.gen);
-        session?.own.remove(e.gen);
+      if (!justified) {
+        for (final e in entries) {
+          rec.markLanded(e.gen);
+          session?.own.remove(e.gen);
+        }
       }
     }
-    for (final g in gens) {
-      session?.own.remove(g);
+    if (!justified) {
+      for (final g in gens) {
+        session?.own.remove(g);
+      }
     }
   }
 
@@ -11735,20 +11763,79 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   // Deletes the entry of a replay that landed, by its exact generation; one
   // that can't be deleted is marked landed (deleted later, never merged).
-  Future<void> _deleteEntry(RecoveryStore rec, RecoveryEntry e) async {
-    _landedText.remove(e.gen);
-    _dropConsumed(e.gen);
-    if (_lockProblem() != null) {
-      rec.markLanded(e.gen);
-      return;
+  //
+  // With [stillHeld] the delete is justified by the page (or a copy of it): the
+  // entry is removed only if that check, run synchronously right before the
+  // unlink, still passes. Then the result is false when the entry is kept, and
+  // nothing is marked landed or forgotten: with no lock (a page reopened before
+  // the lock returns opens as a preview and replays, settling from
+  // [_landedText], instead of opening editable), on a throw, or when refused.
+  Future<bool> _deleteEntry(RecoveryStore rec, RecoveryEntry e, [bool Function()? stillHeld]) async {
+    final guarded = stillHeld != null;
+    if (!guarded) {
+      _landedText.remove(e.gen);
+      _dropConsumed(e.gen);
     }
+    if (_lockProblem() != null) {
+      if (!guarded) rec.markLanded(e.gen);
+      return !guarded;
+    }
+    RetireOutcome? outcome;
     try {
+      if (stillHeld != null) rec.guardRetire(e.gen, stillHeld);
       await rec.transaction((tx) => tx.delete(e));
     } on Object catch (ex) {
       debugPrint('Deleting a replayed recovery entry failed: $ex');
-      rec.markLanded(e.gen);
+      if (!guarded) rec.markLanded(e.gen);
+    } finally {
+      // Only a guarded call takes: it must not end another caller's guard.
+      if (guarded) outcome = rec.takeRetire(e.gen);
     }
+    if (!guarded) return true;
+    if (outcome != RetireOutcome.deleted && outcome != RetireOutcome.gone && outcome != RetireOutcome.newer) return false;
+    _landedText.remove(e.gen);
+    _dropConsumed(e.gen);
+    return true;
   }
+
+  // An entry kept because the page could not be shown to hold its edits right
+  // before the delete: not settled yet, tried again by the backoff (0156).
+  Never _retireKept(String label) {
+    if (!_disposed) _backoff.schedule();
+    throw _ReplayFailure(
+      'the edits kept for $label were saved, but the page could not be checked just now; they are kept',
+      detail: 'the page changed, or could not be read, between its check and the delete of the entry',
+      transient: true,
+    );
+  }
+
+  // A synchronous check that the page file at [path] holds exactly [text], for
+  // a delete that relies on it. The read is the stored-read funnel between two
+  // stamps; anything but the bytes (a placeholder, a stub, a failed or changed
+  // read) is not held. A check never deletes anything itself.
+  bool Function() _pageHolds(String path, String text) => () {
+    try {
+      if (_isPlaceholder(path)) return false;
+      if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return false;
+      final before = fileStamp(path);
+      final read = _readSync(path);
+      final after = fileStamp(path);
+      if (before == null || before != after || read is! StoredBytes) return false;
+      return read.text == text;
+    } on Object {
+      return false;
+    }
+  };
+
+  // The same for a page that is gone: no file and no stub, the folder there.
+  bool Function() _pageGone(String path, String folder) => () {
+    try {
+      if (_isPlaceholder(path)) return false;
+      return _readSync(path) is StoredMissing && Directory(folder).existsSync();
+    } on Object {
+      return false;
+    }
+  };
 
   // Consumed conflict copies (R-1 of the 2026-11-16 data-integrity audit) --------
   //
@@ -11919,8 +12006,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // A page still listed may be a sync client's replace in flight. Listed
       // nowhere: the deleting writer's decision stands.
       if (_loc[id] != null) return false;
-      m.failed = false;
-      await _deleteEntry(rec, e);
+      // Still no file and no stub right before the delete, or the entry stays.
+      if (!await _deleteEntry(rec, e, _pageGone(path, st.directory.path))) {
+        m.failed = false;
+        _retireKept(_titleOrUntitled(e.page.meta.title));
+      }
       return true;
     }
     NotedPage? disk;
@@ -11951,8 +12041,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
     final missing = consumedCopyHeld(disk, redo, topOfChain: _topOfChain(at, disk));
     if (missing == null) {
-      m.failed = false;
-      await _deleteEntry(rec, e);
+      // The page must still hold what this read accepted at the unlink.
+      if (!await _deleteEntry(rec, e, _pageHolds(path, text))) {
+        m.failed = false;
+        _retireKept(_titleOrUntitled(e.page.meta.title));
+      }
       return true;
     }
     debugPrint('Page $id no longer holds its merged copy ($missing): merging it again');
@@ -12390,7 +12483,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // The page has landed (the publish only succeeds over exactly what was
         // merged against). Kept in memory from here, before anything is read
         // back, so a retry settles instead of merging again.
-        _landedText[e.gen] = (out: out, theirs: theirs);
+        _landedText[e.gen] = (out: out, theirs: theirs, copyPath: null);
         await syncHook?.call('recover-published', path);
         return _settleLanded(rec, e, loc, st, path, base, mine, theirs, merged, out, label);
       }
@@ -12422,7 +12515,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           : verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: result);
       if (why != null) throw _ReplayFailure(_notAllKept(label), detail: why);
       await _applyClosed(readPage(back), loc, _key(path), path);
-      await _deleteEntry(rec, e);
+      // Nothing was written, so the page is the whole justification: it must
+      // still hold what was read back at the unlink. Kept: tried again.
+      if (!await _deleteEntry(rec, e, _pageHolds(path, back))) _retireKept(label);
       return true;
     }
     throw _ReplayFailure(
@@ -12524,8 +12619,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (unreadable != null || now == null) {
         // 3a: the merged page is published beside the file; the file is listed
         // as a page that can't be opened, like any file that turns unreadable.
-        final copy = await _publishConflictCopy(st, merged);
+        // A copy published by an earlier pass that still holds the merged page
+        // is the one kept, not a second one.
+        final mergedText = writePage(merged);
+        final earlier = _landedText[e.gen]?.copyPath;
+        final String? copy;
+        if (earlier != null && _pageHolds(earlier, mergedText)()) {
+          copy = earlier;
+        } else {
+          copy = await _publishConflictCopy(st, merged);
+        }
         if (copy == null) wait("the saved page of $label can't be copied beside its file", 'copy not published');
+        final kept = _landedText[e.gen];
+        if (kept != null) _landedText[e.gen] = (out: kept.out, theirs: kept.theirs, copyPath: copy);
         final name = copy.split(RegExp(r'[\\/]')).last;
         final notice = 'The edits kept for $label were saved, but the page was then changed and can no longer '
             'be read ($unreadable). They are kept in $name';
@@ -12535,7 +12641,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           _known[key] = back;
         }
         _landedProblems[id] = (path: path, why: notice);
-        await _deleteEntry(rec, e);
+        // The copy is what justifies the delete: it must hold the merged page
+        // at the unlink. Kept: the next pass checks this copy again.
+        if (!await _deleteEntry(rec, e, _pageHolds(copy, mergedText))) wait("the saved page of $label can't be checked just now", 'the copy beside the file could not be shown to hold the edits');
         _knownUnreadable(loc, key, path, notice);
         return true;
       }
@@ -12562,7 +12670,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         if (r.foreignBack) {
           _landedProblems[id] = (path: path, why: _landedThenChanged(label));
         }
-        await _deleteEntry(rec, e);
+        // The page read back holds the edits (or records them as lost): it must
+        // still hold those bytes at the unlink. Kept: settled again, not merged.
+        if (!await _deleteEntry(rec, e, _pageHolds(path, back!))) {
+          wait("the saved page of $label can't be checked just now", 'the page changed, or could not be read, before the entry was deleted');
+        }
         return true;
       }
       await syncHook?.call('recover-conflict-before-publish', path);

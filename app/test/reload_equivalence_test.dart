@@ -335,6 +335,14 @@
 //     at again): the probe `move:sourceReplacedBeforeRollback` fails ("the files
 //     in" the target folder).
 //
+// Row 48 is for the retirement of a recovery entry (run 2026-12-01-02, task 4,
+// P5): `recovery:replaceBeforeRetire`, a probe of its own (not in the random
+// sequences): another writer replaces the page at the entry's delete.
+//
+// 48. `stillHeld` of `_deleteEntry` always true (`_pageHolds` does not look at
+//     the page): the probe fails ("the page changed after the read-back: the
+//     entry stays"); the entry is deleted and the edit is recorded nowhere.
+//
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
 // watcher would, so a step is over when its calls return. Folder renames and
@@ -1789,7 +1797,13 @@ class _Run {
   // notebook and in a fresh one, and no entry or notice is left. The step then
   // keeps the displayed version, as the user would, so the model stays free of
   // conflicts. Null (not run) when the page has no note box without a conflict.
-  Future<String?> _recoverOverwritten(String id, String other) async {
+  //
+  // With [atRetire] (`recovery:replaceBeforeRetire`, task 4, P5) the other
+  // writer's version comes later: at the store's 'delete' of the entry, after
+  // the replay has read the page back. The delete is refused, the entry stays,
+  // and the next pass settles it (no second merge); the result is the same, and
+  // is there after three restarts.
+  Future<String?> _recoverOverwritten(String id, String other, {bool atRetire = false}) async {
     final m = model[id]!;
     // A box the model holds no conflict in (the entry's version is the one record).
     final clean = [for (final b in m.boxes.keys) if (!m.conflicts.containsKey(b)) b];
@@ -1812,13 +1826,30 @@ class _Run {
     );
     await nb.refreshRecoveryIndexForTest();
     final prev = nb.syncHook;
+    var fired = false;
     nb.syncHook = (point, path) async {
       await prev?.call(point, path);
       if (point != 'recover-published' || !path.endsWith('$id.canvas')) return;
-      final f = File(path);
-      f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).replaceNode(theirs)));
+      void overwrite() {
+        final f = File(path);
+        f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).replaceNode(theirs)));
+      }
+
+      if (!atRetire) return overwrite();
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p != 'delete' || fired) return;
+        fired = true;
+        overwrite();
+      };
     };
     try {
+      if (atRetire) {
+        await nb.recoverNowForTest();
+        nb.recoveryStoreForTest!.hook = null;
+        expect(fired, isTrue, reason: 'the other writer got its turn before the entry was deleted');
+        expect((await nb.pendingRecovery()).entries, hasLength(1), reason: 'the page changed after the read-back: the entry stays');
+        expect(nb.recoveryStoreForTest!.landedEntries, isEmpty);
+      }
       await _replayAll();
     } finally {
       nb.syncHook = prev;
@@ -1834,12 +1865,14 @@ class _Run {
     }
 
     expectBothVersions(nb, 'live');
-    _drop();
-    nb = _make();
-    _spare.add(nb);
-    await nb.load();
-    expectBothVersions(nb, 'after a restart');
-    expect((await nb.pendingRecovery()).entries, isEmpty);
+    for (var i = 1; i <= (atRetire ? 3 : 1); i++) {
+      _drop();
+      nb = _make();
+      _spare.add(nb);
+      await nb.load();
+      expectBothVersions(nb, 'after restart $i');
+      expect((await nb.pendingRecovery()).entries, isEmpty);
+    }
 
     // The user keeps the displayed version.
     await nb.open(id);
@@ -1847,7 +1880,7 @@ class _Run {
     await nb.flush();
     m.boxes[target] = (text: theirsText, bounds: m.boxes[target]!.bounds);
     await nb.open(other);
-    return 'recover:overwrittenAfterLanding';
+    return atRetire ? 'recovery:replaceBeforeRetire' : 'recover:overwrittenAfterLanding';
   }
 
   /// Waits until recovery holds no entry of a change that is waiting. The entry
@@ -7277,6 +7310,25 @@ void main() {
         run._addBox(run.model[id]!, run.nb.current!);
         await run.nb.flush();
         expect(await run._recoverOverwritten(id, other), 'recover:overwrittenAfterLanding');
+        await run.verify('after the step', fresh: true);
+        await run._opRestart();
+        await run.verify('after a restart', fresh: true);
+      } finally {
+        await run.stop();
+      }
+    });
+
+    // Row 48: the page is replaced at the entry's delete, after the read-back.
+    test('recovery:replaceBeforeRetire: the entry stays, is settled next, and both versions survive three restarts', () async {
+      final run = _Run(912);
+      try {
+        await run.start();
+        final id = run.model.keys.first;
+        final other = run.model.keys.firstWhere((i) => i != id);
+        await run.nb.open(id);
+        run._addBox(run.model[id]!, run.nb.current!);
+        await run.nb.flush();
+        expect(await run._recoverOverwritten(id, other, atRetire: true), 'recovery:replaceBeforeRetire');
         await run.verify('after the step', fresh: true);
         await run._opRestart();
         await run.verify('after a restart', fresh: true);

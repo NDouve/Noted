@@ -84,6 +84,18 @@ class _FlakyFile implements File {
   Future<File> rename(String newPath) => _f.rename(newPath);
 
   @override
+  Directory get parent => _f.parent;
+
+  @override
+  FileStat statSync() => _f.statSync();
+
+  @override
+  Uint8List readAsBytesSync() => _f.readAsBytesSync();
+
+  @override
+  RandomAccessFile openSync({FileMode mode = FileMode.read}) => _f.openSync(mode: mode);
+
+  @override
   Future<DateTime> lastModified() => _f.lastModified();
 
   @override
@@ -256,7 +268,11 @@ class _ToggleStore extends PageStore {
   Future<String> readText(String pageId) async {
     if (throwOnRead) throw const FileSystemException('injected read failure');
     final t = await super.readText(pageId);
-    return alterRead ? '$t ' : t;
+    if (!alterRead || t.endsWith(' ')) return t;
+    // Another writer's whitespace-only change, really on disk (the retirement
+    // checks the file itself, not only what this store reports).
+    File(pathFor(pageId)).writeAsStringSync('$t ');
+    return '$t ';
   }
 }
 
@@ -1531,6 +1547,167 @@ void main() {
         pageFile(pages, a).writeAsStringSync(good);
         await nb.open(a);
         expect(nb.recoveryProblems, isEmpty);
+      });
+    });
+
+    // P5: the entry of a replay is deleted only while the page (or the copy
+    // made for an unreadable page) still holds what the replay verified, checked
+    // synchronously at the unlink. A refused delete keeps the entry, listed as
+    // not settled yet, and the next pass settles without merging again.
+    group('P5 the retirement is checked at the unlink', () {
+      late Notebook nb;
+      late String page;
+      var publishes = 0;
+      var deletes = 0;
+
+      // The store's 'delete' hook, installed once the replay reached [at]; [fn]
+      // runs at its first delete.
+      Future<void> Function(String, String) arm(String at, void Function() fn) =>
+          (point, path) async {
+            if (point == 'recover-before-publish') publishes++;
+            if (point != at) return;
+            nb.recoveryStoreForTest!.hook = (p) async {
+              if (p != 'delete') return;
+              deletes++;
+              if (deletes == 1) fn();
+            };
+          };
+
+      void inPlace(File f, String from, String to) {
+        final stamp = f.lastModifiedSync();
+        f.writeAsStringSync(f.readAsStringSync().replaceFirst(from, to));
+        f.setLastModifiedSync(stamp);
+      }
+
+      // The first box moved and the page retitled 'Mine'.
+      NotedPage mineMoved(NotedPage b) {
+        final m = b.replaceNode((b.nodes.first as BoxRecord).withBounds(const Bounds(200, 200, 30, 30)));
+        return m.withMeta(m.meta.withTitle('Mine'));
+      }
+
+      setUp(() {
+        publishes = 0;
+        deletes = 0;
+      });
+
+      List<String> entries() => recFiles().where((p) => p.endsWith('.entry')).toList();
+
+      bool mineKept() {
+        final t = StringBuffer();
+        for (final d in [extra, rec]) {
+          if (!d.existsSync()) continue;
+          for (final f in d.listSync().whereType<File>()) {
+            t.write(utf8.decode(f.readAsBytesSync(), allowMalformed: true));
+          }
+        }
+        return t.toString().contains('Mine');
+      }
+
+      Future<void> restartsKeep() async {
+        var cur = nb;
+        for (var i = 0; i < 3; i++) {
+          quit(cur);
+          cur = make();
+          await cur.load();
+          await cur.checkFolders();
+          expect(mineKept(), isTrue, reason: 'restart ${i + 1}: the edits are in the page, a copy or an entry');
+        }
+      }
+
+      final changes = <String, void Function(File)>{
+        'rewritten in place, same length, time put back': (f) => inPlace(f, '"x":200', '"x":201'),
+        'replaced by another writer with a longer page': (f) => f.writeAsStringSync('${f.readAsStringSync()}\n'),
+        'missing': (f) => f.deleteSync(),
+        'truncated': (f) => f.writeAsStringSync('{ "nodes": ['),
+        'not UTF-8': (f) => f.writeAsBytesSync([0xff, 0xfe, 0x00]),
+        'of a newer format': (f) => f.writeAsStringSync(f.readAsStringSync().replaceFirst(RegExp(r'"format"\s*:\s*1'), '"format":99')),
+      };
+      for (final c in changes.entries) {
+        test('a landed page ${c.key} at the delete: the entry is kept and settled next, not merged again', () async {
+          final (n, x, _) = await parkedEntry(
+            null,
+            mineOf: mineMoved,
+            hook: (point, path) => arm('recover-published', () => c.value(pageFile(extra, page)))(point, path),
+          );
+          nb = n;
+          page = x;
+          await nb.load();
+          expect(deletes, 1, reason: 'the delete was reached');
+          expect(entries(), hasLength(1), reason: 'the entry stays');
+          expect(nb.recoveryStoreForTest!.landedEntries, isEmpty);
+          expect(nb.recoveryProblems, hasLength(1), reason: 'listed as not settled yet');
+          expect(nb.landedTextCount, 1, reason: 'the settle state is in memory');
+          nb.recoveryStoreForTest!.hook = null;
+          await nb.recoverNowForTest();
+          expect(publishes, 1, reason: 'settled, not merged again');
+          expect(mineKept(), isTrue);
+          await restartsKeep();
+        });
+      }
+
+      test('a page that holds what was verified: the entry is retired (regression)', () async {
+        final (n, x, _) = await parkedEntry(null, mineOf: mineMoved);
+        nb = n;
+        await nb.load();
+        expect(entries(), isEmpty);
+        expect(pageFile(extra, x).readAsStringSync(), contains('Mine'));
+      });
+
+      test('a replay that wrote nothing: a page rewritten at the delete keeps the entry; the next pass retires it', () async {
+        final (n, x, _) = await parkedEntry(
+          null,
+          mineOf: (b) => b, // the merge changes nothing: no publish
+          hook: (point, path) => arm('recover-reread', () => inPlace(pageFile(extra, page), '"x":40', '"x":41'))(point, path),
+        );
+        nb = n;
+        page = x;
+        await nb.load();
+        expect(deletes, 1);
+        expect(entries(), hasLength(1), reason: 'the page changed after it was read back');
+        expect(nb.recoveryStoreForTest!.landedEntries, isEmpty);
+        expect(nb.recoveryProblems, hasLength(1));
+        nb.recoveryStoreForTest!.hook = null;
+        await nb.recoverNowForTest();
+        expect(entries(), isEmpty);
+        expect(pageFile(extra, x).readAsStringSync(), contains('"x":41'), reason: "the other writer's change is kept");
+      });
+
+      List<File> copiesOf(String x) => extra.listSync().whereType<File>().where((f) => f.path.contains('$x-undo-')).toList();
+
+      test('an unreadable page: a failed delete leaves the copy to be checked again, not published twice', () async {
+        final (n, x, _) = await parkedEntry(
+          (f, cur, base) => f.writeAsStringSync('{ nope'),
+          mineOf: mineMoved,
+          hook: (point, path) => arm('recover-published', () => throw const FileSystemException('injected'))(point, path),
+        );
+        nb = n;
+        page = x;
+        await nb.load();
+        expect(entries(), hasLength(1));
+        expect(copiesOf(x), hasLength(1));
+        nb.recoveryStoreForTest!.hook = null;
+        await nb.recoverNowForTest();
+        expect(entries(), isEmpty);
+        expect(copiesOf(x), hasLength(1), reason: 'the copy was checked again, not published a second time');
+        expect(copiesOf(x).single.readAsStringSync(), contains('Mine'));
+        expect(publishes, 1);
+      });
+
+      test('an unreadable page: a copy changed at the delete is not trusted; the entry stays and another copy is made', () async {
+        final (n, x, _) = await parkedEntry(
+          (f, cur, base) => f.writeAsStringSync('{ nope'),
+          mineOf: mineMoved,
+          hook: (point, path) => arm('recover-published', () => inPlace(copiesOf(page).single, 'Mine', 'Mind'))(point, path),
+        );
+        nb = n;
+        page = x;
+        await nb.load();
+        expect(entries(), hasLength(1), reason: 'the copy no longer holds the edits');
+        nb.recoveryStoreForTest!.hook = null;
+        await nb.recoverNowForTest();
+        expect(copiesOf(x).where((f) => f.readAsStringSync().contains('Mine')), hasLength(1));
+        expect(entries(), isEmpty);
+        await restartsKeep();
       });
     });
   });

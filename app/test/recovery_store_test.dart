@@ -671,4 +671,91 @@ void main() {
       expect(files('.json'), isEmpty);
     });
   });
+
+  group('P5 a delete the page justifies (guardRetire, takeRetire)', () {
+    Future<(RecoveryStore, RecoveryEntry)> one() async {
+      final s = store();
+      await s.write(folder: '/Notes', page: _page('p1', 'kept'), baseText: null, time: t);
+      return (s, (await s.list()).entries.single);
+    }
+
+    test('a guard that holds: deleted', () async {
+      final (s, e) = await one();
+      s.guardRetire(e.gen, () => true);
+      await s.delete(e);
+      expect(s.takeRetire(e.gen), RetireOutcome.deleted);
+      expect(files('.entry'), isEmpty);
+    });
+
+    test('a guard that refuses: the file stays, kept; and the guard outlives a delete', () async {
+      final (s, e) = await one();
+      s.guardRetire(e.gen, () => false);
+      await s.delete(e);
+      await s.delete(e); // the delete only reads the guard: it is still there
+      expect(files('.entry'), hasLength(1));
+      expect(s.takeRetire(e.gen), RetireOutcome.kept);
+      expect(s.takeRetire(e.gen), isNull, reason: 'taking ends the outcome and the guards');
+      await s.delete(e);
+      expect(files('.entry'), isEmpty, reason: 'an unguarded delete after the take');
+    });
+
+    test('a second guard composes with the first: both must pass', () async {
+      final (s, e) = await one();
+      var second = false;
+      s.guardRetire(e.gen, () => true);
+      s.guardRetire(e.gen, () => second);
+      await s.delete(e);
+      expect(s.takeRetire(e.gen), RetireOutcome.kept);
+      s.guardRetire(e.gen, () => true);
+      s.guardRetire(e.gen, () => second = true);
+      await s.delete(e);
+      expect(s.takeRetire(e.gen), RetireOutcome.deleted);
+    });
+
+    test('a guard that throws refuses; the delete itself is not tried', () async {
+      final (s, e) = await one();
+      s.guardRetire(e.gen, () => throw const FileSystemException('read failed'));
+      await s.delete(e);
+      expect(s.takeRetire(e.gen), RetireOutcome.kept);
+      expect(files('.entry'), hasLength(1));
+    });
+
+    test('the guard runs after the delete hook, with nothing awaited before the unlink', () async {
+      final calls = <String>[];
+      final s = store(hook: (p) async => calls.add('hook:$p'));
+      await s.write(folder: '/Notes', page: _page('p1', 'kept'), baseText: null, time: t);
+      final e = (await s.list()).entries.single;
+      s.guardRetire(e.gen, () {
+        calls.add('guard');
+        return true;
+      });
+      await s.delete(e);
+      expect(calls.indexOf('guard'), greaterThan(calls.indexOf('hook:delete')));
+      s.takeRetire(e.gen);
+    });
+
+    test('an entry file that can not be read is kept, not gone', () async {
+      final (s, e) = await one();
+      File(files('.entry').single).writeAsStringSync('{ not an entry');
+      await s.delete(e);
+      expect(s.takeRetire(e.gen), RetireOutcome.kept);
+      expect(files('.entry'), hasLength(1));
+    });
+
+    test('no file: gone', () async {
+      final (s, e) = await one();
+      File(files('.entry').single).deleteSync();
+      await s.delete(e);
+      expect(s.takeRetire(e.gen), RetireOutcome.gone);
+    });
+
+    test('a newer generation in the slot stays (regression)', () async {
+      final (s, e) = await one();
+      await s.write(folder: '/Notes', page: _page('p1', 'newer'), baseText: null, time: later);
+      s.guardRetire(e.gen, () => true);
+      await s.delete(e);
+      expect(s.takeRetire(e.gen), RetireOutcome.newer);
+      expect((await s.list()).entries.single.page.meta.title, 'newer');
+    });
+  });
 }
