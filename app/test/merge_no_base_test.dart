@@ -110,7 +110,9 @@ void main() {
   NotedPage pageOf(List<CanvasNode> nodes, {String title = 'T', String? ai}) {
     var p = NotedPage.create(PageMeta.create(id: 'p', title: title, order: 0));
     if (ai != null) {
-      p = p.withMeta(PageMeta.tryRead(p.meta.fields.set(aiAccessKey, RawJson.encode(ai)))!);
+      p = p.withMeta(
+        PageMeta.tryRead(p.meta.fields.set(aiAccessKey, RawJson.encode(ai)))!,
+      );
     }
     for (final n in nodes) {
       p = p.insertNode(n);
@@ -327,6 +329,18 @@ void main() {
       await nb.flush();
       final saved = await other.load(id);
       expect({for (final n in saved.nodes) n.id}, {mine.id, theirs.id});
+      // A third delivery, through the folder going away and coming back: the
+      // page and its base stay as they are.
+      final settledPage = writePage(c.page);
+      final settledBase = nb.baseTextForTest;
+      final pagesDir = Directory('${dir.path}${Platform.pathSeparator}pages');
+      pagesDir.renameSync('${pagesDir.path}-away');
+      await nb.checkFolders();
+      Directory('${pagesDir.path}-away').renameSync(pagesDir.path);
+      await nb.checkFolders();
+      await nb.flush();
+      expect(writePage(nb.current!.page), settledPage);
+      expect(nb.baseTextForTest, settledBase);
     });
 
     for (final (what, body) in [
@@ -457,6 +471,92 @@ void main() {
         isNotEmpty,
         reason: 'both sides changed the box',
       );
+    });
+
+    // The armed page both sides changed: the notebook's file is the other side's.
+    Future<({String id, String path, String theirsText, BoxRecord box})>
+    armedConflict() async {
+      await start(armed: true);
+      final id = nb.currentId!;
+      final c = nb.current!;
+      final armedCodec = modules.codecs.codecFor('test.armed')!;
+      final box = commitBox(
+        createBox(armedCodec, const Bounds(10, 10, 200, 40)),
+        armedCodec,
+        armedCodec.decode(doc('base'), 1),
+      );
+      c.insertBox(box);
+      await nb.flush();
+      final disk = await other.load(id);
+      await other.save(
+        disk.replaceNode(
+          commitBox(
+            disk.node(box.id)! as BoxRecord,
+            armedCodec,
+            armedCodec.decode(doc('theirs'), 1),
+          ),
+        ),
+      );
+      final path = pathOf(id);
+      c.commit(box.id, armedCodec.decode(doc('mine'), 1));
+      return (
+        id: id,
+        path: path,
+        theirsText: File(path).readAsStringSync(),
+        box: box,
+      );
+    }
+
+    test('a save refuses to go on over a known text its merge could not take in', () async {
+      final w = await armedConflict();
+      final baseBefore = nb.baseTextForTest;
+      // The file's text is known, so the save's look at the file finds nothing
+      // new; only _absorbKnown sees that the screen has not merged it.
+      nb.setKnownTextForTest(w.path, w.theirsText);
+      _ArmedCodec.armed = true;
+      await nb.flush();
+      expect(
+        File(w.path).readAsStringSync(),
+        w.theirsText,
+        reason: 'the file was not overwritten',
+      );
+      expect(nb.baseTextForTest, baseBefore);
+      final kept = (await nb.pendingRecovery()).entries
+          .where((e) => e.pageId == w.id)
+          .toList();
+      expect(kept, isNotEmpty, reason: 'the edit is kept in recovery');
+      expect(kept.last.baseText, baseBefore, reason: 'with the last-read base');
+      expect(
+        ((kept.last.page.node(w.box.id)!) as BoxRecord).snapshotText,
+        'mine',
+        reason: 'the kept page is the screen',
+      );
+    });
+
+    test('a failed merge on the folder\'s return puts the known text back', () async {
+      final w = await armedConflict();
+      final pages = Directory('${dir.path}${Platform.pathSeparator}pages');
+      final away = '${pages.path}-away';
+      pages.renameSync(away);
+      _ArmedCodec.armed = true;
+      await nb.checkFolders(); // notices the folder is gone (its flush meets the armed merge too)
+      // The file changes while the folder is away.
+      Directory(away).renameSync(pages.path);
+      final before = nb.knownTextForTest(w.path);
+      final baseBefore = nb.baseTextForTest;
+      _ArmedCodec.armed = true;
+      await nb
+          .checkFolders(); // the folder is back: the page is resumed and merged
+      expect(
+        nb.knownTextForTest(w.path),
+        isNot(w.theirsText),
+        reason: 'the text was not taken in',
+      );
+      expect(nb.knownTextForTest(w.path), before);
+      expect(nb.baseTextForTest, baseBefore);
+      _ArmedCodec.armed = false;
+      await nb.checkFile(w.path);
+      expect(nb.baseTextForTest, w.theirsText, reason: 'the retry merges it');
     });
   });
 }

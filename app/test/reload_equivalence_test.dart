@@ -5903,6 +5903,12 @@ extension _PreviewReturnSteps on _Run {
         'the page to reopen for editing',
       );
       expect(writePage(nb.current!.page), writePage(held), reason: 'the reopened page is what the preview showed');
+      // Counted once each: the page reopening and a look at the folder add no more.
+      expect(nb.noBaseMergesForTest, merges + 1, reason: 'one merge in all');
+      expect(nb.previewRebuildsForTest, rebuilds + 1, reason: 'one rebuild in all');
+      await nb.checkFolders();
+      expect(nb.noBaseMergesForTest, merges + 1);
+      expect(nb.previewRebuildsForTest, rebuilds + 1);
     } finally {
       if (!gate.isCompleted) gate.complete();
       nb.syncHook = prev;

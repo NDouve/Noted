@@ -15701,6 +15701,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       _dropUnreadable(loc, originalPath, rebuild: false);
       if (_adoptedFiles[id] case final a? when _key(a) == copyKey) _adoptedFiles[id] = originalPath;
       ownCopyRepointHookForTest?.call(originalPath);
+      var applied = true;
       if (identical(c.page, snapshot)) {
         _base = merged;
         c.applyExternal(merged, save: false);
@@ -15711,12 +15712,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       } else {
         // Typed since the snapshot: merged three-way, which keeps the edits
         // and sets the autosave.
-        _mergeOpen(merged, out, DateTime.now().millisecondsSinceEpoch);
+        applied = _mergeOpen(merged, out, DateTime.now().millisecondsSinceEpoch);
+        if (!applied) debugPrint('The merged original of page $id could not be applied to the screen; the next save retries.');
       }
       _syncDisallowed();
-      onPageContent?.call(loc, merged);
+      if (applied) onPageContent?.call(loc, merged);
       _touch(loc);
-      _rebuildTree();
+      if (applied) _rebuildTree();
       // 9. Retire the copy, whose content the original holds now.
       try {
         // The copy is the page as last saved: a box the user deleted, or an
@@ -16068,11 +16070,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         return false;
       }
       // The orphan and return state stay (this isn't _disposeCurrent).
-      c.dispose();
-      _attachments?.dispose();
-      _attachments = null;
+      final oldAttachments = _attachments;
       previewRebuildsForTest++;
       _installBuiltPreview(id, p.loc, st, text, theirs, entries, built);
+      // The new controller stands first; the old one goes after.
+      c.dispose();
+      oldAttachments?.dispose();
       return true;
     }
     final NotedPage merged;
