@@ -2933,7 +2933,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0210 — A delete justified by another copy re-checks that copy, and an uncertain copy is kept
 - **Date:** 2026-12-02
-- **Status:** Active (the build team (PM), run 2026-12-01-02, task 4, B2–B5); amends 0130, 0131, 0156 and 0172
+- **Status:** Active (the build team (PM), run 2026-12-01-02, task 4, B2–B5); amends 0130, 0131, 0156 and 0172; recovery entries across reopenings amended by 0214
 - **Decision:**
   - **Checked deletes** end with a full read of the file being deleted, synchronously before the unlink, so a same-length rewrite with its time put back is kept. This narrows, and does not close, the gap with another process.
   - **Sync move keep:** the keep is deleted only while the new path, the old path, a restored or `-recovered-` copy, or the base blob still holds the snapshot. With no holder the move is cleared and the keep is retained and reported; the sweep keeps every complete keep. A keep set aside under its aside name keeps the move pending.
@@ -2964,6 +2964,17 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Decision:** `merge_requests` lists a conflicted box whose type the page or binder disallows as unavailable ("its box type is not allowed on the page") and never decodes either version. The allowed types are read strictly: a type is disallowed when any copy of the page or of a page above it, including same-folder conflict copies, or its binder disallows it, and a folder listed both as a standalone folder and as a binder passes the union down the tree; when such a binder file can't be read, every switchable type is treated as disallowed. The note type is always on (0111). Reads, `read_box` and search still show such boxes (0111); closed writes to them were already refused.
 - **Rationale:** merge requests decoded a disallowed box, which 0166 forbids for AI merge requests.
 - **Alternatives considered:** also hiding such boxes from reads and search (contradicts 0111; for the maintainer); using only the first copy of each page (less strict than AI access, which treats several copies as unsure).
+
+## 0214 — A superseded recovery entry follows its page across reopenings while the file holds what was published
+- **Date:** 2026-12-02
+- **Status:** Active (the build team (PM), run 2026-12-02-01, task 2); amends 0210 ("Recovery entries")
+- **Decision:**
+  - A recovery entry whose retirement was refused after its save landed (superseded, 0210) stays superseded when its page is left and opened again, as long as the page opens from the exact text that save published; later saves that land and read back as written then carry the mark, so a box deleted after reopening stays deleted.
+  - Any other text, whether the page is opened from it or an open page takes it in from outside (a moved, changed, put-back or retitled box or header), drops the mark: the entry is settled under 0156, never retired against that text. A file whose only change is its time keeps the mark.
+  - An open page's read-back after merging a conflict copy that isn't a page, is a newer format or holds another page is "original bad" (0208), as for a closed page.
+- **Rationale:** reopening lost the mark, so a later local delete was settled as an outside overwrite and the box came back flagged (independent review, 2026-12-02); keeping the mark against outside text let a retirement delete the only copy of an edit.
+- **Alternatives considered:** keeping the mark while every published box survives, or survives unchanged (a box the entry deleted, or a header, could come back from outside unflagged).
+- **Limits:** memory only; after a restart a kept entry is merged again (0137, 0210).
 
 ---
 
