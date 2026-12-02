@@ -681,12 +681,9 @@ void main() {
       nb.recoveryStoreForTest!.hook = (p) async {
         if (p == 'delete' && !changed) {
           changed = true;
-          // Another writer changes the header only (same length, time put back): no box differs,
-          // so the superseded mark stays and the next landed save retires the entry.
-          final f = w.pageFile(id);
-          final stamp = f.lastModifiedSync();
-          f.writeAsStringSync(f.readAsStringSync().replaceFirst('Untitled page', 'Untitled pagf'));
-          f.setLastModifiedSync(stamp);
+          // The first delete of the entry is refused (no outside write): the mark stays and
+          // the next landed save retires the entry.
+          throw const FileSystemException('the first delete of the entry fails');
         }
       };
       await nb.retrySave();
@@ -936,6 +933,79 @@ void main() {
       await nb.flush();
       w.storeFor(w.pages).failWith = null;
       expect(w.recFiles().any((f) => f.readAsStringSync() == held), isTrue, reason: 'the entry holding X is still on disk');
+    });
+
+    // Third review: a box the kept edit deleted, or a header it changed, put back by an
+    // outside writer must not be refreshed away; the mark goes and 0156 settles it.
+    for (final reopen in [true, false]) {
+      test('a kept delete of a box, sync puts it back (reopen=$reopen): not silently undone', () async {
+        final nb = w.make();
+        final id = await w.editedPage(nb);
+        await nb.flush();
+        nb.current!.createBoxAt(const Bounds(400, 400, 0, 0));
+        await nb.flush();
+        final z = nb.current!.page.nodes.last.id;
+        final before = textOf(w.pageFile(id));
+        expect(before, contains(z));
+        nb.current!.delete(z);
+        final store = w.storeFor(w.pages)..failWith = accessDenied();
+        await nb.flush();
+        store.failWith = null;
+        expect(w.recFiles(), hasLength(1));
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+        };
+        await nb.retrySave();
+        expect(nb.supersededCountForTest, 1);
+        if (reopen) {
+          await nb.createPage();
+          await nb.open(id);
+          expect(nb.supersededCountForTest, 1);
+        }
+        w.pageFile(id).writeAsStringSync(before); // sync puts the page with Z back
+        await nb.checkFile(w.pageFile(id).path);
+        expect(nb.supersededCountForTest, 0);
+        nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+        await nb.flush();
+        await nb.createPage();
+        nb.recoveryStoreForTest!.hook = null;
+        await nb.recoverNowForTest();
+        await nb.recoverNowForTest();
+        final zb = readPage(textOf(w.pageFile(id))).node(z) as BoxRecord?;
+        expect(zb == null || zb.conflicts.isNotEmpty, isTrue, reason: 'the kept delete is not silently undone');
+      });
+    }
+
+    test('a kept rename, sync restores the old title after a reopen, an unrelated save: the new title is back or flagged', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      await nb.flush();
+      final before = textOf(w.pageFile(id));
+      final meta = nb.current!.page.meta;
+      nb.current!.updateMeta(meta.withTitle('Renamed by the edit'));
+      final store = w.storeFor(w.pages)..failWith = accessDenied();
+      await nb.flush();
+      store.failWith = null;
+      expect(w.recFiles(), hasLength(1));
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      expect(nb.supersededCountForTest, 1);
+      await nb.createPage();
+      await nb.open(id);
+      w.pageFile(id).writeAsStringSync(before);
+      await nb.checkFile(w.pageFile(id).path);
+      expect(nb.supersededCountForTest, 0);
+      nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+      await nb.flush();
+      await nb.createPage();
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      final inPage = textOf(w.pageFile(id)).contains('Renamed by the edit');
+      final inEntry = w.recFiles().any((f) => textOf(f).contains('Renamed by the edit'));
+      expect(inPage || inEntry, isTrue, reason: 'the new title is not lost');
     });
 
     // The mark is in memory only (the P6 gap, 0137): while the failure lasts

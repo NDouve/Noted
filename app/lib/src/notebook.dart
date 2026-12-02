@@ -16312,7 +16312,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       return false;
     }
     final save = writePage(merged) != text || _pendingSave?.id == merged.id;
-    _dropStaleSuperseded(merged.id, text, theirs: theirs);
+    _dropStaleSuperseded(merged.id, text);
     _base = theirs;
     _metas[merged.id] = merged.meta;
     c.applyExternal(merged, save: save);
@@ -17809,42 +17809,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
   }
 
-  // Whether [theirs] holds every box of [published], written identically and in order.
-  bool _holdsAllBoxes(NotedPage published, NotedPage theirs) {
-    final ids = {for (final n in published.nodes) n.id};
-    final kept = [for (final n in theirs.nodes) if (ids.contains(n.id)) n.toRaw().text];
-    final was = [for (final n in published.nodes) n.toRaw().text];
-    if (kept.length != was.length) return false;
-    for (var i = 0; i < was.length; i++) {
-      if (kept[i] != was[i]) return false;
-    }
-    return true;
-  }
-
   // A superseded mark holds only while the page the editor works from derives
   // from the text the superseding save published. When [text] (what the page
   // was opened from, or an outside writer's file the open page absorbed) is
   // another text, the mark goes and the entry is settled from the published
   // text as in _retireSuperseded (0156): what the page lacks of it comes back
   // as a version, never silently retired.
-  // With [theirs] (an outside file absorbed by the open page) the mark stays only if
-  // every box of the published text is in that file, written identically (bounds,
-  // data, version, conflicts) and in the same order. A header-only change by another
-  // writer (a title) keeps the mark: the limit of 0156, which settles by boxes.
-  void _dropStaleSuperseded(String pageId, String text, {NotedPage? theirs}) {
+  // Strict: any text other than the published one drops the mark, also for a file an
+  // open page absorbed (a box changed, put back or deleted, a header reverted); at
+  // worst a conflict shows (0156). The same text (a stamp touch) is not a change.
+  void _dropStaleSuperseded(String pageId, String text) {
     final rec = _recovery;
     if (rec == null || _superseded.isEmpty) return;
     for (final e in rec.indexEntries) {
       if (e.pageId != pageId) continue;
       final published = _superseded[e.gen];
       if (published == null || published == text) continue;
-      if (theirs != null) {
-        try {
-          if (_holdsAllBoxes(readPage(published), theirs)) continue;
-        } on PageFormatException {
-          // unreadable published text: drop the mark
-        }
-      }
       _superseded.remove(e.gen);
       _landedText[e.gen] = (out: published, theirs: null, copyPath: null);
       // No longer the session's to supersede: a later save must not mark it again.
