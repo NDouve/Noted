@@ -44,10 +44,18 @@ class DropResult {
 /// it still satisfies [matches], and (for a delete) the copy [stillRedundant]
 /// speaks for still does, checked immediately before the unlink with nothing
 /// awaited in between. On any doubt the file is kept.
+///
+/// [matchesSync] is the final full-content read: it runs after the stat
+/// comparison, synchronously, right before [stillRedundant] and the unlink, so
+/// a rewrite of equal length with the time put back is seen. It answers false
+/// for anything that is not the expected content (missing, not downloaded,
+/// different); it throws a [FileSystemException] only for a failure worth
+/// trying again (a lock), which redoes the whole check a few times.
 Future<DropResult> dropVerified(
   File aside,
   String dropPath,
-  Future<bool> Function(File file) matches, {
+  Future<bool> Function(File file) matches,
+  bool Function(File file) matchesSync, {
   bool Function()? stillRedundant,
   Future<void> Function(String path)? beforeRename,
   Future<void> Function(String path)? beforeFinalCheck,
@@ -87,13 +95,19 @@ Future<DropResult> dropVerified(
   var keep = false;
   try {
     if (beforeFinalCheck != null) await beforeFinalCheck(drop.path);
-    final first = await _retryIo(drop.stat);
-    if (first.type == FileSystemEntityType.notFound) {
-      return DropResult(DropKind.vanished, late: lateOf());
-    }
-    if (first.type != FileSystemEntityType.file) {
-      keep = true;
-    } else {
+    // The last step reads the drop again, synchronously, and nothing is awaited
+    // from there to the unlink (a mitigation, not a guarantee across
+    // processes). A throw from that read (a lock held for a moment) redoes the
+    // whole check, up to the retry count, before the file is kept.
+    for (var attempt = 1;; attempt++) {
+      final first = await _retryIo(drop.stat);
+      if (first.type == FileSystemEntityType.notFound) {
+        return DropResult(DropKind.vanished, late: lateOf());
+      }
+      if (first.type != FileSystemEntityType.file) {
+        keep = true;
+        break;
+      }
       final equal = await _retryIo(() => matches(drop));
       if (afterFinalRead != null) await afterFinalRead(drop.path);
       final second = await _retryIo(drop.stat);
@@ -101,6 +115,17 @@ Future<DropResult> dropVerified(
           second.type != FileSystemEntityType.file ||
           second.size != first.size ||
           second.modified != first.modified;
+      if (keep) break;
+      try {
+        keep = !matchesSync(drop);
+        break;
+      } on FileSystemException {
+        if (attempt >= 4) {
+          keep = true;
+          break;
+        }
+        await Future<void>.delayed(Duration(milliseconds: 25 * attempt));
+      }
     }
   } catch (_) {
     keep = true;

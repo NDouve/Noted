@@ -150,6 +150,7 @@ Future<DropResult> _dropAside(
   aside,
   _dropName(target),
   (f) async => !isDataless(f.path) && await _matches(f, bytes, identity),
+  (f) => _matchesSync(f, bytes, identity),
   stillRedundant: stillRedundant,
   beforeRename: beforeAsideDelete,
   beforeFinalCheck: beforeFinalCheck,
@@ -541,6 +542,29 @@ Future<bool> _matches(File f, List<int>? bytes, ContentIdentity? identity) async
       throw _gone(f.path);
     case StoredRefused():
       return false;
+  }
+}
+
+/// The final full-content read of [dropVerified], synchronous and through the
+/// stored-read funnel. Missing, not downloaded, unreadable-for-good and
+/// different content are all "no" (the file is kept); only a [StoredFailed]
+/// whose error is neither "not found" nor dataless is rethrown, so the drop
+/// tries again before keeping.
+bool _matchesSync(File f, List<int>? bytes, ContentIdentity? identity) {
+  if (bytes != null) {
+    final r = readStoredSync(f.path);
+    if (r is StoredFailed && !isNotFoundError(r.error) && !isDataless(f.path)) {
+      throw r.error;
+    }
+    return r is StoredBytes && _same(r.bytes, bytes);
+  }
+  try {
+    return ContentIdentity.ofFileSync(f.path) == identity;
+  } on StorageBusy {
+    return false;
+  } on FileSystemException catch (e) {
+    if (isNotFoundError(e) || isDataless(f.path)) return false;
+    rethrow;
   }
 }
 

@@ -62,6 +62,7 @@ import '../../packages/noted_mcp/lib/src/closed_writer.dart';
 import 'support/busy_retry.dart';
 import 'support/icloud_world.dart';
 import 'support/io_trace.dart' show IoTrace, TracingIoOverrides;
+import 'support/pending_excuse.dart';
 import 'support/notebook_folder.dart' show deleteTestFolder, inFlightOf;
 import 'support/preservation.dart';
 
@@ -181,6 +182,16 @@ class _Store extends PageStore {
       afterFinalRead: afterFinalRead,
     );
   }
+  // A test's one-shot step before the next read of a page's text (a daemon write
+  // landing between a merge's publish and its read-back).
+  @override
+  Future<String> readText(String pageId) async {
+    final hook = sim.beforeReadOnce;
+    sim.beforeReadOnce = null;
+    await hook?.call();
+    return super.readText(pageId);
+  }
+
 
   @override
   Future<bool> saveNewText(
@@ -299,6 +310,23 @@ class _Sim {
   late IcloudFolders f;
   late Notebook nb;
 
+  // Writes by the harness's own actors (the daemon, the server, the test: not the
+  // app) to the world's files, with the live notebook's merge-attempt counter when
+  // each was made (A1: what excuses a live notebook that lags a reload).
+  final List<OutsideWrite> outsideWrites = [];
+
+  /// The life of the live process and a copy of the outside writes made so far:
+  /// what excuses a live page that lags a reload. Taken at the live capture, before
+  /// quit() and launch() start another life and the reload writes more.
+  ({int life, List<OutsideWrite> writes}) liveEvidence() => (life: life, writes: [...outsideWrites]);
+
+  // See [_Store.readText].
+  Future<void> Function()? beforeReadOnce;
+
+  // Faults the harness holds armed against a path, with the exception type they
+  // throw. None is: its faults are one-shot (a replace, a kill), gone once fired.
+  final List<ArmedFault> armedFaults = [];
+
   /// What the sequence claims is kept: marker -> what it was.
   final Map<String, String> durable = {};
   final Set<String> pageIds = {};
@@ -407,6 +435,11 @@ class _Sim {
         : tag != life
         ? 'ZOMBIE(life $tag, now $life)'
         : 'app(life $tag)';
+    if (!refused && _writeOps.contains(op) && !who.startsWith('app(') && !who.startsWith('ZOMBIE')) {
+      for (final p in [path, ?to]) {
+        outsideWrites.add((path: _norm(p), life: life, seq: _launched ? nb.mergeAttemptSeqForTest : 0));
+      }
+    }
     final traced = _traceTrail && !refused && (op == 'ffiPublished' || op == 'ffiRestore') && _pageKey(path) != null;
     final line =
         '#$id ${_clock.elapsedMilliseconds}ms $phase $who $op ${_show(path)}${to == null ? '' : ' -> ${_show(to)}'}${refused ? ' (refused)' : ''}${traced ? _markersOf(path) : ''}';
@@ -2531,6 +2564,29 @@ class _Sim {
     await nb.discoveryIdle;
     await nb.flush();
     final live = summary(nb);
+    // A1: what the live notebook holds pending, and the copies it owns as they are
+    // now (before the reload touches them): the only things that may excuse a
+    // reload that has a box the live page lacks.
+    final pendingAtLive = nb.pendingReconcileForTest;
+    // The life and the outside writes of the live process, fixed here: quit() and
+    // launch() below start another life, and what the reload writes is not evidence.
+    final evidence = liveEvidence();
+    final lifeAtLive = evidence.life;
+    final outsideAtLive = evidence.writes;
+    final rowsAtLive = {for (final u in nb.unreadable) _norm(u.path)};
+    final evictedAtLive = {for (final p in evicted.keys) _norm(p)};
+    final copySnapshots = <String, Map<String, String>>{};
+    for (final p in pendingAtLive) {
+      try {
+        final page = readPage(await exemptAsync(() async => File(p.ownedCopy).readAsString()));
+        copySnapshots[_norm(p.ownedCopy)] = {
+          for (final n in page.nodes)
+            if (n is BoxRecord) '${n.id}@${n.rev}': n.snapshotText,
+        };
+      } on Object {
+        // Not readable now: it holds nothing the difference can be checked against.
+      }
+    }
     final liveIds = {
       for (final r in nb.tree.roots) r.id,
       for (final r in nb.tree.roots) ...nb.tree.descendantsOf(r.id),
@@ -2601,23 +2657,32 @@ class _Sim {
         await nb.open(id);
         final b = boxesOf(nb);
         final a = liveBoxes[id];
-        // The live notebook may lag a restart for a copy whose merge was
-        // refused (`Could not be merged … versionsPending`, tried again at the
-        // next scan): a restart merges it, so the reload has every box the live
-        // page has, and more. No other row excuses a difference.
-        final lagging = live.any(
-          (l) =>
-              (l.startsWith('unreadable $id-') ||
-                  l.startsWith('unreadable $id.')) &&
-              l.contains('Could not be merged') &&
-              l.contains('versionsPending'),
-        );
+        // The live notebook may lag a restart for a conflict copy it lists as not
+        // merged yet (A1): a restart merges it, so the reload has every box the
+        // live page has, and more. Only a pending copy that the live notebook
+        // owns the content of, whose cause is in force (an armed fault, a harness
+        // writer after the attempt began, an original still evicted), excuses it
+        // (see support/pending_excuse.dart). Any other row, or none, does not.
         final same = a != null && a.length == b.length && a.containsAll(b);
         final superset = a != null && b.containsAll(a);
-        if (a != null && !(lagging ? superset : same)) {
-          final texts = {for (final n in nb.current!.page.nodes) if (n is BoxRecord) '${n.id}@${n.rev}': n.snapshotText};
+        final texts = {for (final n in nb.current!.page.nodes) if (n is BoxRecord) '${n.id}@${n.rev}': n.snapshotText};
+        final String? notExcused = same || !superset
+            ? 'not a superset'
+            : pendingExcuseFailure(
+                pageId: id,
+                pending: pendingAtLive,
+                visibleRows: rowsAtLive,
+                life: lifeAtLive,
+                outsideWrites: outsideAtLive,
+                armedFaults: armedFaults,
+                stillEvicted: evictedAtLive,
+                onlyInReload: {for (final k in b.difference(a)) k: texts[k] ?? ''},
+                copySnapshots: copySnapshots,
+              );
+        if (a != null && !same && notExcused != null) {
           problems.add(
             'page $id: live ${a.length} boxes, reload ${b.length}; only in the reload: ${[for (final k in b.difference(a)) '$k ${texts[k]}']}; '
+            'not excused: $notExcused; pending at the live capture: $pendingAtLive; '
             'only in the reload, where it is kept: ${[for (final k in b.difference(a)) '${texts[k]} -> ${durable[texts[k]]}: now ${where(texts[k] ?? '')}, at the end of the settle ${heldAtSettle[texts[k]]}']}; only live: ${[for (final k in a.difference(b)) k]}; recovery entries ${await _entriesOf(id)}; page is at ${pageLoc(id) == drivePath ? 'drive' : 'Sub'}; moved: ${log.where((l) => l == 'appMove').length}',
           );
         }
@@ -3218,6 +3283,84 @@ void main() {
         }
       }
     });
+
+    // A1 (design test 7): a daemon replaces the original between a version's merge
+    // publish and its read-back. The merge must not give up the copy: the settle's
+    // folder check merges it again, so the live notebook and a reload agree. The
+    // mutation rows of this scenario (the retry broken) are in a1_reconcile_test.dart,
+    // on the real notebook and the real rule (support/pending_excuse.dart): the
+    // random steps after the injection could write the page and excuse the item.
+    Future<bool> replacementBeforeReadBack() async {
+      var fired = false;
+      await _sequence(
+        7,
+        setUp: (s) {
+          var armed = false;
+          s.afterStep = (op) async {
+            if (armed || op != 'daemonConflict') return;
+            armed = true;
+            s.nb.syncHook = (point, path) async {
+              if (point != 'original-read' || fired) return;
+              fired = true;
+              s.beforeReadOnce = () async {
+                // The other writer: the original with one more box of its own.
+                final file = File(path);
+                final text = s.readText(file);
+                if (text == null) return;
+                final m = s.marker();
+                s.daemonWrite(file, writePage(readPage(text).insertNode(s.box(m))));
+                s.claim(m, 'a daemon replace between a merge\'s publish and its read-back');
+              };
+            };
+          };
+        },
+        plan: const ['appEdit', 'daemonConflict', 'appCheck', 'daemonConflict', 'appCheck'],
+      );
+      return fired;
+    }
+
+    // The excuse's evidence is the live process's, fixed at the live capture (the
+    // path `verify()` takes): a restart after it, and the writes of the reload,
+    // change neither the life nor the writes the rule is given.
+    test('the live evidence is kept across a restart (the capture verify() uses)', () {
+      final s = _Sim(1);
+      s.life = 3;
+      s.outsideWrites.add((path: 'p/copy.canvas', life: 3, seq: 9));
+      final ev = s.liveEvidence();
+      s.life = 5; // quit() and launch()
+      s.outsideWrites.add((path: 'p/other.canvas', life: 5, seq: 0));
+      expect(ev.life, 3);
+      expect(ev.writes, [(path: 'p/copy.canvas', life: 3, seq: 9)]);
+      PendingReconcile item() => PendingReconcile(
+        kind: PendingKind.transient,
+        cause: PendingCause.none,
+        reason: 'r',
+        ownedCopy: 'p/p1-icloud-ab.canvas',
+        triggers: const {RetryOn.folderCheck},
+        originalPath: 'p/copy.canvas',
+        lastError: '_PassingFailure',
+        failedSeq: 4,
+      );
+      String? rule(int life, List<OutsideWrite> writes) => pendingExcuseFailure(
+        pageId: 'p1',
+        pending: [item()],
+        visibleRows: {normPath('p/p1-icloud-ab.canvas')},
+        life: life,
+        outsideWrites: writes,
+        armedFaults: const [],
+        stillEvicted: const {},
+        onlyInReload: const {'b@1': 't'},
+        copySnapshots: {
+          normPath('p/p1-icloud-ab.canvas'): {'b@1': 't'},
+        },
+      );
+      expect(rule(ev.life, ev.writes), isNull, reason: 'the live life and writes excuse it');
+      expect(rule(s.life, s.outsideWrites), contains('its cause is not in force'), reason: 'the restarted life would not (the false failure of before)');
+    });
+
+    test('a replacement before a merge\'s read-back: the folder check merges the copy again and a reload agrees', () async {
+      expect(await replacementBeforeReadBack(), isTrue, reason: 'the replacement was injected');
+    }, timeout: const Timeout(Duration(minutes: 4)));
 
     // A disposal that hangs fails the seed, naming what is in flight (it used
     // to be cut off after 15 s and the seed passed).

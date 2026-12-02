@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless;
 import 'package:noted_sync/noted_sync.dart';
 
 import 'fake_graph.dart';
@@ -776,11 +777,17 @@ void _cases(RemoteKind kind) {
       expect(h.has('a.canvas'), isFalse);
       expect(h.stateFiles('keep'), hasLength(1));
       h.write('b.canvas', 'someone else');
+      final settled = <String>[];
+      h.engine = h.newEngine(onStep: settled.add);
       await h.round();
       expect(h.read('a.canvas'), 'A edited in Files');
       expect(h.read('b.canvas'), 'someone else');
+      expect(settled, contains('keepDeleted'), reason: 'the settled keep was deleted');
       expect(h.engine.issues, hasIssue('a.canvas'));
-      expect(h.stateFiles('keep'), isEmpty);
+      // The settled entry's keep went (its holder was checked). The page is then
+      // re-pathed again onto someone else's file, which leaves a keep that no
+      // entry names: it stays (orphans are never deleted).
+      expect(h.stateFiles('keep'), hasLength(1));
       expect(readJournal()['moving'], isNull);
     });
 
@@ -789,24 +796,32 @@ void _cases(RemoteKind kind) {
       await killed('oldDeleted');
       h.write('b.canvas', 'someone else');
       h.write('a.canvas', 'squatter');
+      final settled = <String>[];
+      h.engine = h.newEngine(onStep: settled.add);
       await h.round();
       expect(h.read('a.canvas'), 'squatter');
       final copies = h.tree().where((p) => p.contains('a-recovered-')).toList();
       expect(copies, hasLength(1));
       expect(h.read(copies.single), 'A edited in Files');
-      expect(h.stateFiles('keep'), isEmpty);
+      expect(settled, contains('keepDeleted'), reason: 'the settled keep was deleted');
+      expect(h.stateFiles('keep'), hasLength(1), reason: 'the orphan of the second re-path stays');
     });
 
     test(
-      'a kept copy that no moving entry names is swept at the end of a round',
+      'a complete kept copy that no moving entry names survives every round; a partial one is swept',
       () async {
         seedMany(2);
         await h.round();
         Directory('${h.state.path}/keep').createSync(recursive: true);
         final stray = File('${h.state.path}/keep/${'ab' * 32}')
           ..writeAsStringSync('stray');
-        await h.round();
-        expect(stray.existsSync(), isFalse);
+        final part = File('${h.state.path}/keep/${'cd' * 32}.part-7')
+          ..writeAsStringSync('partial');
+        for (var i = 0; i < 3; i++) {
+          await h.round();
+          expect(stray.readAsStringSync(), 'stray');
+        }
+        expect(part.existsSync(), isFalse);
       },
     );
 
@@ -963,10 +978,14 @@ void _cases(RemoteKind kind) {
       expect(readJournal()['moving'], isNotNull);
       expect(h.stateFiles('keep'), hasLength(1));
       expect(h.has('a.canvas'), isFalse);
-      h.restart();
+      var deleted = false;
+      h.engine = h.newEngine(onStep: (s) {
+        if (s == 'keepDeleted') deleted = true;
+      });
       await h.round();
       expect(h.read('a.canvas'), 'A edited in Files');
-      expect(h.stateFiles('keep'), isEmpty);
+      expect(deleted, isTrue, reason: 'the settled keep was deleted');
+      expect(h.stateFiles('keep'), hasLength(1), reason: 'the orphan of the second re-path stays');
       expect(readJournal()['moving'], isNull);
     });
 
@@ -1002,6 +1021,269 @@ void _cases(RemoteKind kind) {
       h.restart();
       final r = await h.round();
       expect(r.error, isA<JournalUnreadable>());
+    });
+
+    // --- The kept copy goes only while a holder still holds its bytes (B3) ---
+
+    const edited = 'A edited in Files';
+    Directory keepDir() => Directory('${h.state.path}/keep');
+    String keepName() => (readJournal()['moving'] as Map)['kp'] as String;
+    // The snapshot's bytes are in the working copy, whatever the path.
+    bool snapshotInTree() => h.tree().any((p) => h.read(p) == edited);
+    bool issueHas(String text) => h.issueText().any((s) => s.contains(text));
+
+    test('the holder rewritten inside the keep delete: the keep and the entry stay, and the next confirm restores', () async {
+      await setUpEdited();
+      await killed('oldDeleted');
+      expect(h.read('b.canvas'), edited);
+      var fired = false;
+      int? keepsAtRestore;
+      bool? namedAtRestore;
+      h.engine = h.newEngine(
+        onStep: (s) {
+          if (s == 'keepBeforeFinalCheck' && !fired) {
+            fired = true;
+            h.write('b.canvas', 'rewritten behind our back');
+          }
+          // The restore is the confirm after the refused delete.
+          if (s == 'restoreCopy' && fired && keepsAtRestore == null) {
+            keepsAtRestore = h.stateFiles('keep').length;
+            namedAtRestore = readJournal()['moving'] != null;
+          }
+        },
+      );
+      await h.round();
+      expect(fired, isTrue);
+      expect(keepsAtRestore, 1, reason: 'the refused delete put the keep back');
+      expect(namedAtRestore, isTrue, reason: 'the entry still named the move');
+      expect(snapshotInTree(), isTrue, reason: 'the snapshot is back');
+      expect(h.read('b.canvas'), 'rewritten behind our back');
+      expect(readJournal()['moving'], isNull);
+      expect(h.tree().where((p) => p.contains('-recovered-')), isEmpty);
+    });
+
+    test('a holder that is unreadable (not downloaded) at the keep delete: the keep is retained', () async {
+      await setUpEdited();
+      await killed('oldDeleted');
+      addTearDown(() => debugDatalessPaths = null);
+      var marked = false;
+      int? keepsAtRestore;
+      bool? namedAtRestore;
+      h.engine = h.newEngine(
+        onStep: (s) {
+          if (s == 'keepBeforeFinalCheck' && !marked) {
+            marked = true;
+            debugMarkDataless(h.path('b.canvas'));
+          }
+          if (s == 'restoreCopy' && marked && keepsAtRestore == null) {
+            keepsAtRestore = h.stateFiles('keep').length;
+            namedAtRestore = readJournal()['moving'] != null;
+            debugDatalessPaths = null;
+          }
+        },
+      );
+      await h.round();
+      expect(marked, isTrue);
+      expect(keepsAtRestore, 1, reason: 'the keep was put back, not deleted');
+      expect(namedAtRestore, isTrue);
+      expect(snapshotInTree(), isTrue);
+    });
+
+    test('the keep under its aside name that cannot be put back now, the holder replaced: the entry waits, and restores once it can', () async {
+      await setUpEdited();
+      await killed('oldDeleted');
+      h.write('b.canvas', 'someone else');
+      final keep = File('${keepDir().path}/${keepName()}');
+      final aside = File('${keep.path}.77-1-2.cas-verified');
+      keep.renameSync(aside.path);
+      final coordinator = _RefusingCoordinator();
+      final root = keepDir().resolveSymbolicLinksSync();
+      registerCoordinator(root, coordinator); // the put-back is refused for now
+      addTearDown(() => unregisterCoordinator(root));
+      await h.round();
+      expect(readJournal()['moving'], isNotNull, reason: 'the entry is not cleared');
+      expect(aside.existsSync(), isTrue);
+      expect(issueHas('could not be found'), isFalse);
+      expect(issueHas("set aside in Noted's sync folder"), isTrue);
+      await h.round();
+      expect(issueHas("set aside in Noted's sync folder"), isFalse, reason: 'reported once');
+      coordinator.refuse = false;
+      h.restart();
+      await h.round();
+      expect(snapshotInTree(), isTrue, reason: 'restored after the obstruction went');
+      expect(readJournal()['moving'], isNull);
+      h.restart();
+      await h.round();
+      expect(snapshotInTree(), isTrue);
+    });
+
+    test('a keep that cannot be taken (the copy changed meanwhile): listed, the old file stays, nothing moves', () async {
+      seedMany(3);
+      h.remote.addFile('Noted/a.canvas', Harness.b('A'));
+      await h.round();
+      h.write('a.canvas', 'A edited in Files');
+      h.remote.rename('Noted/a.canvas', 'b.canvas');
+      h.engine = h.newEngine(
+        onStep: (s) {
+          if (s != 'beforeKeepPut') return;
+          for (final e in Directory('${h.state.path}/tmp').listSync().whereType<File>()) {
+            if (e.path.endsWith('.rp')) e.writeAsStringSync('changed under us');
+          }
+        },
+      );
+      await h.round();
+      expect(issueHas("Can't keep a copy before moving it"), isTrue);
+      expect(h.read('a.canvas'), edited);
+      expect(readJournal()['moving'], isNull);
+    });
+
+    test('a throwing journal store at the clear: the move stays named, the next start clears it, nothing is lost', () async {
+      await setUpEdited();
+      await killed('oldDeleted');
+      final blocker = Directory('${h.state.path}/journal.json.tmp');
+      h.engine = h.newEngine(
+        onStep: (s) {
+          if (s == 'keepDeleted') blocker.createSync();
+        },
+      );
+      final r = await h.round();
+      expect(r.error, isNotNull);
+      expect(readJournal()['moving'], isNotNull, reason: 'the saved journal still names the move');
+      blocker.deleteSync();
+      h.restart();
+      await h.round();
+      expect(readJournal()['moving'], isNull);
+      expect(h.read('b.canvas'), edited);
+      expect(h.issueText().where((s) => s.contains('could not be found')), isEmpty);
+    });
+
+    for (final step in ['beforeKeepDelete', 'keepDeleted']) {
+      test('killed at $step: the next start settles from the holder, no false "could not be found"', () async {
+        await setUpEdited();
+        await killed('oldDeleted');
+        await killed(step);
+        await h.round();
+        expect(h.read('b.canvas'), edited);
+        expect(readJournal()['moving'], isNull);
+        expect(h.stateFiles('keep'), isEmpty);
+        expect(issueHas('could not be found'), isFalse);
+      });
+    }
+
+    test('killed inside the keep delete (the keep under its aside name): it is put back, counted, then deleted', () async {
+      await setUpEdited();
+      await killed('oldDeleted');
+      final keep = File('${keepDir().path}/${keepName()}');
+      keep.renameSync('${keep.path}.77-1-2.cas-verified');
+      await h.round();
+      expect(h.read('b.canvas'), edited);
+      expect(readJournal()['moving'], isNull);
+      expect(h.stateFiles('keep'), isEmpty);
+    });
+
+    test('a keep under its <sha>-recovered- name counts as present and is used for the restore', () async {
+      await setUpEdited();
+      await killed('oldDeleted');
+      h.write('b.canvas', 'someone else');
+      final name = keepName();
+      File('${keepDir().path}/$name').renameSync('${keepDir().path}/$name-recovered-0badc0de');
+      await h.round();
+      expect(h.read('a.canvas'), edited);
+      expect(readJournal()['moving'], isNull);
+      expect(h.stateFiles('keep').where((n) => n.contains('-recovered-')), isEmpty);
+    });
+
+    test('killed after the restore published, before the keep delete: no second -recovered- copy', () async {
+      await setUpEdited();
+      await killed('oldDeleted');
+      h.write('b.canvas', 'someone else');
+      h.write('a.canvas', 'squatter');
+      await killed('beforeKeepDelete');
+      expect(h.tree().where((p) => p.contains('a-recovered-')), hasLength(1));
+      for (var i = 0; i < 3; i++) {
+        await h.round();
+        h.restart();
+        expect(h.tree().where((p) => p.contains('a-recovered-')), hasLength(1));
+        expect(snapshotInTree(), isTrue);
+      }
+      expect(readJournal()['moving'], isNull);
+    });
+
+    test('the keep missing and no holder: the move is cleared, an issue is raised, and a later move goes through', () async {
+      await setUpEdited();
+      await killed('oldDeleted');
+      h.file('b.canvas').deleteSync();
+      File('${keepDir().path}/${keepName()}').deleteSync();
+      h.remote.rename('Noted/p1.canvas', 'q1.canvas');
+      await h.round();
+      expect(readJournal()['moving'], isNull);
+      expect(issueHas('could not be found'), isTrue);
+      expect(issueHas('earlier move is not settled'), isFalse);
+      expect(h.has('q1.canvas'), isTrue);
+      expect(h.has('p1.canvas'), isFalse);
+    });
+
+    test('the keep changed and no holder: the move is cleared, the changed file is kept, a later move goes through', () async {
+      await setUpEdited();
+      await killed('oldDeleted');
+      h.file('b.canvas').deleteSync();
+      final keep = File('${keepDir().path}/${keepName()}')..writeAsStringSync('not the snapshot');
+      h.remote.rename('Noted/p1.canvas', 'q1.canvas');
+      await h.round();
+      expect(readJournal()['moving'], isNull);
+      expect(keep.readAsStringSync(), 'not the snapshot');
+      expect(issueHas('could not be found'), isTrue);
+      expect(h.has('q1.canvas'), isTrue);
+    });
+
+    test('a remote base with no copy here and no other holder: the keep stays, one issue, a later move goes through', () async {
+      seedMany(3);
+      h.remote.addFile('Noted/a.canvas', Harness.b('A'));
+      await h.round();
+      h.remote.rename('Noted/a.canvas', 'b.canvas');
+      await killed('oldDeleted');
+      h.write('b.canvas', 'someone else');
+      final j = readJournal();
+      ((j['files'] as Map)['a.canvas'] as Map)['blob'] = false;
+      writeJournal(j);
+      final name = keepName();
+      h.restart();
+      h.remote.rename('Noted/p1.canvas', 'q1.canvas');
+      await h.round();
+      expect(readJournal()['moving'], isNull);
+      expect(File('${keepDir().path}/$name').readAsStringSync(), 'A');
+      expect(h.issueText().where((s) => s.contains("kept in Noted's sync folder")), hasLength(1));
+      expect(h.has('a.canvas'), isFalse);
+      expect(h.has('q1.canvas'), isTrue);
+    });
+
+    for (final (what, damage) in <(String, void Function())>[
+      ('truncated', () => File(h.path('b.canvas')).writeAsStringSync('')),
+      ('missing', () => File(h.path('b.canvas')).deleteSync()),
+      ('a directory', () {
+        File(h.path('b.canvas')).deleteSync();
+        Directory(h.path('b.canvas')).createSync();
+      }),
+    ]) {
+      test('the holder $what after the kill: the snapshot is restored, never lost', () async {
+        await setUpEdited();
+        await killed('oldDeleted');
+        damage();
+        await h.round();
+        expect(snapshotInTree(), isTrue);
+        expect(readJournal()['moving'], isNull);
+      });
+    }
+
+    test('a complete keep no entry names survives three rounds, with one entry settled meanwhile', () async {
+      await setUpEdited();
+      Directory(keepDir().path).createSync(recursive: true);
+      final orphan = File('${keepDir().path}/${'ef' * 32}')..writeAsStringSync('orphan');
+      for (var i = 0; i < 3; i++) {
+        await h.round();
+        h.restart();
+        expect(orphan.readAsStringSync(), 'orphan');
+      }
     });
   });
 
@@ -1144,5 +1426,16 @@ class _NestingLocks extends FolderLocks {
         _held.removeLast();
       }
     });
+  }
+}
+
+/// Refuses every coordinated call on its folder while [refuse] is set.
+class _RefusingCoordinator implements StorageCoordinator {
+  bool refuse = true;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    if (refuse) throw StorageBusy(StorageBusyReason.coordination, [for (final i in write.intents) i.path]);
+    return body();
   }
 }
