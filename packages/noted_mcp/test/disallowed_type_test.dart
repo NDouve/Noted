@@ -1,0 +1,232 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_mcp/noted_mcp.dart';
+
+import 'closed_test.dart' show codeOf, idWriter, token, writeStore;
+import 'fixture.dart';
+
+// A box type the page or binder disallows behaves like a switched-off module
+// (0166): the same gate as an unsupported version, so the box is never decoded,
+// reads show the placeholder, search skips it, merge requests list it as
+// unavailable and the closed write refuses. The note type is always on.
+
+const _pageId = 'f0000000000000b1';
+const _childId = 'f0000000000000b2';
+const _secret = 'OFF-SECRET-4417';
+
+void main() {
+  late Directory root;
+  late Directory data;
+  late List<String> decoded;
+
+  Object? counting(RawJson r) {
+    decoded.add(r.text);
+    return r.decode();
+  }
+
+  const at = Bounds(0, 0, 100, 40);
+
+  Map<String, Object?> imageData(String alt) => {
+    'image': {'name': 'cat.png', 'size': 3, 'hash': 'h', 'file': 'h.png'},
+    'width': 1,
+    'height': 1,
+    'alt': alt,
+  };
+
+  List<CanvasNode> boxes() => [
+    box('note', 'noted.note', simpleNote('zebra note $_secret'), at),
+    box('ai', aiBoxTypeId, aiBoxData('zebra ai $_secret'), at),
+    box('img', 'noted.image', imageData(_secret), at),
+    box('file', 'noted.file', {
+      'file': {'name': '$_secret.pdf', 'size': 9, 'hash': 'f'},
+    }, at),
+  ];
+
+  String pagePath(Directory dir, String id) => '${dir.path}/$id.canvas';
+
+  // A page in the data folder's own pages folder that disallows [types].
+  void writePageIn(Directory dir, String id, {Iterable<String> off = const [], String? parent, List<CanvasNode>? nodes}) {
+    var p = page(id, 'Off page', ai: 'open', parent: parent, nodes: nodes ?? boxes());
+    var meta = p.meta;
+    for (final t in off) {
+      meta = meta.withBoxType(t, false);
+    }
+    p = p.withMeta(meta);
+    File(pagePath(dir, id)).writeAsStringSync(writePage(p));
+  }
+
+  Directory pages() => Directory('${data.path}/pages');
+
+  Future<NotedTools> tools() async => NotedTools(await NotedLibrary.load(data), decode: counting);
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('noted_mcp_off');
+    data = writeFixture(root);
+    decoded = [];
+  });
+  tearDown(() => root.deleteSync(recursive: true));
+
+  void expectPlaceholder(String text, String id) {
+    expect(text, contains('**unsupported** · box `$id`'), reason: id);
+    expect(text, contains('[unsupported box]'));
+  }
+
+  group('reads and search', () {
+    test('the page disallows AI, image and file boxes: placeholders, no decode, note still read', () async {
+      writePageIn(pages(), _pageId, off: [aiBoxTypeId, 'noted.image', 'noted.file']);
+      final t = await tools();
+      final out = t.readPage(_pageId).text;
+      for (final id in ['ai', 'img', 'file']) {
+        expectPlaceholder(out, id);
+        expectPlaceholder(t.readBox(id, pageId: _pageId).text, id);
+      }
+      expectPlaceholder(t.readGrantedBox(AiLinkBoxGrant(page: _pageId, box: 'ai')).text, 'ai');
+      expect(out, contains('zebra note'));
+      expect(out, isNot(contains('zebra ai')));
+      expect(out, isNot(contains('[image:')));
+      expect(out, isNot(contains('[file:')));
+      expect(decoded.where((d) => d.contains('zebra ai') || d.contains('cat.png')), isEmpty);
+      expect(decoded, isNotEmpty, reason: 'the allowed note is decoded');
+    });
+
+    test('a page that allows the types reads them all (guard)', () async {
+      writePageIn(pages(), _pageId);
+      final t = await tools();
+      final out = t.readPage(_pageId).text;
+      expect(out, contains('zebra ai'));
+      expect(out, contains('[image: $_secret]'));
+      expect(out, contains('[file: $_secret.pdf]'));
+      expect(t.library.page(_pageId)!.disallowed, isEmpty);
+    });
+
+    test('the note type is always on: a stored false for it changes nothing', () async {
+      writePageIn(pages(), _pageId, off: ['noted.note']);
+      final t = await tools();
+      expect(t.readPage(_pageId).text, contains('zebra note'));
+    });
+
+    test('a binder disallows the type, the page and its subpage inherit; a page cannot allow it again', () async {
+      final trips = Directory('${root.path}/Trips');
+      final file = File('${trips.path}/$binderFileName');
+      file.writeAsStringSync(Binder.parse(file.readAsStringSync()).withBoxType('noted.image', false).write());
+      writePageIn(trips, _pageId);
+      // The subpage says "allowed": lower levels can only tighten.
+      var child = page(_childId, 'Child', ai: 'open', parent: _pageId, nodes: boxes());
+      child = child.withMeta(child.meta.withBoxType('noted.image', true));
+      File(pagePath(trips, _childId)).writeAsStringSync(writePage(child));
+      final t = await tools();
+      for (final id in [_pageId, _childId]) {
+        final out = t.readPage(id).text;
+        expectPlaceholder(out, 'img');
+        expect(out, contains('zebra ai'));
+        expect(out, contains('[file: $_secret.pdf]'), reason: 'other types stay');
+      }
+      expect(decoded.where((d) => d.contains('cat.png')), isEmpty);
+    });
+
+    test('search never reads the text of a disallowed box', () async {
+      writePageIn(pages(), _pageId, off: [aiBoxTypeId]);
+      final t = await tools();
+      final hit = t.search('zebra').text;
+      expect(hit, contains('box note'));
+      expect(hit, isNot(contains('box ai')));
+      expect(hit, isNot(contains('zebra ai')));
+      expect(decoded.where((d) => d.contains('zebra ai')), isEmpty);
+    });
+  });
+
+  group('merge requests', () {
+    Future<NotedTools> conflicted({required bool off}) async {
+      final mine = box('cn', aiBoxTypeId, aiBoxData('mine'), at);
+      final theirs = box('cn', aiBoxTypeId, aiBoxData('theirs $_secret'), at);
+      writePageIn(
+        pages(),
+        _pageId,
+        off: off ? [aiBoxTypeId] : const [],
+        nodes: [mine.withConflict(BoxConflict.other(node: theirs.toRaw(), at: 5, device: 'PC-B'))],
+      );
+      return tools();
+    }
+
+    test('a conflicted AI box of a disallowed type has no versions: unavailable, no decode', () async {
+      final t = await conflicted(off: true);
+      expect(t.conflictVersions(_pageId, 'cn'), isNull);
+      expect(decoded, isEmpty);
+    });
+
+    test('the same conflict on a page that allows the type shows both versions (guard)', () async {
+      final t = await conflicted(off: false);
+      final v = t.conflictVersions(_pageId, 'cn')!;
+      expect(v.theirs, contains(_secret));
+    });
+  });
+
+  group('closed write', () {
+    NotedToolbox toolbox({bool refuses = false}) => NotedToolbox(
+      data,
+      session: 's',
+      app: 'Test App 1.2',
+      greetingTimeout: const Duration(milliseconds: 500),
+      responseTimeout: const Duration(seconds: 5),
+      boxDecode: counting,
+      beforeClosedHold: refuses ? (_) async => fail('the hold was taken') : null,
+      beforeClosedReplace: refuses ? (_) async => fail('the page was replaced') : null,
+    );
+
+    void allow(String id) => writeStore(
+      data,
+      [codeOf(idWriter, AiCodeTarget.box(id, page: _pageId), role: 'writer')],
+      {
+        id: {'closedWrites': true, 'writerPermission': 'append'},
+      },
+    );
+
+    test('a write to an AI box of a type the page disallows is refused: no hold, no decode, bytes identical', () async {
+      writePageIn(pages(), _pageId, off: [aiBoxTypeId]);
+      allow('ai');
+      final path = pagePath(pages(), _pageId);
+      final before = File(path).readAsBytesSync();
+      final out = await toolbox(refuses: true).writeBox(boxId: 'ai', code: token(idWriter), mode: 'append', content: 'more');
+      expect(out.isError, isTrue);
+      expect(out.text, startsWith('This box does not take writes from an AI right now'));
+      expect(File(path).readAsBytesSync(), before);
+      expect(decoded, isEmpty);
+    });
+
+    test('a page that allows the AI box is written (guard)', () async {
+      writePageIn(pages(), _pageId);
+      allow('ai');
+      final out = await toolbox().writeBox(boxId: 'ai', code: token(idWriter), mode: 'append', content: 'more');
+      expect(out.isError, isFalse, reason: out.text);
+    });
+
+    test('a write to the AI box leaves a disallowed image box byte for byte', () async {
+      writePageIn(pages(), _pageId, off: ['noted.image']);
+      allow('ai');
+      final path = pagePath(pages(), _pageId);
+      final before = File(path).readAsStringSync();
+      final out = await toolbox().writeBox(boxId: 'ai', code: token(idWriter), mode: 'append', content: 'more');
+      expect(out.isError, isFalse, reason: out.text);
+      final after = File(path).readAsStringSync();
+      expect(after, isNot(before));
+      String nodeOf(String text, String id) {
+        final nodes = JsonSpanReader.objectEntrySpans(text).firstWhere((e) => e.$1 == 'nodes');
+        final array = text.substring(nodes.$2, nodes.$3);
+        for (final (s, e) in JsonSpanReader.arrayItemSpans(array)) {
+          if (array.substring(s, e).contains('"id":"$id"')) return array.substring(s, e);
+        }
+        fail('box $id not in the file');
+      }
+
+      expect(nodeOf(after, 'img'), nodeOf(before, 'img'));
+      expect(nodeOf(after, 'note'), nodeOf(before, 'note'));
+      expect(decoded.where((d) => d.contains('cat.png')), isEmpty);
+    });
+  });
+}

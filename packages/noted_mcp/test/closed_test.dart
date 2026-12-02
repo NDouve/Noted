@@ -835,8 +835,11 @@ void main() {
       expect(out.isError, isTrue);
       expect(out.text, contains('does not take writes'));
       expect(File('${other.path}/${child.id}.canvas').readAsStringSync(), before);
-      // The page code reaches the subpage in the other folder.
-      expect((await toolbox().readPage(child.id, code: token(idPageCode))).text, contains('kid'));
+      // The page code reaches the subpage in the other folder; the AI box is of
+      // a type the parent disallows, so it reads as the placeholder.
+      final read = (await toolbox().readPage(child.id, code: token(idPageCode))).text;
+      expect(read, contains('[unsupported box]'));
+      expect(read, isNot(contains('kid')));
       expect((await toolbox().readPage(parent.id, code: token(idPageCode))).isError, isFalse);
     });
 

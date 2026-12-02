@@ -25,12 +25,28 @@ Directory defaultDataDirectory() {
   return Directory('${env['HOME'] ?? '.'}$sep.noted');
 }
 
+/// The note box type: always on in the app, so it can't be disallowed.
+const String alwaysOnBoxType = 'noted.note';
+
 /// One saved page as read from its file, with where it is and the AI
 /// access that applies to it.
 final class LibraryPage {
-  LibraryPage(this.page, this.location, this.access, {this.locked = false, this.path});
+  LibraryPage(
+    this.page,
+    this.location,
+    this.access, {
+    this.locked = false,
+    this.path,
+    this.disallowed = const {},
+  });
 
   final NotedPage page;
+
+  /// The switchable box types this page disallows (the page, a page above it
+  /// or the binder says so; module availability, 0166). Such a box is
+  /// unsupported here: never decoded. The note type is always on in the app,
+  /// so it is never in the set.
+  final Set<String> disallowed;
 
   /// The page file this was read from.
   final String? path;
@@ -279,7 +295,7 @@ final class NotedLibrary {
     for (var i = 0; i < standaloneCount; i++) {
       final a = pages[i];
       if (unusableShared.contains(a.location.path)) {
-        pages[i] = LibraryPage(a.page, a.location, AiAccess.guarded, locked: true, path: a.path);
+        pages[i] = LibraryPage(a.page, a.location, AiAccess.guarded, locked: true, path: a.path, disallowed: a.disallowed);
       }
     }
     // A folder listed both as standalone and as a binder is served with the
@@ -301,24 +317,28 @@ final class NotedLibrary {
       var changed = true;
       while (changed) {
         changed = false;
-        void set(int i, AiAccess a, bool l) {
+        void set(int i, AiAccess a, bool l, [Set<String>? off]) {
           final p = pages[i];
-          if (a == p.access && l == p.locked) return;
-          pages[i] = LibraryPage(p.page, p.location, a, locked: l, path: p.path);
+          final o = off ?? p.disallowed;
+          if (a == p.access && l == p.locked && o.length == p.disallowed.length) return;
+          pages[i] = LibraryPage(p.page, p.location, a, locked: l, path: p.path, disallowed: o);
           changed = true;
         }
 
-        // The entries of one file share the strictest access and any lock.
+        // The entries of one file share the strictest access, any lock and every
+        // disallowed type.
         for (final idx in byFile.values) {
           if (idx.length < 2) continue;
           var a = pages[idx.first].access;
           var l = false;
+          final off = <String>{};
           for (final i in idx) {
             a = AiAccess.strictest(a, pages[i].access);
             l = l || pages[i].locked;
+            off.addAll(pages[i].disallowed);
           }
           for (final i in idx) {
-            set(i, a, l);
+            set(i, a, l, off);
           }
         }
         for (final idx in trees.values) {
@@ -367,6 +387,7 @@ final class NotedLibrary {
       first.putIfAbsent(e.$1.id, () => e);
     }
     final access = <String, AiAccess>{};
+    final off = <String, Set<String>>{};
     for (final (p, _, _) in pages) {
       // Each copy starts its chain from its own header. A parent that is
       // missing, unreadable or looping ends the chain, and the core then
@@ -387,9 +408,20 @@ final class NotedLibrary {
       final a = unsure ? AiAccess.guarded : effectiveAiAccess(chain, binder: binder).value;
       final before = access[p.id];
       access[p.id] = before == null ? a : AiAccess.strictest(before, a);
+      // Module availability by the core's rule; a copy that disallows a type
+      // makes it off for the page.
+      final types = <String>{
+        if (binder != null) ...binder.boxTypeChoices.keys,
+        for (final m in chain) ...m.boxTypeChoices.keys,
+      };
+      (off[p.id] ??= {}).addAll([
+        for (final t in types)
+          if (t != alwaysOnBoxType && !effectiveBoxTypeAllowed(t, chain, binder: binder).allowed) t,
+      ]);
     }
     return [
-      for (final (p, loc, file) in first.values) LibraryPage(p, loc, access[p.id]!, locked: locked, path: file),
+      for (final (p, loc, file) in first.values)
+        LibraryPage(p, loc, access[p.id]!, locked: locked, path: file, disallowed: Set.unmodifiable(off[p.id]!)),
     ];
   }
 

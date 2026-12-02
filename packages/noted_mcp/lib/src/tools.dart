@@ -55,7 +55,10 @@ const Map<String, Set<int>> boxDataVersions = {
 
 /// Whether the server supports box [b]: its type is known and its data
 /// version is one of [boxDataVersions]. Checked before any decode.
-bool isSupportedBox(BoxRecord b) => boxDataVersions[b.typeId]?.contains(b.dataVersion) ?? false;
+/// A type its page or binder disallows ([off], from [LibraryPage.disallowed])
+/// behaves like a switched-off module: unsupported too.
+bool isSupportedBox(BoxRecord b, [Set<String> off = const {}]) =>
+    !off.contains(b.typeId) && (boxDataVersions[b.typeId]?.contains(b.dataVersion) ?? false);
 
 /// Decodes a box's data. The one place the server parses box data, so only
 /// after [isSupportedBox] (a source scan in `invariant_test.dart` keeps it so).
@@ -167,7 +170,7 @@ final class NotedTools {
     final nodes = readingOrder(p.page.nodes);
     if (nodes.isEmpty) b.write('\n(This page has no boxes.)\n');
     for (final n in nodes) {
-      b.write('\n${_boxBlock(n)}\n');
+      b.write('\n${_boxBlock(n, p.disallowed)}\n');
     }
     return (text: b.toString(), isError: false);
   }
@@ -180,7 +183,7 @@ final class NotedTools {
     for (final p in visible) {
       if (pageId != null && pageId.isNotEmpty && p.id != pageId) continue;
       for (final n in p.page.nodes) {
-        if (n.id == boxId) return (text: _boxBlock(n), isError: false);
+        if (n.id == boxId) return (text: _boxBlock(n, p.disallowed), isError: false);
       }
     }
     return (text: noSuchBox(boxId), isError: true);
@@ -203,7 +206,7 @@ final class NotedTools {
     if (node is! BoxRecord || node.typeId != aiBoxTypeId) {
       return (text: noSuchBox(grant.box), isError: true);
     }
-    return (text: _boxBlock(node), isError: false);
+    return (text: _boxBlock(node, p!.disallowed), isError: false);
   }
 
   /// The two versions of the note or AI box [boxId] on page [pageId], from the
@@ -225,7 +228,7 @@ final class NotedTools {
     if (node is! BoxRecord ||
         (node.typeId != 'noted.note' && node.typeId != aiBoxTypeId) ||
         isEncrypted(node) ||
-        !isSupportedBox(node)) {
+        !isSupportedBox(node, p.disallowed)) {
       return null;
     }
     BoxConflict? conflict;
@@ -237,31 +240,31 @@ final class NotedTools {
     }
     if (conflict == null) return null;
     final other = readNode(conflict.node!, fallbackId: boxId);
-    if (other is! BoxRecord || other.typeId != node.typeId || isEncrypted(other) || !isSupportedBox(other)) {
+    if (other is! BoxRecord || other.typeId != node.typeId || isEncrypted(other) || !isSupportedBox(other, p.disallowed)) {
       return null;
     }
-    final mine = boxText(node);
-    final theirs = boxText(other);
+    final mine = boxText(node, p.disallowed);
+    final theirs = boxText(other, p.disallowed);
     if (utf8.encode(mine).length > maxBytes || utf8.encode(theirs).length > maxBytes) return null;
     return (mine: mine, theirs: theirs);
   }
 
-  String _boxBlock(CanvasNode n) => '**${boxType(n)}** · box `${n.id}`\n\n${boxText(n)}';
+  String _boxBlock(CanvasNode n, Set<String> off) => '**${boxType(n, off)}** · box `${n.id}`\n\n${boxText(n, off)}';
 
   /// The kind of box [n] is: note, drawing, image, file, ai, encrypted or
-  /// unsupported.
-  String boxType(CanvasNode n) {
+  /// unsupported (a type the page disallows, [off], is unsupported).
+  String boxType(CanvasNode n, [Set<String> off = const {}]) {
     if (n is! BoxRecord) return 'unsupported';
     if (isEncrypted(n)) return 'encrypted';
-    if (!isSupportedBox(n)) return 'unsupported';
+    if (!isSupportedBox(n, off)) return 'unsupported';
     return boxTypeNames[n.typeId] ?? 'unsupported';
   }
 
   /// The content of box [n] as text for AI: a note as markdown, a drawing
   /// as `[drawing]`, an image as `[image: alt]`, a file as `[file: name]`,
   /// and any other box as a placeholder that holds none of its data.
-  String boxText(CanvasNode n) {
-    switch (boxType(n)) {
+  String boxText(CanvasNode n, [Set<String> off = const {}]) {
+    switch (boxType(n, off)) {
       case 'encrypted':
         return '[encrypted box]';
       case 'unsupported':
@@ -319,7 +322,7 @@ final class NotedTools {
       final matches = <String>[];
       if (q.rangesIn(p.title) != null) matches.add('title: ${p.title}');
       for (final n in readingOrder(p.page.nodes)) {
-        final text = boxText(n);
+        final text = boxText(n, p.disallowed);
         final ranges = q.rangesIn(text);
         if (ranges != null) matches.add('box ${n.id}: ${snippetOf(text, ranges).text}');
       }
