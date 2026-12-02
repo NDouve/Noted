@@ -5076,7 +5076,7 @@ extension _XSteps on _Run {
   // copy-path move fails, and before the first page's copy is rolled back its
   // original is replaced (equal length, time back). The copy of the original
   // bytes is kept, not deleted.
-  Future<String?> _xSourceReplacedBeforeRollback(String kind) async {
+  Future<String?> _xSourceReplacedBeforeRollback(String kind, {bool stray = false}) async {
     final id = await _xTree(2);
     final order = _xOrder(id);
     if (order.length < 2) return null;
@@ -5104,6 +5104,27 @@ extension _XSteps on _Run {
     first.files[name] = other;
     first.left[to] = {name: orig};
     await verify('after the source was replaced before the rollback (seed $seed)', fresh: true);
+    if (stray) {
+      // 0186: the kept copy's folder at the target looks like a stray one. After
+      // the quiet time its move is tried; the name is taken at the page's folder
+      // (the replaced original is there).
+      var t = DateTime.now();
+      nb.now = () => t;
+      await nb.checkFolders();
+      t = t.add(const Duration(seconds: 31));
+      await nb.checkFolders();
+      await nb.checkFolders();
+      // The file under the hash name in the page's folder holds other bytes, so
+      // 0186 sets it aside as `.damaged-` and the copy takes its name, or leaves
+      // the folder where it is: either way both byte strings exist, none deleted.
+      final held = <String>[
+        for (final loc in [model[order[0]]!.loc, to])
+          if (Directory(_assetsPath(order[0], loc)).existsSync())
+            for (final f in Directory(_assetsPath(order[0], loc)).listSync().whereType<File>())
+              contentHash(f.readAsBytesSync()),
+      ];
+      expect(held, containsAll([contentHash(Uint8List.fromList(orig)), contentHash(Uint8List.fromList(other))]));
+    }
     for (final p in order) {
       await _xClear(p);
     }
@@ -7192,6 +7213,20 @@ void main() {
         }
       });
     }
+
+    // 0186 with the kept copy: its folder is a stray folder at the target; after
+    // the quiet time the name is taken, and both bytes are still there.
+    test('move:sourceReplacedBeforeRollback: a stray-folder check past 30 s leaves both copies', () async {
+      String? ran;
+      for (var tries = 0; ran == null && tries < 12; tries++) {
+        try {
+          ran = await run._xSourceReplacedBeforeRollback('move:sourceReplacedBeforeRollback', stray: true);
+        } finally {
+          run._xReset();
+        }
+      }
+      expect(ran, isNotNull, reason: 'the step ran');
+    });
 
     // Run 2026-11-06-03: a binders.json that can't be read at launch is held;
     // changes are refused, nothing is written, and after the retry a removal is

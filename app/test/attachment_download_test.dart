@@ -604,11 +604,15 @@ void main() {
       expect(survivors, hasLength(1), reason: 'only the page that sync changed stays; the others were deleted');
       final id = survivors.single.path.replaceAll(r'\', '/').split('/').last.replaceAll('.canvas', '');
       expect(names(assetsOf(target, id)), isNotEmpty, reason: 'and it keeps its attachments');
-      // Task 4 (P3): a copy whose original is only a placeholder now is kept, so
-      // a deleted page's folder may stay with that copy; nothing else is left in it.
-      for (final d in target.listSync().whereType<Directory>().where((d) => !d.path.endsWith('$id.assets') && d.path.endsWith('.assets'))) {
-        expect(names(d).length, lessThanOrEqualTo(2), reason: 'only copies of evicted files are kept');
-      }
+      // Task 4 (P3): the copy of a file whose original is only a placeholder now is
+      // kept, so the deleted page's folder stays with exactly that one copy.
+      final others = target
+          .listSync()
+          .whereType<Directory>()
+          .where((d) => !d.path.endsWith('$id.assets') && d.path.endsWith('.assets'))
+          .toList();
+      expect(others, hasLength(1), reason: 'one deleted page kept a folder');
+      expect(names(others.single), hasLength(1), reason: 'with the one copy of an evicted file');
     });
 
     test('a binder from a template whose assets are not downloaded is refused, and no binder is made', () async {

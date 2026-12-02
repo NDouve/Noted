@@ -751,8 +751,11 @@ Future<void> copyAttachmentFile(File src, String target, String name, Attachment
         r.sourceChanged.add(CopiedFile(src, File(target)));
         final hash = attachmentNameHash(name);
         if (hash != null && hash != writtenHash) r.differing.add(target); // not what its name says
+        // The copy may hold the only good bytes (a kept file rewritten after the
+        // publish): it is called removable only when it doesn't match its name.
         throw FileSystemException(
-          'The original of $name changed while it was copied; both are kept (the copy can be removed by hand)',
+          'The original of $name changed while it was copied; both are kept'
+          '${r.differing.contains(target) ? ' (the copy does not match its name and can be removed)' : ''}',
           src.path,
         );
       }
@@ -1003,6 +1006,9 @@ enum RetainReason {
 
   /// The copy itself changed since it was published.
   targetChanged,
+
+  /// The checked delete failed (an error, a busy folder): nothing is known.
+  uncertain,
 }
 
 /// A copy a rollback kept (see [removeCreated]).
@@ -1064,20 +1070,30 @@ Future<RemoveResult> removeCreatedDetailed(AttachmentCopy? copy, {bool Function(
           continue;
         }
         CopyHeld? last; // this file's own last look at its source
-        final res = await deleteFileIfMatches(
-          p,
-          identity: identity,
-          stillRedundant: () {
-            last = src == null
-                ? CopyHeld.unreadable
-                : copyHeldSync(src, identity, isPlaceholder: isPlaceholder ?? _placeholderByState);
-            return last == CopyHeld.held;
-          },
-        );
+        final DeleteResult res;
+        try {
+          res = await deleteFileIfMatches(
+            p,
+            identity: identity,
+            stillRedundant: () {
+              last = src == null
+                  ? CopyHeld.unreadable
+                  : copyHeldSync(src, identity, isPlaceholder: isPlaceholder ?? _placeholderByState);
+              return last == CopyHeld.held;
+            },
+          );
+        } on Object catch (e) {
+          // Nothing is known about it now: kept, and reported.
+          all = false;
+          copy.retained.add(RetainedCopy(p, src, RetainReason.uncertain));
+          debugPrint('Removing $p failed: $e');
+          continue;
+        }
         if (!res.deleted && res.outcome != DeleteOutcome.absent) {
           all = false;
+          // A file set aside and kept under another name (`changedKept`) is where it is now.
           copy.retained.add(
-            RetainedCopy(p, src, switch (last) {
+            RetainedCopy(res.keptPath ?? p, src, switch (last) {
               CopyHeld.changed => RetainReason.sourceChanged,
               CopyHeld.notDownloaded => RetainReason.sourceNotDownloaded,
               CopyHeld.unreadable => RetainReason.sourceUnreadable,

@@ -569,6 +569,49 @@ void main() {
       expect(byName, {'b.txt': RetainReason.sourceChanged, 'a.txt': RetainReason.targetChanged});
     });
 
+    test('P3: a source that can not be read keeps the copy; so does a copy the delete can not settle', () async {
+      final r = await copied();
+      var raf = f(from, 'x.txt').openSync(mode: FileMode.append);
+      try {
+        raf.lockSync(FileLock.exclusive);
+      } on Object {
+        raf.closeSync();
+        markTestSkipped('a read-blocking lock is a Windows case');
+        return;
+      }
+      if (!Platform.isWindows) {
+        raf.closeSync();
+        markTestSkipped('a read-blocking lock is a Windows case');
+        return;
+      }
+      var res = await removeCreatedDetailed(r);
+      raf.closeSync();
+      expect(res.retained.single.reason, RetainReason.sourceUnreadable);
+      expect(f(to, 'x.txt').readAsStringSync(), 'one');
+
+      // The copy itself held open without sharing: kept, with a reason either way.
+      raf = f(to, 'x.txt').openSync(mode: FileMode.append);
+      raf.lockSync(FileLock.exclusive);
+      res = await removeCreatedDetailed(r);
+      raf.closeSync();
+      expect(res.complete, isFalse);
+      expect(res.retained.single.reason, anyOf(RetainReason.uncertain, RetainReason.targetChanged));
+      expect(f(to, 'x.txt').readAsStringSync(), 'one');
+    });
+
+    test('P2: the message calls a copy removable only when it does not match its name', () async {
+      final src = f(from, 'x.txt')..writeAsStringSync('original');
+      attachmentAfterPublishHook = (s, t) async => rewrite(s, 'OTHERBYT'.codeUnits);
+      await to.create();
+      Object? plain;
+      try {
+        await copyAttachmentFile(src, '${to.path}/x.txt', 'x.txt', AttachmentCopy());
+      } on FileSystemException catch (e) {
+        plain = e.message;
+      }
+      expect(plain, allOf(contains('both are kept'), isNot(contains('removed'))));
+    });
+
     test('P3: a held source removes the copy (regression), and damagedKept.replaced follows the copy', () async {
       final good = Uint8List.fromList(List.generate(30, (i) => i + 1));
       final name = attachmentFileName(contentHash(good), 'bin');
