@@ -11529,10 +11529,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // next landed save). A delete that fails marks the generation landed.
   Future<void> _retireOwn(SaveSession session, PageStore st, NotedPage saved, int upTo) async {
     final rec = _recovery;
-    if (rec != null && session.own.values.any((s) => s <= upTo)) {
+    // Entries of this page that an earlier save (perhaps in an earlier opening of
+    // the page) superseded and whose delete was kept: tracked by the page, not by
+    // the session, so a later landed save refreshes their published text too.
+    final carried = rec == null ? const <String>[] : [for (final e in rec.indexEntries) if (e.pageId == saved.id && _superseded.containsKey(e.gen)) e.gen];
+    if (rec != null && (carried.isNotEmpty || session.own.values.any((s) => s <= upTo))) {
       try {
         final back = await st.readText(saved.id);
         if (back == writePage(saved)) {
+          for (final g in carried) {
+            _superseded[g] = back;
+          }
           final gens = [
             for (final en in session.own.entries)
               if (en.value <= upTo) en.key,
@@ -15548,7 +15555,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       try {
         backPage = readPage(backText);
       } on PageFormatException catch (e) {
-        throw _PassingFailure(e.message);
+        // The original is not a page now: permanent, retried when it changes (0208).
+        throw _OriginalBad(e.message);
       }
       return (failure: verifyConflictCopyMerge(backPage, original, copy, topOfChain: top), passing: true);
     }

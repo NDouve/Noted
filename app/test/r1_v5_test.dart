@@ -727,6 +727,43 @@ void main() {
       expect(textOf(w.pageFile(id)), isNot(contains(x)), reason: 'and X stays absent after three restarts');
     });
 
+    // R-1 (run-diff review): the page is reopened BEFORE the user deletes X, so the
+    // new session owns nothing; its later saves must still refresh the published text.
+    Future<void> reopenDeleteRetire({required int reopenings, int savesAfter = 1}) async {
+      final (nb, id, x) = await keptEdit();
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave(); // lands; the retirement is kept (superseded)
+      expect(nb.supersededCountForTest, 1);
+      for (var i = 0; i < reopenings; i++) {
+        await nb.createPage();
+        await nb.open(id);
+      }
+      expect(nb.current!.page.node(x), isNotNull);
+      nb.current!.delete(x);
+      await nb.flush();
+      for (var i = 1; i < savesAfter; i++) {
+        nb.current!.createBoxAt(Bounds(100.0 + 90 * i, 200, 0, 0));
+        await nb.flush();
+      }
+      expect(textOf(w.pageFile(id)), isNot(contains(x)));
+      expect(w.recFiles(), hasLength(1));
+      await nb.createPage();
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      expect(textOf(w.pageFile(id)), isNot(contains(x)), reason: 'X stays deleted');
+      expect(hasConflicts(readPage(w.pageFile(id).readAsStringSync())), isFalse, reason: 'no deletion conflict');
+      expect(w.recFiles(), isEmpty, reason: 'the entry is retired');
+    }
+
+    test('reopened before the user deletes X: the later save refreshes the superseded text, X stays deleted and the entry is retired', () => reopenDeleteRetire(reopenings: 1));
+
+    test('reopened before the deletion, two saves after it: X stays deleted and the entry is retired', () => reopenDeleteRetire(reopenings: 1, savesAfter: 2));
+
+    test('closed and reopened twice before the deletion: X stays deleted and the entry is retired', () => reopenDeleteRetire(reopenings: 2));
+
     // The mark is in memory only (the P6 gap, 0137): while the failure lasts
     // through a restart the entry is merged again, and X comes back.
     test('P6 gap: the failure lasts through a restart, the entry is merged again after it (the edit is recoverable, X returns)', () async {
