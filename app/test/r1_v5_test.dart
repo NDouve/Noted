@@ -579,6 +579,29 @@ void main() {
         expect(other, isNot(id));
       },
     );
+
+    // The landed mark still comes from deletes the user asked for (moving the
+    // page re-keys its entry): a failed delete of the old key marks it landed, and replay then deletes it and
+    // merges nothing; quitting retries the delete.
+    test('a move whose old key can not be deleted marks it landed: replay deletes it and merges nothing; quit retries the delete', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      final store = w.storeFor(w.pages)..failWith = accessDenied();
+      await nb.flush();
+      store.failWith = null;
+      nb.recoveryStoreForTest!.hook = (point) async {
+        if (point == 'delete') throw accessDenied();
+      };
+      await nb.moveToFolder(id, w.other.path);
+      expect(w.recFiles(), hasLength(2), reason: 'both keys');
+      expect(nb.recoveryStoreForTest!.landedEntries, hasLength(1), reason: 'a user-intent delete that fails marks landed');
+      expect(await nb.prepareToExit(), isTrue);
+      expect(nb.landedEntryLeft, isTrue);
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.recoverNowForTest();
+      expect(w.recFiles(), isEmpty, reason: 'deleted, not merged');
+      expect(w.pageFile(id).existsSync(), isFalse, reason: 'the deleted page did not come back');
+    });
   });
 
   group('P5 a retirement the saved page justifies is checked again at the unlink', () {

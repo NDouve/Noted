@@ -737,14 +737,27 @@ void main() {
     test('an entry file that can not be read is kept, not gone', () async {
       final (s, e) = await one();
       File(files('.entry').single).writeAsStringSync('{ not an entry');
+      s.guardRetire(e.gen, () => true);
       await s.delete(e);
       expect(s.takeRetire(e.gen), RetireOutcome.kept);
       expect(files('.entry'), hasLength(1));
     });
 
+    test('an unguarded delete leaves no outcome, and a new guard drops an old one', () async {
+      final (s, e) = await one();
+      await s.delete(e);
+      expect(s.takeRetire(e.gen), isNull);
+      final (s2, e2) = await one();
+      s2.guardRetire(e2.gen, () => false);
+      await s2.delete(e2);
+      s2.guardRetire(e2.gen, () => true); // an outcome of the earlier round is gone
+      expect(s2.takeRetire(e2.gen), isNull);
+    });
+
     test('no file: gone', () async {
       final (s, e) = await one();
       File(files('.entry').single).deleteSync();
+      s.guardRetire(e.gen, () => true);
       await s.delete(e);
       expect(s.takeRetire(e.gen), RetireOutcome.gone);
     });

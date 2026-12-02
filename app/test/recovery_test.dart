@@ -1674,6 +1674,78 @@ void main() {
 
       List<File> copiesOf(String x) => extra.listSync().whereType<File>().where((f) => f.path.contains('$x-undo-')).toList();
 
+      BoxRecord addedBox() => BoxRecord.create(
+        id: 'added1',
+        typeId: 'test.other',
+        dataVersion: 1,
+        bounds: const Bounds(300, 300, 100, 40),
+        data: RawJson.encode({'n': 1}),
+        snapshotText: 'added',
+        rev: 'r-added1',
+      );
+
+      test('a replay that wrote nothing: a box another writer deletes at the delete is not added back by the next pass', () async {
+        late NotedPage baseSeen;
+        final (n, x, base) = await parkedEntry(
+          null,
+          mineOf: (b) => b.insertNode(addedBox()).withMeta(b.meta.withTitle('Mine')),
+          beforeLoad: (f, base) {
+            baseSeen = base;
+            // The page already holds the entry's edits: the merge changes nothing.
+            f.writeAsStringSync(writePage(base.insertNode(addedBox()).withMeta(base.meta.withTitle('Mine'))));
+          },
+          hook: (point, path) => arm('recover-reread', () => pageFile(extra, page).writeAsStringSync(writePage(baseSeen)))(point, path),
+        );
+        expect(base, isNotNull);
+        nb = n;
+        page = x;
+        await nb.load();
+        expect(deletes, 1);
+        expect(entries(), hasLength(1), reason: 'the page changed after it was read back');
+        expect(nb.landedTextCount, 1, reason: 'settled next, not merged again');
+        nb.recoveryStoreForTest!.hook = null;
+        await nb.recoverNowForTest();
+        expect(publishes, 0, reason: 'nothing was merged again');
+        final p = readPage(pageFile(extra, x).readAsStringSync());
+        expect(entries(), isEmpty);
+        final box = p.node('added1') as BoxRecord;
+        expect(box.conflicts, hasLength(1), reason: 'recorded as a lost edit (a version conflict), not silently added back');
+        // The deleted box is not live again after restarts.
+        for (var i = 0; i < 3; i++) {
+          quit(nb);
+          nb = make();
+          await nb.load();
+          await nb.checkFolders();
+          final q = readPage(pageFile(extra, x).readAsStringSync());
+          expect((q.node('added1') as BoxRecord).conflicts, hasLength(1), reason: 'restart ${i + 1}');
+        }
+      });
+
+      test('no file stamps (FAT, exFAT, SMB): the read alone decides, and the entry is retired', () async {
+        noFileStampsForTest = true;
+        addTearDown(() => noFileStampsForTest = false);
+        final (n, x, _) = await parkedEntry(null, mineOf: mineMoved);
+        nb = n;
+        await nb.load();
+        expect(entries(), isEmpty);
+        expect(pageFile(extra, x).readAsStringSync(), contains('Mine'));
+      });
+
+      test('no file stamps: a page rewritten at the delete still keeps the entry', () async {
+        noFileStampsForTest = true;
+        addTearDown(() => noFileStampsForTest = false);
+        final (n, x, _) = await parkedEntry(
+          null,
+          mineOf: mineMoved,
+          hook: (point, path) => arm('recover-published', () => inPlace(pageFile(extra, page), '"x":200', '"x":201'))(point, path),
+        );
+        nb = n;
+        page = x;
+        await nb.load();
+        expect(entries(), hasLength(1));
+        expect(nb.landedTextCount, 1);
+      });
+
       test('an unreadable page: a failed delete leaves the copy to be checked again, not published twice', () async {
         final (n, x, _) = await parkedEntry(
           (f, cur, base) => f.writeAsStringSync('{ nope'),
@@ -1684,6 +1756,8 @@ void main() {
         page = x;
         await nb.load();
         expect(entries(), hasLength(1));
+        expect(nb.recoveryStoreForTest!.landedEntries, isEmpty);
+        expect(nb.landedTextCount, 1, reason: 'the settle state and the copy path wait in memory');
         expect(copiesOf(x), hasLength(1));
         nb.recoveryStoreForTest!.hook = null;
         await nb.recoverNowForTest();

@@ -11820,7 +11820,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       final before = fileStamp(path);
       final read = _readSync(path);
       final after = fileStamp(path);
-      if (before == null || before != after || read is! StoredBytes) return false;
+      // No stamps at all (FAT, exFAT, SMB: null means "read it"): the read
+      // alone decides. Unequal or half-null stamps refuse.
+      if (before != after || read is! StoredBytes) return false;
       return read.text == text;
     } on Object {
       return false;
@@ -12280,7 +12282,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           st,
           () async => await _read(path) is StoredMissing && await st.directory.exists(),
         ).timeout(leaveSaveLimit);
-        if (gone && _loc[m.pageId] == null) await _deleteEntry(rec, e);
+        // Gone again right before the delete, or the entry stays (the result
+        // is not needed: a kept entry is looked at again).
+        if (gone && _loc[m.pageId] == null) await _deleteEntry(rec, e, _pageGone(path, st.directory.path));
       } on Object catch (ex) {
         debugPrint('Retiring the merged copy of deleted page ${m.pageId} failed: $ex');
       }
@@ -12516,7 +12520,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (why != null) throw _ReplayFailure(_notAllKept(label), detail: why);
       await _applyClosed(readPage(back), loc, _key(path), path);
       // Nothing was written, so the page is the whole justification: it must
-      // still hold what was read back at the unlink. Kept: tried again.
+      // still hold what was read back at the unlink. Kept: tried again, and
+      // settled from this (not merged again, which could bring back a box
+      // another writer deleted meanwhile).
+      _landedText[e.gen] = (out: back, theirs: theirs, copyPath: null);
       if (!await _deleteEntry(rec, e, _pageHolds(path, back))) _retireKept(label);
       return true;
     }
@@ -12624,7 +12631,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         final mergedText = writePage(merged);
         final earlier = _landedText[e.gen]?.copyPath;
         final String? copy;
-        if (earlier != null && _pageHolds(earlier, mergedText)()) {
+        // An earlier copy that can't be read now (busy, not downloaded) is
+        // waited for; a new one is made only when it is missing or holds other
+        // bytes.
+        StoredRead? earlierRead;
+        if (earlier != null) {
+          try {
+            earlierRead = _readSync(earlier);
+          } on Object {
+            earlierRead = null;
+          }
+          if (earlierRead is! StoredBytes && earlierRead is! StoredMissing) {
+            wait("the saved page of $label can't be checked just now", 'the copy beside the file can not be read');
+          }
+        }
+        if (earlier != null && earlierRead is StoredBytes && _pageHolds(earlier, mergedText)()) {
           copy = earlier;
         } else {
           copy = await _publishConflictCopy(st, merged);

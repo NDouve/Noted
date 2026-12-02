@@ -1178,7 +1178,10 @@ class RecoveryStore {
 
   /// Requires [stillHeld] (synchronous, nothing awaited) to be true at the
   /// unlink of generation [gen]'s file, in the next delete of it.
-  void guardRetire(String gen, bool Function() stillHeld) => (_retireGuards[gen] ??= []).add(stillHeld);
+  void guardRetire(String gen, bool Function() stillHeld) {
+    _retireOutcomes.remove(gen); // an old outcome is not this delete's
+    (_retireGuards[gen] ??= []).add(stillHeld);
+  }
 
   /// What the last delete of [gen] did, if one ran; ends the guards of [gen].
   RetireOutcome? takeRetire(String gen) {
@@ -1187,6 +1190,12 @@ class RecoveryStore {
   }
 
   Future<void> _deleteNow(RecoveryEntry entry, [RecoveryTx? tx]) async {
+    // An outcome is kept only for a generation that a caller guarded (and will
+    // take); an unguarded delete leaves none behind.
+    void note(RetireOutcome o) {
+      if (_retireGuards.containsKey(entry.gen)) _retireOutcomes[entry.gen] = o;
+    }
+
     // Only the generation that was listed: a newer one written since stays.
     final f = entry.file;
     final e = await _peek(f);
@@ -1194,9 +1203,9 @@ class RecoveryStore {
       // Gone or unreadable: nothing of ours to remove; forget it if it's gone.
       if (!await f.exists()) {
         _indexRemove(entry);
-        _retireOutcomes[entry.gen] = RetireOutcome.gone;
+        note(RetireOutcome.gone);
       } else {
-        _retireOutcomes[entry.gen] = RetireOutcome.kept;
+        note(RetireOutcome.kept);
       }
       return;
     }
@@ -1216,16 +1225,16 @@ class RecoveryStore {
           if (!held) break;
         }
         if (!held) {
-          _retireOutcomes[entry.gen] = RetireOutcome.kept;
+          note(RetireOutcome.kept);
           return;
         }
       }
       await f.delete();
       _retireTwin(entry.gen);
       _indexRemove(entry);
-      _retireOutcomes[entry.gen] = RetireOutcome.deleted;
+      note(RetireOutcome.deleted);
     } else {
-      _retireOutcomes[entry.gen] = RetireOutcome.newer;
+      note(RetireOutcome.newer);
     }
   }
 }
