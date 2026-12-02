@@ -29,6 +29,10 @@ void main() {
       'u.reason == reason',
       1,
     ), // a row already listed for the same text
+    // The store's own report of a copy of a page that is not downloaded, and of a
+    // file still downloading: typed once, where the scan's rows are taken in.
+    ('notebook.dart', 'u.reason == PageStore.copyOfDatalessReason', 1),
+    ('notebook.dart', 'u.reason == stillDownloading', 1),
     ('save_trouble.dart', 'other.reason == reason', 1),
     ('search_scope.dart', 'other.reason == reason', 1),
     ('zip_check.dart', "e.reason.contains('parts')", 1),
