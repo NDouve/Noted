@@ -58,8 +58,8 @@ void main() {
   late ModuleRegistry modules;
   late Notebook nb;
 
-  Notebook make() => Notebook(
-    PageStore(dir),
+  Notebook make({Directory? at}) => Notebook(
+    PageStore(at ?? dir),
     modules,
     saveDelay: const Duration(hours: 1),
     recoveryDirectory: rec,
@@ -247,13 +247,15 @@ void main() {
         'OBSERVED $label: files after the post-Undo save: $beforeStop; recovery: $recBefore',
       );
 
-      // Force-stop: dispose without prepareToExit, then launch fresh. Files are listed in
-      // name order, so which of two files holding P is listed first is fixed.
+      // Force-stop: dispose without prepareToExit, then launch fresh. The store is made in
+      // the tracing zone, so its listings come in name order and which of two files
+      // holding P is listed first is fixed on every filesystem.
       nb.dispose();
       listOrderForTest = 'sort';
-      nb = make();
-      await IOOverrides.runWithIOOverrides(
-        () => nb.load(),
+      await IOOverrides.runWithIOOverrides(() {
+        nb = make(at: Directory(dir.path));
+        return nb.load();
+      },
         TracingIoOverrides(),
       );
       final listed = <String, List<String>>{};
@@ -277,24 +279,23 @@ void main() {
 
       // After the restart P shows its edits, and A's content is not P.
       final pListed = listed['page $p (P)'] ?? const <String>[];
-      if (chosen) {
-        // Known gap, parked (0137): a restart forgets the choice, and with A (<id>.canvas)
-        // and B (zchosen.canvas) both holding P the scan lists A first. Nothing is lost:
-        // P's edits are in B, a listed duplicate; P is shown from A.
+      // B's name, and whether a restart showed P from it. The scan keeps the first
+      // file it lists with P's id (a forgotten choice, 0137; an ordinary same-id
+      // file, design-review-3 R-2): on NTFS that is name order, on ext4 the
+      // directory's own order, which `listOrderForTest` doesn't reach. Either way
+      // nothing is lost: B keeps P's edits, and when A won, B is a listed duplicate.
+      final bName = bPath.substring(dir.path.length + 1);
+      expect(
+        filesWithMarkers()[bName],
+        containsAll([markP, markPost]),
+        reason: "P's edits are in B after a restart",
+      );
+      if (pListed.contains(markA)) {
+        // Known gap, parked: A was listed first, so P is shown from A.
         expect(
-          filesWithMarkers()['zchosen.canvas'],
-          containsAll([markP, markPost]),
-          reason: "P's edits are in B after a restart",
-        );
-        expect(
-          dups.any((d) => d.startsWith('zchosen.canvas')),
+          dups.any((d) => d.startsWith(bName)),
           isTrue,
-          reason: 'B is a listed duplicate',
-        );
-        expect(
-          pListed,
-          contains(markA),
-          reason: 'P is shown from A (known gap, parked)',
+          reason: 'B is a listed duplicate when A is shown as P (known gap)',
         );
       } else {
         expect(
@@ -302,7 +303,10 @@ void main() {
           containsAll([markP, markPost]),
           reason: 'after a restart P shows the post-Undo edit',
         );
-        expect(pListed, isNot(contains(markA)), reason: "A's content is not P");
+      }
+      if (!chosen) {
+        // In name order P's own file is listed before `zdupA.canvas`.
+        expect(pListed, containsAll([markP, markPost]), reason: 'after a restart P shows the post-Undo edit (name order)');
       }
       for (final m in [markP, markA, markPost]) {
         final inListed = listed.values.any((v) => v.contains(m));

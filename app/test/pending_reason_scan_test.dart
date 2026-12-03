@@ -30,8 +30,8 @@ void main() {
     (
       'notebook.dart',
       'u.reason == reason',
-      1,
-    ), // a row already listed for the same text
+      4,
+    ), // a row already listed for the same text; `_duplicateListed`'s three checks for a `duplicate page id` row (B10)
     // The store's own report of a copy of a page that is not downloaded, and of a
     // file still downloading: typed once, where the scan's rows are taken in.
     ('notebook.dart', 'u.reason == PageStore.copyOfDatalessReason', 1),
