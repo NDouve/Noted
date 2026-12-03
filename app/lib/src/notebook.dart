@@ -11231,12 +11231,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     return l.problem;
   }
 
-  /// Why Noted can't use its recovery folder now, or null. For the window.
-  String? get recoveryLockProblem {
-    final l = recoveryLock;
-    return l == null || l.held ? null : l.problem;
-  }
-
   // Whether [x], the version whose header a same-id merge keeps, is the top of
   // its AI-access chain in [loc]: no binder and no parent (the merged `ai` is
   // the stricter, ranked as in aiAccessRank).

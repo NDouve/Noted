@@ -7,7 +7,6 @@ import 'dart:convert';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -459,12 +458,6 @@ class _LinkDialogState extends State<_LinkDialog> {
       ],
     );
   }
-}
-
-/// Whether Ctrl (Cmd on macOS) is held: Ctrl+click opens a link.
-bool get linkModifierPressed {
-  final k = HardwareKeyboard.instance;
-  return k.isControlPressed || k.isMetaPressed;
 }
 
 /// The image formats pasted beside a note rather than into it.

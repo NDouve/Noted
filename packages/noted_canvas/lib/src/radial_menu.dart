@@ -33,7 +33,7 @@ const int radialCancel = -1;
 /// The centre of slot [i] on a ring of [radius] round [centre]: 60 degrees
 /// apart, slot 0 at the top, clockwise.
 Offset radialSlotCentre(Offset centre, double radius, int i) {
-  final a = i * math.pi / 3;
+  final a = i * 2 * math.pi / radialSlots;
   return centre + Offset(math.sin(a), -math.cos(a)) * radius;
 }
 

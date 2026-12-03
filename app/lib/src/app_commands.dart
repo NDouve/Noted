@@ -56,21 +56,16 @@ abstract final class AppCommands {
   // Search.
   static const String search = 'app.search';
 
-  static const String themeSystem = 'app.theme.system';
   static const String themeLight = 'app.theme.light';
   static const String themeDark = 'app.theme.dark';
 
   static String themeId(ThemeSetting s) => 'app.theme.${s.value}';
 
   // Toolbar (the settings menu).
-  static const String toolbarTabs = 'app.toolbar.tabs';
-  static const String toolbarContextual = 'app.toolbar.contextual';
 
   static String toolbarId(ToolbarStyle s) => 'app.toolbar.${s.value}';
 
   // Context menu (the settings menu and View).
-  static const String contextMenuList = 'app.contextMenu.list';
-  static const String contextMenuRadial = 'app.contextMenu.radial';
 
   static String contextMenuId(ContextMenuStyle s) => 'app.contextMenu.${s.name}';
 

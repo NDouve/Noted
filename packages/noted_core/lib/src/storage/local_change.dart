@@ -57,8 +57,6 @@ class RemoteMergeResult {
 
   final String? reason;
 
-  bool get isMerged => outcome == RemoteMergeOutcome.merged;
-
   @override
   String toString() => 'RemoteMergeResult($outcome, $identity, wrote: $wrote, $reason)';
 }
