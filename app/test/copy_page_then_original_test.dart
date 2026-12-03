@@ -17,6 +17,7 @@
 // copy; O its original `<id>.canvas`; A an ordinary file of the same id.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -50,6 +51,26 @@ class _StallStore extends PageStore {
   _StallStore(super.directory);
 
   Completer<void>? stall;
+
+  // A closed merge publishes at the original's path: it waits too.
+  @override
+  Future<ReplaceResult> publishAtIfUnchanged(
+    String path,
+    NotedPage page,
+    String expectedText, {
+    void Function()? beforeMoveAside,
+    void Function()? afterRead,
+    void Function()? beforePublish,
+    void Function()? beforeRestore,
+    Future<void> Function(String path)? beforeAsideDelete,
+    Future<void> Function(String path)? beforeFinalCheck,
+    Future<void> Function(String path)? afterFinalRead,
+    void Function(FileStamp?)? onPublishStamp,
+  }) async {
+    final s = stall;
+    if (s != null) await s.future;
+    return super.publishAtIfUnchanged(path, page, expectedText, onPublishStamp: onPublishStamp);
+  }
 
   @override
   Future<ReplaceResult> saveIfUnchanged(
@@ -601,7 +622,7 @@ void main() {
       expect(same(s.nb.pageFileForTest(s.id), origPath(s)), isTrue);
     });
 
-    test('a leave-save queued and hung, not timed out: O stays listed until it ends (guard)', () async {
+    test('a leave-save queued and hung, not timed out: O stays listed until it ends (the detached-save guard, held by _owned; _declaresPage is the next test)', () async {
       late _StallStore store;
       final s = await begin(open: true, make: (d) => store = _StallStore(d));
       s.nb.current!.insertBox(box('typed', 500, id: 'u000000000000003'));
@@ -623,6 +644,47 @@ void main() {
       expect(same(s.nb.pageFileForTest(s.id), origPath(s)), isTrue);
     });
 
+    test('a closed remote merge declaring P (queued and hung, P not busy): O stays listed until it ends (guard of _declaresPage)', () async {
+      late _StallStore store;
+      final s = await begin(make: (d) => store = _StallStore(d));
+      final e = readAt(s.e);
+      final remote = e.insertNode(box('remote', 650, id: 'r000000000000007'));
+      store.stall = Completer<void>();
+      addTearDown(() {
+        if (!(store.stall?.isCompleted ?? true)) store.stall!.complete();
+      });
+      writeOriginal(s);
+      // O's check is between its read and its decision when the job is queued.
+      final atRead = Completer<void>();
+      final release = Completer<void>();
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      s.nb.syncHook = (point, path) async {
+        if (point == 'check-read' && same(path, origPath(s)) && !atRead.isCompleted) {
+          atRead.complete();
+          await release.future;
+        }
+      };
+      final checking = s.nb.checkFile(origPath(s));
+      await atRead.future.timeout(const Duration(seconds: 20));
+      final merging = s.nb.mergeRemote(s.e, utf8.encode(writePage(e)), utf8.encode(writePage(remote)));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(s.nb.isBusy(s.id), isFalse, reason: 'P is closed and not busy: only the job declares it');
+      s.nb.syncHook = null;
+      release.complete();
+      await checking;
+      expect(same(s.nb.pageFileForTest(s.id), s.e), isTrue, reason: 'a job declares P: not given back');
+      expect(rows(s.nb), contains('${nameOf(origPath(s))}: duplicate page id ${s.id}'));
+      store.stall!.complete();
+      await merging;
+      await s.nb.flush();
+      await s.nb.checkFolders();
+      await s.nb.checkFolders();
+      await s.nb.flush();
+      expect(same(s.nb.pageFileForTest(s.id), origPath(s)), isTrue);
+      expect(onDisk(s, origPath(s)), containsAll(all));
+    });
   });
 
   group('8. a delete hold', () {
@@ -673,6 +735,31 @@ void main() {
       expect(rows(s.nb).where((r) => r.startsWith(nameOf(s.e))), isEmpty, reason: 'R would list E as a duplicate');
       expect(s.nb.chosenFileForTest(s.id).path, isNull);
       s.nb.discardDeleted(d);
+    });
+
+    test('(b) rollback: O arrives during a hold, then Undo: R does not run; registration, rows and content equal a reload', () async {
+      final s = await begin();
+      final d = await s.nb.delete(s.id);
+      expect(d.pages, hasLength(1), reason: 'deleted: ${d.keptNote}');
+      writeOriginal(s);
+      await s.nb.checkFile(origPath(s));
+      await s.nb.checkFolders();
+      try {
+        await s.nb.undoDelete(d);
+      } on NotebookException catch (e) {
+        // A newer file (O) was in the place: the version is merged into it.
+        expect(e.message, contains('merged'));
+      }
+      expect(rows(s.nb).where((r) => r.startsWith(nameOf(s.e)) && r.contains('duplicate')), isEmpty, reason: 'R did not list E');
+      await settle(s);
+      final live = await liveLabels(s);
+      final liveFile = s.nb.pageFileForTest(s.id);
+      final liveRows = rows(s.nb);
+      kill(s.nb);
+      final r = await reloaded(s);
+      expect(r.labels, live);
+      expect(same(r.file, liveFile ?? ''), isTrue, reason: 'the registration equals a reload');
+      expect(liveRows.where((x) => x.contains('duplicate')), isEmpty, reason: 'rows: $liveRows');
     });
 
     test('(c) P is deleted from E; O arrives during the hold and is registered (pre-existing); C is typed, not retried; after the hold the next folder check merges it', () async {

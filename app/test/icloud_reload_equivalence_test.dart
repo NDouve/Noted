@@ -2725,7 +2725,7 @@ class _Sim {
     // A reload with an ordinary same-id file picks by listing order (a known gap of
     // the design 2026-12-02-01, 0137/0150): when it registered that file, its rows
     // and the page's content are the file's. Nothing may be lost, and the file is
-    // untouched.
+    // untouched. Only the original's own duplicate row of that page is excused.
     final reloadedA = sameIdA != null &&
         ownCopyId != null &&
         _norm(nb.pageFileForTest(ownCopyId!) ?? '') == _norm(sameIdA!);
@@ -2734,7 +2734,7 @@ class _Sim {
     }
     final hidden = [
       for (final r in reloaded)
-        if (r.startsWith('unreadable ') && !live.contains(r) && !(reloadedA && r.startsWith('unreadable $ownCopyId'))) r,
+        if (r.startsWith('unreadable ') && !live.contains(r) && !(reloadedA && r == 'unreadable $ownCopyId.canvas duplicate page id $ownCopyId')) r,
     ];
     if (hidden.isNotEmpty) {
       problems.add(
