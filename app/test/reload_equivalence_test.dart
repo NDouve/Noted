@@ -198,11 +198,9 @@
 // the sequences reach; see below); the other failures are the same as before:
 //  1: 14   2: 5    3: 24   4: 1    5: 6    6: 17   7: 24   8: 12   9: 16
 // 10: 5   11: 9   12: 22  13: 5   14: 24  16: 2   17: 1   18: 20  19: 20
-// Row 4 is broken at `Notebook._deleteIfUnchanged` (it deletes whatever file is
-// there): `move:syncAtSource` now fires its competing sync write from a seam of
-// the notebook (`move-before-source-delete`), outside the guarded delete, so
-// breaking the guard no longer removes the write; it is caught by one sequence
-// (seed 3) and the run's reach check. Row 14 re-serialises the data of a box in
+// Row 4 is broken at `Notebook._deleteIfUnchanged` (a forced delete after a `changed`
+// result): it is caught by the `delete:syncAtDelete` steps (12 of seeds 1-16, and more
+// beyond). Row 14 re-serialises the data of a box in
 // `_mergeBox`'s unchanged branch. Row 16 is broken at the Undo call sites of
 // `_hold` only (the failed-delete rollback also uses it): the pages are not
 // held when an Undo fails; caught by seeds 1 and 10 (`delete:failUndo` steps)
@@ -598,7 +596,7 @@ class _Chaos extends PageStore {
   }
 
   @override
-  Future<bool> saveNewText(NotedPage page, String text, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp}) {
+  Future<bool> saveNewText(NotedPage page, String text, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at}) {
     if (failNew.contains(page.id)) throw const FileSystemException('destination gone');
     return super.saveNewText(
       page,
@@ -607,6 +605,7 @@ class _Chaos extends PageStore {
         _failPublish();
         await beforePublish?.call();
       },
+      at: at,
     );
   }
 
@@ -3186,6 +3185,13 @@ class _Run {
       final u = _urng.nextInt(5);
       if (u < 2) variant = 'failUndo:retry';
       if (u == 2) variant = 'failUndo:quit';
+      // B10: a plain Undo is sometimes one with a file holding the page's id (a generator of
+      // its own, drawn only here, so every other choice stays the one it was).
+      if (variant == 'undo') {
+        final h = _hrng.nextInt(4);
+        if (h == 0) variant = 'dupChanged';
+        if (h == 1) variant = 'bGone';
+      }
     }
     // A fault on the last page of a subtree is the one that needs a put-back.
     final parents = [
@@ -3202,6 +3208,15 @@ class _Run {
     // for a subtree of several pages: a single page never reaches the restore.
     if (variant == 'failDelete' && _rrng.nextInt(2) == 0 && gone.length > 1) variant = 'failRollback:kill';
     final m = model[id]!;
+    if (variant == 'bGone' && (m.loc != 'pages' || gone.length != 1)) variant = 'undo';
+    if (variant == 'dupChanged' && (m.loc != 'pages' || gone.length != 1)) variant = 'undo';
+    // The draws alone leave both to chance (a plain Undo of a single page in the main folder
+    // is rare): the first such Undo of every seed is one, `dupChanged` on even seeds and
+    // `bGone` on odd ones.
+    if (variant == 'undo' && m.loc == 'pages' && gone.length == 1 && !_forced) {
+      variant = seed.isEven ? 'dupChanged' : 'bGone';
+      _forced = true;
+    }
     trace.add('delete ${_short(id)} (${gone.length} pages) in ${m.loc}: $variant');
     _kind = 'delete:$variant';
     final st = storeOf(m.loc);
@@ -3218,6 +3233,56 @@ class _Run {
     } else if (variant == 'failDelete') {
       // The last page of the subtree: the ones before it are already deleted.
       st.failDelete.add(gone.last);
+    }
+    // B10: a file A holding the page's id arrives before the delete and changes during
+    // the hold; it is never registered or written, and Undo restores the page.
+    File? dup;
+    var dupText = '';
+    String? dupChanged;
+    var bFired = false;
+    var bSelected = false;
+    BoxRecord? dupBox;
+    // How the hold ends: 0 Undo (A kept, a listed duplicate), 2 the bar is closed (a page
+    // without subpages or attachments: the duplicate becomes the page).
+    var release = 0;
+    // B10, exact-path delete: a file A holding P's bytes is there; B disappears and a
+    // rescan runs between the delete's read and its unlink. A is never deleted for B.
+    if (variant == 'bGone') {
+      await nb.flush();
+      // An open page absorbs a file with its id instead of listing it: another page is open.
+      if (nb.currentId == id) {
+        final other = model.keys.firstWhere((k) => k != id && model[k]!.loc == 'pages', orElse: () => id);
+        if (other != id) await nb.open(other);
+      }
+      dup = File('${dirs[m.loc]!.path}$sep${_short(id)}-dup.canvas');
+      dup.writeAsStringSync(File(_pathOf(id)).readAsStringSync());
+      dupText = dup.readAsStringSync();
+      await nb.checkFile(dup.path);
+expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reason: 'A is a listed duplicate before the delete');
+      nb.syncHook = (point, _) async {
+        if (point != 'delete-before-unlink' || bFired) return;
+        bFired = true;
+        File(_pathOf(id)).deleteSync();
+        await nb.scanLocationForTest('');
+        bSelected = _norm(st.pathFor(id)) == _norm(dup!.path);
+      };
+    }
+    if (variant == 'dupChanged') {
+      await nb.flush();
+      // An open page absorbs a file with its id instead of listing it: another page is open.
+      if (nb.currentId == id) {
+        final other = model.keys.firstWhere((k) => k != id && model[k]!.loc == 'pages', orElse: () => id);
+        if (other != id) await nb.open(other);
+      }
+      dup = File('${dirs[m.loc]!.path}$sep${_short(id)}-dup.canvas');
+      dup.writeAsStringSync(File(_pathOf(id)).readAsStringSync());
+      await nb.checkFile(dup.path);
+      dupBox = _newBox(_text('dup'));
+      dupChanged = writePage(_disk(id).insertNode(dupBox));
+      final mm = model[id]!;
+      final plain = gone.length == 1 && mm.assetText == null && mm.files.isEmpty && !mm.hashFile && mm.left.isEmpty;
+      release = plain ? (_hrng.nextInt(2) == 0 ? 0 : 2) : 0;
+      trace.add('  the duplicate: released by ${const ['Undo', '', 'closing the bar'][release]}');
     }
     if (variant == 'failRollback:kill') {
       await _failRollbackKill(id, gone, st);
@@ -3247,7 +3312,64 @@ class _Run {
     for (final p in removed) {
       model.remove(p);
     }
-    if (variant == 'undo' || variant == 'syncAtDelete') {
+    if (variant == 'bGone') {
+      nb.syncHook = null;
+      expect(bFired, isTrue, reason: 'delete-before-unlink fired');
+      expect(bSelected, isTrue, reason: 'the rescan selected A as the page file');
+      expect(dup!.existsSync(), isTrue, reason: 'A is not deleted in place of B');
+      expect(dup.readAsStringSync(), dupText, reason: 'A is byte-identical');
+      await nb.checkFolders();
+      expect(dup.readAsStringSync(), dupText, reason: 'A is byte-identical after a folder check');
+      await nb.undoDelete(deleted!);
+      await nb.checkFolders();
+      model.addAll(snapshot);
+      expect(dup.readAsStringSync(), dupText, reason: 'A is byte-identical after Undo');
+      _dups.add(_Dup(id, m.loc, dup.path, dupText));
+      // A fresh notebook reads the folder with the duplicate there; then the user removes it.
+      await verify('after a delete with a file holding the page\x27s id (seed $seed)', fresh: true);
+      await _removeDups();
+    } else     if (variant == 'dupChanged') {
+      await nb.checkFile(dup!.path);
+      await nb.checkFolders();
+      expect(nb.tree[id], isNull, reason: 'A is not registered as the deleted page');
+      var aText = dup.readAsStringSync();
+      if (release != 0) {
+        // A changes during the hold (a sync client's newer version of the duplicate).
+        dup.writeAsStringSync(dupChanged!);
+        aText = dupChanged;
+        await nb.checkFile(dup.path);
+        await nb.checkFolders();
+        await nb.checkFolders();
+      }
+      expect(dup.readAsStringSync(), aText, reason: 'A is byte-identical during the hold');
+      expect(nb.tree[id], isNull, reason: 'A is still not the page after folder checks');
+      if (release == 2) {
+        nb.discardDeleted(deleted!);
+        for (var i = 0; i < 12 && nb.tree[id] == null; i++) {
+          await nb.checkFolders();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        expect(nb.tree[id], isNotNull, reason: 'the bar was closed: the duplicate becomes the page');
+        expect(dup.readAsStringSync(), aText, reason: 'A is byte-identical after the let-go');
+        model.addAll(snapshot);
+        model[id]!.boxes[dupBox!.id] = _val(dupBox);
+        // The kept file is put in the page\'s place, as its owner would, then the app restarts.
+        await nb.flush();
+        dup.renameSync(_pathOf(id));
+        final kind = _kind;
+        await _opRestart();
+        _kind = kind;
+      } else {
+        await nb.undoDelete(deleted!);
+        await nb.checkFolders();
+        model.addAll(snapshot);
+        expect(dup.readAsStringSync(), aText, reason: 'A is byte-identical after Undo');
+        // A stays, as a listed duplicate of the page, for the checks that follow.
+        _dups.add(_Dup(id, m.loc, dup.path, aText));
+        await verify('after a delete with a duplicate of the page (seed $seed)', fresh: true);
+        await _removeDups();
+      }
+    } else if (variant == 'undo' || variant == 'syncAtDelete') {
       await nb.undoDelete(deleted!);
       model.addAll(snapshot);
     } else if (variant == 'keep') {
@@ -3521,6 +3643,8 @@ class _Run {
   late final Random _yrng = Random(seed * 43 + 17); // when a box is restacked (_layerStep)
   late final Random _urng = Random(seed * 17 + 3); // which Undos fail (_opDelete)
   late final Random _rrng = Random(seed * 19 + 5); // which failed deletes are followed by a kill (_opDelete)
+  var _forced = false;
+  late final Random _hrng = Random(seed * 23 + 9); // which Undos follow a duplicate file of the page (_opDelete, B10)
   late final Random _kcrng = Random(seed * 23 + 7); // which moves take the copy path, and how (_opMove)
   late final Random _crng = Random(seed * 23 + 29); // which conflict copies get the old file put back (_opCopy)
   late final Random _vrng = Random(seed * 59 + 31); // which put-back copies change the box under its rev (_opCopy, _revertedCopyStep)
@@ -6025,7 +6149,7 @@ const _expectedKinds = {
   'move:syncAtSource', //
   'move:copyKeepsOriginal', 'move:copyCrash', 'move:deleteOriginalCopyChanged', 'move:deleteOriginalCrash', //
   'delete:undo', 'delete:keep', 'delete:syncAtDelete', 'delete:failDelete', //
-  'delete:failUndo:retry', 'delete:failUndo:quit', 'delete:failRollback:kill', //
+  'delete:failUndo:retry', 'delete:failUndo:quit', 'delete:failRollback:kill', 'delete:dupChanged', 'delete:bGone', //
   'vanish:live/plain', 'vanish:restart/plain', 'vanish:live/syncWhileAway',
   'vanish:restart/syncWhileAway', 'vanish:live/deletedWhileAway',
   'vanish:restart/deletedWhileAway', 'vanish:live/replayFails',

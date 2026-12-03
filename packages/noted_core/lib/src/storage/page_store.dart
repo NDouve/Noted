@@ -359,11 +359,17 @@ class PageStore {
   /// [onPublishStamp] is called, only when the publish landed, with the
   /// temporary file's [FileStamp] taken right before the publish (a rename keeps
   /// it, so it is the stamp of the published file). Null if the stamp failed.
+  ///
+  /// [at] publishes at that file of this folder instead of the page's own path
+  /// (host-only): an [ArgumentError], with nothing written, unless it is a file
+  /// of the store's folder; the store's path for the page is set to it only
+  /// when the publish landed.
   Future<bool> saveNew(
     NotedPage page, {
     Future<void> Function()? beforePublish,
     void Function(FileStamp?)? onPublishStamp,
-  }) => saveNewText(page, writePage(page), beforePublish: beforePublish, onPublishStamp: onPublishStamp);
+    String? at,
+  }) => saveNewText(page, writePage(page), beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
 
   /// As [saveNew], but writes [text] (the page's file text, for putting back a
   /// file byte for byte); [page] is the page [text] holds.
@@ -372,8 +378,9 @@ class PageStore {
     String text, {
     Future<void> Function()? beforePublish,
     void Function(FileStamp?)? onPublishStamp,
+    String? at,
   }) async {
-    final path = _pathFor(page.id);
+    final path = at == null ? _pathFor(page.id) : _checkedAt(at);
     final tmp = File('$path.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
     final bool published;
     FileStamp? stamp;
@@ -568,6 +575,17 @@ class PageStore {
       if (to._adopted[pageId] != target) to._adopted.remove(pageId);
     }
     return outcome;
+  }
+
+  /// The file chosen with [adopt] for [pageId], or null (host-only).
+  String? adoptionOf(String pageId) => _adopted[pageId];
+
+  // [at] when it is a file of this folder; an [ArgumentError] otherwise.
+  String _checkedAt(String at) {
+    if (_pathKey(File(at).parent.path) != _pathKey(directory.path)) {
+      throw ArgumentError.value(at, 'at', 'not a file of ${directory.path}');
+    }
+    return at;
   }
 
   /// Makes [path] (a page file of this folder holding [pageId]) the file this

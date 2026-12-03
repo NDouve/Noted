@@ -181,3 +181,5 @@ Host-only (not the Box API), run 2026-11-01-02: `PageCanvas.disallowedTypes`, `M
   `CodecRegistry`, and on the Flutter side `BoxModule` (buildEditor,
   buildView, buildSettings, image snapshot hook) with `BoxContext`.
 - Decision 0034.
+
+Host-only (not the Box API), run 2026-12-03-01, task 3 (B10, a delete holds its page id): `PageStore.saveNew` and `saveNewText` take an optional `at:` (a file of the store folder, else `ArgumentError` with nothing written; published exclusively there, and the store path for the page set to it only on success); new `PageStore.adoptionOf(pageId)`. Additive, no change for callers that pass none. No module-facing change, no version bump.

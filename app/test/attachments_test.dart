@@ -32,12 +32,12 @@ class _FailNewStore extends PageStore {
   Directory get directory => broken ? unwritable : super.directory;
 
   @override
-  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp}) async {
+  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at}) async {
     if (page.id == failId) {
       broken = true;
       return false;
     }
-    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp);
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
   }
 }
 
