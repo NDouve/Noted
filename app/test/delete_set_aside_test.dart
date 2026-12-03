@@ -507,8 +507,11 @@ void main() {
       final deleted = await nb.delete(a);
       File('${extra.path}/$a.canvas').writeAsStringSync(text);
       await nb.checkFile('${extra.path}/$a.canvas');
-      expect(idsOf(nb), contains(a));
+      // B10: while the delete can be undone the file is a duplicate of p, not p.
+      expect(idsOf(nb), isNot(contains(a)));
       nb.discardDeleted(deleted);
+      await until(() => idsOf(nb).contains(a), what: 'p listed from the other folder once the hold ends');
+      await nb.checkFile('${extra.path}/$a.canvas'); // the watcher's look: the kept set-aside is tried again
       await until(() => live(a, 1, extra).existsSync(), what: 'the restore into the other folder');
       expect(live(a, 1).existsSync(), isFalse);
       expect(trashFiles(), isEmpty);
@@ -874,8 +877,9 @@ void main() {
       final text = File('${pages.path}/$a.canvas').readAsStringSync();
       await nb.delete(a);
       File('${extra.path}/$a.canvas').writeAsStringSync(text);
-      await nb.checkFile('${extra.path}/$a.canvas'); // listed in the other folder
-      expect(idsOf(nb), containsAll([a, other]));
+      await nb.checkFile('${extra.path}/$a.canvas'); // a duplicate of p while the delete can be undone (B10)
+      expect(idsOf(nb), contains(other));
+      expect(idsOf(nb), isNot(contains(a)));
       final gate = Completer<void>();
       unawaited(nb.folderLocks.run(extra, () => gate.future));
       await Future<void>.delayed(const Duration(milliseconds: 20));

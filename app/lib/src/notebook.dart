@@ -2546,8 +2546,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (last == null) return;
     _lastDeleted = null;
     if (_undoing.containsKey(last)) return; // its Undo is copying from the set-aside
-    _drainLater([for (final p in last.pages) p.id]);
-    await _expireDeleted(last, deadline: now().add(expiryQuitLimit));
+    await _expireAfterDrain(last, quit: true);
     await _retireConsumedOfDeleted(last);
   }
 
@@ -6183,8 +6182,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (identical(_lastDeleted, deleted)) _lastDeleted = null;
     if (_undoing.containsKey(deleted)) return; // its Undo is copying from the set-aside
     _held.remove(deleted);
-    _drainLater([for (final p in deleted.pages) p.id]);
-    unawaited(_expireDeleted(deleted).catchError((Object e) => debugPrint('Expiring a delete failed: $e')));
+    unawaited(_expireAfterDrain(deleted).catchError((Object e) => debugPrint('Expiring a delete failed: $e')));
     _letGoConsumed(deleted);
   }
 
@@ -12254,7 +12252,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // away is looked at again. Inside a folder check ([inQueue]) the re-checks run
   // inline; from anywhere else they are spawned, never awaited (a job of the
   // check queue must not wait on the queue).
-  Future<void> _drainAfterDelete({required bool inQueue, Iterable<String> ids = const []}) async {
+  // [promote]: the promotions are awaited too (a caller that is not a check-queue
+  // job and waits for the page to be listed, as a discard does before its expiry).
+  Future<void> _drainAfterDelete({required bool inQueue, Iterable<String> ids = const [], bool promote = false}) {
+    final run = _inFlight('drainAfterDelete', () => _drainAfterDeleteInner(inQueue: inQueue, ids: ids, promote: promote));
+    _drainRuns.add(run);
+    return run.whenComplete(() => _drainRuns.remove(run));
+  }
+
+  // Drains running now: a folder check waits for them (they never wait for it).
+  final Set<Future<void>> _drainRuns = {};
+
+  Future<void> _drainAfterDeleteInner({required bool inQueue, required Iterable<String> ids, required bool promote}) async {
     if (_disposed) return;
     final all = {..._promoteAfterDelete.keys, ..._holdAdopted.keys, ...ids};
     for (final id in all) {
@@ -12274,7 +12283,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         } // else the folder is away: _confirmGoneChosen settles it
       } else {
         _released.add(id);
-        if (inQueue) {
+        if (inQueue || promote) {
           await _promoteReleased();
         } else {
           unawaited(_promoteReleased());
@@ -12313,6 +12322,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (last == null || last._location != path) return;
     _lastDeleted = null;
     _drainLater([for (final p in last.pages) p.id]);
+  }
+
+  // A let-go delete: the page ids it held are looked at first (a file that waited
+  // may become the page, so the expiry sees it listed), then its set-aside expires.
+  Future<void> _expireAfterDrain(DeletedPages d, {bool quit = false}) async {
+    try {
+      await _drainAfterDelete(inQueue: false, promote: true, ids: [for (final p in d.pages) p.id]);
+    } on Object catch (e) {
+      debugPrint('Looking at what a delete held failed: $e');
+    }
+    if (_disposed && !quit) return;
+    await _expireDeleted(d, deadline: quit ? now().add(expiryQuitLimit) : null);
   }
 
   void _drainLater(Iterable<String> ids) {
@@ -17078,6 +17099,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // Make the store find files whose names aren't the page id.
       // (Never when the folder is gone: a scan would create it.)
       if (_key(st.pathFor(id)) != key && await st.directory.exists()) await _scan(st, sweep: _sweepOff == 0 && _mayTouch(st.directory.path));
+      if (_disposed) return;
     }
     _setConflict(id, hasConflicts(page));
     _touch(loc);
@@ -18020,6 +18042,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   Future<void> _checkFolders() => _inFlight('checkFolders', () => _checkFoldersInner());
 
   Future<void> _checkFoldersInner() async {
+    if (_drainRuns.isNotEmpty) await Future.wait([for (final r in _drainRuns) r.then<void>((_) {}, onError: (Object _) {})]);
     await _drainAfterDelete(inQueue: true); // what a ended hold kept away (B10)
     if (_disposed) return;
     await _recheckBlocked();
