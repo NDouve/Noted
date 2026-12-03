@@ -10,7 +10,6 @@
 // Set-up (ii): B is `<id>.canvas`, A has another name. Tests are numbered as in
 // the note; each fails without the change unless it is labelled a guard.
 
-import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -177,19 +176,6 @@ void main() {
       if (same(u.path, path)) return u.reason;
     }
     return null;
-  }
-
-  Set<String> allIds(Notebook nb) {
-    final out = <String>{};
-    void walk(List<PageMeta> l) {
-      for (final p in l) {
-        out.add(p.id);
-        walk(nb.tree.childrenOf(p.id));
-      }
-    }
-
-    walk(nb.tree.roots);
-    return out;
   }
 
   // Set-up (i) (chosen: B is `chosen.canvas`, A is `<id>.canvas`) or (ii) (B is
