@@ -58,8 +58,8 @@ void main() {
   late ModuleRegistry modules;
   late Notebook nb;
 
-  Notebook make() => Notebook(
-    PageStore(dir),
+  Notebook make({Directory? at}) => Notebook(
+    PageStore(at ?? dir),
     modules,
     saveDelay: const Duration(hours: 1),
     recoveryDirectory: rec,
@@ -247,13 +247,15 @@ void main() {
         'OBSERVED $label: files after the post-Undo save: $beforeStop; recovery: $recBefore',
       );
 
-      // Force-stop: dispose without prepareToExit, then launch fresh. Files are listed in
-      // name order, so which of two files holding P is listed first is fixed.
+      // Force-stop: dispose without prepareToExit, then launch fresh. The store is made in
+      // the tracing zone, so its listings come in name order and which of two files
+      // holding P is listed first is fixed on every filesystem.
       nb.dispose();
       listOrderForTest = 'sort';
-      nb = make();
-      await IOOverrides.runWithIOOverrides(
-        () => nb.load(),
+      await IOOverrides.runWithIOOverrides(() {
+        nb = make(at: Directory(dir.path));
+        return nb.load();
+      },
         TracingIoOverrides(),
       );
       final listed = <String, List<String>>{};
@@ -302,9 +304,9 @@ void main() {
           reason: 'after a restart P shows the post-Undo edit',
         );
       }
-      if (!chosen && Platform.isWindows) {
-        // Name order on NTFS: P's own file is listed before `zdupA.canvas`.
-        expect(pListed, containsAll([markP, markPost]), reason: 'after a restart P shows the post-Undo edit (NTFS order)');
+      if (!chosen) {
+        // In name order P's own file is listed before `zdupA.canvas`.
+        expect(pListed, containsAll([markP, markPost]), reason: 'after a restart P shows the post-Undo edit (name order)');
       }
       for (final m in [markP, markA, markPost]) {
         final inListed = listed.values.any((v) => v.contains(m));
