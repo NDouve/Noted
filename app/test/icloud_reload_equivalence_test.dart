@@ -61,7 +61,7 @@ import '../../packages/noted_mcp/lib/src/closed_writer.dart';
 
 import 'support/busy_retry.dart';
 import 'support/icloud_world.dart';
-import 'support/io_trace.dart' show IoTrace, TracingIoOverrides;
+import 'support/io_trace.dart' show IoTrace, TracingIoOverrides, listOrderForTest;
 import 'support/pending_excuse.dart';
 import 'support/notebook_folder.dart' show deleteTestFolder, inFlightOf;
 import 'support/preservation.dart';
@@ -3790,6 +3790,10 @@ void main() {
     // The mutation: with the give-back switched off the same plan must fail, so
     // the plans above test the change.
     test('the closed plan fails with the give-back switched off', () async {
+      // Sorted, as NTFS lists: the order in which the plan fails without the
+      // give-back on every runner (ext4 lists unsorted).
+      listOrderForTest = 'sort';
+      addTearDown(() => listOrderForTest = null);
       Notebook.skipReclaimForTest = true;
       addTearDown(() => Notebook.skipReclaimForTest = false);
       await expectLater(
