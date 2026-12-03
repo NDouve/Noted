@@ -14,10 +14,10 @@
 //     P's place and merged P into A box by box (message says so); the chosen
 //     file B is gone; one file holds MARK_P + MARK_A (+ MARK_POST after the
 //     post-Undo save); after restart P is listed from it.
-// (ii) A (dupA.canvas) was registered as P during the hold; Undo kept P beside
+// (ii) A (zdupA.canvas) was registered as P during the hold; Undo kept P beside
 //     it as <id>-undo-*.canvas (not merged yet); the post-Undo edit was saved
-//     into dupA.canvas (A); after restart P is listed from the -undo- copy,
-//     dupA.canvas is a listed duplicate holding MARK_A + MARK_POST.
+//     into zdupA.canvas (A); after restart P is listed from the -undo- copy,
+//     zdupA.canvas is a listed duplicate holding MARK_A + MARK_POST.
 
 import 'dart:io';
 
@@ -26,6 +26,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
+import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
 
 const markP = 'MARK_P_pre_delete';
@@ -65,6 +66,7 @@ void main() {
   );
 
   tearDown(() async {
+    listOrderForTest = null;
     nb.dispose();
     await deleteTestFolder(root);
   });
@@ -131,7 +133,7 @@ void main() {
       final String aPath;
       final String bPath;
       if (chosen) {
-        bPath = '${dir.path}${sep}chosen.canvas';
+        bPath = '${dir.path}${sep}zchosen.canvas';
         File(canonical).renameSync(bPath);
         await nb.checkFile(canonical);
         await nb.checkFile(bPath);
@@ -139,7 +141,7 @@ void main() {
         aPath = canonical;
       } else {
         bPath = canonical;
-        aPath = '${dir.path}${sep}dupA.canvas';
+        aPath = '${dir.path}${sep}zdupA.canvas';
       }
       final aPage = NotedPage.create(readPage(pText).meta);
       final aBox = modules.codecs.codecFor('noted.note')!;
@@ -202,10 +204,12 @@ void main() {
       // ignore: avoid_print
       print('OBSERVED $label: files after the post-Undo save: $beforeStop; recovery: $recBefore');
 
-      // Force-stop: dispose without prepareToExit, then launch fresh.
+      // Force-stop: dispose without prepareToExit, then launch fresh. Files are listed in
+      // name order, so which of two files holding P is listed first is fixed.
       nb.dispose();
+      listOrderForTest = 'sort';
       nb = make();
-      await nb.load();
+      await IOOverrides.runWithIOOverrides(() => nb.load(), TracingIoOverrides());
       final listed = <String, List<String>>{};
       for (final id in allIds()) {
         await nb.open(id);
@@ -221,11 +225,12 @@ void main() {
       // After the restart P shows its edits, and A's content is not P.
       final pListed = listed['page $p (P)'] ?? const <String>[];
       if (chosen) {
-        // Known gap (0137): a restart forgets the choice, and with A and B both
-        // holding P the scan picks by listing order. P's edits are then in B, a
-        // listed duplicate, and A is unchanged.
-        expect(filesWithMarkers()['chosen.canvas'], containsAll([markP, markPost]), reason: "P's edits are in B after a restart");
-        expect(dups.any((d) => d.startsWith('chosen.canvas') || d.startsWith('$p.canvas')), isTrue, reason: 'the other file is a listed duplicate');
+        // Known gap, parked (0137): a restart forgets the choice, and with A (<id>.canvas)
+        // and B (zchosen.canvas) both holding P the scan lists A first. Nothing is lost:
+        // P's edits are in B, a listed duplicate; P is shown from A.
+        expect(filesWithMarkers()['zchosen.canvas'], containsAll([markP, markPost]), reason: "P's edits are in B after a restart");
+        expect(dups.any((d) => d.startsWith('zchosen.canvas')), isTrue, reason: 'B is a listed duplicate');
+        expect(pListed, contains(markA), reason: 'P is shown from A (known gap, parked)');
       } else {
         expect(pListed, containsAll([markP, markPost]), reason: 'after a restart P shows the post-Undo edit');
         expect(pListed, isNot(contains(markA)), reason: "A's content is not P");

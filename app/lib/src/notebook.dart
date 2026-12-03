@@ -12332,6 +12332,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     } on Object catch (e) {
       debugPrint('Looking at what a delete held failed: $e');
     }
+    // A chosen file B the delete removed is only marked for a confirming check; the
+    // expiry must see the page a duplicate becomes, so B is settled now.
+    try {
+      if (!_disposed) await _confirmGoneChosen(only: {for (final p in d.pages) p.id});
+    } on Object catch (e) {
+      debugPrint('Settling a deleted page\'s chosen file failed: $e');
+    }
     if (_disposed && !quit) return;
     await _expireDeleted(d, deadline: quit ? now().add(expiryQuitLimit) : null);
   }
@@ -16701,9 +16708,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   /// Settles the chosen files seen missing at an earlier check: one that is
   /// back holding its page is taken back; one still gone (its folder being
   /// there) is forgotten, and a duplicate of its page is promoted.
-  Future<void> _confirmGoneChosen() async {
+  // [only]: just those ids (a let-go delete settles its own pages before its expiry).
+  Future<void> _confirmGoneChosen({Set<String>? only}) async {
     for (final e in _goneChosen.entries.toList()) {
       final id = e.key;
+      if (only != null && !only.contains(id)) continue;
       final path = e.value;
       if (_owned(id)) continue;
       final loc = _locationOf(path);

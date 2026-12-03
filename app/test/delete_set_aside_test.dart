@@ -511,7 +511,6 @@ void main() {
       expect(idsOf(nb), isNot(contains(a)));
       nb.discardDeleted(deleted);
       await until(() => idsOf(nb).contains(a), what: 'p listed from the other folder once the hold ends');
-      await nb.checkFile('${extra.path}/$a.canvas'); // the watcher's look: the kept set-aside is tried again
       await until(() => live(a, 1, extra).existsSync(), what: 'the restore into the other folder');
       expect(live(a, 1).existsSync(), isFalse);
       expect(trashFiles(), isEmpty);

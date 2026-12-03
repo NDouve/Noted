@@ -3185,9 +3185,15 @@ class _Run {
       // Some Undos fail on one page (a generator of its own, so the choices of
       // the steps above stay the ones they were).
       final u = _urng.nextInt(5);
-      if (u < 2) variant = 'failUndo:retry';
-      if (u == 2) variant = 'failUndo:quit';
-      if (variant == 'undo' && _hrng.nextInt(4) == 0) variant = 'dupChanged';
+      final h = _hrng.nextInt(6); // B10: a file A holding the page's id, as a draw of its own
+      if (h == 0) {
+        variant = 'dupChanged';
+      } else if (h == 1) {
+        variant = 'bGone';
+      } else {
+        if (u < 2) variant = 'failUndo:retry';
+        if (u == 2) variant = 'failUndo:quit';
+      }
     }
     // A fault on the last page of a subtree is the one that needs a put-back.
     final parents = [
@@ -3204,6 +3210,11 @@ class _Run {
     // for a subtree of several pages: a single page never reaches the restore.
     if (variant == 'failDelete' && _rrng.nextInt(2) == 0 && gone.length > 1) variant = 'failRollback:kill';
     final m = model[id]!;
+    if (variant == 'bGone' && (m.loc != 'pages' || gone.length != 1)) variant = 'undo';
+if (variant == 'dupChanged' && nb.currentId == id) variant = 'undo';
+    // The first plain Undo of a single page in the main folder of each run is one (coverage).
+    if (variant == 'undo' && !_bGoneDone && m.loc == 'pages' && gone.length == 1) variant = 'bGone';
+    if (variant == 'bGone') _bGoneDone = true;
     trace.add('delete ${_short(id)} (${gone.length} pages) in ${m.loc}: $variant');
     _kind = 'delete:$variant';
     final st = storeOf(m.loc);
@@ -3225,10 +3236,46 @@ class _Run {
     // the hold; it is never registered or written, and Undo restores the page.
     File? dup;
     var dupText = '';
+    String? dupChanged;
+    var bFired = false;
+    var bSelected = false;
+    BoxRecord? dupBox;
+    // How the hold ends: 0 Undo (A kept, a listed duplicate), 2 the bar is closed (a page
+    // without subpages or attachments: the duplicate becomes the page).
+    var release = 0;
+    // B10, exact-path delete: a file A holding P's bytes is there; B disappears and a
+    // rescan runs between the delete's read and its unlink. A is never deleted for B.
+    if (variant == 'bGone') {
+      await nb.flush();
+      // An open page absorbs a file with its id instead of listing it: another page is open.
+      if (nb.currentId == id) {
+        final other = model.keys.firstWhere((k) => k != id && model[k]!.loc == 'pages', orElse: () => id);
+        if (other != id) await nb.open(other);
+      }
+      dup = File('${dirs[m.loc]!.path}$sep${_short(id)}-dup.canvas');
+      dup.writeAsStringSync(File(_pathOf(id)).readAsStringSync());
+      dupText = dup.readAsStringSync();
+      await nb.checkFile(dup.path);
+expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reason: 'A is a listed duplicate before the delete');
+      nb.syncHook = (point, _) async {
+        if (point != 'delete-before-unlink' || bFired) return;
+        bFired = true;
+        File(_pathOf(id)).deleteSync();
+        await nb.scanLocationForTest('');
+        bSelected = _norm(st.pathFor(id)) == _norm(dup!.path);
+      };
+    }
     if (variant == 'dupChanged') {
+      await nb.flush();
       dup = File('${dirs[m.loc]!.path}$sep${_short(id)}-dup.canvas');
       dup.writeAsStringSync(File(_pathOf(id)).readAsStringSync());
       await nb.checkFile(dup.path);
+      dupBox = _newBox(_text('dup'));
+      dupChanged = writePage(_disk(id).insertNode(dupBox));
+      final mm = model[id]!;
+      final plain = gone.length == 1 && mm.assetText == null && mm.files.isEmpty && !mm.hashFile && mm.left.isEmpty;
+      release = plain ? (_hrng.nextInt(2) == 0 ? 0 : 2) : 0;
+      trace.add('  the duplicate: released by ${const ['Undo', '', 'closing the bar'][release]}');
     }
     if (variant == 'failRollback:kill') {
       await _failRollbackKill(id, gone, st);
@@ -3258,19 +3305,61 @@ class _Run {
     for (final p in removed) {
       model.remove(p);
     }
-    if (variant == 'dupChanged') {
-      dupText = dup!.readAsStringSync();
-      await nb.checkFile(dup.path);
+    if (variant == 'bGone') {
+      nb.syncHook = null;
+      expect(bFired, isTrue, reason: 'delete-before-unlink fired');
+      expect(bSelected, isTrue, reason: 'the rescan selected A as the page file');
+      expect(dup!.existsSync(), isTrue, reason: 'A is not deleted in place of B');
+      expect(dup.readAsStringSync(), dupText, reason: 'A is byte-identical');
       await nb.checkFolders();
-      await nb.checkFolders();
-      expect(dup.readAsStringSync(), dupText, reason: 'A is byte-identical during the hold');
-      expect(nb.tree[id], isNull, reason: 'A is not registered as the deleted page');
+      expect(dup.readAsStringSync(), dupText, reason: 'A is byte-identical after a folder check');
       await nb.undoDelete(deleted!);
       await nb.checkFolders();
-      expect(dup.readAsStringSync(), dupText, reason: 'A is byte-identical after Undo');
       model.addAll(snapshot);
-      dup.deleteSync();
-      await nb.checkFile(dup.path);
+      expect(dup.readAsStringSync(), dupText, reason: 'A is byte-identical after Undo');
+      _dups.add(_Dup(id, m.loc, dup.path, dupText));
+      // A fresh notebook reads the folder with the duplicate there; then the user removes it.
+      await verify('after a delete with a file holding the page\x27s id (seed $seed)', fresh: true);
+      await _removeDups();
+    } else     if (variant == 'dupChanged') {
+      await nb.checkFile(dup!.path);
+      await nb.checkFolders();
+      expect(nb.tree[id], isNull, reason: 'A is not registered as the deleted page');
+      var aText = dup.readAsStringSync();
+      if (release != 0) {
+        // A changes during the hold (a sync client's newer version of the duplicate).
+        dup.writeAsStringSync(dupChanged!);
+        aText = dupChanged;
+        await nb.checkFile(dup.path);
+        await nb.checkFolders();
+        await nb.checkFolders();
+      }
+      expect(dup.readAsStringSync(), aText, reason: 'A is byte-identical during the hold');
+      expect(nb.tree[id], isNull, reason: 'A is still not the page after folder checks');
+      if (release == 2) {
+        nb.discardDeleted(deleted!);
+        for (var i = 0; i < 12 && nb.tree[id] == null; i++) {
+          await nb.checkFolders();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+        expect(nb.tree[id], isNotNull, reason: 'the bar was closed: the duplicate becomes the page');
+        expect(dup.readAsStringSync(), aText, reason: 'A is byte-identical after the let-go');
+        model.addAll(snapshot);
+        model[id]!.boxes[dupBox!.id] = _val(dupBox);
+        // The kept file is put in the page\'s place, as its owner would, then the app restarts.
+        await nb.flush();
+        dup.renameSync(_pathOf(id));
+        await _opRestart();
+      } else {
+        await nb.undoDelete(deleted!);
+        await nb.checkFolders();
+        model.addAll(snapshot);
+        expect(dup.readAsStringSync(), aText, reason: 'A is byte-identical after Undo');
+        // A stays, as a listed duplicate of the page, for the checks that follow.
+        _dups.add(_Dup(id, m.loc, dup.path, aText));
+        await verify('after a delete with a duplicate of the page (seed $seed)', fresh: true);
+        await _removeDups();
+      }
     } else if (variant == 'undo' || variant == 'syncAtDelete') {
       await nb.undoDelete(deleted!);
       model.addAll(snapshot);
@@ -3545,6 +3634,7 @@ class _Run {
   late final Random _yrng = Random(seed * 43 + 17); // when a box is restacked (_layerStep)
   late final Random _urng = Random(seed * 17 + 3); // which Undos fail (_opDelete)
   late final Random _rrng = Random(seed * 19 + 5); // which failed deletes are followed by a kill (_opDelete)
+  var _bGoneDone = false;
   late final Random _hrng = Random(seed * 23 + 9); // which Undos follow a duplicate file of the page (_opDelete, B10)
   late final Random _kcrng = Random(seed * 23 + 7); // which moves take the copy path, and how (_opMove)
   late final Random _crng = Random(seed * 23 + 29); // which conflict copies get the old file put back (_opCopy)

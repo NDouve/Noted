@@ -10,6 +10,7 @@
 // Set-up (ii): B is `<id>.canvas`, A has another name. Tests are numbered as in
 // the note; each fails without the change unless it is labelled a guard.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -128,11 +129,12 @@ void main() {
     await deleteTestFolder(root);
   });
 
-  Notebook launch(PageStore st, {bool recovery = true}) {
+  Notebook launch(PageStore st, {bool recovery = true, Duration? leaveLimit}) {
     final nb = Notebook(
       st,
       modules,
       saveDelay: const Duration(hours: 1),
+      leaveSaveLimit: leaveLimit ?? const Duration(seconds: 5),
       recoveryDirectory: recovery ? rec : null,
       bindersFile: recovery ? File('${app.path}${sep}binders.json') : null,
       folderCheckInterval: Duration.zero,
@@ -142,7 +144,13 @@ void main() {
     return nb;
   }
 
-  void kill(Notebook nb) => nb.dispose();
+  // A real reload: the notebook goes away without a quit and a fresh one loads the folder.
+  Future<Notebook> reload(Notebook old) async {
+    if (!old.disposedForTest) old.dispose();
+    final fresh = launch(_Store(Directory(dir.path)));
+    await fresh.load();
+    return fresh;
+  }
 
   NotedPage pageWith(NotedPage base, String text, {double y = 10}) {
     final codec = modules.codecs.codecFor('noted.note')!;
@@ -180,9 +188,9 @@ void main() {
 
   // Set-up (i) (chosen: B is `chosen.canvas`, A is `<id>.canvas`) or (ii) (B is
   // `<id>.canvas`, A is [aName]), with another page open. A holds MARK_A.
-  Future<_W> world({required bool chosen, String aName = 'dupA.canvas', bool withA = true, bool recovery = true}) async {
+  Future<_W> world({required bool chosen, String aName = 'dupA.canvas', bool withA = true, bool recovery = true, bool aSame = false, Duration? leaveLimit}) async {
     final store = _Store(Directory(dir.path));
-    final nb = launch(store, recovery: recovery);
+    final nb = launch(store, recovery: recovery, leaveLimit: leaveLimit);
     await nb.load();
     final p = nb.currentId!;
     addBox(nb, markP);
@@ -201,7 +209,7 @@ void main() {
       b = canonical;
       a = '${dir.path}$sep$aName';
     }
-    final aText = versionOf(pText, markA, y: 100);
+    final aText = aSame ? pText : versionOf(pText, markA, y: 100);
     if (withA) {
       File(a).writeAsStringSync(aText);
       await nb.checkFile(a);
@@ -394,8 +402,11 @@ void main() {
           final merged = File(w.b).readAsStringSync();
           expect(merged, contains(markP));
           expect(merged, contains(equal ? markA : markY));
-          kill(w.nb);
-          expectAUntouched(w);
+          final fresh = await reload(w.nb);
+          expect(fresh.tree[w.p], isNotNull, reason: 'P is listed after a real reload');
+          expect(dupListed(fresh, w.a) || dupListed(fresh, w.b), isTrue, reason: 'the other file is a listed duplicate');
+          // The fresh notebook lists A first (sort order), so A is P there and may be saved again; its content stays.
+          expect(File(w.a).readAsStringSync(), contains(markA), reason: 'A keeps its content after a reload');
           expect(File(w.b).readAsStringSync(), merged, reason: 'the merged versions are in B after a reload');
         }, TracingIoOverrides());
       });
@@ -524,7 +535,9 @@ void main() {
       await w.nb.scanLocationForTest('');
       check();
       expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue, reason: 'the choice holds after a rescan');
-      kill(w.nb);
+      final fresh = await reload(w.nb);
+      expect(fresh.tree[w.p], isNotNull, reason: 'P is listed after a real reload');
+      expect(dupListed(fresh, w.a) || dupListed(fresh, w.b), isTrue, reason: 'the other file is a listed duplicate');
       check();
     });
 
@@ -572,7 +585,9 @@ void main() {
       }
 
       check();
-      kill(s.nb);
+      final fresh = await reload(s.nb);
+      expect(fresh.tree[s.sub], isNotNull, reason: 'the subpage is listed after a real reload');
+      expect(dupListed(fresh, s.aPath) || dupListed(fresh, '${dir.path}$sep${s.sub}.canvas'), isTrue, reason: 'the other file of the subpage is its listed duplicate');
       check();
     });
 
@@ -868,27 +883,136 @@ void main() {
 
   group('18: parked fix 1, the delete is bound to B', () {
     for (final chosen in [false, true]) {
-      test('18. B disappears and a rescan runs between the delete\'s read and its unlink (set-up ${chosen ? 'i' : 'ii'}): A exists and is byte-identical, also after a reload', () async {
-        final w = await world(chosen: chosen);
+      test('18. A has B\'s bytes; B disappears and a rescan selects A between the delete\'s read and its unlink (set-up ${chosen ? 'i' : 'ii'}): A exists and is byte-identical, also after a real reload', () async {
+        listOrderForTest = 'sort';
+        await IOOverrides.runWithIOOverrides(() async {
+          final w = await world(chosen: chosen, aName: '!first.canvas', aSame: true);
+          var fired = false;
+          var selected = false;
+          hook = (point, path) async {
+            if (point != 'delete-before-unlink' || fired) return;
+            fired = true;
+            if (File(w.b).existsSync()) File(w.b).deleteSync();
+            await w.nb.scanLocationForTest('');
+            selected = same(w.store.pathFor(w.p), w.a);
+          };
+          DeletedPages? gone;
+          try {
+            gone = await w.nb.delete(w.p);
+          } on Object {
+            // The delete may stop; A must be untouched either way.
+          }
+          hook = null;
+          expect(fired, isTrue, reason: 'delete-before-unlink fired');
+          // Set-up (i): the hold's adoption of B keeps a rescan from selecting A at all.
+          if (!chosen) expect(selected, isTrue, reason: 'the rescan selected A as the page file');
+          expect(File(w.a).existsSync(), isTrue, reason: 'A is not deleted in place of B');
+          expectAUntouched(w);
+          await w.nb.checkFolders();
+          expectAUntouched(w);
+          if (gone != null) {
+            await w.nb.undoDelete(gone);
+            await w.nb.checkFolders();
+            expect(File(w.b).existsSync(), isTrue, reason: 'Undo put P back at B');
+            expectAUntouched(w);
+            // P is at B and A, holding the same id, is its listed duplicate.
+            expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue, reason: 'P is registered at B after Undo');
+            expect(dupListed(w.nb, w.a), isTrue, reason: 'A is a listed duplicate after Undo');
+          }
+          final fresh = await reload(w.nb);
+          expectAUntouched(w);
+          expect(fresh.tree[w.p], isNotNull, reason: 'after a reload A is the page: nothing is lost');
+        }, TracingIoOverrides());
+      });
+    }
+  });
+
+  group('19: Codex R-1, the expiry waits for the duplicate\'s promotion', () {
+    test('19. chosen B deleted, P arrives in a joined folder, the bar is dismissed at once: the duplicate is promoted and the attachments are not lost', () async {
+      final w = await world(chosen: true, withA: false);
+      giveAssets(w.p, dir, files: 2);
+      final x = await otherFolder('x');
+      await w.nb.addStandaloneFolder(x.path);
+      final d = await w.nb.delete(w.p);
+      final xa = '${x.path}${sep}fromsync.canvas';
+      File(xa).writeAsStringSync(w.aText);
+      await w.nb.checkFile(xa);
+      await w.nb.checkFolders();
+      expect(w.nb.tree[w.p], isNull, reason: 'held as a duplicate');
+      expect(dupListed(w.nb, xa), isTrue);
+      w.nb.discardDeleted(d); // dismissed before another folder check
+      await Future<void>.delayed(const Duration(milliseconds: 600)); // the expiry runs
+      bool anywhere() => root.listSync(recursive: true).whereType<File>().any((f) => nameOf(f.path) == hashName(1));
+      expect(anywhere(), isTrue, reason: 'an attachment copy survives the expiry');
+      for (var i = 0; i < 6; i++) {
+        await w.nb.checkFolders();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(w.nb.tree[w.p], isNotNull, reason: 'the duplicate is promoted');
+      await until(() => asset(w.p, x).existsSync() || asset(w.p, dir).existsSync(), what: 'the attachments back beside the promoted page');
+      expect(asset(w.p, x).existsSync() ? asset(w.p, x).readAsBytesSync() : asset(w.p, dir).readAsBytesSync(), bytesOf(1));
+    });
+  });
+
+  group('20: parked fix 3, a detached close save', () {
+    test('20. the close save detaches, A has B\'s bytes, the save resolves after the unlink and a rescan to A: A is untouched', () async {
+      listOrderForTest = 'sort';
+      await IOOverrides.runWithIOOverrides(() async {
+        final w = await world(chosen: false, aName: '!first.canvas', aSame: true, leaveLimit: const Duration(milliseconds: 200));
+        final other = w.nb.currentId!;
+        await w.nb.open(w.p);
+        w.nb.current!.createBoxAt(const Bounds(10, 10, 0, 0)); // an edit not yet saved
+        final gate = Completer<void>();
+        final reached = Completer<void>();
         var fired = false;
         hook = (point, path) async {
-          if (point != 'delete-before-unlink' || fired) return;
+          if (point != 'check-start' || fired) return;
           fired = true;
-          if (File(w.b).existsSync()) File(w.b).deleteSync();
-          await w.nb.scanLocationForTest('');
+          reached.complete();
+          await gate.future;
         };
-        try {
-          await w.nb.delete(w.p);
-        } on Object {
-          // The delete may stop; A must be untouched either way.
-        }
+        unawaited(w.nb.flush()); // the save, held in its look at the file
+        await reached.future.timeout(const Duration(seconds: 5));
+        await w.nb.open(other).timeout(const Duration(seconds: 5)); // the leave times out: the save detaches
+        expect(w.nb.currentId, other);
+        // A delete can't start while the save is busy (the guard), so the hold is the seam's: B
+        // is unlinked as the delete would, and a rescan makes A the store's path of P.
+        w.nb.holdDeleteForTest(w.p);
+        File(w.b).deleteSync();
+        await w.nb.scanLocationForTest('');
+        expect(same(w.store.pathFor(w.p), w.a), isTrue, reason: 'the rescan made A the store path of P');
+        gate.complete();
+        await w.nb.flush();
+        await Future<void>.delayed(const Duration(milliseconds: 300));
         hook = null;
-        expect(fired, isTrue, reason: 'delete-before-unlink fired');
         expectAUntouched(w);
-        await w.nb.checkFolders();
-        expectAUntouched(w);
-        kill(w.nb);
-        expectAUntouched(w);
+        expect(File(w.a).readAsStringSync(), w.aText);
+      }, TracingIoOverrides());
+    });
+  });
+
+  group('21: the open page', () {
+    for (final open in [false, true]) {
+      test('21. A has B\'s bytes, B disappears and a rescan selects A in the delete (P ${open ? 'open' : 'closed'}); Undo: P at B, A a listed duplicate', () async {
+        listOrderForTest = null;
+        await IOOverrides.runWithIOOverrides(() async {
+          final w = await world(chosen: false, aName: '-first.canvas', aSame: true);
+          if (open) await w.nb.open(w.p);
+          var fired = false;
+          hook = (point, path) async {
+            if (point != 'delete-before-unlink' || fired) return;
+            fired = true;
+            File(w.b).deleteSync();
+            await w.nb.scanLocationForTest('');
+          };
+          final d = await w.nb.delete(w.p);
+          hook = null;
+          expect(fired, isTrue);
+          await w.nb.undoDelete(d);
+          await w.nb.checkFolders();
+          expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue, reason: 'P is at B');
+          expect(dupListed(w.nb, w.a), isTrue, reason: 'A is a listed duplicate');
+        }, TracingIoOverrides());
       });
     }
   });
