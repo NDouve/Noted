@@ -598,7 +598,7 @@ class _Chaos extends PageStore {
   }
 
   @override
-  Future<bool> saveNewText(NotedPage page, String text, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp}) {
+  Future<bool> saveNewText(NotedPage page, String text, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at}) {
     if (failNew.contains(page.id)) throw const FileSystemException('destination gone');
     return super.saveNewText(
       page,
@@ -607,6 +607,7 @@ class _Chaos extends PageStore {
         _failPublish();
         await beforePublish?.call();
       },
+      at: at,
     );
   }
 

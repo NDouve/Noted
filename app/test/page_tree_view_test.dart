@@ -106,9 +106,9 @@ class _FailingStore extends PageStore {
   }
 
   @override
-  Future<bool> saveNewText(NotedPage page, String text, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp}) async {
+  Future<bool> saveNewText(NotedPage page, String text, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at}) async {
     if (failNew.contains(page.id)) throw const FileSystemException('destination gone');
-    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp);
+    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
   }
 }
 

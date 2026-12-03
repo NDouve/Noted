@@ -180,9 +180,9 @@ class _RacingStore extends PageStore {
   }
 
   @override
-  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp}) {
+  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at}) {
     onPublish(calls++);
-    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp);
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
   }
 
   @override

@@ -40,9 +40,9 @@ class FailingStore extends PageStore {
   }
 
   @override
-  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp}) async {
+  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at}) async {
     if (saveNewTaken) return false;
-    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp);
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
   }
 
   @override

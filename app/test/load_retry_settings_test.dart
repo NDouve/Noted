@@ -21,9 +21,9 @@ class _ReadStore extends PageStore {
   bool failWrite = false;
 
   @override
-  Future<bool> saveNewText(NotedPage page, String text, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp}) async {
+  Future<bool> saveNewText(NotedPage page, String text, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at}) async {
     if (failWrite) throw const FileSystemException('late failure');
-    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp);
+    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
   }
 }
 

@@ -199,20 +199,22 @@ class _Store extends PageStore {
     String text, {
     Future<void> Function()? beforePublish,
     void Function(FileStamp?)? onPublishStamp,
+    String? at,
   }) {
     int? attempt;
     return super.saveNewText(
       page,
       text,
       beforePublish: () async {
-        attempt = sim.note('ffiPublish', pathFor(page.id), null, track: false);
+        attempt = sim.note('ffiPublish', at ?? pathFor(page.id), null, track: false);
         sim.point('saveNew:beforePublish');
         await beforePublish?.call();
       },
       onPublishStamp: (s) {
-        sim.note('ffiPublished', pathFor(page.id), null, track: false, attempt: attempt);
+        sim.note('ffiPublished', at ?? pathFor(page.id), null, track: false, attempt: attempt);
         onPublishStamp?.call(s);
       },
+      at: at,
     );
   }
 }
