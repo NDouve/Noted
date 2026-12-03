@@ -62,11 +62,9 @@ abstract final class AppCommands {
   static String themeId(ThemeSetting s) => 'app.theme.${s.value}';
 
   // Toolbar (the settings menu).
-
   static String toolbarId(ToolbarStyle s) => 'app.toolbar.${s.value}';
 
   // Context menu (the settings menu and View).
-
   static String contextMenuId(ContextMenuStyle s) => 'app.contextMenu.${s.name}';
 
   // The menu bar and the contextual panel.
