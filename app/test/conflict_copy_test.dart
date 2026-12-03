@@ -72,10 +72,29 @@ class FlakyStore extends PageStore {
     String path,
     NotedPage page,
     String expectedText, {
+    void Function()? beforeMoveAside,
+    void Function()? afterRead,
+    void Function()? beforePublish,
+    void Function()? beforeRestore,
+    Future<void> Function(String path)? beforeAsideDelete,
+    Future<void> Function(String path)? beforeFinalCheck,
+    Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
   }) async {
     if (dropSaves) return const ReplaceResult(ReplaceOutcome.replaced);
-    final r = await super.publishAtIfUnchanged(path, page, expectedText, onPublishStamp: onPublishStamp);
+    final r = await super.publishAtIfUnchanged(
+      path,
+      page,
+      expectedText,
+      beforeMoveAside: beforeMoveAside,
+      afterRead: afterRead,
+      beforePublish: beforePublish,
+      beforeRestore: beforeRestore,
+      beforeAsideDelete: beforeAsideDelete,
+      beforeFinalCheck: beforeFinalCheck,
+      afterFinalRead: afterFinalRead,
+      onPublishStamp: onPublishStamp,
+    );
     if (failReads) File(path).deleteSync();
     return r;
   }

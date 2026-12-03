@@ -728,17 +728,20 @@ void main() {
         writeOriginal(s);
         final reached = Completer<void>();
         final dead = Completer<void>();
+        // Released only when the test ends: a dead process does not go on writing.
+        addTearDown(() {
+          if (!dead.isCompleted) dead.complete();
+        });
         s.nb.syncHook = (p, path) async {
           if (p == point && !reached.isCompleted) {
             reached.complete();
-            await dead.future; // the process dies here (released after the dispose)
+            await dead.future; // the process dies here
           }
         };
         unawaited(s.nb.checkFile(origPath(s)));
         unawaited(s.nb.checkFolders());
         await reached.future.timeout(const Duration(seconds: 20));
         kill(s.nb);
-        dead.complete();
         final r = await reloaded(s);
         expect(r.labels, all);
         expect(onDisk(s, origPath(s)), all);

@@ -448,10 +448,29 @@ class PageStore {
     String path,
     NotedPage page,
     String expectedText, {
+    void Function()? beforeMoveAside,
+    void Function()? afterRead,
+    void Function()? beforePublish,
+    void Function()? beforeRestore,
+    Future<void> Function(String path)? beforeAsideDelete,
+    Future<void> Function(String path)? beforeFinalCheck,
+    Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
   }) {
     assert(_pathKey(File(path).parent.path) == _pathKey(directory.path), 'publishAtIfUnchanged: $path is not in ${directory.path}');
-    return _replaceAt(path, page, expectedText, onPublishStamp: onPublishStamp);
+    return _replaceAt(
+      path,
+      page,
+      expectedText,
+      beforeMoveAside: beforeMoveAside,
+      afterRead: afterRead,
+      beforePublish: beforePublish,
+      beforeRestore: beforeRestore,
+      beforeAsideDelete: beforeAsideDelete,
+      beforeFinalCheck: beforeFinalCheck,
+      afterFinalRead: afterFinalRead,
+      onPublishStamp: onPublishStamp,
+    );
   }
 
   Future<ReplaceResult> _replaceAt(

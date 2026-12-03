@@ -15869,8 +15869,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       final w = await _writeIfUnchangedFull(loc, merged, text, atPath: originalPath);
       if (!w.landed) throw const _SourceChanged();
       // A read-back that is missing or can't be read is transient (0208).
-      final back = _bytesText(await _read(originalPath));
-      if (back == null) throw _PassingFailure('the saved page could not be read back');
+      final String back;
+      switch (await _read(originalPath)) {
+        case final StoredBytes b:
+          back = b.text;
+        case StoredNotDownloaded():
+          throw StorageBusy(StorageBusyReason.dataless, [originalPath]);
+        case StoredMissing():
+          throw PathNotFoundException(originalPath, const OSError('No such file or directory', 2));
+        case StoredFailed(:final error):
+          throw error;
+      }
       if (back != out) throw _readBackDiffers(back, id);
       final failure = verifyConflictCopyMerge(readPage(back), original, copy, topOfChain: top);
       if (failure == null) {

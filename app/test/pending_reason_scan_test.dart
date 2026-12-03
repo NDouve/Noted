@@ -23,6 +23,9 @@ void main() {
     ), // a duplicate row, not a copy's
     ('notebook.dart', "u.reason == 'duplicate page id \$id'", 1),
     ('notebook.dart', "u.reason != 'duplicate page id \$id'", 1),
+    // A plain duplicate row of the page whose original was just registered: only
+    // such a row, or one already typed duplicate, is retyped as waiting for it.
+    ('notebook.dart', 'u.reason != plain', 1),
     ('notebook.dart', 'section.reason != unreadable', 2), // a binder section
     (
       'notebook.dart',
