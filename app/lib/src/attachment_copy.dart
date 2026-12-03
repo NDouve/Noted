@@ -630,6 +630,86 @@ Future<bool> sameContent(File a, File b) async {
   }
 }
 
+/// Where a put-back of a set-aside folder stands (see [putBackEnd]).
+enum PutBackEnd {
+  /// At least one file remains, and each has a same-named target with the same
+  /// bytes: the put-back is finished, only duplicates stay.
+  done,
+
+  /// Every remaining file has a target that was read and differs: nothing the
+  /// put-back can do changes that until a file changes.
+  differing,
+
+  /// Something is still owed or could not be told now: a target that is
+  /// missing, not downloaded, still changing or unreadable, a source that is
+  /// not downloaded, a leftover temporary or set-aside file, or a link. A retry
+  /// may end it with no file changing.
+  retry,
+
+  /// No file remains.
+  empty,
+}
+
+/// Counts the calls of [putBackEnd]. For tests.
+@visibleForTesting
+int putBackEndChecks = 0;
+
+/// Compares what remains of the set-aside folder [from] with the folder [to] it
+/// is put back into (the end state of a put-back that copied and kept its
+/// sources, or met targets that already hold the same bytes). Files only are
+/// compared, in the same relative place. A hash name is the same when the target
+/// hashes to it ([checkAttachmentFile]); any other name when the bytes are equal
+/// ([sameContent]). Any throw, and any file or target that is not downloaded
+/// ([isPlaceholder] adds the caller's own test), answers [PutBackEnd.retry].
+Future<PutBackEnd> putBackEnd(Directory from, Directory to, {bool Function(String path)? isPlaceholder}) async {
+  putBackEndChecks++;
+  final files = <File>[];
+  try {
+    for (final e in from.listSync(recursive: true, followLinks: false)) {
+      final t = FileSystemEntity.typeSync(e.path, followLinks: false);
+      if (t == FileSystemEntityType.file) {
+        files.add(File(e.path));
+      } else if (t == FileSystemEntityType.link) {
+        return PutBackEnd.retry;
+      }
+    }
+  } on FileSystemException {
+    return PutBackEnd.retry;
+  }
+  if (files.isEmpty) return PutBackEnd.empty;
+  var differing = false;
+  for (final f in files) {
+    final name = _baseName(f.path);
+    if (name.endsWith(asideSuffix) || name.endsWith(verifiedSuffix) || _uniqueTmp.hasMatch(name)) return PutBackEnd.retry;
+    final target = '${to.path}${f.path.substring(from.path.length)}';
+    try {
+      if (notDownloaded(f.path) || (isPlaceholder?.call(f.path) ?? false)) return PutBackEnd.retry;
+      final type = FileSystemEntity.typeSync(target, followLinks: false);
+      if (type == FileSystemEntityType.notFound) return PutBackEnd.retry;
+      if (type != FileSystemEntityType.file) {
+        differing = true; // a folder or link where the file belongs
+        continue;
+      }
+      if (notDownloaded(target) || (isPlaceholder?.call(target) ?? false)) return PutBackEnd.retry;
+      final hash = attachmentNameHash(name);
+      if (hash != null) {
+        final c = await checkAttachmentFile(File(target), hash, 0);
+        if (c.state == AttachmentState.ok) continue;
+        if (c.state == AttachmentState.damaged) {
+          differing = true;
+          continue;
+        }
+        return PutBackEnd.retry; // still changing, or not readable now
+      }
+      if (await sameContent(f, File(target))) continue;
+      differing = true;
+    } on Object {
+      return PutBackEnd.retry;
+    }
+  }
+  return differing ? PutBackEnd.differing : PutBackEnd.done;
+}
+
 /// Copies the files of [from] into [to] (made if needed) without ever
 /// replacing a file that is not provably a broken copy. Each file is streamed
 /// to a unique temporary name in [to] and published with [publishExclusive];

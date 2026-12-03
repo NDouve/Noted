@@ -1,0 +1,669 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Attachments an Undo couldn't put back survive quit and restart (run
+// 2026-12-01-02, task 6, B7/B8, part 1; built in run 2026-12-03-01). Each
+// failure here fails before anything moves: a refused move of the set-aside
+// folder, so the files stay where they are until the cause clears.
+
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/attachment_copy.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/notebook_folder.dart';
+
+class _Refuser implements StorageCoordinator {
+  _Refuser(this.refuse);
+
+  bool Function(CoordinatedWrite write) refuse;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) {
+    if (refuse(write)) throw StorageBusy(StorageBusyReason.coordination, const []);
+    return body();
+  }
+}
+
+// A store whose page write (an Undo's) can be made to fail.
+class _Store extends PageStore {
+  _Store(super.directory);
+
+  bool failNew = false;
+
+  @override
+  Future<bool> saveNew(
+    NotedPage page, {
+    Future<void> Function()? beforePublish,
+    void Function(FileStamp?)? onPublishStamp,
+    String? at,
+  }) async {
+    if (failNew) throw const FileSystemException('injected');
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
+  }
+}
+
+void main() {
+  late Directory root;
+  late Directory pages;
+  late Directory extra;
+  late Directory app;
+  late List<Notebook> opened;
+  late List<String> notices;
+  late _Store store;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('noted_put_back_owed');
+    pages = await Directory('${root.path}/pages').create();
+    extra = await Directory('${root.path}/Elsewhere').create();
+    app = await Directory('${root.path}/app').create();
+    opened = [];
+    notices = [];
+    store = _Store(pages);
+    Notebook.pairLockLimit = const Duration(milliseconds: 150);
+    Notebook.pairRetryDelay = const Duration(milliseconds: 10);
+  });
+  tearDown(() async {
+    Notebook.pairLockLimit = const Duration(seconds: 5);
+    Notebook.pairRetryDelay = const Duration(milliseconds: 500);
+    Notebook.forceCopyMoveForTest = false;
+    Notebook.forcePutBackCannotRenameForTest = false;
+    Notebook.placeholderMarksForTest = {};
+    Notebook.unhydratableForTest = {};
+    attachmentBeforePublishHook = null;
+    unregisterCoordinator(root.path);
+    for (final nb in opened) {
+      await nb.flush();
+      nb.dispose();
+    }
+    await deleteTestFolder(root);
+  });
+
+  Notebook make({PageStore? at}) {
+    final nb = Notebook(
+      at ?? store,
+      buildModules(),
+      saveDelay: Duration.zero,
+      bindersFile: File('${app.path}/binders.json'),
+      folderCheckInterval: Duration.zero,
+    );
+    nb.attachmentNotices.listen(notices.add);
+    opened.add(nb);
+    return nb;
+  }
+
+  Uint8List bytesOf(int n) => Uint8List.fromList(List.generate(30, (i) => n * 7 + i));
+  String hashName(int n) => attachmentFileName(contentHash(bytesOf(n)), 'bin');
+
+  void giveAssets(String id, int files, {Directory? dir}) {
+    final d = Directory('${(dir ?? pages).path}/${assetsFolderName(id)}')..createSync(recursive: true);
+    for (var i = 1; i <= files; i++) {
+      File('${d.path}/${hashName(i)}').writeAsBytesSync(bytesOf(i));
+    }
+  }
+
+  Future<(Notebook, String, String)> world({int files = 1}) async {
+    final nb = make();
+    await nb.load();
+    final keep = nb.currentId!;
+    final a = await nb.createPage();
+    await nb.open(a);
+    await nb.flush();
+    giveAssets(a, files);
+    return (nb, a, keep);
+  }
+
+  Directory trashDir() => Directory('${app.path}/deleted-attachments');
+  List<File> trashFiles() => trashDir().existsSync() ? trashDir().listSync(recursive: true).whereType<File>().toList() : [];
+  File live(String id, int n, [Directory? dir]) => File('${(dir ?? pages).path}/${assetsFolderName(id)}/${hashName(n)}');
+  List<Directory> inPlace(String id, [Directory? dir]) => [
+    for (final e in (dir ?? pages).listSync())
+      if (e is Directory && RegExp('^${RegExp.escape(id)}\\.deleted-[0-9a-f]{12}\\.assets\$').hasMatch(e.path.split(RegExp(r'[\\/]')).last)) e,
+  ];
+
+  Future<void> until(bool Function() ok, {int ms = 5000, String what = 'the condition'}) async {
+    final end = DateTime.now().add(Duration(milliseconds: ms));
+    while (!ok()) {
+      if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
+  Future<void> quiet() => Future<void>.delayed(const Duration(milliseconds: 250));
+
+  // Every move of a set-aside folder or its files is refused (busy) until
+  // [clear]: nothing is moved, nothing is lost.
+  void refuseMoves() {
+    registerCoordinator(
+      root.path,
+      _Refuser((w) => w.intents.any((i) => i.kind == CoordinationKind.move && (i.path.contains('deleted-attachments') || i.path.contains('.deleted-')))),
+    );
+  }
+
+  void clear() => unregisterCoordinator(root.path);
+
+  Future<void> undoFails(Notebook nb, DeletedPages deleted) =>
+      expectLater(nb.undoDelete(deleted), throwsA(isA<NotebookException>()));
+
+  Set<String> idsOf(Notebook nb) {
+    final out = <String>{};
+    void walk(List<PageMeta> l) {
+      for (final p in l) {
+        out.add(p.id);
+        walk(nb.tree.childrenOf(p.id));
+      }
+    }
+
+    walk(nb.tree.roots);
+    return out;
+  }
+
+  String pageText(String id) => File('${pages.path}/$id.canvas').readAsStringSync();
+
+  group('1. owed (R-2)', () {
+    for (final inPlaceSet in [false, true]) {
+      final kind = inPlaceSet ? 'in place' : 'deleted-attachments';
+      test('an attachment put-back that fails after the page is back stays owed; a folder check puts it back ($kind)', () async {
+        final (nb, a, _) = await world();
+        Notebook.forceCopyMoveForTest = inPlaceSet;
+        final deleted = await nb.delete(a);
+        Notebook.forceCopyMoveForTest = false;
+        refuseMoves();
+        await undoFails(nb, deleted);
+        expect(idsOf(nb), contains(a), reason: 'the page is back');
+        expect(live(a, 1).existsSync(), isFalse);
+        expect(nb.assetsOwedAtExit, hasLength(1), reason: 'the folder is still tied to its page');
+        expect(nb.assetsOwedAtExit.single.inPlace, inPlaceSet);
+        // Letting the delete go doesn't expire what is owed.
+        nb.discardDeleted(deleted);
+        await quiet();
+        expect(nb.assetsOwedAtExit, hasLength(1));
+        clear();
+        await nb.checkFolders();
+        await until(() => live(a, 1).existsSync(), what: 'the put-back');
+        expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+        expect(trashFiles(), isEmpty);
+        expect(inPlace(a), isEmpty);
+        expect(nb.assetsOwedAtExit, isEmpty);
+      });
+
+      test('a check of the page file puts it back ($kind)', () async {
+        final (nb, a, _) = await world();
+        Notebook.forceCopyMoveForTest = inPlaceSet;
+        final deleted = await nb.delete(a);
+        Notebook.forceCopyMoveForTest = false;
+        refuseMoves();
+        await undoFails(nb, deleted);
+        clear();
+        await nb.checkFile('${pages.path}/$a.canvas');
+        await until(() => live(a, 1).existsSync(), what: 'the put-back');
+        expect(trashFiles(), isEmpty);
+        expect(inPlace(a), isEmpty);
+        expect(nb.assetsOwedAtExit, isEmpty);
+      });
+    }
+  });
+
+  group('2. held (R-3)', () {
+    test('an attachment put-back and the page write both fail: held; an Undo retry puts both back', () async {
+      final (nb, a, _) = await world();
+      final deleted = await nb.delete(a);
+      refuseMoves();
+      store.failNew = true;
+      await expectLater(nb.undoDelete(deleted), throwsA(isA<PagesNotRestoredException>()));
+      expect(nb.isHeldDelete(deleted), isTrue);
+      clear();
+      store.failNew = false;
+      await nb.undoDelete(deleted);
+      expect(nb.isPendingDelete(deleted), isFalse);
+      expect(idsOf(nb), contains(a));
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+      expect(trashFiles(), isEmpty);
+    });
+
+    test('guard: copy-and-keep, then the page write fails; a second Undo writes the page and says nothing about attachments', () async {
+      final (nb, a, _) = await world(files: 2);
+      final deleted = await nb.delete(a);
+      Notebook.forcePutBackCannotRenameForTest = true;
+      store.failNew = true;
+      await expectLater(nb.undoDelete(deleted), throwsA(isA<PagesNotRestoredException>()));
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1), reason: 'copied');
+      expect(trashFiles(), hasLength(2), reason: 'the originals are kept');
+      store.failNew = false;
+      final before = notices.length;
+      await nb.undoDelete(deleted); // the end state: nothing more to do, nothing thrown
+      expect(nb.isPendingDelete(deleted), isFalse);
+      expect(idsOf(nb), contains(a));
+      expect(notices.skip(before), isEmpty, reason: 'no attachment notice');
+      expect(trashFiles(), hasLength(2), reason: 'the duplicates stay');
+      expect(trashFiles().map((f) => f.readAsBytesSync()), unorderedEquals([bytesOf(1), bytesOf(2)]));
+    });
+  });
+
+  group('3. quit', () {
+    test('the exit list names a deleted-attachments folder, an in-place one and a held entry\'s; a fresh start puts back the first', () async {
+      final (nb, a, _) = await world();
+      final b = await nb.createPage();
+      final c = await nb.createPage();
+      await nb.flush();
+      giveAssets(b, 1);
+      giveAssets(c, 1);
+      // a: deleted-attachments, page back, attachments owed.
+      final da = await nb.delete(a);
+      refuseMoves();
+      await undoFails(nb, da);
+      // b: in place, page back, attachments owed.
+      clear();
+      Notebook.forceCopyMoveForTest = true;
+      final db = await nb.delete(b);
+      Notebook.forceCopyMoveForTest = false;
+      refuseMoves();
+      await undoFails(nb, db);
+      // c: held (its page write fails too).
+      clear();
+      final dc = await nb.delete(c);
+      refuseMoves();
+      store.failNew = true;
+      await expectLater(nb.undoDelete(dc), throwsA(isA<PagesNotRestoredException>()));
+      clear();
+      store.failNew = false;
+      final asideB = inPlace(b).single.path;
+      expect(await nb.prepareToExit(), isTrue);
+      final owed = {for (final o in nb.assetsOwedAtExit) o.path: o.inPlace};
+      expect(owed, hasLength(3));
+      expect(owed.entries.where((e) => e.value).map((e) => e.key), [asideB], reason: 'only b\'s is in place');
+      expect(owed.keys.where((p) => p.contains('deleted-attachments')), hasLength(2), reason: 'a, and the held c');
+      expect(File('$asideB/${hashName(1)}').readAsBytesSync(), bytesOf(1));
+      // A fresh notebook, the cause cleared: the deleted-attachments folders go back, the in-place one stays.
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      await until(() => live(a, 1).existsSync() && live(c, 1).existsSync(), what: 'the scan');
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+      expect(live(c, 1).readAsBytesSync(), bytesOf(1));
+      expect(trashFiles(), isEmpty);
+      expect(File('$asideB/${hashName(1)}').readAsBytesSync(), bytesOf(1), reason: 'an in-place folder is never touched');
+      expect(live(b, 1).existsSync(), isFalse);
+      expect(notices.where((n) => n.contains('were put back')), hasLength(1));
+    });
+  });
+
+  group('4. kill at each step (a fresh notebook, no quit)', () {
+    test('the set-aside and the page file: the scan puts it back', () async {
+      final (nb, a, _) = await world(files: 2);
+      final text = pageText(a);
+      await nb.delete(a);
+      File('${pages.path}/$a.canvas').writeAsStringSync(text); // the page was written, then the app was killed
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      await until(() => live(a, 1).existsSync() && live(a, 2).existsSync(), what: 'the scan');
+      expect(trashFiles(), isEmpty);
+    });
+
+    test('a half-moved folder: the scan finishes it', () async {
+      final (nb, a, _) = await world(files: 2);
+      final text = pageText(a);
+      await nb.delete(a);
+      File('${pages.path}/$a.canvas').writeAsStringSync(text);
+      final first = trashFiles().singleWhere((f) => f.path.endsWith(hashName(1)));
+      Directory('${pages.path}/${assetsFolderName(a)}').createSync();
+      first.renameSync(live(a, 1).path);
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      await until(() => live(a, 2).existsSync(), what: 'the scan');
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+      expect(trashFiles(), isEmpty);
+    });
+
+    test('only an -undo- copy of the page: a fresh notebook lists it and the scan puts the folder back', () async {
+      final (nb, a, _) = await world();
+      final text = pageText(a);
+      await nb.delete(a);
+      File('${pages.path}/${conflictCopyName('$a.canvas', label: 'undo')}').writeAsStringSync(text);
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      await until(() => live(a, 1).existsSync(), what: 'the scan');
+      expect(trashFiles(), isEmpty);
+    });
+
+    test('guard: a page that is not listed leaves the folder byte-identical and untouched', () async {
+      final (nb, a, _) = await world();
+      await nb.delete(a);
+      final before = {for (final f in trashFiles()) f.path: f.readAsBytesSync()};
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      await again.checkFolders();
+      await quiet();
+      expect({for (final f in trashFiles()) f.path: f.readAsBytesSync()}, before);
+      expect(Directory('${pages.path}/${assetsFolderName(a)}').existsSync(), isFalse, reason: 'no orphan folder');
+    });
+  });
+
+  group('5. an unavailable drive', () {
+    test('a deleted-attachments folder whose location is away at launch is put back at the next folder check', () async {
+      final nb = make();
+      await nb.load();
+      final x = await nb.createPage(folderPath: extra.path);
+      await nb.flush();
+      giveAssets(x, 1, dir: extra);
+      final text = File('${extra.path}/$x.canvas').readAsStringSync();
+      await nb.delete(x);
+      File('${extra.path}/$x.canvas').writeAsStringSync(text);
+      nb.dispose();
+      opened.remove(nb);
+      extra.renameSync('${root.path}/Elsewhere-away');
+      final again = make();
+      await again.load();
+      await again.checkFolders();
+      expect(trashFiles(), hasLength(1), reason: 'the location is away: untouched');
+      Directory('${root.path}/Elsewhere-away').renameSync(extra.path);
+      await again.checkFolders();
+      await until(() => live(x, 1, extra).existsSync(), what: 'the put-back');
+      expect(trashFiles(), isEmpty);
+    });
+
+    test('an owed in-place folder whose location goes away and comes back is retried and put back', () async {
+      final nb = make();
+      await nb.load();
+      final x = await nb.createPage(folderPath: extra.path);
+      await nb.flush();
+      giveAssets(x, 1, dir: extra);
+      Notebook.forceCopyMoveForTest = true;
+      final deleted = await nb.delete(x);
+      Notebook.forceCopyMoveForTest = false;
+      expect(inPlace(x, extra), hasLength(1));
+      refuseMoves();
+      await undoFails(nb, deleted);
+      clear();
+      extra.renameSync('${root.path}/Elsewhere-away');
+      await nb.checkFolders();
+      Directory('${root.path}/Elsewhere-away').renameSync(extra.path);
+      await nb.checkFolders();
+      await until(() => live(x, 1, extra).existsSync(), what: 'the retry');
+      expect(inPlace(x, extra), isEmpty);
+      expect(nb.assetsOwedAtExit, isEmpty);
+    });
+  });
+
+  group('6. copy-and-keep', () {
+    test('the first put-back copies and keeps; the entry is not owed; a second launch says nothing and changes nothing', () async {
+      final (nb, a, _) = await world(files: 2);
+      final deleted = await nb.delete(a);
+      Notebook.forcePutBackCannotRenameForTest = true;
+      await undoFails(nb, deleted);
+      Notebook.forcePutBackCannotRenameForTest = false;
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+      expect(live(a, 2).readAsBytesSync(), bytesOf(2));
+      expect(trashFiles(), hasLength(2), reason: 'the duplicates stay');
+      expect(nb.assetsOwedAtExit, isEmpty, reason: 'nothing is owed');
+      await nb.checkFolders();
+      await quiet();
+      expect(trashFiles(), hasLength(2));
+      nb.dispose();
+      opened.remove(nb);
+      notices.clear();
+      final again = make();
+      await again.load();
+      await again.checkFolders();
+      await quiet();
+      expect(notices, isEmpty, reason: 'guard: nothing is said at the second launch');
+      expect(trashFiles(), hasLength(2));
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+      expect(again.assetsSeenForTest.values, [PutBackEnd.done]);
+    });
+  });
+
+  group('7. a file that differs from its target', () {
+    test('stays owed and byte-identical; named once; an unchanged folder is not compared again', () async {
+      final (nb, a, _) = await world(files: 0);
+      File('${pages.path}/${assetsFolderName(a)}/notes.txt')
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('mine');
+      final text = pageText(a);
+      await nb.delete(a);
+      File('${pages.path}/$a.canvas').writeAsStringSync(text);
+      Directory('${pages.path}/${assetsFolderName(a)}').createSync();
+      File('${pages.path}/${assetsFolderName(a)}/notes.txt').writeAsStringSync('theirs');
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      await quiet();
+      final kept = trashFiles().single;
+      expect(kept.readAsStringSync(), 'mine');
+      expect(File('${pages.path}/${assetsFolderName(a)}/notes.txt').readAsStringSync(), 'theirs');
+      expect(notices.where((n) => n.contains('could not be put back')), hasLength(1));
+      expect(again.assetsSeenForTest.values, [PutBackEnd.differing]);
+      final checks = putBackEndChecks;
+      await again.checkFolders();
+      await again.checkFolders();
+      expect(putBackEndChecks, checks, reason: 'nothing changed: not compared again');
+      expect(notices.where((n) => n.contains('could not be put back')), hasLength(1), reason: 'said once per session');
+      expect(kept.readAsStringSync(), 'mine');
+      // A change of the target is looked at again.
+      File('${pages.path}/${assetsFolderName(a)}/notes.txt').writeAsStringSync('mine');
+      await again.checkFolders();
+      expect(putBackEndChecks, greaterThan(checks));
+      expect(again.assetsSeenForTest.values, [PutBackEnd.done]);
+    });
+  });
+
+  group('R-3 (design review 4): an obstruction that clears with no file change is retried', () {
+    // The page `a` is listed and its attachments are in the trash; [mark] makes
+    // a read fail without changing any file, and [clearMarks] ends it.
+    Future<(Notebook, String)> setUpAside({required bool targetAlso}) async {
+      final (nb, a, _) = await world();
+      final text = pageText(a);
+      await nb.delete(a);
+      File('${pages.path}/$a.canvas').writeAsStringSync(text);
+      if (targetAlso) {
+        giveAssets(a, 1); // the same file is already in place
+      }
+      nb.dispose();
+      opened.remove(nb);
+      return (make(), a);
+    }
+
+    test('a refused read of the target (not downloaded) clears: the next folder check finds the end state', () async {
+      final (again, a) = await setUpAside(targetAlso: true);
+      Notebook.placeholderMarksForTest = {fileStamp(live(a, 1).path)!};
+      await again.load();
+      expect(again.assetsSeenForTest, isEmpty, reason: 'a failed read is not a verdict');
+      expect(trashFiles(), hasLength(1));
+      Notebook.placeholderMarksForTest = {}; // no file changed
+      await again.checkFolders();
+      expect(again.assetsSeenForTest.values, [PutBackEnd.done]);
+      expect(trashFiles(), hasLength(1), reason: 'the duplicate stays');
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+    });
+
+    test('a source that can not be read now unlocks: the next folder check puts it back', () async {
+      final (again, a) = await setUpAside(targetAlso: false);
+      final source = trashFiles().single;
+      Notebook.placeholderMarksForTest = {fileStamp(source.path)!};
+      Notebook.unhydratableForTest = {fileStamp(source.path)!};
+      await again.load();
+      expect(live(a, 1).existsSync(), isFalse);
+      expect(source.existsSync(), isTrue);
+      Notebook.placeholderMarksForTest = {}; // unlocked; no file changed
+      Notebook.unhydratableForTest = {};
+      await again.checkFolders();
+      await until(() => live(a, 1).existsSync(), what: 'the put-back');
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+      expect(trashFiles(), isEmpty);
+    });
+  });
+
+  group('8. busy (B2, B1)', () {
+    test('guard: a scan or retry while the page is busy touches nothing and leaves no orphan; it is put back afterwards', () async {
+      final (nb, a, _) = await world();
+      final deleted = await nb.delete(a);
+      refuseMoves();
+      await undoFails(nb, deleted);
+      clear();
+      nb.setBusyForTest(a, true); // a delete or a move of the page is under way
+      await nb.checkFolders();
+      await nb.checkFile('${pages.path}/$a.canvas');
+      await quiet();
+      expect(trashFiles(), hasLength(1));
+      expect(live(a, 1).existsSync(), isFalse);
+      expect(nb.assetsOwedAtExit, hasLength(1));
+      nb.setBusyForTest(a, false);
+      await nb.checkFolders();
+      await until(() => live(a, 1).existsSync(), what: 'the put-back after the busy ends');
+      expect(trashFiles(), isEmpty);
+    });
+
+    test('a copy put-back held between files refuses a delete, even after a detached save came and went; the delete follows', () async {
+      final (nb, a, _) = await world(files: 2);
+      final deleted = await nb.delete(a);
+      refuseMoves();
+      await undoFails(nb, deleted);
+      clear();
+      Notebook.forcePutBackCannotRenameForTest = true;
+      final reached = Completer<void>();
+      final gate = Completer<void>();
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete();
+      });
+      var n = 0;
+      attachmentBeforePublishHook = (target) async {
+        if (++n == 2) {
+          reached.complete();
+          await gate.future;
+        }
+      };
+      await nb.checkFile('${pages.path}/$a.canvas'); // starts the retry as a job of its own
+      await reached.future.timeout(const Duration(seconds: 10));
+      expect(nb.isBusy(a), isTrue);
+      await expectLater(
+        nb.delete(a),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('being put back'))),
+      );
+      // A detached save of the page starts and ends meanwhile: the hold stays.
+      nb.setBusyForTest(a, true);
+      nb.setBusyForTest(a, false);
+      expect(nb.isBusy(a), isTrue, reason: 'the put-back still holds the page');
+      await expectLater(nb.delete(a), throwsA(isA<NotebookException>()));
+      // A second attempt at the same folder is refused while the first runs.
+      await nb.checkFile('${pages.path}/$a.canvas');
+      gate.complete();
+      await until(() => !nb.isBusy(a), what: 'the put-back to end');
+      attachmentBeforePublishHook = null;
+      Notebook.forcePutBackCannotRenameForTest = false;
+      expect(nb.isBusy(a), isFalse);
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+      expect(live(a, 2).readAsBytesSync(), bytesOf(2));
+      final again = await nb.delete(a);
+      expect(idsOf(nb), isNot(contains(a)), reason: 'the delete went through once the put-back ended');
+      await nb.undoDelete(again);
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+    });
+  });
+
+  group('9. scope', () {
+    test('guard: another device\'s in-place set-aside, its page listed and no record, is never touched', () async {
+      final (nb, a, _) = await world();
+      final aside = Directory('${pages.path}/$a.deleted-0123456789ab.assets')..createSync();
+      File('${aside.path}/${hashName(1)}').writeAsBytesSync(bytesOf(1));
+      Directory('${pages.path}/${assetsFolderName(a)}').deleteSync(recursive: true);
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      await again.checkFolders();
+      await quiet();
+      expect(aside.existsSync(), isTrue);
+      expect(File('${aside.path}/${hashName(1)}').readAsBytesSync(), bytesOf(1));
+      expect(live(a, 1).existsSync(), isFalse);
+    });
+
+    test('guard: this device\'s own in-place set-aside is not touched after a restart', () async {
+      final (nb, a, _) = await world();
+      Notebook.forceCopyMoveForTest = true;
+      final deleted = await nb.delete(a);
+      Notebook.forceCopyMoveForTest = false;
+      refuseMoves();
+      await undoFails(nb, deleted);
+      clear();
+      final aside = inPlace(a).single;
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      await again.checkFolders();
+      await quiet();
+      expect(File('${aside.path}/${hashName(1)}').readAsBytesSync(), bytesOf(1));
+      expect(live(a, 1).existsSync(), isFalse);
+    });
+
+    test('guard: a pending delete\'s own set-aside is not touched, even once a file lists the page', () async {
+      final (nb, a, _) = await world();
+      final text = pageText(a);
+      final deleted = await nb.delete(a);
+      File('${pages.path}/$a.canvas').writeAsStringSync(text);
+      await nb.checkFile('${pages.path}/$a.canvas');
+      await nb.checkFolders();
+      await quiet();
+      expect(trashFiles(), hasLength(1), reason: 'the delete may still be undone');
+      expect(nb.isPendingDelete(deleted), isTrue);
+    });
+  });
+
+  group('10. Undo puts back at once', () {
+    test('guard: <id>.assets is beside the page as soon as undoDelete returns, before any check', () async {
+      final (nb, a, _) = await world(files: 2);
+      final deleted = await nb.delete(a);
+      await nb.undoDelete(deleted);
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+      expect(live(a, 2).readAsBytesSync(), bytesOf(2));
+      expect(trashFiles(), isEmpty);
+    });
+  });
+
+  group('putBackEnd', () {
+    late Directory from;
+    late Directory to;
+    setUp(() {
+      from = Directory('${root.path}/from')..createSync();
+      to = Directory('${root.path}/to')..createSync();
+    });
+
+    test('the end state of each kind of file', () async {
+      expect(await putBackEnd(from, to), PutBackEnd.empty);
+      File('${from.path}/${hashName(1)}').writeAsBytesSync(bytesOf(1));
+      expect(await putBackEnd(from, to), PutBackEnd.retry, reason: 'missing target');
+      File('${to.path}/${hashName(1)}').writeAsBytesSync(bytesOf(1));
+      expect(await putBackEnd(from, to), PutBackEnd.done);
+      File('${from.path}/notes.txt').writeAsStringSync('mine');
+      File('${to.path}/notes.txt').writeAsStringSync('theirs');
+      expect(await putBackEnd(from, to), PutBackEnd.differing);
+      expect(await putBackEnd(from, to, isPlaceholder: (p) => p.endsWith('notes.txt')), PutBackEnd.retry, reason: 'not downloaded');
+      File('${to.path}/notes.txt').writeAsStringSync('mine');
+      expect(await putBackEnd(from, to), PutBackEnd.done);
+      File('${from.path}/x.bin.1-2.tmp').writeAsStringSync('x');
+      expect(await putBackEnd(from, to), PutBackEnd.retry, reason: 'a leftover with no target');
+    });
+
+    test('a damaged hash-named target is a verified difference', () async {
+      File('${from.path}/${hashName(1)}').writeAsBytesSync(bytesOf(1));
+      File('${to.path}/${hashName(1)}').writeAsBytesSync(bytesOf(2));
+      expect(await putBackEnd(from, to), PutBackEnd.differing);
+    });
+  });
+}

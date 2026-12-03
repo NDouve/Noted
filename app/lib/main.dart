@@ -446,6 +446,48 @@ Future<bool> saveBeforeExit(Notebook notebook) async {
   return true;
 }
 
+/// On quit: names, with its path, each set-aside folder of attachments that is
+/// not back beside its page ([Notebook.assetsOwedAtExit]). Nothing is lost: the
+/// files are kept. Resolves when dismissed, or at once if there is nothing to
+/// say or no window to show it in; quitting is never refused.
+Future<void> showAttachmentsOwedOnExit(Notebook notebook, GlobalKey<NavigatorState> navigator) async {
+  final owed = notebook.assetsOwedAtExit;
+  if (owed.isEmpty) return;
+  final context = navigator.currentContext;
+  if (context == null || !context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      key: const ValueKey('attachments-exit-notice'),
+      title: const Text('Some attachments are not back yet'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final o in owed)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  o.inPlace
+                      ? '${o.path}: kept; not put back automatically'
+                      : '${o.path}: kept; put back at the next start once its page is there',
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        FilledButton(
+          key: const ValueKey('attachments-exit-ok'),
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Quit'),
+        ),
+      ],
+    ),
+  );
+}
+
 class NotedApp extends StatefulWidget {
   const NotedApp({super.key, required this.notebook, this.settings, this.aiLink, this.runningLock, this.openFiles, this.microsoft, this.sync, this.webdav, this.window});
 
@@ -510,6 +552,11 @@ class _NotedAppState extends State<NotedApp> {
           await showRecoveryNoticeOnExit(widget.notebook, _navigatorKey);
         } on Object catch (e) {
           debugPrint('The exit notice failed: $e');
+        }
+        try {
+          await showAttachmentsOwedOnExit(widget.notebook, _navigatorKey);
+        } on Object catch (e) {
+          debugPrint('The attachments exit notice failed: $e');
         }
         // --- end ---------------------------------------------------------------
         await widget.aiLink?.dispose();
