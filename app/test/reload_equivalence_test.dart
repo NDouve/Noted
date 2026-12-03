@@ -3187,6 +3187,7 @@ class _Run {
       final u = _urng.nextInt(5);
       if (u < 2) variant = 'failUndo:retry';
       if (u == 2) variant = 'failUndo:quit';
+      if (variant == 'undo' && _hrng.nextInt(4) == 0) variant = 'dupChanged';
     }
     // A fault on the last page of a subtree is the one that needs a put-back.
     final parents = [
@@ -3220,6 +3221,15 @@ class _Run {
       // The last page of the subtree: the ones before it are already deleted.
       st.failDelete.add(gone.last);
     }
+    // B10: a file A holding the page's id arrives before the delete and changes during
+    // the hold; it is never registered or written, and Undo restores the page.
+    File? dup;
+    var dupText = '';
+    if (variant == 'dupChanged') {
+      dup = File('${dirs[m.loc]!.path}$sep${_short(id)}-dup.canvas');
+      dup.writeAsStringSync(File(_pathOf(id)).readAsStringSync());
+      await nb.checkFile(dup.path);
+    }
     if (variant == 'failRollback:kill') {
       await _failRollbackKill(id, gone, st);
       return;
@@ -3248,7 +3258,20 @@ class _Run {
     for (final p in removed) {
       model.remove(p);
     }
-    if (variant == 'undo' || variant == 'syncAtDelete') {
+    if (variant == 'dupChanged') {
+      dupText = dup!.readAsStringSync();
+      await nb.checkFile(dup.path);
+      await nb.checkFolders();
+      await nb.checkFolders();
+      expect(dup.readAsStringSync(), dupText, reason: 'A is byte-identical during the hold');
+      expect(nb.tree[id], isNull, reason: 'A is not registered as the deleted page');
+      await nb.undoDelete(deleted!);
+      await nb.checkFolders();
+      expect(dup.readAsStringSync(), dupText, reason: 'A is byte-identical after Undo');
+      model.addAll(snapshot);
+      dup.deleteSync();
+      await nb.checkFile(dup.path);
+    } else if (variant == 'undo' || variant == 'syncAtDelete') {
       await nb.undoDelete(deleted!);
       model.addAll(snapshot);
     } else if (variant == 'keep') {
@@ -3522,6 +3545,7 @@ class _Run {
   late final Random _yrng = Random(seed * 43 + 17); // when a box is restacked (_layerStep)
   late final Random _urng = Random(seed * 17 + 3); // which Undos fail (_opDelete)
   late final Random _rrng = Random(seed * 19 + 5); // which failed deletes are followed by a kill (_opDelete)
+  late final Random _hrng = Random(seed * 23 + 9); // which Undos follow a duplicate file of the page (_opDelete, B10)
   late final Random _kcrng = Random(seed * 23 + 7); // which moves take the copy path, and how (_opMove)
   late final Random _crng = Random(seed * 23 + 29); // which conflict copies get the old file put back (_opCopy)
   late final Random _vrng = Random(seed * 59 + 31); // which put-back copies change the box under its rev (_opCopy, _revertedCopyStep)
