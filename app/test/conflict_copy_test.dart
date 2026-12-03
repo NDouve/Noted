@@ -12,6 +12,7 @@ import 'package:noted/src/recovery_store.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/busy_retry.dart';
+import 'support/counting_io.dart';
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 
@@ -37,6 +38,8 @@ class FlakyStore extends PageStore {
 
   bool dropSaves = false;
   bool failReads = false;
+  // Runs right after a closed merge's publish (before its read-back).
+  void Function()? afterPublish;
 
   Future<void> save(NotedPage page) async {
     if (!dropSaves) await savePageDirect(this, page);
@@ -96,6 +99,7 @@ class FlakyStore extends PageStore {
       onPublishStamp: onPublishStamp,
     );
     if (failReads) File(path).deleteSync();
+    afterPublish?.call();
     return r;
   }
 }
@@ -353,6 +357,30 @@ void main() {
 
     store.failReads = false;
     File(pathOf(id)).writeAsStringSync(before); // the sync client puts the original back
+    await nb.checkFile(path);
+    expect(File(path).existsSync(), isFalse);
+    expect(nb.unreadable, isEmpty);
+    expect(onDisk(id).nodes.map((n) => n.id).toSet(), {box.id, added.id});
+  });
+
+  test('a read-back that is refused (the read itself fails) keeps the copy; a later try merges it', () async {
+    late FlakyStore store;
+    await start(make: (d) => store = FlakyStore(d));
+    final (id, box) = await closedPageWithBox();
+    final added = noteBox('kept');
+    final path = copyPath(id, 'DESKTOP-4QK2N8L');
+    await writeCopy(path, (await other.load(id)).insertNode(added));
+    final log = IoLog();
+    await countingIo(log, () async {
+      // Only the read after the publish fails: the file is there.
+      store.afterPublish = () => log.failRead = (p) => p == pathOf(id);
+      await nb.checkFile(path);
+      log.failRead = null;
+    });
+    expect(File(path).existsSync(), isTrue, reason: 'the copy is kept');
+    expect(nb.unreadable.map((u) => u.path), [path]);
+
+    store.afterPublish = null;
     await nb.checkFile(path);
     expect(File(path).existsSync(), isFalse);
     expect(nb.unreadable, isEmpty);

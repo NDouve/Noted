@@ -25,6 +25,10 @@ class IoOp {
 class IoLog {
   final List<IoOp> ops = [];
 
+  /// While set, a read of a path it returns true for fails with a
+  /// [FileSystemException] (no such file is missing: the read itself fails).
+  bool Function(String path)? failRead;
+
   /// Contents reads of the files whose path ends with [suffix].
   int reads(String suffix) =>
       ops.where((o) => o.kind == 'read' && o.path.endsWith(suffix)).length;
@@ -80,7 +84,12 @@ class _CountingFile implements File {
   final File _f;
   final IoLog _log;
 
-  void _note(String kind) => _log.ops.add(IoOp(kind, _f.path));
+  void _note(String kind) {
+    _log.ops.add(IoOp(kind, _f.path));
+    if (kind == 'read' && (_log.failRead?.call(_f.path) ?? false)) {
+      throw FileSystemException('read failed (test)', _f.path);
+    }
+  }
 
   @override
   Future<String> readAsString({Encoding encoding = utf8}) {

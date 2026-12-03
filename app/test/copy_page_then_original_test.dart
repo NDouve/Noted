@@ -25,6 +25,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/counting_io.dart';
 import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
 
@@ -360,6 +361,27 @@ void main() {
       await same3(s);
     });
 
+    test('the folder check reads the original only when the folder is free (0157)', () async {
+      final s = await begin();
+      writeOriginal(s);
+      final log = IoLog();
+      await countingIo(log, () async {
+        final release = Completer<void>();
+        final job = s.nb.folderLocks.run(dir, () => release.future);
+        log.clear();
+        final check = s.nb.checkFolders();
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        log.ops.add(const IoOp('marker', 'released'));
+        release.complete();
+        await job;
+        await check;
+        final marker = log.ops.indexWhere((o) => o.kind == 'marker');
+        final read = log.ops.indexWhere((o) => o.kind == 'read' && o.path.endsWith('${s.id}.canvas'));
+        expect(read, isNonNegative, reason: 'O was read: ${log.ops}');
+        expect(read, greaterThan(marker), reason: 'the read waited for the folder job: ${log.ops}');
+      });
+    });
+
     test('only the folder check', () async {
       final s = await begin();
       writeOriginal(s, change: change(s));
@@ -529,9 +551,9 @@ void main() {
       // Step 8 ran: C is typed with the page's id.
       expect(same(s.nb.pageFileForTest(s.id), origPath(s)), isTrue);
       expect(
-        s.nb.pendingReconcileForTest.where((p) => p.pageId == s.id || File(p.ownedCopy).existsSync()),
+        s.nb.pendingReconcileForTest.where((p) => p.ownedCopy == s.c && p.pageId == s.id),
         isNotEmpty,
-        reason: 'C is typed (or already merged)',
+        reason: 'C is typed with the page id',
       );
       final gone = Directory('${root.path}${sep}gone');
       bdir.renameSync(gone.path);
@@ -578,6 +600,29 @@ void main() {
       await s.nb.checkFolders();
       expect(same(s.nb.pageFileForTest(s.id), origPath(s)), isTrue);
     });
+
+    test('a leave-save queued and hung, not timed out: O stays listed until it ends (guard)', () async {
+      late _StallStore store;
+      final s = await begin(open: true, make: (d) => store = _StallStore(d));
+      s.nb.current!.insertBox(box('typed', 500, id: 'u000000000000003'));
+      store.stall = Completer<void>();
+      final leaving = s.nb.open(s.other); // the leave-save is queued and hangs
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      writeOriginal(s);
+      await s.nb.checkFile(origPath(s));
+      expect(same(s.nb.pageFileForTest(s.id), s.e), isTrue, reason: 'a queued save declares P: not given back');
+      expect(rows(s.nb), contains('${nameOf(origPath(s))}: duplicate page id ${s.id}'));
+      store.stall!.complete();
+      await leaving;
+      for (var i = 0; i < 100 && s.nb.isBusy(s.id); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      await s.nb.flush();
+      await s.nb.checkFolders();
+      await s.nb.checkFolders();
+      expect(same(s.nb.pageFileForTest(s.id), origPath(s)), isTrue);
+    });
+
   });
 
   group('8. a delete hold', () {
@@ -615,6 +660,19 @@ void main() {
       expect(await liveLabels(s), all);
       kill(s.nb);
       expect((await reloaded(s)).labels, all);
+    });
+
+    test('(b) guard: O arrives during a hold: R does not run (E is not listed and nothing is pinned)', () async {
+      final s = await begin();
+      final d = await s.nb.delete(s.id);
+      expect(d.pages, hasLength(1), reason: 'deleted: ${d.keptNote}');
+      expect(s.nb.deleteHoldsForTest(s.id), isTrue);
+      writeOriginal(s);
+      await s.nb.checkFile(origPath(s));
+      await s.nb.checkFolders();
+      expect(rows(s.nb).where((r) => r.startsWith(nameOf(s.e))), isEmpty, reason: 'R would list E as a duplicate');
+      expect(s.nb.chosenFileForTest(s.id).path, isNull);
+      s.nb.discardDeleted(d);
     });
 
     test('(c) P is deleted from E; O arrives during the hold and is registered (pre-existing); C is typed, not retried; after the hold the next folder check merges it', () async {
@@ -722,7 +780,7 @@ void main() {
   });
 
   group('11. a crash or a lost folder', () {
-    for (final point in ['original-read', 'copy-merged']) {
+    for (final point in ['original-read', 'copy-merged', 'copy-deleted']) {
       test('dispose at $point, then relaunch: every marker is present and live equals a reload', () async {
         final s = await begin();
         writeOriginal(s);

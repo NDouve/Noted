@@ -16541,34 +16541,49 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // with nothing changed, when any guard fails (the original is then listed as
   // a duplicate, as before).
   bool _reclaimOriginal(String loc, String id, String key, String path, List<MapEntry<String, String>> elsewhere) {
-    if (skipReclaimForTest || _disposed || elsewhere.length != 1) return false;
-    final ek = elsewhere.single.key;
+    if (skipReclaimForTest || _disposed || elsewhere.isEmpty) return false;
     final PageStore st;
     try {
       st = _storeOf(loc);
     } on NotebookException {
       return false;
     }
-    String? e;
-    if (_key(st.pathFor(id)) == ek) {
-      e = st.pathFor(id);
-    } else if (_adoptedFiles[id] case final a? when _key(a) == ek) {
-      e = a;
-    }
-    if (e == null || !_mayYield(id, e) || !_namedCopyOf(e, key)) return false;
     if (_owned(id) || _pendingSave?.id == id || _declaresPage(id)) return false;
     if (_loc[id] != loc || loc != _locationOf(path) || _heldAt(loc)) return false;
-    // E is no longer the page's file.
-    _pathId.remove(ek);
-    _known.remove(ek);
-    _fileStamps.remove(ek);
+    // Every entry must pass: the file the page is shown from (E), which gives
+    // way, and any other file the page id is still mapped to, which must be a
+    // listed copy of [path]. Nothing changes until all pass.
+    String? e;
+    final others = <String, String>{}; // key -> path of a listed copy
+    for (final entry in elsewhere) {
+      final ek = entry.key;
+      if (_key(st.pathFor(id)) == ek) {
+        e = st.pathFor(id);
+      } else if (_adoptedFiles[id] case final a? when _key(a) == ek) {
+        e = a;
+      } else {
+        final row = _rowsAt(loc).where((u) => _key(u.path) == ek).firstOrNull;
+        if (row == null || !_namedCopyOf(row.path, key)) return false;
+        others[ek] = row.path;
+      }
+    }
+    if (e == null || !_mayYield(id, e) || !_namedCopyOf(e, key)) return false;
+    final ek = _key(e);
+    // Each file is no longer the page's.
+    for (final k in [ek, ...others.keys]) {
+      _pathId.remove(k);
+      _known.remove(k);
+      _fileStamps.remove(k);
+    }
     if (_adoptedFiles[id] case final a? when _key(a) == ek) _adoptedFiles.remove(id);
     if (_autoPromoted[id] case final a? when _key(a) == ek) _autoPromoted.remove(id);
     if (_goneChosen[id] case final a? when _key(a) == ek) _goneChosen.remove(id);
     st.adopt(id, path);
     _pinned[id] = path;
-    if (!_rowsAt(loc).any((u) => _key(u.path) == ek)) {
-      _setRowsAt(loc, [..._rowsAt(loc), UnreadablePage(e, 'duplicate page id $id')]);
+    for (final p in [e, ...others.values]) {
+      if (!_rowsAt(loc).any((u) => _key(u.path) == _key(p))) {
+        _setRowsAt(loc, [..._rowsAt(loc), UnreadablePage(p, 'duplicate page id $id')]);
+      }
     }
     return true;
   }
@@ -17592,7 +17607,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         if (_pathId[_key(e)] != id || _owned(id)) break;
         if (isDataless(o)) continue;
         try {
-          if (await _read(o) case StoredBytes(:final text)) {
+          if (await _readUnderFolderLock(File(o).parent, () => _read(o)) case StoredBytes(:final text)) {
             if (readPage(text).id != id) continue;
           } else {
             continue;

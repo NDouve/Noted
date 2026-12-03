@@ -2734,7 +2734,7 @@ class _Sim {
     }
     final hidden = [
       for (final r in reloaded)
-        if (!reloadedA && r.startsWith('unreadable ') && !live.contains(r)) r,
+        if (r.startsWith('unreadable ') && !live.contains(r) && !(reloadedA && r.startsWith('unreadable $ownCopyId'))) r,
     ];
     if (hidden.isNotEmpty) {
       problems.add(
