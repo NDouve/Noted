@@ -3185,14 +3185,14 @@ class _Run {
       // Some Undos fail on one page (a generator of its own, so the choices of
       // the steps above stay the ones they were).
       final u = _urng.nextInt(5);
-      final h = _hrng.nextInt(6); // B10: a file A holding the page's id, as a draw of its own
-      if (h == 0) {
-        variant = 'dupChanged';
-      } else if (h == 1) {
-        variant = 'bGone';
-      } else {
-        if (u < 2) variant = 'failUndo:retry';
-        if (u == 2) variant = 'failUndo:quit';
+      if (u < 2) variant = 'failUndo:retry';
+      if (u == 2) variant = 'failUndo:quit';
+      // B10: a plain Undo is sometimes one with a file holding the page's id (a generator of
+      // its own, drawn only here, so every other choice stays the one it was).
+      if (variant == 'undo') {
+        final h = _hrng.nextInt(4);
+        if (h == 0) variant = 'dupChanged';
+        if (h == 1) variant = 'bGone';
       }
     }
     // A fault on the last page of a subtree is the one that needs a put-back.
@@ -3211,10 +3211,14 @@ class _Run {
     if (variant == 'failDelete' && _rrng.nextInt(2) == 0 && gone.length > 1) variant = 'failRollback:kill';
     final m = model[id]!;
     if (variant == 'bGone' && (m.loc != 'pages' || gone.length != 1)) variant = 'undo';
-if (variant == 'dupChanged' && nb.currentId == id) variant = 'undo';
-    // The first plain Undo of a single page in the main folder of each run is one (coverage).
-    if (variant == 'undo' && !_bGoneDone && m.loc == 'pages' && gone.length == 1) variant = 'bGone';
-    if (variant == 'bGone') _bGoneDone = true;
+    if (variant == 'dupChanged' && (m.loc != 'pages' || gone.length != 1)) variant = 'undo';
+    // The draws alone leave both to chance (a plain Undo of a single page in the main folder
+    // is rare): the first such Undo of every seed is one, `dupChanged` on even seeds and
+    // `bGone` on odd ones.
+    if (variant == 'undo' && m.loc == 'pages' && gone.length == 1 && !_forced) {
+      variant = seed.isEven ? 'dupChanged' : 'bGone';
+      _forced = true;
+    }
     trace.add('delete ${_short(id)} (${gone.length} pages) in ${m.loc}: $variant');
     _kind = 'delete:$variant';
     final st = storeOf(m.loc);
@@ -3267,6 +3271,11 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     }
     if (variant == 'dupChanged') {
       await nb.flush();
+      // An open page absorbs a file with its id instead of listing it: another page is open.
+      if (nb.currentId == id) {
+        final other = model.keys.firstWhere((k) => k != id && model[k]!.loc == 'pages', orElse: () => id);
+        if (other != id) await nb.open(other);
+      }
       dup = File('${dirs[m.loc]!.path}$sep${_short(id)}-dup.canvas');
       dup.writeAsStringSync(File(_pathOf(id)).readAsStringSync());
       await nb.checkFile(dup.path);
@@ -3349,7 +3358,9 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
         // The kept file is put in the page\'s place, as its owner would, then the app restarts.
         await nb.flush();
         dup.renameSync(_pathOf(id));
+        final kind = _kind;
         await _opRestart();
+        _kind = kind;
       } else {
         await nb.undoDelete(deleted!);
         await nb.checkFolders();
@@ -3634,7 +3645,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
   late final Random _yrng = Random(seed * 43 + 17); // when a box is restacked (_layerStep)
   late final Random _urng = Random(seed * 17 + 3); // which Undos fail (_opDelete)
   late final Random _rrng = Random(seed * 19 + 5); // which failed deletes are followed by a kill (_opDelete)
-  var _bGoneDone = false;
+  var _forced = false;
   late final Random _hrng = Random(seed * 23 + 9); // which Undos follow a duplicate file of the page (_opDelete, B10)
   late final Random _kcrng = Random(seed * 23 + 7); // which moves take the copy path, and how (_opMove)
   late final Random _crng = Random(seed * 23 + 29); // which conflict copies get the old file put back (_opCopy)
@@ -6140,7 +6151,7 @@ const _expectedKinds = {
   'move:syncAtSource', //
   'move:copyKeepsOriginal', 'move:copyCrash', 'move:deleteOriginalCopyChanged', 'move:deleteOriginalCrash', //
   'delete:undo', 'delete:keep', 'delete:syncAtDelete', 'delete:failDelete', //
-  'delete:failUndo:retry', 'delete:failUndo:quit', 'delete:failRollback:kill', //
+  'delete:failUndo:retry', 'delete:failUndo:quit', 'delete:failRollback:kill', 'delete:dupChanged', 'delete:bGone', //
   'vanish:live/plain', 'vanish:restart/plain', 'vanish:live/syncWhileAway',
   'vanish:restart/syncWhileAway', 'vanish:live/deletedWhileAway',
   'vanish:restart/deletedWhileAway', 'vanish:live/replayFails',

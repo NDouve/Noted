@@ -3417,15 +3417,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     } on Object {
       unchanged = false;
     }
-    if (!unchanged) {
+    // A delete of the page that started while this waited holds it now (B10): nothing is
+    // registered, as the guard at the top refuses.
+    final heldNow = _deleteHolds(id);
+    if (!unchanged || heldNow) {
       // The page that was closed for the swap is shown again.
-      if (closedId != null && _current == null) {
+      if (closedId != null && _current == null && !heldNow) {
         try {
           await open(closedId);
         } on Object {
           // The next open picks a page.
         }
       }
+      if (heldNow) throw const NotebookException('This page was just deleted. Undo or close the Deleted bar first.');
       throw const NotebookException('That file changed while it was being opened. Try again.');
     }
     final oldLoc = _loc[id];
@@ -5889,6 +5893,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // rename it into `<p>.assets` in the middle of that work). Looked at again
     // when it ends.
     if (_busy.containsKey(p)) return _Expiry.busy;
+    // A file holding the page's id is listed as its duplicate, or being promoted to the
+    // page, now: the page is not gone, and the attachments are kept until it is listed.
+    if (_promoting.contains(p) || (!_listedAnywhere(p) && _duplicateListed(p))) return _Expiry.kept;
     if (_listedAnywhere(p)) {
       // A quit has no time for a restore (its locks and copies have no limit).
       if (deadline != null) return _Expiry.kept;
@@ -12327,20 +12334,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // A let-go delete: the page ids it held are looked at first (a file that waited
   // may become the page, so the expiry sees it listed), then its set-aside expires.
   Future<void> _expireAfterDrain(DeletedPages d, {bool quit = false}) async {
+    // A quit's limit covers the whole look at what the delete held: a read that stalls
+    // gives up, the set-aside stays, and the quit goes on.
+    final deadline = quit ? now().add(expiryQuitLimit) : null;
     try {
-      await _drainAfterDelete(inQueue: false, promote: true, ids: [for (final p in d.pages) p.id]);
+      final drain = _drainAfterDelete(inQueue: false, promote: true, ids: [for (final p in d.pages) p.id]);
+      if (deadline == null) {
+        await drain;
+      } else {
+        await drain.timeout(expiryQuitLimit);
+      }
+    } on TimeoutException {
+      debugPrint('Looking at what a delete held took too long at quit; the set-aside stays.');
+      return;
     } on Object catch (e) {
       debugPrint('Looking at what a delete held failed: $e');
     }
-    // A chosen file B the delete removed is only marked for a confirming check; the
-    // expiry must see the page a duplicate becomes, so B is settled now.
-    try {
-      if (!_disposed) await _confirmGoneChosen(only: {for (final p in d.pages) p.id});
-    } on Object catch (e) {
-      debugPrint('Settling a deleted page\'s chosen file failed: $e');
-    }
     if (_disposed && !quit) return;
-    await _expireDeleted(d, deadline: quit ? now().add(expiryQuitLimit) : null);
+    await _expireDeleted(d, deadline: deadline);
   }
 
   void _drainLater(Iterable<String> ids) {
@@ -16708,11 +16719,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   /// Settles the chosen files seen missing at an earlier check: one that is
   /// back holding its page is taken back; one still gone (its folder being
   /// there) is forgotten, and a duplicate of its page is promoted.
-  // [only]: just those ids (a let-go delete settles its own pages before its expiry).
-  Future<void> _confirmGoneChosen({Set<String>? only}) async {
+  Future<void> _confirmGoneChosen() async {
     for (final e in _goneChosen.entries.toList()) {
       final id = e.key;
-      if (only != null && !only.contains(id)) continue;
       final path = e.value;
       if (_owned(id)) continue;
       final loc = _locationOf(path);
@@ -16782,6 +16791,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   /// page's file now that the chosen one is gone (and is chosen, so a later
   /// scan can't swap it back for the file that reappears).
   Future<void> _promoteDuplicate(String id) async {
+    final added = _promoting.add(id);
+    try {
+      await _promoteDuplicateInner(id);
+    } finally {
+      if (added) _promoting.remove(id);
+    }
+  }
+
+  // Pages whose duplicate is being promoted now: the set-aside expiry keeps their
+  // attachments until the page is listed (B10).
+  final Set<String> _promoting = {};
+
+  // Some location lists a file as `duplicate page id [id]`.
+  bool _duplicateListed(String id) {
+    final reason = 'duplicate page id $id';
+    return _unreadable.any((u) => u.reason == reason) ||
+        _folders.values.any((f) => f.unreadable.any((u) => u.reason == reason)) ||
+        _binders.values.any((b) => b.unreadable.any((u) => u.reason == reason));
+  }
+
+  Future<void> _promoteDuplicateInner(String id) async {
     if (_pathId.containsValue(id)) return;
     // No promotion under a delete (B10): the id is recorded, and the drain decides.
     if (_deleteHolds(id)) {

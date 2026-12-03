@@ -26,6 +26,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
+
 import 'support/io_trace.dart';
 import 'support/notebook_folder.dart';
 
@@ -74,7 +75,10 @@ void main() {
   void addBox(Notebook n, String text) {
     final c = n.current!;
     final box = c.createBoxAt(const Bounds(10, 10, 0, 0));
-    c.commit(box.id, modules.codecs.codecFor('noted.note')!.decode(doc(text), 1));
+    c.commit(
+      box.id,
+      modules.codecs.codecFor('noted.note')!.decode(doc(text), 1),
+    );
   }
 
   // Every .canvas file under the folder (page files, duplicates, copies) with
@@ -85,7 +89,10 @@ void main() {
       if (!f.path.endsWith('.canvas')) continue;
       final text = f.readAsStringSync();
       final name = f.path.substring(dir.path.length + 1);
-      out[name] = [for (final m in [markP, markA, markPost]) if (text.contains(m)) m];
+      out[name] = [
+        for (final m in [markP, markA, markPost])
+          if (text.contains(m)) m,
+      ];
     }
     return out;
   }
@@ -115,7 +122,9 @@ void main() {
   }
 
   for (final chosen in [true, false]) {
-    final label = chosen ? 'set-up (i): P at a chosen file, A at <id>.canvas' : 'set-up (ii): P at <id>.canvas, A another name';
+    final label = chosen
+        ? 'set-up (i): P at a chosen file, A at <id>.canvas'
+        : 'set-up (ii): P at <id>.canvas, A another name';
     test('B10 cost, $label', () async {
       root = await Directory.systemTemp.createTemp('noted_b10');
       dir = await Directory('${root.path}${sep}pages').create();
@@ -145,12 +154,20 @@ void main() {
       }
       final aPage = NotedPage.create(readPage(pText).meta);
       final aBox = modules.codecs.codecFor('noted.note')!;
-      final ab = commitBox(createBox(aBox, const Bounds(10, 10, 200, 40)), aBox, aBox.decode(doc(markA), 1));
+      final ab = commitBox(
+        createBox(aBox, const Bounds(10, 10, 200, 40)),
+        aBox,
+        aBox.decode(doc(markA), 1),
+      );
       final aText = writePage(aPage.insertNode(ab));
       File(aPath).writeAsStringSync(aText);
       await nb.checkFile(aPath);
       expect(nb.tree[p], isNotNull, reason: 'P is listed from B');
-      expect(nb.unreadable.map((u) => u.path), contains(aPath), reason: 'A is a listed duplicate');
+      expect(
+        nb.unreadable.map((u) => u.path),
+        contains(aPath),
+        reason: 'A is a listed duplicate',
+      );
 
       await nb.createPage(); // another page stays open
       await nb.flush();
@@ -169,14 +186,24 @@ void main() {
       final registeredDuringHold = nb.tree[p] != null;
       final aStillDuplicate = nb.unreadable.any((u) => u.path == aPath);
       // ignore: avoid_print
-      print('OBSERVED $label: A registered/promoted as P during the hold: $registeredDuringHold; A still a listed duplicate=$aStillDuplicate; '
-          'A bytes unchanged=${File(aPath).readAsStringSync() == aText}; pending=${nb.isPendingDelete(deleted)}');
+      print(
+        'OBSERVED $label: A registered/promoted as P during the hold: $registeredDuringHold; A still a listed duplicate=$aStillDuplicate; '
+        'A bytes unchanged=${File(aPath).readAsStringSync() == aText}; pending=${nb.isPendingDelete(deleted)}',
+      );
 
       // B10 (fixed): the delete holds P's id, so A stays a listed duplicate and is
       // neither registered nor written.
-      expect(registeredDuringHold, isFalse, reason: 'A is not registered as P during the hold');
+      expect(
+        registeredDuringHold,
+        isFalse,
+        reason: 'A is not registered as P during the hold',
+      );
       expect(aStillDuplicate, isTrue);
-      expect(File(aPath).readAsStringSync(), aText, reason: 'A is byte-identical');
+      expect(
+        File(aPath).readAsStringSync(),
+        aText,
+        reason: 'A is byte-identical',
+      );
 
       Object? undoError;
       try {
@@ -187,40 +214,66 @@ void main() {
       await nb.checkFolders();
       final afterUndo = filesWithMarkers();
       // ignore: avoid_print
-      print('OBSERVED $label: undo error=$undoError; files after Undo: $afterUndo; B exists=${File(bPath).existsSync()}, '
-          'tree[P]=${nb.tree[p] != null}');
+      print(
+        'OBSERVED $label: undo error=$undoError; files after Undo: $afterUndo; B exists=${File(bPath).existsSync()}, '
+        'tree[P]=${nb.tree[p] != null}',
+      );
       expect(nb.tree[p], isNotNull, reason: 'Undo lists P');
-      expect(File(aPath).readAsStringSync(), aText, reason: 'A is byte-identical after Undo');
+      expect(
+        File(aPath).readAsStringSync(),
+        aText,
+        reason: 'A is byte-identical after Undo',
+      );
       expect(File(bPath).existsSync(), isTrue, reason: 'P is back at B');
 
       await nb.open(p);
       addBox(nb, markPost);
       await nb.flush();
       // The edit lands in P's own file, never in A.
-      expect(File(bPath).readAsStringSync(), contains(markPost), reason: 'the post-Undo edit is saved in P at B');
-      expect(File(aPath).readAsStringSync(), aText, reason: 'A is byte-identical after the post-Undo save');
+      expect(
+        File(bPath).readAsStringSync(),
+        contains(markPost),
+        reason: 'the post-Undo edit is saved in P at B',
+      );
+      expect(
+        File(aPath).readAsStringSync(),
+        aText,
+        reason: 'A is byte-identical after the post-Undo save',
+      );
       final beforeStop = filesWithMarkers();
       final recBefore = await recoveryMarkers();
       // ignore: avoid_print
-      print('OBSERVED $label: files after the post-Undo save: $beforeStop; recovery: $recBefore');
+      print(
+        'OBSERVED $label: files after the post-Undo save: $beforeStop; recovery: $recBefore',
+      );
 
       // Force-stop: dispose without prepareToExit, then launch fresh. Files are listed in
       // name order, so which of two files holding P is listed first is fixed.
       nb.dispose();
       listOrderForTest = 'sort';
       nb = make();
-      await IOOverrides.runWithIOOverrides(() => nb.load(), TracingIoOverrides());
+      await IOOverrides.runWithIOOverrides(
+        () => nb.load(),
+        TracingIoOverrides(),
+      );
       final listed = <String, List<String>>{};
       for (final id in allIds()) {
         await nb.open(id);
         final text = writePage(nb.current!.page);
-        listed['page $id${id == p ? ' (P)' : ''}'] = [for (final m in [markP, markA, markPost]) if (text.contains(m)) m];
+        listed['page $id${id == p ? ' (P)' : ''}'] = [
+          for (final m in [markP, markA, markPost])
+            if (text.contains(m)) m,
+        ];
       }
       final afterFiles = filesWithMarkers();
-      final dups = nb.unreadable.map((u) => '${u.path.substring(dir.path.length + 1)}: ${u.reason}').toList();
+      final dups = nb.unreadable
+          .map((u) => '${u.path.substring(dir.path.length + 1)}: ${u.reason}')
+          .toList();
       final recAfter = await recoveryMarkers();
       // ignore: avoid_print
-      print('OBSERVED $label: after restart listed pages: $listed; duplicates/unreadable: $dups; files: $afterFiles; recovery: $recAfter');
+      print(
+        'OBSERVED $label: after restart listed pages: $listed; duplicates/unreadable: $dups; files: $afterFiles; recovery: $recAfter',
+      );
 
       // After the restart P shows its edits, and A's content is not P.
       final pListed = listed['page $p (P)'] ?? const <String>[];
@@ -228,11 +281,27 @@ void main() {
         // Known gap, parked (0137): a restart forgets the choice, and with A (<id>.canvas)
         // and B (zchosen.canvas) both holding P the scan lists A first. Nothing is lost:
         // P's edits are in B, a listed duplicate; P is shown from A.
-        expect(filesWithMarkers()['zchosen.canvas'], containsAll([markP, markPost]), reason: "P's edits are in B after a restart");
-        expect(dups.any((d) => d.startsWith('zchosen.canvas')), isTrue, reason: 'B is a listed duplicate');
-        expect(pListed, contains(markA), reason: 'P is shown from A (known gap, parked)');
+        expect(
+          filesWithMarkers()['zchosen.canvas'],
+          containsAll([markP, markPost]),
+          reason: "P's edits are in B after a restart",
+        );
+        expect(
+          dups.any((d) => d.startsWith('zchosen.canvas')),
+          isTrue,
+          reason: 'B is a listed duplicate',
+        );
+        expect(
+          pListed,
+          contains(markA),
+          reason: 'P is shown from A (known gap, parked)',
+        );
       } else {
-        expect(pListed, containsAll([markP, markPost]), reason: 'after a restart P shows the post-Undo edit');
+        expect(
+          pListed,
+          containsAll([markP, markPost]),
+          reason: 'after a restart P shows the post-Undo edit',
+        );
         expect(pListed, isNot(contains(markA)), reason: "A's content is not P");
       }
       for (final m in [markP, markA, markPost]) {
@@ -240,8 +309,14 @@ void main() {
         final inFiles = afterFiles.values.any((v) => v.contains(m));
         final inRecovery = recAfter.any((r) => r.startsWith(m));
         // ignore: avoid_print
-        print('OBSERVED $label: $m listed=$inListed inAFile=$inFiles inRecovery=$inRecovery');
-        expect(inListed || inFiles || inRecovery, isTrue, reason: '$m is lost: in no listed page, file or recovery entry');
+        print(
+          'OBSERVED $label: $m listed=$inListed inAFile=$inFiles inRecovery=$inRecovery',
+        );
+        expect(
+          inListed || inFiles || inRecovery,
+          isTrue,
+          reason: '$m is lost: in no listed page, file or recovery entry',
+        );
       }
     });
   }

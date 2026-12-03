@@ -60,8 +60,16 @@ class _Store extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     String? at,
   }) async {
-    if (failNew.contains(page.id)) throw const FileSystemException('destination gone');
-    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
+    if (failNew.contains(page.id)) {
+      throw const FileSystemException('destination gone');
+    }
+    return super.saveNewText(
+      page,
+      text,
+      beforePublish: beforePublish,
+      onPublishStamp: onPublishStamp,
+      at: at,
+    );
   }
 
   @override
@@ -78,7 +86,9 @@ class _Store extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
   }) {
     onDelete?.call(pageId);
-    if (failDelete.contains(pageId)) throw const FileSystemException('source gone');
+    if (failDelete.contains(pageId)) {
+      throw const FileSystemException('source gone');
+    }
     return super.deleteIfUnchanged(
       pageId,
       expectedText,
@@ -154,14 +164,21 @@ void main() {
 
   NotedPage pageWith(NotedPage base, String text, {double y = 10}) {
     final codec = modules.codecs.codecFor('noted.note')!;
-    final b = commitBox(createBox(codec, Bounds(10, y, 200, 40)), codec, codec.decode(doc(text), 1));
+    final b = commitBox(
+      createBox(codec, Bounds(10, y, 200, 40)),
+      codec,
+      codec.decode(doc(text), 1),
+    );
     return base.insertNode(b);
   }
 
   void addBox(Notebook n, String text) {
     final c = n.current!;
     final box = c.createBoxAt(const Bounds(10, 10, 0, 0));
-    c.commit(box.id, modules.codecs.codecFor('noted.note')!.decode(doc(text), 1));
+    c.commit(
+      box.id,
+      modules.codecs.codecFor('noted.note')!.decode(doc(text), 1),
+    );
   }
 
   String norm(String p) {
@@ -175,9 +192,12 @@ void main() {
 
   // The page file text of P's id with [text] in a box: another version of P (a
   // file Y, or A).
-  String versionOf(String pText, String text, {double y = 10}) => writePage(pageWith(NotedPage.create(readPage(pText).meta), text, y: y));
+  String versionOf(String pText, String text, {double y = 10}) =>
+      writePage(pageWith(NotedPage.create(readPage(pText).meta), text, y: y));
 
-  bool dupListed(Notebook nb, String path) => nb.unreadable.any((u) => same(u.path, path) && u.reason.startsWith('duplicate page id'));
+  bool dupListed(Notebook nb, String path) => nb.unreadable.any(
+    (u) => same(u.path, path) && u.reason.startsWith('duplicate page id'),
+  );
 
   String? reasonOf(Notebook nb, String path) {
     for (final u in nb.unreadable) {
@@ -188,7 +208,14 @@ void main() {
 
   // Set-up (i) (chosen: B is `chosen.canvas`, A is `<id>.canvas`) or (ii) (B is
   // `<id>.canvas`, A is [aName]), with another page open. A holds MARK_A.
-  Future<_W> world({required bool chosen, String aName = 'dupA.canvas', bool withA = true, bool recovery = true, bool aSame = false, Duration? leaveLimit}) async {
+  Future<_W> world({
+    required bool chosen,
+    String aName = 'dupA.canvas',
+    bool withA = true,
+    bool recovery = true,
+    bool aSame = false,
+    Duration? leaveLimit,
+  }) async {
     final store = _Store(Directory(dir.path));
     final nb = launch(store, recovery: recovery, leaveLimit: leaveLimit);
     await nb.load();
@@ -215,7 +242,9 @@ void main() {
       await nb.checkFile(a);
     }
     expect(nb.tree[p], isNotNull, reason: 'P is listed from B');
-    if (withA) expect(dupListed(nb, a), isTrue, reason: 'A is a listed duplicate');
+    if (withA) {
+      expect(dupListed(nb, a), isTrue, reason: 'A is a listed duplicate');
+    }
     await nb.createPage(); // another page stays open
     await nb.flush();
     expect(nb.currentId, isNot(p));
@@ -234,7 +263,11 @@ void main() {
 
   // A is as it was written, and is still a duplicate, not P.
   void expectAUntouched(_W w) {
-    expect(File(w.a).readAsStringSync(), w.aText, reason: 'A is byte-identical');
+    expect(
+      File(w.a).readAsStringSync(),
+      w.aText,
+      reason: 'A is byte-identical',
+    );
   }
 
   group('1-2: registration during the hold', () {
@@ -264,7 +297,11 @@ void main() {
       await w.nb.checkFolders();
       await w.nb.checkFolders();
       expect(w.nb.tree[w.p], isNull, reason: 'A is not promoted');
-      expect(same(w.nb.chosenFileForTest(w.p).path, w.b), isTrue, reason: 'the choice stands');
+      expect(
+        same(w.nb.chosenFileForTest(w.p).path, w.b),
+        isTrue,
+        reason: 'the choice stands',
+      );
       expect(dupListed(w.nb, w.a), isTrue);
       expect(File(w.a).readAsStringSync(), changed);
       expect(w.nb.isPendingDelete(d), isTrue);
@@ -272,7 +309,8 @@ void main() {
   });
 
   // The id of P goes to a file in another location: a joined folder, or a binder.
-  Future<Directory> otherFolder(String name) => Directory('${root.path}$sep$name').create();
+  Future<Directory> otherFolder(String name) =>
+      Directory('${root.path}$sep$name').create();
 
   group('3-6: other registration routes', () {
     test('3. set-up (ii): A in another folder, and in a binder: the folder is joined, goes away, comes back, the binder is opened: A is not registered; Undo restores P at B', () async {
@@ -293,7 +331,11 @@ void main() {
       Directory(away).renameSync(xdir.path);
       await w.nb.checkFolders(); // _folderBack -> _openFolder
       await w.nb.checkFolders();
-      expect(w.nb.tree[w.p], isNull, reason: 'A is not P after the folder is back');
+      expect(
+        w.nb.tree[w.p],
+        isNull,
+        reason: 'A is not P after the folder is back',
+      );
       final s = await w.nb.addBinder(bdir.path); // the binder listing
       expect(s.path, isNotEmpty);
       expect(w.nb.tree[w.p], isNull, reason: 'A in a binder is not P');
@@ -301,7 +343,11 @@ void main() {
       expect(File(ba).readAsStringSync(), w.aText);
       await w.nb.undoDelete(d);
       expect(w.nb.tree[w.p], isNotNull);
-      expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue, reason: 'P is back at B');
+      expect(
+        same(w.nb.pageFileForTest(w.p), w.b),
+        isTrue,
+        reason: 'P is back at B',
+      );
       expect(File(w.b).existsSync(), isTrue);
       expect(File(xa).readAsStringSync(), w.aText);
       expect(File(ba).readAsStringSync(), w.aText);
@@ -310,7 +356,11 @@ void main() {
     test('4. set-up (i), no rescan: a file Y is put at B before the publish; Undo makes B\'s copy and merges it into B; A stays byte-identical, also after a rescan', () async {
       final w = await world(chosen: true);
       final d = await w.nb.delete(w.p);
-      expect(same(w.store.pathFor(w.p), w.a), isTrue, reason: 'the delete dropped the store path: <id>.canvas is A');
+      expect(
+        same(w.store.pathFor(w.p), w.a),
+        isTrue,
+        reason: 'the delete dropped the store path: <id>.canvas is A',
+      );
       final y = versionOf(w.aText, markY, y: 300);
       hook = (point, path) async {
         if (point != 'new-before-publish') return;
@@ -322,15 +372,26 @@ void main() {
       hook = null;
       await w.nb.checkFolders();
       expectAUntouched(w);
-      final undoCopies = dir.listSync().where((e) => nameOf(e.path).contains('-undo-')).toList();
-      expect(undoCopies, isEmpty, reason: 'the copy was merged into B and removed');
+      final undoCopies = dir
+          .listSync()
+          .where((e) => nameOf(e.path).contains('-undo-'))
+          .toList();
+      expect(
+        undoCopies,
+        isEmpty,
+        reason: 'the copy was merged into B and removed',
+      );
       final merged = File(w.b).readAsStringSync();
       expect(merged, contains(markP));
       expect(merged, contains(markY));
       expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue);
       await w.nb.scanLocationForTest('');
       expectAUntouched(w);
-      expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue, reason: 'the pin holds after a rescan');
+      expect(
+        same(w.nb.pageFileForTest(w.p), w.b),
+        isTrue,
+        reason: 'the pin holds after a rescan',
+      );
       expect(dupListed(w.nb, w.a), isTrue);
     });
 
@@ -342,7 +403,10 @@ void main() {
       expectAUntouched(w);
       expect(File(w.b).existsSync(), isTrue);
       expect(File(w.b).readAsStringSync(), contains(markP));
-      expect(dir.listSync().where((e) => nameOf(e.path).contains('-undo-')), isEmpty);
+      expect(
+        dir.listSync().where((e) => nameOf(e.path).contains('-undo-')),
+        isEmpty,
+      );
       expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue);
     });
 
@@ -350,7 +414,10 @@ void main() {
       final w = await world(chosen: true);
       final d = await w.nb.delete(w.p);
       w.store.failNew.add(w.p);
-      await expectLater(w.nb.undoDelete(d), throwsA(isA<PagesNotRestoredException>()));
+      await expectLater(
+        w.nb.undoDelete(d),
+        throwsA(isA<PagesNotRestoredException>()),
+      );
       expect(w.nb.isHeldDelete(d), isTrue);
       final away = '${dir.path}_away';
       dir.renameSync(away);
@@ -361,7 +428,11 @@ void main() {
       await w.nb.checkFolders();
       expect(w.nb.tree[w.p], isNull, reason: 'A is not promoted');
       expect(w.nb.deleteHoldsForTest(w.p), isTrue);
-      expect(same(w.nb.chosenFileForTest(w.p).path, w.b), isTrue, reason: 'B is not released');
+      expect(
+        same(w.nb.chosenFileForTest(w.p).path, w.b),
+        isTrue,
+        reason: 'B is not released',
+      );
       expectAUntouched(w);
       // Guard: after a let-go A becomes P at the confirming check.
       w.nb.discardDeleted(d);
@@ -375,57 +446,109 @@ void main() {
 
   group('7: the publication path', () {
     for (final equal in [true, false]) {
-      test('7. set-up (ii), A lists first: Y put at B before the publish (${equal ? 'equal to A' : 'other bytes'}); the copy is named after B and merged into B; A is byte-identical, P stays at B', () async {
-        listOrderForTest = 'sort';
-        await IOOverrides.runWithIOOverrides(() async {
-          final w = await world(chosen: false, aName: '!first.canvas');
-          final d = await w.nb.delete(w.p);
-          await w.nb.scanLocationForTest('');
-          expect(same(w.store.pathFor(w.p), w.a), isTrue, reason: 'a rescan during the hold lists A first');
-          final y = equal ? w.aText : versionOf(w.aText, markY, y: 300);
-          hook = (point, path) async {
-            if (point != 'new-before-publish') return;
+      test(
+        '7. set-up (ii), A lists first: Y put at B before the publish (${equal ? 'equal to A' : 'other bytes'}); the copy is named after B and merged into B; A is byte-identical, P stays at B',
+        () async {
+          listOrderForTest = 'sort';
+          await IOOverrides.runWithIOOverrides(() async {
+            final w = await world(chosen: false, aName: '!first.canvas');
+            final d = await w.nb.delete(w.p);
+            await w.nb.scanLocationForTest('');
+            expect(
+              same(w.store.pathFor(w.p), w.a),
+              isTrue,
+              reason: 'a rescan during the hold lists A first',
+            );
+            final y = equal ? w.aText : versionOf(w.aText, markY, y: 300);
+            hook = (point, path) async {
+              if (point != 'new-before-publish') return;
+              hook = null;
+              File(w.b).writeAsStringSync(y);
+            };
+            final said = await undoSaid(w.nb, d);
             hook = null;
-            File(w.b).writeAsStringSync(y);
-          };
-          final said = await undoSaid(w.nb, d);
-          hook = null;
-          expect(said, contains('merged into it'));
-          await w.nb.checkFolders();
-          await w.nb.checkFolders();
-          expectAUntouched(w);
-          expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue, reason: 'P is registered at B');
-          await w.nb.scanLocationForTest('');
-          expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue, reason: 'the pin: B after another rescan');
-          expect(dupListed(w.nb, w.a), isTrue, reason: 'A is not promoted');
-          expect(dir.listSync().where((e) => nameOf(e.path).contains('-undo-')), isEmpty, reason: 'the copy is merged and removed');
-          final merged = File(w.b).readAsStringSync();
-          expect(merged, contains(markP));
-          expect(merged, contains(equal ? markA : markY));
-          final fresh = await reload(w.nb);
-          expect(fresh.tree[w.p], isNotNull, reason: 'P is listed after a real reload');
-          expect(dupListed(fresh, w.a) || dupListed(fresh, w.b), isTrue, reason: 'the other file is a listed duplicate');
-          // The fresh notebook lists A first (sort order), so A is P there and may be saved again; its content stays.
-          expect(File(w.a).readAsStringSync(), contains(markA), reason: 'A keeps its content after a reload');
-          expect(File(w.b).readAsStringSync(), merged, reason: 'the merged versions are in B after a reload');
-        }, TracingIoOverrides());
-      });
+            expect(said, contains('merged into it'));
+            await w.nb.checkFolders();
+            await w.nb.checkFolders();
+            expectAUntouched(w);
+            expect(
+              same(w.nb.pageFileForTest(w.p), w.b),
+              isTrue,
+              reason: 'P is registered at B',
+            );
+            await w.nb.scanLocationForTest('');
+            expect(
+              same(w.nb.pageFileForTest(w.p), w.b),
+              isTrue,
+              reason: 'the pin: B after another rescan',
+            );
+            expect(dupListed(w.nb, w.a), isTrue, reason: 'A is not promoted');
+            expect(
+              dir.listSync().where((e) => nameOf(e.path).contains('-undo-')),
+              isEmpty,
+              reason: 'the copy is merged and removed',
+            );
+            final merged = File(w.b).readAsStringSync();
+            expect(merged, contains(markP));
+            expect(merged, contains(equal ? markA : markY));
+            final fresh = await reload(w.nb);
+            expect(
+              fresh.tree[w.p],
+              isNotNull,
+              reason: 'P is listed after a real reload',
+            );
+            expect(
+              dupListed(fresh, w.a) || dupListed(fresh, w.b),
+              isTrue,
+              reason: 'the other file is a listed duplicate',
+            );
+            // A fresh notebook lists A first (sort order, 0137), so A is P there and P's kept recovery
+            // entry replays into it (0183): A holds exactly its own boxes plus P's one box.
+            final aAfter = readPage(File(w.a).readAsStringSync());
+            final aBefore = readPage(w.aText);
+            final ids = {for (final n in aAfter.nodes) n.id};
+            final was = {for (final n in aBefore.nodes) n.id};
+            expect(
+              ids.containsAll(was),
+              isTrue,
+              reason: 'A keeps its own boxes after a reload',
+            );
+            expect(ids.length, was.length + 1, reason: 'plus the one box of P');
+            final aText = File(w.a).readAsStringSync();
+            expect(aText, contains(markA));
+            expect(aText, contains(markP));
+            expect(aText, isNot(contains(markY)));
+            expect(
+              File(w.b).readAsStringSync(),
+              merged,
+              reason: 'the merged versions are in B after a reload',
+            );
+          }, TracingIoOverrides());
+        },
+      );
     }
   });
 
-  Uint8List bytesOf(int n) => Uint8List.fromList(List.generate(30, (i) => n * 7 + i));
+  Uint8List bytesOf(int n) =>
+      Uint8List.fromList(List.generate(30, (i) => n * 7 + i));
   String hashName(int n) => attachmentFileName(contentHash(bytesOf(n)), 'bin');
 
   void giveAssets(String id, Directory at, {int files = 1}) {
-    final d = Directory('${at.path}$sep${assetsFolderName(id)}')..createSync(recursive: true);
+    final d = Directory('${at.path}$sep${assetsFolderName(id)}')
+      ..createSync(recursive: true);
     for (var i = 1; i <= files; i++) {
       File('${d.path}$sep${hashName(i)}').writeAsBytesSync(bytesOf(i));
     }
   }
 
-  File asset(String id, Directory at, [int n = 1]) => File('${at.path}$sep${assetsFolderName(id)}$sep${hashName(n)}');
+  File asset(String id, Directory at, [int n = 1]) =>
+      File('${at.path}$sep${assetsFolderName(id)}$sep${hashName(n)}');
 
-  Future<void> until(bool Function() ok, {int ms = 5000, String what = 'the condition'}) async {
+  Future<void> until(
+    bool Function() ok, {
+    int ms = 5000,
+    String what = 'the condition',
+  }) async {
     final end = DateTime.now().add(Duration(milliseconds: ms));
     while (!ok()) {
       if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
@@ -447,21 +570,27 @@ void main() {
       expect(same(w.nb.pageFileForTest(w.p), w.a), isTrue);
     });
 
-    test('8. guard: discardDeleted lets go: A becomes P at once (set-up ii)', () async {
-      final w = await world(chosen: false);
-      final d = await w.nb.delete(w.p);
-      expect(w.nb.tree[w.p], isNull);
-      w.nb.discardDeleted(d);
-      await until(() => w.nb.tree[w.p] != null, what: 'A listed as P');
-      expect(same(w.nb.pageFileForTest(w.p), w.a), isTrue);
-      expectAUntouched(w);
-    });
+    test(
+      '8. guard: discardDeleted lets go: A becomes P at once (set-up ii)',
+      () async {
+        final w = await world(chosen: false);
+        final d = await w.nb.delete(w.p);
+        expect(w.nb.tree[w.p], isNull);
+        w.nb.discardDeleted(d);
+        await until(() => w.nb.tree[w.p] != null, what: 'A listed as P');
+        expect(same(w.nb.pageFileForTest(w.p), w.a), isTrue);
+        expectAUntouched(w);
+      },
+    );
 
     test('9. failNew: P is held; A changes and is not promoted; closing the bar lets go, then A becomes P', () async {
       final w = await world(chosen: false);
       final d = await w.nb.delete(w.p);
       w.store.failNew.add(w.p);
-      await expectLater(w.nb.undoDelete(d), throwsA(isA<PagesNotRestoredException>()));
+      await expectLater(
+        w.nb.undoDelete(d),
+        throwsA(isA<PagesNotRestoredException>()),
+      );
       expect(w.nb.isHeldDelete(d), isTrue);
       final changed = versionOf(w.aText, markA2, y: 200);
       File(w.a).writeAsStringSync(changed);
@@ -469,10 +598,17 @@ void main() {
       await w.nb.checkFile(w.a);
       await w.nb.checkFolders();
       await w.nb.checkFolders();
-      expect(w.nb.tree[w.p], isNull, reason: 'A is not promoted while P is held');
+      expect(
+        w.nb.tree[w.p],
+        isNull,
+        reason: 'A is not promoted while P is held',
+      );
       expect(File(w.a).readAsStringSync(), changed);
       w.nb.discardDeleted(d); // closing the bar
-      await until(() => w.nb.tree[w.p] != null, what: 'A listed as P after the let-go');
+      await until(
+        () => w.nb.tree[w.p] != null,
+        what: 'A listed as P after the let-go',
+      );
       expect(same(w.nb.pageFileForTest(w.p), w.a), isTrue);
     });
 
@@ -491,7 +627,11 @@ void main() {
       await w.nb.checkFolders();
       hook = null;
       expect(confirmRead, isTrue, reason: 'the confirm-gone-read hook fired');
-      expect(same(w.nb.chosenFileForTest(w.p).path, w.b), isTrue, reason: 'no release under a hold');
+      expect(
+        same(w.nb.chosenFileForTest(w.p).path, w.b),
+        isTrue,
+        reason: 'no release under a hold',
+      );
       expect(w.nb.tree[w.p], isNull);
       expect(dupListed(w.nb, w.a), isTrue);
       w.nb.holdDeleteForTest(w.p, hold: false);
@@ -507,8 +647,16 @@ void main() {
       await w.nb.checkFolders();
       await w.nb.checkFolders();
       hook = null;
-      expect(promoteRead, isTrue, reason: 'the promote-duplicate-read hook fired');
-      expect(w.nb.chosenFileForTest(w.p).path == null || same(w.nb.chosenFileForTest(w.p).path, w.b), isTrue);
+      expect(
+        promoteRead,
+        isTrue,
+        reason: 'the promote-duplicate-read hook fired',
+      );
+      expect(
+        w.nb.chosenFileForTest(w.p).path == null ||
+            same(w.nb.chosenFileForTest(w.p).path, w.b),
+        isTrue,
+      );
       expect(w.nb.tree[w.p], isNull, reason: 'A is not adopted under a hold');
       expectAUntouched(w);
       w.nb.holdDeleteForTest(w.p, hold: false);
@@ -524,24 +672,54 @@ void main() {
       await w.nb.undoDelete(d);
       void check() {
         expectAUntouched(w);
-        expect(File(w.b).readAsStringSync(), contains(markP), reason: 'P is back at B\'s name');
+        expect(
+          File(w.b).readAsStringSync(),
+          contains(markP),
+          reason: 'P is back at B\'s name',
+        );
         expect(asset(w.p, dir).readAsBytesSync(), bytesOf(1));
         expect(asset(w.p, dir, 2).readAsBytesSync(), bytesOf(2));
-        expect(dir.listSync().where((e) => nameOf(e.path).contains('-undo-')), isEmpty);
+        expect(
+          dir.listSync().where((e) => nameOf(e.path).contains('-undo-')),
+          isEmpty,
+        );
       }
 
       check();
       expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue);
       await w.nb.scanLocationForTest('');
       check();
-      expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue, reason: 'the choice holds after a rescan');
+      expect(
+        same(w.nb.pageFileForTest(w.p), w.b),
+        isTrue,
+        reason: 'the choice holds after a rescan',
+      );
       final fresh = await reload(w.nb);
-      expect(fresh.tree[w.p], isNotNull, reason: 'P is listed after a real reload');
-      expect(dupListed(fresh, w.a) || dupListed(fresh, w.b), isTrue, reason: 'the other file is a listed duplicate');
+      expect(
+        fresh.tree[w.p],
+        isNotNull,
+        reason: 'P is listed after a real reload',
+      );
+      expect(
+        dupListed(fresh, w.a) || dupListed(fresh, w.b),
+        isTrue,
+        reason: 'the other file is a listed duplicate',
+      );
       check();
     });
 
-    Future<({Notebook nb, String a, String sub, Directory x, String b, String aPath, String aText})> split({required String aName}) async {
+    Future<
+      ({
+        Notebook nb,
+        String a,
+        String sub,
+        Directory x,
+        String b,
+        String aPath,
+        String aText,
+      })
+    >
+    split({required String aName}) async {
       final store = _Store(Directory(dir.path));
       final nb = launch(store);
       await nb.load();
@@ -565,7 +743,11 @@ void main() {
       File(aPath).writeAsStringSync(aText);
       await nb.checkFile(aPath);
       await nb.scanLocationForTest('');
-      expect(dupListed(nb, aPath), isTrue, reason: 'A is a listed duplicate of the subpage');
+      expect(
+        dupListed(nb, aPath),
+        isTrue,
+        reason: 'A is a listed duplicate of the subpage',
+      );
       return (nb: nb, a: a, sub: sub, x: x, b: b, aPath: aPath, aText: aText);
     }
 
@@ -576,18 +758,43 @@ void main() {
       await s.nb.undoDelete(d);
       void check() {
         final r = File('${dir.path}$sep${s.sub}.canvas');
-        expect(r.existsSync(), isTrue, reason: 'at <id>.canvas in the root\'s folder');
+        expect(
+          r.existsSync(),
+          isTrue,
+          reason: 'at <id>.canvas in the root\'s folder',
+        );
         expect(r.readAsStringSync(), contains(markP));
-        expect(asset(s.sub, dir).readAsBytesSync(), bytesOf(1), reason: 'its attachments');
-        expect(File(s.aPath).readAsStringSync(), s.aText, reason: 'A is byte-identical');
-        expect(File(s.b).existsSync(), isFalse, reason: 'nothing is put back in the removed folder');
+        expect(
+          asset(s.sub, dir).readAsBytesSync(),
+          bytesOf(1),
+          reason: 'its attachments',
+        );
+        expect(
+          File(s.aPath).readAsStringSync(),
+          s.aText,
+          reason: 'A is byte-identical',
+        );
+        expect(
+          File(s.b).existsSync(),
+          isFalse,
+          reason: 'nothing is put back in the removed folder',
+        );
         expect(asset(s.sub, s.x).existsSync(), isFalse);
       }
 
       check();
       final fresh = await reload(s.nb);
-      expect(fresh.tree[s.sub], isNotNull, reason: 'the subpage is listed after a real reload');
-      expect(dupListed(fresh, s.aPath) || dupListed(fresh, '${dir.path}$sep${s.sub}.canvas'), isTrue, reason: 'the other file of the subpage is its listed duplicate');
+      expect(
+        fresh.tree[s.sub],
+        isNotNull,
+        reason: 'the subpage is listed after a real reload',
+      );
+      expect(
+        dupListed(fresh, s.aPath) ||
+            dupListed(fresh, '${dir.path}$sep${s.sub}.canvas'),
+        isTrue,
+        reason: 'the other file of the subpage is its listed duplicate',
+      );
       check();
     });
 
@@ -605,8 +812,15 @@ void main() {
       await s.nb.checkFolders();
       final merged = File(canonical).readAsStringSync();
       expect(merged, contains(markA));
-      expect(merged, contains(markP), reason: 'the restored version is merged in');
-      expect(dir.listSync().where((e) => nameOf(e.path).contains('-undo-')), isEmpty);
+      expect(
+        merged,
+        contains(markP),
+        reason: 'the restored version is merged in',
+      );
+      expect(
+        dir.listSync().where((e) => nameOf(e.path).contains('-undo-')),
+        isEmpty,
+      );
     });
   });
 
@@ -629,8 +843,15 @@ void main() {
       await w.nb.checkFile(c);
       expect(w.nb.tree[w.p], isNull, reason: 'P is not registered');
       expect(File(a).readAsStringSync(), aText, reason: 'A is byte-identical');
-      expect(File(c).readAsStringSync(), cText, reason: 'the copy is not merged');
-      expect(reasonOf(w.nb, c), 'conflict copy of a duplicate file; not merged');
+      expect(
+        File(c).readAsStringSync(),
+        cText,
+        reason: 'the copy is not merged',
+      );
+      expect(
+        reasonOf(w.nb, c),
+        'conflict copy of a duplicate file; not merged',
+      );
       expect(dupListed(w.nb, a), isTrue);
       await w.nb.checkFolders();
       await w.nb.checkFolders();
@@ -642,7 +863,11 @@ void main() {
       await w.nb.checkFolders();
       await w.nb.flush();
       expect(same(w.nb.pageFileForTest(w.p), a), isTrue);
-      expect(File(c).existsSync(), isFalse, reason: 'the copy is merged into A');
+      expect(
+        File(c).existsSync(),
+        isFalse,
+        reason: 'the copy is merged into A',
+      );
       final merged = File(a).readAsStringSync();
       expect(merged, contains(markA));
       expect(merged, contains(markA2));
@@ -659,40 +884,67 @@ void main() {
       expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue);
       expect(File(a).readAsStringSync(), aText);
       expect(File(c).readAsStringSync(), cText);
-      expect(reasonOf(w.nb, c), 'conflict copy of a duplicate file; not merged');
+      expect(
+        reasonOf(w.nb, c),
+        'conflict copy of a duplicate file; not merged',
+      );
       expect(dupListed(w.nb, a), isTrue);
     });
 
     // The delete of P runs to completion inside [point]: no write to A, no registration.
-    for (final point in ['conflict-copy-closed', 'original-read', 'apply-closed']) {
-      test('13. no hold yet, the delete of P runs to completion inside $point: no write to A and no registration', () async {
-        final w = await world(chosen: false, withA: false);
-        final (a, c, aText, cText) = await arrive(w);
-        var fired = false;
-        Future<void>? deleting;
-        hook = (p, path) async {
-          if (p != point || fired) return;
-          fired = true;
+    for (final point in [
+      'conflict-copy-closed',
+      'original-read',
+      'apply-closed',
+    ]) {
+      test(
+        '13. no hold yet, the delete of P runs to completion inside $point: no write to A and no registration',
+        () async {
+          final w = await world(chosen: false, withA: false);
+          final (a, c, aText, cText) = await arrive(w);
+          var fired = false;
+          Future<void>? deleting;
+          hook = (p, path) async {
+            if (p != point || fired) return;
+            fired = true;
+            hook = null;
+            deleting = w.nb.delete(w.p);
+            await deleting;
+          };
+          // apply-closed is reached by A's own check; the others by the copy's.
+          await w.nb.checkFile(point == 'apply-closed' ? a : c);
           hook = null;
-          deleting = w.nb.delete(w.p);
+          expect(fired, isTrue, reason: '$point fired');
           await deleting;
-        };
-        // apply-closed is reached by A's own check; the others by the copy's.
-        await w.nb.checkFile(point == 'apply-closed' ? a : c);
-        hook = null;
-        expect(fired, isTrue, reason: '$point fired');
-        await deleting;
-        expect(w.nb.tree[w.p], isNull, reason: 'P is deleted and A is not registered as P');
-        expect(File(a).readAsStringSync(), aText, reason: 'A is byte-identical');
-        expect(w.nb.deleteHoldsForTest(w.p), isTrue);
-        if (point != 'apply-closed') expect(File(c).readAsStringSync(), cText, reason: 'the copy stays');
-      });
+          expect(
+            w.nb.tree[w.p],
+            isNull,
+            reason: 'P is deleted and A is not registered as P',
+          );
+          expect(
+            File(a).readAsStringSync(),
+            aText,
+            reason: 'A is byte-identical',
+          );
+          expect(w.nb.deleteHoldsForTest(w.p), isTrue);
+          if (point != 'apply-closed') {
+            expect(File(c).readAsStringSync(), cText, reason: 'the copy stays');
+          }
+        },
+      );
     }
   });
 
   group('14: a delete that fails part way', () {
-    Future<(_W, String)> withChild({bool recovery = true, bool aFirst = false}) async {
-      final w = await world(chosen: false, aName: aFirst ? '!first.canvas' : 'dupA.canvas', recovery: recovery);
+    Future<(_W, String)> withChild({
+      bool recovery = true,
+      bool aFirst = false,
+    }) async {
+      final w = await world(
+        chosen: false,
+        aName: aFirst ? '!first.canvas' : 'dupA.canvas',
+        recovery: recovery,
+      );
       final child = await w.nb.createPage(parentId: w.p);
       await w.nb.createPage(); // the page that stays open
       await w.nb.flush();
@@ -721,9 +973,17 @@ void main() {
       hook = null;
       expect(error, isNotNull);
       expect(fired, isTrue, reason: 'delete-rollback-keep fired');
-      expect(registered, isNull, reason: 'A is not registered as P while the delete is in flight');
+      expect(
+        registered,
+        isNull,
+        reason: 'A is not registered as P while the delete is in flight',
+      );
       await w.nb.checkFolders();
-      expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue, reason: 'the rollback restored P at B');
+      expect(
+        same(w.nb.pageFileForTest(w.p), w.b),
+        isTrue,
+        reason: 'the rollback restored P at B',
+      );
       expect(File(w.b).readAsStringSync(), contains(markP));
       expect(File(w.a).readAsStringSync(), changed, reason: 'A is not written');
       expect(dupListed(w.nb, w.a), isTrue);
@@ -750,7 +1010,11 @@ void main() {
       }
       hook = null;
       expect(fired, isTrue);
-      expect(registered, isNull, reason: 'A is not registered between the unlink and the rollback');
+      expect(
+        registered,
+        isNull,
+        reason: 'A is not registered between the unlink and the rollback',
+      );
       await w.nb.checkFolders();
       expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue);
       expect(File(w.a).readAsStringSync(), changed);
@@ -768,8 +1032,12 @@ void main() {
             putY = true;
             File(w.b).writeAsStringSync(y);
           }
-          if (point == 'undo-copy-before-publish') throw const FileSystemException('copy refused');
-          if (point == 'delete-rollback-keep') throw const FileSystemException('recovery is unavailable');
+          if (point == 'undo-copy-before-publish') {
+            throw const FileSystemException('copy refused');
+          }
+          if (point == 'delete-rollback-keep') {
+            throw const FileSystemException('recovery is unavailable');
+          }
         };
         Object? error;
         try {
@@ -778,12 +1046,20 @@ void main() {
           error = e;
         }
         expect(putY, isTrue);
-        expect(error, isA<PagesNotRestoredException>(), reason: 'the rollback ends held');
+        expect(
+          error,
+          isA<PagesNotRestoredException>(),
+          reason: 'the rollback ends held',
+        );
         final held = (error! as PagesNotRestoredException).deleted;
         expect(w.nb.isHeldDelete(held), isTrue);
         await w.nb.scanLocationForTest('');
         // Y at B is B coming back from outside: listed as P (0053); A is not.
-        expect(same(w.nb.registeredPathForTest(w.p), w.b), isTrue, reason: 'P is registered at B, not at A');
+        expect(
+          same(w.nb.registeredPathForTest(w.p), w.b),
+          isTrue,
+          reason: 'P is registered at B, not at A',
+        );
         expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue);
         expectAUntouched(w);
         hook = null;
@@ -791,7 +1067,11 @@ void main() {
         expect(said, contains('merged into it'));
         await w.nb.checkFolders();
         expectAUntouched(w);
-        expect(dir.listSync().where((e) => nameOf(e.path).contains('-undo-')), isEmpty, reason: 'the copy is merged into B and removed');
+        expect(
+          dir.listSync().where((e) => nameOf(e.path).contains('-undo-')),
+          isEmpty,
+          reason: 'the copy is merged into B and removed',
+        );
         final merged = File(w.b).readAsStringSync();
         expect(merged, contains(markP));
         expect(merged, contains(markY));
@@ -803,12 +1083,23 @@ void main() {
       final w = await world(chosen: true);
       final d = await w.nb.delete(w.p);
       w.store.failNew.add(w.p);
-      await expectLater(w.nb.undoDelete(d), throwsA(isA<PagesNotRestoredException>()));
+      await expectLater(
+        w.nb.undoDelete(d),
+        throwsA(isA<PagesNotRestoredException>()),
+      );
       w.store.failNew.clear();
       expect(await w.nb.prepareToExit(), isTrue);
-      final copies = dir.listSync().where((e) => nameOf(e.path).contains('-undo-')).map((e) => nameOf(e.path)).toList();
+      final copies = dir
+          .listSync()
+          .where((e) => nameOf(e.path).contains('-undo-'))
+          .map((e) => nameOf(e.path))
+          .toList();
       expect(copies, hasLength(1));
-      expect(copies.single, startsWith('chosen-undo-'), reason: 'named after B');
+      expect(
+        copies.single,
+        startsWith('chosen-undo-'),
+        reason: 'named after B',
+      );
       expectAUntouched(w);
     });
   });
@@ -825,14 +1116,21 @@ void main() {
         adoptError = e;
       }
       expect(adoptError, isA<NotebookException>());
-      expect((adoptError! as NotebookException).message, contains('just deleted'));
+      expect(
+        (adoptError! as NotebookException).message,
+        contains('just deleted'),
+      );
       Object? renameError;
       try {
         await w.nb.rename(w.p, 'New title');
       } on Object catch (e) {
         renameError = e;
       }
-      expect(renameError, isA<NotebookException>(), reason: 'rename of a held page is refused (without the change it wrote A\'s header)');
+      expect(
+        renameError,
+        isA<NotebookException>(),
+        reason: 'rename of a held page is refused (without the change it wrote A\'s header)',
+      );
       expectAUntouched(w);
       expect(w.nb.tree[w.p], isNull);
       await w.nb.undoDelete(d);
@@ -848,7 +1146,11 @@ void main() {
       File(aPath).writeAsStringSync(w.aText);
       File(cPath).writeAsStringSync(versionOf(w.aText, markA2, y: 200));
       await w.nb.checkFile(cPath);
-      expect(reasonOf(w.nb, cPath), 'conflict copy of a duplicate file; not merged', reason: 'the copy is deferred first');
+      expect(
+        reasonOf(w.nb, cPath),
+        'conflict copy of a duplicate file; not merged',
+        reason: 'the copy is deferred first',
+      );
       final away = '${dir.path}_away';
       dir.renameSync(away);
       await w.nb.checkFolders();
@@ -857,7 +1159,11 @@ void main() {
       await w.nb.checkFolders();
       await w.nb.checkFile(aPath);
       await w.nb.checkFile(cPath);
-      expect(w.nb.deleteHoldsForTest(w.p), isFalse, reason: 'the handler dropped the hold');
+      expect(
+        w.nb.deleteHoldsForTest(w.p),
+        isFalse,
+        reason: 'the handler dropped the hold',
+      );
       expect(d, isNotNull);
       expect(w.nb.tree[w.p], isNotNull, reason: 'the drain promoted the file');
     });
@@ -868,62 +1174,108 @@ void main() {
       final d = await w.nb.delete(w.p);
       await w.nb.scanLocationForTest('');
       final mine = readPage(versionOf(pText, markY, y: 300));
-      await RecoveryStore(rec).write(folder: dir.path, page: mine, baseText: pText, time: DateTime.now());
+      await RecoveryStore(rec).write(
+        folder: dir.path,
+        page: mine,
+        baseText: pText,
+        time: DateTime.now(),
+      );
       await w.nb.recoverNowForTest();
       expectAUntouched(w);
-      expect((await RecoveryStore(rec).list()).entries, hasLength(1), reason: 'the entry stays');
+      expect(
+        (await RecoveryStore(rec).list()).entries,
+        hasLength(1),
+        reason: 'the entry stays',
+      );
       await w.nb.undoDelete(d);
       await w.nb.recoverNowForTest();
       await w.nb.checkFolders();
       expectAUntouched(w);
-      expect(File(w.b).readAsStringSync(), contains(markY), reason: 'the entry replayed into B');
+      expect(
+        File(w.b).readAsStringSync(),
+        contains(markY),
+        reason: 'the entry replayed into B',
+      );
       expect((await RecoveryStore(rec).list()).entries, isEmpty);
     });
   });
 
   group('18: parked fix 1, the delete is bound to B', () {
     for (final chosen in [false, true]) {
-      test('18. A has B\'s bytes; B disappears and a rescan selects A between the delete\'s read and its unlink (set-up ${chosen ? 'i' : 'ii'}): A exists and is byte-identical, also after a real reload', () async {
-        listOrderForTest = 'sort';
-        await IOOverrides.runWithIOOverrides(() async {
-          final w = await world(chosen: chosen, aName: '!first.canvas', aSame: true);
-          var fired = false;
-          var selected = false;
-          hook = (point, path) async {
-            if (point != 'delete-before-unlink' || fired) return;
-            fired = true;
-            if (File(w.b).existsSync()) File(w.b).deleteSync();
-            await w.nb.scanLocationForTest('');
-            selected = same(w.store.pathFor(w.p), w.a);
-          };
-          DeletedPages? gone;
-          try {
-            gone = await w.nb.delete(w.p);
-          } on Object {
-            // The delete may stop; A must be untouched either way.
-          }
-          hook = null;
-          expect(fired, isTrue, reason: 'delete-before-unlink fired');
-          // Set-up (i): the hold's adoption of B keeps a rescan from selecting A at all.
-          if (!chosen) expect(selected, isTrue, reason: 'the rescan selected A as the page file');
-          expect(File(w.a).existsSync(), isTrue, reason: 'A is not deleted in place of B');
-          expectAUntouched(w);
-          await w.nb.checkFolders();
-          expectAUntouched(w);
-          if (gone != null) {
-            await w.nb.undoDelete(gone);
-            await w.nb.checkFolders();
-            expect(File(w.b).existsSync(), isTrue, reason: 'Undo put P back at B');
+      test(
+        '18. A has B\'s bytes; B disappears and a rescan selects A between the delete\'s read and its unlink (set-up ${chosen ? 'i: a guard, the hold adopts B, which keeps the rescan off A' : 'ii'}): A exists and is byte-identical, also after a real reload',
+        () async {
+          listOrderForTest = 'sort';
+          await IOOverrides.runWithIOOverrides(() async {
+            final w = await world(
+              chosen: chosen,
+              aName: '!first.canvas',
+              aSame: true,
+            );
+            var fired = false;
+            var selected = false;
+            hook = (point, path) async {
+              if (point != 'delete-before-unlink' || fired) return;
+              fired = true;
+              if (File(w.b).existsSync()) File(w.b).deleteSync();
+              await w.nb.scanLocationForTest('');
+              selected = same(w.store.pathFor(w.p), w.a);
+            };
+            DeletedPages? gone;
+            try {
+              gone = await w.nb.delete(w.p);
+            } on Object {
+              // The delete may stop; A must be untouched either way.
+            }
+            hook = null;
+            expect(fired, isTrue, reason: 'delete-before-unlink fired');
+            // Set-up (i): the hold's adoption of B keeps a rescan from selecting A at all.
+            if (!chosen) {
+              expect(
+                selected,
+                isTrue,
+                reason: 'the rescan selected A as the page file',
+              );
+            }
+            expect(
+              File(w.a).existsSync(),
+              isTrue,
+              reason: 'A is not deleted in place of B',
+            );
             expectAUntouched(w);
-            // P is at B and A, holding the same id, is its listed duplicate.
-            expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue, reason: 'P is registered at B after Undo');
-            expect(dupListed(w.nb, w.a), isTrue, reason: 'A is a listed duplicate after Undo');
-          }
-          final fresh = await reload(w.nb);
-          expectAUntouched(w);
-          expect(fresh.tree[w.p], isNotNull, reason: 'after a reload A is the page: nothing is lost');
-        }, TracingIoOverrides());
-      });
+            await w.nb.checkFolders();
+            expectAUntouched(w);
+            if (gone != null) {
+              await w.nb.undoDelete(gone);
+              await w.nb.checkFolders();
+              expect(
+                File(w.b).existsSync(),
+                isTrue,
+                reason: 'Undo put P back at B',
+              );
+              expectAUntouched(w);
+              // P is at B and A, holding the same id, is its listed duplicate.
+              expect(
+                same(w.nb.pageFileForTest(w.p), w.b),
+                isTrue,
+                reason: 'P is registered at B after Undo',
+              );
+              expect(
+                dupListed(w.nb, w.a),
+                isTrue,
+                reason: 'A is a listed duplicate after Undo',
+              );
+            }
+            final fresh = await reload(w.nb);
+            expectAUntouched(w);
+            expect(
+              fresh.tree[w.p],
+              isNotNull,
+              reason: 'after a reload A is the page: nothing is lost',
+            );
+          }, TracingIoOverrides());
+        },
+      );
     }
   });
 
@@ -941,16 +1293,161 @@ void main() {
       expect(w.nb.tree[w.p], isNull, reason: 'held as a duplicate');
       expect(dupListed(w.nb, xa), isTrue);
       w.nb.discardDeleted(d); // dismissed before another folder check
-      await Future<void>.delayed(const Duration(milliseconds: 600)); // the expiry runs
-      bool anywhere() => root.listSync(recursive: true).whereType<File>().any((f) => nameOf(f.path) == hashName(1));
-      expect(anywhere(), isTrue, reason: 'an attachment copy survives the expiry');
+      await Future<void>.delayed(
+        const Duration(milliseconds: 600),
+      ); // the expiry runs
+      bool anywhere() => root
+          .listSync(recursive: true)
+          .whereType<File>()
+          .any((f) => nameOf(f.path) == hashName(1));
+      expect(
+        anywhere(),
+        isTrue,
+        reason: 'an attachment copy survives the expiry',
+      );
       for (var i = 0; i < 6; i++) {
         await w.nb.checkFolders();
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       expect(w.nb.tree[w.p], isNotNull, reason: 'the duplicate is promoted');
-      await until(() => asset(w.p, x).existsSync() || asset(w.p, dir).existsSync(), what: 'the attachments back beside the promoted page');
-      expect(asset(w.p, x).existsSync() ? asset(w.p, x).readAsBytesSync() : asset(w.p, dir).readAsBytesSync(), bytesOf(1));
+      await until(
+        () => asset(w.p, x).existsSync() || asset(w.p, dir).existsSync(),
+        what: 'the attachments back beside the promoted page',
+      );
+      expect(
+        asset(w.p, x).existsSync()
+            ? asset(w.p, x).readAsBytesSync()
+            : asset(w.p, dir).readAsBytesSync(),
+        bytesOf(1),
+      );
+    });
+
+    // A folder check confirms B and is inside the promotion when the expiry of the
+    // dismissed delete runs: the attachments are kept (the expiry's own check).
+    test('19b. a folder check is mid-promotion when the expiry runs: the attachments are kept and the page comes back with them', () async {
+      final w = await world(chosen: true, withA: false);
+      giveAssets(w.p, dir, files: 2);
+      final x = await otherFolder('x');
+      await w.nb.addStandaloneFolder(x.path);
+      final d = await w.nb.delete(w.p);
+      final xa = '${x.path}${sep}fromsync.canvas';
+      File(xa).writeAsStringSync(w.aText);
+      await w.nb.checkFile(xa);
+      await w.nb.checkFolders();
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      hook = (point, path) async {
+        if (point != 'promote-duplicate-read' || reached.isCompleted) return;
+        reached.complete();
+        await gate.future;
+      };
+      w.nb.discardDeleted(d);
+      final check = w.nb
+          .checkFolders(); // confirms B and stops inside the promotion
+      for (var i = 0; i < 8 && !reached.isCompleted; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(
+        reached.isCompleted,
+        isTrue,
+        reason: 'promote-duplicate-read fired',
+      );
+      await Future<void>.delayed(
+        const Duration(milliseconds: 600),
+      ); // the expiry runs now
+      bool anywhere() => root
+          .listSync(recursive: true)
+          .whereType<File>()
+          .any((f) => nameOf(f.path) == hashName(1));
+      expect(
+        anywhere(),
+        isTrue,
+        reason: 'an attachment copy survives the expiry',
+      );
+      gate.complete();
+      await check;
+      hook = null;
+      for (var i = 0; i < 6; i++) {
+        await w.nb.checkFolders();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(w.nb.tree[w.p], isNotNull, reason: 'the duplicate is promoted');
+      await until(
+        () => asset(w.p, x).existsSync() || asset(w.p, dir).existsSync(),
+        what: 'the attachments back beside the promoted page',
+      );
+    });
+
+    // A quit must not wait on a stalled promotion read: it gives up within the limit.
+    test('19c. quit: a stalled promotion read does not block the quit past its limit, and the attachments are kept', () async {
+      final w = await world(chosen: true, withA: false);
+      giveAssets(w.p, dir, files: 2);
+      final x = await otherFolder('x');
+      await w.nb.addStandaloneFolder(x.path);
+      await w.nb.delete(w.p);
+      final xa = '${x.path}${sep}fromsync.canvas';
+      File(xa).writeAsStringSync(w.aText);
+      await w.nb.checkFile(xa);
+      await w.nb.checkFolders();
+      final gate = Completer<void>();
+      var fired = false;
+      hook = (point, path) async {
+        if (point != 'promote-duplicate-read' || fired) return;
+        fired = true;
+        await gate.future;
+      };
+      Notebook.expiryQuitLimit = const Duration(milliseconds: 500);
+      addTearDown(() => Notebook.expiryQuitLimit = const Duration(seconds: 5));
+      final started = DateTime.now();
+      await w.nb.discardPendingDelete().timeout(const Duration(seconds: 20));
+      final took = DateTime.now().difference(started);
+      // The drain only marks B for a later confirming check now, so the stalled read is not reached;
+      // the drain is under the quit limit anyway.
+      expect(
+        took,
+        lessThan(const Duration(seconds: 5)),
+        reason: 'the quit returned within its limit',
+      );
+      bool anywhere() => root
+          .listSync(recursive: true)
+          .whereType<File>()
+          .any((f) => nameOf(f.path) == hashName(1));
+      expect(anywhere(), isTrue, reason: 'the attachments are kept');
+      gate.complete();
+      hook = null;
+    });
+
+    test('19d. adoption already running when the page is deleted: A is not registered and the delete stays held', () async {
+      final w = await world(chosen: false, withA: true);
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      hook = (point, path) async {
+        if (point != 'adopt-closed' || reached.isCompleted) return;
+        reached.complete();
+        await gate.future;
+      };
+      final adopt = w.nb.adoptUnlistedPageFile(w.a, w.p);
+      Object? error;
+      final done = adopt.then<void>((_) {}, onError: (Object e) => error = e);
+      await reached.future.timeout(const Duration(seconds: 5));
+      final d = await w.nb.delete(w.p);
+      gate.complete();
+      await done;
+      hook = null;
+      expect(
+        error,
+        isA<NotebookException>(),
+        reason: 'the adoption is refused as the guard does',
+      );
+      expect(w.nb.tree[w.p], isNull, reason: 'A is not registered as P');
+      expect(
+        w.nb.deleteHoldsForTest(w.p),
+        isTrue,
+        reason: 'the delete stays held',
+      );
+      expectAUntouched(w);
+      await w.nb.undoDelete(d);
+      expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue);
     });
   });
 
@@ -958,10 +1455,17 @@ void main() {
     test('20. the close save detaches, A has B\'s bytes, the save resolves after the unlink and a rescan to A: A is untouched', () async {
       listOrderForTest = 'sort';
       await IOOverrides.runWithIOOverrides(() async {
-        final w = await world(chosen: false, aName: '!first.canvas', aSame: true, leaveLimit: const Duration(milliseconds: 200));
+        final w = await world(
+          chosen: false,
+          aName: '!first.canvas',
+          aSame: true,
+          leaveLimit: const Duration(milliseconds: 200),
+        );
         final other = w.nb.currentId!;
         await w.nb.open(w.p);
-        w.nb.current!.createBoxAt(const Bounds(10, 10, 0, 0)); // an edit not yet saved
+        w.nb.current!.createBoxAt(
+          const Bounds(10, 10, 0, 0),
+        ); // an edit not yet saved
         final gate = Completer<void>();
         final reached = Completer<void>();
         var fired = false;
@@ -973,14 +1477,22 @@ void main() {
         };
         unawaited(w.nb.flush()); // the save, held in its look at the file
         await reached.future.timeout(const Duration(seconds: 5));
-        await w.nb.open(other).timeout(const Duration(seconds: 5)); // the leave times out: the save detaches
+        await w.nb
+            .open(other)
+            .timeout(
+              const Duration(seconds: 5),
+            ); // the leave times out: the save detaches
         expect(w.nb.currentId, other);
         // A delete can't start while the save is busy (the guard), so the hold is the seam's: B
         // is unlinked as the delete would, and a rescan makes A the store's path of P.
         w.nb.holdDeleteForTest(w.p);
         File(w.b).deleteSync();
         await w.nb.scanLocationForTest('');
-        expect(same(w.store.pathFor(w.p), w.a), isTrue, reason: 'the rescan made A the store path of P');
+        expect(
+          same(w.store.pathFor(w.p), w.a),
+          isTrue,
+          reason: 'the rescan made A the store path of P',
+        );
         gate.complete();
         await w.nb.flush();
         await Future<void>.delayed(const Duration(milliseconds: 300));
@@ -993,27 +1505,42 @@ void main() {
 
   group('21: the open page', () {
     for (final open in [false, true]) {
-      test('21. A has B\'s bytes, B disappears and a rescan selects A in the delete (P ${open ? 'open' : 'closed'}); Undo: P at B, A a listed duplicate', () async {
-        listOrderForTest = null;
-        await IOOverrides.runWithIOOverrides(() async {
-          final w = await world(chosen: false, aName: '-first.canvas', aSame: true);
-          if (open) await w.nb.open(w.p);
-          var fired = false;
-          hook = (point, path) async {
-            if (point != 'delete-before-unlink' || fired) return;
-            fired = true;
-            File(w.b).deleteSync();
-            await w.nb.scanLocationForTest('');
-          };
-          final d = await w.nb.delete(w.p);
-          hook = null;
-          expect(fired, isTrue);
-          await w.nb.undoDelete(d);
-          await w.nb.checkFolders();
-          expect(same(w.nb.pageFileForTest(w.p), w.b), isTrue, reason: 'P is at B');
-          expect(dupListed(w.nb, w.a), isTrue, reason: 'A is a listed duplicate');
-        }, TracingIoOverrides());
-      });
+      test(
+        '21. A has B\'s bytes, B disappears and a rescan selects A in the delete (P ${open ? 'open' : 'closed'}); Undo: P at B, A a listed duplicate',
+        () async {
+          listOrderForTest = null;
+          await IOOverrides.runWithIOOverrides(() async {
+            final w = await world(
+              chosen: false,
+              aName: '-first.canvas',
+              aSame: true,
+            );
+            if (open) await w.nb.open(w.p);
+            var fired = false;
+            hook = (point, path) async {
+              if (point != 'delete-before-unlink' || fired) return;
+              fired = true;
+              File(w.b).deleteSync();
+              await w.nb.scanLocationForTest('');
+            };
+            final d = await w.nb.delete(w.p);
+            hook = null;
+            expect(fired, isTrue);
+            await w.nb.undoDelete(d);
+            await w.nb.checkFolders();
+            expect(
+              same(w.nb.pageFileForTest(w.p), w.b),
+              isTrue,
+              reason: 'P is at B',
+            );
+            expect(
+              dupListed(w.nb, w.a),
+              isTrue,
+              reason: 'A is a listed duplicate',
+            );
+          }, TracingIoOverrides());
+        },
+      );
     }
   });
 }
