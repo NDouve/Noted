@@ -681,7 +681,9 @@ void main() {
       nb.recoveryStoreForTest!.hook = (p) async {
         if (p == 'delete' && !changed) {
           changed = true;
-          rewriteInPlace(w.pageFile(id));
+          // The first delete of the entry is refused (no outside write): the mark stays and
+          // the next landed save retires the entry.
+          throw const FileSystemException('the first delete of the entry fails');
         }
       };
       await nb.retrySave();
@@ -725,6 +727,285 @@ void main() {
       expect(w.recFiles(), isEmpty, reason: 'retired through the guarded delete');
       await restartsKeepEdits(nb, id, x, pageReadable: true, edits: false);
       expect(textOf(w.pageFile(id)), isNot(contains(x)), reason: 'and X stays absent after three restarts');
+    });
+
+    // R-1 (run-diff review): the page is reopened BEFORE the user deletes X, so the
+    // new session owns nothing; its later saves must still refresh the published text.
+    Future<void> reopenDeleteRetire({required int reopenings, int savesAfter = 1}) async {
+      final (nb, id, x) = await keptEdit();
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave(); // lands; the retirement is kept (superseded)
+      expect(nb.supersededCountForTest, 1);
+      for (var i = 0; i < reopenings; i++) {
+        await nb.createPage();
+        await nb.open(id);
+      }
+      expect(nb.current!.page.node(x), isNotNull);
+      nb.current!.delete(x);
+      await nb.flush();
+      for (var i = 1; i < savesAfter; i++) {
+        nb.current!.createBoxAt(Bounds(100.0 + 90 * i, 200, 0, 0));
+        await nb.flush();
+      }
+      expect(textOf(w.pageFile(id)), isNot(contains(x)));
+      expect(w.recFiles(), hasLength(1));
+      await nb.createPage();
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      expect(textOf(w.pageFile(id)), isNot(contains(x)), reason: 'X stays deleted');
+      expect(hasConflicts(readPage(w.pageFile(id).readAsStringSync())), isFalse, reason: 'no deletion conflict');
+      expect(w.recFiles(), isEmpty, reason: 'the entry is retired');
+    }
+
+    test('reopened before the user deletes X: the later save refreshes the superseded text, X stays deleted and the entry is retired', () => reopenDeleteRetire(reopenings: 1));
+
+    test('reopened before the deletion, two saves after it: X stays deleted and the entry is retired', () => reopenDeleteRetire(reopenings: 1, savesAfter: 2));
+
+    test('closed and reopened twice before the deletion: X stays deleted and the entry is retired', () => reopenDeleteRetire(reopenings: 2));
+
+    // Review of the per-page refresh: the refresh may follow only text derived from the
+    // published text. Sync restores the pre-edit page, so X is in no file but the entry.
+    Future<(Notebook, String, String, String)> supersededThenRestored() async {
+      final (nb, id, x) = await keptEdit();
+      final before = textOf(w.pageFile(id));
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      expect(nb.supersededCountForTest, 1);
+      return (nb, id, x, before);
+    }
+
+    // A page with a settled-but-kept entry opens through replay (a preview, read-only) when the
+    // file no longer holds the published text; an editable one is edited and saved.
+    Future<void> editAndSaveIfEditable(Notebook nb) async {
+      if (nb.current!.readOnly) return;
+      nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+      await nb.flush();
+    }
+
+    Future<void> expectXKept(Notebook nb, String id, String x) async {
+      await nb.createPage();
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      final inPage = textOf(w.pageFile(id)).contains(x) || textOf(w.pageFile(id, w.other)).contains(x);
+      final inEntry = w.recFiles().any((f) => textOf(f).contains(x));
+      expect(inPage || inEntry, isTrue, reason: 'X was not lost');
+    }
+
+    test('sync restores the pre-edit page, the page is reopened and a later save lands: X is not lost', () async {
+      final (nb, id, x, before) = await supersededThenRestored();
+      await nb.createPage();
+      w.pageFile(id).writeAsStringSync(before);
+      await nb.open(id);
+      expect(nb.current!.readOnly, isTrue, reason: 'opened through replay (a preview), not editable');
+      await editAndSaveIfEditable(nb);
+      await expectXKept(nb, id, x);
+    });
+
+    test('sync restores the pre-edit page, the page is moved, reopened and saved: X is not lost', () async {
+      final (nb, id, x, before) = await supersededThenRestored();
+      await nb.createPage();
+      w.pageFile(id).writeAsStringSync(before);
+      await nb.moveToFolder(id, w.other.path);
+      await nb.open(id);
+      expect(nb.supersededCountForTest, 0, reason: 'the mark was dropped at open: the entry was settled, not trusted');
+      await editAndSaveIfEditable(nb);
+      await expectXKept(nb, id, x);
+    });
+
+    test('sync restores the pre-edit page while the page is open and a later save lands: X is not lost', () async {
+      final (nb, id, x, before) = await supersededThenRestored();
+      w.pageFile(id).writeAsStringSync(before);
+      await nb.checkFile(w.pageFile(id).path);
+      nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+      await nb.flush();
+      await expectXKept(nb, id, x);
+    });
+
+    // Second review: an outside revert that keeps every box but changes one (its bounds,
+    // its content) must not let a later save refresh the mark with text lacking the edit.
+    for (final reopen in [true, false]) {
+      test('a kept move of a box, an outside revert keeps every box (reopen=$reopen): the move is not lost', () async {
+        final nb = w.make();
+        final id = await w.editedPage(nb);
+        await nb.flush();
+        final y = nb.current!.page.nodes.single.id;
+        final before = textOf(w.pageFile(id));
+        final b = (nb.current!.page.node(y) as BoxRecord).bounds;
+        nb.current!.requestBounds(y, Bounds(500, 500, b.width, b.height));
+        final store = w.storeFor(w.pages)..failWith = accessDenied();
+        await nb.flush();
+        store.failWith = null;
+        expect(w.recFiles(), hasLength(1));
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+        };
+        await nb.retrySave();
+        expect(nb.supersededCountForTest, 1);
+        if (reopen) {
+          await nb.createPage();
+          await nb.open(id);
+          expect(nb.supersededCountForTest, 1, reason: 'the page opened from the published text: the mark is kept');
+        }
+        w.pageFile(id).writeAsStringSync(before); // sync restores the pre-move page
+        await nb.checkFile(w.pageFile(id).path);
+        expect(nb.supersededCountForTest, 0, reason: 'the absorbed file differs in a box: the mark is dropped');
+        nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+        await nb.flush();
+        await nb.createPage();
+        nb.recoveryStoreForTest!.hook = null;
+        await nb.recoverNowForTest();
+        await nb.recoverNowForTest();
+        final yb = readPage(textOf(w.pageFile(id))).node(y) as BoxRecord;
+        final inEntry = w.recFiles().any((f) => textOf(f).contains('"x":500'));
+        expect(yb.bounds.x == 500 || yb.conflicts.isNotEmpty || inEntry, isTrue, reason: 'the kept move is not lost');
+      });
+    }
+
+    test('a kept content edit, the old content restored after a reopen, an unrelated save: the edit is not lost', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      await nb.flush();
+      final y = nb.current!.page.nodes.single.id;
+      final codec = nb.current!.modules.codecs.codecFor('noted.note')!;
+      Map<String, Object?> doc(String t) => {
+        'document': {
+          'type': 'page',
+          'children': [
+            {
+              'type': 'paragraph',
+              'data': {
+                'delta': [
+                  {'insert': t},
+                ],
+              },
+            },
+          ],
+        },
+      };
+      nb.current!.commit(y, codec.decode(doc('content A'), 1));
+      await nb.flush();
+      final before = textOf(w.pageFile(id));
+      nb.current!.commit(y, codec.decode(doc('content B'), 1));
+      final store = w.storeFor(w.pages)..failWith = accessDenied();
+      await nb.flush();
+      store.failWith = null;
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      expect(nb.supersededCountForTest, 1);
+      await nb.createPage();
+      await nb.open(id);
+      w.pageFile(id).writeAsStringSync(before);
+      await nb.checkFile(w.pageFile(id).path);
+      expect(nb.supersededCountForTest, 0);
+      nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+      await nb.flush();
+      await nb.createPage();
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      final inPage = textOf(w.pageFile(id)).contains('content B');
+      final inEntry = w.recFiles().any((f) => textOf(f).contains('content B'));
+      final conflicted = (readPage(textOf(w.pageFile(id))).node(y) as BoxRecord).conflicts.isNotEmpty;
+      expect(inPage || inEntry || conflicted, isTrue, reason: 'content B is not lost');
+    });
+
+    test('reopened with the mark kept, a later failed keep leaves the superseded entry byte for byte', () async {
+      final (nb, id, x) = await keptEdit();
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      await nb.createPage();
+      await nb.open(id);
+      expect(nb.supersededCountForTest, 1);
+      final held = w.recFiles().single.readAsStringSync();
+      nb.recoveryStoreForTest!.hook = null;
+      nb.current!.delete(x);
+      w.storeFor(w.pages).failWith = accessDenied();
+      await nb.flush();
+      w.storeFor(w.pages).failWith = null;
+      expect(w.recFiles().any((f) => f.readAsStringSync() == held), isTrue, reason: 'the entry holding X is still on disk');
+    });
+
+    // Third review: a box the kept edit deleted, or a header it changed, put back by an
+    // outside writer must not be refreshed away; the mark goes and 0156 settles it.
+    for (final reopen in [true, false]) {
+      test('a kept delete of a box, sync puts it back (reopen=$reopen): not silently undone', () async {
+        final nb = w.make();
+        final id = await w.editedPage(nb);
+        await nb.flush();
+        nb.current!.createBoxAt(const Bounds(400, 400, 0, 0));
+        await nb.flush();
+        final z = nb.current!.page.nodes.last.id;
+        final before = textOf(w.pageFile(id));
+        expect(before, contains(z));
+        nb.current!.delete(z);
+        final store = w.storeFor(w.pages)..failWith = accessDenied();
+        await nb.flush();
+        store.failWith = null;
+        expect(w.recFiles(), hasLength(1));
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+        };
+        await nb.retrySave();
+        expect(nb.supersededCountForTest, 1);
+        if (reopen) {
+          await nb.createPage();
+          await nb.open(id);
+          expect(nb.supersededCountForTest, 1);
+        }
+        w.pageFile(id).writeAsStringSync(before); // sync puts the page with Z back
+        await nb.checkFile(w.pageFile(id).path);
+        expect(nb.supersededCountForTest, 0);
+        nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+        await nb.flush();
+        await nb.createPage();
+        nb.recoveryStoreForTest!.hook = null;
+        await nb.recoverNowForTest();
+        await nb.recoverNowForTest();
+        final zb = readPage(textOf(w.pageFile(id))).node(z) as BoxRecord?;
+        expect(zb == null || zb.conflicts.isNotEmpty, isTrue, reason: 'the kept delete is not silently undone');
+      });
+    }
+
+    test('a kept rename, sync restores the old title after a reopen, an unrelated save: the new title is back or flagged', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      await nb.flush();
+      final before = textOf(w.pageFile(id));
+      final meta = nb.current!.page.meta;
+      nb.current!.updateMeta(meta.withTitle('Renamed by the edit'));
+      final store = w.storeFor(w.pages)..failWith = accessDenied();
+      await nb.flush();
+      store.failWith = null;
+      expect(w.recFiles(), hasLength(1));
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await nb.retrySave();
+      expect(nb.supersededCountForTest, 1);
+      await nb.createPage();
+      await nb.open(id);
+      w.pageFile(id).writeAsStringSync(before);
+      await nb.checkFile(w.pageFile(id).path);
+      expect(nb.supersededCountForTest, 0);
+      nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
+      await nb.flush();
+      await nb.createPage();
+      nb.recoveryStoreForTest!.hook = null;
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      final inPage = textOf(w.pageFile(id)).contains('Renamed by the edit');
+      final inEntry = w.recFiles().any((f) => textOf(f).contains('Renamed by the edit'));
+      expect(inPage || inEntry, isTrue, reason: 'the new title is not lost');
     });
 
     // The mark is in memory only (the P6 gap, 0137): while the failure lasts
@@ -847,7 +1128,6 @@ void main() {
       await nb.retrySave(); // the page holds X; its entry is superseded and kept
       await nb.createPage(); // closed
       w.pageFile(id).writeAsStringSync(before); // sync restores the pre-edit page
-      final held = w.recFiles().single.readAsStringSync();
       nb.recoveryStoreForTest!.hook = null;
       await nb.open(id);
       nb.current!.createBoxAt(const Bounds(300, 300, 0, 0));
@@ -855,8 +1135,9 @@ void main() {
       await nb.flush(); // a new kept entry for the page
       w.storeFor(w.pages).failWith = null;
       final files = w.recFiles();
-      expect(files.any((f) => f.readAsStringSync() == held), isTrue, reason: 'the entry holding X is still on disk');
-      expect(files.any((f) => textOf(f).contains(x)), isTrue);
+      // The restored page no longer holds the published text, so the open settled the entry
+      // (0156) instead of trusting the mark: X is in the page or in an entry, never in neither.
+      expect(textOf(w.pageFile(id)).contains(x) || files.any((f) => textOf(f).contains(x)), isTrue, reason: 'X was not lost');
     });
 
     test('no recovery lock at the delete: the entry stays and is not marked landed', () async {

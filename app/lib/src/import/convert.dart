@@ -45,7 +45,11 @@ ConvertedNotes convertToNotesNow(ImportFormat format, String name, Uint8List byt
       case ImportFormat.markdown:
         final blocks = markdownToNoteBlocks(utf8.decode(bytes, allowMalformed: true));
         if (blocks.isEmpty) throw const ImportException('has no text to import');
-        result = BlocksResult(blocks);
+        // A table over the note limits is cut by rows, header repeated (0191).
+        result = BlocksResult([
+          for (final b in blocks)
+            ...splitNoteTable(b, maxCells: limits.noteCells, maxBytes: limits.noteBytes),
+        ]);
       case ImportFormat.word:
         result = docxToBlocks(bytes, limits, name);
       case ImportFormat.sheet:

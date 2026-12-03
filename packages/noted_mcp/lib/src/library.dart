@@ -12,6 +12,7 @@ import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_core/src/storage/dataless.dart' show isDataless, stubTargetName;
 
 import 'running_probe.dart';
+import 'tools.dart' show boxDataVersions;
 
 /// Where Noted keeps this device's files: `settings.json`, `binders.json`
 /// and the default `pages` folder (`%APPDATA%\Noted` on Windows,
@@ -25,12 +26,29 @@ Directory defaultDataDirectory() {
   return Directory('${env['HOME'] ?? '.'}$sep.noted');
 }
 
+/// The note box type: always on in the app, so it can't be disallowed.
+const String alwaysOnBoxType = 'noted.note';
+
 /// One saved page as read from its file, with where it is and the AI
 /// access that applies to it.
 final class LibraryPage {
-  LibraryPage(this.page, this.location, this.access, {this.locked = false, this.path});
+  LibraryPage(
+    this.page,
+    this.location,
+    this.access, {
+    this.locked = false,
+    this.path,
+    this.disallowed = const {},
+  });
 
   final NotedPage page;
+
+  /// The switchable box types this page disallows (the page, a page above it
+  /// or the binder says so; module availability, 0166). Merge requests
+  /// treat such a box as unsupported and never decode it; reads and search
+  /// still show it (0111). The note type is always on in the app,
+  /// so it is never in the set.
+  final Set<String> disallowed;
 
   /// The page file this was read from.
   final String? path;
@@ -241,13 +259,19 @@ final class NotedLibrary {
     final pages = <LibraryPage>[];
     // Standalone folders share one tree, as in the app.
     final loose = <(NotedPage, LibraryLocation, String)>[];
+    // Every header found, copies [choosePages] drops included: they count for
+    // the box type rules (strict reading), though they are not served.
+    final looseHeaders = <PageMeta>[];
     for (final path in standalone) {
       final loc = LibraryLocation(path);
+      for (final (p, _) in scanOf(path).found) {
+        looseHeaders.add(p.meta);
+      }
       for (final (p, file) in choosePages(scanOf(path).found)) {
         loose.add((p, loc, file));
       }
     }
-    pages.addAll(_withAccess(loose, binder: null, locked: false, isAmb: isAmb));
+    pages.addAll(_withAccess(loose, binder: null, locked: false, isAmb: isAmb, allHeaders: looseHeaders));
     final standaloneCount = pages.length;
     // The binder entries of a folder that is listed as standalone too.
     final alsoStandalone = <String, int>{};
@@ -270,7 +294,13 @@ final class NotedLibrary {
       }
       final loc = LibraryLocation(path, binder: binder);
       final own = [for (final (p, file) in choosePages(scanOf(path).found)) (p, loc, file)];
-      final made = _withAccess(own, binder: binder, locked: isLockedBinder(binder), isAmb: isAmb);
+      final made = _withAccess(
+        own,
+        binder: binder,
+        locked: isLockedBinder(binder),
+        isAmb: isAmb,
+        allHeaders: [for (final (p, _) in scanOf(path).found) p.meta],
+      );
       for (final p in made) {
         if (standalone.contains(path) && p.path != null) alsoStandalone[p.path!] = pages.length;
         pages.add(p);
@@ -279,7 +309,15 @@ final class NotedLibrary {
     for (var i = 0; i < standaloneCount; i++) {
       final a = pages[i];
       if (unusableShared.contains(a.location.path)) {
-        pages[i] = LibraryPage(a.page, a.location, AiAccess.guarded, locked: true, path: a.path);
+        pages[i] = LibraryPage(
+          a.page,
+          a.location,
+          AiAccess.guarded,
+          locked: true,
+          path: a.path,
+          // The binder's choices are unknown: every switchable type is off.
+          disallowed: {...a.disallowed, for (final t in boxDataVersions.keys) if (t != alwaysOnBoxType) t},
+        );
       }
     }
     // A folder listed both as standalone and as a binder is served with the
@@ -301,24 +339,28 @@ final class NotedLibrary {
       var changed = true;
       while (changed) {
         changed = false;
-        void set(int i, AiAccess a, bool l) {
+        void set(int i, AiAccess a, bool l, [Set<String>? off]) {
           final p = pages[i];
-          if (a == p.access && l == p.locked) return;
-          pages[i] = LibraryPage(p.page, p.location, a, locked: l, path: p.path);
+          final o = off ?? p.disallowed;
+          if (a == p.access && l == p.locked && o.length == p.disallowed.length) return;
+          pages[i] = LibraryPage(p.page, p.location, a, locked: l, path: p.path, disallowed: o);
           changed = true;
         }
 
-        // The entries of one file share the strictest access and any lock.
+        // The entries of one file share the strictest access, any lock and every
+        // disallowed type.
         for (final idx in byFile.values) {
           if (idx.length < 2) continue;
           var a = pages[idx.first].access;
           var l = false;
+          final off = <String>{};
           for (final i in idx) {
             a = AiAccess.strictest(a, pages[i].access);
             l = l || pages[i].locked;
+            off.addAll(pages[i].disallowed);
           }
           for (final i in idx) {
-            set(i, a, l);
+            set(i, a, l, off);
           }
         }
         for (final idx in trees.values) {
@@ -344,7 +386,17 @@ final class NotedLibrary {
               l = pages[k].locked;
               upL = pages[k].page.meta.parentId;
             }
-            set(i, a, l);
+            // Every disallowed type of a page above reaches the page too.
+            final o = {...p.disallowed};
+            final seenO = <String>{p.id};
+            var upO = p.page.meta.parentId;
+            while (upO != null && seenO.add(upO)) {
+              final k = at[upO];
+              if (k == null) break;
+              o.addAll(pages[k].disallowed);
+              upO = pages[k].page.meta.parentId;
+            }
+            set(i, a, l, o);
           }
         }
       }
@@ -357,16 +409,24 @@ final class NotedLibrary {
     required Binder? binder,
     required bool locked,
     required bool Function(String id) isAmb,
+    Iterable<PageMeta> allHeaders = const [],
   }) {
     // One entry per page id (the first copy is kept). If copies of an id
     // disagree, the strictest access of any copy applies.
     final metas = <String, PageMeta>{};
     final first = <String, (NotedPage, LibraryLocation, String)>{};
+    // Every header found for the box type rules (copies not served included).
+    final copies = <String, List<PageMeta>>{};
+    for (final m in allHeaders) {
+      copies.putIfAbsent(m.id, () => []).add(m);
+    }
     for (final e in pages) {
+      if (allHeaders.isEmpty) copies.putIfAbsent(e.$1.id, () => []).add(e.$1.meta);
       metas.putIfAbsent(e.$1.id, () => e.$1.meta);
       first.putIfAbsent(e.$1.id, () => e);
     }
     final access = <String, AiAccess>{};
+    final off = <String, Set<String>>{};
     for (final (p, _, _) in pages) {
       // Each copy starts its chain from its own header. A parent that is
       // missing, unreadable or looping ends the chain, and the core then
@@ -387,9 +447,32 @@ final class NotedLibrary {
       final a = unsure ? AiAccess.guarded : effectiveAiAccess(chain, binder: binder).value;
       final before = access[p.id];
       access[p.id] = before == null ? a : AiAccess.strictest(before, a);
+      // Module availability by the core's rule, read strictly: every copy of
+      // the page and of every page above it counts, so a type any of them
+      // disallows is off for the page (never decoded when unsure).
+      final all = <PageMeta>[];
+      final walked = <String>{};
+      final queue = <String>[p.id];
+      while (queue.isNotEmpty) {
+        final id = queue.removeLast();
+        if (!walked.add(id)) continue;
+        for (final m in copies[id] ?? const <PageMeta>[]) {
+          all.add(m);
+          if (m.parentId != null) queue.add(m.parentId!);
+        }
+      }
+      final types = <String>{
+        if (binder != null) ...binder.boxTypeChoices.keys,
+        for (final m in all) ...m.boxTypeChoices.keys,
+      };
+      (off[p.id] ??= {}).addAll([
+        for (final t in types)
+          if (t != alwaysOnBoxType && !effectiveBoxTypeAllowed(t, [p.meta, ...all], binder: binder).allowed) t,
+      ]);
     }
     return [
-      for (final (p, loc, file) in first.values) LibraryPage(p, loc, access[p.id]!, locked: locked, path: file),
+      for (final (p, loc, file) in first.values)
+        LibraryPage(p, loc, access[p.id]!, locked: locked, path: file, disallowed: Set.unmodifiable(off[p.id]!)),
     ];
   }
 

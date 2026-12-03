@@ -134,9 +134,6 @@ final class Binder {
   final int? created;
   final int format;
 
-  DateTime? get createdAt =>
-      created == null ? null : DateTime.fromMillisecondsSinceEpoch(created!);
-
   Binder withTitle(String value) => _with('title', value);
   Binder withDescription(String value) => _with('description', value);
   Binder withOwner(String value) => _with('owner', value);

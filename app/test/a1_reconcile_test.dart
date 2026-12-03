@@ -644,19 +644,31 @@ void main() {
       );
     });
 
-    test('open page: a read-back that is not a page is another writer\'s file: transient, merged by the next check', () async {
-      final s = await closedWithCopy();
-      await nb.open(s.id);
-      gate.beforeReadOnce = () async =>
-          File(pathOf(s.id)).writeAsStringSync('{ not json');
-      await nb.checkFile(s.copy);
-      final p = only();
-      expect(p.kind, PendingKind.transient);
-      expect(p.lastError, '_PassingFailure');
-      File(pathOf(s.id)).writeAsStringSync(writePage(nb.current!.page));
-      await nb.checkFolders();
-      await nb.flush();
-      expect(textOf(onDisk(s.id), s.x.id), s.x.snapshotText);
+    test('open page: a read-back that is not a page, or another page, or a newer format: the original is bad (0208), retried when it changes', () async {
+      for (final bad in ['{ not json', 'newer', 'other']) {
+        final s = await closedWithCopy();
+        await nb.open(s.id);
+        gate.beforeReadOnce = () async =>
+            File(pathOf(s.id)).writeAsStringSync(switch (bad) {
+              'newer' => newerFormat(s.base),
+              'other' => writePage(NotedPage.create(PageMeta.create(id: 'other00000000001', title: 'Other', order: 0))),
+              _ => bad,
+            });
+        await nb.checkFile(s.copy);
+        final p = only();
+        expect(p.kind, PendingKind.permanent, reason: bad);
+        expect(p.cause, PendingCause.originalBad, reason: bad);
+        expect(p.triggers, {RetryOn.originalChanged}, reason: bad);
+        final retries = p.retries;
+        await nb.checkFolders();
+        expect(only().retries, retries, reason: '$bad: not retried by a plain folder check');
+        File(pathOf(s.id)).writeAsStringSync(writePage(nb.current!.page));
+        await nb.checkFolders();
+        await nb.flush();
+        expect(textOf(onDisk(s.id), s.x.id), s.x.snapshotText, reason: bad);
+        expect(pending(), isEmpty, reason: bad);
+        await nb.createPage(); // leave the page for the next round
+      }
     });
 
     test(

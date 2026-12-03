@@ -138,23 +138,101 @@ List<Map<String, Object?>> noteTables(
   final cols = rows.fold<int>(1, (m, r) => r.length > m ? r.length : m);
   int rowBytes(List<String> r) => r.fold<int>(0, (n, c) => n + utf8.encode(tableCellText(c)).length);
   if (rows.length < 2) return [noteTable(rows)];
-  final header = rows.first;
-  final headerBytes = rowBytes(header);
-  final parts = <Map<String, Object?>>[];
-  var part = <List<String>>[];
+  final parts = _tableParts(
+    rows.length,
+    cols,
+    rowBytes(rows.first),
+    (i) => rowBytes(rows[i]),
+    maxCells,
+    maxBytes,
+  );
+  return [for (final p in parts) noteTable([rows.first, for (final i in p) rows[i]])];
+}
+
+/// The body rows (indexes from 1) of each part of a table of [rowCount] rows
+/// and [cols] columns, every part with at most [maxCells] cells and
+/// [maxBytes] of text counting the repeated header. A row that doesn't fit
+/// with the header alone still gets a part of its own.
+List<List<int>> _tableParts(
+  int rowCount,
+  int cols,
+  int headerBytes,
+  int Function(int row) rowBytes,
+  int maxCells,
+  int maxBytes,
+) {
+  final parts = <List<int>>[];
+  var part = <int>[];
   var bytes = headerBytes;
-  for (var i = 1; i < rows.length; i++) {
-    final b = rowBytes(rows[i]);
+  for (var i = 1; i < rowCount; i++) {
+    final b = rowBytes(i);
     if (part.isNotEmpty && ((part.length + 2) * cols > maxCells || bytes + b > maxBytes)) {
-      parts.add(noteTable([header, ...part]));
+      parts.add(part);
       part = [];
       bytes = headerBytes;
     }
-    part.add(rows[i]);
+    part.add(i);
     bytes += b;
   }
-  if (part.isNotEmpty) parts.add(noteTable([header, ...part]));
+  if (part.isNotEmpty) parts.add(part);
   return parts;
+}
+
+/// [table] (a `table` block, as the Markdown converter makes it) as one
+/// table, or as several of at most [maxCells] cells and [maxBytes] of text
+/// cut by rows with the first row repeated, like [noteTables]. The cells keep
+/// their content and styles. Anything that isn't a table, or a table whose cells
+/// aren't all maps with a `data` map and `rowPosition` and `colPosition` inside
+/// the table, is returned as is.
+List<Map<String, Object?>> splitNoteTable(
+  Map<String, Object?> table, {
+  int maxCells = noteTableMaxCells,
+  int maxBytes = 256 * 1024,
+}) {
+  final data = table['data'];
+  final kids = table['children'];
+  if (table['type'] != 'table' || data is! Map<String, Object?> || kids is! List) return [table];
+  final rowCount = data['rowsLen'], cols = data['colsLen'];
+  if (rowCount is! int || cols is! int || rowCount < 2) return [table];
+  final cells = <Map<String, Object?>>[];
+  for (final k in kids) {
+    if (k is! Map<String, Object?>) return [table];
+    final d = k['data'];
+    final r = d is Map ? d['rowPosition'] : null;
+    final c = d is Map ? d['colPosition'] : null;
+    if (d is! Map<String, Object?> || r is! int || c is! int || r < 0 || r >= rowCount || c < 0 || c >= cols) {
+      return [table];
+    }
+    cells.add(k);
+  }
+  int pos(Map<String, Object?> c, String key) => (c['data']! as Map<String, Object?>)[key]! as int;
+
+  final byRow = <int, List<Map<String, Object?>>>{};
+  for (final c in cells) {
+    byRow.putIfAbsent(pos(c, 'rowPosition'), () => []).add(c);
+  }
+  int rowBytes(int r) => (byRow[r] ?? const []).fold<int>(0, (n, c) => n + noteBlockBytes(c));
+  final parts = _tableParts(rowCount, cols, rowBytes(0), rowBytes, maxCells, maxBytes);
+  if (parts.length < 2) return [table];
+  Map<String, Object?> build(List<int> rows) {
+    final order = [0, ...rows];
+    return {
+      ...table,
+      'data': {...data, 'rowsLen': order.length},
+      'children': [
+        // Column by column, as the note stores them.
+        for (var c = 0; c < cols; c++)
+          for (var n = 0; n < order.length; n++)
+            for (final cell in (byRow[order[n]] ?? const []).where((x) => pos(x, 'colPosition') == c))
+              {
+                ...cell,
+                'data': {...(cell['data']! as Map<String, Object?>), 'rowPosition': n},
+              },
+      ],
+    };
+  }
+
+  return [for (final p in parts) build(p)];
 }
 
 // ---- Size ---------------------------------------------------------------

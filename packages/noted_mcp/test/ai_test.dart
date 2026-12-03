@@ -762,6 +762,23 @@ void main() {
       expect(out.text, isNot(contains('FUTURE-ONLY-TEXT')));
     });
 
+    test('a box type the page disallows is unavailable, and the text names it', () async {
+      const pageId = 'c0000000000000f6';
+      final mine = box('cn', aiBoxTypeId, aiBoxData('mine'), const Bounds(0, 0, 100, 40));
+      final theirs = box('cn', aiBoxTypeId, aiBoxData('OFF-ONLY-TEXT'), const Bounds(0, 0, 100, 40));
+      var p = page(pageId, 'No AI', ai: 'privileged', nodes: [mine.withConflict(BoxConflict.other(node: theirs.toRaw(), at: 5))]);
+      p = p.withMeta(p.meta.withBoxType(aiBoxTypeId, false));
+      final file = File('${data.path}/pages/$pageId.canvas');
+      file.writeAsStringSync(writePage(p));
+      addTearDown(() => file.deleteSync());
+      final f = await fake();
+      f.answer = (_) => AiLinkResponse.merges([itemFor(pageId)]).encode();
+      final out = await toolbox().mergeRequests(codeR);
+      final listed = (jsonDecode(out.text)['requests'] as List).single as Map;
+      expect(listed['unavailable'], contains('box type is not allowed'));
+      expect(out.text, isNot(contains('OFF-ONLY-TEXT')));
+    });
+
     test('a version over the size limit is unavailable', () async {
       const pageId = 'c0000000000000f7';
       await withConflictPage(pageId, other: simpleNote('word ' * 30000));
