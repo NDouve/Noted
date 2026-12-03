@@ -6458,20 +6458,31 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     return b.toString();
   }
 
+  // A scan of a large folder of deleted pages is not repeated at every folder check: when the
+  // last one took long (the folder holds many batches), the next waits [_scanPause].
+  static const _scanSlow = Duration(milliseconds: 30);
+  static const _scanPause = Duration(seconds: 20);
+  DateTime? _scanNotBefore;
+
   Future<void> _scanAside() async {
     if (_scanningAside || _disposed) return;
+    final wait = _scanNotBefore;
+    if (wait != null && DateTime.now().isBefore(wait)) return;
     _scanningAside = true;
+    final watch = Stopwatch()..start();
     try {
       await _scanAsideInner();
     } on Object catch (e) {
       debugPrint('Looking for kept attachments failed: $e');
     } finally {
       _scanningAside = false;
+      _scanNotBefore = watch.elapsed > _scanSlow ? DateTime.now().add(_scanPause) : null;
     }
   }
 
   Future<void> _scanAsideInner() async {
     final List<Directory> batches;
+    if (!_deletedAssetsDir.existsSync()) return; // the usual case: nothing was ever set aside
     try {
       batches = [for (final e in _deletedAssetsDir.listSync(followLinks: false)) if (e is Directory) e];
     } on FileSystemException {

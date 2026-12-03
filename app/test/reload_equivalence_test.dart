@@ -7980,7 +7980,9 @@ void main() {
       await run.nb.discardPendingDelete(); // the bar expires
       expect(inTrash.readAsBytesSync(), second, reason: 'kept through the expiry');
       await run._opRestart();
-      expect(inTrash.readAsBytesSync(), second, reason: 'kept through a reload');
+      // B7/B8: the next launch's scan finishes the put-back (0186's "stays for good" changed): the
+      // unfinished copy is kept aside and the good one is in the page's folder now.
+      expect(File('${folder.path}${run.sep}$secondName').readAsBytesSync(), second, reason: 'put back by the scan of the next launch');
       await run.verify('after the undo and a reload', fresh: true);
     });
 
