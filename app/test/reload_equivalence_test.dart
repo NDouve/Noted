@@ -551,6 +551,52 @@ class _Chaos extends PageStore {
     );
   }
 
+  // A closed merge publishes at the original's own path: the same faults apply.
+  @override
+  Future<ReplaceResult> publishAtIfUnchanged(
+    String path,
+    NotedPage page,
+    String expectedText, {
+    void Function()? beforeMoveAside,
+    void Function()? afterRead,
+    void Function()? beforePublish,
+    void Function()? beforeRestore,
+    Future<void> Function(String path)? beforeAsideDelete,
+    Future<void> Function(String path)? beforeFinalCheck,
+    Future<void> Function(String path)? afterFinalRead,
+    void Function(FileStamp?)? onPublishStamp,
+  }) async {
+    saves++;
+    _fire();
+    final s = stall;
+    if (s != null && (stallId == null || stallId == page.id)) await s.future;
+    final once = beforePublishOnce;
+    beforePublishOnce = null;
+    final asideOnce = beforeAsideDeleteOnce;
+    beforeAsideDeleteOnce = null;
+    final finalOnce = beforeFinalCheckOnce;
+    beforeFinalCheckOnce = null;
+    final readOnce = afterFinalReadOnce;
+    afterFinalReadOnce = null;
+    return super.publishAtIfUnchanged(
+      path,
+      page,
+      expectedText,
+      beforeMoveAside: beforeMoveAside,
+      afterRead: afterRead,
+      beforePublish: () {
+        once?.call();
+        _failPublish();
+        beforePublish?.call();
+      },
+      beforeRestore: beforeRestore,
+      onPublishStamp: onPublishStamp,
+      beforeAsideDelete: asideOnce ?? beforeAsideDelete,
+      beforeFinalCheck: finalOnce ?? beforeFinalCheck,
+      afterFinalRead: readOnce ?? afterFinalRead,
+    );
+  }
+
   @override
   Future<bool> saveNewText(NotedPage page, String text, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp}) {
     if (failNew.contains(page.id)) throw const FileSystemException('destination gone');

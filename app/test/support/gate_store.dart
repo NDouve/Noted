@@ -25,6 +25,48 @@ class GateStore extends PageStore {
     return super.readText(pageId);
   }
 
+  // A closed merge publishes at the original's own path and reads it back
+  // there: the same gates apply to that publish, and [beforeReadOnce] runs right
+  // after it (another writer landing between the publish and the read-back).
+  @override
+  Future<ReplaceResult> publishAtIfUnchanged(
+    String path,
+    NotedPage page,
+    String expectedText, {
+    void Function()? beforeMoveAside,
+    void Function()? afterRead,
+    void Function()? beforePublish,
+    void Function()? beforeRestore,
+    Future<void> Function(String path)? beforeAsideDelete,
+    Future<void> Function(String path)? beforeFinalCheck,
+    Future<void> Function(String path)? afterFinalRead,
+    void Function(FileStamp?)? onPublishStamp,
+  }) async {
+    replaces++;
+    final fail = failReplace;
+    if (fail != null) throw fail;
+    final gate = beforeReplaceOnce;
+    beforeReplaceOnce = null;
+    await gate?.call();
+    final r = await super.publishAtIfUnchanged(
+      path,
+      page,
+      expectedText,
+      beforeMoveAside: beforeMoveAside,
+      afterRead: afterRead,
+      beforePublish: beforePublish,
+      beforeRestore: beforeRestore,
+      beforeAsideDelete: beforeAsideDelete,
+      beforeFinalCheck: beforeFinalCheck,
+      afterFinalRead: afterFinalRead,
+      onPublishStamp: onPublishStamp,
+    );
+    final hook = beforeReadOnce;
+    beforeReadOnce = null;
+    await hook?.call();
+    return r;
+  }
+
   @override
   Future<ReplaceResult> saveIfUnchanged(
     NotedPage page,

@@ -147,6 +147,43 @@ class CountingStore extends PageStore {
     return savePageDirect(this, page);
   }
 
+  // A closed merge publishes at the original's own path: the same gates apply.
+  @override
+  Future<ReplaceResult> publishAtIfUnchanged(
+    String path,
+    NotedPage page,
+    String expectedText, {
+    void Function()? beforeMoveAside,
+    void Function()? afterRead,
+    void Function()? beforePublish,
+    void Function()? beforeRestore,
+    Future<void> Function(String path)? beforeAsideDelete,
+    Future<void> Function(String path)? beforeFinalCheck,
+    Future<void> Function(String path)? afterFinalRead,
+    void Function(FileStamp?)? onPublishStamp,
+  }) async {
+    saves++;
+    _fire();
+    final gate = beforeReplaceOnce;
+    beforeReplaceOnce = null;
+    await gate?.call();
+    final hook = beforePublishOnce;
+    beforePublishOnce = null;
+    return await super.publishAtIfUnchanged(
+      path,
+      page,
+      expectedText,
+      beforeMoveAside: beforeMoveAside,
+      afterRead: afterRead,
+      beforePublish: hook ?? beforePublish,
+      beforeRestore: beforeRestore,
+      onPublishStamp: onPublishStamp,
+      beforeAsideDelete: beforeAsideDelete,
+      beforeFinalCheck: beforeFinalCheck,
+      afterFinalRead: afterFinalRead,
+    );
+  }
+
   @override
   Future<ReplaceResult> saveIfUnchanged(
     NotedPage page,

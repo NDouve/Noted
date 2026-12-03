@@ -1,4 +1,4 @@
-# Manual run of the iCloud reload-equivalence test on the Windows runner: a
+# Manual run of the iCloud reload-equivalence test on the chosen runner (Windows by default): a
 # range of seeds, then one seed repeated. Each step stops at its first failing
 # seed and prints the failure (the lost marker, the last write to its file and
 # the Dart stack of the app's write). With `load`, each step runs beside two
@@ -30,6 +30,16 @@ on:
       trail_keep:
         description: 'IO trail lines to retain (empty: the test default, 6000)'
         default: ''
+      os:
+        description: 'The runner'
+        type: choice
+        options:
+          - windows-latest
+          - ubuntu-latest
+        default: windows-latest
+      kill_nth:
+        description: 'Pass NOTED_RELOAD_KILL_NTH: the reload test kills the notebook at every Nth step (empty: off)'
+        default: ''
 
 permissions:
   contents: read
@@ -39,8 +49,8 @@ env:
 
 jobs:
   reload-seeds:
-    name: Reload seeds (windows-latest)
-    runs-on: windows-latest
+    name: Reload seeds (${{ inputs.os || 'windows-latest' }})
+    runs-on: ${{ inputs.os || 'windows-latest' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +76,7 @@ jobs:
           NOTED_RELOAD_SEEDS: ${{ inputs.seeds }}
           NOTED_RELOAD_ONLY_SEEDS: ${{ inputs.load && '1' || '' }}
           NOTED_RELOAD_TRAIL_KEEP: ${{ inputs.trail_keep }}
+          NOTED_RELOAD_KILL_NTH: ${{ inputs.kill_nth }}
           TRACE_DEFINE: ${{ inputs.trace && '--dart-define=ICLOUD_TRACE=true' || '' }}
         run: |
           if [ "${{ inputs.load }}" = "true" ]; then
@@ -84,6 +95,7 @@ jobs:
           NOTED_RELOAD_REPEAT_COUNT: ${{ inputs.repeat_count }}
           NOTED_RELOAD_ONLY_SEEDS: ${{ inputs.load && '1' || '' }}
           NOTED_RELOAD_TRAIL_KEEP: ${{ inputs.trail_keep }}
+          NOTED_RELOAD_KILL_NTH: ${{ inputs.kill_nth }}
           TRACE_DEFINE: ${{ inputs.trace && '--dart-define=ICLOUD_TRACE=true' || '' }}
         run: |
           if [ "${{ inputs.load }}" = "true" ]; then

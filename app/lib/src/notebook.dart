@@ -155,6 +155,7 @@ class PendingReconcile {
     this.copyHash = 0,
     this.own = false,
     this.waitsForOriginalDownload = false,
+    this.pageId,
   });
 
   final PendingKind kind;
@@ -196,6 +197,11 @@ class PendingReconcile {
   /// check only once it is).
   final bool waitsForOriginalDownload;
 
+  /// The page whose conflict copy this is, when its original is the page's file
+  /// and the copy is not merged into it yet (a sibling listed when a page was
+  /// given back to its original). A failed retry keeps it.
+  final String? pageId;
+
   /// This item as the next attempt after [prev] (the same copy): [retries]
   /// keeps counting; [attempts] starts again when the copy's or the original's
   /// bytes are not those of the last attempt.
@@ -218,6 +224,7 @@ class PendingReconcile {
       copyHash: copyHash,
       own: own,
       waitsForOriginalDownload: waitsForOriginalDownload,
+      pageId: pageId ?? prev?.pageId,
     );
   }
 
@@ -1939,6 +1946,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // Chosen files seen missing once, by page id: forgotten (and a duplicate
   // promoted) only when a later check finds them still gone.
   final Map<String, String> _goneChosen = {};
+  // The copy-shaped file [_promoteDuplicate] chose for a page, by page id (step
+  // P, amending 0149): it counts only while [_adoptedFiles] names the same file,
+  // and yields to the page's original when that arrives ([_mayYield]). A user's
+  // choice is never recorded here. Memory only.
+  final Map<String, String> _autoPromoted = {};
+  // The file the store was re-pointed to by a re-point of a page to its
+  // original, a scan that kept the page on its copy, a merge into the original
+  // of the open page's copy, or a binder that came back (by page id). Dropped,
+  // with the store's adoption, once its file no longer holds the page.
+  final Map<String, String> _pinned = {};
   final Map<String, StreamSubscription<FileSystemEvent>> _watchers = {};
   final Map<String, Timer> _debounce = {};
   Future<void> _checking = Future.value();
@@ -3140,6 +3157,64 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     return !Directory(File(b).parent.path).existsSync();
   }
 
+  /// Whether the file at [e], the file listed for page [id], gives way to the
+  /// page's original arriving: it is registered for [id] and no choice holds
+  /// it, or the choice is an automatic promotion of it ([_autoPromoted], step
+  /// P). A user's choice never yields.
+  bool _mayYield(String id, String e) {
+    if (_pathId[_key(e)] != id) return false;
+    final a = _adoptedFiles[id];
+    if (a == null) return true;
+    final p = _autoPromoted[id];
+    return p != null && _key(p) == _key(a) && _key(a) == _key(e);
+  }
+
+  // The file chosen for [id] that the lookup of an original is to prefer: none
+  // for an automatic promotion, which yields to the original.
+  String? _preferredOf(String id) {
+    final a = _adoptedFiles[id];
+    if (a == null) return null;
+    final p = _autoPromoted[id];
+    return p != null && _key(p) == _key(a) && !skipReclaimForTest ? null : a;
+  }
+
+  // The page is open, busy or held by a delete that Undo can reach.
+  bool _owned(String id) => id == currentId || _busy.containsKey(id) || _deleteHolds(id);
+
+  // The path [id] is registered at ([_pathId]), if any.
+  String? _registeredKeyOf(String id) {
+    for (final e in _pathId.entries) {
+      if (e.value == id) return e.key;
+    }
+    return null;
+  }
+
+  /// Test seam: the file page [id] is registered at in the notebook (not the
+  /// store's file), as a key (lower case on Windows); null if not registered.
+  @visibleForTesting
+  String? registeredPathForTest(String id) => _registeredKeyOf(id);
+
+  /// Test seam: the file chosen for page [id] (by the user or by a promotion),
+  /// and whether the notebook chose it itself.
+  @visibleForTesting
+  ({String? path, bool automatic}) chosenFileForTest(String id) {
+    final a = _adoptedFiles[id];
+    final p = _autoPromoted[id];
+    return (path: a, automatic: a != null && p != null && _key(p) == _key(a));
+  }
+
+  /// Test seam: [_applyClosed], the scan, the folder check and the open page's
+  /// merge do not give a page back to its original (the re-point and what goes
+  /// with it). Off in production.
+  @visibleForTesting
+  static bool skipReclaimForTest = false;
+
+  // Chain jobs queued and not ended, with the generation of the chain they were
+  // queued on (a detached chain's jobs no longer count): the pages they declare.
+  final List<({int gen, Set<String> pages})> _declaring = [];
+
+  bool _declaresPage(String id) => _declaring.any((d) => d.gen == _chain.generation && d.pages.contains(id));
+
   // Ids whose choice was released by a scan or a check and whose page may now
   // fall to a duplicate; [_promoteReleased] settles them.
   final Set<String> _released = {};
@@ -3149,7 +3224,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   /// from that file is dropped, as when the file is gone.
   void _releaseChoice(String id, String path, {PageStore? store}) {
     final k = _key(path);
-    if (_adoptedFiles[id] case final a? when _key(a) == k) _adoptedFiles.remove(id);
+    if (_adoptedFiles[id] case final a? when _key(a) == k) {
+      _adoptedFiles.remove(id);
+      _autoPromoted.remove(id);
+    }
     if (_goneChosen[id] case final g? when _key(g) == k) _goneChosen.remove(id);
     final loc = _locationOf(path);
     if (store != null) {
@@ -3314,6 +3392,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       }
     }
     _adoptedFiles[id] = path;
+    _autoPromoted.remove(id);
+    _pinned.remove(id);
     _goneChosen.remove(id);
     st.adopt(id, path);
     _pathId[k] = id;
@@ -7599,6 +7679,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // in the source is gone), so the target's file is not listed as a
       // duplicate of a file that no longer exists.
       for (final p in atDest) {
+        _pinned.remove(p);
+      }
+      for (final p in atDest) {
         final c = _adoptedFiles[p];
         if (c == null || _key(File(c).parent.path) != _key(fromStore.directory.path)) continue;
         final dest = toStore.pathFor(p);
@@ -8210,6 +8293,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     ];
     for (final id in ids) {
       _adoptedFiles.remove(id);
+      _autoPromoted.remove(id);
       _goneChosen.remove(id);
     }
     return ids;
@@ -9676,6 +9760,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           .._heldOther = other;
       }
       for (final e in entries.whereType<ReadablePage>()) {
+        // An owned page registered at a file named as a copy of this one (the
+        // binder came back with its original): the store stays on the file the
+        // page is shown from, this file is listed as a duplicate (0200), and the
+        // copy, queued above, reaches the own-copy merge.
+        final oldAt = _ownedCopyRegistration(path, e);
+        if (oldAt != null) {
+          pages.adopt(e.meta.id, oldAt);
+          _pinned[e.meta.id] = oldAt;
+          bad.add(UnreadablePage(e.path, 'duplicate page id ${e.meta.id}'));
+          continue;
+        }
         if ((_metas.containsKey(e.meta.id) && _loc[e.meta.id] != path) ||
             _otherThanChosen(e.meta.id, e.path)) {
           bad.add(UnreadablePage(e.path, 'duplicate page id ${e.meta.id}'));
@@ -9694,6 +9789,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     } on FileSystemException catch (e) {
       return unavailable('${e.message}${e.path == null ? '' : ': ${e.path}'}');
     }
+  }
+
+  // The file an owned page of binder [path] is registered at, when it is named
+  // as a conflict copy of the scanned file [e]; else null.
+  String? _ownedCopyRegistration(String path, ReadablePage e) {
+    final id = e.meta.id;
+    if (skipReclaimForTest || !_owned(id) || _loc[id] != path || _adoptedFiles[id] != null) return null;
+    final rk = _registeredKeyOf(id);
+    final old = _binders[path]?.store;
+    if (rk == null || old == null || rk == _key(e.path)) return null;
+    final at = old.pathFor(id);
+    return _key(at) == rk && _namedCopyOf(at, _key(e.path)) ? at : null;
   }
 
   // Lists the files beside the binder file whose names start with
@@ -10712,7 +10819,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     String what = 'queued job',
     Set<String> pages = const {},
     bool nested = false,
-  }) => _track(what, _chain.run(job, pages: pages, nested: nested));
+  }) {
+    final d = (gen: _chain.generation, pages: pages);
+    if (pages.isNotEmpty) _declaring.add(d);
+    return _track(what, _chain.run(job, pages: pages, nested: nested)).whenComplete(() => _declaring.remove(d));
+  }
 
   // Autosave ------------------------------------------------------------------
 
@@ -13425,6 +13536,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     for (final e in _adoptedFiles.entries) {
       if (_key(File(e.value).parent.path) == dir) st.adopt(e.key, e.value);
     }
+    _dropStalePins(st);
+    // Originals to look at once the folder's lock is released (E2).
+    final lookAt = <String>[];
     return _underFolderLock(st, gate: false, () async {
       var verdict = BinderVerdict.none;
       Binder? other;
@@ -13472,8 +13586,48 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           st.adopt(e.key, path);
         }
       }
+      // E2: the page is registered at a file named as a copy of the original
+      // the store has now picked. The store stays on the file the page is shown
+      // from, and the original is looked at after the lock: that check gives the
+      // page back to it (E1), or merges it into the open page (0200). Nothing is
+      // listed or notified here.
+      if (!opening && !skipReclaimForTest) {
+        for (final c in entries.whereType<ConflictCopyPage>()) {
+          final id = c.meta.id;
+          final ck = _key(c.path);
+          if (_adoptedFiles[id] != null || _pathId[ck] != id || _key(File(c.path).parent.path) != dir) continue;
+          st.adopt(id, c.path);
+          _pinned[id] = c.path;
+          if (!_owned(id)) {
+            final ok = _key(c.originalPath);
+            _known.remove(ok);
+            _fileStamps.remove(ok);
+            lookAt.add(c.originalPath);
+          }
+        }
+      }
       return (entries: entries, verdict: verdict, other: other);
+    }).then((r) {
+      if (!_disposed) {
+        for (final o in lookAt) {
+          _spawnOutside(() => unawaited(checkFile(o)));
+        }
+      }
+      return r;
     });
+  }
+
+  // Drops the pins of [st]'s folder whose file no longer holds the page (damaged,
+  // replaced, forgotten, or another page's), with the store's adoption. A pin of
+  // an owned page stays, as a choice does; a chosen file is never unadopted.
+  void _dropStalePins(PageStore st) {
+    if (_pinned.isEmpty) return;
+    final dir = _key(st.directory.path);
+    for (final e in _pinned.entries.toList()) {
+      if (_key(File(e.value).parent.path) != dir || _pathId[_key(e.value)] == e.key || _owned(e.key)) continue;
+      _pinned.remove(e.key);
+      if (_adoptedFiles[e.key] == null) st.unadopt(e.key);
+    }
   }
 
   // The binder file of folder [dir] as a binder being opened finds it, inside
@@ -14102,7 +14256,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final name = path.split(RegExp(r'[\/]')).last;
     final waiting = <String>[
       for (final e in _listedPending())
-        if (e.value.triggers.contains(RetryOn.originalChanged) && conflictCopyOriginalNames(e.value.ownedCopy.split(RegExp(r'[\/]')).last).contains(name)) e.value.ownedCopy,
+        if (e.value.triggers.contains(RetryOn.originalChanged) && !_pendingHeld(e.value) && conflictCopyOriginalNames(e.value.ownedCopy.split(RegExp(r'[\/]')).last).contains(name)) e.value.ownedCopy,
     ];
     await _recheckPaths(waiting);
   }
@@ -14126,20 +14280,39 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // A row that is gone (its folder was removed) holds nothing.
     final listed = {for (final e in _listedPending()) e.key};
     _pending.removeWhere((k, v) => v.own ? !_ownCopyIsCurrent(v) : !listed.contains(k));
+    final retried = <String>{};
     if (!skipFolderCheckRetryForTest) {
-      await _recheckPaths(inQueue: true, [
+      final first = <String>[
         for (final e in _listedPending())
           if (!e.value.own &&
+              !_pendingHeld(e.value) &&
               (e.value.triggers.contains(RetryOn.folderCheck) && !(e.value.waitsForOriginalDownload && PageStore.hasDatalessOriginal(e.value.ownedCopy)) ||
                   (e.value.cause == PendingCause.originalBad && e.value.originalPath != null && _stampOf(e.value.originalPath) != e.value.originalStamp)))
             e.value.ownedCopy,
-      ]);
+      ];
+      retried.addAll(first.map(_key));
+      await _recheckPaths(inQueue: true, first);
     }
     // The open page's own file, named as a copy of a file that is there: its
     // check merges that file into the page ([_mergeOwnCopy]). Checked directly,
     // not by _recheckPaths, which would forget the page's `_known`.
     final own = _openOwnCopyFile();
-    if (own != null && !_disposed) await _checkFile(own);
+    if (own != null && !_disposed) {
+      await _checkFile(own);
+      // The merge listed the original's other copies as waiting for it: they are
+      // retried here, in the same check.
+      if (!skipFolderCheckRetryForTest && !skipReclaimForTest && !_disposed) {
+        await _recheckPaths(inQueue: true, [
+          for (final e in _listedPending())
+            if (!e.value.own &&
+                e.value.pageId != null &&
+                !_pendingHeld(e.value) &&
+                e.value.triggers.contains(RetryOn.folderCheck) &&
+                !retried.contains(_key(e.value.ownedCopy)))
+              e.value.ownedCopy,
+        ]);
+      }
+    }
   }
 
   // An own-file refusal is kept only while that file is the open page's own and
@@ -14709,6 +14882,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // the open one stays, so its view isn't torn down.
     for (final e in _loc.entries.where((e) => e.value == path && e.key != currentId).toList()) {
       _forgetPage(e.key);
+      // A copy chosen automatically is not kept across the binder's return: the
+      // fresh scan sorts the files as a reload does.
+      if (!skipReclaimForTest && _autoPromoted[e.key] != null && _adoptedFiles[e.key] != null && _key(_autoPromoted[e.key]!) == _key(_adoptedFiles[e.key]!)) {
+        _adoptedFiles.remove(e.key);
+        _autoPromoted.remove(e.key);
+        _goneChosen.remove(e.key);
+      }
     }
     final fresh = await _openBinder(path);
     // Removed or replaced while it was read: nothing of it comes back.
@@ -14967,7 +15147,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // whatever this page's own duplicate classification below says.
     await _releaseOthersAt(key, page.id);
     final chosen = _adoptedFiles[page.id];
-    if (chosen != null && _key(chosen) != key && _choiceHeld(page.id)) {
+    // An automatically promoted copy gives way to its arriving original (step P).
+    final yields = chosen != null && !skipReclaimForTest && _mayYield(page.id, chosen) && _namedCopyOf(chosen, key);
+    if (chosen != null && _key(chosen) != key && _choiceHeld(page.id) && !yields) {
       // Another file was chosen for this id (see [adoptUnlistedPageFile]):
       // this one is a duplicate, never merged into the page.
       _known.remove(key);
@@ -15295,6 +15477,62 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     return conflictCopyOriginalNames(_folderName(copyPath)).any((n) => _key('$dir${Platform.pathSeparator}$n') == originalKey);
   }
 
+  // The check of a conflict copy [path] of page [copy].id whose original is
+  // [originalPath], when the page is shown from a file that gives way to that
+  // original ([_mayYield]) and the original is not registered yet. Null: not
+  // this case. Otherwise the answer of the check:
+  // - the check of the shown file E itself: nothing is merged or listed (false,
+  //   so the closed path keeps the page at E and applies E's change), and the
+  //   original is looked at, which gives the page back to it;
+  // - the check of another copy C: C is listed with a typed entry for the page,
+  //   and the original is looked at. Nothing is written.
+  bool? _checkOfYieldingCopy(String loc, String key, String path, String text, NotedPage copy, String originalPath) {
+    final id = copy.id;
+    if (skipReclaimForTest || _disposed || _current?.page.id == id) return null;
+    final ok = _key(originalPath);
+    if (_pathId[ok] == id) return null;
+    final regKey = _registeredKeyOf(id);
+    if (regKey == null || _loc[id] != loc) return null;
+    if (regKey == key) {
+      if (!_mayYield(id, path) || !_namedCopyOf(path, ok)) return null;
+      _spawnOutside(() => unawaited(checkFile(originalPath)));
+      return false;
+    }
+    final String e;
+    try {
+      e = _storeOf(loc).pathFor(id);
+    } on NotebookException {
+      return null;
+    }
+    if (_key(e) != regKey || !_mayYield(id, e) || !_namedCopyOf(e, ok)) return null;
+    _known.remove(key);
+    _knownUnreadable(
+      loc,
+      key,
+      path,
+      'duplicate page id $id',
+      pending: _siblingPending(path, originalPath, text.hashCode, id),
+    );
+    _spawnOutside(() => unawaited(checkFile(originalPath)));
+    return true;
+  }
+
+  // The typed state of a conflict copy that waits for its page's original to be
+  // the page's file (0208's duplicate kind, with its triggers).
+  PendingReconcile _siblingPending(String copyPath, String originalPath, int copyHash, String id) => PendingReconcile(
+    kind: PendingKind.duplicate,
+    cause: PendingCause.none,
+    reason: 'conflict copy; not merged yet',
+    ownedCopy: copyPath,
+    triggers: const {RetryOn.duplicateResolved, RetryOn.originalChanged, RetryOn.folderCheck},
+    originalPath: originalPath,
+    lastError: 'duplicate',
+    attemptSeq: ++_mergeAttemptSeq,
+    originalStamp: _stampOf(originalPath),
+    copyHash: copyHash,
+    pageId: id,
+  );
+
   // Asks for the files [copyPath] is named as a copy of that are not
   // downloaded.
   void _askDatalessOriginals(String copyPath) {
@@ -15323,6 +15561,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     } on PageFormatException {
       return false;
     }
+    // A copy listed as waiting for its page's original while a delete of the page
+    // can still be undone: neither registered nor merged now; the row and entry
+    // stay, and the folder check retries them after the hold.
+    if (_deleteHolds(copy.id) && _pending[key]?.pageId == copy.id) {
+      _known.remove(key);
+      return true;
+    }
     // Named as a copy of a file that is there but not downloaded, at any end of
     // its chain of copies: that file is the original (R5.5), so this is a copy
     // that waits for it, not a page, and not merged through the stub's name. The
@@ -15340,7 +15585,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         _askDatalessOriginals(path);
         return false;
       }
-      final original = await PageStore.findConflictOriginal(path, copy, preferred: _adoptedFiles[copy.id]);
+      final original = await PageStore.findConflictOriginal(path, copy, preferred: _preferredOf(copy.id));
       if (original == null || _disposed) return false;
       return _mergeOwnCopy(loc, copy.id, path, original);
     }
@@ -15349,8 +15594,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       _knownUnreadable(loc, key, path, PageStore.copyOfDatalessReason, pending: _datalessOriginalPending(path, null, text.hashCode));
       return true;
     }
-    var originalPath = await PageStore.findConflictOriginal(path, copy, preferred: _adoptedFiles[copy.id]);
+    var originalPath = await PageStore.findConflictOriginal(path, copy, preferred: _preferredOf(copy.id));
     if (originalPath == null) return false;
+    final yielded = _checkOfYieldingCopy(loc, key, path, text, copy, originalPath);
+    if (yielded != null) return yielded;
     // The file it copies is listed as a duplicate (another file with its id
     // was chosen): merging would land in a file the copy is not of. It is left
     // for later.
@@ -15415,7 +15662,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           } on PageFormatException catch (e) {
             throw _CopyBad(e.message);
           }
-          originalPath = await PageStore.findConflictOriginal(path, copy, preferred: _adoptedFiles[copy.id]);
+          originalPath = await PageStore.findConflictOriginal(path, copy, preferred: _preferredOf(copy.id));
           if (originalPath == null) throw const FormatException('its page file is gone');
         }
       }
@@ -15442,6 +15689,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // What retries it follows from the type of the failure, never from its words.
       final p = _classify(e, path, originalPath, attemptSeq, copyHash);
       _knownUnreadable(loc, key, path, p.reason, pending: p);
+    }
+    return true;
+  }
+
+  // Whether two page headers hold the same fields, in order (PageMeta has no
+  // equality): id, parent, title, order, format, AI access, background and any
+  // field Noted doesn't know.
+  static bool _sameHeader(PageMeta a, PageMeta b) {
+    final x = a.fields.entries, y = b.fields.entries;
+    if (x.length != y.length) return false;
+    for (var i = 0; i < x.length; i++) {
+      if (x[i].$1 != y[i].$1 || x[i].$2.text != y[i].$2.text) return false;
     }
     return true;
   }
@@ -15602,19 +15861,45 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // something (a failure here is not a passing one).
       final dropped = verifyConflictCopyMerge(readPage(out), original, copy, topOfChain: top);
       if (dropped != null) return (open: false, failure: dropped);
-      // Make the store write to the file the original was read from.
-      if (_key(st.pathFor(id)) != _key(originalPath)) {
-        await _scan(st);
-        await _promoteReleased();
-      }
       // Replace the original only if it still holds exactly what the merge
       // read, checked at the moment of replacing (0128); if not, merge again.
+      // Published and read back at the original's own path: the store's file
+      // for the page may be another file of the id.
       await syncHook?.call('original-read', originalPath);
-      if (!await _writeIfUnchanged(loc, merged, text)) throw const _SourceChanged();
-      final back = await st.readText(id);
+      final w = await _writeIfUnchangedFull(loc, merged, text, atPath: originalPath);
+      if (!w.landed) throw const _SourceChanged();
+      // A read-back that is missing or can't be read is transient (0208).
+      final String back;
+      switch (await _read(originalPath)) {
+        case final StoredBytes b:
+          back = b.text;
+        case StoredNotDownloaded():
+          throw StorageBusy(StorageBusyReason.dataless, [originalPath]);
+        case StoredMissing():
+          throw PathNotFoundException(originalPath, const OSError('No such file or directory', 2));
+        case StoredFailed(:final error):
+          throw error;
+      }
       if (back != out) throw _readBackDiffers(back, id);
       final failure = verifyConflictCopyMerge(readPage(back), original, copy, topOfChain: top);
-      if (_loc[id] != loc) {
+      if (failure == null) {
+        final ok = _key(originalPath);
+        if (_loc[id] != loc) {
+          await _applyClosed(merged, loc, ok, originalPath);
+        } else if (_pathId[ok] == id) {
+          // Registered at the original: what a save there would have recorded.
+          _known[ok] = out;
+          _recordStamp(ok, w.stamp);
+          _setConflict(id, hasConflicts(merged));
+          onPageContent?.call(loc, merged);
+          final before = _metas[id];
+          if (before == null || !_sameHeader(before, merged.meta)) {
+            _metas[id] = merged.meta;
+            _touch(loc);
+            _rebuildTree();
+          }
+        }
+      } else if (_loc[id] != loc) {
         await _applyClosed(merged, loc, _key(originalPath), originalPath);
       }
       return (open: false, failure: failure);
@@ -15766,7 +16051,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       return false;
     }
     final chosen = _adoptedFiles[id];
-    return !_choiceHeld(id) || (chosen != null && _key(chosen) == _key(originalPath));
+    // An automatic promotion of the copy is no choice: it gives way to the original.
+    return !_choiceHeld(id) ||
+        (chosen != null && _key(chosen) == _key(originalPath)) ||
+        (!skipReclaimForTest && _mayYield(id, copyPath));
   }
 
   Future<bool> _mergeOwnCopyJob(String loc, String id, String copyPath, String originalPath) async {
@@ -15786,9 +16074,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       _pathId[originalKey] = id;
       _known.remove(originalKey);
       _known.remove(copyKey);
-      if (_adoptedFiles[id] case final a? when _key(a) == copyKey) _adoptedFiles[id] = originalPath;
+      _moveChoiceToOriginal(id, copyKey, originalPath);
+      _pinned[id] = originalPath;
       if (!_disposed) _dropUnreadable(loc, originalPath);
       return true;
+    }
+  }
+
+  // The open page's file moved from the copy [copyKey] to its original: a choice
+  // of the copy moves with it, except an automatic promotion, which ends (step
+  // P, as when the original arrives for a closed page).
+  void _moveChoiceToOriginal(String id, String copyKey, String originalPath) {
+    if (_adoptedFiles[id] case final a? when _key(a) == copyKey) {
+      if (_autoPromoted[id] case final p? when _key(p) == copyKey && !skipReclaimForTest) {
+        _adoptedFiles.remove(id);
+        _autoPromoted.remove(id);
+        _goneChosen.remove(id);
+      } else {
+        _adoptedFiles[id] = originalPath;
+      }
     }
   }
 
@@ -15909,7 +16213,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       _known.remove(copyKey);
       _fileStamps.remove(copyKey);
       _dropUnreadable(loc, originalPath, rebuild: false);
-      if (_adoptedFiles[id] case final a? when _key(a) == copyKey) _adoptedFiles[id] = originalPath;
+      _moveChoiceToOriginal(id, copyKey, originalPath);
+      _pinned[id] = originalPath;
+      _listSiblings(loc, id, originalKey, originalPath);
       ownCopyRepointHookForTest?.call(originalPath);
       var applied = true;
       if (identical(c.page, snapshot)) {
@@ -15963,6 +16269,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   /// its choice.
   String? _fileGone(String loc, String key, String path) {
     _known.remove(key);
+    for (final e in _pinned.entries.toList()) {
+      if (_key(e.value) != key || _owned(e.key)) continue;
+      _pinned.remove(e.key);
+      if (_adoptedFiles[e.key] == null) {
+        try {
+          _storeOf(loc).unadopt(e.key);
+        } on NotebookException {
+          // Nothing to tell.
+        }
+      }
+    }
     final id = _pathId.remove(key);
     if (id == null) {
       _dropUnreadable(loc, path);
@@ -16127,6 +16444,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           continue;
         }
         _adoptedFiles[id] = u.path;
+        if (conflictCopyOriginalNames(_folderName(u.path)).isNotEmpty) {
+          _autoPromoted[id] = u.path;
+        } else {
+          _autoPromoted.remove(id);
+        }
         await _applyClosed(page, loc, _key(u.path), u.path);
         return;
       }
@@ -16212,6 +16534,118 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (removed && rebuild) _rebuildTree();
   }
 
+  // The page [id], registered at another file E, is given back to its original
+  // [path] (E1, the re-point R): E is named as a conflict copy of [path], gives
+  // way ([_mayYield]), and nothing owns the page. Synchronous and writing
+  // nothing: the registration, the store and E's row change together. False,
+  // with nothing changed, when any guard fails (the original is then listed as
+  // a duplicate, as before).
+  bool _reclaimOriginal(String loc, String id, String key, String path, List<MapEntry<String, String>> elsewhere) {
+    if (skipReclaimForTest || _disposed || elsewhere.isEmpty) return false;
+    final PageStore st;
+    try {
+      st = _storeOf(loc);
+    } on NotebookException {
+      return false;
+    }
+    if (_owned(id) || _pendingSave?.id == id || _declaresPage(id)) return false;
+    if (_loc[id] != loc || loc != _locationOf(path) || _heldAt(loc)) return false;
+    // Every entry must pass: the file the page is shown from (E), which gives
+    // way, and any other file the page id is still mapped to, which must be a
+    // listed copy of [path]. Nothing changes until all pass.
+    String? e;
+    final others = <String, String>{}; // key -> path of a listed copy
+    for (final entry in elsewhere) {
+      final ek = entry.key;
+      if (_key(st.pathFor(id)) == ek) {
+        e = st.pathFor(id);
+      } else if (_adoptedFiles[id] case final a? when _key(a) == ek) {
+        e = a;
+      } else {
+        final row = _rowsAt(loc).where((u) => _key(u.path) == ek).firstOrNull;
+        if (row == null || !_namedCopyOf(row.path, key)) return false;
+        others[ek] = row.path;
+      }
+    }
+    if (e == null || !_mayYield(id, e) || !_namedCopyOf(e, key)) return false;
+    final ek = _key(e);
+    // Each file is no longer the page's.
+    for (final k in [ek, ...others.keys]) {
+      _pathId.remove(k);
+      _known.remove(k);
+      _fileStamps.remove(k);
+    }
+    if (_adoptedFiles[id] case final a? when _key(a) == ek) _adoptedFiles.remove(id);
+    if (_autoPromoted[id] case final a? when _key(a) == ek) _autoPromoted.remove(id);
+    if (_goneChosen[id] case final a? when _key(a) == ek) _goneChosen.remove(id);
+    st.adopt(id, path);
+    _pinned[id] = path;
+    for (final p in [e, ...others.values]) {
+      if (!_rowsAt(loc).any((u) => _key(u.path) == _key(p))) {
+        _setRowsAt(loc, [..._rowsAt(loc), UnreadablePage(p, 'duplicate page id $id')]);
+      }
+    }
+    return true;
+  }
+
+  List<UnreadablePage> _rowsAt(String loc) =>
+      loc == _standalone ? _unreadable : (_folders[loc]?.unreadable ?? _binders[loc]?.unreadable ?? const <UnreadablePage>[]);
+
+  void _setRowsAt(String loc, List<UnreadablePage> rows) {
+    if (loc == _standalone) {
+      _unreadable = rows;
+    } else if (_folders[loc] case final f?) {
+      f.unreadable = rows;
+    } else if (_binders[loc] case final b?) {
+      b.unreadable = rows;
+    }
+  }
+
+  // B2: the page [id] is registered at [path] (O) in [loc]. Its listed copies
+  // (conflict-copy names of [path]) that sit as plain or typed duplicates are
+  // retyped as waiting for [path], and the duplicate-resolved trigger runs.
+  // Only the typed state changes: a row keeps its `duplicate page id` text, and
+  // another 0208 state (dataless, still downloading, permanent) is left alone.
+  // In a pull-only place the rows stay plain (G3) and nothing is retried.
+  void _listSiblings(String loc, String id, String key, String path) {
+    if (skipReclaimForTest || _disposed) return;
+    final plain = 'duplicate page id $id';
+    var typed = false;
+    for (final u in _rowsAt(loc)) {
+      if (_key(u.path) == key || !_namedCopyOf(u.path, key)) continue;
+      final k = _key(u.path);
+      final prev = _pending[k];
+      if (prev != null && prev.own) continue;
+      if (u.reason != plain && prev?.kind != PendingKind.duplicate) continue;
+      if (_pullOnly(loc)) {
+        if (prev?.kind == PendingKind.duplicate) _pending.remove(k);
+        continue;
+      }
+      _pending[k] = _siblingPending(u.path, path, prev?.copyHash ?? 0, id).after(prev, failedSeq: ++_mergeAttemptSeq);
+      typed = true;
+    }
+    if (typed && !_deleteHolds(id)) _fireDuplicateResolved(path);
+  }
+
+  // Runs the pending copies that wait on the duplicate of [originalPath] being
+  // resolved. Not awaited here: a check job never waits on another check (0200).
+  void _fireDuplicateResolved(String originalPath) {
+    final ok = _key(originalPath);
+    final paths = [
+      for (final e in _listedPending())
+        if (e.value.triggers.contains(RetryOn.duplicateResolved) &&
+            e.value.originalPath != null &&
+            _key(e.value.originalPath!) == ok &&
+            !_pendingHeld(e.value))
+          e.value.ownedCopy,
+    ];
+    if (paths.isEmpty) return;
+    _spawnOutside(() => unawaited(_recheckPaths(paths)));
+  }
+
+  // A typed copy of a page a delete holds (Undo can still reach it): not retried.
+  bool _pendingHeld(PendingReconcile p) => p.pageId != null && _deleteHolds(p.pageId!);
+
   /// A page that isn't open: take its header (and conflict state) from the
   /// file.
   Future<void> _applyClosed(NotedPage page, String loc, String key, String path) async {
@@ -16219,8 +16653,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // This file holds page [id] now: it can't stay the chosen file of another
     // page (unless that page is open or busy), whose duplicate is promoted.
     await _releaseOthersAt(key, id);
-    final elsewhere = _pathId.entries.where((e) => e.value == id && e.key != key);
-    if (elsewhere.isNotEmpty) {
+    final elsewhere = _pathId.entries.where((e) => e.value == id && e.key != key).toList();
+    if (elsewhere.isNotEmpty && !_reclaimOriginal(loc, id, key, path, elsewhere)) {
+      // A copy of this file that checks as a listed duplicate in a place that is
+      // locked keeps its typed state: nothing is replaced by an untyped row.
+      if (_isLocked(loc) && (_pending[key]?.kind == PendingKind.duplicate || _pending[key]?.pageId != null)) {
+        _known.remove(key);
+        return;
+      }
       // Two files claim the page id; keep the first and list this one.
       _known.remove(key);
       _knownUnreadable(loc, key, path, 'duplicate page id $id');
@@ -16236,6 +16676,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     _pathId[key] = id;
     _metas[id] = page.meta;
     _loc[id] = loc;
+    _listSiblings(loc, id, key, path);
     if (_isStandaloneLoc(loc) || _binders[loc]?.store != null) {
       final st = _storeOf(loc);
       // Make the store find files whose names aren't the page id.
@@ -17139,10 +17580,54 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     return _inFlight('check queue', () => job);
   }
 
+  // E3, the backstop of the folder check: a page shown from a file named as a
+  // conflict copy that gives way ([_mayYield]) whose original is there and holds
+  // the page, but was not seen: the original is asked for if it is not
+  // downloaded, and otherwise checked afresh, which gives the page back to it
+  // (E1). Not for an owned page, nor in a held binder.
+  Future<void> _reconcileSelections() async {
+    if (skipReclaimForTest) return;
+    for (final id in _loc.keys.toList()) {
+      if (_disposed) return;
+      final loc = _loc[id];
+      if (loc == null || _heldAt(loc) || _owned(id)) continue;
+      final String e;
+      try {
+        e = _adoptedFiles[id] ?? _storeOf(loc).pathFor(id);
+      } on NotebookException {
+        continue;
+      }
+      if (!_mayYield(id, e)) continue;
+      final names = conflictCopyOriginalNames(_folderName(e));
+      if (names.isEmpty) continue;
+      final dir = File(e).parent.path;
+      _askDatalessOriginals(e);
+      for (final n in names) {
+        final o = '$dir${Platform.pathSeparator}$n';
+        if (_pathId[_key(e)] != id || _owned(id)) break;
+        if (isDataless(o)) continue;
+        try {
+          if (await _readUnderFolderLock(File(o).parent, () => _read(o)) case StoredBytes(:final text)) {
+            if (readPage(text).id != id) continue;
+          } else {
+            continue;
+          }
+        } on Object {
+          continue;
+        }
+        _known.remove(_key(o));
+        _fileStamps.remove(_key(o));
+        await _checkFile(o);
+      }
+    }
+  }
+
   Future<void> _checkFolders() => _inFlight('checkFolders', () => _checkFoldersInner());
 
   Future<void> _checkFoldersInner() async {
     await _recheckBlocked();
+    if (_disposed) return;
+    await _reconcileSelections();
     if (_disposed) return;
     await _recheckTransientCopies();
     if (_disposed) return;

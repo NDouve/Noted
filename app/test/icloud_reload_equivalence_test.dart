@@ -294,6 +294,10 @@ class _Sim {
   _Sim(this.seed) : rnd = Random(seed * 7919 + 13) {
     killKind = _killKinds[(seed - 1) % _killKinds.length];
     killNth = 1 + rnd.nextInt(3);
+    // A seed's kill is the Nth hit of its kind, and which step that falls in
+    // depends on timing (a save's debounce); this pins N to replay a run
+    // whose kill fell in a later step than the seed's usual one.
+    killNth = int.tryParse(Platform.environment['NOTED_RELOAD_KILL_NTH'] ?? '') ?? killNth;
   }
 
   final int seed;
@@ -1257,6 +1261,12 @@ class _Sim {
         await appEditOwn();
       case 'appTickOwn':
         await appTickOwn();
+      case 'appCopiesOnly':
+        await appCopiesOnly();
+      case 'appPromoteCopy':
+        await appPromoteCopy();
+      case 'daemonSameIdOrdinary':
+        await daemonSameIdOrdinary();
     }
     await pause();
   }
@@ -2064,7 +2074,10 @@ class _Sim {
 
   String? ownCopyId; // the page shown from its copy-named file
   String? ownCopyA; // the marker only the original holds
-  String get _ownCopyPath => '$drivePath/$ownCopyId-NOTED-MCP-0123456789abcdef.canvas';
+  String? ownCopyShown; // the copy-named file the page is shown from
+  String? sameIdA; // an ordinary file with the page's id (daemonSameIdOrdinary)
+  String? sameIdAText;
+  String get _ownCopyPath => ownCopyShown ?? '$drivePath/$ownCopyId-NOTED-MCP-0123456789abcdef.canvas';
 
   bool _onScreen(String marker) => nb.current!.page.nodes.any((n) => n is BoxRecord && n.snapshotText == marker);
 
@@ -2080,9 +2093,79 @@ class _Sim {
     await nb.flush();
     claim(m, 'an app edit of $id');
     ownCopyId = id;
+    ownCopyShown = '$drivePath/$id-NOTED-MCP-0123456789abcdef.canvas';
     await quit();
     retrySync(() => File('$drivePath/$id.canvas').renameSync(_ownCopyPath));
     await launch();
+  }
+
+  /// A new page whose own file is away at the launch: it holds a box, its file is
+  /// renamed to an iCloud copy's name and another copy (another box) is written,
+  /// and the app launches. Nothing is named `<id>.canvas`, so the page is shown
+  /// from one of the copy-named files and the other is listed as its duplicate.
+  Future<void> appCopiesOnly() async {
+    await nb.flush();
+    final id = await nb.createPage();
+    pageIds.add(id);
+    final m = marker();
+    nb.current!.insertBox(box(m));
+    await nb.flush();
+    claim(m, 'an app edit of $id');
+    ownCopyId = id;
+    final text = readText(File('$drivePath/$id.canvas'));
+    if (text == null) throw StateError('seed $seed: the file of $id is not there');
+    await quit();
+    final shown = '$drivePath/$id-icloud-c0ffee01.canvas';
+    final other = '$drivePath/$id-recovered-c0ffee02.canvas';
+    final m2 = marker();
+    retrySync(() => File('$drivePath/$id.canvas').renameSync(shown));
+    daemonWrite(File(other), writePage(readPage(text).insertNode(box(m2))));
+    claim(m2, 'a box only the recovered copy of $id holds');
+    await launch();
+    final at = nb.pageFileForTest(id);
+    if (at == null || !{_norm(shown), _norm(other)}.contains(_norm(at))) {
+      throw StateError('seed $seed: page $id is not shown from a copy-named file: $at');
+    }
+    ownCopyShown = at;
+  }
+
+  /// A third copy-shaped file, as the shown one, is chosen for the page and then
+  /// deleted from outside: after two folder checks the page is shown again from
+  /// one of the two listed copies, chosen by the app (an automatic promotion).
+  Future<void> appPromoteCopy() async {
+    final id = ownCopyId;
+    final shown = ownCopyShown;
+    if (id == null || shown == null) return;
+    final text = readText(File(shown));
+    if (text == null) throw StateError('seed $seed: the copy-named file of $id is not there');
+    final third = '$drivePath/$id-icloud-c0ffee03.canvas';
+    daemonWrite(File(third), text);
+    await nb.adoptUnlistedPageFile(third, id);
+    retrySync(() => File(third).deleteSync());
+    await nb.filesChanged([third]); // seen missing once; a folder check confirms it
+    await nb.checkFolders();
+    await nb.checkFolders();
+    final at = nb.pageFileForTest(id);
+    if (at == null || _norm(at) == _norm(third) || conflictCopyOriginalNames(_base(at)).isEmpty) {
+      throw StateError('seed $seed: page $id was not promoted to a copy-named file: $at');
+    }
+    ownCopyShown = at;
+  }
+
+  /// An ordinary file with the page's id (a name that is not the page's own and
+  /// not a copy's) arrives after the launch, with the original's bytes of the
+  /// moment, and is looked at: it is listed as a duplicate.
+  Future<void> daemonSameIdOrdinary() async {
+    final id = ownCopyId;
+    final shown = ownCopyShown;
+    if (id == null || shown == null) return;
+    final text = readText(File(shown));
+    if (text == null) throw StateError('seed $seed: the copy-named file of $id is not there');
+    final a = '$drivePath/dup$id.canvas';
+    daemonWrite(File(a), text);
+    sameIdA = a;
+    sameIdAText = text;
+    await nb.filesChanged([a]);
   }
 
   /// The page renamed by [appOwnCopy] is opened (a step of its own: what follows
@@ -2639,9 +2722,19 @@ class _Sim {
         'the live notebook lists\n  ${live.join('\n  ')}\nbut a reload lists\n  ${reloaded.join('\n  ')}\nfiles: ${before.join(' ')}',
       );
     }
+    // A reload with an ordinary same-id file picks by listing order (a known gap of
+    // the design 2026-12-02-01, 0137/0150): when it registered that file, its rows
+    // and the page's content are the file's. Nothing may be lost, and the file is
+    // untouched. Only the original's own duplicate row of that page is excused.
+    final reloadedA = sameIdA != null &&
+        ownCopyId != null &&
+        _norm(nb.pageFileForTest(ownCopyId!) ?? '') == _norm(sameIdA!);
+    if (sameIdA != null && File(sameIdA!).existsSync() && readText(File(sameIdA!)) != sameIdAText) {
+      problems.add('the ordinary same-id file ${_base(sameIdA!)} was changed');
+    }
     final hidden = [
       for (final r in reloaded)
-        if (r.startsWith('unreadable ') && !live.contains(r)) r,
+        if (r.startsWith('unreadable ') && !live.contains(r) && !(reloadedA && r == 'unreadable $ownCopyId.canvas duplicate page id $ownCopyId')) r,
     ];
     if (hidden.isNotEmpty) {
       problems.add(
@@ -2679,7 +2772,7 @@ class _Sim {
                 onlyInReload: {for (final k in b.difference(a)) k: texts[k] ?? ''},
                 copySnapshots: copySnapshots,
               );
-        if (a != null && !same && notExcused != null) {
+        if (a != null && !same && notExcused != null && !(reloadedA && id == ownCopyId)) {
           problems.add(
             'page $id: live ${a.length} boxes, reload ${b.length}; only in the reload: ${[for (final k in b.difference(a)) '$k ${texts[k]}']}; '
             'not excused: $notExcused; pending at the live capture: $pendingAtLive; '
@@ -3670,6 +3763,40 @@ void main() {
         timeout: const Timeout(Duration(minutes: 4)),
       );
     }
+
+    // Design 2026-12-02-01: the page is shown from a copy-named file (its own
+    // file was away at the launch), and its original comes back. Live ends as a
+    // reload does: the original is the page and the copies are merged into it.
+    // The plans: closed; open; closed with an ordinary same-id file (a reload
+    // picks by listing order: the known gap); an automatic promotion first,
+    // closed and open.
+    const copyPlans = <String, List<String>>{
+      'closed': ['appCopiesOnly', 'daemonOwnOriginal', 'appCheck'],
+      'open': ['appCopiesOnly', 'appOpenOwn', 'daemonOwnOriginal', 'appTickOwn', 'appCheck'],
+      'closed, with an ordinary same-id file': ['appCopiesOnly', 'daemonSameIdOrdinary', 'daemonOwnOriginal', 'appCheck'],
+      'closed, after an automatic promotion': ['appCopiesOnly', 'appPromoteCopy', 'daemonOwnOriginal', 'appCheck'],
+      'open, after an automatic promotion': ['appCopiesOnly', 'appPromoteCopy', 'appOpenOwn', 'daemonOwnOriginal', 'appTickOwn', 'appCheck'],
+    };
+    for (final seed in seeds.isEmpty ? const <int>[] : const [38, 27]) {
+      for (final e in copyPlans.entries) {
+        test(
+          'seed $seed, a page shown from copies when its original arrives, ${e.key} (design 2026-12-02-01)',
+          () => _sequence(seed, setUp: (s) => s.killKind = 'none', plan: e.value),
+          timeout: const Timeout(Duration(minutes: 4)),
+        );
+      }
+    }
+
+    // The mutation: with the give-back switched off the same plan must fail, so
+    // the plans above test the change.
+    test('the closed plan fails with the give-back switched off', () async {
+      Notebook.skipReclaimForTest = true;
+      addTearDown(() => Notebook.skipReclaimForTest = false);
+      await expectLater(
+        _sequence(38, setUp: (s) => s.killKind = 'none', plan: copyPlans['closed']!),
+        throwsA(anything),
+      );
+    }, timeout: const Timeout(Duration(minutes: 4)));
 
     test('every kill point was reached by some seed', () {
       if (_ranSeeds.length < _fixedSeeds) return; // a single seed was asked for
