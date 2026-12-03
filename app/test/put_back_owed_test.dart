@@ -352,6 +352,26 @@ void main() {
       expect({for (final f in trashFiles()) f.path: f.readAsBytesSync()}, before);
       expect(Directory('${pages.path}/${assetsFolderName(a)}').existsSync(), isFalse, reason: 'no orphan folder');
     });
+
+    test('an empty set-aside is not "done": it is pruned, never put back as an empty folder', () async {
+      final (nb, a, _) = await world();
+      final text = pageText(a);
+      await nb.delete(a);
+      for (final f in trashFiles()) {
+        f.deleteSync(); // nothing is left in the set-aside
+      }
+      File('${pages.path}/$a.canvas').writeAsStringSync(text);
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      await again.checkFolders();
+      await quiet();
+      expect(trashFiles(), isEmpty);
+      expect(trashDir().listSync(recursive: true), isEmpty, reason: 'the empty folders went');
+      expect(Directory('${pages.path}/${assetsFolderName(a)}').existsSync(), isFalse, reason: 'no empty <id>.assets');
+      expect(again.assetsSeenForTest, isEmpty);
+    });
   });
 
   group('5. an unavailable drive', () {
@@ -417,6 +437,11 @@ void main() {
       nb.dispose();
       opened.remove(nb);
       notices.clear();
+      var moves = 0; // the end state is found before any move is tried
+      registerCoordinator(root.path, _Refuser((w) {
+        if (w.intents.any((i) => i.kind == CoordinationKind.move && i.path.contains('deleted-attachments'))) moves++;
+        return false;
+      }));
       final again = make();
       await again.load();
       await again.checkFolders();
@@ -425,6 +450,7 @@ void main() {
       expect(trashFiles(), hasLength(2));
       expect(live(a, 1).readAsBytesSync(), bytesOf(1));
       expect(again.assetsSeenForTest.values, [PutBackEnd.done]);
+      expect(moves, 0, reason: 'a folder at its end state is not moved');
     });
   });
 

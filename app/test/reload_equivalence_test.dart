@@ -361,7 +361,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_running_lock.dart' show WaitingForLockApp;
 import 'package:noted/src/device_storage.dart';
-import 'package:noted/src/attachment_copy.dart' show attachmentAfterHashHook, attachmentAfterPublishHook, attachmentBeforeCreateHook, damagedCopyName;
+import 'package:noted/src/attachment_copy.dart' show attachmentAfterHashHook, attachmentAfterPublishHook, attachmentBeforeCreateHook, damagedCopyName, PutBackEnd;
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/open_files.dart';
 import 'package:noted/src/recovery_store.dart';
@@ -3217,6 +3217,19 @@ class _Run {
       variant = seed.isEven ? 'dupChanged' : 'bGone';
       _forced = true;
     }
+    // B7/B8: some plain Undos of a bare single page are ones whose page has attachments (a
+    // generator of its own, drawn only here).
+    String? assetsVariant;
+    if (variant == 'undo' && gone.length == 1 && m.assetText == null && m.files.isEmpty && m.left.isEmpty && !m.hashFile) {
+      final k = _arng.nextInt(24);
+      if (k < _assetsVariants.length) assetsVariant = _assetsVariants[k];
+    }
+    if (assetsVariant != null) {
+      trace.add('delete ${_short(id)} (1 page) in ${m.loc}: $assetsVariant');
+      _kind = 'delete:$assetsVariant';
+      await _deleteWithAssets(assetsVariant, id);
+      return;
+    }
     trace.add('delete ${_short(id)} (${gone.length} pages) in ${m.loc}: $variant');
     _kind = 'delete:$variant';
     final st = storeOf(m.loc);
@@ -3403,6 +3416,228 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     for (final p in model.values) {
       if (p.parent != null && !model.containsKey(p.parent)) p.parent = null;
     }
+  }
+
+  // ---- delete, with attachments an Undo can't put back (B7/B8, part 1) -----------
+  //
+  // A plain Undo of a bare single page is sometimes one whose page has attachments
+  // (a generator of its own, so no other choice moves). The attachments are given
+  // before the delete and removed at the end, so the model never holds them past
+  // the step. `undo` (a guard) says `<id>.assets` is beside the page the moment
+  // `undoDelete` returns. The `failUndoAssets:*` variants make the put-back fail
+  // before anything moves (every set-aside file reads as not downloaded and can't
+  // be downloaded), end the step in the way the name says, and have a fresh
+  // notebook agree.
+
+  late final Random _arng = Random(seed * 47 + 19); // which Undos have attachments, and how they fail (_opDelete)
+
+  static const _assetsVariants = [
+    'undo',
+    'failUndoAssets:quit',
+    'failUndoAssets:kill',
+    'failUndoAssets:copyKept',
+    'failUndoAssets:inPlaceSession',
+    'failUndoAssets:inPlaceQuit',
+    'failUndoAssets:readRefused',
+    'failUndoAssets:sourceLocked',
+  ];
+
+  Directory get _trash => Directory('${root.path}${sep}app${sep}deleted-attachments');
+
+  List<File> _trashFiles() => _trash.existsSync() ? _trash.listSync(recursive: true).whereType<File>().toList() : [];
+
+  List<Directory> _asideFolders(String loc, String id) => [
+    for (final e in dirs[loc]!.listSync())
+      if (e is Directory && RegExp('^${RegExp.escape(id)}\\.deleted-[0-9a-f]{12}\\.assets\$').hasMatch(e.path.split(RegExp(r'[\\/]')).last)) e,
+  ];
+
+  // Every file under [folders] reads as not downloaded, and can't be downloaded: a
+  // put-back moves nothing. [unlock] ends it with no file changed.
+  void _lockFiles(Iterable<File> files) {
+    final stamps = {for (final f in files) ?fileStamp(f.path)};
+    Notebook.placeholderMarksForTest = stamps;
+    Notebook.unhydratableForTest = stamps;
+  }
+
+  void _unlockFiles() {
+    Notebook.placeholderMarksForTest = {};
+    Notebook.unhydratableForTest = {};
+  }
+
+  Future<void> _removeAssets(String loc, String id) async {
+    final assets = Directory(_assetsPath(id, loc));
+    if (assets.existsSync()) await _busyRetry(() async => assets.deleteSync(recursive: true));
+    for (final d in _asideFolders(loc, id)) {
+      await _busyRetry(() async => d.deleteSync(recursive: true));
+    }
+    if (_trash.existsSync()) await _busyRetry(() async => _trash.deleteSync(recursive: true));
+    final m = model[id]!;
+    m.assetText = null;
+    m.hashFile = false;
+  }
+
+  /// Deletes the bare single page [id] with attachments, and ends the step as
+  /// [variant] says (one of [_assetsVariants]).
+  Future<void> _deleteWithAssets(String variant, String id) async {
+    final loc = model[id]!.loc;
+    final inPlaceSet = variant.endsWith('inPlaceSession') || variant.endsWith('inPlaceQuit');
+    _giveAssets(id, hashFile: true);
+    final text = model[id]!.assetText!;
+    void expectBack(String where) {
+      expect(File('${_assetsPath(id, loc)}${sep}a.txt').readAsStringSync(), text, reason: '$where: the attachment of ${_short(id)} is beside the page');
+      expect(File(_hashPathIn(loc, id)).readAsBytesSync(), _goodBytes, reason: '$where: the hash file of ${_short(id)}');
+    }
+
+    await nb.flush();
+    final snapshot = {id: model[id]!};
+    Notebook.forceCopyMoveForTest = inPlaceSet;
+    final DeletedPages deleted;
+    try {
+      deleted = await nb.delete(id);
+    } finally {
+      Notebook.forceCopyMoveForTest = false;
+    }
+    model.remove(id);
+    final aside = inPlaceSet ? _asideFolders(loc, id) : <Directory>[];
+    final held = inPlaceSet ? [for (final d in aside) ...d.listSync(recursive: true).whereType<File>()] : _trashFiles();
+    expect(held, isNotEmpty, reason: 'the attachments were set aside');
+    final before = {for (final f in held) f.path: f.readAsBytesSync()};
+    Future<void> undoFails() async {
+      Object? error;
+      try {
+        await nb.undoDelete(deleted);
+      } on Object catch (e) {
+        error = e;
+      }
+      expect(error, isA<NotebookException>(), reason: 'the attachments could not be put back: $error');
+      expect(File('${dirs[loc]!.path}$sep$id.canvas').existsSync(), isTrue, reason: 'the page is back');
+    }
+
+    try {
+      switch (variant) {
+        case 'undo':
+          await nb.undoDelete(deleted);
+          model.addAll(snapshot);
+          expectBack('undo, before any check');
+        case 'failUndoAssets:quit':
+          storeOf(loc).failNew.add(id);
+          _lockFiles(held);
+          Object? error;
+          try {
+            await nb.undoDelete(deleted);
+          } on Object catch (e) {
+            error = e;
+          }
+          storeOf(loc).failNew.clear();
+          expect(error, isA<PagesNotRestoredException>(), reason: 'the page is held: $error');
+          expect(await nb.prepareToExit(), isTrue);
+          _unlockFiles();
+          model.addAll(snapshot);
+          await _verifyFresh('after quitting with the page and its attachments held (seed $seed)');
+          expectBack('a fresh notebook, after quit');
+          expect(_trashFiles(), isEmpty);
+          final copies = dirs[loc]!.listSync().whereType<File>().where((f) => f.path.contains('-undo-')).toList();
+          expect(copies, hasLength(1));
+          copies.single.renameSync(_pathOf(id));
+          final kind = _kind;
+          await _opRestart();
+          _kind = kind;
+        case 'failUndoAssets:kill':
+          _lockFiles(held);
+          await undoFails();
+          _unlockFiles();
+          model.addAll(snapshot);
+          _drop(); // no quit: the notebook is gone
+          nb = _make();
+          _spare.add(nb);
+          await nb.load();
+          expectBack('a fresh notebook, after a kill');
+          expect(_trashFiles(), isEmpty);
+        case 'failUndoAssets:copyKept':
+          Notebook.forcePutBackCannotRenameForTest = true;
+          try {
+            await undoFails();
+          } finally {
+            Notebook.forcePutBackCannotRenameForTest = false;
+          }
+          model.addAll(snapshot);
+          expectBack('copied and kept');
+          expect({for (final f in _trashFiles()) f.path: f.readAsBytesSync()}, before, reason: 'the duplicates stay, byte-identical');
+          await _verifyFresh('after a copied put-back (seed $seed)');
+          _drop();
+          nb = _make();
+          _spare.add(nb);
+          await nb.load();
+          await nb.checkFolders();
+          expectBack('a second launch');
+          expect({for (final f in _trashFiles()) f.path: f.readAsBytesSync()}, before, reason: 'a second launch changes nothing');
+        case 'failUndoAssets:inPlaceSession':
+          _lockFiles(held);
+          await undoFails();
+          _unlockFiles();
+          model.addAll(snapshot);
+          await nb.checkFolders(); // the retry of an owed in-place folder
+          expectBack('after the folder check');
+          expect(_asideFolders(loc, id), isEmpty, reason: 'the set-aside went back');
+          await _verifyFresh('after an in-place put-back in the session (seed $seed)');
+        case 'failUndoAssets:inPlaceQuit':
+          _lockFiles(held);
+          await undoFails();
+          expect(await nb.prepareToExit(), isTrue);
+          _unlockFiles();
+          model.addAll(snapshot);
+          expect(Directory(_assetsPath(id, loc)).existsSync(), isFalse, reason: 'nothing put it back at quit');
+          expect(nb.assetsOwedAtExit.map((o) => o.inPlace), [true], reason: 'the exit notice names it');
+          await _verifyFresh('after quitting with an in-place folder owed (seed $seed)');
+          expect(Directory(_assetsPath(id, loc)).existsSync(), isFalse, reason: 'a fresh notebook leaves an in-place folder alone');
+          expect({for (final d in _asideFolders(loc, id)) for (final f in d.listSync(recursive: true).whereType<File>()) f.path: f.readAsBytesSync()}, before);
+        case 'failUndoAssets:readRefused':
+          _lockFiles(held);
+          await undoFails();
+          _unlockFiles();
+          model.addAll(snapshot);
+          // The same file is already in place, and reading it is refused for now; the app
+          // restarts (the scan of the next launch looks at the folder).
+          Directory(_assetsPath(id, loc)).createSync(recursive: true);
+          final target = File(_hashPathIn(loc, id))..writeAsBytesSync(_goodBytes);
+          Notebook.placeholderMarksForTest = {?fileStamp(target.path)};
+          _drop();
+          nb = _make();
+          _spare.add(nb);
+          await nb.load();
+          expect(File('${_assetsPath(id, loc)}${sep}a.txt').existsSync(), isTrue, reason: 'the other file went back');
+          expect(nb.assetsSeenForTest, isEmpty, reason: 'a refused read is no verdict');
+          Notebook.placeholderMarksForTest = {}; // no file changed
+          await nb.checkFolders();
+          expect(nb.assetsSeenForTest.values, [PutBackEnd.done], reason: 'the next check finds the end state');
+          expectBack('after the read was allowed');
+          await _verifyFresh('after a refused read cleared (seed $seed)');
+        case 'failUndoAssets:sourceLocked':
+          _lockFiles(held);
+          await undoFails();
+          model.addAll(snapshot);
+          _drop(); // the app restarts with the files still locked
+          nb = _make();
+          _spare.add(nb);
+          await nb.load();
+          expect(File(_hashPathIn(loc, id)).existsSync(), isFalse, reason: 'locked: nothing moved');
+          _unlockFiles(); // no file changed
+          await nb.checkFolders();
+          await realIoUntil(() => File(_hashPathIn(loc, id)).existsSync(), 'the put-back');
+          expectBack('after the source unlocked');
+          expect(_trashFiles(), isEmpty);
+          await _verifyFresh('after a locked source unlocked (seed $seed)');
+        default:
+          fail('unknown variant $variant');
+      }
+    } finally {
+      _unlockFiles();
+      Notebook.forcePutBackCannotRenameForTest = false;
+    }
+    if (!model.containsKey(id)) model.addAll(snapshot);
+    await nb.flush();
+    await _removeAssets(loc, id);
+    await nb.checkFolders();
   }
 
   /// Regression (run 2026-11-09-01, R-1): a delete whose rollback has not
@@ -7901,6 +8136,26 @@ void main() {
           await run.verify('after the failed Undo', fresh: true);
         },
       );
+    }
+
+    // Run 2026-12-03-01, task 4 (B7/B8, part 1): a page with attachments whose Undo can't put
+    // them back keeps them owed. Each variant is also drawn by the sequences (a generator of
+    // its own); here each runs once on a page of the main folder and once on a binder's page.
+    for (final variant in _Run._assetsVariants) {
+      for (final loc in ['pages', 'a']) {
+        test('regression: $variant ($loc)', () async {
+          final id = run.model.entries.firstWhere((e) => e.value.loc == loc && e.value.parent == null && e.value.assetText == null).key;
+          if (run._subtree(id).length != 1) {
+            // A page with subpages is not bare: a single page of the location is used.
+            final single = run.model.entries.where((e) => e.value.loc == loc && run._subtree(e.key).length == 1);
+            if (single.isEmpty) return;
+            await run._deleteWithAssets(variant, single.first.key);
+          } else {
+            await run._deleteWithAssets(variant, id);
+          }
+          await run.verify('after $variant', fresh: true);
+        });
+      }
     }
 
     // Run 2026-11-09-01, task 1 (R-1): a kill while a delete rollback is stalled
