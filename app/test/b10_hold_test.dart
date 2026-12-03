@@ -1379,8 +1379,8 @@ void main() {
     });
 
     // A quit must not wait on a stalled promotion read: it gives up within the limit.
-    test('19c. quit: a stalled promotion read does not block the quit past its limit, and the attachments are kept', () async {
-      final w = await world(chosen: true, withA: false);
+    test('19c. set-up (ii), quit: a stalled promotion read does not block the quit past its limit, and the attachments are kept', () async {
+      final w = await world(chosen: false, withA: false);
       giveAssets(w.p, dir, files: 2);
       final x = await otherFolder('x');
       await w.nb.addStandaloneFolder(x.path);
@@ -1401,8 +1401,7 @@ void main() {
       final started = DateTime.now();
       await w.nb.discardPendingDelete().timeout(const Duration(seconds: 20));
       final took = DateTime.now().difference(started);
-      // The drain only marks B for a later confirming check now, so the stalled read is not reached;
-      // the drain is under the quit limit anyway.
+      expect(fired, isTrue, reason: 'promote-duplicate-read fired');
       expect(
         took,
         lessThan(const Duration(seconds: 5)),
@@ -1415,6 +1414,60 @@ void main() {
       expect(anywhere(), isTrue, reason: 'the attachments are kept');
       gate.complete();
       hook = null;
+    });
+
+    // A promotion whose read fails for several folder checks must not orphan the set-aside.
+    test('19e. the duplicate\'s read fails for 4+ folder checks, then succeeds: the page is listed with its attachments', () async {
+      final w = await world(chosen: true, withA: false);
+      giveAssets(w.p, dir, files: 2);
+      final x = await otherFolder('x');
+      await w.nb.addStandaloneFolder(x.path);
+      final d = await w.nb.delete(w.p);
+      final xa = '${x.path}${sep}fromsync.canvas';
+      File(xa).writeAsStringSync(w.aText);
+      await w.nb.checkFile(xa);
+      await w.nb.checkFolders();
+      var failing = true;
+      var calls = 0;
+      hook = (point, path) async {
+        if (point != 'promote-duplicate-read' || !failing) {
+          return;
+        }
+        calls++;
+        throw const FileSystemException('read fails');
+      };
+      w.nb.discardDeleted(d);
+      for (var i = 0; i < 8; i++) {
+        await w.nb.checkFolders();
+        await w.nb.checkFile(
+          '${dir.path}$sep${w.p}.canvas',
+        ); // each look retries the kept set-aside
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+      expect(
+        calls,
+        greaterThanOrEqualTo(1),
+        reason: 'the promotion was tried and failed',
+      );
+      expect(w.nb.tree[w.p], isNull);
+      bool anywhere() => root
+          .listSync(recursive: true)
+          .whereType<File>()
+          .any((f) => nameOf(f.path) == hashName(1));
+      expect(anywhere(), isTrue, reason: 'the set-aside is still there');
+      failing = false;
+      await w.nb.checkFile(xa); // the file is seen again
+      for (var i = 0; i < 6; i++) {
+        await w.nb.checkFolders();
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+      expect(w.nb.tree[w.p], isNotNull, reason: 'the page is listed');
+      // The watcher's look at the page's name in the deleted page's folder tries the kept set-aside again.
+      await w.nb.checkFile('${dir.path}$sep${w.p}.canvas');
+      await until(
+        () => asset(w.p, x).existsSync() || asset(w.p, dir).existsSync(),
+        what: 'the attachments back beside the page',
+      );
     });
 
     test('19d. adoption already running when the page is deleted: A is not registered and the delete stays held', () async {

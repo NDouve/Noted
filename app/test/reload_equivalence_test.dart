@@ -198,11 +198,9 @@
 // the sequences reach; see below); the other failures are the same as before:
 //  1: 14   2: 5    3: 24   4: 1    5: 6    6: 17   7: 24   8: 12   9: 16
 // 10: 5   11: 9   12: 22  13: 5   14: 24  16: 2   17: 1   18: 20  19: 20
-// Row 4 is broken at `Notebook._deleteIfUnchanged` (it deletes whatever file is
-// there): `move:syncAtSource` now fires its competing sync write from a seam of
-// the notebook (`move-before-source-delete`), outside the guarded delete, so
-// breaking the guard no longer removes the write; it is caught by one sequence
-// (seed 3) and the run's reach check. Row 14 re-serialises the data of a box in
+// Row 4 is broken at `Notebook._deleteIfUnchanged` (a forced delete after a `changed`
+// result): it is caught by the `delete:syncAtDelete` steps (12 of seeds 1-16, and more
+// beyond). Row 14 re-serialises the data of a box in
 // `_mergeBox`'s unchanged branch. Row 16 is broken at the Undo call sites of
 // `_hold` only (the failed-delete rollback also uses it): the pages are not
 // held when an Undo fails; caught by seeds 1 and 10 (`delete:failUndo` steps)

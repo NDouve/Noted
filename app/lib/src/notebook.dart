@@ -5895,7 +5895,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (_busy.containsKey(p)) return _Expiry.busy;
     // A file holding the page's id is listed as its duplicate, or being promoted to the
     // page, now: the page is not gone, and the attachments are kept until it is listed.
-    if (_promoting.contains(p) || (!_listedAnywhere(p) && _duplicateListed(p))) return _Expiry.kept;
+    if (_promoting.contains(p) || (!_listedAnywhere(p) && _duplicateListed(p))) return _Expiry.busy;
     if (_listedAnywhere(p)) {
       // A quit has no time for a restore (its locks and copies have no limit).
       if (deadline != null) return _Expiry.kept;
