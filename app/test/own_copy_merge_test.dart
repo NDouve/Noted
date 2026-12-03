@@ -631,12 +631,15 @@ void main() {
         isTrue,
         reason: 'nothing was retired',
       );
+      // The page is closed and shown from the copy, which gives way to its
+      // original (design 2026-12-02-01): the copy's own check merges nothing and
+      // looks at the original, which gives the page back to it; the copy is then
+      // listed as waiting for it and merged by the next retry.
       await nb.checkFile(copyPath()).timeout(within);
+      await nb.checkFile(originalPath()).timeout(within);
+      await nb.checkFolders().timeout(within);
       expect(File(copyPath()).existsSync(), isFalse);
       expect(ids(read(originalPath())), containsAll({baseBox.id, a.id, e.id}));
-      // The closed merge wrote nothing (the original held it all), so the page
-      // is still listed from the copy: it moves to the original once both
-      // files are looked at again.
       await nb.filesChanged([originalPath(), copyPath()]);
       expect(nb.pageFileForTest(id), originalPath());
       await nb.open(id);

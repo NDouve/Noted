@@ -63,6 +63,22 @@ class FlakyStore extends PageStore {
     if (failReads) throw const FileSystemException('read failed');
     return super.readText(pageId);
   }
+
+  // A closed merge publishes at the original's own path and reads it back
+  // there (not through the store): [dropSaves] says it landed and keeps nothing;
+  // [failReads] makes the file unreadable after the publish (it is gone).
+  @override
+  Future<ReplaceResult> publishAtIfUnchanged(
+    String path,
+    NotedPage page,
+    String expectedText, {
+    void Function(FileStamp?)? onPublishStamp,
+  }) async {
+    if (dropSaves) return const ReplaceResult(ReplaceOutcome.replaced);
+    final r = await super.publishAtIfUnchanged(path, page, expectedText, onPublishStamp: onPublishStamp);
+    if (failReads) File(path).deleteSync();
+    return r;
+  }
 }
 
 void main() {
@@ -307,6 +323,7 @@ void main() {
     late FlakyStore store;
     await start(make: (d) => store = FlakyStore(d));
     final (id, box) = await closedPageWithBox();
+    final before = File(pathOf(id)).readAsStringSync();
     final added = noteBox('kept');
     final path = copyPath(id, 'DESKTOP-4QK2N8L');
     await writeCopy(path, (await other.load(id)).insertNode(added));
@@ -316,6 +333,7 @@ void main() {
     expect(nb.unreadable.map((u) => u.path), [path]);
 
     store.failReads = false;
+    File(pathOf(id)).writeAsStringSync(before); // the sync client puts the original back
     await nb.checkFile(path);
     expect(File(path).existsSync(), isFalse);
     expect(nb.unreadable, isEmpty);

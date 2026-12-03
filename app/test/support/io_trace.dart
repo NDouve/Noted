@@ -391,11 +391,18 @@ class TracingFile implements File {
   Directory get parent => TracingDirectory(_f.parent, _t);
 }
 
+/// The listing order a test asks for (see [listingOrder]); null: the
+/// environment's.
+String? listOrderForTest;
+
 /// `NOTED_LIST_ORDER` (`sort`, `reverse`, `shuffle<seed>`) fixes the order a
 /// folder listing comes back in, to test a filesystem that does not list
 /// sorted (ext4 does not; NTFS does). Unset: the order the system gives.
+///
+/// A test sets [listOrderForTest] (same values) to fix the order for the code it
+/// runs, over the environment variable; it sets it back to null afterwards.
 List<FileSystemEntity> listingOrder(List<FileSystemEntity> all) {
-  final o = Platform.environment['NOTED_LIST_ORDER'];
+  final o = listOrderForTest ?? Platform.environment['NOTED_LIST_ORDER'];
   if (o == null || o.isEmpty) return all;
   final out = [...all]..sort((a, b) => o == 'reverse' ? b.path.compareTo(a.path) : a.path.compareTo(b.path));
   if (o.startsWith('shuffle')) out.shuffle(math.Random(int.parse(o.substring(7))));
