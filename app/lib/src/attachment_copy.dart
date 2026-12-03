@@ -636,7 +636,8 @@ enum PutBackEnd {
   /// bytes: the put-back is finished, only duplicates stay.
   done,
 
-  /// Every remaining file has a target that was read and differs: nothing the
+  /// Every remaining file has a target that was read and differs (a damaged one
+  /// only when the source was read and is damaged too): nothing the
   /// put-back can do changes that until a file changes.
   differing,
 
@@ -696,8 +697,16 @@ Future<PutBackEnd> putBackEnd(Directory from, Directory to, {bool Function(Strin
         final c = await checkAttachmentFile(File(target), hash, 0);
         if (c.state == AttachmentState.ok) continue;
         if (c.state == AttachmentState.damaged) {
-          differing = true;
-          continue;
+          // A put-back repairs a damaged target when the source holds its hash, so this is a
+          // verified difference only once the source was read and does not: a source that
+          // can't be read now (locked, not downloadable), or one that is still changing, or a
+          // refused move aside, is still owed.
+          final s = await checkAttachmentFile(f, hash, 0);
+          if (s.state == AttachmentState.damaged) {
+            differing = true;
+            continue;
+          }
+          return PutBackEnd.retry;
         }
         return PutBackEnd.retry; // still changing, or not readable now
       }

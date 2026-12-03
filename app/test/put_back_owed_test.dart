@@ -15,6 +15,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/attachment_copy.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_store.dart';
+import 'package:noted/src/save_trouble.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
@@ -75,6 +78,7 @@ void main() {
     Notebook.forceCopyMoveForTest = false;
     Notebook.forcePutBackCannotRenameForTest = false;
     Notebook.placeholderMarksForTest = {};
+    Notebook.scanSlowForTest = const Duration(milliseconds: 30);
     Notebook.unhydratableForTest = {};
     attachmentBeforePublishHook = null;
     unregisterCoordinator(root.path);
@@ -85,12 +89,13 @@ void main() {
     await deleteTestFolder(root);
   });
 
-  Notebook make({PageStore? at}) {
+  Notebook make({PageStore? at, bool recovery = false}) {
     final nb = Notebook(
       at ?? store,
       buildModules(),
       saveDelay: Duration.zero,
       bindersFile: File('${app.path}/binders.json'),
+      recoveryDirectory: recovery ? Directory('${root.path}/rec') : null,
       folderCheckInterval: Duration.zero,
     );
     nb.attachmentNotices.listen(notices.add);
@@ -533,7 +538,84 @@ void main() {
       expect(live(a, 1).readAsBytesSync(), bytesOf(1));
       expect(trashFiles(), isEmpty);
     });
+
+    // A damaged hash-named target is repaired by a put-back when the source reads ok, so a
+    // source that can't be read now, or a refused move aside, is no verdict.
+    void damageTarget(String a) {
+      Directory('${pages.path}/${assetsFolderName(a)}').createSync(recursive: true);
+      live(a, 1).writeAsBytesSync(bytesOf(2)); // not the bytes its name says
+    }
+
+    List<File> damagedKeptFiles(String a) => [
+      for (final e in Directory('${pages.path}/${assetsFolderName(a)}').listSync().whereType<File>())
+        if (e.path.contains(damagedMarker)) e,
+    ];
+
+    test('a damaged target and a source that is locked (really) now: the next folder check repairs it', () async {
+      final (again, a) = await setUpAside(targetAlso: false);
+      damageTarget(a);
+      final source = trashFiles().single;
+      final lock = source.openSync()..lockSync(FileLock.exclusive);
+      try {
+        try {
+          source.readAsBytesSync();
+        } on FileSystemException {
+          // locked for reading, as on Windows
+        }
+        await again.load();
+        expect(live(a, 1).readAsBytesSync(), bytesOf(2), reason: 'nothing could be put back');
+        expect(again.assetsSeenForTest, isEmpty, reason: 'a source that can not be read is no verdict');
+      } finally {
+        lock.unlockSync();
+        lock.closeSync();
+      }
+      await again.checkFolders(); // unlocked; no file changed
+      await until(() => live(a, 1).readAsBytesSync().length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+      expect(damagedKeptFiles(a).single.readAsBytesSync(), bytesOf(2), reason: 'the damaged bytes are kept');
+    }, skip: Platform.isWindows ? false : 'a file lock blocks other reads on Windows only');
+
+    test('a damaged target whose move aside is refused for now: the next folder check repairs it', () async {
+      final (again, a) = await setUpAside(targetAlso: false);
+      damageTarget(a);
+      registerCoordinator(root.path, _Refuser((w) => w.intents.any((i) => i.kind == CoordinationKind.move && i.path.startsWith(pages.path))));
+      await again.load();
+      expect(live(a, 1).readAsBytesSync(), bytesOf(2), reason: 'the damaged file stays while the move is refused');
+      expect(again.assetsSeenForTest, isEmpty, reason: 'a refused move aside is no verdict');
+      clear(); // no file changed
+      await again.checkFolders();
+      await until(() => live(a, 1).readAsBytesSync().length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+    });
+
+    test('a damaged target and a damaged source is a verified difference: cached, not retried', () async {
+      final (again, a) = await setUpAside(targetAlso: false);
+      damageTarget(a);
+      trashFiles().single.writeAsBytesSync(bytesOf(3)); // the source is damaged too
+      await again.load();
+      expect(again.assetsSeenForTest.values, [PutBackEnd.differing]);
+      final before = putBackEndChecks;
+      await again.checkFolders();
+      expect(putBackEndChecks, before, reason: 'nothing changed: not compared again');
+    });
   });
+
+    test('an owed retry that keeps a damaged target through copy-and-keep names it (0139)', () async {
+      final (nb, a, _) = await world();
+      final deleted = await nb.delete(a);
+      refuseMoves();
+      await undoFails(nb, deleted);
+      Directory('${pages.path}/${assetsFolderName(a)}').createSync(recursive: true);
+      live(a, 1).writeAsBytesSync(bytesOf(2)); // damaged: not the bytes its name says
+      clear();
+      Notebook.forcePutBackCannotRenameForTest = true;
+      await nb.checkFolders();
+      await until(() => nb.assetsOwedAtExit.isEmpty, what: 'the retry');
+      await quiet();
+      Notebook.forcePutBackCannotRenameForTest = false;
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1), reason: 'repaired');
+      expect(notices.where((n) => n.contains('damaged copy')), isNotEmpty, reason: 'the kept damaged copy is named: $notices');
+    });
 
   group('8. busy (B2, B1)', () {
     test('guard: a scan or retry while the page is busy touches nothing and leaves no orphan; it is put back afterwards', () async {
@@ -599,6 +681,200 @@ void main() {
       expect(idsOf(nb), isNot(contains(a)), reason: 'the delete went through once the put-back ended');
       await nb.undoDelete(again);
       expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+    });
+
+    // A copy put-back of page [a]'s two files, held between them (the second publish waits on
+    // the returned gate). The retry is started as a job of its own through [nb]'s page check.
+    Future<(Completer<void>, List<String>)> holdPutBack(Notebook nb, String a, {bool wait = true}) async {
+      Notebook.forcePutBackCannotRenameForTest = true;
+      final reached = Completer<void>();
+      final gate = Completer<void>();
+      final calls = <String>[];
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete();
+      });
+      attachmentBeforePublishHook = (target) async {
+        calls.add(target);
+        if (calls.length == 2) {
+          reached.complete();
+          await gate.future;
+        }
+      };
+      unawaited(nb.checkFile('${pages.path}/$a.canvas'));
+      if (wait) await reached.future.timeout(const Duration(seconds: 10));
+      return (gate, calls);
+    }
+
+    Future<(Notebook, String)> owedWorld({bool recovery = false}) async {
+      final nb = make(recovery: recovery);
+      await nb.load();
+      final a = await nb.createPage();
+      await nb.open(a);
+      await nb.flush();
+      giveAssets(a, 2);
+      final deleted = await nb.delete(a);
+      refuseMoves();
+      await undoFails(nb, deleted);
+      clear();
+      return (nb, a);
+    }
+
+    test('a move of the page is refused while its attachments are being put back', () async {
+      final (nb, a) = await owedWorld();
+      final binder = await nb.addBinder(extra.path);
+      final (gate, _) = await holdPutBack(nb, a);
+      await expectLater(
+        nb.moveToLocation(a, binderPath: binder.path),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('being put back'))),
+      );
+      expect(nb.isBusy(a), isTrue);
+      gate.complete();
+      await until(() => !nb.isBusy(a), what: 'the put-back to end');
+      Notebook.forcePutBackCannotRenameForTest = false;
+      attachmentBeforePublishHook = null;
+      expect(File('${pages.path}/$a.canvas').existsSync(), isTrue, reason: 'the page did not move');
+      expect(live(a, 2).readAsBytesSync(), bytesOf(2));
+    });
+
+    test('a second put-back of the same folder, while the first runs, is transient and touches nothing', () async {
+      final (nb, a) = await owedWorld();
+      final (gate, calls) = await holdPutBack(nb, a);
+      expect(calls, hasLength(2));
+      final seen = nb.assetsSeenForTest.length;
+      await nb.checkFile('${pages.path}/$a.canvas'); // the second attempt
+      await nb.checkFolders();
+      expect(calls, hasLength(2), reason: 'it published nothing');
+      expect(live(a, 1).existsSync() && live(a, 2).existsSync(), isFalse, reason: 'one file is still waiting');
+      expect(nb.assetsSeenForTest.length, seen, reason: 'no verdict was recorded by the second attempt');
+      expect(nb.assetsOwedAtExit, isNotEmpty, reason: 'the folder is still owed');
+      gate.complete();
+      await until(() => !nb.isBusy(a), what: 'the put-back to end');
+      Notebook.forcePutBackCannotRenameForTest = false;
+      attachmentBeforePublishHook = null;
+      expect(calls, hasLength(2));
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+      expect(live(a, 2).readAsBytesSync(), bytesOf(2));
+    });
+
+    test('a delete and a move tried at the sync point of a put-back are refused; the put-back goes on', () async {
+      final (nb, a) = await owedWorld();
+      final binder = await nb.addBinder(extra.path);
+      final errors = <Object>[];
+      nb.syncHook = (point, path) async {
+        if (point != 'move-dir-before-lock' || !path.contains('deleted-attachments')) return;
+        nb.syncHook = null;
+        try {
+          await nb.delete(a);
+        } on Object catch (e) {
+          errors.add(e);
+        }
+        try {
+          await nb.moveToLocation(a, binderPath: binder.path);
+        } on Object catch (e) {
+          errors.add(e);
+        }
+      };
+      addTearDown(() => nb.syncHook = null);
+      await nb.checkFile('${pages.path}/$a.canvas');
+      await until(() => live(a, 2).existsSync(), what: 'the put-back');
+      expect(errors, hasLength(2));
+      for (final e in errors) {
+        expect(e, isA<NotebookException>().having((e) => e.message, 'message', contains('being put back')));
+      }
+      expect(File('${pages.path}/$a.canvas').existsSync(), isTrue);
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+      expect(trashFiles(), isEmpty);
+    });
+
+    test('a put-back that starts while the kept-changes question is open refuses the delete after it', () async {
+      final (nb, a) = await owedWorld(recovery: true);
+      final text = pageText(a);
+      final codec = buildModules().codecs.codecFor('noted.note')!;
+      final y = commitBox(
+        createBox(codec, const Bounds(10, 10, 200, 40)),
+        codec,
+        codec.decode({
+          'document': {
+            'type': 'page',
+            'children': [
+              {
+                'type': 'paragraph',
+                'data': {
+                  'delta': [
+                    {'insert': 'kept'},
+                  ],
+                },
+              },
+            ],
+          },
+        }, 1),
+      );
+      await RecoveryStore(Directory('${root.path}/rec')).write(folder: pages.path, page: readPage(text).insertNode(y), baseText: text, time: DateTime.now());
+      await nb.refreshRecoveryIndexForTest();
+      Completer<void>? gate;
+      List<String>? calls;
+      final asked = <UserQuestion>[];
+      nb.questioner = (q, t) async {
+        asked.add(q);
+        final held = await holdPutBack(nb, a); // the put-back starts and holds while the question is open
+        gate = held.$1;
+        calls = held.$2;
+        return true; // the user says delete
+      };
+      addTearDown(() => nb.questioner = null);
+      await expectLater(
+        nb.delete(a),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('being put back'))),
+      );
+      expect(asked, [UserQuestion.deleteKept]);
+      expect(File('${pages.path}/$a.canvas').existsSync(), isTrue, reason: 'the page was not deleted');
+      gate!.complete();
+      await until(() => !nb.isBusy(a), what: 'the put-back to end');
+      Notebook.forcePutBackCannotRenameForTest = false;
+      attachmentBeforePublishHook = null;
+      expect(calls, hasLength(2));
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+      expect(live(a, 2).readAsBytesSync(), bytesOf(2));
+      expect(idsOf(nb), contains(a));
+    });
+  });
+
+  group('scan throttle', () {
+    // Every scan counts as a slow listing here.
+    setUp(() => Notebook.scanSlowForTest = Duration.zero);
+
+    test('a slow listing makes the next scan wait', () async {
+      final (nb, a, _) = await world();
+      final text = pageText(a);
+      await nb.delete(a);
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load(); // the page is not listed: nothing to put back; a slow scan
+      File('${pages.path}/$a.canvas').writeAsStringSync(text);
+      await again.checkFile('${pages.path}/$a.canvas'); // lists the page
+      await again.checkFolders(); // the scan waits
+      await quiet();
+      expect(live(a, 1).existsSync(), isFalse, reason: 'the throttled scan did not run');
+    });
+
+    test('a scan that left a folder to retry never makes the next one wait', () async {
+      final (nb, a, _) = await world();
+      final text = pageText(a);
+      await nb.delete(a);
+      File('${pages.path}/$a.canvas').writeAsStringSync(text);
+      nb.dispose();
+      opened.remove(nb);
+      final source = trashFiles().single;
+      Notebook.placeholderMarksForTest = {fileStamp(source.path)!};
+      Notebook.unhydratableForTest = {fileStamp(source.path)!};
+      final again = make();
+      await again.load(); // the source can't be read: to be retried
+      expect(live(a, 1).existsSync(), isFalse);
+      Notebook.placeholderMarksForTest = {};
+      Notebook.unhydratableForTest = {};
+      await again.checkFolders(); // at once, not after the pause
+      await until(() => live(a, 1).existsSync(), what: 'the put-back at the next check');
     });
   });
 
@@ -686,10 +962,12 @@ void main() {
       expect(await putBackEnd(from, to), PutBackEnd.retry, reason: 'a leftover with no target');
     });
 
-    test('a damaged hash-named target is a verified difference', () async {
+    test('a damaged hash-named target is a verified difference only when the source is damaged too', () async {
       File('${from.path}/${hashName(1)}').writeAsBytesSync(bytesOf(1));
       File('${to.path}/${hashName(1)}').writeAsBytesSync(bytesOf(2));
-      expect(await putBackEnd(from, to), PutBackEnd.differing);
+      expect(await putBackEnd(from, to), PutBackEnd.retry, reason: 'the source holds the hash: a put-back repairs the target');
+      File('${from.path}/${hashName(1)}').writeAsBytesSync(bytesOf(3));
+      expect(await putBackEnd(from, to), PutBackEnd.differing, reason: 'the source was read and is damaged');
     });
   });
 }

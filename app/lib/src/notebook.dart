@@ -6402,6 +6402,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           final r = await _putBack(rec, target, place, undo: false);
           switch (r.outcome) {
             case _PutBack.moved || _PutBack.done:
+              final done = r.error;
+              if (r.outcome == _PutBack.done && done is _IncompleteAttachments) _postCopyNotices(done.copy, 'the page', place);
               d._assetsLeft.remove(id);
               d._assets.remove(id);
               d._records.remove(id);
@@ -6458,54 +6460,79 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     return b.toString();
   }
 
-  // A scan of a large folder of deleted pages is not repeated at every folder check: when the
-  // last one took long (the folder holds many batches), the next waits [_scanPause].
-  static const _scanSlow = Duration(milliseconds: 30);
+  // A scan whose listing of a large folder of deleted pages took long (the folder holds many
+  // batches) is not repeated at every folder check: the next listing waits [_scanPause]. Only
+  // the listing counts, not the put-backs; and a scan that left a folder to be retried (not
+  // put back, not settled) never makes the next one wait.
+  static const _scanSlowDefault = Duration(milliseconds: 30);
+
+  /// How long a listing may take before the next scan waits. For tests.
+  @visibleForTesting
+  static Duration scanSlowForTest = _scanSlowDefault;
   static const _scanPause = Duration(seconds: 20);
   DateTime? _scanNotBefore;
+  Duration _scanListing = Duration.zero;
+  bool _scanRetry = false;
 
   Future<void> _scanAside() async {
     if (_scanningAside || _disposed) return;
     final wait = _scanNotBefore;
     if (wait != null && DateTime.now().isBefore(wait)) return;
     _scanningAside = true;
-    final watch = Stopwatch()..start();
+    _scanListing = Duration.zero;
+    _scanRetry = false;
     try {
       await _scanAsideInner();
     } on Object catch (e) {
       debugPrint('Looking for kept attachments failed: $e');
+      _scanRetry = true;
     } finally {
       _scanningAside = false;
-      _scanNotBefore = watch.elapsed > _scanSlow ? DateTime.now().add(_scanPause) : null;
+      _scanNotBefore = _scanListing > scanSlowForTest && !_scanRetry ? DateTime.now().add(_scanPause) : null;
+    }
+  }
+
+  // The folders (`<batch>/<id>.assets`) of the folder of deleted pages, timed.
+  List<Directory>? _asideFolders() {
+    final watch = Stopwatch()..start();
+    try {
+      final out = <Directory>[];
+      for (final batch in _deletedAssetsDir.listSync(followLinks: false)) {
+        if (batch is! Directory) continue;
+        try {
+          for (final e in batch.listSync(followLinks: false)) {
+            if (e is Directory && e.path.endsWith('.assets') && !_baseName(e.path).contains('.deleted-')) out.add(e);
+          }
+        } on FileSystemException {
+          _scanRetry = true;
+        }
+      }
+      return out;
+    } on FileSystemException {
+      _scanRetry = true;
+      return null;
+    } finally {
+      _scanListing += watch.elapsed;
     }
   }
 
   Future<void> _scanAsideInner() async {
-    final List<Directory> batches;
     if (!_deletedAssetsDir.existsSync()) return; // the usual case: nothing was ever set aside
-    try {
-      batches = [for (final e in _deletedAssetsDir.listSync(followLinks: false)) if (e is Directory) e];
-    } on FileSystemException {
-      return;
-    }
+    final folders = _asideFolders();
+    if (folders == null) return;
     const place = 'the folder of deleted pages';
     final back = <String>[];
-    for (final batch in batches) {
-      final List<Directory> folders;
-      try {
-        folders = [
-          for (final e in batch.listSync(followLinks: false))
-            if (e is Directory && e.path.endsWith('.assets') && !_baseName(e.path).contains('.deleted-')) e,
-        ];
-      } on FileSystemException {
-        continue;
-      }
+    {
       for (final dir in folders) {
         if (_disposed) return;
         final name = _baseName(dir.path);
         final id = name.substring(0, name.length - '.assets'.length);
         final target = _loc[id];
-        if (target == null || _openUnsaved(id) || _coveredByRecord(id)) continue;
+        if (target == null) continue;
+        if (_openUnsaved(id) || _coveredByRecord(id)) {
+          _scanRetry = true;
+          continue;
+        }
         final key = _key(dir.path);
         final Directory to;
         try {
@@ -6537,6 +6564,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             } else {
               _assetsSeen[key] = (sig: after, end: PutBackEnd.differing);
             }
+            if (r.end != PutBackEnd.differing) _scanRetry = true;
             if (_assetsReported.add(key) && !_notices.isClosed) {
               if (e is FileSystemException) {
                 _postKept(e, dir, 'the page', place);
@@ -6549,6 +6577,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             }
           case _PutBack.transient:
             _assetsSeen.remove(key);
+            _scanRetry = true;
         }
       }
     }
@@ -19212,7 +19241,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         );
         return (done: true, landed: landed, ownsBusy: false);
       }
-      final already = _busy.containsKey(id);
+      final already = _isBusy(id);
       if (pending == 0 && !already) {
         _installEditable(id, loc, st, text, page);
         return (done: true, landed: landed, ownsBusy: false);
@@ -19264,7 +19293,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         );
         return;
       }
-      if (pending.isEmpty && !_busy.containsKey(id)) {
+      if (pending.isEmpty && !_isBusy(id)) {
         _installEditable(id, loc, st, text, page);
       } else {
         _installPreview(id, loc, st, text, page, pending);
