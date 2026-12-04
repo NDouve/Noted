@@ -17,6 +17,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/io_trace.dart' show TracingIoOverrides, listOrderForTest;
 import 'support/notebook_folder.dart';
 
 void main() {
@@ -168,9 +169,14 @@ void main() {
     await nb.flush();
     nb.dispose();
     made.remove(nb);
+    // Name order lists `0notes` first, so only the ranking puts <id>.canvas ahead.
+    listOrderForTest = 'sort';
+    addTearDown(() => listOrderForTest = null);
     final fresh = launch();
-    await fresh.load();
-    await fresh.open(id);
+    await IOOverrides.runWithIOOverrides(() async {
+      await fresh.load();
+      await fresh.open(id);
+    }, TracingIoOverrides());
     expect(same(fresh.pageFileForTest(id), o), isTrue, reason: 'a fresh launch ranks <id>.canvas first');
     expect(fresh.unreadable.any((u) => same(u.path, x) && u.reason.startsWith('duplicate page id')), isTrue);
   });

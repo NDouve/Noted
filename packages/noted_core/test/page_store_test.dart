@@ -251,6 +251,15 @@ void main() {
         }
       });
 
+      test('a registered path in another folder is ignored', () async {
+        put('p1.canvas', 'p1');
+        put('0notes.canvas', 'p1');
+        final elsewhere = await Directory.systemTemp.createTemp('noted_elsewhere');
+        addTearDown(() => elsewhere.delete(recursive: true));
+        final entries = await scanWith(false, {'p1': '${elsewhere.path}/0notes.canvas'});
+        expect(entries.whereType<ReadablePage>().map((e) => base(e.path)), ['p1.canvas']);
+      });
+
       test('an adopted file still beats the registered one, and nothing is remembered', () async {
         put('p1.canvas', 'p1');
         final x = put('0notes.canvas', 'p1');

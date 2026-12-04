@@ -14430,13 +14430,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // page at its file over `<id>.canvas` (0137, no switch during a session).
       // A fresh launch has none, so `<id>.canvas` decides there.
       final registered = <String, String>{};
-      final twice = <String>{};
+      final twice = <String, List<String>>{};
       for (final r in _pathId.entries) {
         if (_key(File(r.key).parent.path) != dir) continue;
-        if (registered.containsKey(r.value)) twice.add(r.value);
+        if (registered.containsKey(r.value)) (twice[r.value] ??= [registered[r.value]!]).add(r.key);
         registered[r.value] = r.key;
       }
-      twice.forEach(registered.remove);
+      // At two files: the one the store has for the page, if it is one of them.
+      for (final t in twice.entries) {
+        String? own;
+        try {
+          own = _key(st.pathFor(t.key));
+        } on Object {
+          own = null;
+        }
+        if (own != null && t.value.contains(own)) {
+          registered[t.key] = own;
+        } else {
+          registered.remove(t.key);
+        }
+      }
       // A page waiting for its folder keeps the file it was shown from.
       final oc = _current?.page.id;
       final of = _orphanFile;

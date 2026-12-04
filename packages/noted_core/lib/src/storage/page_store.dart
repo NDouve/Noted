@@ -104,8 +104,8 @@ class PageStore {
   /// page registered at (a session scan). That file, if it is readable and
   /// holds the id, is ranked after an [adopt]ed file and before `<id>.canvas`,
   /// so the page does not switch files during a session. Only a ranking
-  /// preference: it is not remembered, and a file named as a conflict copy
-  /// stays a copy.
+  /// preference: it is not remembered, a path outside this folder is ignored, and
+  /// a file named as a conflict copy stays a copy.
   Future<List<PageEntry>> scan({
     bool createFolder = true,
     bool sweep = true,
@@ -240,7 +240,7 @@ class PageStore {
     // switches the page to another file.
     bool regd(MapEntry<String, (String, NotedPage)> e) {
       final r = registered[e.value.$2.id];
-      return !chosen(e) && r != null && sameName(_name(r), e.key);
+      return !chosen(e) && r != null && sameName(_name(r), e.key) && _pathKey(File(r).parent.path) == _pathKey(directory.path);
     }
 
     // Then the file named `<id><extension>` for its own id, so which of two
