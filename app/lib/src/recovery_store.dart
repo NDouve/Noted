@@ -168,7 +168,11 @@ class RecoveryStore {
   /// migration, so tests can inject a failure there (`tmp-written`: a new
   /// generation is complete but not yet published; `envelope-published`: an
   /// old entry is converted but its old files are still there;
-  /// `legacy-first-deleted`: the first of the old files is removed; `verify`:
+  /// `legacy-first-deleted`: the first of the old files is removed;
+  /// `legacy-final-check`: just before the last comparison of a set-aside old
+  /// file; `legacy-compare`: an old file equals what was read and is set aside, not
+  /// yet deleted; `legacy-half-read`: a lone old file was read and an entry holds it, but
+  /// it is not yet removed; `verify`:
   /// before an entry is read back).
   RecoveryStore(this.directory, {this.windows, this.hook});
 
@@ -595,7 +599,10 @@ class RecoveryStore {
     await directory.create(recursive: true);
     try {
       // An entry of the old layout for this page is converted first, so the
-      // new generation replaces it, not sits beside it.
+      // new generation replaces it, not sits beside it. A file a crashed
+      // checked delete set aside is put back first, so no pair is split.
+      await sweepAsideFiles(directory, extension: '.canvas');
+      await sweepAsideFiles(directory, extension: '.json');
       await _migrate([], [], tx);
     } on Object {
       // Never let it stop the edit from being kept.
@@ -704,13 +711,80 @@ class RecoveryStore {
   // with other content, the page file goes first, so that what is left is a
   // metadata file that the entry is known to stand for. Either way the
   // leftover is recognised as already dealt with and just removed.
-  Future<void> _removeLegacy(String base, {required bool pageFirst}) async {
-    final j = File('$base.json');
-    final c = File('$base.canvas');
-    final (first, second) = pageFirst ? (c, j) : (j, c);
-    if (await first.exists()) await first.delete();
+  //
+  // Each file goes only while it still holds the bytes that were read and
+  // converted (0124, 0131); one that was replaced meanwhile is kept and
+  // reported as a lone file on every start. When the first file now holds
+  // other bytes than were read (it was replaced), the second is still removed
+  // against the bytes that were read: left in place, it would be paired with
+  // the replacement on the next start, and the time rule (a strictly later
+  // entry stands for the pair) would then remove the replacement against its
+  // own fresh bytes. When the first delete failed for any other reason (busy
+  // folder, I/O error), both stay and the next start retries the pair.
+  //
+  // Known gaps: a file replaced before the first read can't be told apart from
+  // the original pair, so the time rule treats the pair as superseded. The same
+  // holds when both files were kept after a transient first-delete failure and
+  // the first one is replaced before the next start: the replacement and the
+  // old partner then look like an original pair.
+  Future<void> _removeLegacy(String base, List<int> metaBytes, List<int> pageBytes, {required bool pageFirst}) async {
+    final (first, second) = pageFirst
+        ? ('$base.canvas', '$base.json')
+        : ('$base.json', '$base.canvas');
+    List<int> bytesOf(String p) => p.endsWith('.json') ? metaBytes : pageBytes;
+    try {
+      await _deleteChecked(first, bytesOf(first));
+    } on Object catch (e) {
+      if (e is RecoveryTimeout) rethrow;
+      var message = e is FormatException ? e.message : 'it could not be removed ($e)';
+      // Only a first file that now holds other bytes is a replacement.
+      var replaced = false;
+      try {
+        final now = File(first);
+        replaced = await now.exists() && !_sameBytes(await now.readAsBytes(), bytesOf(first));
+      } on Object {
+        replaced = false;
+      }
+      if (!replaced) throw FormatException(message);
+      try {
+        await _deleteChecked(second, bytesOf(second));
+      } on Object catch (e2) {
+        if (e2 is RecoveryTimeout) rethrow;
+        message += '; the other file: ${e2 is FormatException ? e2.message : e2}';
+      }
+      throw FormatException(message);
+    }
     await hook?.call('legacy-first-deleted');
-    if (await second.exists()) await second.delete();
+    await _deleteChecked(second, bytesOf(second));
+  }
+
+  static bool _sameBytes(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  // Deletes [path] only while it holds [bytes]; otherwise it is kept and a
+  // FormatException tells why, so the caller reports it with the path. The
+  // primitive sets a file aside while it compares; a leftover under that name
+  // is put back by the sweep at the start of [_listNow] and of [_writeNow].
+  Future<void> _deleteChecked(String path, List<int> bytes) async {
+    final DeleteResult r;
+    try {
+      r = await deleteFileIfMatches(path, bytes: bytes, beforeDelete: () async => await hook?.call('legacy-compare'), beforeFinalCheck: (_) async => await hook?.call('legacy-final-check'));
+    } on KeptFileSystemException catch (e) {
+      throw FormatException('it could not be removed and is kept as ${e.keptPaths.join(', ')}');
+    } on StorageBusy {
+      throw const FormatException('the folder was busy, so it is kept');
+    }
+    if (r.deleted || r.outcome == DeleteOutcome.absent) return;
+    final kept = [if (r.keptPath != null) r.keptPath!, ...r.alsoKept].where((k) => k != path);
+    throw FormatException(
+      'it changed while it was being converted, so it is kept'
+      '${kept.isEmpty ? '' : ' as ${kept.join(', ')}'}',
+    );
   }
 
   // Converts entries of the old two-file layout to the single file. Safe to
@@ -740,23 +814,29 @@ class RecoveryStore {
           // Half an old entry: only removed when an entry already holds it.
           envs ??= await _envelopes();
           if (hasPage) {
-            final text = await pageFile.readAsString();
+            final bytes = await pageFile.readAsBytes();
+            final text = utf8.decode(bytes);
             readPage(text);
             if (envs.any((e) => e.text == text)) {
-              await pageFile.delete();
+              await hook?.call('legacy-half-read');
+              await _deleteChecked(pageFile.path, bytes);
               continue;
             }
             throw const FormatException('the .json file of the entry is missing');
           }
-          final m = _legacyMeta(jsonDecode(await metaFile.readAsString()));
+          final bytes = await metaFile.readAsBytes();
+          final m = _legacyMeta(jsonDecode(utf8.decode(bytes)));
           if (envs.any((e) => _jsonHeld(e, m))) {
-            await metaFile.delete();
+            await hook?.call('legacy-half-read');
+            await _deleteChecked(metaFile.path, bytes);
             continue;
           }
           throw const FormatException('the .canvas file of the entry is missing');
         }
-        final m = _legacyMeta(jsonDecode(await metaFile.readAsString()));
-        final text = await pageFile.readAsString();
+        final metaBytes = await metaFile.readAsBytes();
+        final pageBytes = await pageFile.readAsBytes();
+        final m = _legacyMeta(jsonDecode(utf8.decode(metaBytes)));
+        final text = utf8.decode(pageBytes);
         _checkIdentity(stem, _legacyName(m.folder, m.id), m.id, readPage(text), m.base);
         final content = _encode(m.folder, m.id, (m.time ?? _time(null)).toIso8601String(), m.base, text);
         final key = _locKey(m.folder);
@@ -787,7 +867,7 @@ class RecoveryStore {
           }
         }
         await hook?.call('envelope-published');
-        await _removeLegacy(base, pageFirst: already);
+        await _removeLegacy(base, metaBytes, pageBytes, pageFirst: already);
       } on Object catch (e) {
         if (e is RecoveryTimeout) rethrow;
         _report(problems, damaged, base, _why(e));
@@ -954,6 +1034,9 @@ class RecoveryStore {
     // A crashed delete-if-unchanged left an entry under a set-aside name: put
     // it back first, so nothing below sees the entry as missing.
     await sweepAsideFiles(directory, extension: '.entry');
+    // The same for an old-layout file a checked delete was comparing.
+    await sweepAsideFiles(directory, extension: '.canvas');
+    await sweepAsideFiles(directory, extension: '.json');
     await _migrate([], [], tx);
     await _settleTmps(problems, damaged, tx);
     await _migrate(problems, damaged, tx);
