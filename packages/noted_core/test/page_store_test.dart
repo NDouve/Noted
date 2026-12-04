@@ -213,6 +213,67 @@ void main() {
         expect(entries.whereType<ReadablePage>().single.path, endsWith(reversed ? 'b.canvas' : 'a.canvas'));
       }
     });
+
+    group('a registration passed to scan ranks before <id>.canvas', () {
+      Future<List<PageEntry>> scanWith(bool reversed, Map<String, String> registered) => PageStore(
+        _OrderedDirectory(dir, (names) => reversed ? names.reversed.toList() : names),
+      ).scan(registered: registered);
+
+      for (final reversed in [false, true]) {
+        test('the registered file beats <id>.canvas (${reversed ? 'reversed' : 'sorted'} listing)', () async {
+          put('p1.canvas', 'p1');
+          final x = put('0notes.canvas', 'p1');
+          final entries = await scanWith(reversed, {'p1': x.path});
+          expect(entries.whereType<ReadablePage>().map((e) => base(e.path)), ['0notes.canvas']);
+          expect(entries.whereType<UnreadablePage>().map((e) => '${base(e.path)}: ${e.reason}'), [
+            'p1.canvas: duplicate page id p1',
+          ]);
+        });
+
+        test('a registered path that no longer holds the id does not count (${reversed ? 'reversed' : 'sorted'})', () async {
+          put('p1.canvas', 'p1');
+          final x = put('0notes.canvas', 'p2');
+          final entries = await scanWith(reversed, {'p1': x.path});
+          expect(entries.whereType<ReadablePage>().map((e) => base(e.path)).toSet(), {'p1.canvas', '0notes.canvas'});
+          // A registered file that is gone does not count either.
+          final gone = await scanWith(reversed, {'p1': '${dir.path}/gone.canvas'});
+          expect(gone.whereType<ReadablePage>().map((e) => base(e.path)).toSet(), {'p1.canvas', '0notes.canvas'});
+        });
+      }
+
+      test('a registered path named as a conflict copy stays a copy; <id>.canvas is the page', () async {
+        put('p1.canvas', 'p1');
+        final x = put('p1 (1).canvas', 'p1');
+        for (final reversed in [false, true]) {
+          final entries = await scanWith(reversed, {'p1': x.path});
+          expect(entries.whereType<ReadablePage>().map((e) => base(e.path)), ['p1.canvas']);
+          expect(entries.whereType<ConflictCopyPage>().map((e) => base(e.path)), ['p1 (1).canvas']);
+        }
+      });
+
+      test('an adopted file still beats the registered one, and nothing is remembered', () async {
+        put('p1.canvas', 'p1');
+        final x = put('0notes.canvas', 'p1');
+        final b = put('zz.canvas', 'p1');
+        final store = PageStore(dir)..adopt('p1', b.path);
+        final entries = await store.scan(registered: {'p1': x.path});
+        expect(entries.whereType<ReadablePage>().map((e) => base(e.path)), ['zz.canvas']);
+        store.unadopt('p1');
+        final again = await store.scan();
+        expect(again.whereType<ReadablePage>().map((e) => base(e.path)), ['p1.canvas']);
+      });
+    });
+
+    test('<id>.canvas is matched without case on Windows', () async {
+      put('P1.canvas', 'p1');
+      put('a.canvas', 'p1');
+      for (final reversed in [false, true]) {
+        final entries = await PageStore(
+          _OrderedDirectory(dir, (names) => reversed ? names.reversed.toList() : names),
+        ).scan();
+        expect(entries.whereType<ReadablePage>().map((e) => base(e.path)), ['P1.canvas']);
+      }
+    }, skip: Platform.isWindows ? false : 'file names are case-sensitive here');
   });
 
   group('scan flags (binder discovery)', () {

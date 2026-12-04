@@ -14,10 +14,10 @@
 //     P's place and merged P into A box by box (message says so); the chosen
 //     file B is gone; one file holds MARK_P + MARK_A (+ MARK_POST after the
 //     post-Undo save); after restart P is listed from it.
-// (ii) A (zdupA.canvas) was registered as P during the hold; Undo kept P beside
+// (ii) A (!dupA.canvas) was registered as P during the hold; Undo kept P beside
 //     it as <id>-undo-*.canvas (not merged yet); the post-Undo edit was saved
-//     into zdupA.canvas (A); after restart P is listed from the -undo- copy,
-//     zdupA.canvas is a listed duplicate holding MARK_A + MARK_POST.
+//     into !dupA.canvas (A); after restart P is listed from the -undo- copy,
+//     !dupA.canvas is a listed duplicate holding MARK_A + MARK_POST.
 // Since scan ranks <id>.canvas first (design-review-3 R-2) the restart shows P
 // from <id>.canvas in either set-up: from A in (i), from B in (ii); the test
 // asserts that below.
@@ -145,7 +145,7 @@ void main() {
       final String aPath;
       final String bPath;
       if (chosen) {
-        bPath = '${dir.path}${sep}zchosen.canvas';
+        bPath = '${dir.path}${sep}!chosen.canvas';
         File(canonical).renameSync(bPath);
         await nb.checkFile(canonical);
         await nb.checkFile(bPath);
@@ -153,7 +153,7 @@ void main() {
         aPath = canonical;
       } else {
         bPath = canonical;
-        aPath = '${dir.path}${sep}zdupA.canvas';
+        aPath = '${dir.path}${sep}!dupA.canvas';
       }
       final aPage = NotedPage.create(readPage(pText).meta);
       final aBox = modules.codecs.codecFor('noted.note')!;
@@ -251,8 +251,8 @@ void main() {
       );
 
       // Force-stop: dispose without prepareToExit, then launch fresh. The store is made in
-      // the tracing zone, so its listings come in name order on every filesystem (the
-      // outcome no longer depends on it: <id>.canvas is ranked first).
+      // the tracing zone, so its listings come in name order on every filesystem, and the
+      // test names sort before the id, so only the `<id>.canvas` ranking decides.
       nb.dispose();
       listOrderForTest = 'sort';
       await IOOverrides.runWithIOOverrides(() {

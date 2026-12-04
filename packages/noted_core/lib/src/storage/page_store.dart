@@ -99,11 +99,19 @@ class PageStore {
   /// [stamps] stamps each file listed as a [ReadablePage] before and after its
   /// read (see [ReadablePage.stamp]); [afterFileRead] runs after a file's read,
   /// before the second stamp (a seam for tests).
+  ///
+  /// [registered] maps a page id to the file of this folder the caller has the
+  /// page registered at (a session scan). That file, if it is readable and
+  /// holds the id, is ranked after an [adopt]ed file and before `<id>.canvas`,
+  /// so the page does not switch files during a session. Only a ranking
+  /// preference: it is not remembered, and a file named as a conflict copy
+  /// stays a copy.
   Future<List<PageEntry>> scan({
     bool createFolder = true,
     bool sweep = true,
     bool stamps = false,
     void Function(String path)? afterFileRead,
+    Map<String, String> registered = const {},
   }) async {
     if (createFolder && !await directory.exists()) {
       // One coordinated write on the folder that holds it (N4); a folder that
@@ -227,19 +235,27 @@ class PageStore {
     _released = released;
 
 
+    bool sameName(String x, String y) => Platform.isWindows ? x.toLowerCase() == y.toLowerCase() : x == y;
+    // Then the file the caller has the page registered at, so a session never
+    // switches the page to another file.
+    bool regd(MapEntry<String, (String, NotedPage)> e) {
+      final r = registered[e.value.$2.id];
+      return !chosen(e) && r != null && sameName(_name(r), e.key);
+    }
+
     // Then the file named `<id><extension>` for its own id, so which of two
     // same-id files is the page never depends on the listing order; the rest
     // follow in listing order.
     bool named(MapEntry<String, (String, NotedPage)> e) {
-      if (chosen(e)) return false;
-      final x = '${e.value.$2.id}$extension', y = e.key;
-      return Platform.isWindows ? x.toLowerCase() == y.toLowerCase() : x == y;
+      if (chosen(e) || regd(e)) return false;
+      return sameName('${e.value.$2.id}$extension', e.key);
     }
 
     for (final e in [
       ...read.entries.where(chosen),
+      ...read.entries.where(regd),
       ...read.entries.where(named),
-      ...read.entries.where((e) => !chosen(e) && !named(e)),
+      ...read.entries.where((e) => !chosen(e) && !regd(e) && !named(e)),
     ]) {
       final (path, page) = e.value;
       // Named as a copy of a file that is there but not downloaded: that file
