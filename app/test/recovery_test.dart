@@ -1253,6 +1253,188 @@ void main() {
       });
     });
 
+    // P6: the settle state is written into the entry, so a restart finds it.
+    // The notebook is ended inside the store's delete (no catch path runs).
+    group('P6 the settle state survives a restart', () {
+      var publishes = 0;
+
+      // Replays an entry whose page another writer then changes ([onPublished]);
+      // the notebook is ended at the entry's first delete. Returns the page.
+      Future<String> endedInDelete(
+        void Function(File f, NotedPage cur, NotedPage base) onPublished, {
+        NotedPage Function(NotedPage base)? mineOf,
+        PageStore? store,
+      }) async {
+        late Notebook first;
+        final (n, x, _) = await parkedEntry(
+          onPublished,
+          mineOf: mineOf ?? (b) => b.replaceNode(edited(b.nodes.first as BoxRecord, 'mine')),
+          storeFactory: store == null ? null : (d) => d.path == extra.path ? store : PageStore(d),
+          hook: (point, path) async {
+            if (point == 'recover-published') {
+              var ended = false;
+              first.recoveryStoreForTest!.hook = (p) async {
+                // The delete fails and so does every mark write after it: as if the
+                // process had ended inside the delete (no catch path leaves a trace).
+                if (p == 'delete') ended = true;
+                if (ended && (p == 'delete' || p == 'mark-landed')) throw const FileSystemException('the process ends');
+              };
+            }
+          },
+        );
+        first = n;
+        await n.load();
+        quit(first);
+        return x;
+      }
+
+      Notebook restart() {
+        publishes = 0;
+        final again = make();
+        again.syncHook = (point, path) async {
+          if (point == 'recover-before-publish') publishes++;
+        };
+        return again;
+      }
+
+      String entryText() => File(recFiles().firstWhere((p) => p.endsWith('.entry'))).readAsStringSync();
+
+      setUp(() => publishes = 0);
+
+      test('the page replaced after landing: the restart merges nothing, records the lost edits, retires', () async {
+        final x = await endedInDelete((f, cur, base) => f.writeAsStringSync(writePage(cur.replaceNode(base.nodes.single))));
+        expect(recFiles().where((p) => p.endsWith('.entry')), hasLength(1), reason: 'the entry is left');
+        expect(entryText(), contains('"landed"'), reason: 'with its settle mark');
+        final again = restart();
+        await again.load();
+        expect(publishes, 0, reason: 'nothing is merged on the first pass');
+        expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty, reason: 'settled and retired');
+        expect(first(disk(x)).conflicts, hasLength(1), reason: 'the lost edits are recorded (0156)');
+      });
+
+      test('3a: the page turned unreadable: the restart reuses the copy beside it (no second copy)', () async {
+        final x = await endedInDelete((f, cur, base) => f.writeAsStringSync('{ nope'));
+        List<File> copies() => extra.listSync().whereType<File>().where((f) => f.path.contains('$x-undo-')).toList();
+        expect(copies(), hasLength(1));
+        expect(entryText(), contains('"copy"'));
+        final again = restart();
+        await again.load();
+        expect(publishes, 0);
+        expect(copies(), hasLength(1), reason: 'the copy of the first pass is the one kept');
+        expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+        expect(pageFile(extra, x).readAsStringSync(), '{ nope', reason: 'the original is untouched');
+      });
+
+      // A hand-made mark on an entry waiting in the recovery folder.
+      Future<(String, NotedPage)> markedEntry(Map<String, Object?> landed) async {
+        final nb = make();
+        await nb.load();
+        final x = await nb.createPage(folderPath: extra.path);
+        await nb.flush();
+        await nb.open(x);
+        nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+        await nb.flush();
+        final baseText = pageFile(extra, x).readAsStringSync();
+        final base = readPage(baseText);
+        quit(nb);
+        final mine = base.replaceNode(edited(base.nodes.first as BoxRecord, 'mine'));
+        await RecoveryStore(rec).write(folder: extra.path, page: mine, baseText: baseText, time: DateTime.now());
+        final f = File(recFiles().firstWhere((p) => p.endsWith('.entry')));
+        final meta = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+        meta['landed'] = {for (final e in (landed..['out'] ??= baseText).entries) e.key: e.value == '@base' ? baseText : e.value};
+        f.writeAsStringSync(jsonEncode(meta));
+        return (x, base);
+      }
+
+      test('a landed state that cannot be read: the entry waits, is listed, and is never settled, merged or deleted', () async {
+        final (x, _) = await markedEntry({'theirs': 'not a page'});
+        final before = entryText();
+        final again = restart();
+        await again.load();
+        await again.recoverNowForTest();
+        expect(publishes, 0);
+        expect(entryText(), before, reason: 'the entry is as it was');
+        expect(again.recoveryProblems.join(' '), contains("landed state kept with the edits"));
+        await again.open(x);
+        expect(again.trouble.kind, TroubleKind.preview, reason: 'still waiting: previewed');
+        expect(entryText(), before);
+      });
+
+      // Regression guard: a settle entry that was only on disk (adopted after a
+      // restart) is still waiting: previewed, never replaced or deleted, and the
+      // delete-page question asks.
+      test('a persisted settle mark after a restart: preview; a failed save of another page and the delete question leave the entry alone', () async {
+        final toggle = _ToggleStore(extra);
+        final x = await endedInDelete(
+          (f, cur, base) => f.writeAsStringSync(writePage(cur.replaceNode(base.nodes.single))),
+          store: toggle,
+        );
+        final marked = entryText();
+        expect(marked, contains('"landed"'));
+        const y = 'ypage'; // another page of the same folder
+        pageFile(extra, y).writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: y, title: 'y', order: 5))));
+        final again = make(storeFactory: (d) => d.path == extra.path ? toggle : PageStore(d));
+        again.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw const FileSystemException('the delete fails'); // the entry stays
+        };
+        await again.load();
+        await again.checkFolders();
+        toggle.failWrite = true; // nothing can be written into a page of this folder any more
+        await again.open(x);
+        expect(again.trouble.kind, TroubleKind.preview, reason: 'adopted, still waiting');
+        expect(entryText(), marked, reason: 'the entry is as it was');
+        await again.open(y);
+        again.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+        await again.flush(); // the save of the other page fails and is kept
+        final entries = recFiles().where((p) => p.endsWith('.entry')).toList();
+        expect(entries, hasLength(2), reason: 'the other page was kept beside it');
+        expect(entryText(), marked, reason: 'the marked entry is neither replaced nor folded');
+        final asked = <UserQuestion>[];
+        again.questioner = (q, t) async {
+          asked.add(q);
+          return false;
+        };
+        try {
+          await again.delete(x);
+        } on Object {
+          // The user said no.
+        }
+        expect(asked, [UserQuestion.deleteKept], reason: 'the entry is still waiting');
+        expect(entryText(), marked);
+      });
+
+
+      test('a copy name that leaves the folder is ignored', () async {
+        final (x, _) = await markedEntry({'theirs': null, 'copy': '../x'});
+        final s = RecoveryStore(rec);
+        await s.list();
+        expect(s.indexEntries.single.landed, isNotNull, reason: 'the mark is read');
+        expect(s.indexEntries.single.landed!.copyName, isNull, reason: 'its copy name is not');
+        final again = restart();
+        await again.load();
+        expect(publishes, 0, reason: 'settled from the mark, not merged');
+        expect(x, isNotEmpty);
+      });
+
+      test('the settled page fails its check: the mark is cleared, the entry merges again, and is not adopted again in the session', () async {
+        // The page reads back as the mark says but lacks the entry's edits.
+        final (x, base) = await markedEntry({'theirs': '@base'});
+        var failClear = true;
+        final again = restart();
+        again.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'mark-landed' && failClear) throw const FileSystemException('the clear fails');
+        };
+        await again.load();
+        expect(publishes, 0, reason: 'the first pass settles');
+        expect(entryText(), contains('"landed"'), reason: 'the clear failed: the mark is still on disk');
+        failClear = false;
+        await again.recoverNowForTest();
+        expect(publishes, 1, reason: 'merged again, the mark not adopted again');
+        expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
+        expect(first(disk(x)).data.toString(), isNot(equals(first(base).data.toString())));
+      });
+    });
+
     // 12
     test('the file gone at the read-back: the page is back with its edits', () async {
       final (nb, x, _) = await parkedEntry(
