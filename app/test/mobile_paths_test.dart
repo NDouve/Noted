@@ -1366,7 +1366,30 @@ void _recoveryTests() {
     expect(File(readable).existsSync(), isFalse, reason: 'the known alias is retired');
     expect(twin.file.existsSync(), isTrue, reason: 'the twin stays: the other alias is not known');
     expect(File(other).readAsStringSync(), 'not readable now');
-    // The other alias reads again: it is retired and so is the twin; nothing replays.
+    // The other alias reads again in the same session: it is retired and so is
+    // the twin; nothing replays.
+    File(other).writeAsBytesSync(otherBytes);
+    final l2b = await s2.list();
+    expect(l2b.entries.where((e) => !s2.isLanded(e.gen)), isEmpty);
+    await s2.delete(l2b.entries.singleWhere((e) => e.isDone));
+    expect(entryFiles(), isEmpty, reason: 'retired in the same session');
+  });
+
+  test('a done twin with a known alias and an unreadable one: after a restart once the other reads, both are retired', () async {
+    final aliases = await writeAliases(['c1', 'c0']);
+    final paths = (aliases.map((f) => f.path).toList()..sort());
+    final s1 = store();
+    s1.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s1.list()).entries.single;
+    await s1.delete(twin);
+    final other = paths.last;
+    final otherBytes = File(other).readAsBytesSync();
+    File(other).writeAsStringSync('not readable now');
+    final s2 = store();
+    s2.deleteForTest = (path, expected) async => throw held(path);
+    final l2 = await s2.list();
+    s2.deleteForTest = null;
+    await expectLater(s2.delete(l2.entries.singleWhere((e) => e.isDone)), throwsA(isA<FileSystemException>()));
     File(other).writeAsBytesSync(otherBytes);
     final s3 = store();
     final l3 = await s3.list();

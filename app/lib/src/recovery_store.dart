@@ -1658,9 +1658,10 @@ class RecoveryStore {
     if (_aliasMayBeUnknown(entry.pageId)) {
       // The known aliases are gone, but an old-form file of this page could not
       // be read: it may be one more alias, so the twin (its mark) stays.
+      _twinOf.remove(entry.gen); // the next delete takes the plain path, which checks again
       note(RetireOutcome.kept);
       if (!guarded) {
-        throw FileSystemException('an old-form recovery file could not be read, so the retired entry is kept', entry.file.path);
+        throw FileSystemException('the old-form copies of this entry are not all known yet, so it is kept', entry.file.path);
       }
       return;
     }
@@ -1780,7 +1781,7 @@ class RecoveryStore {
           // An old-form file could not be read: it may be an alias of this twin.
           note(RetireOutcome.kept);
           if (!guarded) {
-            throw FileSystemException('an old-form recovery file could not be read, so the retired entry is kept', f.path);
+            throw FileSystemException('the old-form copies of this entry are not all known yet, so it is kept', f.path);
           }
           return;
         }
