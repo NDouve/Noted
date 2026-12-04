@@ -258,6 +258,7 @@ class PageCanvasState extends State<PageCanvas>
   bool _upWasPalm = false;
   Offset? _touchFocal;
   double? _touchSpan;
+  double? _touchStartScale;
 
   /// True from the second finger until all fingers lift; boxes stop moving
   /// or resizing under a finger while it is.
@@ -602,7 +603,9 @@ class PageCanvasState extends State<PageCanvas>
 
   /// Brings the box [id] into view: scrolls to it, and zooms out only if it
   /// doesn't fit at the current zoom (never in, so never past where the
-  /// user already is). Does nothing if it is already fully in view.
+  /// user already is). Does nothing if it is already fully in view. The zoom
+  /// floor is [CanvasGeometry.lowestScale], so a box wider than ten screens
+  /// is shown whole.
   void _revealBox(String id) {
     final g = _geometry;
     final v = _view;
@@ -619,7 +622,7 @@ class PageCanvasState extends State<PageCanvas>
       g.viewport.width / target.width,
       g.viewport.height / target.height,
     );
-    final scale = math.min(v.scale, fit).clamp(g.minScale, g.maxScale).toDouble();
+    final scale = math.min(v.scale, fit).clamp(g.lowestScale, g.maxScale).toDouble();
     if (scale == v.scale && v.visible(g.viewport).contains(target.topLeft) &&
         v.visible(g.viewport).contains(target.bottomRight)) {
       return;
@@ -1256,6 +1259,7 @@ class PageCanvasState extends State<PageCanvas>
     // began (an ink stroke) is dropped.
     _multiTouch = true;
     _multiTouchActive.value = true;
+    _touchStartScale = _view?.scale;
     _cancelSession();
     _resetPair();
   }
@@ -1266,6 +1270,7 @@ class PageCanvasState extends State<PageCanvas>
     _multiTouchActive.value = false;
     _touchFocal = null;
     _touchSpan = null;
+    _touchStartScale = null;
   }
 
   /// Takes the fingers' current centre and distance as the basis for the
@@ -1292,7 +1297,18 @@ class PageCanvasState extends State<PageCanvas>
     // The content under the fingers stays under them: pan by the focal
     // point's move, zoom by the change of their distance around it.
     final factor = span > 0 && pair.$2 > 0 ? pair.$2 / span : 1.0;
-    _setView((g, v) => g.zoomAt(v, pair.$1, factor, pan: pair.$1 - focal));
+    final start = _touchStartScale;
+    _setView(
+      (g, v) => g.zoomAt(
+        v,
+        pair.$1,
+        factor,
+        pan: pair.$1 - focal,
+        floor: start == null
+            ? null
+            : math.min(g.minScale, math.max(start, g.lowestScale)),
+      ),
+    );
     return true;
   }
 
@@ -2157,6 +2173,10 @@ class PageCanvasState extends State<PageCanvas>
                         e.localPosition + pan,
                         _pinchStartScale * e.scale / v.scale,
                         pan: step,
+                        floor: math.min(
+                          g.minScale,
+                          math.max(_pinchStartScale, g.lowestScale),
+                        ),
                       ),
                     );
                   },
@@ -2224,7 +2244,7 @@ class PageCanvasState extends State<PageCanvas>
                           panEnabled: false,
                           scaleEnabled: false,
                           boundaryMargin: g.boundaryMargin,
-                          minScale: g.minScale,
+                          minScale: g.lowestScale,
                           maxScale: g.maxScale,
                           child: SizedBox(
                             width: g.child.width,

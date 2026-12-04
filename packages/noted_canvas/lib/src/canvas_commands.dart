@@ -219,7 +219,11 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
       alternateShortcuts: [_key(LogicalKeyboardKey.numpad0, ctrl: true)],
       whileEditing: true,
       whileReadOnly: true,
-      text: () => '${(t.scale * 100).round()}%',
+      text: () {
+        final pct = t.scale * 100;
+        final tenth = pct.toStringAsFixed(1);
+        return pct < 1 && tenth != '1.0' ? '$tenth%' : '${pct.round()}%';
+      },
       readout: true,
       invoke: () => t.zoomTo(1),
     ),
