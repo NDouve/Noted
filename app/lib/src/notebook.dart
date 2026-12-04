@@ -17088,9 +17088,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       await syncHook?.call('own-copy-merged', originalPath);
       // 5. Publish at the original's path, over exactly what was read.
       if (snapSeq < s.floor) return false;
+      // A delete that began since step 1 (it never waits for this job) holds the
+      // page: the original is not published as it (0143, 0216).
+      if (_deleteHolds(id) && !_heldPath(id, originalPath)) return false;
       FileStamp? stamp;
       if (out != originalText) {
-        final w = await _writeIfUnchangedFull(loc, merged, originalText, atPath: originalPath);
+        final w = await _writeIfUnchangedFull(loc, merged, originalText, atPath: originalPath, holdFor: id);
+        if (w.held) return false; // began while the write waited for the lock
         if (!w.landed) continue; // the original changed: merge again
         stamp = w.stamp;
       }

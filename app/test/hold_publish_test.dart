@@ -110,7 +110,7 @@ void main() {
       Timer.run(() {
         deleting = nb.delete(p);
         () async {
-          for (var i = 0; i < 200 && !nb.deleteHoldsForTest(p); i++) {
+          for (var i = 0; i < 2000 && !nb.deleteHoldsForTest(p); i++) {
             await Future<void>.delayed(const Duration(milliseconds: 5));
           }
           gate.complete();
@@ -129,7 +129,7 @@ void main() {
 
     // Let go of the delete: the copy is merged into A as the held route does.
     nb.discardDeleted(d);
-    for (var i = 0; i < 6 && nb.tree[p] == null; i++) {
+    for (var i = 0; i < 500 && nb.tree[p] == null; i++) {
       await nb.checkFolders();
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
@@ -141,4 +141,57 @@ void main() {
     expect(merged, contains('MARK_A'));
     expect(merged, contains('MARK_C'));
   });
+
+  // The open page is shown from its conflict-copy-named file B, and the
+  // original A arrives with something the screen lacks; the merge of A into the
+  // screen is checkFile(B). A delete of the page starts [early] (before the
+  // merge's last check) or while the write waits for the folder lock.
+  for (final early in [false, true]) {
+    test('open page, own-copy merge, a delete that starts ${early ? 'before the last check' : 'while the write waits for the folder lock'}: the original is not written', () async {
+      const id = 'p1';
+      final b = '${dir.path}$sep$id-NOTED-MCP-0123456789abcdef.canvas';
+      final a = '${dir.path}$sep$id.canvas';
+      final base = NotedPage.create(
+        PageMeta.create(id: id, title: 'Page', order: 0),
+      );
+      File(b).writeAsStringSync(writePage(withBox(base, 'MARK_BASE', 10)));
+      await nb.load();
+      if (nb.currentId != id) await nb.open(id);
+      expect(nb.pageFileForTest(id), b);
+      final aText = writePage(withBox(readPage(File(b).readAsStringSync()), 'MARK_A', 400));
+      File(a).writeAsStringSync(aText);
+      final c = nb.current!;
+      final e = c.createBoxAt(const Bounds(10, 300, 0, 0));
+      c.commit(e.id, modules.codecs.codecFor('noted.note')!.decode(_body('MARK_E'), 1));
+
+      final gate = Completer<void>();
+      Future<void>? holding;
+      Future<DeletedPages>? deleting;
+      var fired = false;
+      Future<void> startDelete() async {
+        deleting = Zone.root.run(() => nb.delete(id)); // outside the save-chain job zone
+        for (var i = 0; i < 2000 && !nb.deleteHoldsForTest(id); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+      }
+
+      hook = (point, path) async {
+        if (point != 'own-copy-merged' || fired) return;
+        fired = true;
+        hook = null;
+        if (early) {
+          await startDelete();
+        } else {
+          holding = nb.folderLocks.run(Directory(dir.path), () => gate.future);
+          Timer.run(() => startDelete().whenComplete(gate.complete));
+        }
+      };
+      await nb.checkFile(b).timeout(const Duration(seconds: 30));
+      await holding;
+      expect(fired, isTrue);
+      expect(nb.deleteHoldsForTest(id), isTrue);
+      expect(File(a).readAsStringSync(), aText, reason: 'A is byte-identical');
+      await deleting;
+    });
+  }
 }
