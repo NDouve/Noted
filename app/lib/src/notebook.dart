@@ -14589,9 +14589,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         pathMoved = true;
         return null;
       }
+      // The last check, synchronous right before the publish: a delete holds the
+      // page without the folder lock, so it can begin while the temp file is written.
+      final bool Function()? stillAllowed = holdFor == null ? null : () => !(_deleteHolds(holdFor) && !_heldPath(holdFor, path));
       final r = atPath != null
-          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s)
-          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s);
+          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed)
+          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed);
       if (r.replaced) {
         publishedAt = path;
         // A listener that subscribed after the check above: hashed inside the
@@ -14600,7 +14603,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       }
       return r;
     });
-    if (held) return const _WriteOutcome(landed: false, held: true);
+    if (held || (result?.refused ?? false)) return const _WriteOutcome(landed: false, held: true);
     if (pathMoved) return const _WriteOutcome(landed: false, pathMoved: true);
     if (!result!.replaced) return const _WriteOutcome(landed: false);
     if (atPath == null) {

@@ -383,6 +383,94 @@ void suite() {
     });
   });
 
+  group('stillAllowed (asked right before the publish)', () {
+    NotedPage page(String title) =>
+        NotedPage.create(PageMeta.create(id: 'p1', title: title, order: 0));
+
+    test('false: nothing replaced, the original is back byte for byte, refused, no leftovers but the caller\'s temp', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      final order = <String>[];
+      final r = await replaceIfUnchanged(
+        tmp,
+        p('a.bin'),
+        [1, 2, 3],
+        beforePublish: () => order.add('beforePublish'),
+        stillAllowed: () {
+          order.add('stillAllowed');
+          return false;
+        },
+      );
+      expect(r.refused, isTrue);
+      expect(r.replaced, isFalse);
+      expect(r.keptPath, isNull);
+      expect(order, ['beforePublish', 'stillAllowed']);
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+      expect(tmp.readAsBytesSync(), [7, 8], reason: 'the temp stays for the caller');
+      expect(names(), ['a.bin', 'a.tmp']);
+    });
+
+    test('true: replaced as without it', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      var asked = 0;
+      final r = await replaceIfUnchanged(tmp, p('a.bin'), [1, 2, 3], stillAllowed: () => ++asked > 0);
+      expect(r.replaced, isTrue);
+      expect(r.refused, isFalse);
+      expect(asked, 1);
+      expect(File(p('a.bin')).readAsBytesSync(), [7, 8]);
+      expect(names(), ['a.bin']);
+    });
+
+    test('false is not asked when the target already changed: changed, not refused', () async {
+      File(p('a.bin')).writeAsBytesSync([9]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      var asked = 0;
+      final r = await replaceIfUnchanged(tmp, p('a.bin'), [1, 2, 3], stillAllowed: () => ++asked > 0 && false);
+      expect(r.outcome, ReplaceOutcome.changed);
+      expect(r.refused, isFalse);
+      expect(asked, 0);
+    });
+
+    test('no file expected (a new file), false: nothing is created', () async {
+      final tmp = File(p('n.tmp'))..writeAsBytesSync([7, 8]);
+      final r = await replaceIfUnchanged(tmp, p('n.bin'), null, stillAllowed: () => false);
+      expect(r.refused, isTrue);
+      expect(names(), ['n.tmp']);
+    });
+
+    test('PageStore.saveIfUnchanged, false: the file is intact, refused, its temp removed', () async {
+      final store = PageStore(dir);
+      await store.save(page('Old'));
+      final text = await store.readText('p1');
+      final r = await store.saveIfUnchanged(page('Mine'), text, stillAllowed: () => false);
+      expect(r.refused, isTrue);
+      expect(await store.readText('p1'), text);
+      expect(names(), ['p1.canvas']);
+    });
+
+    test('PageStore.publishAtIfUnchanged, false: the file at that path is intact, refused, no leftovers', () async {
+      final store = PageStore(dir);
+      await store.save(page('Old'));
+      final other = p('p1-HOST.canvas');
+      final otherText = writePage(page('Other'));
+      File(other).writeAsStringSync(otherText);
+      final r = await store.publishAtIfUnchanged(other, page('Mine'), otherText, stillAllowed: () => false);
+      expect(r.refused, isTrue);
+      expect(File(other).readAsStringSync(), otherText);
+      expect(names(), ['p1-HOST.canvas', 'p1.canvas']);
+    });
+
+    test('PageStore.saveIfUnchanged, true: published', () async {
+      final store = PageStore(dir);
+      await store.save(page('Old'));
+      final text = await store.readText('p1');
+      final r = await store.saveIfUnchanged(page('Mine'), text, stillAllowed: () => true);
+      expect(r.replaced, isTrue);
+      expect(await store.readText('p1'), writePage(page('Mine')));
+    });
+  });
+
   group('PageStore.saveIfUnchanged', () {
     NotedPage page(String title) =>
         NotedPage.create(PageMeta.create(id: 'p1', title: title, order: 0));

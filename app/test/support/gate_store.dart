@@ -41,6 +41,7 @@ class GateStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
+    bool Function()? stillAllowed,
   }) async {
     replaces++;
     final fail = failReplace;
@@ -60,6 +61,7 @@ class GateStore extends PageStore {
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
       onPublishStamp: onPublishStamp,
+      stillAllowed: stillAllowed,
     );
     final hook = beforeReadOnce;
     beforeReadOnce = null;
@@ -79,6 +81,7 @@ class GateStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
+    bool Function()? stillAllowed,
   }) async {
     replaces++;
     final fail = failReplace;
@@ -97,6 +100,7 @@ class GateStore extends PageStore {
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
       onPublishStamp: onPublishStamp,
+      stillAllowed: stillAllowed,
     );
   }
 }

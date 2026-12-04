@@ -48,7 +48,7 @@ enum ReplaceOutcome {
 }
 
 class ReplaceResult {
-  const ReplaceResult(this.outcome, [this.keptPath, this.alsoKept = const []]);
+  const ReplaceResult(this.outcome, [this.keptPath, this.alsoKept = const []]) : refused = false;
 
   final ReplaceOutcome outcome;
 
@@ -69,6 +69,21 @@ class ReplaceResult {
   /// Further files kept for the same reason when more than one was (the first is
   /// [keptPath]); a caller that merges kept copies passes these on too.
   final List<String> alsoKept;
+
+  /// Nothing was replaced because the caller's `stillAllowed` said no at the
+  /// final check (see [replaceIfUnchanged]): the target is as it was (the
+  /// outcome is [ReplaceOutcome.changed], or [ReplaceOutcome.changedKept] when
+  /// the original could not be put back where it was). It is not a change of
+  /// the file: the caller should not reread and retry.
+  final bool refused;
+
+  /// The write was refused by `stillAllowed`; the original is kept at
+  /// [keptPath] only when it could not be put back.
+  const ReplaceResult.refused([String? keptPath])
+    : outcome = keptPath == null ? ReplaceOutcome.changed : ReplaceOutcome.changedKept,
+      keptPath = keptPath,
+      alsoKept = const [],
+      refused = true;
 
   bool get replaced => outcome == ReplaceOutcome.replaced;
 
@@ -215,6 +230,13 @@ String _asideName(String target) =>
 /// gap: between the last check and the unlink (microseconds) a writer that
 /// follows the file to its new name, or writes it in place, is not detected.
 ///
+/// [stillAllowed], when given, is asked once, synchronously, immediately before
+/// the OS call that publishes [tmp] (after [beforePublish], with no await
+/// between it and the call, on every platform's publish). When it says no,
+/// nothing is published: the target is put back as it was (the way a failed
+/// publish does) and the result is [ReplaceResult.refused]. It must not await
+/// or throw.
+///
 /// It is one coordinated call (see `coordination.dart`): a write on the
 /// target's folder and a move of the target. A [StorageBusy] means nothing was
 /// written.
@@ -230,6 +252,7 @@ Future<ReplaceResult> replaceIfUnchanged(
   Future<void> Function(String path)? beforeAsideDelete,
   Future<void> Function(String path)? beforeFinalCheck,
   Future<void> Function(String path)? afterFinalRead,
+  bool Function()? stillAllowed,
 }) async {
   if (expected != null && identity != null) {
     throw ArgumentError('give at most one of expected and identity');
@@ -251,8 +274,47 @@ Future<ReplaceResult> replaceIfUnchanged(
       beforeAsideDelete,
       beforeFinalCheck,
       afterFinalRead,
+      stillAllowed,
     ),
   );
+}
+
+// Thrown by the publish hook of [_publishAllowed] when `stillAllowed` says no:
+// before the OS call, so nothing was published. A [FileSystemException] so the
+// publish rethrows it as it is.
+class _PublishRefused extends FileSystemException {
+  const _PublishRefused() : super('the publish was refused');
+}
+
+/// [publishExclusiveUncoordinated] with the retries of a replace, and with
+/// [stillAllowed] asked right before the OS call. Null: refused, nothing
+/// published.
+Future<bool?> _publishAllowed(
+  File tmp,
+  String target,
+  void Function()? beforePublish,
+  bool Function()? stillAllowed,
+) async {
+  if (stillAllowed == null) {
+    return _retry(() => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish));
+  }
+  var refused = false;
+  final ok = await _retry(() async {
+    try {
+      return await publishExclusiveUncoordinated(
+        tmp,
+        target,
+        beforeOsCall: () {
+          beforePublish?.call();
+          if (!stillAllowed()) throw const _PublishRefused();
+        },
+      );
+    } on _PublishRefused {
+      refused = true;
+      return false;
+    }
+  });
+  return refused ? null : ok;
 }
 
 Future<ReplaceResult> _replaceIfUnchanged(
@@ -267,9 +329,11 @@ Future<ReplaceResult> _replaceIfUnchanged(
   Future<void> Function(String path)? beforeAsideDelete,
   Future<void> Function(String path)? beforeFinalCheck,
   Future<void> Function(String path)? afterFinalRead,
+  bool Function()? stillAllowed,
 ) async {
   if (expected == null && identity == null) {
-    final ok = await publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish);
+    final ok = await _publishAllowed(tmp, target, beforePublish, stillAllowed);
+    if (ok == null) return const ReplaceResult.refused();
     return ReplaceResult(ok ? ReplaceOutcome.replaced : ReplaceOutcome.changed);
   }
   // A file that is not downloaded (or a stub with no file) is never read, and
@@ -334,15 +398,19 @@ Future<ReplaceResult> _replaceIfUnchanged(
     rethrow;
   }
 
-  final bool ok;
+  final bool? published;
   try {
-    ok = await _retry(
-      () => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish),
-    );
+    published = await _publishAllowed(tmp, target, beforePublish, stillAllowed);
   } catch (_) {
     await _putBack(aside, target, beforeRestore);
     rethrow;
   }
+  // The caller no longer wants the write: the original goes back as it was.
+  if (published == null) {
+    final back = await _restore(aside, target, beforeRestore, ReplaceOutcome.changed);
+    return ReplaceResult.refused(back.keptPath);
+  }
+  final ok = published;
   // Not published because a newer file is at the target. The verified file is
   // never deleted here: the caller only held a copy in memory, and the file may
   // be the one durable copy of that version (0128). It is kept as a conflict
