@@ -8,6 +8,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_core/src/model/ids.dart' show randomBytesBase64Url; // ignore: implementation_imports
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'fixture.dart';
@@ -549,6 +550,56 @@ void main() {
       final c = AiLinkClient(data, session: 'S', greetingTimeout: const Duration(milliseconds: 600));
       expect(await c.greets(), isFalse);
       expect(watch.elapsed, lessThan(const Duration(milliseconds: 600 + 900)), reason: 'one deadline, not 2 x');
+    });
+
+    test('a squatter on the freed port cannot replay what it collected from the live app', () async {
+      final live = await fake();
+      final port = live.port;
+      final fileText = File('${data.path}/$aiLinkFileName').readAsStringSync();
+      // A proof oracle: everything the app says, to two different hellos.
+      final collected = <String>[];
+      for (var i = 0; i < 2; i++) {
+        final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+        final lines = <String>[];
+        final sub = socket.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).listen(lines.add);
+        socket.write('${aiLinkHello(randomBytesBase64Url(32))}\n');
+        await socket.flush();
+        for (var t = 0; t < 100 && lines.length < 2; t++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        collected.addAll(lines);
+        await socket.close();
+        await sub.cancel();
+        socket.destroy();
+      }
+      expect(collected, hasLength(4));
+      await live.close(); // "crashed": the file stays
+      File('${data.path}/$aiLinkFileName').writeAsStringSync(fileText);
+      ServerSocket? squat;
+      for (var t = 0; t < 40 && squat == null; t++) {
+        try {
+          squat = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+        } on SocketException {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      }
+      expect(squat, isNotNull, reason: 'the squatter must bind the freed port');
+      addTearDown(squat!.close);
+      final received = <String>[];
+      squat.listen((c) {
+        for (final l in collected) {
+          c.write('$l\n');
+        }
+        c.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).listen(received.add, onError: (Object _) {});
+      });
+      final r = await client().send(AiLinkWriteBox(code: codeW, session: 'SQ-SESSION', app: 'App', box: 'aiA', mode: AiLinkMode.append, content: 'x'));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect((r as AiLinkError).code, AiLinkCode.notRunning);
+      for (final line in received) {
+        expect(line, isNot(contains(codeW)));
+        expect(line, isNot(contains('SQ-SESSION')));
+        expect((jsonDecode(line) as Map)['op'], 'hello');
+      }
     });
 
     test('a valid exchange: the proof is checked, then the request goes out and is answered', () async {

@@ -13,6 +13,8 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_link_server.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
+// The real client, from the workspace (the app does not depend on it).
+// ignore: depend_on_referenced_packages
 import 'package:noted_mcp/noted_mcp.dart' show AiLinkClient;
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
@@ -44,7 +46,7 @@ void main() {
       if (secret == null) continue;
       expect(text, isNot(contains(aiLinkBase64(secret))));
       expect(text, isNot(contains(base64.encode(secret))));
-      expect(text, isNot(contains(secret.map((b) => b.toRadixString(16).padLeft(2, "0")).join())));
+      expect(text, isNot(contains(secret.map((b) => b.toRadixString(16).padLeft(2, '0')).join())));
       expect(text, isNot(contains(latin1.decode(secret))));
     }
     for (final s in sockets) {
