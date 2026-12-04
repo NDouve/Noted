@@ -12469,6 +12469,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       debugPrint('Recovered page ${e.pageId} not accepted: ${ex.detail ?? ex.why}');
       _replayProblems[key] = (path: path, why: ex.why, line: null, transient: ex.transient);
       if (!ex.transient) _replayHardFailure.add(e.pageId);
+    } on _OriginalBad catch (ex) {
+      // The merge redo met a file of another page: nothing was written.
+      debugPrint('Recovering page ${e.pageId} refused: ${ex.message}');
+      _replayProblems[key] = (
+        path: path,
+        why: 'the edits kept for "${_titleOrUntitled(e.page.meta.title)}" were not merged: ${ex.message}',
+        line: null,
+        transient: false,
+      );
     } on Object catch (ex) {
       // A write failure; the reading failures are _ReplayFailures above.
       debugPrint('Recovering page ${e.pageId} failed: $ex');
@@ -16720,6 +16729,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       } on PageFormatException catch (e) {
         throw _OriginalBad(e.message);
       }
+      // A file replaced by another page's bytes is not this page's original:
+      // nothing is merged or written (the copy is kept and listed).
+      if (original.id != id) throw _OriginalBad('the page file holds another page');
       final top = _topOfChain(loc, original);
       final merged = (conflictMergeHook ?? (p) => p)(
         mergeConflictCopy(
