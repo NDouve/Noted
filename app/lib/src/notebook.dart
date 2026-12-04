@@ -247,10 +247,13 @@ class PendingReconcile {
 // published (null when nobody asked and the feed wasn't live), and whether
 // nothing was written because the page's file is at another path.
 class _WriteOutcome {
-  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp});
+  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp, this.held = false});
   final bool landed;
   final ContentIdentity? identity;
   final bool pathMoved;
+  // Nothing was written: a delete began to hold the page while the write waited
+  // for the folder lock (holdFor).
+  final bool held;
   // The published file's stamp, for a write at a path (atPath).
   final FileStamp? stamp;
 }
@@ -12469,6 +12472,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       debugPrint('Recovered page ${e.pageId} not accepted: ${ex.detail ?? ex.why}');
       _replayProblems[key] = (path: path, why: ex.why, line: null, transient: ex.transient);
       if (!ex.transient) _replayHardFailure.add(e.pageId);
+    } on _OriginalBad catch (ex) {
+      // The merge redo met a file of another page: nothing was written.
+      debugPrint('Recovering page ${e.pageId} refused: ${ex.message}');
+      _replayProblems[key] = (
+        path: path,
+        why: 'the edits kept for "${_titleOrUntitled(e.page.meta.title)}" were not merged: ${ex.message}',
+        line: null,
+        transient: false,
+      );
     } on Object catch (ex) {
       // A write failure; the reading failures are _ReplayFailures above.
       debugPrint('Recovering page ${e.pageId} failed: $ex');
@@ -14542,6 +14554,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // which need not be the store's file for the page: the store is not
   // re-pointed (PageStore.publishAtIfUnchanged), and `_known`, `_pathId`, the
   // stamp and onPageContent are left to the caller ([_WriteOutcome.stamp]).
+  //
+  // [holdFor] is a page id whose delete hold (0143) must not have begun at the
+  // moment of replacing: checked inside the lock job, after the lock and the
+  // write check were awaited, a hold that began while this waited writes
+  // nothing ([_WriteOutcome.held]) unless the path is one the delete leaves the
+  // id to.
   Future<_WriteOutcome> _writeIfUnchangedFull(
     String loc,
     NotedPage page,
@@ -14549,25 +14567,34 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     bool wantIdentity = false,
     String? onlyAtPath,
     String? atPath,
+    String? holdFor,
   }) async {
     assert(atPath == null || expectedText != null, 'a write at a path is over the text read there');
     _assertWritable(loc);
     final st = _storeOf(loc);
     final published = wantIdentity || _feedLive ? identityOfForTest(utf8.encode(writePage(page))) : null;
     var pathMoved = false;
+    var held = false;
     String? publishedAt;
     FileStamp? pubStamp;
     // The check is made inside the lock, right before the replace.
     final result = await _underFolderLock(st, () async {
       await _assertCanWrite(loc);
       final path = atPath ?? st.pathFor(page.id);
+      if (holdFor != null && _deleteHolds(holdFor) && !_heldPath(holdFor, path)) {
+        held = true;
+        return null;
+      }
       if (onlyAtPath != null && _key(path) != _key(onlyAtPath)) {
         pathMoved = true;
         return null;
       }
+      // The last check, synchronous right before the publish: a delete holds the
+      // page without the folder lock, so it can begin while the temp file is written.
+      final bool Function()? stillAllowed = holdFor == null ? null : () => !(_deleteHolds(holdFor) && !_heldPath(holdFor, path));
       final r = atPath != null
-          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s)
-          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s);
+          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed)
+          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed);
       if (r.replaced) {
         publishedAt = path;
         // A listener that subscribed after the check above: hashed inside the
@@ -14576,6 +14603,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       }
       return r;
     });
+    if (held || (result?.refused ?? false)) return const _WriteOutcome(landed: false, held: true);
     if (pathMoved) return const _WriteOutcome(landed: false, pathMoved: true);
     if (!result!.replaced) return const _WriteOutcome(landed: false);
     if (atPath == null) {
@@ -16720,6 +16748,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       } on PageFormatException catch (e) {
         throw _OriginalBad(e.message);
       }
+      // A file replaced by another page's bytes is not this page's original:
+      // nothing is merged or written (the copy is kept and listed).
+      if (original.id != id) throw _OriginalBad('the page file holds another page');
       final top = _topOfChain(loc, original);
       final merged = (conflictMergeHook ?? (p) => p)(
         mergeConflictCopy(
@@ -16745,7 +16776,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // for the page may be another file of the id.
       await syncHook?.call('original-read', originalPath);
       if (_deleteHolds(id) && !_heldPath(id, originalPath)) throw _DeleteHeld(id); // the last check before the write
-      final w = await _writeIfUnchangedFull(loc, merged, text, atPath: originalPath);
+      final w = await _writeIfUnchangedFull(loc, merged, text, atPath: originalPath, holdFor: id);
+      if (w.held) throw _DeleteHeld(id);
       if (!w.landed) throw const _SourceChanged();
       // A read-back that is missing or can't be read is transient (0208).
       final String back;
@@ -17059,9 +17091,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       await syncHook?.call('own-copy-merged', originalPath);
       // 5. Publish at the original's path, over exactly what was read.
       if (snapSeq < s.floor) return false;
+      // A delete that began since step 1 (it never waits for this job) holds the
+      // page: the original is not published as it (0143, 0216).
+      if (_deleteHolds(id) && !_heldPath(id, originalPath)) return false;
       FileStamp? stamp;
       if (out != originalText) {
-        final w = await _writeIfUnchangedFull(loc, merged, originalText, atPath: originalPath);
+        final w = await _writeIfUnchangedFull(loc, merged, originalText, atPath: originalPath, holdFor: id);
+        if (w.held) return false; // began while the write waited for the lock
         if (!w.landed) continue; // the original changed: merge again
         stamp = w.stamp;
       }

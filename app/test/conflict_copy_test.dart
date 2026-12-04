@@ -56,6 +56,7 @@ class FlakyStore extends PageStore {
     Future<void> Function(String path)? beforeAsideDelete,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
+    bool Function()? stillAllowed,
   }) async {
     if (dropSaves) return const ReplaceResult(ReplaceOutcome.replaced); // says so, keeps nothing
     return super.saveIfUnchanged(page, expectedText, onPublishStamp: onPublishStamp);
@@ -83,6 +84,7 @@ class FlakyStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
+    bool Function()? stillAllowed,
   }) async {
     if (dropSaves) return const ReplaceResult(ReplaceOutcome.replaced);
     final r = await super.publishAtIfUnchanged(
@@ -560,6 +562,110 @@ void main() {
       await nb.checkFileInChainForTest(path).timeout(const Duration(seconds: 20));
       expect(File(path).existsSync(), isFalse);
       expect(onDisk(id).nodes.map((n) => n.id).toSet(), {box.id, added.id});
+    });
+  });
+
+  // Run 2026-12-04-01 (design t1): a merge reads the original by path and
+  // checks that it holds the copy's page before anything is merged.
+  group('a closed merge meets another page in the original file (R-1)', () {
+    // P is closed with a box, Q is closed too, another page is open.
+    Future<({String p, String q, BoxRecord box, String pBytes, String qBytes})> twoClosed() async {
+      final (p, box) = await closedPageWithBox();
+      await nb.createPage(); // opens Q
+      final q = nb.currentId!;
+      await nb.flush();
+      await saveAsOther((await other.load(q)).insertNode(noteBox('Q only', at: const Bounds(50, 50, 200, 40))));
+      await nb.createPage(); // Q closes
+      await nb.flush();
+      await nb.checkFile(pathOf(q));
+      return (
+        p: p,
+        q: q,
+        box: box,
+        pBytes: File(pathOf(p)).readAsStringSync(),
+        qBytes: File(pathOf(q)).readAsStringSync(),
+      );
+    }
+
+    void swapOnce(String at, String path, String bytes) {
+      var done = false;
+      nb.syncHook = (point, _) async {
+        if (point != at || done) return;
+        done = true;
+        File(path).writeAsStringSync(bytes);
+      };
+    }
+
+    test('1: P holds Q before the read: nothing is written, the copy is kept and merges when P is back', () async {
+      await start();
+      final s = await twoClosed();
+      final added = noteBox('from the copy', at: const Bounds(400, 10, 200, 40));
+      final path = copyPath(s.p, 'DESKTOP-4QK2N8L');
+      await writeCopy(path, (await other.load(s.p)).insertNode(added));
+      final copyBytes = File(path).readAsStringSync();
+      swapOnce('conflict-copy-closed', pathOf(s.p), s.qBytes);
+      await nb.checkFile(path);
+      nb.syncHook = null;
+      expect(File(pathOf(s.q)).readAsStringSync(), s.qBytes);
+      expect(File(path).readAsStringSync(), copyBytes);
+      expect(File(pathOf(s.p)).readAsStringSync(), s.qBytes, reason: 'nothing was written over the swapped file');
+      final p = nb.pendingReconcileForTest.single;
+      expect(p.cause, PendingCause.originalBad);
+
+      // 1c: a folder check while P's file holds Q's id deletes nothing.
+      await nb.checkFolders();
+      expect(File(pathOf(s.p)).readAsStringSync(), s.qBytes);
+      expect(File(pathOf(s.q)).readAsStringSync(), s.qBytes);
+      expect(File(path).readAsStringSync(), copyBytes);
+
+      await busyRetry(() => File(pathOf(s.p)).writeAsString(s.pBytes));
+      await nb.filesChanged([pathOf(s.p)]);
+      await nb.checkFolders();
+      expect(File(path).existsSync(), isFalse);
+      expect(onDisk(s.p).nodes.map((n) => n.id).toSet(), {s.box.id, added.id});
+      expect(File(pathOf(s.q)).readAsStringSync(), s.qBytes);
+      expect(nb.pendingReconcileForTest, isEmpty);
+    });
+
+    test('1b (control): the swap after the read is refused by the checked write', () async {
+      await start();
+      final s = await twoClosed();
+      final path = copyPath(s.p, 'DESKTOP-4QK2N8L');
+      await writeCopy(path, (await other.load(s.p)).insertNode(noteBox('x', at: const Bounds(400, 10, 200, 40))));
+      final copyBytes = File(path).readAsStringSync();
+      swapOnce('original-read', pathOf(s.p), s.qBytes);
+      await nb.checkFile(path);
+      nb.syncHook = null;
+      expect(File(pathOf(s.q)).readAsStringSync(), s.qBytes);
+      expect(File(path).readAsStringSync(), copyBytes);
+      expect(nb.pendingReconcileForTest.single.kind, PendingKind.transient);
+    });
+
+    test('2: the redo of a consumed copy meets Q on its second attempt: Q untouched, the entry kept', () async {
+      await start();
+      final s = await twoClosed();
+      final added = noteBox('from the copy', at: const Bounds(400, 10, 200, 40));
+      final path = copyPath(s.p, 'DESKTOP-4QK2N8L');
+      await writeCopy(path, (await other.load(s.p)).insertNode(added));
+      await nb.checkFile(path);
+      expect(File(path).existsSync(), isFalse);
+      expect(onDisk(s.p).node(added.id), isNotNull);
+      // Sync puts the old file back, so the re-check finds the box missing.
+      await busyRetry(() => File(pathOf(s.p)).writeAsString(s.pBytes));
+      swapOnce('original-read', pathOf(s.p), s.qBytes);
+      var attempts = 0;
+      final inner = nb.syncHook;
+      nb.syncHook = (point, p) async {
+        if (point == 'conflict-copy-closed') attempts++;
+        await inner?.call(point, p);
+      };
+      await recheck();
+      nb.syncHook = null;
+      expect(attempts, 2);
+      expect(File(pathOf(s.p)).readAsStringSync(), s.qBytes, reason: 'nothing was written over the swapped file');
+      expect(File(pathOf(s.q)).readAsStringSync(), s.qBytes);
+      expect(await entries(), hasLength(1));
+      expect(nb.recoveryProblems.join('\n'), contains('the page file holds another page'));
     });
   });
 

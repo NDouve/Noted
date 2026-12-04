@@ -66,6 +66,7 @@ class _StallStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
+    bool Function()? stillAllowed,
   }) async {
     final s = stall;
     if (s != null) await s.future;
@@ -84,6 +85,7 @@ class _StallStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
+    bool Function()? stillAllowed,
   }) async {
     final s = stall;
     if (s != null) await s.future;

@@ -444,6 +444,11 @@ class PageStore {
   /// [onPublishStamp] is called, only when the new file replaced the old one,
   /// with the temporary file's [FileStamp] taken right before the publish (see
   /// [saveNew]).
+  ///
+  /// [stillAllowed] (host only) is asked right before the publish, with no await
+  /// between; false publishes nothing and the result is [ReplaceResult.refused]
+  /// (see [replaceIfUnchanged]); the file stays as it was. Also taken by
+  /// [publishAtIfUnchanged].
   Future<ReplaceResult> saveIfUnchanged(
     NotedPage page,
     String? expectedText, {
@@ -455,6 +460,7 @@ class PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
+    bool Function()? stillAllowed,
   }) async {
     final path = _pathFor(page.id);
     final result = await _replaceAt(
@@ -469,6 +475,7 @@ class PageStore {
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
       onPublishStamp: onPublishStamp,
+      stillAllowed: stillAllowed,
     );
     if (result.replaced) _paths[page.id] = path;
     return result;
@@ -489,6 +496,7 @@ class PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
+    bool Function()? stillAllowed,
   }) {
     assert(_pathKey(File(path).parent.path) == _pathKey(directory.path), 'publishAtIfUnchanged: $path is not in ${directory.path}');
     return _replaceAt(
@@ -503,6 +511,7 @@ class PageStore {
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
       onPublishStamp: onPublishStamp,
+      stillAllowed: stillAllowed,
     );
   }
 
@@ -518,6 +527,7 @@ class PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
+    bool Function()? stillAllowed,
   }) async {
     final tmp = File('$path.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
     FileStamp? stamp;
@@ -542,6 +552,7 @@ class PageStore {
         beforeAsideDelete: beforeAsideDelete,
         beforeFinalCheck: beforeFinalCheck,
         afterFinalRead: afterFinalRead,
+        stillAllowed: stillAllowed,
       );
       if (result.replaced) onPublishStamp?.call(stamp);
       return result;

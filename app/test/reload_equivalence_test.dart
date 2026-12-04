@@ -341,6 +341,15 @@
 //     the page): the probe fails ("the page changed after the read-back: the
 //     entry stays"); the entry is deleted and the edit is recorded nowhere.
 //
+// Row 49 is for a closed merge whose original holds another page (run
+// 2026-12-04-01, task 1, R-1): `merge:originalHoldsOtherPage` (drawn by `_wrng`,
+// from `_swappedOriginalStep`) puts a page of the folder's bytes in the page's file
+// before the merge reads it.
+//
+// 49. `closedBranch` without the check of the original's page id: at least 20 of
+//     the first 30 seeds fail (seeds 1, 2, 4-7, 11, 13-15, 17, 18, 20-23, 26-28,
+//     30 among the first 20 failures seen).
+//
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
 // watcher would, so a step is over when its calls return. Folder renames and
@@ -518,6 +527,7 @@ class _Chaos extends PageStore {
     Future<void> Function(String path)? beforeAsideDelete,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
+    bool Function()? stillAllowed,
   }) async {
     saves++;
     _fire();
@@ -563,6 +573,7 @@ class _Chaos extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
+    bool Function()? stillAllowed,
   }) async {
     saves++;
     _fire();
@@ -1121,6 +1132,68 @@ class _Run {
     // A sync client rewrites the save's drop with other bytes of the same length
     // and puts the time back (own generator, after the others).
     if (_drng.nextInt(100) < 20) await _dropRewriteStep(n);
+    // A conflict copy's original holds another page of the folder for a moment
+    // (own generator, after the others).
+    if (_wrng.nextInt(100) < 20) await _swappedOriginalStep(n);
+  }
+
+  /// The step `merge:originalHoldsOtherPage` after step [n] (run 2026-12-04-01,
+  /// task 1): a conflict copy of a closed page P is queued, and before the merge
+  /// reads P's file a sync client puts the exact bytes of a page Q of P's own
+  /// folder there. The merge is refused (`originalBad`): nothing is written, Q's
+  /// file is as it was and the copy is kept. P's bytes come back, the change is
+  /// seen, and the copy merges. Skipped when P's folder holds no other page or
+  /// there is no third page to keep open (own generator).
+  Future<void> _swappedOriginalStep(int n) async {
+    final ids = model.keys.toList();
+    final id = ids[_wrng.nextInt(ids.length)];
+    final pick = _wrng.nextInt(ids.length);
+    final m = model[id]!;
+    final others = [
+      for (final i in ids)
+        if (i != id && model[i]!.loc == m.loc) i,
+    ];
+    if (others.isEmpty) return;
+    final q = others[pick % others.length];
+    final third = ids.where((i) => i != id && i != q).toList();
+    if (third.isEmpty) return;
+    const kind = 'merge:originalHoldsOtherPage';
+    trace.add('$kind on ${_short(id)} (file of ${_short(q)}) in ${m.loc}');
+    _kind = kind;
+    await nb.open(third.first);
+    await nb.flush();
+    final disk = _disk(id);
+    final z = _newBox(_text('copy'));
+    final path = '${dirs[m.loc]!.path}$sep$id-DESKTOP-${++_copyCounter}.canvas';
+    File(path).writeAsStringSync(writePage(disk.insertNode(z)));
+    final copyBytes = File(path).readAsStringSync();
+    final pBytes = File(_pathOf(id)).readAsStringSync();
+    final qBytes = File(_pathOf(q)).readAsStringSync();
+    var fired = false;
+    nb.syncHook = (point, p) async {
+      if (point != 'conflict-copy-closed' || fired) return;
+      fired = true;
+      File(_pathOf(id)).writeAsStringSync(qBytes);
+    };
+    await nb.checkFile(path);
+    nb.syncHook = null;
+    expect(fired, isTrue, reason: 'seed $seed: the swap ran');
+    expect(File(_pathOf(q)).readAsStringSync(), qBytes, reason: 'seed $seed: the other page is untouched');
+    expect(File(_pathOf(id)).readAsStringSync(), qBytes, reason: 'seed $seed: nothing was written over the swapped file');
+    expect(File(path).readAsStringSync(), copyBytes, reason: 'seed $seed: the copy is kept');
+    final listed = nb.pendingReconcileForTest.where((p) => p.cause == PendingCause.originalBad).toList();
+    expect(nb.pendingReconcileForTest, hasLength(1), reason: 'seed $seed: the copy is listed');
+    expect(listed, hasLength(1), reason: 'seed $seed: as originalBad');
+    File(_pathOf(id)).writeAsStringSync(pBytes);
+    await nb.filesChanged([_pathOf(id)]);
+    await nb.checkFolders();
+    expect(File(path).existsSync(), isFalse, reason: 'seed $seed: the copy merged once the page was back');
+    m.boxes[z.id] = _val(z);
+    trace.add('  ($kind done)');
+    await _settle();
+    await verify('step $n ($kind)');
+    kinds.add(kind);
+    _kind = null;
   }
 
   /// The step `recover:overwrittenAfterLanding` after step [n], on pages picked
@@ -3894,6 +3967,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
   late final Random _drng = Random(seed * 73 + 23); // which saves have their drop rewritten at the final read (_dropRewriteStep)
   late final Random _krng = Random(seed * 71 + 19); // when a landed kept file's copy is rewritten before the kept file goes (_keptReplaceStep)
   late final Random _xrng = Random(seed * 53 + 29); // the scripted move and delete kinds (_xStep)
+  late final Random _wrng = Random(seed * 79 + 31); // which copies meet an original that holds another page (_swappedOriginalStep)
   final Set<(String, String)> _extra = {}; // other names the scripted kinds leave in a place (place, name)
   int _xCounter = 0;
   int _binderStepCount = 0;
@@ -6415,6 +6489,7 @@ const _expectedKinds = {
   'delete:trashRestoredBeforeWatcherQuit', 'delete:restoredMidExpiry', 'delete:expiryKeptThenRestored', //
   'delete:expiryHeld', 'delete:expiryListingFails', 'delete:subpageOtherFolder', 'kept:replaceTarget', //
   'drop:sameLengthRewrite', //
+  'merge:originalHoldsOtherPage', //
 };
 
 final Set<String> _seen = {};

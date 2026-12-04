@@ -92,20 +92,6 @@ const List<Site> deleteSites = [
     1,
     _private,
   ),
-  (
-    'app/lib/src/recovery_store.dart',
-    'if (await first.exists()) await first.delete();',
-    1,
-    _private,
-  ),
-  (
-    'app/lib/src/recovery_store.dart',
-    'if (await second.exists()) await second.delete();',
-    1,
-    _private,
-  ),
-  ('app/lib/src/recovery_store.dart', 'await pageFile.delete();', 1, _private),
-  ('app/lib/src/recovery_store.dart', 'await metaFile.delete();', 1, _private),
   ('app/lib/src/recovery_store.dart', 'await f.delete();', 4, _private),
   (
     'app/lib/src/storage_check.dart',

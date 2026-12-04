@@ -46,6 +46,8 @@ Future<AttachmentConversion> convertPageAttachments(
   AttachmentStorage to, {
   Set<String> skipTypes = const {},
 }) async {
+  bool isDisallowed(String typeId) =>
+      skipTypes.contains(typeId) || controller.disallowedTypes.contains(typeId);
   // Box ids still to convert; starts as every box.
   var work = <String>[
     for (final node in controller.page.nodes)
@@ -65,7 +67,9 @@ Future<AttachmentConversion> convertPageAttachments(
       final node = controller.page.node(id);
       if (node is! BoxRecord) continue;
       // A type the page disallows is shown read-only: its data isn't touched.
-      if (skipTypes.contains(node.typeId)) continue;
+      // Read at each box, not once: sync can disallow a type while an earlier
+      // box's conversion awaits.
+      if (isDisallowed(node.typeId)) continue;
       final module = controller.modules.moduleFor(node.typeId);
       if (module == null) continue;
       final r = controller.modules.codecs.resolve(node);
@@ -100,6 +104,14 @@ Future<AttachmentConversion> convertPageAttachments(
         if (!_isCurrent(controller, e.key, e.value.$1)) e.key,
     ];
     for (final id in work) {
+      next.remove(id);
+      unchanged.remove(id);
+    }
+  }
+  // A box converted before its type became disallowed is left as it was.
+  for (final id in [...next.keys, ...unchanged.keys]) {
+    final node = controller.page.node(id);
+    if (node is! BoxRecord || isDisallowed(node.typeId)) {
       next.remove(id);
       unchanged.remove(id);
     }
