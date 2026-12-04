@@ -666,10 +666,14 @@ void main() {
         await nb.checkFolders();
         final inPage = textOf(w.pageFile(id)).contains(box);
         final inEntry = w.recFiles().any((f) => textOf(f).contains(box));
-        if (edits) expect(inPage || inEntry, isTrue, reason: 'restart ${i + 1}: the box $box is recoverable');
+        final inCopy = w.pages.listSync().whereType<File>().any((f) => textOf(f).contains(box)); // a conflict copy beside the page (3a)
+        if (edits) expect(inPage || inEntry || inCopy, isTrue, reason: 'restart ${i + 1}: the box $box is recoverable');
       }
       if (pageReadable && edits) expect(textOf(w.pageFile(id)), contains(box), reason: 'and in the page after three restarts');
     }
+
+    // The entry as parsed, without its `landed` mark (a kept guarded delete leaves a superseded mark).
+    String unmarked(File f) => jsonEncode((jsonDecode(f.readAsStringSync()) as Map<String, dynamic>)..remove('landed'));
 
     final changes = <String, void Function(File)>{
       'rewritten in place, same length, time put back': rewriteInPlace,
@@ -681,15 +685,22 @@ void main() {
     for (final c in changes.entries) {
       test('${c.key} after the read-back: the entry stays, nothing is marked landed', () async {
         final (nb, id, box) = await keptEdit();
-        final entryBytes = w.recFiles().single.readAsBytesSync();
+        final entryBytes = unmarked(w.recFiles().single);
         var changed = 0;
+        String? published;
         nb.recoveryStoreForTest!.hook = (p) async {
-          if (p == 'delete' && changed++ == 0) c.value(w.pageFile(id));
+          if (p == 'delete' && changed++ == 0) {
+            published = textOf(w.pageFile(id));
+            c.value(w.pageFile(id));
+          }
         };
         await nb.retrySave();
         expect(changed, greaterThan(0), reason: 'the hook ran');
         expect(w.recFiles(), hasLength(1), reason: 'the entry was not deleted');
-        expect(w.recFiles().single.readAsBytesSync(), entryBytes);
+        expect(unmarked(w.recFiles().single), entryBytes, reason: 'the entry is as it was, but for its landed mark');
+        final landed = (jsonDecode(w.recFiles().single.readAsStringSync()) as Map<String, dynamic>)['landed'] as Map<String, dynamic>?;
+        expect(landed?['superseded'], isTrue, reason: 'the kept entry carries the superseded mark');
+        expect(landed?['out'], published, reason: 'with the text the saving page published');
         expect(nb.recoveryStoreForTest!.landedEntries, isEmpty, reason: 'a kept delete marks nothing landed');
         nb.recoveryStoreForTest!.hook = null;
         await restartsKeepEdits(nb, id, box, pageReadable: !c.key.startsWith('truncated') && !c.key.startsWith('not UTF'));
@@ -1029,18 +1040,94 @@ void main() {
       expect(inPage || inEntry, isTrue, reason: 'the new title is not lost');
     });
 
-    // The mark is in memory only (the P6 gap, 0137): while the failure lasts
-    // through a restart the entry is merged again, and X comes back.
-    test('P6 gap: the failure lasts through a restart, the entry is merged again after it (the edit is recoverable, X returns)', () async {
+    // The superseded mark is on disk (the P6 gap, 0137, closed): while the
+    // failure lasts through a restart the entry is not merged again, X stays
+    // deleted, the page opens editable; with the failure cleared it is retired.
+    test('P6: the failure lasts through a restart, the superseded entry is not merged again (X stays deleted) and is retired once the failure clears', () async {
       final (nb, id, x) = await deletedAfterKeptRetire();
       await nb.createPage();
       expect(textOf(w.pageFile(id)), isNot(contains(x)), reason: 'no merge in the running notebook');
       expect(w.recFiles(), hasLength(1));
       w.crash(nb);
       final again = w.make();
+      again.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
       await again.load();
       await again.checkFolders();
-      expect(textOf(w.pageFile(id)), contains(x), reason: 'a restart merges the entry again (P6)');
+      expect(textOf(w.pageFile(id)), isNot(contains(x)), reason: 'a restart does not merge the entry again (P6)');
+      expect(w.recFiles(), hasLength(1), reason: 'the delete still fails');
+      expect(again.supersededCountForTest, 1, reason: 'adopted from the mark');
+      await again.open(id);
+      expect(again.current!.readOnly, isFalse, reason: 'a superseded page opens editable');
+      expect(again.current!.page.node(x), isNull);
+      await again.createPage();
+      again.recoveryStoreForTest!.hook = null;
+      await again.recoverNowForTest();
+      expect(w.recFiles(), isEmpty, reason: 'retired through the guarded delete');
+      expect(textOf(w.pageFile(id)), isNot(contains(x)));
+    });
+
+    // The same with a settle state: landed, then the page changed.
+    test('P6 settle variant: the page changed after landing, a restart opens a preview, the entry is not merged and then settles', () async {
+      final (nb, id, x, before) = await supersededThenRestored();
+      await nb.createPage();
+      w.pageFile(id).writeAsStringSync(before); // sync restores the pre-edit page
+      await nb.open(id); // the superseded mark becomes a settle state
+      expect(nb.supersededCountForTest, 0);
+      expect(nb.landedTextCount, 1);
+      expect(nb.current!.readOnly, isTrue);
+      await nb.createPage();
+      w.crash(nb);
+      w.pageFile(id).writeAsStringSync(before); // sync puts the pre-edit page back again: only the mark tells the entry has landed
+      final again = w.make();
+      var merged = 0;
+      again.syncHook = (point, path) async {
+        if (point == 'recover-before-publish') merged++; // a merge of the entry (a settle publishes nothing here)
+      };
+      again.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+      };
+      await again.load();
+      await again.checkFolders();
+      final n = readPage(textOf(w.pageFile(id))).node(x) as BoxRecord?;
+      expect(n == null || n.conflicts.isNotEmpty, isTrue, reason: 'not merged in plainly: settled, X recorded (0156)');
+      expect(merged, 0, reason: 'the first pass merged nothing: the landed state was adopted');
+      expect(again.landedTextCount, 1, reason: 'adopted from the mark');
+      await again.open(id);
+      expect(again.current!.readOnly, isTrue, reason: 'a settle entry is still waiting: a preview');
+      await again.createPage();
+      again.recoveryStoreForTest!.hook = null;
+      await again.recoverNowForTest();
+      await again.recoverNowForTest();
+      expect(w.recFiles(), isEmpty, reason: 'settled and retired');
+      expect(again.landedTextCount, 0);
+    });
+
+    // Review (R-1): the page is deleted while the entry's deletes fail: the entry
+    // is marked done, and a stale superseded state must never replace that mark
+    // (a crash then would let the restart recreate the deleted page).
+    test('a superseded entry whose page was deleted stays done; a restart does not recreate the page', () async {
+      final (nb, id, _) = await deletedAfterKeptRetire();
+      await nb.delete(id);
+      expect(w.recFiles(), hasLength(1), reason: 'the entry stays: its delete fails');
+      Map<String, dynamic>? marked() => (jsonDecode(w.recFiles().single.readAsStringSync()) as Map<String, dynamic>)['landed'] as Map<String, dynamic>?;
+      expect(marked()?['done'], isTrue, reason: 'marked done when its delete failed');
+      Map<String, dynamic>? atLandedDelete;
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') {
+          atLandedDelete ??= marked();
+          throw const FileSystemException('the delete of the entry fails');
+        }
+      };
+      await nb.recoverNowForTest();
+      expect(atLandedDelete?['done'], isTrue, reason: 'the retry did not write the superseded state over it');
+      expect(marked()?['done'], isTrue);
+      w.crash(nb);
+      final again = w.make();
+      await again.load();
+      await again.checkFolders();
+      expect(w.pageFile(id).existsSync(), isFalse, reason: 'the deleted page is not recreated');
     });
 
     test('sync puts the pre-edit page back while the entry is superseded: the entry is not deleted, X stays recoverable', () async {
