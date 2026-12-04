@@ -1104,6 +1104,32 @@ void main() {
       expect(again.landedTextCount, 0);
     });
 
+    // Review (R-1): the page is deleted while the entry's deletes fail: the entry
+    // is marked done, and a stale superseded state must never replace that mark
+    // (a crash then would let the restart recreate the deleted page).
+    test('a superseded entry whose page was deleted stays done; a restart does not recreate the page', () async {
+      final (nb, id, _) = await deletedAfterKeptRetire();
+      await nb.delete(id);
+      expect(w.recFiles(), hasLength(1), reason: 'the entry stays: its delete fails');
+      Map<String, dynamic>? marked() => (jsonDecode(w.recFiles().single.readAsStringSync()) as Map<String, dynamic>)['landed'] as Map<String, dynamic>?;
+      expect(marked()?['done'], isTrue, reason: 'marked done when its delete failed');
+      Map<String, dynamic>? atLandedDelete;
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') {
+          atLandedDelete ??= marked();
+          throw const FileSystemException('the delete of the entry fails');
+        }
+      };
+      await nb.recoverNowForTest();
+      expect(atLandedDelete?['done'], isTrue, reason: 'the retry did not write the superseded state over it');
+      expect(marked()?['done'], isTrue);
+      w.crash(nb);
+      final again = w.make();
+      await again.load();
+      await again.checkFolders();
+      expect(w.pageFile(id).existsSync(), isFalse, reason: 'the deleted page is not recreated');
+    });
+
     test('sync puts the pre-edit page back while the entry is superseded: the entry is not deleted, X stays recoverable', () async {
       final (nb, id, x) = await keptEdit();
       final before = textOf(w.pageFile(id)); // the page as it was before the edit

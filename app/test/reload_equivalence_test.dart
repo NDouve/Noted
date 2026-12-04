@@ -1931,8 +1931,8 @@ class _Run {
   // With [keptRestart] (`recovery:keptRetireRestart`, task 2, P6) the entry's
   // delete keeps failing, also in the notebook after one restart: the settle
   // state is read from the entry (nothing is merged again, the page is not
-  // editable over the waiting entry), a failed save follows if the page opens
-  // editable, and only then does the delete work and the entry go.
+  // editable over the waiting entry), and only then does the delete work and
+  // the entry go.
   Future<String?> _recoverOverwritten(String id, String other, {bool atRetire = false, bool keptRestart = false}) async {
     final m = model[id]!;
     // A box the model holds no conflict in (the entry's version is the one record).
@@ -2007,15 +2007,6 @@ class _Run {
         nb.syncHook = null;
         await nb.open(id);
         expect(nb.current!.readOnly, isTrue, reason: 'the settle entry is waiting: the page opens as a preview');
-        if (!nb.current!.readOnly) {
-          // Opened editable over the waiting entry: a failed save must not
-          // replace or fold it.
-          _addBox(m, nb.current!);
-          final st = storeOf(m.loc);
-          st.publishFailures = 50;
-          await nb.flush();
-          st.publishFailures = 0;
-        }
         nb.recoveryStoreForTest!.hook = null;
         await nb.open(other);
       }

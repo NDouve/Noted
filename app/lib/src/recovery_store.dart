@@ -1490,6 +1490,8 @@ class RecoveryStore {
       final env = _envOfBytes(f, bytes);
       if (env == null) return no(LandedMarkOutcome.failed);
       if (_generationOf(env.folder, env.time, env.base, env.text) != entry.gen) return no(LandedMarkOutcome.newer);
+      // done is terminal: a settle mark never replaces it.
+      if (env.landed?.done == true && mark != null && !mark.done) return no(LandedMarkOutcome.refused);
       if (env.landed == mark) {
         if (!(tx?.abandoned ?? false) && (stillAllowed?.call() ?? true)) {
           _indexMarked(entry, mark);

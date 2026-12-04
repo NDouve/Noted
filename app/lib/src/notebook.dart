@@ -1773,10 +1773,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (mark == null || _disposed || _lockProblem() != null) return;
       final e = rec.indexEntries.where((x) => x.gen == gen).firstOrNull;
       if (e == null || e.landed == mark) return;
+      if (_doneEntry(e) || rec.isLanded(gen)) return; // done is terminal: a stale settle state never replaces it
       await rec.writeLandedMark(e, mark);
     } on Object catch (ex) {
       debugPrint('Marking a recovery entry landed failed: $ex');
     }
+  }
+
+  // A done entry is only ever deleted: its settle or superseded state in memory
+  // is dropped, and no mark replaces the done one.
+  bool _doneEntry(RecoveryEntry e) {
+    if (!e.isDone) return false;
+    _landedText.remove(e.gen);
+    _superseded.remove(e.gen);
+    return true;
   }
 
   // The settled page failed its check and the entry merges again: its mark goes.
@@ -1841,7 +1851,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   Future<void> _persistMissing(RecoveryStore rec) async {
     for (final g in {..._superseded.keys, ..._landedText.keys}) {
       final e = rec.indexEntries.where((x) => x.gen == g).firstOrNull;
-      if (e == null || e.landed == _markOf(g)) continue;
+      if (e == null || e.landed == _markOf(g) || _doneEntry(e)) continue;
       await _persistLanded(rec, g);
     }
   }

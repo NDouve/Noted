@@ -1434,6 +1434,7 @@ void main() {
 
       test('a copy name that leaves the folder is ignored', () async {
         final (x, _) = await markedEntry({'theirs': null, 'copy': '../x'});
+        pageFile(extra, x).writeAsStringSync('{ nope'); // unreadable: the copy name is resolved
         final s = RecoveryStore(rec);
         await s.list();
         expect(s.indexEntries.single.landed, isNotNull, reason: 'the mark is read');
@@ -1443,6 +1444,7 @@ void main() {
         expect(publishes, 0, reason: 'settled from the mark, not merged');
         expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty, reason: 'settled and retired');
         expect(File('${extra.parent.path}/x').existsSync(), isFalse, reason: 'nothing was made outside the folder');
+        expect(extra.listSync().whereType<File>().where((f) => f.path.contains('$x-undo-')), hasLength(1), reason: 'the copy is beside the page');
         expect(x, isNotEmpty);
       });
 
@@ -1467,6 +1469,38 @@ void main() {
 
       // Review: a persist that did not happen (here: the write failed) is tried
       // again at the next pass; a restart then does not merge the entry again.
+      // Review (R-1): done is terminal. A stale settle state in memory never
+      // replaces a done mark, in the store (a rule) or in the notebook's retry.
+      test('a done mark is never replaced by a stale settle state', () async {
+        late Notebook first;
+        final (n, x, _) = await parkedEntry(
+          (f, cur, base) => f.writeAsStringSync(writePage(cur.replaceNode(base.nodes.single))),
+          mineOf: (b) => b.replaceNode(edited(b.nodes.first as BoxRecord, 'mine')),
+          hook: (point, path) async {
+            if (point == 'recover-published') {
+              first.recoveryStoreForTest!.hook = (p) async {
+                if (p == 'delete') throw const FileSystemException('the delete fails');
+              };
+            }
+          },
+        );
+        first = n;
+        await n.load();
+        expect(entryText(), contains('"out"'), reason: 'settle-marked, and still in memory');
+        final store = n.recoveryStoreForTest!;
+        expect(await store.writeLandedMark(store.indexEntries.single, const RecoveryLanded.done()), LandedMarkOutcome.published);
+        expect(
+          await store.writeLandedMark(store.indexEntries.single, const RecoveryLanded.settle(out: 'x')),
+          LandedMarkOutcome.refused,
+          reason: 'the store refuses a settle mark over a done one',
+        );
+        await n.recoverNowForTest();
+        expect(entryText(), contains('"done":true'), reason: 'the retry did not replace the done mark');
+        expect(entryText(), isNot(contains('"out"')));
+        expect(n.landedTextCount, 0, reason: 'the settle state is dropped');
+        expect(n.supersededCountForTest, 0);
+      });
+
       test('a settle mark that could not be written is written by the next pass; the restart merges nothing', () async {
         late Notebook first;
         var markFails = true;
