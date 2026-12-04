@@ -397,9 +397,13 @@ enum _Expiry { done, restored, kept, busy, stopped }
 enum _PutBack { moved, done, transient, incomplete }
 
 class _PutBackResult {
-  const _PutBackResult(this.outcome, {this.error, this.end});
+  const _PutBackResult(this.outcome, {this.error, this.end, this.sig});
 
   final _PutBack outcome;
+
+  /// The signature of the set-aside folder taken just before its end state was
+  /// read: a verdict is kept only if it is still that (nothing changed meanwhile).
+  final String? sig;
 
   /// What stopped it, for the caller's notices (also set on a [_PutBack.done]
   /// that followed an [_IncompleteAttachments]).
@@ -6229,7 +6233,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   // The end state of a put-back of [rec] into [to]: what remains of the
   // set-aside next to what is at the target ([putBackEnd]).
-  Future<PutBackEnd> _putBackEnd(_AsideRecord rec, Directory to) => putBackEnd(rec.dir, to, isPlaceholder: _isPlaceholder);
+  Future<(PutBackEnd, String?)> _putBackEnd(_AsideRecord rec, Directory to) async {
+    final sig = _asideSignature(rec.dir, to); // before the read of the end state
+    return (await putBackEnd(rec.dir, to, isPlaceholder: _isPlaceholder), sig);
+  }
 
   // The one way a set-aside folder goes back beside its page (Undo, its retry,
   // the in-session retry, the scan and the expiry's restore). [target] is where
@@ -6257,6 +6264,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // another holder replaced stays theirs.
   void _endRestoring(String p) {
     _restoring.remove(p);
+    // The check of the page's chosen file that this release queues must not schedule
+    // the same restoration again (a refusal that lasts would loop with no outside event).
+    final chosen = _adoptedFiles[p];
+    if (chosen != null) _quietChecks.add(_key(chosen));
     if (_busy[p] == _busyRestoring) {
       _unbusy(p, _busyRestoring);
     } else if (!_busy.containsKey(p) && !_disposed) {
@@ -6288,8 +6299,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final to = _assetsDir(target, p);
     // A folder whose remaining files are all same-named, same-bytes duplicates of
     // what is in place is done: nothing is moved, noticed or kept.
-    final before = await _putBackEnd(rec, to);
-    if (before == PutBackEnd.done) return const _PutBackResult(_PutBack.done);
+    final (before, beforeSig) = await _putBackEnd(rec, to);
+    if (before == PutBackEnd.done) return _PutBackResult(_PutBack.done, sig: beforeSig);
     if (before == PutBackEnd.empty && !undo && !rec.inPlace) {
       // Nothing to put back: the empty folders go (never one that holds anything).
       await _pruneSetAside(rec);
@@ -6315,10 +6326,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     } on _FolderBusy catch (e) {
       return _PutBackResult(_PutBack.transient, error: e);
     } on _IncompleteAttachments catch (e) {
-      final end = await _putBackEnd(rec, to);
+      final (end, endSig) = await _putBackEnd(rec, to);
       return end == PutBackEnd.done
-          ? _PutBackResult(_PutBack.done, error: e)
-          : _PutBackResult(_PutBack.incomplete, error: e, end: end);
+          ? _PutBackResult(_PutBack.done, error: e, sig: endSig)
+          : _PutBackResult(_PutBack.incomplete, error: e, end: end, sig: endSig);
     } on Object catch (e) {
       debugPrint('Putting back the set-aside ${rec.dir.path} failed: $e');
       return _PutBackResult(_PutBack.incomplete, error: e);
@@ -6366,6 +6377,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // and at the end of every folder check.
   void _owedAfterCheck(String path) {
     if (_assetsOwed.isEmpty || _disposed) return;
+    if (_quietChecks.remove(_key(path))) return; // the check a restoration's own release queued
     final loc = _locationOf(path);
     if (loc == null) return;
     unawaited(
@@ -6381,13 +6393,32 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   bool _retryingOwed = false;
 
+  // Chosen files whose next check was queued by a restoration's release.
+  final Set<String> _quietChecks = {};
+
+  // Per owed folder: how many tries in a row ended with its signature unchanged. After
+  // [_owedTries] such tries the checks of a page file stop retrying it; a change of
+  // a file, and every folder check, still do.
+  static const _owedTries = 3;
+  final Map<String, ({String sig, int n})> _owedStuck = {};
+
   // Page [id] is open with changes not saved yet: its folders are left alone.
   bool _openUnsaved(String id) =>
       _isEditableOpen(id) && (_pendingSave != null || (_saveTimer?.isActive ?? false));
 
+  void _noteStuck(String key, String? sig) {
+    if (sig == null) {
+      _owedStuck.remove(key);
+      return;
+    }
+    final was = _owedStuck[key];
+    _owedStuck[key] = (sig: sig, n: was != null && was.sig == sig ? was.n + 1 : 1);
+  }
+
   // Tries each owed folder (of the pages listed in [loc], or every one) once.
   Future<void> _retryOwed({String? loc}) async {
     if (_retryingOwed || _disposed) return;
+    if (loc == null) _quietChecks.clear(); // a folder check owes no one a skipped retry
     _retryingOwed = true;
     try {
       for (final d in _assetsOwed.toList()) {
@@ -6397,11 +6428,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           final target = _loc[id];
           if (dir == null || target == null || (loc != null && target != loc)) continue;
           if (_openUnsaved(id) || _restoring.contains(id)) continue;
+          final stuckKey = _key(dir.path);
+          final stuck = _owedStuck[stuckKey];
+          String? sigNow;
+          try {
+            sigNow = _asideSignature(dir, _assetsDir(target, id));
+          } on NotebookException {
+            sigNow = null;
+          }
+          if (loc != null && stuck != null && stuck.n >= _owedTries && stuck.sig == sigNow) continue;
           final rec = d._records[id] ?? _recordFromName(id, dir, target, d);
           final place = rec.inPlace ? "the page's folder" : 'the folder of deleted pages';
           final r = await _putBack(rec, target, place, undo: false);
           switch (r.outcome) {
             case _PutBack.moved || _PutBack.done:
+              _owedStuck.remove(stuckKey);
               final done = r.error;
               if (r.outcome == _PutBack.done && done is _IncompleteAttachments) _postCopyNotices(done.copy, 'the page', place);
               d._assetsLeft.remove(id);
@@ -6409,9 +6450,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
               d._records.remove(id);
               if (r.outcome == _PutBack.moved) d._keepTrash.remove(dir.path);
             case _PutBack.incomplete:
+              _noteStuck(stuckKey, sigNow);
               final e = r.error;
               if (_assetsReported.add(_key(dir.path)) && e is FileSystemException) _postKept(e, dir, 'the page', place);
             case _PutBack.transient:
+              _noteStuck(stuckKey, sigNow);
               break;
           }
         }
@@ -6528,7 +6571,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         final name = _baseName(dir.path);
         final id = name.substring(0, name.length - '.assets'.length);
         final target = _loc[id];
-        if (target == null) continue;
+        if (target == null) {
+          _scanRetry = true; // the page may be listed by the next check
+          continue;
+        }
         if (_openUnsaved(id) || _coveredByRecord(id)) {
           _scanRetry = true;
           continue;
@@ -6538,6 +6584,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         try {
           to = _assetsDir(target, id);
         } on NotebookException {
+          _scanRetry = true; // the page's location is away: it may be back at the next check
           continue;
         }
         final sig = _asideSignature(dir, to);
@@ -6550,15 +6597,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             _assetsSeen.remove(key);
             back.add('"${_titleOrUntitled(_metas[id]?.title ?? '')}"');
           case _PutBack.done:
-            final after = _asideSignature(dir, to);
+            final after = r.sig != null && _asideSignature(dir, to) == r.sig ? r.sig : null;
             if (after == null) {
               _assetsSeen.remove(key);
+              _scanRetry = true; // changed while it was compared: look again
             } else {
               _assetsSeen[key] = (sig: after, end: PutBackEnd.done);
             }
             if (e is _IncompleteAttachments) _postCopyNotices(e.copy, 'the page', place);
           case _PutBack.incomplete:
-            final after = r.end == PutBackEnd.differing ? _asideSignature(dir, to) : null;
+            final after = r.end == PutBackEnd.differing && r.sig != null && _asideSignature(dir, to) == r.sig ? r.sig : null;
             if (after == null) {
               _assetsSeen.remove(key);
             } else {

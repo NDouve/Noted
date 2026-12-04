@@ -550,6 +550,23 @@ void main() {
         if (e.path.contains(damagedMarker)) e,
     ];
 
+    test('a damaged target and a source whose read fails now (any platform): the next folder check repairs it', () async {
+      final (again, a) = await setUpAside(targetAlso: false);
+      damageTarget(a);
+      storedReadObserver = (path) {
+        if (path.contains('deleted-attachments')) throw FileSystemException('locked', path);
+      };
+      addTearDown(() => storedReadObserver = null);
+      await again.load();
+      expect(live(a, 1).readAsBytesSync(), bytesOf(2), reason: 'nothing could be put back');
+      expect(again.assetsSeenForTest, isEmpty, reason: 'a source that can not be read is no verdict');
+      storedReadObserver = null; // no file changed
+      await again.checkFolders();
+      await until(() => live(a, 1).readAsBytesSync().length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
+      expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+      expect(damagedKeptFiles(a).single.readAsBytesSync(), bytesOf(2), reason: 'the damaged bytes are kept');
+    });
+
     test('a damaged target and a source that is locked (really) now: the next folder check repairs it', () async {
       final (again, a) = await setUpAside(targetAlso: false);
       damageTarget(a);
@@ -585,6 +602,23 @@ void main() {
       await again.checkFolders();
       await until(() => live(a, 1).readAsBytesSync().length == 30 && damagedKeptFiles(a).isNotEmpty, what: 'the repair');
       expect(live(a, 1).readAsBytesSync(), bytesOf(1));
+    });
+
+    test('a verdict is kept only if the folder is as it was when its end state was read', () async {
+      final (again, a) = await setUpAside(targetAlso: true);
+      final source = trashFiles().single;
+      var fired = false;
+      storedReadObserver = (path) {
+        // Another file arrives in the set-aside while the target is being read for the comparison.
+        if (fired || !path.contains(assetsFolderName(a)) || path.contains('deleted-attachments')) return;
+        fired = true;
+        File('${source.parent.path}/${hashName(4)}').writeAsBytesSync(bytesOf(4));
+      };
+      addTearDown(() => storedReadObserver = null);
+      await again.load();
+      storedReadObserver = null;
+      expect(fired, isTrue);
+      expect(again.assetsSeenForTest, isEmpty, reason: 'the folder changed while it was compared: not a verdict');
     });
 
     test('a damaged target and a damaged source is a verified difference: cached, not retried', () async {
@@ -838,23 +872,89 @@ void main() {
     });
   });
 
+  group('owed retry does not schedule itself', () {
+    String chosenPath() => '${pages.path}/chosen.canvas';
+    // Page `a` lives in a chosen file (`<id>-DESKTOP-9.canvas`: a copy another machine made,
+    // the original name gone) and is closed. Every move of its set-aside is refused for good.
+    Future<(Notebook, String, int Function())> chosenWorld() async {
+      final nb = make();
+      await nb.load();
+      final a = nb.currentId!;
+      await nb.flush();
+      final canonical = '${pages.path}/$a.canvas';
+      File(canonical).renameSync(chosenPath());
+      await nb.checkFile(canonical);
+      await nb.checkFile(chosenPath());
+      await nb.adoptUnlistedPageFile(chosenPath(), a);
+      await nb.createPage(); // another page is open: a is closed
+      await nb.flush();
+      expect(nb.chosenFileForTest(a).path, isNotNull, reason: 'a file is chosen for the page');
+      giveAssets(a, 1);
+      var refused = 0;
+      registerCoordinator(
+        root.path,
+        _Refuser((w) {
+          final r = w.intents.any((i) => i.kind == CoordinationKind.move && (i.path.contains('deleted-attachments') || i.path.contains('.deleted-')));
+          if (r) refused++;
+          return r;
+        }),
+      );
+      final deleted = await nb.delete(a);
+      await undoFails(nb, deleted);
+      return (nb, a, () => refused);
+    }
+
+    test('attempts stop between outside events; clearing the refusal and one check puts it back', () async {
+      final (nb, a, attempts) = await chosenWorld();
+      expect(nb.assetsOwedAtExit, hasLength(1), reason: 'owed');
+      await nb.checkFile(chosenPath()); // an outside event
+      await Future<void>.delayed(const Duration(milliseconds: 700)); // whatever one event sets going ends
+      final first = attempts();
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      final second = attempts();
+      expect(second, first, reason: 'no attempts without an outside event');
+      // Outside events keep trying only while something changes, then back off (folder checks still try).
+      for (var i = 0; i < 6; i++) {
+        await nb.checkFile(chosenPath());
+        await quiet();
+      }
+      final afterMany = attempts();
+      await nb.checkFile(chosenPath());
+      await quiet();
+      expect(attempts(), afterMany, reason: 'backed off: an unchanged folder is not tried at every page check');
+      final beforeFolder = attempts();
+      await nb.checkFolders();
+      await quiet();
+      expect(attempts(), greaterThan(beforeFolder), reason: 'a folder check always tries');
+      clear();
+      await nb.checkFolders();
+      await until(() => live(a, 1).existsSync(), what: 'the put-back');
+      expect(nb.assetsOwedAtExit, isEmpty);
+    });
+  });
+
   group('scan throttle', () {
     // Every scan counts as a slow listing here.
     setUp(() => Notebook.scanSlowForTest = Duration.zero);
 
-    test('a slow listing makes the next scan wait', () async {
-      final (nb, a, _) = await world();
+    test('a slow listing that left nothing to retry makes the next scan wait', () async {
+      final (nb, a, keep) = await world();
       final text = pageText(a);
       await nb.delete(a);
+      File('${pages.path}/$a.canvas').writeAsStringSync(text);
+      giveAssets(a, 1); // the same file is in place: done, nothing to retry
       nb.dispose();
       opened.remove(nb);
       final again = make();
-      await again.load(); // the page is not listed: nothing to put back; a slow scan
-      File('${pages.path}/$a.canvas').writeAsStringSync(text);
-      await again.checkFile('${pages.path}/$a.canvas'); // lists the page
+      await again.load(); // a slow scan that settles
+      expect(again.assetsSeenForTest.values, [PutBackEnd.done]);
+      // Another set-aside appears for a listed page.
+      final batch = Directory('${trashDir().path}/other')..createSync(recursive: true);
+      final folder = Directory('${batch.path}/${assetsFolderName(keep)}')..createSync();
+      File('${folder.path}/${hashName(5)}').writeAsBytesSync(bytesOf(5));
       await again.checkFolders(); // the scan waits
       await quiet();
-      expect(live(a, 1).existsSync(), isFalse, reason: 'the throttled scan did not run');
+      expect(live(keep, 5).existsSync(), isFalse, reason: 'the throttled scan did not run');
     });
 
     test('a scan that left a folder to retry never makes the next one wait', () async {
@@ -874,6 +974,46 @@ void main() {
       Notebook.unhydratableForTest = {};
       await again.checkFolders(); // at once, not after the pause
       await until(() => live(a, 1).existsSync(), what: 'the put-back at the next check');
+    });
+
+    test('a page whose location is away during a slow listing: back at the next check, it is put back', () async {
+      final nb = make();
+      await nb.load();
+      final folder = Directory('${root.path}/Work')..createSync();
+      final binder = await nb.addBinder(folder.path);
+      final b = await nb.createPage(binderPath: binder.path);
+      await nb.flush();
+      giveAssets(b, 1, dir: folder);
+      final text = File('${folder.path}/$b.canvas').readAsStringSync();
+      await nb.delete(b);
+      File('${folder.path}/$b.canvas').writeAsStringSync(text); // the page is back
+      nb.dispose();
+      opened.remove(nb);
+      folder.renameSync('${root.path}/Work-away');
+      final again = make();
+      await again.load(); // the location is away: the scan can't put it back, and says it has more to do
+      expect(Directory('${root.path}/Work-away/${assetsFolderName(b)}').existsSync(), isFalse);
+      Directory('${root.path}/Work-away').renameSync(folder.path);
+      await again.checkFolders();
+      await until(() => live(b, 1, folder).existsSync(), what: 'the put-back once the location is back');
+    });
+
+    test('a listed page whose location goes away during a slow scan: back at the next check, it is put back', () async {
+      final nb = make();
+      await nb.load();
+      final folder = Directory('${root.path}/Work')..createSync();
+      final binder = await nb.addBinder(folder.path);
+      final b = await nb.createPage(binderPath: binder.path);
+      await nb.flush();
+      final batch = Directory('${trashDir().path}/other')..createSync(recursive: true);
+      final aside = Directory('${batch.path}/${assetsFolderName(b)}')..createSync();
+      File('${aside.path}/${hashName(3)}').writeAsBytesSync(bytesOf(3));
+      folder.renameSync('${root.path}/Work-away');
+      await nb.checkFolders(); // the location is away; its page is still listed
+      expect(File('${aside.path}/${hashName(3)}').existsSync(), isTrue, reason: 'nothing was put back');
+      Directory('${root.path}/Work-away').renameSync(folder.path);
+      await nb.checkFolders();
+      await until(() => live(b, 3, folder).existsSync(), what: 'the put-back once the location is back');
     });
   });
 
