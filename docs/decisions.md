@@ -602,7 +602,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0053 — Cloud conflict-copy files (OneDrive)
 - **Date:** 2026-10-25
-- **Status:** Active; extended by 0120 (landed boxes); deletion of a copy amended by 0124 and 0183; verification amended by 0132; other providers amended by 0163; conflict-copy names amended by 0171; the merged header's AI access amended by 0183; "same `rev`: the same version" amended by 0199 (also the same content); the header of an open page's own-copy merge amended by 0200; a page with no base amended by 0209
+- **Status:** Active; extended by 0120 (landed boxes); deletion of a copy amended by 0124 and 0183; verification amended by 0132; other providers amended by 0163; conflict-copy names amended by 0171; the merged header's AI access amended by 0183; "same `rev`: the same version" amended by 0199 (also the same content); the header of an open page's own-copy merge amended by 0200; a page with no base amended by 0209; the original's page id checked by 0218
 - **Decision:**
   - **Detection:** a file `<stem>-<suffix>.canvas` is a conflict copy when `<stem>.canvas` exists in the same folder and both have the same page id. OneDrive appends `-<COMPUTERNAME>`, then `-<COMPUTERNAME>-<n>`. This naming is *unverified*, so a broader suffix pattern is accepted. *(Amended by 0171: the recognised suffixes now also include Drive for desktop ` (n)`, Nextcloud ` (conflicted copy …)`, older ownCloud `_conflict-…` and Finder-style ` n`, and every combination of suffixes is tried, shortest stem first. A chosen file (0137, 0149) is never a copy and is preferred as the original.)*
   - **Merge**, box by box into the original. There is no common base, so revisions decide:
@@ -1923,7 +1923,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0137 — Failed saves never lose edits; opening a same-id file in a joined folder; links when the note changes under the dialog
 - **Date:** 2026-11-05
-- **Status:** Active (the failed-save behaviour decided by the maintainer and built from the reviewed R-1 v5 design; the merge with one locally fixed pre-merge finding under the maintainer's merge rule; the rest decided by the PM and awaiting the maintainer's confirmation; amends 0070, 0130 and 0136); same-id file naming amended by 0171; a refused save's entry base amended by 0207; opening a same-id file during a delete hold amended by 0216
+- **Status:** Active (the failed-save behaviour decided by the maintainer and built from the reviewed R-1 v5 design; the merge with one locally fixed pre-merge finding under the maintainer's merge rule; the rest decided by the PM and awaiting the maintainer's confirmation; amends 0070, 0130 and 0136); same-id file naming amended by 0171; a refused save's entry base amended by 0207; opening a same-id file during a delete hold amended by 0216; same-id ranking amended by 0223
 - **Decision:**
   - **One process owns recovery (amends 0070).** At startup Noted takes an exclusive lock on `recovery.lock` beside the recovery folder and holds it for the life of the process. A second process shows "Noted is already open." and quits. If the lock can't be taken for another reason, Noted runs, but every recovery write and replay is refused with the cause shown, and the lock is tried again on Retry.
   - **A failed save stays on screen (amends 0070).** When a save of the open page fails while its folder exists, the page keeps its edits and shows a bar with Retry, Save a copy elsewhere… and Discard changes. Retries back off from 2 s to 30 s. Each failure keeps the edits as the page's own recovery generation. If recovery fails too, a persistent warning names the cause, offers Save a copy elsewhere, Copy page text and Retry, and stays until a save or a recovery write succeeds.
@@ -2127,7 +2127,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0150 — The MCP server serves a page with more than one copy as Guarded
 - **Date:** 2026-11-06
-- **Status:** Active (rule decided by the maintainer's PM chat; details decided by the build team)
+- **Status:** Active (rule decided by the maintainer's PM chat; details decided by the build team); same-id ranking amended by 0223
 - **Decision:**
   - **More than one copy.** A page id with more than one page file in the folders and binders Noted lists is Guarded for page AI, whatever its headers say, and so is every page under it. A box code for an AI box on it is refused, and so is a closed-app write to it or under it: "This box's page has more than one copy in Noted's folders, so it can't be read or written until only one is left." Writes while Noted runs go to the app, unchanged.
   - **What counts.** A file that reads as a page counts for its own id. One that can't be parsed counts for the id in its header or its name. One that can't be read at all and carries no id, a folder that can't be listed, or a `settings.json` or `binders.json` that exists but can't be read, makes every page Guarded for that request. A link to Noted's running lock counts for nothing. A folder that is absent counts nothing (known gap: a copy the app chose there is not seen).
@@ -2347,7 +2347,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0166 — Box types a page disallows are never decoded in merges, edits or undo
 - **Date:** 2026-11-14
-- **Status:** Active (decided by the build team, run 2026-11-14-02); amends 0111 and 0121; Delete of a disallowed box added in run 2026-11-15-01; amended by 0173 (its menu) and 0174 (its panel line); MCP merge requests: 0213
+- **Status:** Active (decided by the build team, run 2026-11-14-02); amends 0111 and 0121; Delete of a disallowed box added in run 2026-11-15-01; amended by 0173 (its menu) and 0174 (its panel line); MCP merge requests: 0213; attachment conversion amended by 0222
 - **Decision:**
   - A box type disallowed on the page, as this device knows it or in the header of any version a merge reads, is merged as a switched-off module's box (0035): it is never decoded. When both sides changed the box, this device's version is kept and the other is recorded in its conflicts. This holds for sync merges, conflict copies, recovery replay and its preview, and AI merge requests.
   - The canvas never decodes such a box: it shows its saved read-only display, and edits, the pen and the eraser leave it unchanged.
@@ -2978,7 +2978,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0215 — An original that arrives behind its copies takes its page back
 - **Date:** 2026-12-03
-- **Status:** Active (the build team (PM), run 2026-12-03-01, task 2, from the reviewed note `2026-12-02-01-t1-original-behind-copies` revision 4 with its written fixes, built under the PM chat's design rule for that run; the automatic-promotion rule decided by the maintainer's PM chat); amends 0149, 0171 and 0208
+- **Status:** Active (the build team (PM), run 2026-12-03-01, task 2, from the reviewed note `2026-12-02-01-t1-original-behind-copies` revision 4 with its written fixes, built under the PM chat's design rule for that run; the automatic-promotion rule decided by the maintainer's PM chat); amends 0149, 0171 and 0208; restart ranking amended by 0223
 - **Decision:**
   - **A copy-shaped file in place of its original (amends 0149 and 0171).** When a page is shown from a file named as a copy because its original was away, chosen automatically by a scan or promoted by `_promoteDuplicate`, the original takes the page back when it arrives: the page is re-pointed to the original, the copy files become the page's copies and merge into it. A user's own choice of a copy-shaped file keeps the page for the session (0149). The automatic choice and its pins are memory only.
   - **Open pages.** An open page shown from an automatically chosen copy accepts its arriving original through the own-file merge (0200); a user's choice still refuses it.
@@ -2991,7 +2991,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0216 — A pending or held delete keeps its page's id from other files
 - **Date:** 2026-12-03
-- **Status:** Active (the build team (PM), run 2026-12-03-01, task 3, from the reviewed note `2026-12-01-02-t6-promotion-delete-hold` revision 4 with its written fixes, built under the PM chat's design rule for that run); amends 0137 and 0149 (closes 0149's known gap)
+- **Status:** Active (the build team (PM), run 2026-12-03-01, task 3, from the reviewed note `2026-12-01-02-t6-promotion-delete-hold` revision 4 with its written fixes, built under the PM chat's design rule for that run); amends 0137 and 0149 (closes 0149's known gap); publication re-checked by 0220; attachment expiry amended by 0221; restart ranking amended by 0223
 - **Decision:**
   - **The hold.** From the moment a delete of page P starts until it can no longer be undone (the Deleted bar closes, a location handler drops it, or quit), no other file holding P's id is registered, promoted, adopted or merged as P. Such a file is listed as a duplicate. The delete in flight counts as held by its membership in the delete's own record, not by the save chain's busy marks.
   - **Bound to the file it read.** The delete reads and removes the file P was registered at when it started (B, its real path), checked against what it read; a rescan during the delete can't redirect the removal to another file with the same id.
@@ -3014,6 +3014,59 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** a failed Undo, a kill or quit during a delete left attachments only in a set-aside folder that nothing put back (GPT reliability review B7/B8; `2026-12-02-codex-design-review-4` R-3).
 - **Alternatives considered:** a persisted owed record (marker name, JSON per batch or a recovery field; accepted as not built, part 2, the maintainer's PM chat 2026-12-02); scanning in-place set-asides (the maintainer kept them out).
 - **Limits:** in-place set-asides after a restart are retained under their names, named in the exit notice at a quit, otherwise found only in a file browser (0151); attachments of an unlisted page are retained but only discoverable in a file browser; a folder can go back beside a newer version of its page that no longer uses its files; copy-and-keep duplicates stay in the set-aside; non-hash names are byte-compared; a permanently differing folder is reported once per session (so at every launch); a backed-off retry waits for the next folder check, and a scan pause can delay a put-back by up to one folder-check interval or 20 s in narrow orderings.
+
+## 0218 — A closed-page conflict merge checks that the original still holds the copy's page
+- **Date:** 2026-12-04
+- **Status:** Active (the build team (PM), run 2026-12-04-01, task 1, from the reviewed note `2026-12-03-01-t1-merge-original-id` with its written test fixes, approved by the maintainer's PM chat); amends 0053
+- **Decision:** right after a closed-page conflict merge reads and parses the original, it checks that the original's page id is the copy's. If not, nothing is merged or written: the copy is kept and listed as pending ("the page file holds another page"), and it is merged when the original holds its page again. A recovery re-check that redoes such a merge keeps its entry with the same problem.
+- **Rationale:** a sync client can replace the original with another page's file between the copy being found and the merge reading it; the merge then wrote the copy's boxes under the other page's header (`2026-12-02-codex-area-data-integrity` R-1).
+- **Alternatives considered:** relying on the checked write (it compares against the bytes just read, which are the other page's).
+- **Limits:** none new; a page file replaced by another page's bytes leaves that page without a file of its own until the bytes return (existing listing).
+
+## 0219 — Legacy recovery migration deletes old files only while they hold what it converted
+- **Date:** 2026-12-04
+- **Status:** Active (the build team (PM), run 2026-12-04-01, task 2, merged from `run/t4-legacy` with the maintainer's approval (2026-12-04) of removing the four raw-delete entries from the delete-sites test); amends 0070 and 0124
+- **Decision:**
+  - Converting an old `.json` + `.canvas` recovery pair deletes each old file only through the checked delete, against the bytes the migration read; a lone old file is read first and deleted the same way. Set-aside old files are swept back before migrating, at listing and before a write.
+  - When the first old file was replaced (it now holds other bytes) and its delete was refused, the partner is still removed against the bytes read, so the next start never pairs it with the replacement. A busy folder, an I/O error or a first file left set aside keeps both files, and the next start retries.
+- **Rationale:** the migration deleted old files with plain deletes, so a file replaced after conversion was deleted without being preserved (GPT reliability review B1).
+- **Alternatives considered:** keeping the plain deletes behind an existence check (still deletes a replacement).
+- **Limits:** a replacement made before the migration's first read, or after both files were kept by a transient failure and before the next start, looks like an original pair and is treated as superseded by a later entry. Recognising it needs a persisted marker (a new on-disk state).
+
+## 0220 — A conflict-copy publication re-checks the delete hold up to the moment it replaces the file
+- **Date:** 2026-12-04
+- **Status:** Active (the build team (PM), run 2026-12-04-01, task 3); amends 0216
+- **Decision:** a closed-page conflict merge and an open page's own-copy merge re-check 0216's delete hold after taking the folder lock and again synchronously right before the operating system replaces the file. If a hold started while the publication waited, nothing is published, the original is put back, and the copy is kept for after the hold. Other writes are unchanged.
+- **Rationale:** the hold was checked only before the write waited for the folder lock and its storage steps, so a delete starting meanwhile let another file holding the page's id receive the merge (`2026-12-03-codex-run-diff` R-1).
+- **Alternatives considered:** taking the folder lock when a delete's hold starts (a larger change to the delete).
+- **Limits:** after "let go" on a delete that refused an open page's own-copy merge, the original is listed again only at the next rescan or restart. Nothing is lost.
+
+## 0221 — Attachment expiry re-checks for a later duplicate before each file
+- **Date:** 2026-12-04
+- **Status:** Active (the build team (PM), run 2026-12-04-01, task 4); amends 0216
+- **Decision:** before each set-aside attachment file is deleted, the expiry checks again that no file is listed as the deleted page's duplicate or being promoted. If one is, the file is kept and the run stops as busy: it doesn't count against the kept-run limit, and the record is retried at a later check.
+- **Rationale:** the check ran only when a record's expiry started; a duplicate arriving in another joined folder during the file loop let the only attachment copies be deleted (`2026-12-03-codex-b10-premerge` R-1, later arrival; `2026-12-04-codex-t4-expiry-premerge` R-1).
+- **Alternatives considered:** waiting for every joined folder's check before expiring (delays every expiry).
+- **Limits:** files deleted before a duplicate is listed are gone, as before; the record is retried by a check in its own location only; a refusal because the page is busy or listed again still counts as a kept run.
+
+## 0222 — Attachment conversion checks the page's disallowed types before each box
+- **Date:** 2026-12-04
+- **Status:** Active (the build team (PM), run 2026-12-04-01, task 5); amends 0166
+- **Decision:** "Embed attachments" and "Move attachments to folder" re-read the page's disallowed box types before each box, after the previous box's file work. A box whose type became disallowed is left as it is: not decoded, not converted, not counted, and its files are not named in the notice. A box converted before its type became disallowed is not committed.
+- **Rationale:** the conversion kept the set of disallowed types from its start, so a type disallowed by sync during a long conversion was still decoded and converted (invariant 2, 0111; `2026-12-03-codex-area-invariants` R-1).
+- **Alternatives considered:** cancelling the whole conversion when the settings change.
+- **Limits:** a box whose type is disallowed while its own file work is running has already been decoded; its result is discarded, and files its module wrote stay unreferenced in the folder.
+
+## 0223 — Which same-id file in a folder is the page: the session's file, then `<id>.canvas`
+- **Date:** 2026-12-04
+- **Status:** Active (the build team (PM), run 2026-12-04-01, task 6, the default the maintainer's PM chat chose (option b) on 2026-12-04); amends 0137, 0150, 0215 and 0216
+- **Decision:**
+  - When two files in one folder hold the same page id, a scan ranks: a file chosen in this session (0137, 0215's pins, 0216's held file), then the file the page is registered at in this session, then the file named `<id>.canvas` (without case on Windows), then listing order. The others are listed as duplicates, as before; conflict-copy names are still copies.
+  - At a fresh launch nothing is registered, so `<id>.canvas` is the page on every filesystem. During a session a rescan, a folder check or a folder coming back keeps the open page on its file. A closed page re-sorts like a reload when its binder or folder comes back.
+  - The MCP server already prefers `<id>.canvas`; a page with more than one file stays Guarded (0150).
+- **Rationale:** after a restart the listing order decided which file was the page, which differs between NTFS, ext4 and Android, so P could show another file's content (`2026-12-02-codex-design-review-3` R-2).
+- **Alternatives considered:** persisting the session's choice (a format change, the maintainer's); keeping listing order.
+- **Limits:** a file chosen in a session and not named `<id>.canvas` is forgotten at a restart (0137, 0216): P then shows `<id>.canvas`, with the chosen file, holding its edits, listed as a duplicate. The MCP server compares `<id>.canvas` with case on Windows.
 
 ---
 
