@@ -32,9 +32,11 @@ void main() {
   const markO = 'MARK_O_arrived_later';
   const markNew = 'MARK_NEW_after_scan';
 
-  Notebook launch() {
+  // [pages]: the folder to store in (default [dir]); a Directory made inside
+  // the tracing override, so its listing follows `listOrderForTest`.
+  Notebook launch({Directory? pages}) {
     final nb = Notebook(
-      PageStore(dir),
+      PageStore(pages ?? dir),
       modules,
       saveDelay: const Duration(hours: 1),
       recoveryDirectory: rec,
@@ -172,8 +174,9 @@ void main() {
     // Name order lists `0notes` first, so only the ranking puts <id>.canvas ahead.
     listOrderForTest = 'sort';
     addTearDown(() => listOrderForTest = null);
-    final fresh = launch();
+    late final Notebook fresh;
     await IOOverrides.runWithIOOverrides(() async {
+      fresh = launch(pages: Directory(dir.path));
       await fresh.load();
       await fresh.open(id);
     }, TracingIoOverrides());
