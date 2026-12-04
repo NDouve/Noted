@@ -2178,6 +2178,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // open, read-only, although it is no longer in the tree. And why the open
   // page is read-only now.
   String? _orphanLoc;
+  // The file (a path key) the open page was registered at when its folder went
+  // away (see [_orphanLoc]): a scan of the folder coming back keeps the page there
+  // over `<id>.canvas`, as a session does.
+  String? _orphanFile;
   String? _readOnlyReason;
   // The open page whose file on disk was replaced by something this app can't
   // read (damaged, a newer format, or a read error): its saves are blocked
@@ -14444,10 +14448,41 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // No scan sweeps while a found add runs: set-aside files may belong to a
       // write another device has under way.
       // A pull-only folder is never created by a read (G2).
+      // The files of this folder that pages are registered at: the scan keeps a
+      // page at its file over `<id>.canvas` (0137, no switch during a session).
+      // A fresh launch has none, so `<id>.canvas` decides there.
+      final registered = <String, String>{};
+      final twice = <String, List<String>>{};
+      for (final r in _pathId.entries) {
+        if (_key(File(r.key).parent.path) != dir) continue;
+        if (registered.containsKey(r.value)) (twice[r.value] ??= [registered[r.value]!]).add(r.key);
+        registered[r.value] = r.key;
+      }
+      // At two files: the one the store has for the page, if it is one of them.
+      for (final t in twice.entries) {
+        String? own;
+        try {
+          own = _key(st.pathFor(t.key));
+        } on Object {
+          own = null;
+        }
+        if (own != null && t.value.contains(own)) {
+          registered[t.key] = own;
+        } else {
+          registered.remove(t.key);
+        }
+      }
+      // A page waiting for its folder keeps the file it was shown from.
+      final oc = _current?.page.id;
+      final of = _orphanFile;
+      if (oc != null && of != null && _orphanLoc != null && !registered.containsKey(oc) && _key(File(of).parent.path) == dir) {
+        registered[oc] = of;
+      }
       final entries = await st.scan(
         createFolder: createFolder && !_pullOnly(st.directory.path),
         stamps: true,
         sweep: sweep && _sweepOff == 0 && mayWrite && _mayTouch(st.directory.path) && (opening || !_heldAt(s?.path ?? '')),
+        registered: registered,
       );
       // A chosen file that now holds another page: the open or a busy page
       // keeps it (its next save meets that page and is blocked); any other
@@ -15711,6 +15746,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (_coverTypingPath == path) _takeCoverTyping();
     final ids = [for (final e in _loc.entries) if (e.value == path) e.key];
     final openHere = ids.contains(currentId);
+    final openFile = openHere ? _registeredKeyOf(currentId!) : null;
     if (openHere) section.returnTo = currentId;
     // Saves while the store still works. A page whose edits are safe nowhere
     // stays open, read-only, under the warning (3.5).
@@ -15749,6 +15785,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       section.fallbackId = currentId;
     } else if (openHere) {
       _orphanLoc = path;
+      _orphanFile = openFile;
       _syncReadOnly();
     }
     if (fileMissing && !_disposed) {
@@ -18736,7 +18773,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     await flush();
     if (_disposed) return;
     final ids = [for (final e in _loc.entries) if (e.value == loc) e.key];
-    if (ids.contains(currentId)) _orphanLoc = loc;
+    if (ids.contains(currentId)) {
+      _orphanLoc = loc;
+      _orphanFile = _registeredKeyOf(currentId!);
+    }
     for (final id in ids) {
       _forgetPage(id);
     }

@@ -638,5 +638,6 @@ class _FailingStore extends PageStore {
     bool sweep = true,
     bool stamps = false,
     void Function(String path)? afterFileRead,
+    Map<String, String> registered = const {},
   }) async => throw const FileSystemException('disk said no');
 }

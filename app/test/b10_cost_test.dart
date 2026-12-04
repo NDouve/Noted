@@ -14,10 +14,13 @@
 //     P's place and merged P into A box by box (message says so); the chosen
 //     file B is gone; one file holds MARK_P + MARK_A (+ MARK_POST after the
 //     post-Undo save); after restart P is listed from it.
-// (ii) A (zdupA.canvas) was registered as P during the hold; Undo kept P beside
+// (ii) A (!dupA.canvas) was registered as P during the hold; Undo kept P beside
 //     it as <id>-undo-*.canvas (not merged yet); the post-Undo edit was saved
-//     into zdupA.canvas (A); after restart P is listed from the -undo- copy,
-//     zdupA.canvas is a listed duplicate holding MARK_A + MARK_POST.
+//     into !dupA.canvas (A); after restart P is listed from the -undo- copy,
+//     !dupA.canvas is a listed duplicate holding MARK_A + MARK_POST.
+// Since scan ranks <id>.canvas first (design-review-3 R-2) the restart shows P
+// from <id>.canvas in either set-up: from A in (i), from B in (ii); the test
+// asserts that below.
 
 import 'dart:io';
 
@@ -142,7 +145,7 @@ void main() {
       final String aPath;
       final String bPath;
       if (chosen) {
-        bPath = '${dir.path}${sep}zchosen.canvas';
+        bPath = '${dir.path}$sep!chosen.canvas';
         File(canonical).renameSync(bPath);
         await nb.checkFile(canonical);
         await nb.checkFile(bPath);
@@ -150,7 +153,7 @@ void main() {
         aPath = canonical;
       } else {
         bPath = canonical;
-        aPath = '${dir.path}${sep}zdupA.canvas';
+        aPath = '${dir.path}$sep!dupA.canvas';
       }
       final aPage = NotedPage.create(readPage(pText).meta);
       final aBox = modules.codecs.codecFor('noted.note')!;
@@ -248,8 +251,8 @@ void main() {
       );
 
       // Force-stop: dispose without prepareToExit, then launch fresh. The store is made in
-      // the tracing zone, so its listings come in name order and which of two files
-      // holding P is listed first is fixed on every filesystem.
+      // the tracing zone, so its listings come in name order on every filesystem, and the
+      // test names sort before the id, so only the `<id>.canvas` ranking decides.
       nb.dispose();
       listOrderForTest = 'sort';
       await IOOverrides.runWithIOOverrides(() {
@@ -279,34 +282,37 @@ void main() {
 
       // After the restart P shows its edits, and A's content is not P.
       final pListed = listed['page $p (P)'] ?? const <String>[];
-      // B's name, and whether a restart showed P from it. The scan keeps the first
-      // file it lists with P's id (a forgotten choice, 0137; an ordinary same-id
-      // file, design-review-3 R-2): on NTFS that is name order, on ext4 the
-      // directory's own order, which `listOrderForTest` doesn't reach. Either way
-      // nothing is lost: B keeps P's edits, and when A won, B is a listed duplicate.
+      // The scan ranks `<id>.canvas` first among files with one id, whatever the
+      // listing order (design-review-3 R-2). Set-up (i): A is `<id>.canvas`, so a
+      // restart (the choice of B is forgotten, 0137) shows P from A and lists B as
+      // a duplicate; set-up (ii): B is `<id>.canvas`, so P shows from B and A is
+      // the listed duplicate. Either way nothing is lost: B keeps P's edits.
       final bName = bPath.substring(dir.path.length + 1);
+      final aName = aPath.substring(dir.path.length + 1);
       expect(
         filesWithMarkers()[bName],
         containsAll([markP, markPost]),
         reason: "P's edits are in B after a restart",
       );
-      if (pListed.contains(markA)) {
-        // Known gap, parked: A was listed first, so P is shown from A.
+      if (chosen) {
+        expect(pListed, contains(markA), reason: 'A is <id>.canvas: shown as P');
         expect(
           dups.any((d) => d.startsWith(bName)),
           isTrue,
-          reason: 'B is a listed duplicate when A is shown as P (known gap)',
+          reason: 'B is a listed duplicate when A is shown as P',
         );
       } else {
         expect(
           pListed,
           containsAll([markP, markPost]),
-          reason: 'after a restart P shows the post-Undo edit',
+          reason: 'B is <id>.canvas: after a restart P shows the post-Undo edit',
         );
-      }
-      if (!chosen) {
-        // In name order P's own file is listed before `zdupA.canvas`.
-        expect(pListed, containsAll([markP, markPost]), reason: 'after a restart P shows the post-Undo edit (name order)');
+        expect(pListed, isNot(contains(markA)), reason: 'A is not P');
+        expect(
+          dups.any((d) => d.startsWith(aName)),
+          isTrue,
+          reason: 'A is a listed duplicate',
+        );
       }
       for (final m in [markP, markA, markPost]) {
         final inListed = listed.values.any((v) => v.contains(m));

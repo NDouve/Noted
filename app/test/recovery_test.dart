@@ -130,12 +130,12 @@ class _OverlapStore extends PageStore {
   var scans = 0;
 
   @override
-  Future<List<PageEntry>> scan({bool createFolder = true, bool sweep = true, bool stamps = false, void Function(String path)? afterFileRead}) async {
+  Future<List<PageEntry>> scan({bool createFolder = true, bool sweep = true, bool stamps = false, void Function(String path)? afterFileRead, Map<String, String> registered = const {}}) async {
     scans++;
     if (_replacing) overlapped = true;
     _scanning = true;
     try {
-      return await super.scan(createFolder: createFolder, sweep: sweep, stamps: stamps, afterFileRead: afterFileRead);
+      return await super.scan(createFolder: createFolder, sweep: sweep, stamps: stamps, afterFileRead: afterFileRead, registered: registered);
     } finally {
       _scanning = false;
     }
@@ -214,8 +214,8 @@ class _LandingStore extends PageStore {
   final _Landing plan;
 
   @override
-  Future<List<PageEntry>> scan({bool createFolder = true, bool sweep = true, bool stamps = false, void Function(String path)? afterFileRead}) async {
-    final entries = await super.scan(createFolder: createFolder, sweep: sweep, stamps: stamps, afterFileRead: afterFileRead);
+  Future<List<PageEntry>> scan({bool createFolder = true, bool sweep = true, bool stamps = false, void Function(String path)? afterFileRead, Map<String, String> registered = const {}}) async {
+    final entries = await super.scan(createFolder: createFolder, sweep: sweep, stamps: stamps, afterFileRead: afterFileRead, registered: registered);
     final p = plan.path;
     if (p == null) return entries;
     File(p).writeAsStringSync(plan.text!);
