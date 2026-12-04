@@ -432,6 +432,19 @@ void suite() {
       expect(asked, 0);
     });
 
+    test('no file expected, no stillAllowed: one publish attempt, no retry', () async {
+      final tmp = File(p('n.tmp'))..writeAsBytesSync([7, 8]);
+      var calls = 0;
+      await expectLater(
+        replaceIfUnchanged(tmp, p('n.bin'), null, beforePublish: () {
+          calls++;
+          throw const FileSystemException('busy');
+        }),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(calls, 1);
+    });
+
     test('no file expected (a new file), false: nothing is created', () async {
       final tmp = File(p('n.tmp'))..writeAsBytesSync([7, 8]);
       final r = await replaceIfUnchanged(tmp, p('n.bin'), null, stillAllowed: () => false);

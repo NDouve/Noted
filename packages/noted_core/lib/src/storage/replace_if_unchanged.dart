@@ -332,7 +332,10 @@ Future<ReplaceResult> _replaceIfUnchanged(
   bool Function()? stillAllowed,
 ) async {
   if (expected == null && identity == null) {
-    final ok = await _publishAllowed(tmp, target, beforePublish, stillAllowed);
+    // One attempt, no retry, when the caller asked for no last check.
+    final bool? ok = stillAllowed == null
+        ? await publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforePublish)
+        : await _publishAllowed(tmp, target, beforePublish, stillAllowed);
     if (ok == null) return const ReplaceResult.refused();
     return ReplaceResult(ok ? ReplaceOutcome.replaced : ReplaceOutcome.changed);
   }
