@@ -206,6 +206,36 @@ void main() {
       expect(l2.entries.map((e) => e.page.meta.title).toSet(), {'existing', 'other'});
     });
 
+    test('a first file left set aside by a failed put-back keeps the partner; the next start restores and removes both', () async {
+      const rel = 'relative_notes_folder';
+      final abs = File(rel).absolute.path;
+      await store().write(folder: rel, page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(abs, _page('p1', 'old'), time: t);
+      final canvas = '${dir.path}/${_legacyName(abs, 'p1')}.canvas';
+      var failed = false;
+      await store(
+        hook: (p) async {
+          if (p == 'legacy-compare' && !failed) {
+            failed = true;
+            // The put-back can't happen: something occupies the old name.
+            Directory(canvas).createSync();
+            throw const FileSystemException('injected');
+          }
+        },
+      ).write(folder: rel, page: _page('p2', 'other'), baseText: null, time: later);
+      expect(failed, isTrue);
+      expect(File(canvas).existsSync(), isFalse);
+      expect(files('.json'), hasLength(1)); // the partner is not removed
+      expect(dir.listSync().where((f) => f.path.contains('.cas-')), hasLength(1));
+      Directory(canvas).deleteSync();
+      final l = await store().list();
+      expect(l.problems, isEmpty);
+      expect(files('.canvas'), isEmpty);
+      expect(files('.json'), isEmpty);
+      expect(dir.listSync().where((f) => f.path.contains('.cas-')), isEmpty);
+      expect(l.entries.map((e) => e.page.meta.title).toSet(), {'existing', 'other'});
+    });
+
     test('a write before any listing puts a crash-left set-aside file back first, so the pair is not split', () async {
       legacy(r'D:\Notes', _page('p1', 'old'));
       File('${dir.path}/${_legacyName(r'D:\Notes', 'p1')}.canvas').renameSync('${dir.path}/${_legacyName(r'D:\Notes', 'p1')}.canvas.1-2-3.cas-old');

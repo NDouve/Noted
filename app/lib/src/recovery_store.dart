@@ -722,8 +722,11 @@ class RecoveryStore {
   // own fresh bytes. When the first delete failed for any other reason (busy
   // folder, I/O error), both stay and the next start retries the pair.
   //
-  // Known gap: a file replaced before the first read can't be told apart from
-  // the original pair, so the time rule treats the pair as superseded.
+  // Known gaps: a file replaced before the first read can't be told apart from
+  // the original pair, so the time rule treats the pair as superseded. The same
+  // holds when both files were kept after a transient first-delete failure and
+  // the first one is replaced before the next start: the replacement and the
+  // old partner then look like an original pair.
   Future<void> _removeLegacy(String base, List<int> metaBytes, List<int> pageBytes, {required bool pageFirst}) async {
     final (first, second) = pageFirst
         ? ('$base.canvas', '$base.json')
@@ -766,7 +769,7 @@ class RecoveryStore {
   // Deletes [path] only while it holds [bytes]; otherwise it is kept and a
   // FormatException tells why, so the caller reports it with the path. The
   // primitive sets a file aside while it compares; a leftover under that name
-  // is put back by the sweep at the start of [_listNow].
+  // is put back by the sweep at the start of [_listNow] and of [_writeNow].
   Future<void> _deleteChecked(String path, List<int> bytes) async {
     final DeleteResult r;
     try {
