@@ -1404,6 +1404,34 @@ void main() {
       });
 
 
+      // H: a move's exact copy carries the settle mark, so a crash between the
+      // copy and the victim's delete (here: the delete and every mark write
+      // after it fail) never merges the landed edits again.
+      test('a moved page with a settle entry: the copy in the new folder carries the mark and nothing is merged again after a restart', () async {
+        final x = await endedInDelete((f, cur, base) => f.writeAsStringSync(writePage(cur.replaceNode(base.nodes.single))));
+        final again = restart();
+        again.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw const FileSystemException('the delete fails'); // the entry stays after its settle
+        };
+        await again.load();
+        expect(again.landedTextCount, 1, reason: 'adopted from the mark');
+        var crashed = false;
+        again.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') crashed = true;
+          if (crashed && (p == 'delete' || p == 'mark-landed')) throw const FileSystemException('the process ends');
+        };
+        expect(await again.moveToFolder(x, pages.path), isTrue);
+        again.recoveryStoreForTest!.hook = null;
+        final left = [for (final p in recFiles().where((p) => p.endsWith('.entry'))) File(p).readAsStringSync()];
+        expect(left, hasLength(2), reason: 'the victim stays (its delete failed) beside the copy');
+        expect(left.every((t) => t.contains('"landed"')), isTrue, reason: 'both carry the mark');
+        quit(again);
+        final third = restart();
+        await third.load();
+        await third.recoverNowForTest();
+        expect(publishes, 0, reason: 'the landed edits were not merged again');
+      });
+
       test('a copy name that leaves the folder is ignored', () async {
         final (x, _) = await markedEntry({'theirs': null, 'copy': '../x'});
         final s = RecoveryStore(rec);

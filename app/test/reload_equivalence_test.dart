@@ -1927,7 +1927,13 @@ class _Run {
   // the replay has read the page back. The delete is refused, the entry stays,
   // and the next pass settles it (no second merge); the result is the same, and
   // is there after three restarts.
-  Future<String?> _recoverOverwritten(String id, String other, {bool atRetire = false}) async {
+  //
+  // With [keptRestart] (`recovery:keptRetireRestart`, task 2, P6) the entry's
+  // delete keeps failing, also in the notebook after one restart: the settle
+  // state is read from the entry (nothing is merged again, the page is not
+  // editable over the waiting entry), a failed save follows if the page opens
+  // editable, and only then does the delete work and the entry go.
+  Future<String?> _recoverOverwritten(String id, String other, {bool atRetire = false, bool keptRestart = false}) async {
     final m = model[id]!;
     // A box the model holds no conflict in (the entry's version is the one record).
     final clean = [for (final b in m.boxes.keys) if (!m.conflicts.containsKey(b)) b];
@@ -1961,7 +1967,13 @@ class _Run {
 
       if (!atRetire) return overwrite();
       nb.recoveryStoreForTest!.hook = (p) async {
-        if (p != 'delete' || fired) return;
+        if (p != 'delete') return;
+        if (keptRestart) {
+          if (!fired) overwrite();
+          fired = true;
+          throw const FileSystemException('the delete of the entry fails');
+        }
+        if (fired) return;
         fired = true;
         overwrite();
       };
@@ -1973,6 +1985,33 @@ class _Run {
         expect(fired, isTrue, reason: 'the other writer got its turn before the entry was deleted');
         expect((await nb.pendingRecovery()).entries, hasLength(1), reason: 'the page changed after the read-back: the entry stays');
         expect(nb.recoveryStoreForTest!.landedEntries, isEmpty);
+      }
+      if (keptRestart) {
+        // The failure lasts through a restart.
+        _drop();
+        nb = _make();
+        _spare.add(nb);
+        nb.syncHook = null;
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+        };
+        await nb.load();
+        await nb.recoverNowForTest();
+        expect((await nb.pendingRecovery()).entries, hasLength(1), reason: 'the settle entry is still waiting after the restart');
+        final box = _disk(id).node(target)! as BoxRecord;
+        expect(_textOf(box), theirsText, reason: 'the restart merged nothing over their version');
+        await nb.open(id);
+        if (!nb.current!.readOnly) {
+          // Opened editable over the waiting entry: a failed save must not
+          // replace or fold it.
+          _addBox(m, nb.current!);
+          final st = storeOf(m.loc);
+          st.publishFailures = 50;
+          await nb.flush();
+          st.publishFailures = 0;
+        }
+        nb.recoveryStoreForTest!.hook = null;
+        await nb.open(other);
       }
       await _replayAll();
     } finally {
@@ -1989,7 +2028,7 @@ class _Run {
     }
 
     expectBothVersions(nb, 'live');
-    for (var i = 1; i <= (atRetire ? 3 : 1); i++) {
+    for (var i = 1; i <= (atRetire ? (keptRestart ? 2 : 3) : 1); i++) {
       _drop();
       nb = _make();
       _spare.add(nb);
@@ -2004,6 +2043,7 @@ class _Run {
     await nb.flush();
     m.boxes[target] = (text: theirsText, bounds: m.boxes[target]!.bounds);
     await nb.open(other);
+    if (keptRestart) return 'recovery:keptRetireRestart';
     return atRetire ? 'recovery:replaceBeforeRetire' : 'recover:overwrittenAfterLanding';
   }
 
@@ -7818,6 +7858,28 @@ void main() {
         await run.verify('after the step', fresh: true);
         await run._opRestart();
         await run.verify('after a restart', fresh: true);
+      } finally {
+        await run.stop();
+      }
+    });
+
+    // Row 48b (P6): the entry's delete keeps failing through a restart; the
+    // settle state is on disk, so nothing is merged again and the entry waits.
+    test('recovery:keptRetireRestart: the settle mark survives a restart; the entry waits, then settles; two more restarts', () async {
+      final run = _Run(912);
+      try {
+        await run.start();
+        final id = run.model.keys.first;
+        final other = run.model.keys.firstWhere((i) => i != id);
+        await run.nb.open(id);
+        run._addBox(run.model[id]!, run.nb.current!);
+        await run.nb.flush();
+        expect(await run._recoverOverwritten(id, other, atRetire: true, keptRestart: true), 'recovery:keptRetireRestart');
+        await run.verify('after the step', fresh: true);
+        await run._opRestart();
+        await run.verify('after a restart', fresh: true);
+        await run._opRestart();
+        await run.verify('after a second restart', fresh: true);
       } finally {
         await run.stop();
       }
