@@ -5841,6 +5841,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // of their location's files.
   final List<_AsideRecord> _asidePending = [];
 
+  /// Test seam: the kept runs of the pending set-aside record of [pageId], and
+  /// whether a run is going now; null when it has no pending record.
+  @visibleForTesting
+  ({int keptRuns, bool running})? asideRunsForTest(String pageId) {
+    for (final r in _asidePending) {
+      if (r.pageId == pageId) return (keptRuns: r.keptRuns, running: r.running);
+    }
+    return null;
+  }
+
   // Each file of [dir] (path relative to it, with `/`) and the identity it is
   // known by: an attachment's name is its content hash (0098), so no hash runs.
   // A placeholder, or a name that is no hash, has none. [placeholders]: some file
@@ -6056,6 +6066,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         continue;
       }
       var refused = false;
+      var held = false;
       try {
         await syncHook?.call('expiry-file', f.path);
         final res = await _expiryTurn(locDir, deadline, () async {
@@ -6066,7 +6077,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             stillRedundant: () {
               var ok = false;
               try {
-                ok = _stillRedundant(rec, locDir, others);
+                // A duplicate of [p] that arrived after this record's start check (in
+                // any location) is listed or being promoted: the attachments stay (B10)
+                // and the record waits, busy as at its start, without using up a kept
+                // run (0216). Any check may settle it, so it is retried after any check.
+                if (!_isBusy(p) && !_listedAnywhere(p) && (_promoting.contains(p) || _duplicateListed(p))) {
+                  held = true;
+                  rec
+                    ..retryOnAnyCheck = true
+                    ..blockedKey = null;
+                } else {
+                  ok = _stillRedundant(rec, locDir, others);
+                }
               } on Object {
                 ok = false;
               }
@@ -6090,7 +6112,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         debugPrint('Removing ${f.path} from the set-aside failed: $e');
         changed++;
       }
-      if (refused) return _Expiry.kept;
+      if (refused) return held ? _Expiry.busy : _Expiry.kept;
     }
     // Empty folders go, never one that holds anything.
     try {
