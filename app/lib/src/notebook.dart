@@ -12112,8 +12112,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // Recorded before writing: a tmp file that gets promoted is recognised.
     session.own[gen] = seq;
     // A consumed copy's entry, and a superseded one (its guarded delete is only
-    // kept), is never replaced: its slot is passed over.
-    final consumed = {for (final e in entries) if (_consumedCopies.containsKey(e.gen) || _superseded.containsKey(e.gen)) e.gen};
+    // kept), is never replaced: its slot is passed over. So is a settle entry
+    // and a twin marked done (kept for its old-form aliases): the mark lives in
+    // the entry and goes with it.
+    final done = {for (final e in entries) if (e.isDone) e.gen};
+    final consumed = {
+      for (final e in entries)
+        if (_consumedCopies.containsKey(e.gen) || _superseded.containsKey(e.gen) || _landedText.containsKey(e.gen) || e.isDone) e.gen,
+    };
     final replaceable = {
       ...session.own.keys.where((g) => !_superseded.containsKey(g)),
       for (final e in entries) if (!consumed.contains(e.gen)) e.gen,
@@ -12133,11 +12139,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (e.gen == written.gen) continue;
       if (!session.own.containsKey(e.gen) && !rec.isLanded(e.gen)) continue;
       if (_superseded.containsKey(e.gen)) continue; // only its guarded delete removes it
+      if (_landedText.containsKey(e.gen) && !done.contains(e.gen)) continue; // a settle entry is kept
       try {
         await tx.delete(e);
       } on Object catch (ex) {
         debugPrint('Deleting an older kept generation failed: $ex');
         rec.markLanded(e.gen);
+        await _markDone(tx, e);
       }
       session.own.remove(e.gen);
     }
@@ -12163,7 +12171,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     var np = page;
     final sorted = [...entries]..sort((a, b) => a.time.compareTo(b.time));
     // A consumed copy's entry is left alone: not folded in, replaced or deleted.
-    final consumed = {for (final e in entries) if (_consumedCopies.containsKey(e.gen) || _superseded.containsKey(e.gen)) e.gen};
+    // So is a settle entry; a twin marked done is not folded or replaced either,
+    // and goes through the store's delete below (it keeps the twin for its aliases).
+    final done = {for (final e in entries) if (e.isDone) e.gen};
+    final consumed = {
+      for (final e in entries)
+        if (_consumedCopies.containsKey(e.gen) || _superseded.containsKey(e.gen) || _landedText.containsKey(e.gen) || e.isDone) e.gen,
+    };
     for (final e in sorted) {
       if (rec.isLanded(e.gen) || _superseded.containsKey(e.gen) || consumed.contains(e.gen)) continue; // deleted, never merged
       final NotedPage eb;
@@ -12209,15 +12223,38 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       passOver: consumed,
     );
     for (final e in entries) {
-      if (e.gen == written.gen || e.file.path == written.file.path || consumed.contains(e.gen)) continue;
+      if (e.gen == written.gen || e.file.path == written.file.path) continue;
+      if (consumed.contains(e.gen) && !done.contains(e.gen)) continue;
       try {
         await tx.delete(e);
       } on Object catch (ex) {
         debugPrint('Deleting a merged kept generation failed: $ex');
         rec.markLanded(e.gen);
+        await _markDone(tx, e);
       }
     }
     return KeepOutcome(KeepKind.kept, gen: written.gen);
+  }
+
+  // Step E: a delete that threw with the lock held leaves the entry marked done
+  // on disk as well (deleted, never merged, also after a restart), in the
+  // transaction that is running ([_markDone]) or in one of its own
+  // ([_markDoneOutside]). Failing to write it changes nothing: the generation
+  // is landed in memory as before.
+  Future<void> _markDone(RecoveryTx tx, RecoveryEntry e) async {
+    try {
+      await tx.mark(e, const RecoveryLanded.done());
+    } on Object catch (ex) {
+      debugPrint('Marking a recovery entry done failed: $ex');
+    }
+  }
+
+  Future<void> _markDoneOutside(RecoveryStore rec, RecoveryEntry e) async {
+    try {
+      await rec.writeLandedMark(e, const RecoveryLanded.done());
+    } on Object catch (ex) {
+      debugPrint('Marking a recovery entry done failed: $ex');
+    }
   }
 
   static NotedPage? _tryRead(String text) {
@@ -12314,7 +12351,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             await tx.delete(e);
           } on Object catch (ex) {
             debugPrint('Deleting a kept generation failed: $ex');
-            if (!justified) rec.markLanded(e.gen);
+            if (!justified) {
+              rec.markLanded(e.gen);
+              await _markDone(tx, e);
+            }
           } finally {
             if (pageHolds != null) {
               final o = rec.takeRetire(e.gen);
@@ -12332,6 +12372,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (!justified) {
         for (final e in entries) {
           rec.markLanded(e.gen);
+          await _markDoneOutside(rec, e);
           session?.own.remove(e.gen);
         }
       }
@@ -12576,7 +12617,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       await rec.transaction((tx) => tx.delete(e));
     } on Object catch (ex) {
       debugPrint('Deleting a replayed recovery entry failed: $ex');
-      if (!guarded) rec.markLanded(e.gen);
+      if (!guarded) {
+        rec.markLanded(e.gen);
+        await _markDoneOutside(rec, e);
+      }
     } finally {
       // Only a guarded call takes: it must not end another caller's guard.
       if (guarded) outcome = rec.takeRetire(e.gen);
