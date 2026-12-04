@@ -248,10 +248,15 @@ void main() {
     final damaged = '${dir.path}$sep$p-damaged.canvas';
     File(damaged).writeAsStringSync('{ not a page'); // may be the page: every run is kept
     final d = await nb.delete(p);
+    // Waits until the record is pending again with [n] kept runs and none going.
+    Future<void> keptRuns(int n) => until(() {
+      final r = nb.asideRunsForTest(p);
+      return r != null && !r.running && r.keptRuns == n;
+    }, ms: 10000, what: '$n kept runs');
     nb.discardDeleted(d); // run 1
-    await Future<void>.delayed(const Duration(milliseconds: 600));
+    await keptRuns(1);
     await nb.checkFile(damaged); // run 2
-    await Future<void>.delayed(const Duration(milliseconds: 600));
+    await keptRuns(2);
     File(damaged).deleteSync(); // the obstruction is gone
     final paused = Completer<void>();
     final gate = Completer<void>();

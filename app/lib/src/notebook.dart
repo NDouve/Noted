@@ -5841,6 +5841,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // of their location's files.
   final List<_AsideRecord> _asidePending = [];
 
+  /// Test seam: the kept runs of the pending set-aside record of [pageId], and
+  /// whether a run is going now; null when it has no pending record.
+  @visibleForTesting
+  ({int keptRuns, bool running})? asideRunsForTest(String pageId) {
+    for (final r in _asidePending) {
+      if (r.pageId == pageId) return (keptRuns: r.keptRuns, running: r.running);
+    }
+    return null;
+  }
+
   // Each file of [dir] (path relative to it, with `/`) and the identity it is
   // known by: an attachment's name is its content hash (0098), so no hash runs.
   // A placeholder, or a name that is no hash, has none. [placeholders]: some file
