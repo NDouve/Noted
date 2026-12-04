@@ -145,7 +145,7 @@ void main() {
       final String aPath;
       final String bPath;
       if (chosen) {
-        bPath = '${dir.path}${sep}!chosen.canvas';
+        bPath = '${dir.path}$sep!chosen.canvas';
         File(canonical).renameSync(bPath);
         await nb.checkFile(canonical);
         await nb.checkFile(bPath);
@@ -153,7 +153,7 @@ void main() {
         aPath = canonical;
       } else {
         bPath = canonical;
-        aPath = '${dir.path}${sep}!dupA.canvas';
+        aPath = '${dir.path}$sep!dupA.canvas';
       }
       final aPage = NotedPage.create(readPage(pText).meta);
       final aBox = modules.codecs.codecFor('noted.note')!;
