@@ -619,7 +619,7 @@ class PageCanvasState extends State<PageCanvas>
       g.viewport.width / target.width,
       g.viewport.height / target.height,
     );
-    final scale = math.min(v.scale, fit).clamp(g.minScale, g.maxScale).toDouble();
+    final scale = math.min(v.scale, fit).clamp(g.lowestScale, g.maxScale).toDouble();
     if (scale == v.scale && v.visible(g.viewport).contains(target.topLeft) &&
         v.visible(g.viewport).contains(target.bottomRight)) {
       return;
@@ -2224,7 +2224,7 @@ class PageCanvasState extends State<PageCanvas>
                           panEnabled: false,
                           scaleEnabled: false,
                           boundaryMargin: g.boundaryMargin,
-                          minScale: g.minScale,
+                          minScale: g.lowestScale,
                           maxScale: g.maxScale,
                           child: SizedBox(
                             width: g.child.width,

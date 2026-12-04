@@ -50,6 +50,28 @@ void main() {
     expect(g2.fitAll(small).scale, 1);
   });
 
+  for (final width in [20000.0, 100000.0]) {
+    test('Fit all fits a page $width wide', () {
+      final content = Rect.fromLTWH(0, 0, width, 1000);
+      final g = CanvasGeometry.compute(content: content, viewport: viewport);
+      final fit = g.fitAll(content);
+      expect(fit.scale, lessThan(canvasMinScale));
+      expect(inside(fit.visible(viewport), content), isTrue);
+    });
+  }
+
+  test('below the manual minimum zoom-out does nothing, zoom-in works', () {
+    const content = Rect.fromLTWH(0, 0, 20000, 1000);
+    final g = CanvasGeometry.compute(content: content, viewport: viewport);
+    final fit = g.fitAll(content);
+    expect(g.zoomAt(fit, const Offset(500, 300), 0.5), fit);
+    final z = g.zoomAt(fit, const Offset(500, 300), 1.1);
+    expect(z.scale, closeTo(fit.scale * 1.1, 1e-9));
+    // Manual zoom-out from a normal view still stops at the old minimum.
+    final out = g.zoomAt(g.initial(content), const Offset(500, 300), 1e-6);
+    expect(out.scale, canvasMinScale);
+  });
+
   test('creating a box on an empty page never moves the view', () {
     final empty = CanvasGeometry.compute(content: null, viewport: viewport);
     final v = empty.initial(null);

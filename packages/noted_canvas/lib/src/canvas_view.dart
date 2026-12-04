@@ -38,6 +38,10 @@ final class CanvasView {
 
 /// Zoom limits and the margin around content, for 0003.
 const double canvasMinScale = 0.1;
+
+/// The lowest scale Fit all may reach, so a page about 200 screens wide still
+/// fits. Manual zoom-out stops at [canvasMinScale].
+const double canvasFitFloorScale = 0.005;
 const double canvasMaxScale = 4;
 
 /// Space kept around boxes inside the canvas child, so box chrome (grip and
@@ -51,7 +55,12 @@ const double canvasChromePadding = 24;
 /// away. Zooming out stops once that whole area fills the viewport.
 @immutable
 final class CanvasGeometry {
-  const CanvasGeometry._(this.viewport, this.child, this.boundaryMargin);
+  const CanvasGeometry._(
+    this.viewport,
+    this.child,
+    this.boundaryMargin,
+    this._fitScaleOfContent,
+  );
 
   /// [content] is the union of all box bounds, or null for an empty page.
   factory CanvasGeometry.compute({
@@ -61,6 +70,7 @@ final class CanvasGeometry {
     final child = content == null
         ? const Rect.fromLTWH(0, 0, 1, 1)
         : content.inflate(canvasChromePadding);
+    var fitScale = 1.0;
     var boundary = EdgeInsets.symmetric(
       horizontal: viewport.width,
       vertical: viewport.height,
@@ -68,7 +78,8 @@ final class CanvasGeometry {
     // On a long, narrow page the Fit all view is wider (or taller) than one
     // viewport of margin. Include it so the zoom floor never blocks Fit all.
     if (content != null && !viewport.isEmpty) {
-      final s = _fitScale(content, viewport);
+      final s = math.max(_fitScale(content, viewport), canvasFitFloorScale);
+      fitScale = s;
       boundary = boundary.expandToInclude(
         Rect.fromCenter(
           center: content.center,
@@ -86,6 +97,7 @@ final class CanvasGeometry {
         boundary.right - child.right,
         boundary.bottom - child.bottom,
       ),
+      fitScale,
     );
   }
 
@@ -96,6 +108,9 @@ final class CanvasGeometry {
       math.min(viewport.width / r.width, viewport.height / r.height),
     );
   }
+
+  /// The scale that fits all the content (at most 100%, at least the floor).
+  final double _fitScaleOfContent;
 
   final Size viewport;
 
@@ -117,12 +132,16 @@ final class CanvasGeometry {
     ),
   );
 
+  /// The lowest scale a view may have: [minScale], or lower where Fit all
+  /// needs it. A view below [minScale] can be zoomed in but not further out.
+  double get lowestScale => math.min(minScale, _fitScaleOfContent);
+
   double get maxScale => canvasMaxScale;
 
   /// Brings [view] within the zoom limits and the pan boundary.
   CanvasView clamp(CanvasView view) {
     if (viewport.isEmpty) return view;
-    final s = view.scale.clamp(minScale, maxScale).toDouble();
+    final s = view.scale.clamp(lowestScale, maxScale).toDouble();
     final b = boundary;
     // Keep the visible world rect inside the boundary on each axis.
     final dx = _clampAxis(
@@ -155,7 +174,10 @@ final class CanvasGeometry {
     double factor, {
     Offset pan = Offset.zero,
   }) {
-    final s = (view.scale * factor).clamp(minScale, maxScale).toDouble();
+    // Below the manual minimum (after Fit all) zooming out does nothing and
+    // zooming in starts from the current scale.
+    final lo = math.min(minScale, math.max(view.scale, lowestScale));
+    final s = (view.scale * factor).clamp(lo, maxScale).toDouble();
     if (s == view.scale && pan == Offset.zero) return view;
     final world = view.toWorld(focal - pan);
     return clamp(CanvasView(s, focal - world * s));
@@ -168,7 +190,7 @@ final class CanvasGeometry {
   /// Fits [content] in the viewport, never zooming in past 100%.
   CanvasView fitAll(Rect? content) {
     if (content == null || viewport.isEmpty) return clamp(CanvasView.identity);
-    final s = _fitScale(content, viewport);
+    final s = math.max(_fitScale(content, viewport), canvasFitFloorScale);
     final offset = viewport.center(Offset.zero) - content.center * s;
     return clamp(CanvasView(s, offset));
   }
