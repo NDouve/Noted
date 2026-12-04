@@ -1135,8 +1135,6 @@ class _Run {
     if (_wrng.nextInt(100) < 20) await _swappedOriginalStep(n);
   }
 
-  /// The step `recover:overwrittenAfterLanding` after step [n], on pages picked
-  /// by its own generator.
   /// The step `merge:originalHoldsOtherPage` after step [n] (run 2026-12-04-01,
   /// task 1): a conflict copy of a closed page P is queued, and before the merge
   /// reads P's file a sync client puts the exact bytes of a page Q of P's own
@@ -1181,6 +1179,9 @@ class _Run {
     expect(File(_pathOf(q)).readAsStringSync(), qBytes, reason: 'seed $seed: the other page is untouched');
     expect(File(_pathOf(id)).readAsStringSync(), qBytes, reason: 'seed $seed: nothing was written over the swapped file');
     expect(File(path).readAsStringSync(), copyBytes, reason: 'seed $seed: the copy is kept');
+    final listed = nb.pendingReconcileForTest.where((p) => p.cause == PendingCause.originalBad).toList();
+    expect(nb.pendingReconcileForTest, hasLength(1), reason: 'seed $seed: the copy is listed');
+    expect(listed, hasLength(1), reason: 'seed $seed: as originalBad');
     File(_pathOf(id)).writeAsStringSync(pBytes);
     await nb.filesChanged([_pathOf(id)]);
     await nb.checkFolders();
@@ -1193,6 +1194,8 @@ class _Run {
     _kind = null;
   }
 
+  /// The step `recover:overwrittenAfterLanding` after step [n], on pages picked
+  /// by its own generator.
   Future<void> _recoverStep(int n) async {
     final withBox = [
       for (final e in model.entries)

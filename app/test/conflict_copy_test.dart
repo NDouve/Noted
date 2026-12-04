@@ -612,6 +612,7 @@ void main() {
 
       // 1c: a folder check while P's file holds Q's id deletes nothing.
       await nb.checkFolders();
+      expect(File(pathOf(s.p)).readAsStringSync(), s.qBytes);
       expect(File(pathOf(s.q)).readAsStringSync(), s.qBytes);
       expect(File(path).readAsStringSync(), copyBytes);
 

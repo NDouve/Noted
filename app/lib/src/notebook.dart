@@ -12472,7 +12472,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     } on _OriginalBad catch (ex) {
       // The merge redo met a file of another page: nothing was written.
       debugPrint('Recovering page ${e.pageId} refused: ${ex.message}');
-      _replayProblems[key] = (path: path, why: ex.message, line: null, transient: false);
+      _replayProblems[key] = (
+        path: path,
+        why: 'the edits kept for "${_titleOrUntitled(e.page.meta.title)}" were not merged: ${ex.message}',
+        line: null,
+        transient: false,
+      );
     } on Object catch (ex) {
       // A write failure; the reading failures are _ReplayFailures above.
       debugPrint('Recovering page ${e.pageId} failed: $ex');
