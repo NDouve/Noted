@@ -79,7 +79,7 @@ void main() {
     expect(seen.right, greaterThanOrEqualTo(30300));
   });
 
-  testWidgets('Ctrl+wheel out does nothing there; in works; out returns', (
+  testWidgets('Ctrl+wheel out does nothing there; in works', (
     t,
   ) async {
     await pump(t);
@@ -120,6 +120,46 @@ void main() {
     expect(view(t).scale, closeTo(fit.scale, 1e-9));
     await a.up();
     await b.up();
+  });
+
+  testWidgets('a trackpad pinch returns to its start scale, not further out', (
+    t,
+  ) async {
+    await pump(t);
+    final fit = view(t);
+    final pointer = TestPointer(2, PointerDeviceKind.trackpad);
+    const focal = Offset(600, 300);
+    await t.sendEventToBinding(pointer.panZoomStart(bar + focal));
+    await t.sendEventToBinding(pointer.panZoomUpdate(bar + focal, scale: 2));
+    await t.pump();
+    expect(view(t).scale, closeTo(fit.scale * 2, 1e-9));
+    await t.sendEventToBinding(pointer.panZoomUpdate(bar + focal, scale: 1));
+    await t.pump();
+    expect(view(t).scale, closeTo(fit.scale, 1e-9));
+    await t.sendEventToBinding(pointer.panZoomUpdate(bar + focal, scale: 0.5));
+    await t.pump();
+    expect(view(t).scale, closeTo(fit.scale, 1e-9));
+    await t.sendEventToBinding(pointer.panZoomEnd());
+  });
+
+  testWidgets('the readout button keeps its width as the text changes', (
+    t,
+  ) async {
+    await pump(t);
+    double width() => t.getSize(find.ancestor(
+          of: find.textContaining('%'),
+          matching: find.byType(OutlinedButton),
+        )).width;
+    final atFit = width();
+    state(t).zoomTo(0.5);
+    await t.pump();
+    await t.pump();
+    final w50 = width();
+    state(t).zoomTo(4);
+    await t.pump();
+    await t.pump();
+    expect(width(), atFit);
+    expect(w50, atFit);
   });
 
   test('the readout shows a decimal below 1% and picks it by rounding', () {
