@@ -1354,7 +1354,7 @@ void main() {
         await again.recoverNowForTest();
         expect(publishes, 0);
         expect(entryText(), before, reason: 'the entry is as it was');
-        expect(again.recoveryProblems.join(' '), contains("landed state kept with the edits"));
+        expect(again.recoveryProblems.join(' '), contains('landed state kept with the edits'));
         await again.open(x);
         expect(again.trouble.kind, TroubleKind.preview, reason: 'still waiting: previewed');
         expect(entryText(), before);
