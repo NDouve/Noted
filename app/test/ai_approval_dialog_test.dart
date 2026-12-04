@@ -36,14 +36,14 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     final upperAnswer = showAiApprovalDialog(key, request('Upper', upper));
     await t.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('Lower wants'), findsOneWidget);
-    expect(find.textContaining('Upper wants'), findsOneWidget);
+    expect(find.textContaining('"Lower" wants'), findsOneWidget);
+    expect(find.textContaining('"Upper" wants'), findsOneWidget);
 
     // The lower question times out while the upper one is on top.
     lower.complete();
     await t.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('Upper wants'), findsOneWidget, reason: 'the dialog on top stays');
-    expect(find.textContaining('Lower wants'), findsNothing);
+    expect(find.textContaining('"Upper" wants'), findsOneWidget, reason: 'the dialog on top stays');
+    expect(find.textContaining('"Lower" wants'), findsNothing);
     expect(await lowerAnswer, isFalse);
 
     // The user can still answer the one that is left.
