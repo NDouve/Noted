@@ -6141,6 +6141,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (_disposed || _isBusy(p) || _listedAnywhere(p)) return false;
     final stem = rec.stem;
     if (stem != null && _listedAnywhere(stem)) return false;
+    // A duplicate of [p] that arrived after this record's start check (in any
+    // location) is listed or being promoted: the attachments stay (B10). Any check
+    // may settle it, so the record is retried after any check, as at its start.
+    if (_promoting.contains(p) || _duplicateListed(p)) {
+      rec
+        ..retryOnAnyCheck = true
+        ..blockedKey = null;
+      return false;
+    }
     final pl = p.toLowerCase();
     // What the next run waits for: a check that may bring the page (a name that
     // is its, or a file whose check classifies it), not any check of the folder.
