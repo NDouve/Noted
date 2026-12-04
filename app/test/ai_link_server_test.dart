@@ -13,8 +13,6 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_link_server.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
-// The real client, from the workspace (the app does not depend on it).
-// ignore: depend_on_referenced_packages
 import 'package:noted_mcp/noted_mcp.dart' show AiLinkClient;
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
@@ -458,6 +456,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 200));
     expect((r as AiLinkError).code, AiLinkCode.notRunning);
     final code = request().code;
+    expect(received, hasLength(1), reason: 'only the hello reached the squatter');
     for (final line in received) {
       expect(line, isNot(contains(code)));
       expect(line, isNot(contains('SQUATTER-SESSION')));
@@ -478,7 +477,7 @@ void main() {
 
   test('a stale file is left alone by a dispose of another launch', () async {
     final s = await start();
-    linkFile.writeAsStringSync(jsonEncode({'format': 1, 'port': 1234, 'pid': 1, 'secret': aiLinkBase64(List.filled(32, 9))}));
+    linkFile.writeAsStringSync(jsonEncode({'format': 2, 'port': 1234, 'pid': 1, 'secret': aiLinkBase64(List.filled(32, 9))}));
     await s.dispose();
     expect(linkFile.existsSync(), isTrue);
   });

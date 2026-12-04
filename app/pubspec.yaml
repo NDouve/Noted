@@ -54,6 +54,8 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^6.0.0
   test_api: 0.7.12
+  noted_mcp:
+    path: ../packages/noted_mcp
 
 flutter:
   uses-material-design: true

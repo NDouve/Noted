@@ -418,7 +418,7 @@ void main() {
       );
       addTearDown(() async => fake?.close());
       expect(out.isError, isTrue);
-      expect(out.text, notedBusyText);
+      expect(out.text, contains('different versions'), reason: 'told as a version mismatch, not busy');
       expect(File(path).readAsStringSync(), before, reason: 'never written closed around a running app');
       expect(fake!.received, isEmpty, reason: 'nothing sent to an app of another version');
     });

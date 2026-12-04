@@ -82,9 +82,12 @@ final class AiLinkClient {
     }
     final text = await _readFile();
     final link = text == null ? null : readAiLink(text);
-    if (link == null) return notRunning;
+    // Not a usable format-2 file: the greeting alone can still tell an app of
+    // another version. Nothing is sent to it, whatever it says.
+    final port = link?.port ?? (text == null ? null : readAiLinkPort(text));
+    if (port == null) return notRunning;
 
-    final socket = await _connect(link.port);
+    final socket = await _connect(port);
     if (socket == null) return notRunning;
     final lines = _Lines(StreamIterator(socket));
     try {

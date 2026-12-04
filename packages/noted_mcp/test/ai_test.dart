@@ -500,13 +500,13 @@ void main() {
 
     test('a format-1 file (a real ai-link/2 app) sends nothing; greets() is true; a format-3 file likewise', () async {
       final f = await fake(format: 1, greetLine: '{"noted":"ai-link/2","nonce":"N0NCE"}');
-      expect(((await client().send(describe)) as AiLinkError).code, AiLinkCode.notRunning);
+      expect((await client().send(describe) as AiLinkError).wireCode, 'version_mismatch');
       expect(await client().greets(), isTrue);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(f.received, isEmpty);
       await f.close();
       final g = await fake(format: 3, greetLine: '{"noted":"ai-link/4"}');
-      expect(((await client().send(describe)) as AiLinkError).code, AiLinkCode.notRunning);
+      expect((await client().send(describe) as AiLinkError).wireCode, 'version_mismatch');
       expect(await client().greets(), isTrue);
       await g.close();
       final h = await fake(format: 2, greetLine: '{"noted":"ai-link/4"}');
@@ -514,6 +514,23 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(g.received, isEmpty);
       expect(h.received, isEmpty);
+    });
+
+    test('a real ai-link/2 app (format-1 file): told as a version mismatch, once, zero bytes sent', () async {
+      final f = await fake(format: 1, greetLine: '{"noted":"ai-link/2","nonce":"N0NCE"}');
+      var sends = 0;
+      final t = NotedToolbox(
+        data,
+        session: 's',
+        greetingTimeout: const Duration(milliseconds: 500),
+        responseTimeout: const Duration(seconds: 5),
+        onLinkSend: (n) => sends = n,
+      );
+      final w = await t.writeBox(boxId: 'aiA', code: codeW, mode: 'append', content: 'x');
+      expect(w.text, contains('different versions'));
+      expect(sends, 1);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(f.received, isEmpty);
     });
 
     test('a format-2 file with a bad secret: send is not running, greets() on an ai-link/3 greeting is true, nothing sent', () async {
@@ -595,6 +612,7 @@ void main() {
       final r = await client().send(AiLinkWriteBox(code: codeW, session: 'SQ-SESSION', app: 'App', box: 'aiA', mode: AiLinkMode.append, content: 'x'));
       await Future<void>.delayed(const Duration(milliseconds: 200));
       expect((r as AiLinkError).code, AiLinkCode.notRunning);
+      expect(received, hasLength(1), reason: 'only the hello reached the squatter');
       for (final line in received) {
         expect(line, isNot(contains(codeW)));
         expect(line, isNot(contains('SQ-SESSION')));
