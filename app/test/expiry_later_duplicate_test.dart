@@ -185,4 +185,54 @@ void main() {
     expect(asset(p, at).readAsBytesSync(), bytesOf(1));
     expect(asset(p, at, 2).readAsBytesSync(), bytesOf(2));
   });
+
+  test('a duplicate listed after the first file went: the loop stops, the second file is kept and comes back with the page', () async {
+    final (nb, p, pText) = await world();
+    giveAssets(p, dir, files: 2);
+    final x = await Directory('${root.path}${sep}x').create();
+    await nb.addStandaloneFolder(x.path);
+    final d = await nb.delete(p);
+    final paused = Completer<void>();
+    final gate = Completer<void>();
+    var n = 0;
+    String? first;
+    hook = (point, path) async {
+      if (point != 'expiry-file') return;
+      if (++n == 1) first = nameOf(path);
+      if (n != 2) return;
+      paused.complete();
+      await gate.future;
+    };
+    nb.discardDeleted(d);
+    await paused.future.timeout(const Duration(seconds: 10));
+    // The first file is unlinked; the second is about to be.
+    final xa = '${x.path}${sep}fromsync.canvas';
+    File(xa).writeAsStringSync(pText);
+    await nb.checkFile(xa);
+    expect(
+      nb.unreadable.any((u) => u.reason == 'duplicate page id $p'),
+      isTrue,
+      reason: 'the duplicate is listed',
+    );
+    gate.complete();
+    hook = null;
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    // The listing order is the folder's: which file went first is read from the hook.
+    final goneN = first == hashName(1) ? 1 : 2;
+    final keptN = 3 - goneN;
+    expect(first, anyOf(hashName(1), hashName(2)));
+    expect(copies(goneN), 0, reason: 'the first file went before the duplicate');
+    expect(copies(keptN), 1, reason: 'the second file is kept');
+    for (var i = 0; i < 6; i++) {
+      await nb.checkFolders();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(nb.tree[p], isNotNull, reason: 'the duplicate is promoted');
+    await until(
+      () => asset(p, x, keptN).existsSync() || asset(p, dir, keptN).existsSync(),
+      what: 'the kept attachment beside the promoted page',
+    );
+    final at = asset(p, x, keptN).existsSync() ? x : dir;
+    expect(asset(p, at, keptN).readAsBytesSync(), bytesOf(keptN));
+  });
 }
