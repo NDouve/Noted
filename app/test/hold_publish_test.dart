@@ -109,6 +109,13 @@ void main() {
       holding = nb.folderLocks.run(Directory(dir.path), () => gate.future);
       Timer.run(() {
         deleting = nb.delete(p);
+        addTearDown(() async {
+          try {
+            await deleting!.timeout(const Duration(seconds: 30));
+          } on Object {
+            // the failure already reported is the one that matters
+          }
+        });
         () async {
           for (var i = 0; i < 2000 && !nb.deleteHoldsForTest(p); i++) {
             await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -170,6 +177,13 @@ void main() {
       var fired = false;
       Future<void> startDelete() async {
         deleting = Zone.root.run(() => nb.delete(id)); // outside the save-chain job zone
+        addTearDown(() async {
+          try {
+            await deleting!.timeout(const Duration(seconds: 30));
+          } on Object {
+            // the failure already reported is the one that matters
+          }
+        });
         for (var i = 0; i < 2000 && !nb.deleteHoldsForTest(id); i++) {
           await Future<void>.delayed(const Duration(milliseconds: 5));
         }
