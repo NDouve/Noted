@@ -1553,7 +1553,10 @@ class _Run {
     await nb.open(_pickPage(where: (i, p) => i != id));
     final y1 = _newBox(_text('landed'));
     final y2 = _newBox(_text('target'));
-    await _entryFor(id, y1);
+    // The fault is in place before the entry exists, and stays until the page
+    // is free: the notebook's own backoff replays on a clock of its own, so the
+    // pass that publishes the entry may be the backoff's rather than the one
+    // called here (which then skips the page it holds).
     final prev = nb.syncHook;
     var failed = false;
     nb.syncHook = (point, path) async {
@@ -1563,11 +1566,14 @@ class _Run {
       throw const FileSystemException('injected failure while settling');
     };
     try {
+      await _entryFor(id, y1);
       await nb.recoverNowForTest();
+      await _until(() => !nb.isBusy(id), 'a background replay of the page to end');
     } finally {
       nb.syncHook = prev;
     }
     expect(failed, isTrue, reason: 'the entry landed and its settling failed');
+    expect(nb.recoveryStoreForTest!.indexEntries.any((e) => e.pageId == id), isTrue, reason: 'the landed entry is kept');
     // Written after the landing, so the replay above did not merge it into the
     // source (the stale key goes first).
     final text = File(_pathOf(id)).readAsStringSync();
