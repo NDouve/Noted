@@ -1055,8 +1055,8 @@ class RecoveryStore {
             }
             if (!env.timeOk) throw const FormatException('its time can\'t be read, so it is kept');
             // A twin marked done (kept for its old-form aliases) is never replaced:
-            // the temp stays for a later listing.
-            if (e.landed?.done ?? false) break;
+            // the temp takes the next free name and is offered.
+            if (e.landed?.done ?? false) continue;
             if (e.rawKey == env.rawKey && e.timeOk && env.time.isAfter(e.time)) {
               await f.rename(target.path);
               envs = null;

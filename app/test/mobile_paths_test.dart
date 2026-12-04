@@ -1281,7 +1281,7 @@ void _recoveryTests() {
     expect(entryFiles(), hasLength(1));
   });
 
-  test('a newer temp is not promoted over the twin kept done: it stays for a later listing', () async {
+  test('a newer temp is not promoted over the twin kept done: it takes the next free slot', () async {
     await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
     final s = store();
     s.deleteForTest = (path, expected) async => throw held(path);
@@ -1298,14 +1298,8 @@ void _recoveryTests() {
     expect(others(), hasLength(1));
     final l = await s.list();
     expect(twin.file.readAsBytesSync(), twinBytes, reason: 'the done twin is not replaced');
-    expect(others(), hasLength(1), reason: 'the temp is left for a later listing');
-    expect(l.entries.map((e) => e.page.meta.title), ['one']);
-    // Once the twin is retired (its alias deleted), the temp is promoted.
-    s.deleteForTest = null;
-    await s.delete(l.entries.single);
-    final l2 = await s.list();
-    expect(l2.entries.map((e) => e.page.meta.title), ['newer']);
-    expect(others(), isEmpty);
+    expect(others(), isEmpty, reason: 'the temp is offered, not hidden');
+    expect(l.entries.map((e) => e.page.meta.title).toSet(), {'one', 'newer'});
   });
 
   test('after a restart the new-form entry was deleted: no re-keyed entry is offered unlanded', () async {
