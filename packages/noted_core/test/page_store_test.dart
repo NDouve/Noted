@@ -152,6 +152,69 @@ void main() {
     expect(entries.whereType<UnreadablePage>(), hasLength(1));
   });
 
+  group('which same-id file is the page does not depend on the listing order', () {
+    String text(String id) => writePage(NotedPage.create(PageMeta.create(id: id, title: 'T', order: 0)));
+    File put(String name, String id) => File('${dir.path}/$name')..writeAsStringSync(text(id));
+    String base(String path) => path.split(RegExp(r'[\\/]')).last;
+
+    for (final other in ['copy.canvas', '!first.canvas', 'a b.canvas']) {
+      for (final reversed in [false, true]) {
+        test('<id>.canvas beats $other, listed ${reversed ? 'last' : 'first'}', () async {
+          put('p1.canvas', 'p1');
+          put(other, 'p1');
+          final store = PageStore(_OrderedDirectory(dir, (names) => reversed ? names.reversed.toList() : names));
+          final entries = await store.scan();
+          expect(entries.whereType<ReadablePage>().map((e) => base(e.path)), ['p1.canvas']);
+          expect(entries.whereType<UnreadablePage>().map((e) => '${base(e.path)}: ${e.reason}'), [
+            '$other: duplicate page id p1',
+          ]);
+          expect(base(store.pathFor('p1')), 'p1.canvas');
+        });
+      }
+    }
+
+    // Both orders, with the other file listed first and last.
+    for (final otherFirst in [true, false]) {
+      test('an adopted other file still wins (other listed ${otherFirst ? 'first' : 'last'})', () async {
+        put('p1.canvas', 'p1');
+        final b = put('zz.canvas', 'p1');
+        final store = PageStore(
+          _OrderedDirectory(dir, (names) {
+            final o = names.where((n) => n == 'zz.canvas').toList();
+            final r = names.where((n) => n != 'zz.canvas').toList();
+            return otherFirst ? [...o, ...r] : [...r, ...o];
+          }),
+        )..adopt('p1', b.path);
+        final entries = await store.scan();
+        expect(entries.whereType<ReadablePage>().map((e) => base(e.path)), ['zz.canvas']);
+        expect(entries.whereType<UnreadablePage>().map((e) => base(e.path)), ['p1.canvas']);
+      });
+    }
+
+    test('a conflict-copy-named file is still a copy, in either order', () async {
+      put('p1.canvas', 'p1');
+      put('p1 (1).canvas', 'p1');
+      put('other.canvas', 'p1');
+      for (final reversed in [false, true]) {
+        final store = PageStore(_OrderedDirectory(dir, (names) => reversed ? names.reversed.toList() : names));
+        final entries = await store.scan();
+        expect(entries.whereType<ReadablePage>().map((e) => base(e.path)), ['p1.canvas']);
+        expect(entries.whereType<ConflictCopyPage>().map((e) => base(e.path)), ['p1 (1).canvas']);
+        expect(entries.whereType<UnreadablePage>().map((e) => base(e.path)), ['other.canvas']);
+      }
+    });
+
+    test('with no file named for the id, listing order still decides', () async {
+      put('a.canvas', 'p1');
+      put('b.canvas', 'p1');
+      for (final reversed in [false, true]) {
+        final store = PageStore(_OrderedDirectory(dir, (names) => reversed ? names.reversed.toList() : names));
+        final entries = await store.scan();
+        expect(entries.whereType<ReadablePage>().single.path, endsWith(reversed ? 'b.canvas' : 'a.canvas'));
+      }
+    });
+  });
+
   group('scan flags (binder discovery)', () {
     test('createFolder: false on a missing folder fails and creates nothing', () async {
       final missing = Directory('${dir.path}/nope');
@@ -575,4 +638,29 @@ void main() {
       expect(store.pathFor('p1'), '${dir.path}${Platform.pathSeparator}p1.canvas');
     });
   });
+}
+
+/// A folder that lists its files in the order [order] gives (from the names,
+/// sorted), as a filesystem that lists unsorted would. Test seam only.
+class _OrderedDirectory implements Directory {
+  _OrderedDirectory(this._d, this._order);
+  final Directory _d;
+  final List<String> Function(List<String> sortedNames) _order;
+
+  @override
+  String get path => _d.path;
+  @override
+  Future<bool> exists() => _d.exists();
+  @override
+  Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) async* {
+    final all = _d.listSync(recursive: recursive, followLinks: followLinks);
+    final byName = {for (final e in all) e.path.split(RegExp(r'[\\/]')).last: e};
+    final names = byName.keys.toList()..sort();
+    for (final n in _order(names)) {
+      yield byName[n]!;
+    }
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
 }

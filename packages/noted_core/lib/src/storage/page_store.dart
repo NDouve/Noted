@@ -227,9 +227,19 @@ class PageStore {
     _released = released;
 
 
+    // Then the file named `<id><extension>` for its own id, so which of two
+    // same-id files is the page never depends on the listing order; the rest
+    // follow in listing order.
+    bool named(MapEntry<String, (String, NotedPage)> e) {
+      if (chosen(e)) return false;
+      final x = '${e.value.$2.id}$extension', y = e.key;
+      return Platform.isWindows ? x.toLowerCase() == y.toLowerCase() : x == y;
+    }
+
     for (final e in [
       ...read.entries.where(chosen),
-      ...read.entries.where((e) => !chosen(e)),
+      ...read.entries.where(named),
+      ...read.entries.where((e) => !chosen(e) && !named(e)),
     ]) {
       final (path, page) = e.value;
       // Named as a copy of a file that is there but not downloaded: that file

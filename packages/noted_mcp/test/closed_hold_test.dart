@@ -809,6 +809,25 @@ void main() {
     }
   });
 
+  test('choosePages keeps <id>.canvas over a same-id file with an ordinary name, in both orders', () {
+    const id = Ids.aiOpen;
+    final canon = page(id, 'Canonical', ai: 'open');
+    final other = page(id, 'Other', ai: 'open');
+    const folder = r'C:\Users\x\pages';
+    for (final name in ['!first.canvas', 'copy.canvas', 'zz.canvas']) {
+      final otherPath = '$folder\\$name';
+      final canonPath = '$folder\\$id.canvas';
+      for (final order in [
+        [(other, otherPath), (canon, canonPath)],
+        [(canon, canonPath), (other, otherPath)],
+      ]) {
+        final chosen = choosePages(order);
+        expect(chosen, hasLength(1));
+        expect(chosen.single.$2, canonPath, reason: name);
+      }
+    }
+  });
+
   group('LockIdentity: which paths are the lock file', () {
     late Directory dir;
     late String lock;

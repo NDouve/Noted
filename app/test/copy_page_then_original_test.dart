@@ -451,18 +451,17 @@ void main() {
           }
         }
 
-        final a = await reloadWith(oFirst);
-        expect(same(a.nb.pageFileForTest(s.id), origPath(s)), isTrue, reason: 'O listed first: reload equals live');
-        expect(a.labels, all);
-        kill(a.nb);
-        final b = await reloadWith(aFirst);
-        // The known gap (0137, 0150): A lists first, so it is the page, and O is
-        // a duplicate. Nothing is lost: every marker is in O and A is unchanged.
-        expect(same(b.nb.pageFileForTest(s.id), aPath), isTrue);
-        expect(rows(b.nb), contains('${nameOf(origPath(s))}: duplicate page id ${s.id}'));
-        expect(onDisk(s, origPath(s)), all);
-        expect(File(aPath).readAsStringSync(), aBytes);
-        kill(b.nb);
+        // `<id>.canvas` is ranked first whatever the listing order (design-review-3
+        // R-2), so O is the page after a reload with either order, A a duplicate.
+        for (final order in [oFirst, aFirst]) {
+          final r = await reloadWith(order);
+          expect(same(r.nb.pageFileForTest(s.id), origPath(s)), isTrue, reason: 'O is the page ($order)');
+          expect(r.labels, all);
+          expect(rows(r.nb), contains('dup${s.id}.canvas: duplicate page id ${s.id}'));
+          expect(onDisk(s, origPath(s)), all);
+          expect(File(aPath).readAsStringSync(), aBytes);
+          kill(r.nb);
+        }
       });
     }
   });

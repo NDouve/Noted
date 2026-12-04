@@ -497,27 +497,16 @@ void main() {
               isNotNull,
               reason: 'P is listed after a real reload',
             );
+            // A fresh notebook ranks B (`<id>.canvas`) before A whatever the
+            // listing order: B is P, A is a listed duplicate, and neither file
+            // changed (design-review-3 R-2).
             expect(
-              dupListed(fresh, w.a) || dupListed(fresh, w.b),
+              same(fresh.pageFileForTest(w.p), w.b),
               isTrue,
-              reason: 'the other file is a listed duplicate',
+              reason: 'B is P after a real reload',
             );
-            // A fresh notebook lists A first (sort order, 0137), so A is P there and P's kept recovery
-            // entry replays into it (0183): A holds exactly its own boxes plus P's one box.
-            final aAfter = readPage(File(w.a).readAsStringSync());
-            final aBefore = readPage(w.aText);
-            final ids = {for (final n in aAfter.nodes) n.id};
-            final was = {for (final n in aBefore.nodes) n.id};
-            expect(
-              ids.containsAll(was),
-              isTrue,
-              reason: 'A keeps its own boxes after a reload',
-            );
-            expect(ids.length, was.length + 1, reason: 'plus the one box of P');
-            final aText = File(w.a).readAsStringSync();
-            expect(aText, contains(markA));
-            expect(aText, contains(markP));
-            expect(aText, isNot(contains(markY)));
+            expect(dupListed(fresh, w.a), isTrue, reason: 'A is a listed duplicate');
+            expectAUntouched(w);
             expect(
               File(w.b).readAsStringSync(),
               merged,
