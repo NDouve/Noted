@@ -247,10 +247,13 @@ class PendingReconcile {
 // published (null when nobody asked and the feed wasn't live), and whether
 // nothing was written because the page's file is at another path.
 class _WriteOutcome {
-  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp});
+  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp, this.held = false});
   final bool landed;
   final ContentIdentity? identity;
   final bool pathMoved;
+  // Nothing was written: a delete began to hold the page while the write waited
+  // for the folder lock (holdFor).
+  final bool held;
   // The published file's stamp, for a write at a path (atPath).
   final FileStamp? stamp;
 }
@@ -14551,6 +14554,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // which need not be the store's file for the page: the store is not
   // re-pointed (PageStore.publishAtIfUnchanged), and `_known`, `_pathId`, the
   // stamp and onPageContent are left to the caller ([_WriteOutcome.stamp]).
+  //
+  // [holdFor] is a page id whose delete hold (0143) must not have begun at the
+  // moment of replacing: checked inside the lock job, after the lock and the
+  // write check were awaited, a hold that began while this waited writes
+  // nothing ([_WriteOutcome.held]) unless the path is one the delete leaves the
+  // id to.
   Future<_WriteOutcome> _writeIfUnchangedFull(
     String loc,
     NotedPage page,
@@ -14558,18 +14567,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     bool wantIdentity = false,
     String? onlyAtPath,
     String? atPath,
+    String? holdFor,
   }) async {
     assert(atPath == null || expectedText != null, 'a write at a path is over the text read there');
     _assertWritable(loc);
     final st = _storeOf(loc);
     final published = wantIdentity || _feedLive ? identityOfForTest(utf8.encode(writePage(page))) : null;
     var pathMoved = false;
+    var held = false;
     String? publishedAt;
     FileStamp? pubStamp;
     // The check is made inside the lock, right before the replace.
     final result = await _underFolderLock(st, () async {
       await _assertCanWrite(loc);
       final path = atPath ?? st.pathFor(page.id);
+      if (holdFor != null && _deleteHolds(holdFor) && !_heldPath(holdFor, path)) {
+        held = true;
+        return null;
+      }
       if (onlyAtPath != null && _key(path) != _key(onlyAtPath)) {
         pathMoved = true;
         return null;
@@ -14585,6 +14600,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       }
       return r;
     });
+    if (held) return const _WriteOutcome(landed: false, held: true);
     if (pathMoved) return const _WriteOutcome(landed: false, pathMoved: true);
     if (!result!.replaced) return const _WriteOutcome(landed: false);
     if (atPath == null) {
@@ -16757,7 +16773,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // for the page may be another file of the id.
       await syncHook?.call('original-read', originalPath);
       if (_deleteHolds(id) && !_heldPath(id, originalPath)) throw _DeleteHeld(id); // the last check before the write
-      final w = await _writeIfUnchangedFull(loc, merged, text, atPath: originalPath);
+      final w = await _writeIfUnchangedFull(loc, merged, text, atPath: originalPath, holdFor: id);
+      if (w.held) throw _DeleteHeld(id);
       if (!w.landed) throw const _SourceChanged();
       // A read-back that is missing or can't be read is transient (0208).
       final String back;
