@@ -221,7 +221,8 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
       whileReadOnly: true,
       text: () {
         final pct = t.scale * 100;
-        return pct < 1 ? '${pct.toStringAsFixed(1)}%' : '${pct.round()}%';
+        final tenth = pct.toStringAsFixed(1);
+        return pct < 1 && tenth != '1.0' ? '$tenth%' : '${pct.round()}%';
       },
       readout: true,
       invoke: () => t.zoomTo(1),

@@ -60,6 +60,18 @@ void main() {
     });
   }
 
+  test('Fit all on content beyond ~200 screens stops at the floor, centred', () {
+    const content = Rect.fromLTWH(0, 0, 500000, 1000);
+    final g = CanvasGeometry.compute(content: content, viewport: viewport);
+    final fit = g.fitAll(content);
+    expect(fit.scale, canvasFitFloorScale);
+    expect(g.lowestScale, canvasFitFloorScale);
+    final seen = fit.visible(viewport);
+    expect(seen.center.dx, closeTo(content.center.dx, 1e-6));
+    expect(seen.center.dy, closeTo(content.center.dy, 1e-6));
+    expect(inside(g.boundary, seen), isTrue);
+  });
+
   test('below the manual minimum zoom-out does nothing, zoom-in works', () {
     const content = Rect.fromLTWH(0, 0, 20000, 1000);
     final g = CanvasGeometry.compute(content: content, viewport: viewport);

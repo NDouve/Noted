@@ -167,16 +167,20 @@ final class CanvasGeometry {
   /// whose fingers also move): the world point that was under
   /// `focal - pan` ends up under [focal]. The anchor is exact; the pan
   /// bounds then move the view only by the overshoot on each axis. At a
-  /// zoom limit, with no [pan], the view is returned untouched.
+  /// zoom limit, with no [pan], the view is returned untouched. [floor]
+  /// replaces the lowest scale a step may reach: a pinch passes the scale it
+  /// started at, so it can return there but never go further out.
   CanvasView zoomAt(
     CanvasView view,
     Offset focal,
     double factor, {
     Offset pan = Offset.zero,
+    double? floor,
   }) {
     // Below the manual minimum (after Fit all) zooming out does nothing and
     // zooming in starts from the current scale.
-    final lo = math.min(minScale, math.max(view.scale, lowestScale));
+    final lo =
+        floor ?? math.min(minScale, math.max(view.scale, lowestScale));
     final s = (view.scale * factor).clamp(lo, maxScale).toDouble();
     if (s == view.scale && pan == Offset.zero) return view;
     final world = view.toWorld(focal - pan);
