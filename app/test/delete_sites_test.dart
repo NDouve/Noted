@@ -77,12 +77,18 @@ const List<Site> deleteSites = [
   (
     'app/lib/src/notebook.dart',
     'await tx.delete(e);',
-    5,
+    4,
     'a recovery-store transaction (app-private)',
   ),
   (
     'app/lib/src/notebook.dart',
-    'await rec.transaction((tx) => tx.delete(e));',
+    'await tx.delete(e, guarded: pageHolds != null);',
+    1,
+    'a recovery-store transaction (app-private)',
+  ),
+  (
+    'app/lib/src/notebook.dart',
+    'await rec.transaction((tx) => tx.delete(e, guarded: stillHeld != null));',
     1,
     'a recovery-store transaction (app-private)',
   ),
@@ -492,6 +498,7 @@ const List<Site> writeSites = [
   ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(text, flush: true);', 2, _appState),
   ('app/lib/src/recovery_store.dart', 'await directory.create(recursive: true);', 1, _appState),
   ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(jsonEncode(meta), flush: true);', 1, _appState),
+  ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(marked, flush: true);', 1, _appState),
   (
     'app/lib/src/storage_check.dart',
     'await dir.create(recursive: true);',
@@ -797,6 +804,7 @@ void main() {
       'packages/noted_core/lib/src/template/template.dart',
       'app/lib/src/notebook.dart',
       'app/lib/src/export/export_write.dart',
+      'app/lib/src/recovery_store.dart',
     ]) {
       test(file, () {
         final text = File('${root.path}/$file').readAsStringSync();

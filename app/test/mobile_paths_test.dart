@@ -13,6 +13,7 @@ import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/device_storage.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart';
+import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind;
 import 'package:noted_core/noted_core.dart';
 
 import 'support/trouble_world.dart';
@@ -490,8 +491,9 @@ void _notebookTests() {
     expect((await nb.pendingRecovery()).entries, isEmpty);
     final recDir = Directory('${support('c2')}/Noted/recovery');
     List<File> entries() => [for (final f in recDir.listSync()) if (f is File && f.path.endsWith('.entry')) f];
-    expect(entries(), hasLength(1), reason: 'only the old-form file is left');
-    expect(entries().single.readAsStringSync(), isNot(contains('@documents')));
+    expect(entries(), hasLength(2), reason: 'the old-form file and its twin, which stays marked done until the last alias is gone');
+    expect(entries().where((f) => !f.readAsStringSync().contains('@documents')), hasLength(1));
+    expect(entries().singleWhere((f) => f.readAsStringSync().contains('@documents')).readAsStringSync(), contains('"landed":{"done":true}'));
 
     // The box is deleted on purpose; a second listing and a replay in the same
     // session must not bring it back.
@@ -502,6 +504,165 @@ void _notebookTests() {
     expect((await nb.pendingRecovery()).entries, isEmpty, reason: 'the old entry is not offered again');
     await nb.recoverNowForTest();
     expect(readPage(file.readAsStringSync()).nodes, hasLength(before));
+  });
+
+  test('the twin kept done for its undeletable alias is not replaced by a failed save of the page, and nothing replays after a restart', () async {
+    await container('c1');
+    var nb = build('c1');
+    await nb.load();
+    final id = nb.currentId!;
+    await nb.flush();
+    final pagesDir = Directory('${docs('c1').path}/Noted/pages').absolute.path;
+    final before = readPage(File('$pagesDir/$id.canvas').readAsStringSync()).nodes.length;
+    nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await RecoveryStore(Directory('${support('c1')}/Noted/recovery')).write(
+      folder: pagesDir,
+      page: nb.current!.page,
+      baseText: File('$pagesDir/$id.canvas').readAsStringSync(),
+      time: DateTime.now(),
+    );
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    close(nb);
+
+    docs('c1').parent.renameSync(docs('c2').parent.path);
+    await container('c2');
+    nb = build('c2');
+    nb.recoveryStoreForTest!.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    await nb.load();
+    final file = File('${docs('c2').path}/Noted/pages/$id.canvas');
+    final landed = file.readAsStringSync();
+    expect(readPage(landed).nodes, hasLength(before + 1));
+    final recDir = Directory('${support('c2')}/Noted/recovery');
+    List<File> entries() => [for (final f in recDir.listSync()) if (f is File && f.path.endsWith('.entry')) f];
+    final twin = entries().singleWhere((f) => f.readAsStringSync().contains('@documents'));
+    final alias = entries().singleWhere((f) => !f.readAsStringSync().contains('@documents'));
+    final twinBytes = twin.readAsBytesSync();
+    final aliasBytes = alias.readAsBytesSync();
+    expect(twin.readAsStringSync(), contains('"landed":{"done":true}'));
+
+    // A save of the page fails and is kept: the done twin is passed over, not replaced.
+    final pagesPath = Directory('${docs('c2').path}/Noted/pages').absolute.path;
+    final kept = await nb.keepClosedForTest(readPage(landed), readPage(landed), pagesPath);
+    expect(kept.kind, KeepKind.kept);
+    expect(twin.readAsBytesSync(), twinBytes, reason: 'the done twin is not replaced');
+    expect(alias.readAsBytesSync(), aliasBytes);
+    close(nb);
+
+    // A restart: nothing of the landed edit replays.
+    nb = build('c2');
+    nb.recoveryStoreForTest!.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    await nb.load();
+    await nb.recoverNowForTest();
+    expect(readPage(file.readAsStringSync()).nodes, hasLength(before + 1), reason: 'the landed edit is in the page once');
+    expect(alias.readAsBytesSync(), aliasBytes, reason: 'the alias is untouched');
+    expect(twin.readAsBytesSync(), twinBytes, reason: 'the twin is still done');
+  });
+
+  test('Discard kept changes of a re-keyed entry fails when its done mark cannot be written, and the entry stays listed', () async {
+    await container('c1');
+    var nb = build('c1');
+    await nb.load();
+    final id = nb.currentId!;
+    await nb.flush();
+    final pagesDir = Directory('${docs('c1').path}/Noted/pages').absolute.path;
+    nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await RecoveryStore(Directory('${support('c1')}/Noted/recovery')).write(
+      folder: pagesDir,
+      page: nb.current!.page,
+      baseText: File('$pagesDir/$id.canvas').readAsStringSync(),
+      time: DateTime.now(),
+    );
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    close(nb);
+    docs('c1').parent.renameSync(docs('c2').parent.path);
+    await container('c2');
+
+    final failing = FailStore(Directory('${docs('c2').path}/Noted/pages'))..failWith = const FileSystemException('access denied');
+    settings = AppSettings(File('${support('c2')}/Noted/settings.json'));
+    nb = Notebook(
+      failing,
+      buildModules(),
+      saveDelay: const Duration(hours: 1),
+      bindersFile: File('${docs('c2').path}/Noted/binders.json'),
+      recoveryDirectory: Directory('${support('c2')}/Noted/recovery'),
+      settings: settings,
+      folderCheckInterval: Duration.zero,
+      backoffFirst: const Duration(milliseconds: 20),
+      backoffMax: const Duration(milliseconds: 20),
+    );
+    opened.add(nb);
+    final rec = nb.recoveryStoreForTest!;
+    rec.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    rec.hook = (p) async {
+      if (p == 'mark-landed') throw const FileSystemException('the folder is failing');
+    };
+    await nb.load();
+    await nb.createPage();
+    await nb.open(id);
+    await nb.retrySave(); // starts the backoff, which ends in the unlandable preview
+    await until(() => nb.trouble.canDiscardKept, what: 'Discard kept changes');
+    nb.questioner = (q, t) async => true;
+    await expectLater(nb.discardKept(), throwsA(isA<NotebookException>()));
+    expect((await nb.pendingRecovery()).entries.where((e) => e.pageId == id), isNotEmpty, reason: 'the entry is still listed');
+    expect(nb.trouble.kind, TroubleKind.preview, reason: 'nothing was discarded');
+  });
+
+  test('the twin kept done is not replaced by a failed save of the open page (the session keep) either', () async {
+    await container('c1');
+    var nb = build('c1');
+    await nb.load();
+    final id = nb.currentId!;
+    await nb.flush();
+    final pagesDir = Directory('${docs('c1').path}/Noted/pages').absolute.path;
+    nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await RecoveryStore(Directory('${support('c1')}/Noted/recovery')).write(
+      folder: pagesDir,
+      page: nb.current!.page,
+      baseText: File('$pagesDir/$id.canvas').readAsStringSync(),
+      time: DateTime.now(),
+    );
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    close(nb);
+
+    docs('c1').parent.renameSync(docs('c2').parent.path);
+    await container('c2');
+    nb = build('c2');
+    nb.recoveryStoreForTest!.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    await nb.load();
+    close(nb);
+    final recDir = Directory('${support('c2')}/Noted/recovery');
+    List<File> entries() => [for (final f in recDir.listSync()) if (f is File && f.path.endsWith('.entry')) f];
+    final twin = entries().singleWhere((f) => f.readAsStringSync().contains('@documents'));
+    final alias = entries().singleWhere((f) => !f.readAsStringSync().contains('@documents'));
+    final twinBytes = twin.readAsBytesSync();
+    final aliasBytes = alias.readAsBytesSync();
+    expect(twin.readAsStringSync(), contains('"landed":{"done":true}'));
+
+    // The page opens with a store whose saves fail: the edit is kept by the session.
+    final failing = FailStore(Directory('${docs('c2').path}/Noted/pages'));
+    settings = AppSettings(File('${support('c2')}/Noted/settings.json'));
+    nb = Notebook(
+      failing,
+      buildModules(),
+      saveDelay: const Duration(hours: 1),
+      bindersFile: File('${docs('c2').path}/Noted/binders.json'),
+      recoveryDirectory: recDir,
+      settings: settings,
+      folderCheckInterval: Duration.zero,
+    );
+    opened.add(nb);
+    nb.recoveryStoreForTest!.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    await nb.load();
+    nb.current!.createBoxAt(const Bounds(80, 80, 0, 0));
+    failing.failWith = const FileSystemException('access denied');
+    await nb.flush();
+    expect(nb.trouble.isTrouble, isTrue, reason: 'the save failed');
+    expect(entries().length, greaterThan(2), reason: 'the edit is kept in a slot of its own');
+    expect(twin.readAsBytesSync(), twinBytes, reason: 'the done twin is not replaced');
+    expect(alias.readAsBytesSync(), aliasBytes);
   });
 
   test('1: after a container change every binder, folder and default is found; the next save writes @documents/ forms', () async {
@@ -905,11 +1066,16 @@ void _recoveryTests() {
     // The page landed and its entry is deleted the way the replay does it (no
     // markLanded: the delete succeeds).
     await s.delete(l1.entries.single);
-    expect(entryFiles(), hasLength(1), reason: 'the old file is still there');
+    expect(entryFiles(), hasLength(2), reason: 'the old file is still there, and the twin stays marked done for it');
     final l2 = await s.list();
-    expect(entryFiles(), hasLength(1), reason: 'not re-keyed again');
+    expect(entryFiles(), hasLength(2), reason: 'not re-keyed again');
     expect(l2.entries, hasLength(1));
     expect(s.isLanded(l2.entries.single.gen), isTrue, reason: 'offered as landed, so replay deletes it and merges nothing');
+    expect(l2.entries.single.isDone, isTrue);
+    // The failure ends: the twin goes after the last alias.
+    s.deleteForTest = null;
+    await s.delete(l2.entries.single);
+    expect(entryFiles(), isEmpty);
   });
 
   test('an old-form entry that landed before the re-key and could not be deleted is not re-keyed into a generation that replays again', () async {
@@ -949,14 +1115,20 @@ void _recoveryTests() {
     final l1 = await s.list();
     expect(l1.entries, hasLength(1), reason: 'one generation');
     expect(entryFiles(), hasLength(4), reason: 'three aliases and the re-keyed file');
-    await s.delete(l1.entries.single); // the page landed; the entry is deleted
+    final twin = l1.entries.single.file.path;
+    await s.delete(l1.entries.single); // the page landed; the entry is marked done and kept
     final l2 = await s.list();
-    expect(entryFiles().map((f) => f.path).toSet(), before.keys.toSet(), reason: 'no new file: nothing re-keyed again');
-    expect(bytesOf(entryFiles()), before, reason: 'aliases are untouched');
-    expect(l2.entries, isNotEmpty);
+    expect(entryFiles().map((f) => f.path).toSet(), {...before.keys, twin}, reason: 'no new file: nothing re-keyed again; the twin stays');
+    expect(bytesOf(entryFiles().where((f) => f.path != twin)), before, reason: 'aliases are untouched');
+    expect(File(twin).readAsStringSync(), contains('"landed":{"done":true}'));
+    expect(l2.entries, hasLength(1));
     for (final e in l2.entries) {
       expect(s.isLanded(e.gen), isTrue, reason: '${e.file.path} is offered as landed');
     }
+    // The failure ends: the aliases go, then the twin.
+    s.deleteForTest = null;
+    await s.delete(l2.entries.single);
+    expect(entryFiles(), isEmpty);
   });
 
   test('some alias deletions fail: the failed ones stay retired and are deleted once the failure ends', () async {
@@ -971,19 +1143,18 @@ void _recoveryTests() {
     final l1 = await s.list();
     expect(l1.entries, hasLength(1));
     expect(entryFiles().map((f) => f.path).toSet(), {...held, l1.entries.single.file.path});
+    final twin = l1.entries.single.file.path;
     await s.delete(l1.entries.single);
     final l2 = await s.list();
-    expect(entryFiles().map((f) => f.path).toSet(), held, reason: 'only the held aliases are left, not re-keyed');
-    expect(bytesOf(entryFiles()), {for (final k in held) k: before[k]!});
-    expect(l2.entries, hasLength(2));
+    expect(entryFiles().map((f) => f.path).toSet(), {...held, twin}, reason: 'the held aliases and the twin kept for them, not re-keyed');
+    expect(bytesOf(entryFiles().where((f) => f.path != twin)), {for (final k in held) k: before[k]!});
+    expect(l2.entries, hasLength(1));
     for (final e in l2.entries) {
       expect(s.isLanded(e.gen), isTrue);
     }
-    // The failure ends: the retired aliases are deleted without a merge.
+    // The failure ends: the retired aliases are deleted without a merge, then the twin.
     s.deleteForTest = null;
-    for (final e in l2.entries) {
-      await s.delete(e);
-    }
+    await s.delete(l2.entries.single);
     expect(entryFiles(), isEmpty);
   });
 
@@ -995,13 +1166,337 @@ void _recoveryTests() {
     final s2 = store();
     s2.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
     final l2 = await s2.list();
+    final twin = l2.entries.single.file.path;
     await s2.delete(l2.entries.single);
     final l3 = await s2.list();
-    expect(bytesOf(entryFiles()), before, reason: 'the three aliases, untouched, and nothing else');
-    expect(l3.entries, hasLength(3));
+    expect(bytesOf(entryFiles().where((f) => f.path != twin)), before, reason: 'the three aliases, untouched, and the twin kept for them');
+    expect(entryFiles(), hasLength(4));
+    expect(l3.entries, hasLength(1));
     for (final e in l3.entries) {
       expect(s2.isLanded(e.gen), isTrue, reason: '${e.file.path} is landed');
     }
+  });
+
+  FileSystemException held(String path) => FileSystemException('held', path);
+
+  Future<void> addMark(File f, Map<String, Object?> mark) async {
+    final m = jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
+    f.writeAsStringSync(jsonEncode(m..['landed'] = mark));
+  }
+
+  test('the re-key keeps a mark: the twin of a marked old-form entry is marked', () async {
+    await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+    await addMark(entryFiles().single, {'done': true});
+    final l = await store().list();
+    expect(entryFiles(), hasLength(1));
+    expect(entryFiles().single.readAsStringSync(), contains('@documents'));
+    expect(l.entries.single.isDone, isTrue);
+  });
+
+  test('G: a mark the re-key temp carries and the held twin lacks goes to the twin before the temp is dropped', () async {
+    await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw held(path);
+    await s.list();
+    expect(entryFiles(), hasLength(2));
+    final alias = entryFiles().singleWhere((f) => !f.readAsStringSync().contains('@documents'));
+    final twin = entryFiles().singleWhere((f) => f.readAsStringSync().contains('@documents'));
+    await addMark(alias, {'done': true});
+    await s.list(); // the alias is re-keyed again: its temp is the twin, with the mark
+    expect(twin.readAsStringSync(), contains('"landed":{"done":true}'));
+    expect(others(), isEmpty, reason: 'no temp is left');
+  });
+
+  test('G: listing once carries the dropped copy\'s mark to the kept one; a mark that can\'t be written keeps the copy', () async {
+    await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+    final probe = store();
+    await probe.indexReadOnly();
+    final aliasGen = probe.indexEntries.single.gen;
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw held(path);
+    await s.list();
+    final alias = entryFiles().singleWhere((f) => !f.readAsStringSync().contains('@documents'));
+    final twin = entryFiles().singleWhere((f) => f.readAsStringSync().contains('@documents'));
+    await addMark(alias, {'done': true});
+    s.markLanded(aliasGen); // the re-key pass leaves it alone: only the listing of one generation sees it
+    s.deleteForTest = null;
+    final busyMark = store(hook: (p) async {
+      if (p == 'mark-landed') throw held('injected');
+    })..deleteForTest = null;
+    final l = await busyMark.list();
+    expect(alias.existsSync(), isTrue, reason: 'the mark could not be carried: the copy is not dropped');
+    expect(l.entries, isNotEmpty);
+    final l2 = await s.list();
+    expect(twin.readAsStringSync(), contains('"landed":{"done":true}'));
+    expect(alias.existsSync(), isFalse, reason: 'dropped once its mark was carried');
+    expect(l2.entries.single.isDone, isTrue);
+  });
+
+  test('a crash after the done mark and after one of three alias deletes: nothing replays after the restart', () async {
+    final aliases = await writeAliases(['c1', 'c0', 'c9']);
+    final before = bytesOf(aliases);
+    final s1 = store();
+    s1.deleteForTest = (path, expected) async => throw held(path);
+    final l1 = await s1.list();
+    final twin = l1.entries.single;
+    // The first alias goes; the process ends before the others (they fail).
+    var calls = 0;
+    s1.deleteForTest = (path, expected) async {
+      if (calls++ == 0) return deleteFileIfUnchanged(path, expected);
+      throw held(path);
+    };
+    await s1.delete(twin);
+    expect(entryFiles(), hasLength(3), reason: 'two aliases and the twin');
+    expect(File(twin.file.path).readAsStringSync(), contains('"landed":{"done":true}'));
+    final s2 = store();
+    s2.deleteForTest = (path, expected) async => throw held(path);
+    final l2 = await s2.list();
+    expect(l2.entries, hasLength(1));
+    expect(s2.isLanded(l2.entries.single.gen), isTrue, reason: 'it would replay the landed page again');
+    for (final f in entryFiles().where((f) => f.path != twin.file.path)) {
+      expect(f.readAsBytesSync(), before[f.path], reason: 'an alias is untouched');
+    }
+    // The failure ends: the restarted store re-keys nothing and retires everything.
+    final s3 = store();
+    final l3 = await s3.list();
+    expect(l3.entries.every((e) => s3.isLanded(e.gen)), isTrue);
+    await s3.delete(l3.entries.single);
+    expect(entryFiles(), isEmpty);
+  });
+
+  test('an unguarded delete (Discard kept changes) whose done mark is not published fails, and the entry stays', () async {
+    final aliases = await writeAliases(['c1', 'c0']);
+    final before = bytesOf(aliases);
+    final s = store(hook: (p) async {
+      if (p == 'mark-landed') throw held('injected');
+    });
+    s.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s.list()).entries.single;
+    final twinBytes = twin.file.readAsBytesSync();
+    await expectLater(s.delete(twin), throwsA(isA<FileSystemException>()));
+    expect(twin.file.readAsBytesSync(), twinBytes);
+    expect(bytesOf(entryFiles().where((f) => f.path != twin.file.path)), before);
+    expect(s.indexEntries.map((e) => e.gen), contains(twin.gen), reason: 'still listed');
+  });
+
+  test('a done twin is kept while an old-form file could not be read; once it can, the alias and the twin are retired', () async {
+    final aliases = await writeAliases(['c1']);
+    final aliasBytes = bytesOf(aliases).values.single;
+    final aliasPath = aliases.single.path;
+    final s1 = store();
+    s1.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s1.list()).entries.single;
+    await s1.delete(twin); // done, kept for the alias
+    // A restart: the alias can't be read.
+    File(aliasPath).writeAsStringSync('not readable now');
+    final s2 = store();
+    s2.deleteForTest = (path, expected) async => throw held(path);
+    final l2 = await s2.list();
+    expect(s2.isLanded(l2.entries.firstWhere((e) => e.isDone).gen), isTrue);
+    await expectLater(s2.delete(l2.entries.firstWhere((e) => e.isDone)), throwsA(isA<FileSystemException>()));
+    expect(twin.file.existsSync(), isTrue, reason: 'the done twin stays: its alias is not known');
+    // The alias reads again and deletes work: nothing replays, everything is retired.
+    File(aliasPath).writeAsBytesSync(aliasBytes);
+    final s3 = store();
+    final l3 = await s3.list();
+    expect(l3.entries, hasLength(1));
+    expect(s3.isLanded(l3.entries.single.gen), isTrue, reason: 'the alias is not offered as unlanded');
+    await s3.delete(l3.entries.single);
+    expect(entryFiles(), isEmpty);
+  });
+
+  test('an unguarded delete fails even while another caller holds a retire guard on the generation', () async {
+    await writeAliases(['c1']);
+    final s = store(hook: (p) async {
+      if (p == 'mark-landed') throw held('injected');
+    });
+    s.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s.list()).entries.single;
+    s.guardRetire(twin.gen, () => true); // a queued, guarded caller's guard
+    await expectLater(s.delete(twin), throwsA(isA<FileSystemException>()));
+    await s.delete(twin, guarded: true); // the guarded caller itself reads the outcome
+    expect(s.takeRetire(twin.gen), RetireOutcome.kept);
+  });
+
+  Future<RecoveryEntry> doneTwinWithoutAlias() async {
+    await writeAliases(['c1']);
+    final s1 = store();
+    s1.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s1.list()).entries.single;
+    await s1.delete(twin); // done, kept for its alias
+    for (final f in entryFiles().where((f) => f.path != twin.file.path)) {
+      f.deleteSync(); // the alias is gone (the last step did not run)
+    }
+    return twin;
+  }
+
+  test('an unreadable entry file of another page does not block the delete of a done twin; one of its own page does', () async {
+    final twin = await doneTwinWithoutAlias();
+    File('${rec.path}/p2-deadbeef.entry').writeAsStringSync('not an entry');
+    final s2 = store();
+    final l2 = await s2.list();
+    await s2.delete(l2.entries.singleWhere((e) => e.isDone));
+    expect(twin.file.existsSync(), isFalse);
+    // The same with an unreadable file that may be an alias of this page.
+    final twin2 = await doneTwinWithoutAlias();
+    File('${rec.path}/p1-deadbeef.entry').writeAsStringSync('not an entry');
+    final s3 = store();
+    final l3 = await s3.list();
+    await expectLater(s3.delete(l3.entries.singleWhere((e) => e.isDone)), throwsA(isA<FileSystemException>()));
+    expect(twin2.file.existsSync(), isTrue);
+  });
+
+  test('a done twin with a known alias and an unreadable one: the known alias goes, the twin stays until the other is read and retired', () async {
+    final aliases = await writeAliases(['c1', 'c0']);
+    final paths = (aliases.map((f) => f.path).toList()..sort());
+    final s1 = store();
+    s1.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s1.list()).entries.single;
+    await s1.delete(twin); // done, kept for both aliases
+    final readable = paths.first;
+    final other = paths.last;
+    final otherBytes = File(other).readAsBytesSync();
+    File(other).writeAsStringSync('not readable now');
+    // A restart: the readable alias can't be deleted while listing, then can.
+    final s2 = store();
+    s2.deleteForTest = (path, expected) async => throw held(path);
+    final l2 = await s2.list();
+    s2.deleteForTest = null;
+    await expectLater(s2.delete(l2.entries.singleWhere((e) => e.isDone)), throwsA(isA<FileSystemException>()));
+    expect(File(readable).existsSync(), isFalse, reason: 'the known alias is retired');
+    expect(twin.file.existsSync(), isTrue, reason: 'the twin stays: the other alias is not known');
+    expect(File(other).readAsStringSync(), 'not readable now');
+    // The other alias reads again in the same session: it is retired and so is
+    // the twin; nothing replays.
+    File(other).writeAsBytesSync(otherBytes);
+    final l2b = await s2.list();
+    expect(l2b.entries.where((e) => !s2.isLanded(e.gen)), isEmpty);
+    await s2.delete(l2b.entries.singleWhere((e) => e.isDone));
+    expect(entryFiles(), isEmpty, reason: 'retired in the same session');
+  });
+
+  test('a done twin with a known alias and an unreadable one: after a restart once the other reads, both are retired', () async {
+    final aliases = await writeAliases(['c1', 'c0']);
+    final paths = (aliases.map((f) => f.path).toList()..sort());
+    final s1 = store();
+    s1.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s1.list()).entries.single;
+    await s1.delete(twin);
+    final other = paths.last;
+    final otherBytes = File(other).readAsBytesSync();
+    File(other).writeAsStringSync('not readable now');
+    final s2 = store();
+    s2.deleteForTest = (path, expected) async => throw held(path);
+    final l2 = await s2.list();
+    s2.deleteForTest = null;
+    await expectLater(s2.delete(l2.entries.singleWhere((e) => e.isDone)), throwsA(isA<FileSystemException>()));
+    File(other).writeAsBytesSync(otherBytes);
+    final s3 = store();
+    final l3 = await s3.list();
+    expect(l3.entries, hasLength(1));
+    expect(s3.isLanded(l3.entries.single.gen), isTrue);
+    await s3.delete(l3.entries.single);
+    expect(entryFiles(), isEmpty);
+  });
+
+  test('before any re-key pass (an index-only start) a done twin is not deleted', () async {
+    final twin = await doneTwinWithoutAlias();
+    final s = store();
+    await s.indexReadOnly();
+    final e = s.indexEntries.singleWhere((e) => e.isDone);
+    await expectLater(s.delete(e), throwsA(isA<FileSystemException>()));
+    expect(twin.file.existsSync(), isTrue);
+    await s.list(); // a full pass
+    await s.delete(s.indexEntries.singleWhere((e) => e.isDone));
+    expect(twin.file.existsSync(), isFalse);
+  });
+
+  test('the done mark not published: the entry is kept and no alias is deleted', () async {
+    final aliases = await writeAliases(['c1', 'c0']);
+    final before = bytesOf(aliases);
+    final s = store(hook: (p) async {
+      if (p == 'mark-landed') throw held('injected');
+    });
+    s.deleteForTest = (path, expected) async => throw held(path);
+    final l1 = await s.list();
+    final twin = l1.entries.single;
+    final twinBytes = twin.file.readAsBytesSync();
+    var tried = false;
+    s.deleteForTest = (path, expected) async {
+      tried = true;
+      throw held(path);
+    };
+    s.guardRetire(twin.gen, () => true);
+    await s.delete(twin, guarded: true);
+    expect(s.takeRetire(twin.gen), RetireOutcome.kept);
+    expect(tried, isFalse, reason: 'no alias is touched');
+    expect(twin.file.readAsBytesSync(), twinBytes);
+    expect(bytesOf(entryFiles().where((f) => f.path != twin.file.path)), before);
+  });
+
+  test('a retire guard that says no at the last moment keeps the twin unmarked', () async {
+    await writeAliases(['c1', 'c0']);
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s.list()).entries.single;
+    final twinBytes = twin.file.readAsBytesSync();
+    s.guardRetire(twin.gen, () => false);
+    await s.delete(twin, guarded: true);
+    expect(s.takeRetire(twin.gen), RetireOutcome.kept);
+    expect(twin.file.readAsBytesSync(), twinBytes, reason: 'no mark was written');
+  });
+
+  test('an alias of the same generation with other bytes stays in the set; the twin stays', () async {
+    final aliases = await writeAliases(['c1', 'c0']);
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s.list()).entries.single;
+    final stays = (bytesOf(aliases).keys.toList()..sort()).first;
+    s.deleteForTest = (path, expected) async => path == stays
+        ? const DeleteResult(DeleteOutcome.changed)
+        : deleteFileIfUnchanged(path, expected);
+    await s.delete(twin);
+    expect(entryFiles().map((f) => f.path).toSet(), {stays, twin.file.path});
+    s.deleteForTest = null;
+    await s.delete((await s.list()).entries.single);
+    expect(entryFiles(), isEmpty, reason: 'it goes once its delete works; then the twin');
+  });
+
+  test('the twin changed before the last step is not deleted', () async {
+    await writeAliases(['c1']);
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s.list()).entries.single;
+    s.deleteForTest = (path, expected) async {
+      final r = await deleteFileIfUnchanged(path, expected);
+      // Another writer touches the twin after the mark and before its delete.
+      twin.file.writeAsStringSync('${twin.file.readAsStringSync()} ');
+      return r;
+    };
+    await s.delete(twin);
+    expect(twin.file.existsSync(), isTrue, reason: 'it changed, so it is kept');
+    expect(entryFiles(), hasLength(1));
+  });
+
+  test('a newer temp is not promoted over the twin kept done: it takes the next free slot', () async {
+    await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s.list()).entries.single;
+    await s.delete(twin); // marked done, kept for its alias
+    final twinBytes = twin.file.readAsBytesSync();
+    // A newer generation of the page whose publish did not finish: its tmp stays.
+    await expectLater(
+      store(hook: (p) async {
+        if (p == 'tmp-written') throw held('injected');
+      }).write(folder: twin.folder, page: _page('p1', 'newer'), baseText: null, time: t2),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(others(), hasLength(1));
+    final l = await s.list();
+    expect(twin.file.readAsBytesSync(), twinBytes, reason: 'the done twin is not replaced');
+    expect(others(), isEmpty, reason: 'the temp is offered, not hidden');
+    expect(l.entries.map((e) => e.page.meta.title).toSet(), {'one', 'newer'});
   });
 
   test('after a restart the new-form entry was deleted: no re-keyed entry is offered unlanded', () async {
@@ -1016,7 +1511,7 @@ void _recoveryTests() {
     for (final e in l2.entries) {
       expect(s2.isLanded(e.gen), isTrue, reason: '${e.file.path} would replay the landed page again');
     }
-  }, skip: 'known gap: consumption is not durable across restart; needs a recovery-format marker (maintainer)');
+  });
 
   test('repeated listings with failing deletions keep every alias', () async {
     final aliases = await writeAliases(['c1', 'c0']);
@@ -1031,7 +1526,7 @@ void _recoveryTests() {
     await s.delete(entry);
     await s.list();
     final again = await s.list();
-    expect(bytesOf(entryFiles()), before);
+    expect(bytesOf(entryFiles().where((f) => f.path != entry.file.path)), before, reason: 'the aliases are kept; so is the twin, done');
     for (final e in again.entries) {
       expect(s.isLanded(e.gen), isTrue);
     }
@@ -1067,6 +1562,15 @@ void _recoveryTests() {
       expect(s.isLanded(e.gen), e.page.meta.title == 'one', reason: '${e.page.meta.title}: only the landed generation is retired');
     }
     expect(l2.entries.map((e) => e.page.meta.title), contains('different'));
+    // The replaced alias doesn't block the twin: with the failure over, the
+    // other aliases and the twin go, and the other generation stays offered.
+    s.deleteForTest = null;
+    await s.delete(l2.entries.singleWhere((e) => e.page.meta.title == 'one'));
+    expect(File(replaced).readAsBytesSync(), newBytes);
+    expect(entryFiles().map((f) => f.path), contains(replaced));
+    for (final f in entryFiles()) {
+      expect(f.readAsStringSync(), contains('different'), reason: 'only the other generation is left');
+    }
   });
 
   test('a newer keep that replaces a twinned entry\'s slot retires the undeletable old-form twin too', () async {

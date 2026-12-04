@@ -1050,4 +1050,246 @@ void main() {
       expect((await s.list()).entries.single.page.meta.title, 'newer');
     });
   });
+
+  group('the landed mark (format key, step A, F)', () {
+    const done = RecoveryLanded.done();
+    const settle = RecoveryLanded.settle(out: 'OUT', theirs: 'THEIRS', copyName: 'copy.canvas', superseded: true);
+
+    Future<(RecoveryStore, RecoveryEntry)> one([String title = 'kept']) async {
+      final s = store();
+      await s.write(folder: '/Notes', page: _page('p1', title), baseText: null, time: t);
+      return (s, (await s.list()).entries.single);
+    }
+
+    Map<String, Object?> meta() => jsonDecode(File(files('.entry').single).readAsStringSync()) as Map<String, Object?>;
+
+    test('no key: the file is byte for byte what it was, and clearing an unmarked entry writes nothing (regression)', () async {
+      final (s, e) = await one();
+      final bytes = File(files('.entry').single).readAsBytesSync();
+      expect(meta().keys, ['format', 'folder', 'pageId', 'time', 'base', 'page']);
+      expect(await s.writeLandedMark(e, null), LandedMarkOutcome.published);
+      expect(File(files('.entry').single).readAsBytesSync(), bytes);
+      expect(files('.tmp'), isEmpty);
+      expect(e.landed, isNull);
+    });
+
+    test('a malformed landed key is listed, unmarked, and never a format error', () async {
+      final (_, e) = await one();
+      for (final bad in <Object?>['done', 3, [], {'done': false}, {'out': 1}, {'out': 'x', 'theirs': 4}, {'out': 'x', 'superseded': 'y'}, {}]) {
+        final m = meta()..['landed'] = bad;
+        File(e.file.path).writeAsStringSync(jsonEncode(m));
+        final l = await store().list();
+        expect(l.problems, isEmpty, reason: '$bad');
+        expect(l.entries.single.landed, isNull, reason: '$bad');
+        expect(l.entries.single.gen, e.gen);
+      }
+    });
+
+    test('a mark is read back, a copy that is not a bare name is ignored, and the generation and verify do not see it', () async {
+      final (s, e) = await one();
+      expect(await s.writeLandedMark(e, settle), LandedMarkOutcome.published);
+      final l = (await store().list()).entries.single;
+      expect(l.landed, settle);
+      expect(l.gen, e.gen);
+      expect(await s.transaction((tx) => tx.verify(l)), isTrue);
+      expect(await s.verify(e), isTrue);
+      for (final copy in ['../x', 'a/b', r'a\b', '.', '..', '']) {
+        File(e.file.path).writeAsStringSync(jsonEncode(meta()..['landed'] = {'out': 'o', 'theirs': null, 'copy': copy, 'superseded': false}));
+        expect((await store().list()).entries.single.landed?.copyName, isNull, reason: 'copy "$copy" is ignored');
+      }
+    });
+
+    test('a new generation drops the mark', () async {
+      final (s, e) = await one();
+      await s.writeLandedMark(e, done);
+      expect(meta().containsKey('landed'), isTrue);
+      await s.write(folder: '/Notes', page: _page('p1', 'newer'), baseText: null, time: later, replaceable: {e.gen});
+      expect(meta().containsKey('landed'), isFalse);
+    });
+
+    test('a done entry is never deleted by migration or tmp settling', () async {
+      final (s, e) = await one();
+      await s.writeLandedMark(e, done);
+      // An old-layout pair of the same entry, and a tmp holding it.
+      legacy('/Notes', e.page, time: t);
+      File('${e.file.path}.1-1.tmp').writeAsStringSync(File(e.file.path).readAsStringSync());
+      final l = await store().list();
+      expect(files('.json'), isEmpty);
+      expect(files('.canvas'), isEmpty);
+      expect(files('.tmp'), isEmpty);
+      expect(files('.entry'), hasLength(1));
+      expect(l.entries.single.isDone, isTrue);
+    });
+
+    test('A: another generation in the slot, or no file, is reported and nothing is written', () async {
+      final (s, e) = await one();
+      await s.write(folder: '/Notes', page: _page('p1', 'newer'), baseText: null, time: later, replaceable: {e.gen});
+      final bytes = File(files('.entry').single).readAsBytesSync();
+      expect(await s.writeLandedMark(e, done), LandedMarkOutcome.newer);
+      expect(File(files('.entry').single).readAsBytesSync(), bytes);
+      expect(files('.tmp'), isEmpty);
+      File(files('.entry').single).deleteSync();
+      expect(await s.writeLandedMark(e, done), LandedMarkOutcome.gone);
+    });
+
+    test('A: bytes changing after the read are read again; the same generation is tried once more', () async {
+      final (s0, e) = await one();
+      var touched = 0;
+      final s = store(hook: (p) async {
+        // Another writer touches the file after it was read, once.
+        if (p == 'mark-read' && touched++ == 0) {
+          File(e.file.path).writeAsStringSync('${File(e.file.path).readAsStringSync()} ');
+        }
+      });
+      expect(await s.writeLandedMark(e, done), LandedMarkOutcome.published);
+      expect(touched, 2, reason: 'the second attempt read it again');
+      expect((await s0.list()).entries.single.isDone, isTrue);
+      expect(files('.tmp'), isEmpty);
+    });
+
+    test('A: bytes that keep changing are not published, and leave no tmp', () async {
+      final (s0, e) = await one();
+      final s = store(hook: (p) async {
+        if (p == 'mark-read') File(e.file.path).writeAsStringSync('${File(e.file.path).readAsStringSync()} ');
+      });
+      expect(await s.writeLandedMark(e, done), LandedMarkOutcome.failed);
+      expect((await s0.list()).entries.single.landed, isNull);
+      expect(files('.tmp'), isEmpty);
+    });
+
+    test('A: another generation arriving after the read is reported newer, and is not touched', () async {
+      final (s0, e) = await one();
+      final s = store(hook: (p) async {
+        if (p == 'mark-read') {
+          // Another writer's generation takes the slot (a later time).
+          File(e.file.path).writeAsStringSync(jsonEncode(meta()..['time'] = later.toIso8601String()));
+        }
+      });
+      expect(await s.writeLandedMark(e, done), LandedMarkOutcome.newer);
+      final l = (await s0.list()).entries.single;
+      expect(l.time, later);
+      expect(l.landed, isNull);
+      expect(files('.tmp'), isEmpty);
+    });
+
+    test('A: stillAllowed no and an abandoned transaction refuse; nothing is written', () async {
+      final (s, e) = await one();
+      final bytes = File(e.file.path).readAsBytesSync();
+      expect(await s.transaction((tx) => tx.mark(e, done, stillAllowed: () => false)), LandedMarkOutcome.refused);
+      expect(File(e.file.path).readAsBytesSync(), bytes);
+      expect(files('.tmp'), isEmpty);
+      final r = await s.transaction((tx) {
+        tx.abandoned = true;
+        return tx.mark(e, done);
+      });
+      expect(r, LandedMarkOutcome.refused);
+      expect(File(e.file.path).readAsBytesSync(), bytes);
+      expect(files('.tmp'), isEmpty);
+      // The same mark already there is published without a write, but still asks.
+      await s.writeLandedMark(e, done);
+      expect(await s.transaction((tx) => tx.mark(e, done, stillAllowed: () => false)), LandedMarkOutcome.refused);
+      expect(await s.transaction((tx) => tx.mark(e, done)), LandedMarkOutcome.published);
+    });
+
+    test('A: StorageBusy is not published and leaves no tmp', () async {
+      final (s, e) = await one();
+      final bytes = File(e.file.path).readAsBytesSync();
+      final busy = _Busy();
+      registerCoordinator(root.path, busy);
+      addTearDown(() => unregisterCoordinator(root.path));
+      expect(await s.writeLandedMark(e, done), LandedMarkOutcome.failed);
+      expect(busy.calls, isNotEmpty);
+      expect(File(e.file.path).readAsBytesSync(), bytes);
+      expect(files('.tmp'), isEmpty);
+    });
+
+    test('both forms: inside a transaction and from a listing, it completes under the limit (no deadlock)', () async {
+      final (s, e) = await one();
+      final r = await s.transaction((tx) async {
+        final out = await tx.mark(e, done);
+        final l = await tx.list();
+        return (out, l.entries.single.isDone);
+      }, limit: const Duration(seconds: 5));
+      expect(r, (LandedMarkOutcome.published, true));
+      s.guardRetire(e.gen, () => true);
+      await s.transaction((tx) => tx.delete(e), limit: const Duration(seconds: 5));
+      expect(s.takeRetire(e.gen), RetireOutcome.deleted);
+      expect(files('.entry'), isEmpty);
+    });
+
+    test('F: the copy a replace could not drop is removed at once; a listing after a crash removes it too, the mark stays', () async {
+      final (_, e) = await one();
+      final crashing = store(hook: (p) async {
+        if (p == 'mark-aside-delete') throw const FileSystemException('injected');
+      });
+      // The mark is published; the set-aside copy of the earlier bytes can't be dropped.
+      expect(await crashing.writeLandedMark(e, done), LandedMarkOutcome.published);
+      List<String> strays() => [for (final f in dir.listSync().whereType<File>()) if (f.path.contains('cas-old') || f.path.contains('cas-verified') || f.path.contains('-conflict-') || f.path.contains('-recovered-')) f.path];
+      expect(strays(), isEmpty, reason: 'the copy the replace kept is removed at once (F)');
+      final l = await store().list();
+      expect(l.entries.single.isDone, isTrue);
+      expect(files('.entry'), hasLength(1), reason: 'a same-content leftover is removed');
+      expect(strays(), isEmpty);
+    });
+
+    test('F: a leftover with other content is kept and reported, never deleted', () async {
+      final (s, e) = await one();
+      final other = File('${dir.path}/${e.file.path.split(RegExp(r'[\\/]')).last.replaceFirst('.entry', '')}-conflict-0a1b2c3d.entry');
+      other.writeAsStringSync(jsonEncode(meta()..['page'] = writePage(_page('p1', 'different'))));
+      final l = await s.list();
+      expect(other.existsSync(), isTrue);
+      expect(l.problems, isNotEmpty);
+    });
+
+    test('F: a leftover that carries a mark the slot lacks hands it over first', () async {
+      final (s, e) = await one();
+      final stem = e.file.path.split(RegExp(r'[\\/]')).last.replaceFirst('.entry', '');
+      final left = File('${dir.path}/$stem-recovered-0a1b2c3d.entry');
+      left.writeAsStringSync(jsonEncode(meta()..['landed'] = done.toJson()));
+      final l = await s.list();
+      expect(left.existsSync(), isFalse);
+      expect(l.entries.single.isDone, isTrue);
+    });
+
+    test('a leftover marker tmp is deleted by tmp settling, the entry unchanged', () async {
+      final (s, e) = await one();
+      final bytes = File(e.file.path).readAsBytesSync();
+      File('${e.file.path}.1-1.tmp').writeAsStringSync(jsonEncode(meta()..['landed'] = done.toJson()));
+      await s.list();
+      expect(files('.tmp'), isEmpty);
+      expect(File(e.file.path).readAsBytesSync(), bytes);
+    });
+
+    test('source check: the MCP server never reads or writes the mark or the recovery folder', () {
+      final lib = Directory('../packages/noted_mcp/lib');
+      expect(lib.existsSync(), isTrue);
+      for (final f in lib.listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('.dart'))) {
+        final text = f.readAsStringSync();
+        expect(RegExp('landed', caseSensitive: false).hasMatch(text), isFalse, reason: f.path);
+        expect(text.contains('RecoveryStore') || text.contains('.entry'), isFalse, reason: f.path);
+      }
+    });
+
+    test('a crash after the read, before anything is written: no mark, nothing left', () async {
+      final (s, e) = await one();
+      final bytes = File(e.file.path).readAsBytesSync();
+      final crash = store(hook: (p) async {
+        if (p == 'mark-read') throw const FileSystemException('injected');
+      });
+      expect(await crash.writeLandedMark(e, done), LandedMarkOutcome.failed);
+      expect(File(e.file.path).readAsBytesSync(), bytes);
+      expect(files('.tmp'), isEmpty);
+      expect((await s.list()).entries.single.landed, isNull);
+    });
+  });
+}
+
+class _Busy implements StorageCoordinator {
+  final List<CoordinatedWrite> calls = [];
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) {
+    calls.add(write);
+    throw StorageBusy(StorageBusyReason.coordination, const []);
+  }
 }

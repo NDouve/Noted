@@ -605,11 +605,32 @@ void main() {
       expect(w.recFiles(), hasLength(2), reason: 'both keys');
       expect(nb.recoveryStoreForTest!.landedEntries, hasLength(1), reason: 'a user-intent delete that fails marks landed');
       expect(await nb.prepareToExit(), isTrue);
-      expect(nb.landedEntryLeft, isTrue);
+      expect(nb.landedEntryLeft, isFalse, reason: 'its done mark was written: it is only ever deleted, so the notice does not warn');
       nb.recoveryStoreForTest!.hook = null;
       await nb.recoverNowForTest();
       expect(w.recFiles(), isEmpty, reason: 'deleted, not merged');
       expect(w.pageFile(id).existsSync(), isFalse, reason: 'the deleted page did not come back');
+    });
+    test('quit: a landed entry whose done mark could not be written is left unmarked, so the notice warns', () async {
+      final nb = w.make();
+      await nb.load();
+      final id = nb.currentId!;
+      await nb.flush();
+      final text = w.pageFile(id).readAsStringSync();
+      final kept = readPage(text);
+      await RecoveryStore(w.rec).write(
+        folder: w.pages.path,
+        page: kept.withMeta(kept.meta.withTitle('Kept')),
+        baseText: text,
+        time: DateTime.now(),
+      );
+      await nb.refreshRecoveryIndexForTest();
+      nb.recoveryStoreForTest!.hook = (point) async {
+        if (point == 'delete' || point == 'mark-landed') throw accessDenied();
+      };
+      await nb.moveToFolder(id, w.other.path);
+      expect(await nb.prepareToExit(), isTrue);
+      expect(nb.landedEntryLeft, isTrue, reason: 'unmarked, it would be merged again at the next start');
     });
   });
 
