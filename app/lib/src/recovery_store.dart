@@ -1655,6 +1655,15 @@ class RecoveryStore {
       _landedOld.addAll(remaining);
       return;
     }
+    if (_aliasMayBeUnknown(entry.pageId)) {
+      // The known aliases are gone, but an old-form file of this page could not
+      // be read: it may be one more alias, so the twin (its mark) stays.
+      note(RetireOutcome.kept);
+      if (!guarded) {
+        throw FileSystemException('an old-form recovery file could not be read, so the retired entry is kept', entry.file.path);
+      }
+      return;
+    }
     _twinOf.remove(entry.gen);
     if (tx?.abandoned ?? false) return;
     try {
