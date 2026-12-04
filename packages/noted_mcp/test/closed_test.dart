@@ -334,7 +334,7 @@ void main() {
       final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       final port = s.port;
       await s.close();
-      File('${data.path}/$aiLinkFileName').writeAsStringSync(jsonEncode({'format': 1, 'port': port, 'pid': 1, 'nonce': 'n'}));
+      File('${data.path}/$aiLinkFileName').writeAsStringSync(jsonEncode({'format': 2, 'port': port, 'pid': 1, 'secret': aiLinkBase64(List.filled(32, 1))}));
       File('${data.path}/$aiRunningLockFileName').writeAsStringSync('');
       writeStore(data, [codeOf(idReader, const AiCodeTarget.box('aiA', page: Ids.aiOpen))]);
       expect((await toolbox().readBox('aiA', code: token(idReader))).text, contains('okapi from A'));
@@ -368,7 +368,7 @@ void main() {
       final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       final port = s.port;
       await s.close();
-      File('${data.path}/$aiLinkFileName').writeAsStringSync(jsonEncode({'format': 1, 'port': port, 'pid': 1, 'nonce': 'n'}));
+      File('${data.path}/$aiLinkFileName').writeAsStringSync(jsonEncode({'format': 2, 'port': port, 'pid': 1, 'secret': aiLinkBase64(List.filled(32, 1))}));
       writeStore(data, [writer()], allowClosed());
       final before = File(aiOpenPath()).readAsStringSync();
       final lock = await RunningLock.hold(data);

@@ -17,8 +17,8 @@ import '../support/harness.dart';
 import '../support/note_helpers.dart';
 
 /// Sends one request over the app's real loopback link, the way the MCP
-/// server does (the greeting's nonce is checked against ai-link.json before
-/// the code is sent).
+/// server does (the app's proof for a fresh challenge is checked against
+/// ai-link.json before the code is sent).
 Future<AiLinkResponse> _linkRequest(Directory dataDir, AiLinkRequest request) async {
   final link = readAiLink(await File('${dataDir.path}${Platform.pathSeparator}$aiLinkFileName').readAsString())!;
   final socket = await Socket.connect(InternetAddress.loopbackIPv4, link.port);
@@ -27,8 +27,15 @@ Future<AiLinkResponse> _linkRequest(Directory dataDir, AiLinkRequest request) as
     final it = StreamIterator(lines);
     // Plain checks, not expect(): this future is not awaited inside the test
     // body, where expect() would break the live binding.
-    if (!await it.moveNext() || readAiLinkGreeting(it.current) != link.nonce) {
-      throw StateError('the link did not greet with the nonce of ai-link.json');
+    if (!await it.moveNext() || readAiLinkGreetingVersion(it.current) != aiLinkProtocol) {
+      throw StateError('the link did not greet with ai-link/3');
+    }
+    final challenge = randomBytesBase64Url(32);
+    socket.write('${aiLinkHello(challenge)}\n');
+    await socket.flush();
+    final proof = await it.moveNext() ? readAiLinkProof(it.current) : null;
+    if (proof == null || !aiLinkProofMatches(proof, aiLinkProofBytes(link.secret, challenge, link.port))) {
+      throw StateError('the link did not prove it holds the secret of ai-link.json');
     }
     socket.write('${request.encode()}\n');
     await socket.flush();
@@ -148,7 +155,7 @@ void aiSuite() {
           await s.until(() => find.byKey(const ValueKey('ai-approval-dialog')).evaluate().isNotEmpty, what: 'the approval question');
           expect(
             (t.widget(find.byKey(const ValueKey('ai-approval-message'))) as Text).data,
-            'Integration test wants to read and write the AI box (code "Feedback chat"). Allow?',
+            'An app that says it is "Integration test" wants to read and write the AI box (code "Feedback chat"). Allow?',
           );
           await s.tapKey('ai-approval-allow', settle: 600);
           final response = await first.answer();

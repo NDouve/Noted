@@ -400,7 +400,7 @@ void main() {
       expect(stored(t.code).approved, isNull);
       expect((await t.nb.handleAiLink(req('ba', t.code, content: 'one'))).ok, isTrue);
       expect(asked, hasLength(1));
-      expect(asked.single.message, 'Claude Code wants to read and write the AI box (code "Work chat"). Allow?');
+      expect(asked.single.message, 'An app that says it is "Claude Code" wants to read and write the AI box (code "Work chat"). Allow?');
       expect(asked.single.perWrite, isFalse);
       expect(asked.single.closedApp, isFalse);
       expect((await t.nb.handleAiLink(req('ba', t.code, content: 'two'))).ok, isTrue);
@@ -452,7 +452,7 @@ void main() {
       await nb.flush();
       final code = await issue('bl', label: 'Chat');
       await nb.handleAiLink(req('bl', code));
-      expect(asked.single.message, 'Claude Code wants to read and write the AI box (code "Chat"). Allow?');
+      expect(asked.single.message, 'An app that says it is "Claude Code" wants to read and write the AI box (code "Chat"). Allow?');
       final name = asked.single.reachName!;
       expect(name, startsWith('"Quoted" title xxx'));
       expect(name, endsWith('…'));
@@ -492,7 +492,7 @@ void main() {
       expect(sw.elapsed, lessThan(const Duration(seconds: 5)));
       expect(asked.single.reach, isNull);
       expect(asked.single.reachName, isNull);
-      expect(asked.single.message, 'Claude Code wants to read and write Work chat. Allow?');
+      expect(asked.single.message, 'An app that says it is "Claude Code" wants to read and write Work chat. Allow?');
     });
 
     test('old sessions in the file are ignored: an unapproved code with a session still asks', () async {
@@ -509,7 +509,7 @@ void main() {
       final t = await withBox();
       final reader = await issue('ba', role: AiCodeRole.reader, label: 'Review chat');
       await t.nb.handleAiLink(AiLinkAccess(code: reader, session: 's9', app: 'Cursor', action: AiLinkAction.readBox, target: 'ba'));
-      expect(asked.single.message, 'Cursor wants to read the AI box (code "Review chat"). Allow?');
+      expect(asked.single.message, 'An app that says it is "Cursor" wants to read the AI box (code "Review chat"). Allow?');
     });
 
     test('a request without an app name still reads well', () async {
@@ -521,7 +521,7 @@ void main() {
     test('control characters in the app name become spaces', () async {
       final t = await withBox();
       await t.nb.handleAiLink(req('ba', t.code, app: 'Evil\n\u0007App x'));
-      expect(asked.single.message, 'Evil  App x wants to read and write the AI box (code "Work chat"). Allow?');
+      expect(asked.single.message, 'An app that says it is "Evil  App x" wants to read and write the AI box (code "Work chat"). Allow?');
     });
 
     test('deny: not_approved, nothing written, nothing remembered', () async {
@@ -698,7 +698,7 @@ void main() {
     test('format characters in an app name are dropped', () async {
       final t = await withBox();
       await t.nb.handleAiLink(req('ba', t.code, app: 'Cla\u202Eude​ \u2066Code\u2069'));
-      expect(asked.single.message, 'Claude Code wants to read and write the AI box (code "Work chat"). Allow?');
+      expect(asked.single.message, 'An app that says it is "Claude Code" wants to read and write the AI box (code "Work chat"). Allow?');
     });
 
     test('no answer in time: not_approved, and the question is told to close', () async {
@@ -763,7 +763,7 @@ void main() {
       expect(asked, hasLength(2), reason: 'the session, then the write');
       final write = asked.last;
       expect(write.perWrite, isTrue);
-      expect(write.message, 'Claude Code wants to write to the AI box (code "Work chat"). Allow?');
+      expect(write.message, 'An app that says it is "Claude Code" wants to write to the AI box (code "Work chat"). Allow?');
       expect(write.preview, 'Replace with: first');
 
       answer = (r) async => !r.perWrite;
@@ -2067,7 +2067,7 @@ void main() {
       final code = await service.issue(AiCodeTarget.page(t.a), role: AiCodeRole.reader, label: 'Pages');
       await access(t.nb, code, AiLinkAction.listPages);
       await access(t.nb, code, AiLinkAction.search, target: 'budget');
-      expect(asked.single.message, 'A wants to read the page and its subpages (code "Pages"). Allow?');
+      expect(asked.single.message, 'An app that says it is "A" wants to read the page and its subpages (code "Pages"). Allow?');
       final entries = service.activityFor(AiCodeTargetKind.page, t.a);
       expect(entries.map((e) => (e.op, e.result)), [('list_pages', 'ok'), ('search', 'ok')]);
     });
@@ -2274,7 +2274,7 @@ void main() {
       expect(asked.single.closedApp, isTrue);
       expect(
         asked.single.message,
-        'Claude Code wants to read and write the AI box (code "Work chat"). It asked while Noted was closed. Allow?',
+        'An app that says it is "Claude Code" wants to read and write the AI box (code "Work chat"). It asked while Noted was closed. Allow?',
       );
       expect(stored(t.code).approved, isNotNull);
       // Approved: a request needs no further question.

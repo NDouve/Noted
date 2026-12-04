@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +13,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_link_server.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted_mcp/noted_mcp.dart' show AiLinkClient;
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 
@@ -22,15 +24,29 @@ void main() {
   late List<AiLinkServer> servers;
   late List<Socket> sockets;
 
+  // Every byte the server wrote across the test, to check none holds the secret.
+  late List<int> everythingWritten;
+
   setUp(() async {
     root = await Directory.systemTemp.createTemp('noted_ailink');
     linkFile = File('${root.path}/data/$aiLinkFileName');
     seen = [];
     servers = [];
     sockets = [];
+    everythingWritten = [];
   });
 
   tearDown(() async {
+    // No byte the server wrote holds a secret: raw, base64url or hex.
+    final text = latin1.decode(everythingWritten);
+    for (final s in servers) {
+      final secret = s.secret;
+      if (secret == null) continue;
+      expect(text, isNot(contains(aiLinkBase64(secret))));
+      expect(text, isNot(contains(base64.encode(secret))));
+      expect(text, isNot(contains(secret.map((b) => b.toRadixString(16).padLeft(2, "0")).join())));
+      expect(text, isNot(contains(latin1.decode(secret))));
+    }
     for (final s in sockets) {
       s.destroy();
     }
@@ -100,29 +116,46 @@ void main() {
     return s;
   }
 
-  // Connects and collects everything the server says until it closes.
-  Future<({Socket socket, Stream<String> lines})> connect(AiLinkServer s) async {
+
+  // Connects and collects everything the server says (lines) until it closes.
+  Future<_Conn> connect(AiLinkServer s) async {
     final socket = await Socket.connect(InternetAddress.loopbackIPv4, s.port!);
     sockets.add(socket);
-    final lines = socket.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter());
-    return (socket: socket, lines: lines);
+    final c = _Conn(socket, everythingWritten);
+    return c;
   }
 
-  Future<List<String>> exchange(AiLinkServer s, String? send, {bool sendRaw = false}) async {
+  // The hello for [challenge], as the client sends it.
+  String hello([String? challenge]) => aiLinkHello(challenge ?? randomBytesBase64Url(32));
+
+  // Reads the greeting, sends a hello and checks the proof. Returns the
+  // challenge used.
+  Future<String> handshake(AiLinkServer s, _Conn c) async {
+    await c.waitForLines(1);
+    expect(c.out[0], aiLinkGreeting());
+    final challenge = randomBytesBase64Url(32);
+    c.socket.add(utf8.encode('${aiLinkHello(challenge)}\n'));
+    await c.waitForLines(2);
+    final proof = readAiLinkProof(c.out[1])!;
+    expect(proof, aiLinkProofBytes(s.secret!, challenge, s.port!));
+    c.out.removeAt(1); // the proof is not part of "the greeting and the answer"
+    return challenge;
+  }
+
+  // One connection: the handshake (unless [shake] is false), then [send].
+  // Returns the greeting and then whatever the server said after the proof.
+  Future<List<String>> exchange(AiLinkServer s, String? send, {bool sendRaw = false, bool shake = true}) async {
     final c = await connect(s);
-    final out = <String>[];
-    final done = Completer<void>();
-    c.lines.listen(
-      out.add,
-      onDone: done.complete,
-      onError: (Object e) {
-        if (done.isCompleted) return;
-        isRefusal(e) ? done.complete() : done.completeError(e);
-      },
-    );
+    if (shake) {
+      try {
+        await handshake(s, c);
+      } on TimeoutException {
+        return c.out;
+      }
+    }
     if (send != null) c.socket.add(utf8.encode(sendRaw ? send : '$send\n'));
-    await done.future.timeout(const Duration(seconds: 10));
-    return out;
+    await c.closed.timeout(const Duration(seconds: 10));
+    return c.out;
   }
 
   AiLinkWriteBox request({String box = 'b1', String content = 'hi'}) => AiLinkWriteBox(
@@ -134,26 +167,28 @@ void main() {
     content: content,
   );
 
-  test('writes ai-link.json and deletes it on dispose', () async {
+  test('writes ai-link.json (format 2, a 32-byte secret) and deletes it on dispose', () async {
     final s = await start();
     final link = readAiLink(linkFile.readAsStringSync())!;
     expect(link.port, s.port);
-    expect(link.nonce, s.nonce);
+    expect(link.secret, s.secret);
     final json = jsonDecode(linkFile.readAsStringSync()) as Map;
-    expect(json['format'], 1);
+    expect(json['format'], 2);
     expect(json['pid'], pid);
-    // 32 bytes, base64url.
-    expect(link.nonce, matches(RegExp(r'^[A-Za-z0-9_-]{43}$')));
+    expect(json.containsKey('nonce'), isFalse);
+    // 32 bytes, base64url, no padding.
+    expect(json['secret'], matches(RegExp(r'^[A-Za-z0-9_-]{43}$')));
+    expect(link.secret, hasLength(32));
     await s.dispose();
     expect(linkFile.existsSync(), isFalse);
   });
 
-  test('the nonce is new at every start', () async {
+  test('the secret is new at every start', () async {
     final a = await start();
-    final first = a.nonce;
+    final first = a.secret;
     await a.dispose();
     final b = await start();
-    expect(b.nonce, isNot(first));
+    expect(b.secret, isNot(first));
   });
 
   test('listens on 127.0.0.1 only', () async {
@@ -194,18 +229,21 @@ void main() {
     expect(AiLinkResponse.decode(out[1])!.ok, isTrue);
   });
 
-  test('the greeting with the nonce comes first, before any request', () async {
+  test('the greeting is the version only, and comes first, before any request', () async {
     final s = await start();
     final c = await connect(s);
-    final first = await c.lines.first.timeout(const Duration(seconds: 5));
-    expect(readAiLinkGreeting(first), s.nonce);
+    await c.waitForLines(1);
+    expect(c.out.first, '{"noted":"ai-link/3"}');
+    // Nothing else is sent unasked.
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(c.out, hasLength(1));
     expect(seen, isEmpty);
   });
 
   test('one request, one answer, then it closes', () async {
     final s = await start();
     final out = await exchange(s, request().encode());
-    expect(readAiLinkGreeting(out.first), s.nonce);
+    expect(out.first, aiLinkGreeting());
     expect(out, hasLength(2));
     final r = AiLinkResponse.decode(out[1])!;
     expect(r.ok, isTrue);
@@ -221,7 +259,7 @@ void main() {
     final s = await start();
     final out = await exchange(
       s,
-      '{"noted":"ai-link/2","op":"delete_everything","code":"x","session":"s"}',
+      '{"noted":"ai-link/3","op":"delete_everything","code":"x","session":"s"}',
     );
     expect(AiLinkResponse.decode(out[1])!.code, AiLinkCode.badRequest);
     expect(seen, isEmpty);
@@ -234,10 +272,10 @@ void main() {
     expect(seen, isEmpty);
   });
 
-  test('a JSON line that is not ai-link/2 is dropped without an answer', () async {
+  test('a JSON line that is not ai-link/3 is dropped without an answer', () async {
     final s = await start();
     for (final line in [
-      '{"noted":"ai-link/1","op":"write_box"}',
+      '{"noted":"ai-link/2","op":"write_box"}',
       '{"hello":"world"}',
       '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
       '{ not json',
@@ -251,13 +289,11 @@ void main() {
   test('an oversize request is stopped while it is read', () async {
     final s = await start(maxRequestBytes: 1000);
     final c = await connect(s);
-    final out = <String>[];
-    final done = Completer<void>();
-    c.lines.listen(out.add, onDone: done.complete, onError: (Object _) => done.complete());
+    await handshake(s, c);
     c.socket.add(utf8.encode('{"x":"${'a' * 5000}'));
-    await done.future.timeout(const Duration(seconds: 10));
-    expect(out, hasLength(2));
-    expect(AiLinkResponse.decode(out[1])!.code, AiLinkCode.badRequest);
+    await c.closed.timeout(const Duration(seconds: 10));
+    expect(c.out, hasLength(2));
+    expect(AiLinkResponse.decode(c.out[1])!.code, AiLinkCode.badRequest);
     expect(seen, isEmpty);
   });
 
@@ -288,8 +324,8 @@ void main() {
     final s = await start(maxConnections: 2);
     final a = await connect(s);
     final b = await connect(s);
-    await a.lines.first;
-    await b.lines.first;
+    await a.waitForLines(1);
+    await b.waitForLines(1);
     late List<String> out;
     await acceptingRefusal(() async => out = await exchange(s, request().encode()));
     expect(out, isEmpty, reason: 'no greeting, no answer for the third');
@@ -299,6 +335,134 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     final again = await exchange(s, request().encode());
     expect(AiLinkResponse.decode(again[1])!.ok, isTrue);
+  });
+
+  group('the handshake', () {
+    test('a request as the first line, with no hello, is dropped without an answer and not handled', () async {
+      final s = await start();
+      final out = await exchange(s, request().encode(), shake: false);
+      expect(out, [aiLinkGreeting()], reason: 'only the greeting');
+      expect(seen, isEmpty);
+    });
+
+    test('a hello is answered with a proof that holds for its challenge and this port, new for each challenge', () async {
+      final s = await start();
+      final proofs = <String>[];
+      for (var i = 0; i < 2; i++) {
+        final c = await connect(s);
+        final challenge = await handshake(s, c);
+        expect(challenge, hasLength(43));
+        proofs.add(aiLinkProof(s.secret!, challenge, s.port!));
+        c.socket.destroy();
+      }
+      expect(proofs[0], isNot(proofs[1]));
+    });
+
+    test('a second hello, an oversized hello and a bad challenge length are dropped with no proof and no answer', () async {
+      final s = await start();
+      // A second hello after the proof.
+      final c = await connect(s);
+      await handshake(s, c);
+      c.socket.add(utf8.encode('${hello()}\n'));
+      await c.closed.timeout(const Duration(seconds: 10));
+      expect(c.out, [aiLinkGreeting()]);
+      // Oversized: more than 4 KiB before the newline.
+      final big = await exchange(s, '{"noted":"ai-link/3","op":"hello","challenge":"${'A' * 5000}"}', shake: false);
+      expect(big, [aiLinkGreeting()]);
+      // Bad challenge lengths and shapes.
+      for (final bad in ['A' * 42, 'A' * 44, '${'A' * 42}=', '${'A' * 42}+', '']) {
+        final out = await exchange(s, '{"noted":"ai-link/3","op":"hello","challenge":"$bad"}', shake: false);
+        expect(out, [aiLinkGreeting()], reason: 'challenge "$bad"');
+      }
+      expect(seen, isEmpty);
+    });
+
+    test('bytes after the hello in the same write, before the proof, drop the connection with no proof', () async {
+      final s = await start();
+      final out = await exchange(s, '${hello()}\n${request().encode()}', shake: false);
+      expect(out, [aiLinkGreeting()], reason: 'no proof and no answer');
+      expect(seen, isEmpty);
+    });
+
+    test('a valid exchange still answers write_box', () async {
+      final s = await start();
+      final out = await exchange(s, request().encode());
+      expect(AiLinkResponse.decode(out[1])!.ok, isTrue);
+      expect(seen, hasLength(1));
+    });
+  });
+
+  test('a squatter on the port after a crash cannot replay anything it collected from the live app', () async {
+    final s = await start();
+    final port = s.port!;
+    final fileText = linkFile.readAsStringSync();
+    // Collect everything the app says, unasked and to two hellos (a proof oracle).
+    final collected = <String>[];
+    final random = Random.secure();
+    for (var i = 0; i < 2; i++) {
+      final challenge = base64Url.encode(List<int>.generate(32, (_) => random.nextInt(256))).replaceAll('=', '');
+      final socket = await Socket.connect(InternetAddress.loopbackIPv4, port);
+      final lines = <String>[];
+      final sub = socket.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).listen(lines.add);
+      socket.write('{"noted":"ai-link/3","op":"hello","challenge":"$challenge"}\n');
+      await socket.flush();
+      for (var t = 0; t < 100 && lines.length < 2; t++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      collected.addAll(lines);
+      // The client closes first, so TIME_WAIT lands on its port, not on the server's.
+      await socket.close();
+      await sub.cancel();
+      socket.destroy();
+    }
+    expect(collected, isNotEmpty);
+    // Wait until the server has no open connections, then crash it (the file stays).
+    for (var t = 0; t < 100 && s.openConnections > 0; t++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    await s.dispose();
+    linkFile.writeAsStringSync(fileText);
+
+    // The squatter binds the same port (a just-closed port can be briefly unavailable).
+    ServerSocket? squat;
+    for (var t = 0; t < 40 && squat == null; t++) {
+      try {
+        squat = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+      } on SocketException {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
+    expect(squat, isNotNull, reason: 'the squatter must bind the freed port');
+    addTearDown(squat!.close);
+    final received = <String>[];
+    squat.listen((c) {
+      // Replays every line it collected, as soon as anyone connects.
+      for (final l in collected) {
+        c.write('$l\n');
+      }
+      c.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).listen(
+        received.add,
+        onError: (Object _) {},
+      );
+    });
+
+    final client = AiLinkClient(
+      linkFile.parent,
+      session: 'SQUATTER-SESSION',
+      app: 'App',
+      greetingTimeout: const Duration(milliseconds: 500),
+    );
+    final r = await client.send(request());
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect((r as AiLinkError).code, AiLinkCode.notRunning);
+    final code = request().code;
+    for (final line in received) {
+      expect(line, isNot(contains(code)));
+      expect(line, isNot(contains('SQUATTER-SESSION')));
+      expect(line, isNot(contains('write_box')));
+      final json = jsonDecode(line) as Map;
+      expect(json['op'], 'hello', reason: 'only a hello may reach the squatter');
+    }
   });
 
   test('a handler that throws gives save_failed and the app runs on', () async {
@@ -312,7 +476,7 @@ void main() {
 
   test('a stale file is left alone by a dispose of another launch', () async {
     final s = await start();
-    linkFile.writeAsStringSync(jsonEncode({'format': 1, 'port': 1234, 'pid': 1, 'nonce': 'other'}));
+    linkFile.writeAsStringSync(jsonEncode({'format': 1, 'port': 1234, 'pid': 1, 'secret': aiLinkBase64(List.filled(32, 9))}));
     await s.dispose();
     expect(linkFile.existsSync(), isTrue);
   });
@@ -354,7 +518,7 @@ void main() {
     );
     final out2 = await exchange(s, good.encode());
     expect(AiLinkResponse.decode(out2[1])!.code, AiLinkCode.noBox);
-    expect(questions, ['Test client wants to read and write x. Allow?']);
+    expect(questions, ['An app that says it is "Test client" wants to read and write x. Allow?']);
   });
 
   test('ai-link.json is written again if it goes missing, but another file is never replaced', () async {
@@ -370,9 +534,9 @@ void main() {
     expect(linkFile.existsSync(), isTrue);
     final link = readAiLink(linkFile.readAsStringSync())!;
     expect(link.port, s.port);
-    expect(link.nonce, s.nonce);
+    expect(link.secret, s.secret);
 
-    const other = '{"format":1,"port":1234,"pid":1,"nonce":"other"}';
+    final other = jsonEncode({'format': 2, 'port': 1234, 'pid': 1, 'secret': aiLinkBase64(List.filled(32, 9))});
     linkFile.writeAsStringSync(other);
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(linkFile.readAsStringSync(), other);
@@ -397,4 +561,43 @@ void main() {
 extension on AiLinkResponse {
   AiLinkCode? get code => this is AiLinkError ? (this as AiLinkError).code : null;
   String? get message => this is AiLinkError ? (this as AiLinkError).message : null;
+}
+
+// A client connection: the lines the server wrote, and when it closed.
+class _Conn {
+  _Conn(this.socket, List<int> written) {
+    socket.listen(
+      (chunk) {
+        written.addAll(chunk);
+        _buf.addAll(chunk);
+        while (true) {
+          final i = _buf.indexOf(10);
+          if (i < 0) break;
+          out.add(utf8.decode(_buf.sublist(0, i)));
+          _buf.removeRange(0, i + 1);
+        }
+      },
+      onDone: () => _closed.complete(),
+      onError: (Object e) {
+        if (_closed.isCompleted) return;
+        _closed.complete();
+      },
+      cancelOnError: false,
+    );
+  }
+
+  final Socket socket;
+  final List<String> out = [];
+  final List<int> _buf = [];
+  final Completer<void> _closed = Completer<void>();
+
+  Future<void> get closed => _closed.future;
+
+  Future<void> waitForLines(int n) async {
+    final end = DateTime.now().add(const Duration(seconds: 5));
+    while (out.length < n) {
+      if (DateTime.now().isAfter(end)) throw TimeoutException('no line $n');
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
 }

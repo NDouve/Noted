@@ -7,6 +7,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/ai/ai_access_service.dart' show cleanAiAppName;
 import 'package:noted/src/ai/ai_approval_dialog.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
 import 'package:noted/src/app_theme.dart';
@@ -94,7 +95,7 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     expect(
       t.widget<Text>(find.byKey(const ValueKey('ai-approval-message'))).data,
-      'Claude Code wants to read the AI box (code "Research reader"). Allow?',
+      'An app that says it is "Claude Code" wants to read the AI box (code "Research reader"). Allow?',
     );
     // The name is apart from the sentence: muted, one line, cut with an ellipsis.
     final name = t.widget<Text>(find.byKey(const ValueKey('ai-approval-reach')));
@@ -102,6 +103,27 @@ void main() {
     expect(name.maxLines, 1);
     expect(name.overflow, TextOverflow.ellipsis);
     expect(name.style?.color, Theme.of(t.element(find.byType(AiApprovalDialog))).colorScheme.onSurfaceVariant);
+    await t.tap(find.byKey(const ValueKey('ai-approval-deny')));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(await answer, isFalse);
+    expired.complete();
+  });
+
+  testWidgets('a request with no app name reads "An AI app", not "says it is"', (t) async {
+    final key = GlobalKey<NavigatorState>();
+    await t.pumpWidget(
+      MaterialApp(navigatorKey: key, theme: buildNotedTheme(Brightness.light, touch: false), home: const SizedBox()),
+    );
+    final expired = Completer<void>();
+    final answer = showAiApprovalDialog(
+      key,
+      AiApprovalRequest(app: cleanAiAppName(null), write: true, label: 'Chat', perWrite: false, expired: expired.future),
+    );
+    await t.pump(const Duration(milliseconds: 400));
+    expect(
+      t.widget<Text>(find.byKey(const ValueKey('ai-approval-message'))).data,
+      'An AI app wants to read and write Chat. Allow?',
+    );
     await t.tap(find.byKey(const ValueKey('ai-approval-deny')));
     await t.pump(const Duration(milliseconds: 400));
     expect(await answer, isFalse);

@@ -17,52 +17,108 @@ const _key = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'; // 43 characters
 const codeW = 'noted_1111111111111111_$_key';
 const codeR = 'noted_2222222222222222_$_key';
 
-/// A fake Noted: greets with the nonce in `ai-link.json`, records each
-/// request line it receives, and answers with what [answer] returns for the
-/// parsed request (null: no answer).
+/// What a [FakeNoted] answers a hello with.
+enum FakeProof {
+  /// The right HMAC for the file's secret, the challenge and the port.
+  valid,
+
+  /// The right secret and challenge, but the port plus one.
+  wrongPort,
+
+  /// 32 bytes that are not the proof.
+  wrong,
+
+  /// A line that is not a proof.
+  malformed,
+
+  /// Nothing: the connection stays silent.
+  none,
+}
+
+/// A fake Noted: greets `ai-link/3`, answers the hello with a proof, records
+/// each request line it receives, and answers with what [answer] returns for
+/// the parsed request (null: no answer). `greetLine` and `format` make it an
+/// older or newer app instead (the file is then format 1, or the given one).
 final class FakeNoted {
-  FakeNoted._(this.dir, this._server, this.nonce);
+  FakeNoted._(this.dir, this._server, this.secret);
 
   final Directory dir;
   final ServerSocket _server;
-  final String nonce;
+  final List<int> secret;
   final List<String> lines = [];
+
+  /// The hello lines received.
+  final List<String> hellos = [];
+
+  /// Every byte received, in order.
+  final List<int> received = [];
   FutureOr<String?> Function(AiLinkRequest request) answer = (_) => null;
+
+  int get port => _server.port;
 
   /// The requests received, parsed.
   List<AiLinkRequest> get requests => [for (final l in lines) AiLinkRequest.parse(l)!];
 
   static Future<FakeNoted> start(
     Directory dir, {
-    String nonce = 'N0NCE',
-    String? greetNonce,
+    List<int>? secret,
     bool greet = true,
+    String? greetLine,
+    FakeProof proof = FakeProof.valid,
+    int format = 2,
     bool holdLock = true,
   }) async {
     final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    final fake = FakeNoted._(dir, server, nonce);
+    final key = secret ?? List<int>.generate(32, (i) => 100 + i);
+    final fake = FakeNoted._(dir, server, key);
     server.listen((s) {
-      if (greet) s.write('${aiLinkGreeting(greetNonce ?? nonce)}\n');
-      final buf = StringBuffer();
-      utf8.decoder
-          .bind(s)
-          .listen(
-            (chunk) async {
-              buf.write(chunk);
-              if (!chunk.endsWith('\n')) return;
-              final line = buf.toString().trim();
-              fake.lines.add(line);
-              final request = AiLinkRequest.parse(line);
-              final reply = request == null ? null : await fake.answer(request);
-              if (reply != null) s.write('$reply\n');
-              await s.close();
-            },
-            onError: (_) {},
-            cancelOnError: true,
-          );
+      if (greet) s.write('${greetLine ?? aiLinkGreeting()}\n');
+      final buf = <int>[];
+      var helloed = false;
+      s.listen(
+        (chunk) async {
+          fake.received.addAll(chunk);
+          buf.addAll(chunk);
+          while (true) {
+            final i = buf.indexOf(10);
+            if (i < 0) return;
+            final line = utf8.decode(buf.sublist(0, i)).trim();
+            buf.removeRange(0, i + 1);
+            final challenge = helloed ? null : readAiLinkHello(line);
+            if (challenge != null) {
+              helloed = true;
+              fake.hellos.add(line);
+              final port = server.port;
+              switch (proof) {
+                case FakeProof.valid:
+                  s.write('${aiLinkProofLine(key, challenge, port)}\n');
+                case FakeProof.wrongPort:
+                  s.write('${aiLinkProofLine(key, challenge, port + 1)}\n');
+                case FakeProof.wrong:
+                  s.write('${aiLinkProofLine(List<int>.filled(32, 7), challenge, port)}\n');
+                case FakeProof.malformed:
+                  s.write('{"noted":"ai-link/3","proof":"!!"}\n');
+                case FakeProof.none:
+                  break;
+              }
+              continue;
+            }
+            fake.lines.add(line);
+            final request = AiLinkRequest.parse(line);
+            final reply = request == null ? null : await fake.answer(request);
+            if (reply != null) s.write('$reply\n');
+            await s.close();
+            return;
+          }
+        },
+        onError: (_) {},
+        cancelOnError: true,
+      );
     });
     File('${dir.path}/$aiLinkFileName').writeAsStringSync(
-      jsonEncode({'format': 1, 'port': server.port, 'pid': 1, 'nonce': nonce}),
+      format == 1
+          ? jsonEncode({'format': 1, 'port': server.port, 'pid': 1, 'nonce': 'N0NCE'})
+          : jsonEncode({'format': format, 'port': server.port, 'pid': 1, 'secret': aiLinkBase64(key)}),
     );
     if (holdLock) fake._lock = await RunningLock.hold(dir);
     return fake;
@@ -99,8 +155,8 @@ void main() {
         responseTimeout: responseTimeout ?? const Duration(seconds: 5),
       );
 
-  Future<FakeNoted> fake({String nonce = 'N0NCE', String? greetNonce, bool greet = true}) async {
-    final f = await FakeNoted.start(data, nonce: nonce, greetNonce: greetNonce, greet: greet);
+  Future<FakeNoted> fake({bool greet = true, String? greetLine, FakeProof proof = FakeProof.valid, int format = 2}) async {
+    final f = await FakeNoted.start(data, greet: greet, greetLine: greetLine, proof: proof, format: format);
     addTearDown(() async {
       await f.close();
       final file = File('${data.path}/$aiLinkFileName');
@@ -373,28 +429,139 @@ void main() {
       await s.close();
       final dir = Directory.systemTemp.createTempSync('noted_mcp_stale');
       addTearDown(() => dir.deleteSync(recursive: true));
-      File('${dir.path}/$aiLinkFileName').writeAsStringSync(jsonEncode({'format': 1, 'port': port, 'pid': 1, 'nonce': 'n'}));
+      File('${dir.path}/$aiLinkFileName').writeAsStringSync(
+        jsonEncode({'format': 2, 'port': port, 'pid': 1, 'secret': aiLinkBase64(List.filled(32, 1))}),
+      );
       expect((await NotedToolbox(dir, session: 's').describeCode(codeR)).text, notRunningText);
     });
 
-    test('a nonce mismatch is not running and the fake received no code', () async {
-      final f = await fake(greetNonce: 'OTHER');
+    AiLinkClient client({int format = 2}) =>
+        AiLinkClient(data, session: 'S', app: 'App', greetingTimeout: const Duration(milliseconds: 500));
+    final describe = AiLinkDescribeCode(code: codeR, session: 'S', app: 'App');
+    List<int> wire(String line) => utf8.encode('$line\n');
+
+    for (final proof in [FakeProof.wrong, FakeProof.wrongPort, FakeProof.malformed, FakeProof.none]) {
+      test('a $proof proof is not running: the client sent one hello and nothing else', () async {
+        final f = await fake(proof: proof);
+        f.answer = (_) => pagesGrant([]);
+        final r = await client().send(describe);
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.notRunning);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(f.hellos, hasLength(1));
+        expect(f.received, wire(f.hellos.single), reason: 'exactly one well-formed hello line');
+        expect(readAiLinkHello(f.hellos.single), isNotNull);
+        expect(utf8.decode(f.received), isNot(contains(codeR)));
+        expect(utf8.decode(f.received), isNot(contains('S"')));
+        expect(f.lines, isEmpty);
+        // Through the tools: Noted holds its lock, so it is running (busy), and still no code goes out.
+        expect((await toolbox().describeCode(codeR)).text, notedBusyText);
+        expect((await toolbox().writeBox(boxId: 'aiA', code: codeW, mode: 'append', content: 'x')).text, notedBusyText);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(f.lines, isEmpty);
+        expect(utf8.decode(f.received), isNot(contains('noted_')));
+      });
+    }
+
+    test('an ai-link/2 nonce greeting or an HTTP banner gets no bytes at all', () async {
+      for (final banner in ['{"noted":"ai-link/2","nonce":"abc"}', 'HTTP/1.1 400 Bad Request', 'garbage']) {
+        final f = await fake(greetLine: banner);
+        final r = await client().send(describe) as AiLinkError;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(f.received, isEmpty, reason: banner);
+        expect(r.code, banner.contains('ai-link/2') ? AiLinkCode.unknown : AiLinkCode.notRunning, reason: banner);
+        await f.close();
+      }
+    });
+
+    test('a different version is told as such, once, with nothing sent', () async {
+      for (final greeting in ['{"noted":"ai-link/2","nonce":"abc"}', '{"noted":"ai-link/4"}']) {
+        final f = await fake(greetLine: greeting);
+        var sends = 0;
+        final t = NotedToolbox(
+          data,
+          session: 's',
+          greetingTimeout: const Duration(milliseconds: 500),
+          responseTimeout: const Duration(seconds: 5),
+          onLinkSend: (n) => sends = n,
+        );
+        final w = await t.writeBox(boxId: 'aiA', code: codeW, mode: 'append', content: 'x');
+        expect(w.text, contains('different versions'));
+        expect(w.text, isNot(contains('Try again')));
+        expect(sends, 1, reason: 'no retry');
+        final d = await t.describeCode(codeR);
+        expect(d.text, contains('different versions'));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(f.received, isEmpty, reason: greeting);
+        await f.close();
+      }
+    });
+
+    test('a format-1 file (a real ai-link/2 app) sends nothing; greets() is true; a format-3 file likewise', () async {
+      final f = await fake(format: 1, greetLine: '{"noted":"ai-link/2","nonce":"N0NCE"}');
+      expect(((await client().send(describe)) as AiLinkError).code, AiLinkCode.notRunning);
+      expect(await client().greets(), isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(f.received, isEmpty);
+      await f.close();
+      final g = await fake(format: 3, greetLine: '{"noted":"ai-link/4"}');
+      expect(((await client().send(describe)) as AiLinkError).code, AiLinkCode.notRunning);
+      expect(await client().greets(), isTrue);
+      await g.close();
+      final h = await fake(format: 2, greetLine: '{"noted":"ai-link/4"}');
+      expect(await client().greets(), isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(g.received, isEmpty);
+      expect(h.received, isEmpty);
+    });
+
+    test('a format-2 file with a bad secret: send is not running, greets() on an ai-link/3 greeting is true, nothing sent', () async {
+      final f = await fake();
+      File('${data.path}/$aiLinkFileName').writeAsStringSync(
+        jsonEncode({'format': 2, 'port': f.port, 'pid': 1, 'secret': 'short'}),
+      );
+      expect(((await client().send(describe)) as AiLinkError).code, AiLinkCode.notRunning);
+      expect(await client().greets(), isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(f.received, isEmpty);
+    });
+
+    test('greets() is true for a valid proof, false for a bad one, garbage and silence', () async {
+      final ok = await fake();
+      expect(await client().greets(), isTrue);
+      await ok.close();
+      for (final proof in [FakeProof.wrong, FakeProof.wrongPort, FakeProof.malformed, FakeProof.none]) {
+        final f = await fake(proof: proof);
+        expect(await client().greets(), isFalse, reason: '$proof');
+        await f.close();
+      }
+      final garbage = await fake(greetLine: 'HTTP/1.1 200 OK');
+      expect(await client().greets(), isFalse);
+      await garbage.close();
+      final silent = await fake(greet: false);
+      expect(await client().greets(), isFalse);
+      expect(silent.received, isEmpty);
+    });
+
+    test('greets() against a silent peer returns within the connect timeout plus the one deadline', () async {
+      await fake(proof: FakeProof.none);
+      final watch = Stopwatch()..start();
+      final c = AiLinkClient(data, session: 'S', greetingTimeout: const Duration(milliseconds: 600));
+      expect(await c.greets(), isFalse);
+      expect(watch.elapsed, lessThan(const Duration(milliseconds: 600 + 900)), reason: 'one deadline, not 2 x');
+    });
+
+    test('a valid exchange: the proof is checked, then the request goes out and is answered', () async {
+      final f = await fake();
       f.answer = (_) => pagesGrant([]);
-      expect((await toolbox().describeCode(codeR)).text, notedBusyText);
-      // Noted holds its lock, so it is running: no fallback to the closed way,
-      // and no code is sent to a peer that failed the nonce check.
-      expect((await toolbox().listPages(code: codeR)).text, notedBusyText);
-      expect((await toolbox().writeBox(boxId: 'aiA', code: codeW, mode: 'append', content: 'x')).text, notedBusyText);
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(f.lines, isEmpty);
+      final r = await client().send(describe);
+      expect(r.ok, isTrue);
+      expect(f.hellos, hasLength(1));
+      expect(f.lines, hasLength(1));
+      expect(utf8.decode(f.received), isNot(contains(aiLinkBase64(f.secret))));
     });
 
-    test('a peer that never greets is not running, nothing sent', () async {
-      final f = await fake(greet: false);
-      expect((await toolbox().describeCode(codeR)).text, notedBusyText);
-      expect(f.lines, isEmpty);
-    });
-
+test('a peer that never greets is not running, nothing sent', () async {      final f = await fake(greet: false);      expect((await toolbox().describeCode(codeR)).text, notedBusyText);      expect(f.received, isEmpty);    });
     test('a silent app times out with an error that does not hold the code', () async {
       await fake();
       final out = await toolbox(responseTimeout: const Duration(milliseconds: 300)).describeCode(codeR);
