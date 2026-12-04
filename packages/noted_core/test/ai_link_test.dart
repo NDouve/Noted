@@ -8,33 +8,123 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
 void main() {
-  test('the port comes from the link file', () {
+  // 32 bytes 0..31 in base64url, without padding.
+  final secretBytes = List<int>.generate(32, (i) => i);
+  final secretText = aiLinkBase64(secretBytes);
+  String file(Object? format, Object? port, Object? secret) =>
+      jsonEncode({'format': format, 'port': port, 'pid': 42, 'secret': ?secret});
+
+  String hex(List<int> b) => b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+
+  test('the link file is format 2 with a 32-byte secret', () {
     expect(aiLinkFileName, 'ai-link.json');
-    expect(readAiLink('{"format":1,"port":5123,"pid":42,"nonce":"abc"}'), (port: 5123, nonce: 'abc'));
-    expect(readAiLink('{"format":1,"port":5123,"pid":42}'), isNull, reason: 'no nonce');
-    expect(readAiLink('{"format":1,"port":5123,"nonce":""}'), isNull);
-    expect(readAiLink('{"format":2,"port":5123,"nonce":"a"}'), isNull);
-    expect(readAiLink('{"format":1,"port":"5123","nonce":"a"}'), isNull);
-    expect(readAiLink('{"format":1,"port":0,"nonce":"a"}'), isNull);
-    expect(readAiLink('{"format":1,"port":70000,"nonce":"a"}'), isNull);
+    final link = readAiLink(file(2, 5123, secretText))!;
+    expect(link.port, 5123);
+    expect(link.secret, secretBytes);
+    expect(readAiLink(file(1, 5123, secretText)), isNull, reason: 'format 1');
+    expect(readAiLink('{"format":1,"port":5123,"pid":42,"nonce":"abc"}'), isNull);
+    expect(readAiLink(file(2, 5123, null)), isNull, reason: 'no secret');
+    expect(readAiLink(file(2, 5123, '')), isNull);
+    expect(readAiLink(file(2, 5123, 'abc')), isNull, reason: 'too short');
+    expect(readAiLink(file(2, 5123, '!!${secretText.substring(2)}')), isNull, reason: 'not base64url');
+    expect(readAiLink(file(2, 5123, aiLinkBase64(List.filled(31, 1)))), isNull);
+    expect(readAiLink(file(2, 5123, aiLinkBase64(List.filled(33, 1)))), isNull);
+    expect(readAiLink(file(2, '5123', secretText)), isNull);
+    expect(readAiLink(file(2, 0, secretText)), isNull);
+    expect(readAiLink(file(2, 70000, secretText)), isNull);
+    expect(readAiLink(file(3, 5123, secretText)), isNull);
     expect(readAiLink('not json'), isNull);
     expect(readAiLink(''), isNull);
     expect(readAiLink('[]'), isNull);
   });
 
-  test('the greeting carries the nonce and the new protocol', () {
-    expect(aiLinkProtocol, 'ai-link/2');
-    final line = aiLinkGreeting('n0nce');
+  test('readAiLinkPort reads only the port, from any integer format of 1 or more', () {
+    expect(readAiLinkPort('{"format":1,"port":5123,"pid":42,"nonce":"abc"}'), 5123);
+    expect(readAiLinkPort(file(2, 5124, secretText)), 5124);
+    expect(readAiLinkPort(file(2, 5124, 'bad')), 5124, reason: 'a bad secret still names a port');
+    expect(readAiLinkPort('{"format":3,"port":5125}'), 5125);
+    expect(readAiLinkPort('{"format":"2","port":5125}'), isNull);
+    expect(readAiLinkPort('{"format":0,"port":5125}'), isNull);
+    expect(readAiLinkPort('{"port":5125}'), isNull);
+    expect(readAiLinkPort('{"format":2,"port":0}'), isNull);
+    expect(readAiLinkPort('{"format":2,"port":65536}'), isNull);
+    expect(readAiLinkPort('{"format":2,"port":"1"}'), isNull);
+    expect(readAiLinkPort('nope'), isNull);
+    expect(readAiLinkPort('[]'), isNull);
+  });
+
+  test('the greeting is the version only', () {
+    expect(aiLinkProtocol, 'ai-link/3');
+    final line = aiLinkGreeting();
     expect(line, isNot(contains('\n')));
-    expect(line, '{"noted":"ai-link/2","nonce":"n0nce"}');
-    expect(readAiLinkGreeting('$line\n'), 'n0nce');
-    for (final bad in ['', 'x', '[]', '{}', '{"noted":"ai-link/1","nonce":"a"}', '{"noted":"ai-link/2"}', '{"noted":"ai-link/2","nonce":""}']) {
-      expect(readAiLinkGreeting(bad), isNull, reason: bad);
+    expect(line, '{"noted":"ai-link/3"}');
+    expect(readAiLinkGreetingVersion('$line\n'), 'ai-link/3');
+    expect(readAiLinkGreetingVersion('{"noted":"ai-link/3","nonce":"a"}'), 'ai-link/3');
+    expect(readAiLinkGreetingVersion('{"noted":"ai-link/4"}'), 'ai-link/4');
+    for (final bad in ['', 'x', '[]', '{}', '{"noted":"other"}', '{"noted":"ai-link/"}', '{"noted":"ai-link/x"}', '{"noted":3}', 'HTTP/1.1 200 OK']) {
+      expect(readAiLinkGreetingVersion(bad), isNull, reason: bad);
     }
     expect(aiLinkReadTimeout, const Duration(seconds: 5));
     expect(aiLinkApprovalTimeout, const Duration(seconds: 45));
     expect(aiLinkMaxConnections, 8);
     expect(aiLinkMaxRequestBytes, 1048576);
+  });
+
+  test('the hello carries a 43-character challenge', () {
+    final c = 'A' * 43;
+    final line = aiLinkHello(c);
+    expect(line, isNot(contains('\n')));
+    expect(readAiLinkHello('$line\n'), c);
+    expect(readAiLinkHello(aiLinkHello('A' * 42)), isNull);
+    expect(readAiLinkHello(aiLinkHello('A' * 44)), isNull);
+    expect(readAiLinkHello(aiLinkHello('${'A' * 42}=')), isNull);
+    expect(readAiLinkHello(aiLinkHello('${'A' * 42}+')), isNull, reason: 'not url-safe');
+    expect(readAiLinkHello('{"noted":"ai-link/3","op":"write_box","challenge":"$c"}'), isNull);
+    expect(readAiLinkHello('{"noted":"ai-link/2","op":"hello","challenge":"$c"}'), isNull);
+    expect(readAiLinkHello('{"noted":"ai-link/3","op":"hello"}'), isNull);
+    expect(readAiLinkHello('nope'), isNull);
+  });
+
+  test('the proof is HMAC-SHA256 over the challenge and the port, pinned to an outside tool', () {
+    final c = 'A' * 43;
+    // openssl dgst -sha256 -mac HMAC -macopt hexkey:<00..1f> over
+    // "noted ai-link/3 proof\n" + c + "\n5123" (and 5124).
+    const at5123 = 'bc13b3167045dc35bc2949954f930e6002dd7ff4669de69096fec826f12c2e81';
+    const at5124 = '2df7081c238772e6b9ee9226bb70ff9d3ad5c9b903450bd95fd65ef37d0500e5';
+    expect(hex(aiLinkProofBytes(secretBytes, c, 5123)), at5123);
+    expect(hex(aiLinkProofBytes(secretBytes, c, 5124)), at5124);
+    expect(aiLinkProof(secretBytes, c, 5123), isNot(aiLinkProof(secretBytes, c, 5124)));
+    expect(aiLinkProof(secretBytes, c, 5123), hasLength(43));
+    final read = readAiLinkProof('${aiLinkProofLine(secretBytes, c, 5123)}\n')!;
+    expect(hex(read), at5123);
+    expect(aiLinkProofMatches(read, aiLinkProofBytes(secretBytes, c, 5123)), isTrue);
+    expect(aiLinkProofMatches(read, aiLinkProofBytes(secretBytes, c, 5124)), isFalse);
+  });
+
+  test('readAiLinkProof is null for malformed lines and for a length other than 32', () {
+    for (final bad in [
+      '',
+      'x',
+      '{"noted":"ai-link/3"}',
+      '{"noted":"ai-link/3","proof":3}',
+      '{"noted":"ai-link/3","proof":"!!!"}',
+      '{"noted":"ai-link/2","proof":"${aiLinkBase64(List.filled(32, 1))}"}',
+      jsonEncode({'noted': 'ai-link/3', 'proof': aiLinkBase64(List.filled(31, 1))}),
+      jsonEncode({'noted': 'ai-link/3', 'proof': aiLinkBase64(List.filled(33, 1))}),
+    ]) {
+      expect(readAiLinkProof(bad), isNull, reason: bad);
+    }
+  });
+
+  test('aiLinkProofMatches is false for one flipped bit and for a length difference', () {
+    final a = List<int>.generate(32, (i) => i);
+    expect(aiLinkProofMatches(a, List<int>.from(a)), isTrue);
+    for (var i = 0; i < 32; i++) {
+      final b = List<int>.from(a)..[i] ^= 1;
+      expect(aiLinkProofMatches(a, b), isFalse, reason: 'byte $i');
+    }
+    expect(aiLinkProofMatches(a, a.sublist(0, 31)), isFalse);
+    expect(aiLinkProofMatches(a, [...a, 0]), isFalse);
   });
 
   test('a write_box request round-trips on a single line, with newlines and unicode in the content', () {
@@ -48,7 +138,7 @@ void main() {
     );
     final line = r.encode();
     expect(line, isNot(contains('\n')));
-    expect(line, contains('"noted":"ai-link/2"'));
+    expect(line, contains('"noted":"ai-link/3"'));
     expect(line, contains('"op":"write_box"'));
     final back = AiLinkRequest.parse('$line\n') as AiLinkWriteBox;
     expect(back.code, 'noted_x');
@@ -67,7 +157,7 @@ void main() {
       expect((AiLinkRequest.parse(r.encode()) as AiLinkWriteBox).mode, mode);
     }
     final line = jsonEncode({
-      'noted': 'ai-link/2', 'op': 'write_box', 'code': 'c', 'session': 's', 'box': 'b', 'content': 'x',
+      'noted': 'ai-link/3', 'op': 'write_box', 'code': 'c', 'session': 's', 'box': 'b', 'content': 'x',
       'mode': 'replaceAi',
     });
     expect(AiLinkRequest.parse(line), isA<AiLinkMalformed>());
@@ -110,7 +200,7 @@ void main() {
     expect(back!.op, 'describe_code');
   });
 
-  test('anything that is not a JSON object with noted=ai-link/2 parses to null', () {
+  test('anything that is not a JSON object with noted=ai-link/3 parses to null', () {
     for (final bad in [
       '',
       'nope',
@@ -130,7 +220,7 @@ void main() {
 
   test('this protocol with a bad shape is malformed, to be answered bad_request', () {
     Map<String, Object?> ok() => {
-      'noted': 'ai-link/2',
+      'noted': 'ai-link/3',
       'op': 'write_box',
       'code': 'c',
       'session': 's',
@@ -154,11 +244,11 @@ void main() {
     for (final key in ['op', 'code', 'session', 'box', 'mode', 'content']) {
       expect(AiLinkRequest.parse(jsonEncode({...ok()}..remove(key))), isA<AiLinkMalformed>(), reason: 'no $key');
     }
-    final badAction = jsonEncode({'noted': 'ai-link/2', 'op': 'access', 'code': 'c', 'session': 's', 'action': 'delete'});
+    final badAction = jsonEncode({'noted': 'ai-link/3', 'op': 'access', 'code': 'c', 'session': 's', 'action': 'delete'});
     expect(AiLinkRequest.parse(badAction), isA<AiLinkMalformed>());
-    final badTarget = jsonEncode({'noted': 'ai-link/2', 'op': 'access', 'code': 'c', 'session': 's', 'action': 'search', 'target': 1});
+    final badTarget = jsonEncode({'noted': 'ai-link/3', 'op': 'access', 'code': 'c', 'session': 's', 'action': 'search', 'target': 1});
     expect(AiLinkRequest.parse(badTarget), isA<AiLinkMalformed>());
-    expect((AiLinkRequest.parse('{"noted":"ai-link/2"}') as AiLinkMalformed).message, isNotEmpty);
+    expect((AiLinkRequest.parse('{"noted":"ai-link/3"}') as AiLinkMalformed).message, isNotEmpty);
   });
 
   test('the error codes', () {
@@ -260,7 +350,7 @@ void main() {
 
   test('session and app lengths are limited', () {
     String line({String session = 's', Object? app}) =>
-        jsonEncode({'noted': 'ai-link/2', 'op': 'describe_code', 'code': 'c', 'session': session, 'app': ?app});
+        jsonEncode({'noted': 'ai-link/3', 'op': 'describe_code', 'code': 'c', 'session': session, 'app': ?app});
     expect(AiLinkRequest.parse(line(session: 's' * 128, app: 'a' * 200)), isA<AiLinkDescribeCode>());
     expect(AiLinkRequest.parse(line(session: 's' * 129)), isA<AiLinkMalformed>());
     expect(AiLinkRequest.parse(line(app: 'a' * 201)), isA<AiLinkMalformed>());
@@ -268,7 +358,7 @@ void main() {
 
   test('read_box and read_page need a target; list_pages and search do not', () {
     String line(String action, [Object? target]) =>
-        jsonEncode({'noted': 'ai-link/2', 'op': 'access', 'code': 'c', 'session': 's', 'action': action, 'target': ?target});
+        jsonEncode({'noted': 'ai-link/3', 'op': 'access', 'code': 'c', 'session': 's', 'action': action, 'target': ?target});
     for (final a in ['read_box', 'read_page']) {
       expect(AiLinkRequest.parse(line(a)), isA<AiLinkMalformed>(), reason: a);
       expect(AiLinkRequest.parse(line(a, '')), isA<AiLinkMalformed>(), reason: a);
@@ -296,7 +386,7 @@ void main() {
 
     test('a propose_merge without a request or content is malformed', () {
       String line(Map<String, Object?> extra) =>
-          jsonEncode({'noted': 'ai-link/2', 'op': 'propose_merge', 'code': 'c', 'session': 's', ...extra});
+          jsonEncode({'noted': 'ai-link/3', 'op': 'propose_merge', 'code': 'c', 'session': 's', ...extra});
       expect(AiLinkRequest.parse(line({'request': 'r', 'content': 'x'})), isA<AiLinkProposeMerge>());
       expect(AiLinkRequest.parse(line({'request': 'r', 'content': ''})), isA<AiLinkProposeMerge>(), reason: 'empty is a valid string');
       expect(AiLinkRequest.parse(line({'content': 'x'})), isA<AiLinkMalformed>());

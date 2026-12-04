@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 /// The local link between the MCP server and the running Noted app, protocol
-/// `ai-link/2` (run 2026-11-01-02, replacing `ai-link/1`).
+/// `ai-link/3` (run 2026-12-04-02, replacing `ai-link/2`).
 ///
 /// The server never writes a file and never decides who may read what. For a
 /// write, and for every request that carries a code, it asks the app, which
@@ -11,19 +11,27 @@
 ///
 /// - The app listens on 127.0.0.1 only, on a free port, and writes
 ///   [aiLinkFileName] in its data folder (next to settings.json):
-///   `{"format":1,"port":N,"pid":P,"nonce":NONCE}`, where NONCE is 32 random
-///   bytes in base64url, new at every launch. It deletes the file on a clean
-///   exit. [readAiLink] reads the port and nonce from it.
-/// - Greeting: when a client connects, the app first sends one line,
-///   `{"noted":"ai-link/2","nonce":NONCE}` ([aiLinkGreeting]). The client reads
-///   it ([readAiLinkGreeting]) and checks the nonce against the file. Only
-///   then does it send its request. A wrong or missing greeting means the
-///   client sends nothing and reports `not_running`: something else is
-///   listening on that port, and the code must not be handed to it.
+///   `{"format":2,"port":N,"pid":P,"secret":S}`, where S is 32 random bytes in
+///   base64url without padding, new at every launch. It deletes the file on a
+///   clean exit. [readAiLink] reads the port and the secret from it;
+///   [readAiLinkPort] reads only the port, from any format.
+/// - The app proves itself before the client sends anything. The app's only
+///   unasked line is the version, `{"noted":"ai-link/3"}` ([aiLinkGreeting]).
+///   The client answers with a fresh random challenge,
+///   `{"noted":"ai-link/3","op":"hello","challenge":C}` ([aiLinkHello]), and
+///   the app returns `{"noted":"ai-link/3","proof":H}` ([aiLinkProofLine]), an
+///   HMAC-SHA256 keyed by S over the challenge and the port. The client
+///   recomputes it from the file and compares in constant time
+///   ([aiLinkProofMatches]). Only then does it send its request. A wrong or
+///   missing proof means the client sends nothing more and reports
+///   `not_running`: something else is listening on that port, and the code
+///   must not be handed to it. No line on the wire contains S.
+/// - A peer that greets another `ai-link/N` is a Noted of another version: the
+///   client sends it nothing.
 /// - One request per TCP connection: one UTF-8 JSON object on a single line
 ///   ending in `\n`, at most [aiLinkMaxRequestBytes]; the app answers with one
 ///   response line, then the connection closes.
-/// - Every request has `"noted":"ai-link/2"`, `"op"`, `"code"` (the whole
+/// - Every request has `"noted":"ai-link/3"`, `"op"`, `"code"` (the whole
 ///   code, `noted_<id>_<key>`), `"session"` (the server process's random id)
 ///   and optionally `"app"` (the MCP client's name). Ops ([AiLinkRequest]):
 ///   - `write_box`: `box`, `mode` (`append`|`replace_ai`|`replace`; the box's
@@ -59,6 +67,10 @@
 ///
 /// What the app's listener must do:
 /// - bind 127.0.0.1 only;
+/// - send nothing but the greeting until a well-formed hello (at most 4 KiB,
+///   the connection's first line) has arrived, answer it with the proof, and
+///   take a request only after that; drop the connection, with no answer, if
+///   anything else comes first or arrives before the proof is written;
 /// - enforce [aiLinkMaxRequestBytes] while reading, not after;
 /// - drop a connection whose first byte isn't `{`, and one whose line
 ///   [AiLinkRequest.parse] returns null for (not this protocol, such as an
@@ -70,10 +82,13 @@
 /// - check the code before it looks up anything it points at;
 /// - after an approval prompt returns (a session, or a write), check the code
 ///   again before it acts: it may have been revoked or expired meanwhile;
-/// - make the nonce random per launch (the pure helpers here don't make one).
+/// - make the secret random per launch (the pure helpers here don't make one).
 library;
 
 import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart' show Hmac, sha256;
 
 /// The name of the file in the app's data folder that holds the port.
 const String aiLinkFileName = 'ai-link.json';
@@ -97,38 +112,137 @@ const int aiLinkMaxSessionLength = 128;
 const int aiLinkMaxAppLength = 200;
 
 /// The value of `"noted"` in a request and in the greeting.
-const String aiLinkProtocol = 'ai-link/2';
+const String aiLinkProtocol = 'ai-link/3';
 
-/// The port and nonce in the text of [aiLinkFileName], or null if it is
-/// unreadable or has no nonce.
-({int port, String nonce})? readAiLink(String fileText) {
+/// The number of bytes in the link secret and in a proof.
+const int aiLinkSecretBytes = 32;
+
+/// The length of a challenge in base64url (32 bytes, no padding).
+const int aiLinkChallengeLength = 43;
+
+/// The most bytes the hello line may have (including the newline).
+const int aiLinkMaxHelloBytes = 4096;
+
+/// [bytes] in base64url without padding.
+String aiLinkBase64(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
+
+// The bytes in unpadded base64url text, or null if it isn't that.
+Uint8List? _decodeBase64Url(String text) {
   try {
-    final json = jsonDecode(fileText);
-    if (json is! Map || json['format'] != 1) return null;
-    final port = json['port'];
-    final nonce = json['nonce'];
-    if (port is! int || port <= 0 || port >= 65536) return null;
-    if (nonce is! String || nonce.isEmpty) return null;
-    return (port: port, nonce: nonce);
+    return Uint8List.fromList(base64Url.decode(base64Url.normalize(text)));
   } on FormatException {
     return null;
   }
 }
 
-/// The greeting line (without the newline) the app sends first.
-String aiLinkGreeting(String nonce) =>
-    jsonEncode({'noted': aiLinkProtocol, 'nonce': nonce});
-
-/// The nonce in a greeting line, or null if it is malformed.
-String? readAiLinkGreeting(String line) {
+/// The port and secret in the text of [aiLinkFileName] (format 2), or null if
+/// it is unreadable, of another format, or has no secret of exactly 32 bytes.
+({int port, Uint8List secret})? readAiLink(String fileText) {
   try {
-    final json = jsonDecode(line.trim());
-    if (json is! Map || json['noted'] != aiLinkProtocol) return null;
-    final nonce = json['nonce'];
-    return nonce is String && nonce.isNotEmpty ? nonce : null;
+    final json = jsonDecode(fileText);
+    if (json is! Map || json['format'] != 2) return null;
+    final port = json['port'];
+    final secret = json['secret'];
+    if (port is! int || port <= 0 || port >= 65536) return null;
+    if (secret is! String || secret.isEmpty) return null;
+    final bytes = _decodeBase64Url(secret);
+    if (bytes == null || bytes.length != aiLinkSecretBytes) return null;
+    return (port: port, secret: bytes);
   } on FormatException {
     return null;
   }
+}
+
+/// The port in the text of [aiLinkFileName] of any format that is an integer
+/// of 1 or more (the second guard asks only where to knock), or null.
+int? readAiLinkPort(String fileText) {
+  try {
+    final json = jsonDecode(fileText);
+    if (json is! Map) return null;
+    final format = json['format'];
+    if (format is! int || format < 1) return null;
+    final port = json['port'];
+    if (port is! int || port <= 0 || port >= 65536) return null;
+    return port;
+  } on FormatException {
+    return null;
+  }
+}
+
+/// The greeting line (without the newline) the app sends first, unasked. It
+/// names the version and nothing else.
+String aiLinkGreeting() => jsonEncode({'noted': aiLinkProtocol});
+
+/// The `noted` value of a greeting line when it is well formed (`ai-link/`
+/// and a number), whichever version it names, or null.
+String? readAiLinkGreetingVersion(String line) {
+  try {
+    final json = jsonDecode(line.trim());
+    if (json is! Map) return null;
+    final noted = json['noted'];
+    return noted is String && RegExp(r'^ai-link/[0-9]+$').hasMatch(noted) ? noted : null;
+  } on FormatException {
+    return null;
+  }
+}
+
+/// The hello line (without the newline) a client sends after the greeting:
+/// [challenge] is 32 fresh random bytes in base64url.
+String aiLinkHello(String challenge) => jsonEncode({'noted': aiLinkProtocol, 'op': 'hello', 'challenge': challenge});
+
+/// The challenge in a hello line, or null if it is not a well-formed hello
+/// (the challenge must be exactly [aiLinkChallengeLength] base64url
+/// characters).
+String? readAiLinkHello(String line) {
+  try {
+    final json = jsonDecode(line.trim());
+    if (json is! Map || json['noted'] != aiLinkProtocol || json['op'] != 'hello') return null;
+    final c = json['challenge'];
+    if (c is! String || !RegExp('^[A-Za-z0-9_-]{$aiLinkChallengeLength}\$').hasMatch(c)) return null;
+    return c;
+  } on FormatException {
+    return null;
+  }
+}
+
+/// The 32 bytes of the proof for [challenge] on [port], keyed by [secret].
+List<int> aiLinkProofBytes(List<int> secret, String challenge, int port) {
+  final message = utf8.encode('noted ai-link/3 proof\n$challenge\n$port');
+  return Hmac(sha256, secret).convert(message).bytes;
+}
+
+/// The proof line's value: [aiLinkProofBytes] in base64url without padding.
+String aiLinkProof(List<int> secret, String challenge, int port) =>
+    aiLinkBase64(aiLinkProofBytes(secret, challenge, port));
+
+/// The proof line (without the newline) the app answers a hello with.
+String aiLinkProofLine(List<int> secret, String challenge, int port) =>
+    jsonEncode({'noted': aiLinkProtocol, 'proof': aiLinkProof(secret, challenge, port)});
+
+/// The proof bytes in a proof line, or null if it is malformed or not 32
+/// bytes.
+Uint8List? readAiLinkProof(String line) {
+  try {
+    final json = jsonDecode(line.trim());
+    if (json is! Map || json['noted'] != aiLinkProtocol) return null;
+    final proof = json['proof'];
+    if (proof is! String) return null;
+    final bytes = _decodeBase64Url(proof);
+    return bytes != null && bytes.length == aiLinkSecretBytes ? bytes : null;
+  } on FormatException {
+    return null;
+  }
+}
+
+/// Whether two proofs are equal, in time that doesn't depend on where they
+/// differ (a length difference is false at once).
+bool aiLinkProofMatches(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff == 0;
 }
 
 /// How a write changes the box, as `write_box`'s `mode` says it: `append`,
@@ -203,7 +317,7 @@ sealed class AiLinkRequest {
   /// Reads a request line.
   ///
   /// Returns null for anything that isn't a JSON object with
-  /// `"noted":"ai-link/2"`: HTTP, other protocols, garbage. The listener
+  /// `"noted":"ai-link/3"`: HTTP, other protocols, garbage. The listener
   /// drops such a connection without answering. A line that is this protocol
   /// but has an unknown `op` or a missing or mistyped field comes back as an
   /// [AiLinkMalformed], which the listener answers with `bad_request`.

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
 import 'dart:math';
 
 final Random _random = Random.secure();
@@ -14,4 +15,10 @@ String newId() {
     b.write(_random.nextInt(256).toRadixString(16).padLeft(2, '0'));
   }
   return b.toString();
+}
+
+/// [n] random bytes from the secure generator, in base64url without padding.
+String randomBytesBase64Url(int n) {
+  final bytes = List<int>.generate(n, (_) => _random.nextInt(256));
+  return base64Url.encode(bytes).replaceAll('=', '');
 }

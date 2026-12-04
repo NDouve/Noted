@@ -63,16 +63,24 @@ class AiApprovalRequest {
   /// `APP wants to read the AI box (code "Research reader"). Allow?`; the name
   /// ([reachName]) is shown beneath.
   /// A question about a request made while Noted was closed says so.
+  ///
+  /// The client's name is only what it says (nothing checks it): a request
+  /// that carried one reads `An app that says it is "NAME" wants to ...`; one
+  /// without reads `An AI app wants to ...`.
   String get message {
+    final who = app == _unnamedApp ? app : 'An app that says it is "$app"';
     final r = reach;
     if (perWrite) {
-      return r == null ? '$app wants to write to $label. Allow?' : '$app wants to write to $r (code "$label"). Allow?';
+      return r == null ? '$who wants to write to $label. Allow?' : '$who wants to write to $r (code "$label"). Allow?';
     }
     final verb = write ? 'read and write' : 'read';
-    final what = r == null ? '$app wants to $verb $label.' : '$app wants to $verb $r (code "$label").';
+    final what = r == null ? '$who wants to $verb $label.' : '$who wants to $verb $r (code "$label").';
     return closedApp ? '$what It asked while Noted was closed. Allow?' : '$what Allow?';
   }
 }
+
+// What [cleanAiAppName] gives for a request with no name.
+final String _unnamedApp = cleanAiAppName(null);
 
 /// Asks the user; true if they allowed it.
 typedef AiApprover = Future<bool> Function(AiApprovalRequest request);

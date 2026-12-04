@@ -271,7 +271,7 @@ void main() {
             fired = true;
             // The link file appears only now, so the first probe didn't wait on it.
             File('${data.path}/$aiLinkFileName').writeAsStringSync(
-              jsonEncode({'format': 1, 'port': mute.port, 'pid': 1, 'nonce': 'n'}),
+              jsonEncode({'format': 2, 'port': mute.port, 'pid': 1, 'secret': aiLinkBase64(List.filled(32, 1))}),
             );
             sw.start();
             // An exclusive attempt after the limit, while greets() is still waiting.
@@ -396,6 +396,31 @@ void main() {
       expect(fake!.requests.whereType<AiLinkWriteBox>(), hasLength(1));
       expect(File(path).readAsStringSync(), before);
       expect(await canHold(), isTrue, reason: 'the hold was let go');
+    });
+
+    test('6b. an ai-link/2 app (format-1 file) counts as running: nothing is written, nothing is sent to it', () async {
+      writeStore(data, [writer()], allowClosed());
+      final path = aiOpenPath();
+      final before = File(path).readAsStringSync();
+      FakeNoted? fake;
+      final out = await append(
+        toolbox(
+          retryDelay: const Duration(milliseconds: 50),
+          beforeHold: (_) async {
+            fake = await FakeNoted.start(
+              data,
+              holdLock: false,
+              format: 1,
+              greetLine: '{"noted":"ai-link/2","nonce":"N0NCE"}',
+            );
+          },
+        ),
+      );
+      addTearDown(() async => fake?.close());
+      expect(out.isError, isTrue);
+      expect(out.text, contains('different versions'), reason: 'told as a version mismatch, not busy');
+      expect(File(path).readAsStringSync(), before, reason: 'never written closed around a running app');
+      expect(fake!.received, isEmpty, reason: 'nothing sent to an app of another version');
     });
 
     test('7. the app holds the lock but its link is not up: one retry, then busy, nothing written', () async {
