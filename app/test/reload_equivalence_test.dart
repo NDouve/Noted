@@ -1991,7 +1991,10 @@ class _Run {
         _drop();
         nb = _make();
         _spare.add(nb);
-        nb.syncHook = null;
+        var publishes = 0;
+        nb.syncHook = (point, path) async {
+          if (point == 'recover-before-publish') publishes++;
+        };
         nb.recoveryStoreForTest!.hook = (p) async {
           if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
         };
@@ -2000,7 +2003,10 @@ class _Run {
         expect((await nb.pendingRecovery()).entries, hasLength(1), reason: 'the settle entry is still waiting after the restart');
         final box = _disk(id).node(target)! as BoxRecord;
         expect(_textOf(box), theirsText, reason: 'the restart merged nothing over their version');
+        expect(publishes, 0, reason: 'nothing was merged on the restart\'s passes');
+        nb.syncHook = null;
         await nb.open(id);
+        expect(nb.current!.readOnly, isTrue, reason: 'the settle entry is waiting: the page opens as a preview');
         if (!nb.current!.readOnly) {
           // Opened editable over the waiting entry: a failed save must not
           // replace or fold it.

@@ -687,13 +687,20 @@ void main() {
         final (nb, id, box) = await keptEdit();
         final entryBytes = unmarked(w.recFiles().single);
         var changed = 0;
+        String? published;
         nb.recoveryStoreForTest!.hook = (p) async {
-          if (p == 'delete' && changed++ == 0) c.value(w.pageFile(id));
+          if (p == 'delete' && changed++ == 0) {
+            published = textOf(w.pageFile(id));
+            c.value(w.pageFile(id));
+          }
         };
         await nb.retrySave();
         expect(changed, greaterThan(0), reason: 'the hook ran');
         expect(w.recFiles(), hasLength(1), reason: 'the entry was not deleted');
         expect(unmarked(w.recFiles().single), entryBytes, reason: 'the entry is as it was, but for its landed mark');
+        final landed = (jsonDecode(w.recFiles().single.readAsStringSync()) as Map<String, dynamic>)['landed'] as Map<String, dynamic>?;
+        expect(landed?['superseded'], isTrue, reason: 'the kept entry carries the superseded mark');
+        expect(landed?['out'], published, reason: 'with the text the saving page published');
         expect(nb.recoveryStoreForTest!.landedEntries, isEmpty, reason: 'a kept delete marks nothing landed');
         nb.recoveryStoreForTest!.hook = null;
         await restartsKeepEdits(nb, id, box, pageReadable: !c.key.startsWith('truncated') && !c.key.startsWith('not UTF'));

@@ -1431,8 +1431,8 @@ class RecoveryStore {
     if (adopt != null) {
       try {
         adopt(List.unmodifiable(entries));
-      } on Object {
-        // An adoption that fails leaves the entries as unmarked ones.
+      } on Object catch (e) {
+        debugPrint('Adopting the landed marks failed: $e');
       }
     }
   }

@@ -1441,6 +1441,58 @@ void main() {
         final again = restart();
         await again.load();
         expect(publishes, 0, reason: 'settled from the mark, not merged');
+        expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty, reason: 'settled and retired');
+        expect(File('${extra.parent.path}/x').existsSync(), isFalse, reason: 'nothing was made outside the folder');
+        expect(x, isNotEmpty);
+      });
+
+      // Review: the move carries the in-memory state, not the file's mark. A
+      // mark that was cleared in memory (its clearing failed on disk) is not
+      // carried back to the copy in the new folder.
+      test('a moved page whose mark was cleared in memory: the copy carries no mark', () async {
+        final (x, _) = await markedEntry({'theirs': '@base'});
+        final again = restart();
+        again.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'mark-landed') throw const FileSystemException('the clear fails');
+        };
+        await again.load();
+        expect(entryText(), contains('"landed"'), reason: 'the clear failed: the mark is still on disk');
+        expect(again.landedTextCount, 0, reason: 'cleared in memory');
+        again.recoveryStoreForTest!.hook = null;
+        expect(await again.moveToFolder(x, pages.path), isTrue);
+        final copies = [for (final p in recFiles().where((p) => p.endsWith('.entry'))) File(p).readAsStringSync()].where((t) => t.contains('/pages","pageId"')).toList();
+        expect(copies, hasLength(1), reason: 'the copy in the new folder');
+        expect(copies.single, isNot(contains('"landed"')), reason: 'the copy in the new folder is unmarked');
+      });
+
+      // Review: a persist that did not happen (here: the write failed) is tried
+      // again at the next pass; a restart then does not merge the entry again.
+      test('a settle mark that could not be written is written by the next pass; the restart merges nothing', () async {
+        late Notebook first;
+        var markFails = true;
+        final (n, x, _) = await parkedEntry(
+          (f, cur, base) => f.writeAsStringSync(writePage(cur.replaceNode(base.nodes.single))),
+          mineOf: (b) => b.replaceNode(edited(b.nodes.first as BoxRecord, 'mine')),
+          hook: (point, path) async {
+            if (point == 'recover-before-publish') {
+              first.recoveryStoreForTest!.hook = (p) async {
+                if (p == 'delete') throw const FileSystemException('the delete fails');
+                if (p == 'mark-landed' && markFails) throw const FileSystemException('the mark write fails');
+              };
+            }
+          },
+        );
+        first = n;
+        await n.load();
+        expect(entryText(), isNot(contains('"landed"')), reason: 'the mark could not be written');
+        markFails = false;
+        await n.recoverNowForTest();
+        expect(entryText(), contains('"landed"'), reason: 'the next pass writes it');
+        quit(n);
+        final again = restart();
+        await again.load();
+        expect(publishes, 0, reason: 'nothing is merged again');
+        expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty);
         expect(x, isNotEmpty);
       });
 

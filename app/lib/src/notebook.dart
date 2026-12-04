@@ -1810,24 +1810,39 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // anything reads the new index. `done` marks are the store's own.
   void _adoptMarks(List<RecoveryEntry> entries) {
     for (final e in entries) {
-      final m = e.landed;
-      if (m == null || m.done || m.out == null) continue;
       final g = e.gen;
-      if (_clearedMarks.contains(g) || _unadoptable.contains(g) || _superseded.containsKey(g) || _landedText.containsKey(g)) continue;
-      if (m.superseded) {
-        _superseded[g] = m.out!;
-        continue;
-      }
-      NotedPage? theirs;
-      if (m.theirs != null) {
-        theirs = _tryRead(m.theirs!);
-        if (theirs == null) {
-          _unadoptable.add(g);
+      try {
+        final m = e.landed;
+        if (m == null || m.done || m.out == null) continue;
+        if (_clearedMarks.contains(g) || _unadoptable.contains(g) || _superseded.containsKey(g) || _landedText.containsKey(g)) continue;
+        if (m.superseded) {
+          _superseded[g] = m.out!;
           continue;
         }
+        NotedPage? theirs;
+        if (m.theirs != null) {
+          theirs = _tryRead(m.theirs!);
+          if (theirs == null) {
+            _unadoptable.add(g);
+            continue;
+          }
+        }
+        final name = m.copyName;
+        _landedText[g] = (out: m.out!, theirs: theirs, copyPath: name == null ? null : '${e.folder}${Platform.pathSeparator}$name');
+      } on Object catch (ex) {
+        debugPrint('Adopting a landed mark failed: $ex');
+        _unadoptable.add(g);
       }
-      final name = m.copyName;
-      _landedText[g] = (out: m.out!, theirs: theirs, copyPath: name == null ? null : '${e.folder}${Platform.pathSeparator}$name');
+    }
+  }
+
+  // A persist that was skipped or failed (no lock, a throw) is tried again at
+  // the next locked pass: every in-memory state whose entry holds another mark.
+  Future<void> _persistMissing(RecoveryStore rec) async {
+    for (final g in {..._superseded.keys, ..._landedText.keys}) {
+      final e = rec.indexEntries.where((x) => x.gen == g).firstOrNull;
+      if (e == null || e.landed == _markOf(g)) continue;
+      await _persistLanded(rec, g);
     }
   }
 
@@ -5486,7 +5501,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
               );
               // The exact copy carries the victim's mark (H): a restart between
               // here and the victim's delete never merges the landed edits again.
-              final m = e.landed;
+              final cleared = _clearedMarks.contains(e.gen);
+              if (cleared) _clearedMarks.add(w.gen); // a mark that was cleared is not carried back
+              final m = cleared ? null : (_markOf(e.gen) ?? e.landed);
               if (m != null) {
                 try {
                   await tx.mark(w, m);
@@ -12555,6 +12572,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         if (!liveGens.contains(g)) _dropConsumed(g);
       }
     }
+    await _persistMissing(rec);
     // Landed leftovers are deleted, never merged (0130).
     if (rec.landedEntries.isNotEmpty) {
       await _deleteGens(rec, [for (final e in rec.landedEntries) e.gen], null);
@@ -13488,7 +13506,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (kept != null) {
       // The mark of the dropped copy goes to the kept one first (H); if that
       // isn't published the copy stays.
-      final mark = e.landed;
+      final cleared = _clearedMarks.contains(e.gen);
+      if (cleared) _clearedMarks.add(kept.gen);
+      final mark = cleared ? null : (_markOf(e.gen) ?? e.landed);
       if (mark != null && kept.landed == null && _lockProblem() == null) {
         try {
           if (await rec.writeLandedMark(kept, mark) != LandedMarkOutcome.published) return false;
