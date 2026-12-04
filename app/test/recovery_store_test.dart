@@ -1053,7 +1053,7 @@ void main() {
 
   group('the landed mark (format key, step A, F)', () {
     const done = RecoveryLanded.done();
-    const settle = RecoveryLanded.settle(out: 'OUT', theirs: 'THEIRS', copy: 'copy.canvas', superseded: true);
+    const settle = RecoveryLanded.settle(out: 'OUT', theirs: 'THEIRS', copyName: 'copy.canvas', superseded: true);
 
     Future<(RecoveryStore, RecoveryEntry)> one([String title = 'kept']) async {
       final s = store();
@@ -1095,7 +1095,7 @@ void main() {
       expect(await s.verify(e), isTrue);
       for (final copy in ['../x', 'a/b', r'a\b', '.', '..', '']) {
         File(e.file.path).writeAsStringSync(jsonEncode(meta()..['landed'] = {'out': 'o', 'theirs': null, 'copy': copy, 'superseded': false}));
-        expect((await store().list()).entries.single.landed?.copy, isNull, reason: 'copy "$copy" is ignored');
+        expect((await store().list()).entries.single.landed?.copyName, isNull, reason: 'copy "$copy" is ignored');
       }
     });
 

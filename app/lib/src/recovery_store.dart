@@ -119,7 +119,7 @@ class RecoveryEntry {
 ///
 /// - [done]: the entry's edits are held elsewhere; it is only ever deleted,
 ///   never merged. Any caller whose check showed that may write it.
-/// - a settle mark ([out], [theirs], [copy], [superseded]): the generation
+/// - a settle mark ([out], [theirs], [copyName], [superseded]): the generation
 ///   landed but is not yet shown to be held; it stays waiting until settled.
 ///
 /// A key that is missing or can't be read is no mark.
@@ -129,11 +129,11 @@ class RecoveryLanded {
     : done = true,
       out = null,
       theirs = null,
-      copy = null,
+      copyName = null,
       superseded = false;
 
   /// A settle mark.
-  const RecoveryLanded.settle({required String this.out, this.theirs, this.copy, this.superseded = false})
+  const RecoveryLanded.settle({required String this.out, this.theirs, this.copyName, this.superseded = false})
     : done = false;
 
   final bool done;
@@ -145,14 +145,14 @@ class RecoveryLanded {
   final String? theirs;
 
   /// A bare file name in the page's folder, or null.
-  final String? copy;
+  final String? copyName;
 
   /// A later save of the open page holds the edits (settle marks).
   final bool superseded;
 
   Map<String, Object?> toJson() => done
       ? {'done': true}
-      : {'out': out, 'theirs': theirs, 'copy': copy, 'superseded': superseded};
+      : {'out': out, 'theirs': theirs, 'copy': copyName, 'superseded': superseded};
 
   /// Reads the value of a `landed` key; null if it is not a mark (never throws).
   static RecoveryLanded? fromJson(Object? raw) {
@@ -165,7 +165,7 @@ class RecoveryLanded {
     if (out is! String || (theirs != null && theirs is! String) || (copy != null && copy is! String)) return null;
     if (sup != null && sup is! bool) return null;
     final bare = copy is String && copy.isNotEmpty && !copy.contains('/') && !copy.contains(r'\') && copy != '.' && copy != '..';
-    return RecoveryLanded.settle(out: out, theirs: theirs as String?, copy: bare ? copy : null, superseded: sup == true);
+    return RecoveryLanded.settle(out: out, theirs: theirs as String?, copyName: bare ? copy : null, superseded: sup == true);
   }
 
   @override
@@ -174,11 +174,11 @@ class RecoveryLanded {
       other.done == done &&
       other.out == out &&
       other.theirs == theirs &&
-      other.copy == copy &&
+      other.copyName == copyName &&
       other.superseded == superseded;
 
   @override
-  int get hashCode => Object.hash(done, out, theirs, copy, superseded);
+  int get hashCode => Object.hash(done, out, theirs, copyName, superseded);
 }
 
 /// What writing (or clearing) a landed mark did.

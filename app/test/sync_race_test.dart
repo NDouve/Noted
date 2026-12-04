@@ -3513,6 +3513,8 @@ void main() {
         counting.onFailDelete = () => File(pathOf(parent)).writeAsStringSync(text);
         var entryDeletes = 0;
         nb.recoveryStoreForTest!.hook = (point) async {
+          // The recovery folder fails: the done mark that follows a failed delete fails too.
+          if (point == 'mark-landed') throw const FileSystemException('the folder is failing');
           if (point != 'delete') return;
           entryDeletes++;
           throw const FileSystemException('the delete of the entry failed');

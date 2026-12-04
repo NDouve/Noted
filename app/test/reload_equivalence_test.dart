@@ -8438,7 +8438,8 @@ void main() {
       await run.nb.open(run.model.keys.first);
       run.nb.questioner = (q, t) async => true;
       run.nb.recoveryStoreForTest!.hook = (p) async {
-        if (p == 'delete') throw const FileSystemException('the process is gone');
+        // The process is gone: nothing after the failed delete runs, the done mark included.
+        if (p == 'delete' || p == 'mark-landed') throw const FileSystemException('the process is gone');
       };
       run.model[id]!.boxes[y.id] = _val(y);
       await run.nb.delete(id);
