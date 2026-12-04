@@ -6514,13 +6514,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   static Duration scanSlowForTest = _scanSlowDefault;
   static const _scanPause = Duration(seconds: 20);
   DateTime? _scanNotBefore;
+  int _scanListed = 0;
+
+  // Which pages are listed where: a page listed since the last scan may have a set-aside
+  // waiting, so a pause ends when this changes.
+  int _listedSignature() => Object.hashAllUnordered([for (final e in _loc.entries) Object.hash(e.key, e.value)]);
   Duration _scanListing = Duration.zero;
   bool _scanRetry = false;
 
   Future<void> _scanAside() async {
     if (_scanningAside || _disposed) return;
     final wait = _scanNotBefore;
-    if (wait != null && DateTime.now().isBefore(wait)) return;
+    if (wait != null && DateTime.now().isBefore(wait) && _scanListed == _listedSignature()) return;
     _scanningAside = true;
     _scanListing = Duration.zero;
     _scanRetry = false;
@@ -6532,6 +6537,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     } finally {
       _scanningAside = false;
       _scanNotBefore = _scanListing > scanSlowForTest && !_scanRetry ? DateTime.now().add(_scanPause) : null;
+      _scanListed = _listedSignature();
     }
   }
 
@@ -6571,10 +6577,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         final name = _baseName(dir.path);
         final id = name.substring(0, name.length - '.assets'.length);
         final target = _loc[id];
-        if (target == null) {
-          _scanRetry = true; // the page may be listed by the next check
-          continue;
-        }
+        if (target == null) continue; // not listed (yet): a change of the listed pages ends a pause
         if (_openUnsaved(id) || _coveredByRecord(id)) {
           _scanRetry = true;
           continue;
