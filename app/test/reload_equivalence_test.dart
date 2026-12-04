@@ -527,6 +527,7 @@ class _Chaos extends PageStore {
     Future<void> Function(String path)? beforeAsideDelete,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
+    bool Function()? stillAllowed,
   }) async {
     saves++;
     _fire();
@@ -572,6 +573,7 @@ class _Chaos extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
+    bool Function()? stillAllowed,
   }) async {
     saves++;
     _fire();
