@@ -12348,7 +12348,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         for (final e in entries) {
           try {
             if (pageHolds != null) rec.guardRetire(e.gen, pageHolds);
-            await tx.delete(e);
+            await tx.delete(e, guarded: pageHolds != null);
           } on Object catch (ex) {
             debugPrint('Deleting a kept generation failed: $ex');
             if (!justified) {
@@ -12614,7 +12614,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     RetireOutcome? outcome;
     try {
       if (stillHeld != null) rec.guardRetire(e.gen, stillHeld);
-      await rec.transaction((tx) => tx.delete(e));
+      await rec.transaction((tx) => tx.delete(e, guarded: stillHeld != null));
     } on Object catch (ex) {
       debugPrint('Deleting a replayed recovery entry failed: $ex');
       if (!guarded) {
@@ -20121,7 +20121,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         const Duration(seconds: 3),
         onTimeout: () {},
       );
-      _exitLandedLeft = rec.landedEntries.isNotEmpty;
+      // A done entry is only ever deleted, never replayed: it is no warning.
+      _exitLandedLeft = rec.landedEntries.any((e) => !e.isDone);
     }
     // Superseded entries (a kept retirement, 0137) get the same bounded, guarded
     // try; those still present are merged again at the next start, so the quit

@@ -77,12 +77,18 @@ const List<Site> deleteSites = [
   (
     'app/lib/src/notebook.dart',
     'await tx.delete(e);',
-    5,
+    4,
     'a recovery-store transaction (app-private)',
   ),
   (
     'app/lib/src/notebook.dart',
-    'await rec.transaction((tx) => tx.delete(e));',
+    'await tx.delete(e, guarded: pageHolds != null);',
+    1,
+    'a recovery-store transaction (app-private)',
+  ),
+  (
+    'app/lib/src/notebook.dart',
+    'await rec.transaction((tx) => tx.delete(e, guarded: stillHeld != null));',
     1,
     'a recovery-store transaction (app-private)',
   ),

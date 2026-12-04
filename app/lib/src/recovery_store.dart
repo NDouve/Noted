@@ -394,10 +394,16 @@ class RecoveryStore {
   // the twin can look at each one (the `landed` mark, step D).
   final Map<String, String> _aliasFile = {};
 
-  // Whether the last re-key pass could not read an old-form file (or did not
-  // finish): an alias of a done twin may be among them, so no done twin is
-  // deleted then (step D keeps the twin while an alias may need its mark).
-  bool _oldFormUnread = false;
+  // Whether a re-key pass has looked at every old-form file, and the names
+  // (stems) of those it could not read. Until a pass has finished, and while an
+  // unread file's name starts with a done twin's page prefix, an alias of that
+  // twin may be among the unknown: the twin is not deleted (step D). Only on a
+  // platform with old-form folders.
+  bool _rekeyComplete = false;
+  Set<String> _unreadStems = {};
+
+  bool _aliasMayBeUnknown(String pageId) =>
+      isMobilePlatform && (!_rekeyComplete || _unreadStems.any((s) => s.startsWith('${_safe(pageId)}-')));
 
   /// Whether a listing has filled the index.
   bool get indexed => _indexed;
@@ -1263,7 +1269,7 @@ class RecoveryStore {
     if (!isMobilePlatform) return;
     // Until the pass has looked at every old-form file, a done twin may still
     // have an alias it doesn't know of: such a twin is not deleted.
-    _oldFormUnread = true;
+    _rekeyComplete = false;
     // Re-key temps of an earlier pass: published to a free slot, or removed if
     // the same generation is held. Never renamed over anything.
     final temps = <File>[];
@@ -1289,7 +1295,7 @@ class RecoveryStore {
         _report(problems, damaged, t.path, _why(e));
       }
     }
-    var unread = false;
+    final unread = <String>{};
     for (final old in olds) {
       if (tx.abandoned || tx.outOfTime) return;
       final List<int> bytes;
@@ -1299,7 +1305,7 @@ class RecoveryStore {
         env = _parse(utf8.decode(bytes));
         _checkIdentity(_stemOf(old.path), _rawName(env.folder, env.id), env.id, readPage(env.text), env.base);
       } on Object {
-        unread = true;
+        unread.add(_stemOf(old.path));
         continue; // reported by the listing
       }
       if (!_isOldForm(env.folder)) continue;
@@ -1316,7 +1322,8 @@ class RecoveryStore {
         _report(problems, damaged, old.path, e.message);
       }
     }
-    _oldFormUnread = unread;
+    _unreadStems = unread;
+    _rekeyComplete = true;
   }
 
   Future<void> _rekeyOne(RecoveryTx tx, File old, List<int> bytes, _Env env, String oldGen) async {
@@ -1610,6 +1617,7 @@ class RecoveryStore {
     Set<String> aliases,
     bool Function() guardsHold,
     void Function(RetireOutcome) note,
+    bool guarded,
   ) async {
     final m = await _markNow(entry, const RecoveryLanded.done(), tx, stillAllowed: guardsHold);
     switch (m.outcome) {
@@ -1618,7 +1626,7 @@ class RecoveryStore {
         // A caller with a retire guard reads the outcome. One without (Discard
         // kept changes, a user-intent delete) must not take a kept entry for a
         // deleted one: it gets a failure and keeps the entry listed.
-        if (!_retireGuards.containsKey(entry.gen)) {
+        if (!guarded) {
           throw FileSystemException('the retirement of the entry could not be recorded, so it is kept', entry.file.path);
         }
         return;
@@ -1681,7 +1689,12 @@ class RecoveryStore {
   }
 
   /// Removes [entry]'s file.
-  Future<void> delete(RecoveryEntry entry) => _serial((tx) => _deleteNow(entry, tx));
+  ///
+  /// [guarded]: the caller set a retire guard ([guardRetire]) and reads the
+  /// outcome ([takeRetire]); only then may an entry that is kept (the done mark
+  /// could not be written) return normally. Without it that is a failure.
+  Future<void> delete(RecoveryEntry entry, {bool guarded = false}) =>
+      _serial((tx) => _deleteNow(entry, tx, guarded));
 
   // Page checks for deletes the page justifies, by generation. A caller sets
   // one with [guardRetire] just before its delete and reads the outcome with
@@ -1705,7 +1718,7 @@ class RecoveryStore {
     return _retireOutcomes.remove(gen);
   }
 
-  Future<void> _deleteNow(RecoveryEntry entry, [RecoveryTx? tx]) async {
+  Future<void> _deleteNow(RecoveryEntry entry, [RecoveryTx? tx, bool guarded = false]) async {
     // An outcome is kept only for a generation that a caller guarded (and will
     // take); an unguarded delete leaves none behind.
     void note(RetireOutcome o) {
@@ -1746,7 +1759,7 @@ class RecoveryStore {
 
       final aliases = _twinOf[entry.gen];
       if (aliases != null && aliases.isNotEmpty) {
-        await _retireWithAliases(entry, tx, aliases, guardsHold, note);
+        await _retireWithAliases(entry, tx, aliases, guardsHold, note, guarded);
         return;
       }
       if (!guardsHold()) {
@@ -1754,10 +1767,10 @@ class RecoveryStore {
         return;
       }
       if (e.landed?.done ?? false) {
-        if (_oldFormUnread) {
+        if (_aliasMayBeUnknown(entry.pageId)) {
           // An old-form file could not be read: it may be an alias of this twin.
           note(RetireOutcome.kept);
-          if (!_retireGuards.containsKey(entry.gen)) {
+          if (!guarded) {
             throw FileSystemException('an old-form recovery file could not be read, so the retired entry is kept', f.path);
           }
           return;
@@ -1825,7 +1838,7 @@ class RecoveryTx {
     tx: this,
   );
 
-  Future<void> delete(RecoveryEntry entry) => store._deleteNow(entry, this);
+  Future<void> delete(RecoveryEntry entry, {bool guarded = false}) => store._deleteNow(entry, this, guarded);
 
   /// Writes (or, with a null [mark], clears) [entry]'s `landed` mark inside
   /// this transaction (see [RecoveryStore.writeLandedMark]). [stillAllowed] is

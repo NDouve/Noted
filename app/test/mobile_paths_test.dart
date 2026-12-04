@@ -1305,6 +1305,59 @@ void _recoveryTests() {
     expect(entryFiles(), isEmpty);
   });
 
+  test('an unguarded delete fails even while another caller holds a retire guard on the generation', () async {
+    await writeAliases(['c1']);
+    final s = store(hook: (p) async {
+      if (p == 'mark-landed') throw held('injected');
+    });
+    s.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s.list()).entries.single;
+    s.guardRetire(twin.gen, () => true); // a queued, guarded caller's guard
+    await expectLater(s.delete(twin), throwsA(isA<FileSystemException>()));
+    await s.delete(twin, guarded: true); // the guarded caller itself reads the outcome
+    expect(s.takeRetire(twin.gen), RetireOutcome.kept);
+  });
+
+  Future<RecoveryEntry> doneTwinWithoutAlias() async {
+    await writeAliases(['c1']);
+    final s1 = store();
+    s1.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s1.list()).entries.single;
+    await s1.delete(twin); // done, kept for its alias
+    for (final f in entryFiles().where((f) => f.path != twin.file.path)) {
+      f.deleteSync(); // the alias is gone (the last step did not run)
+    }
+    return twin;
+  }
+
+  test('an unreadable entry file of another page does not block the delete of a done twin; one of its own page does', () async {
+    final twin = await doneTwinWithoutAlias();
+    File('${rec.path}/p2-deadbeef.entry').writeAsStringSync('not an entry');
+    final s2 = store();
+    final l2 = await s2.list();
+    await s2.delete(l2.entries.singleWhere((e) => e.isDone));
+    expect(twin.file.existsSync(), isFalse);
+    // The same with an unreadable file that may be an alias of this page.
+    final twin2 = await doneTwinWithoutAlias();
+    File('${rec.path}/p1-deadbeef.entry').writeAsStringSync('not an entry');
+    final s3 = store();
+    final l3 = await s3.list();
+    await expectLater(s3.delete(l3.entries.singleWhere((e) => e.isDone)), throwsA(isA<FileSystemException>()));
+    expect(twin2.file.existsSync(), isTrue);
+  });
+
+  test('before any re-key pass (an index-only start) a done twin is not deleted', () async {
+    final twin = await doneTwinWithoutAlias();
+    final s = store();
+    await s.indexReadOnly();
+    final e = s.indexEntries.singleWhere((e) => e.isDone);
+    await expectLater(s.delete(e), throwsA(isA<FileSystemException>()));
+    expect(twin.file.existsSync(), isTrue);
+    await s.list(); // a full pass
+    await s.delete(s.indexEntries.singleWhere((e) => e.isDone));
+    expect(twin.file.existsSync(), isFalse);
+  });
+
   test('the done mark not published: the entry is kept and no alias is deleted', () async {
     final aliases = await writeAliases(['c1', 'c0']);
     final before = bytesOf(aliases);
@@ -1321,7 +1374,7 @@ void _recoveryTests() {
       throw held(path);
     };
     s.guardRetire(twin.gen, () => true);
-    await s.delete(twin);
+    await s.delete(twin, guarded: true);
     expect(s.takeRetire(twin.gen), RetireOutcome.kept);
     expect(tried, isFalse, reason: 'no alias is touched');
     expect(twin.file.readAsBytesSync(), twinBytes);
@@ -1335,7 +1388,7 @@ void _recoveryTests() {
     final twin = (await s.list()).entries.single;
     final twinBytes = twin.file.readAsBytesSync();
     s.guardRetire(twin.gen, () => false);
-    await s.delete(twin);
+    await s.delete(twin, guarded: true);
     expect(s.takeRetire(twin.gen), RetireOutcome.kept);
     expect(twin.file.readAsBytesSync(), twinBytes, reason: 'no mark was written');
   });
