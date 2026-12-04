@@ -589,7 +589,7 @@ class ToolbarEntry extends StatelessWidget {
           child: OutlinedButton(
             onPressed: onPressed,
             style: OutlinedButton.styleFrom(
-              minimumSize: Size(76, m.controlSize),
+              minimumSize: Size(56, m.controlSize),
               padding: EdgeInsets.symmetric(horizontal: m.space3),
               textStyle: type.numeric,
             ),

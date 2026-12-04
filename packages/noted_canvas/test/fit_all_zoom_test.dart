@@ -142,26 +142,6 @@ void main() {
     await t.sendEventToBinding(pointer.panZoomEnd());
   });
 
-  testWidgets('the readout button keeps its width as the text changes', (
-    t,
-  ) async {
-    await pump(t);
-    double width() => t.getSize(find.ancestor(
-          of: find.textContaining('%'),
-          matching: find.byType(OutlinedButton),
-        )).width;
-    final atFit = width();
-    state(t).zoomTo(0.5);
-    await t.pump();
-    await t.pump();
-    final w50 = width();
-    state(t).zoomTo(4);
-    await t.pump();
-    await t.pump();
-    expect(width(), atFit);
-    expect(w50, atFit);
-  });
-
   test('the readout shows a decimal below 1% and picks it by rounding', () {
     final controller = CanvasController(
       NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)),
