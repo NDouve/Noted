@@ -492,6 +492,7 @@ const List<Site> writeSites = [
   ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(text, flush: true);', 2, _appState),
   ('app/lib/src/recovery_store.dart', 'await directory.create(recursive: true);', 1, _appState),
   ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(jsonEncode(meta), flush: true);', 1, _appState),
+  ('app/lib/src/recovery_store.dart', 'await tmp.writeAsString(marked, flush: true);', 1, _appState),
   (
     'app/lib/src/storage_check.dart',
     'await dir.create(recursive: true);',
@@ -797,6 +798,7 @@ void main() {
       'packages/noted_core/lib/src/template/template.dart',
       'app/lib/src/notebook.dart',
       'app/lib/src/export/export_write.dart',
+      'app/lib/src/recovery_store.dart',
     ]) {
       test(file, () {
         final text = File('${root.path}/$file').readAsStringSync();
