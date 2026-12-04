@@ -394,6 +394,11 @@ class RecoveryStore {
   // the twin can look at each one (the `landed` mark, step D).
   final Map<String, String> _aliasFile = {};
 
+  // Whether the last re-key pass could not read an old-form file (or did not
+  // finish): an alias of a done twin may be among them, so no done twin is
+  // deleted then (step D keeps the twin while an alias may need its mark).
+  bool _oldFormUnread = false;
+
   /// Whether a listing has filled the index.
   bool get indexed => _indexed;
 
@@ -1256,6 +1261,9 @@ class RecoveryStore {
   // only after its twin was published exclusively and read back.
   Future<void> _rekeyPass(RecoveryTx tx, List<String> problems, List<UnreadablePage> damaged) async {
     if (!isMobilePlatform) return;
+    // Until the pass has looked at every old-form file, a done twin may still
+    // have an alias it doesn't know of: such a twin is not deleted.
+    _oldFormUnread = true;
     // Re-key temps of an earlier pass: published to a free slot, or removed if
     // the same generation is held. Never renamed over anything.
     final temps = <File>[];
@@ -1281,6 +1289,7 @@ class RecoveryStore {
         _report(problems, damaged, t.path, _why(e));
       }
     }
+    var unread = false;
     for (final old in olds) {
       if (tx.abandoned || tx.outOfTime) return;
       final List<int> bytes;
@@ -1290,6 +1299,7 @@ class RecoveryStore {
         env = _parse(utf8.decode(bytes));
         _checkIdentity(_stemOf(old.path), _rawName(env.folder, env.id), env.id, readPage(env.text), env.base);
       } on Object {
+        unread = true;
         continue; // reported by the listing
       }
       if (!_isOldForm(env.folder)) continue;
@@ -1306,6 +1316,7 @@ class RecoveryStore {
         _report(problems, damaged, old.path, e.message);
       }
     }
+    _oldFormUnread = unread;
   }
 
   Future<void> _rekeyOne(RecoveryTx tx, File old, List<int> bytes, _Env env, String oldGen) async {
@@ -1604,6 +1615,12 @@ class RecoveryStore {
     switch (m.outcome) {
       case LandedMarkOutcome.refused || LandedMarkOutcome.failed:
         note(RetireOutcome.kept);
+        // A caller with a retire guard reads the outcome. One without (Discard
+        // kept changes, a user-intent delete) must not take a kept entry for a
+        // deleted one: it gets a failure and keeps the entry listed.
+        if (!_retireGuards.containsKey(entry.gen)) {
+          throw FileSystemException('the retirement of the entry could not be recorded, so it is kept', entry.file.path);
+        }
         return;
       case LandedMarkOutcome.newer:
         note(RetireOutcome.newer);
@@ -1735,6 +1752,16 @@ class RecoveryStore {
       if (!guardsHold()) {
         note(RetireOutcome.kept);
         return;
+      }
+      if (e.landed?.done ?? false) {
+        if (_oldFormUnread) {
+          // An old-form file could not be read: it may be an alias of this twin.
+          note(RetireOutcome.kept);
+          if (!_retireGuards.containsKey(entry.gen)) {
+            throw FileSystemException('an old-form recovery file could not be read, so the retired entry is kept', f.path);
+          }
+          return;
+        }
       }
       await f.delete();
       _retireTwin(entry.gen);
