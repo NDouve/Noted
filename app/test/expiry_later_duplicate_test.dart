@@ -57,6 +57,7 @@ void main() {
 
   tearDown(() async {
     hook = null;
+    Notebook.forceCopyMoveForTest = false;
     for (final n in made) {
       if (!n.disposedForTest) n.dispose();
     }
@@ -234,5 +235,57 @@ void main() {
     );
     final at = asset(p, x, keptN).existsSync() ? x : dir;
     expect(asset(p, at, keptN).readAsBytesSync(), bytesOf(keptN));
+  });
+
+  // 0216: waiting for a duplicate does not use up a kept run. The set-aside is in
+  // place (kept by two earlier checks), so nothing but its record brings it back.
+  test('a duplicate listed during the third attempt of a record kept twice: the record survives and the attachments are restored', () async {
+    Notebook.forceCopyMoveForTest = true; // the set-aside is renamed beside the page
+    final (nb, p, pText) = await world();
+    giveAssets(p, dir, files: 2);
+    final x = await Directory('${root.path}${sep}x').create();
+    await nb.addStandaloneFolder(x.path);
+    final damaged = '${dir.path}$sep$p-damaged.canvas';
+    File(damaged).writeAsStringSync('{ not a page'); // may be the page: every run is kept
+    final d = await nb.delete(p);
+    nb.discardDeleted(d); // run 1
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    await nb.checkFile(damaged); // run 2
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    File(damaged).deleteSync(); // the obstruction is gone
+    final paused = Completer<void>();
+    final gate = Completer<void>();
+    hook = (point, path) async {
+      if (point != 'expiry-file' || paused.isCompleted) return;
+      paused.complete();
+      await gate.future;
+    };
+    await nb.checkFile(damaged); // run 3, paused before its first file
+    await paused.future.timeout(const Duration(seconds: 10));
+    final xa = '${x.path}${sep}fromsync.canvas';
+    File(xa).writeAsStringSync(pText);
+    await nb.checkFile(xa);
+    expect(
+      nb.unreadable.any((u) => u.reason == 'duplicate page id $p'),
+      isTrue,
+      reason: 'the duplicate is listed',
+    );
+    gate.complete();
+    hook = null;
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    expect(copies(1), 1, reason: 'attachment 1 is kept');
+    expect(copies(2), 1, reason: 'attachment 2 is kept');
+    for (var i = 0; i < 6; i++) {
+      await nb.checkFolders();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(nb.tree[p], isNotNull, reason: 'the duplicate is promoted');
+    await until(
+      () => asset(p, x).existsSync() || asset(p, dir).existsSync(),
+      what: 'the attachments beside the promoted page',
+    );
+    final at = asset(p, x).existsSync() ? x : dir;
+    expect(asset(p, at).readAsBytesSync(), bytesOf(1));
+    expect(asset(p, at, 2).readAsBytesSync(), bytesOf(2));
   });
 }

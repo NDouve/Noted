@@ -6056,6 +6056,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         continue;
       }
       var refused = false;
+      var held = false;
       try {
         await syncHook?.call('expiry-file', f.path);
         final res = await _expiryTurn(locDir, deadline, () async {
@@ -6066,7 +6067,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             stillRedundant: () {
               var ok = false;
               try {
-                ok = _stillRedundant(rec, locDir, others);
+                // A duplicate of [p] that arrived after this record's start check (in
+                // any location) is listed or being promoted: the attachments stay (B10)
+                // and the record waits, busy as at its start, without using up a kept
+                // run (0216). Any check may settle it, so it is retried after any check.
+                if (!_isBusy(p) && !_listedAnywhere(p) && (_promoting.contains(p) || _duplicateListed(p))) {
+                  held = true;
+                  rec
+                    ..retryOnAnyCheck = true
+                    ..blockedKey = null;
+                } else {
+                  ok = _stillRedundant(rec, locDir, others);
+                }
               } on Object {
                 ok = false;
               }
@@ -6090,7 +6102,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         debugPrint('Removing ${f.path} from the set-aside failed: $e');
         changed++;
       }
-      if (refused) return _Expiry.kept;
+      if (refused) return held ? _Expiry.busy : _Expiry.kept;
     }
     // Empty folders go, never one that holds anything.
     try {
@@ -6141,15 +6153,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (_disposed || _isBusy(p) || _listedAnywhere(p)) return false;
     final stem = rec.stem;
     if (stem != null && _listedAnywhere(stem)) return false;
-    // A duplicate of [p] that arrived after this record's start check (in any
-    // location) is listed or being promoted: the attachments stay (B10). Any check
-    // may settle it, so the record is retried after any check, as at its start.
-    if (_promoting.contains(p) || _duplicateListed(p)) {
-      rec
-        ..retryOnAnyCheck = true
-        ..blockedKey = null;
-      return false;
-    }
     final pl = p.toLowerCase();
     // What the next run waits for: a check that may bring the page (a name that
     // is its, or a file whose check classifies it), not any check of the folder.
