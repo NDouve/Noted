@@ -67,8 +67,11 @@ class _Module extends BoxModule<String> {
 
 /// Its conversion runs [hook] first, then converts.
 class _HookModule extends _Module {
-  const _HookModule(super.id, this.hook);
+  const _HookModule(super.id, this.hook, {this.convertsToNull = false});
   final Future<void> Function() hook;
+
+  /// Reports a file over the limit; returns null (no change) when true.
+  final bool convertsToNull;
   @override
   Future<String?> convertAttachments(
     String data,
@@ -77,7 +80,8 @@ class _HookModule extends _Module {
     List<String> overLimit,
   ) async {
     await hook();
-    return 'converted';
+    overLimit.add('big-$id.bin');
+    return convertsToNull ? null : 'converted';
   }
 }
 
@@ -208,12 +212,13 @@ void main() {
     c.dispose();
   });
 
-  test('a type disallowed while an earlier box converts is not converted', () async {
+  for (final aNull in [false, true]) {
+  test('a type disallowed while an earlier box converts is not converted (a ${aNull ? 'unchanged' : 'converted'})', () async {
     final gate = Completer<void>();
     var bCalls = 0;
     final reg = ModuleRegistry()
       ..register(const _Module('test.note'), alwaysOn: true, isDefault: true)
-      ..register(_HookModule('test.a', () => gate.future))
+      ..register(_HookModule('test.a', () => gate.future, convertsToNull: aNull))
       ..register(
         _HookModule('test.b', () async {
           bCalls++;
@@ -233,8 +238,10 @@ void main() {
     expect(bCalls, 0, reason: 'a type disallowed meanwhile is not converted');
     expect(r.changed, 0, reason: 'nor is a box converted before its type was disallowed committed');
     expect(c.page.node(bId)!.toRaw(), bBefore);
+    expect(r.overLimit, isEmpty, reason: 'no file is named for a box whose type is now disallowed');
     c.dispose();
   });
+  }
 
   testWidgets('a conflicted box of a disallowed type is settled from its snapshots', (t) async {
     final mine = commitBox(

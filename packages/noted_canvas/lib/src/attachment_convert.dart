@@ -109,7 +109,7 @@ Future<AttachmentConversion> convertPageAttachments(
     }
   }
   // A box converted before its type became disallowed is left as it was.
-  for (final id in [...next.keys]) {
+  for (final id in [...next.keys, ...unchanged.keys]) {
     final node = controller.page.node(id);
     if (node is! BoxRecord || isDisallowed(node.typeId)) {
       next.remove(id);
