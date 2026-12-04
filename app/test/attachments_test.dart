@@ -675,7 +675,13 @@ void main() {
         opened.remove(nb);
         final again = make();
         await again.load();
-        expect(keep.existsSync(), isTrue, reason: 'and a reload');
+        if (variant == 'stray') {
+          expect(keep.existsSync(), isTrue, reason: 'and a reload');
+        } else {
+          // B7/B8: the scan of the next launch finishes the put-back (0186's "stays for good"
+          // changed): the good copy, kept until now, is in the page's folder.
+          expect(asset(pages, a).readAsBytesSync(), bytes, reason: 'and a reload: put back once the page is listed');
+        }
       });
     }
 

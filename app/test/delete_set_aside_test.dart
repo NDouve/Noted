@@ -983,6 +983,11 @@ void main() {
       await quiet();
       expect(live(a, 1).existsSync(), isFalse, reason: 'the record ended after three kept runs');
       expect(trashFiles(), hasLength(1), reason: 'the folder stays where it is');
+      // B7/B8: the record ended, but the folder is in deleted-attachments and the page is listed
+      // now, so the next folder check (the scan) puts it back. This amends 0186's "stays for good".
+      await nb.checkFolders();
+      await until(() => live(a, 1).existsSync(), what: 'the scan');
+      expect(trashFiles(), isEmpty);
     });
 
     test('checks of other pages\' files do not use up the runs: p coming back after them still gets its folder', () async {
