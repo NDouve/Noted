@@ -1699,7 +1699,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   late final RecoveryStore? _recoveryStore = () {
     final d = recoveryDirectory ?? (bindersFile == null ? null : defaultRecoveryDirectory(bindersFile!));
-    return d == null ? null : RecoveryStore(d);
+    if (d == null) return null;
+    return RecoveryStore(d)..onIndexed = _adoptMarks;
   }();
 
   List<String> _recoveryProblems = const [];
@@ -1739,6 +1740,96 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // _deleteEntry/_deleteGens. After a restart the mark is gone and the entry is
   // merged again (the P6 gap, 0137).
   final Map<String, String> _superseded = {}; // gen -> the exact page text the superseding save published
+
+  // Generations whose settle mark was cleared because the settled page failed
+  // its check (the entry merges again): never adopted again in this session.
+  final Set<String> _clearedMarks = {};
+
+  // Generations whose settle mark holds a `theirs` that doesn't parse: waiting,
+  // listed, never settled, merged, deleted or folded (memory only).
+  final Set<String> _unadoptable = {};
+
+  // The settle mark that matches the in-memory state of [gen], or null.
+  RecoveryLanded? _markOf(String gen) {
+    final sup = _superseded[gen];
+    if (sup != null) return RecoveryLanded.settle(out: sup, superseded: true);
+    final l = _landedText[gen];
+    if (l == null) return null;
+    final theirs = l.theirs;
+    final copy = l.copyPath;
+    return RecoveryLanded.settle(
+      out: l.out,
+      theirs: theirs == null ? null : writePage(theirs),
+      copyName: copy?.split(RegExp(r'[\\/]')).last,
+    );
+  }
+
+  // Writes the settle mark of [gen] into its entry, right after the state was
+  // set (P6): a restart then finds the generation landed instead of merging it
+  // again. Failing changes nothing: the state is in memory as before. Never throws.
+  Future<void> _persistLanded(RecoveryStore rec, String gen) async {
+    try {
+      final mark = _markOf(gen);
+      if (mark == null || _disposed || _lockProblem() != null) return;
+      final e = rec.indexEntries.where((x) => x.gen == gen).firstOrNull;
+      if (e == null || e.landed == mark) return;
+      await rec.writeLandedMark(e, mark);
+    } on Object catch (ex) {
+      debugPrint('Marking a recovery entry landed failed: $ex');
+    }
+  }
+
+  // The settled page failed its check and the entry merges again: its mark goes.
+  Future<void> _clearMark(RecoveryStore rec, String gen) async {
+    _clearedMarks.add(gen);
+    try {
+      if (_disposed || _lockProblem() != null) return;
+      final e = rec.indexEntries.where((x) => x.gen == gen).firstOrNull;
+      if (e == null || e.landed == null || e.isDone) return;
+      await rec.writeLandedMark(e, null);
+    } on Object catch (ex) {
+      debugPrint('Clearing the landed mark of a recovery entry failed: $ex');
+    }
+  }
+
+  // True for an entry whose landed state can't be read: it stays waiting and is
+  // listed, never settled, merged, deleted or folded.
+  bool _noteUnadoptable(RecoveryEntry e) {
+    if (!_unadoptable.contains(e.gen)) return false;
+    _replayProblems[_entryKey(e)] = (
+      path: _entryPath(e),
+      why: "the landed state kept with the edits for \"${_titleOrUntitled(e.page.meta.title)}\" can't be read",
+      line: null,
+      transient: false,
+    );
+    return true;
+  }
+
+  // Adoption (C), run synchronously inside every index fill of the store: the
+  // settle marks on disk become the in-memory state of their generation before
+  // anything reads the new index. `done` marks are the store's own.
+  void _adoptMarks(List<RecoveryEntry> entries) {
+    for (final e in entries) {
+      final m = e.landed;
+      if (m == null || m.done || m.out == null) continue;
+      final g = e.gen;
+      if (_clearedMarks.contains(g) || _unadoptable.contains(g) || _superseded.containsKey(g) || _landedText.containsKey(g)) continue;
+      if (m.superseded) {
+        _superseded[g] = m.out!;
+        continue;
+      }
+      NotedPage? theirs;
+      if (m.theirs != null) {
+        theirs = _tryRead(m.theirs!);
+        if (theirs == null) {
+          _unadoptable.add(g);
+          continue;
+        }
+      }
+      final name = m.copyName;
+      _landedText[g] = (out: m.out!, theirs: theirs, copyPath: name == null ? null : '${e.folder}${Platform.pathSeparator}$name');
+    }
+  }
 
   /// Test seam: how many generations are marked superseded.
   @visibleForTesting
@@ -5362,7 +5453,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       for (final e in rec.entriesFor(fromFolder, p)) {
         if (rec.isLanded(e.gen)) {
           landed.add(e.gen);
-        } else if (_superseded.containsKey(e.gen)) {
+        } else if (_superseded.containsKey(e.gen) || _unadoptable.contains(e.gen)) {
           // Superseded: neither merged nor carried to the new key (a copy would
           // be a fresh, unmarked generation); it stays until its guarded delete.
           continue;
@@ -5385,15 +5476,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           } else {
             // Its own fresh slot, so the pair is the generation and its copy.
             if (_lockProblem() != null) refuse(_recovery == null ? 'no recovery' : recoveryLock!.problem);
-            final fresh = await rec.transaction(
-              (tx) => tx.write(
+            final fresh = await rec.transaction((tx) async {
+              final w = await tx.write(
                 folder: toFolder,
                 page: e.page,
                 baseText: e.baseText,
                 time: DateTime.now(),
                 freshSlot: true,
-              ),
-            );
+              );
+              // The exact copy carries the victim's mark (H): a restart between
+              // here and the victim's delete never merges the landed edits again.
+              final m = e.landed;
+              if (m != null) {
+                try {
+                  await tx.mark(w, m);
+                } on Object catch (ex) {
+                  debugPrint('Carrying the landed mark to the moved copy failed: $ex');
+                }
+              }
+              return w;
+            });
             mine.add(_Rekey(p, e, fresh.gen, false));
           }
         }
@@ -5454,7 +5556,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           if ((landed != null || mark != null) && identical(victim, k.old) && !k.preexisting) {
             final copy = rec.indexEntries.where((x) => x.gen == k.freshGen).firstOrNull;
             if (copy != null && copy.pageText == victim.pageText && copy.baseText == victim.baseText) {
-              if (landed != null) _landedText[k.freshGen] = landed;
+              if (landed != null) {
+                _landedText[k.freshGen] = landed;
+                await _persistLanded(rec, k.freshGen);
+              }
               // A consumed copy's mark moves with its exact copy; a combined
               // generation is replayed as after a restart.
               if (mark != null) {
@@ -12118,7 +12223,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final done = {for (final e in entries) if (e.isDone) e.gen};
     final consumed = {
       for (final e in entries)
-        if (_consumedCopies.containsKey(e.gen) || _superseded.containsKey(e.gen) || _landedText.containsKey(e.gen) || e.isDone) e.gen,
+        if (_consumedCopies.containsKey(e.gen) || _superseded.containsKey(e.gen) || _landedText.containsKey(e.gen) || _unadoptable.contains(e.gen) || e.isDone) e.gen,
     };
     final replaceable = {
       ...session.own.keys.where((g) => !_superseded.containsKey(g)),
@@ -12139,7 +12244,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (e.gen == written.gen) continue;
       if (!session.own.containsKey(e.gen) && !rec.isLanded(e.gen)) continue;
       if (_superseded.containsKey(e.gen)) continue; // only its guarded delete removes it
-      if (_landedText.containsKey(e.gen) && !done.contains(e.gen)) continue; // a settle entry is kept
+      if ((_landedText.containsKey(e.gen) || _unadoptable.contains(e.gen)) && !done.contains(e.gen)) continue; // a settle entry is kept
       try {
         await tx.delete(e);
       } on Object catch (ex) {
@@ -12176,7 +12281,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final done = {for (final e in entries) if (e.isDone) e.gen};
     final consumed = {
       for (final e in entries)
-        if (_consumedCopies.containsKey(e.gen) || _superseded.containsKey(e.gen) || _landedText.containsKey(e.gen) || e.isDone) e.gen,
+        if (_consumedCopies.containsKey(e.gen) || _superseded.containsKey(e.gen) || _landedText.containsKey(e.gen) || _unadoptable.contains(e.gen) || e.isDone) e.gen,
     };
     for (final e in sorted) {
       if (rec.isLanded(e.gen) || _superseded.containsKey(e.gen) || consumed.contains(e.gen)) continue; // deleted, never merged
@@ -12281,6 +12386,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         if (back == writePage(saved)) {
           for (final g in carried) {
             _superseded[g] = back;
+            await _persistLanded(rec, g);
           }
           final gens = [
             for (final en in session.own.entries)
@@ -12290,6 +12396,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           // are superseded from here, however long the guarded delete is kept.
           for (final g in gens) {
             _superseded[g] = back;
+            await _persistLanded(rec, g);
           }
           await _deleteGens(rec, gens, session, pageHolds: _pageHolds(st.pathFor(saved.id), back));
           await _landKeptAssets(rec);
@@ -12443,6 +12550,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       final liveGens = {for (final e in rec.indexEntries) e.gen};
       _landedText.removeWhere((g, _) => !liveGens.contains(g));
       _superseded.removeWhere((g, _) => !liveGens.contains(g));
+      _unadoptable.removeWhere((g) => !liveGens.contains(g));
       for (final g in [..._consumedCopies.keys]) {
         if (!liveGens.contains(g)) _dropConsumed(g);
       }
@@ -12478,6 +12586,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         if (_isBusy(id) || _deleteHolds(id) || _isEditableOpen(id)) continue; // a held page replays after the hold (B10)
         final loc = _locOfFolder(e.folder);
         if (loc == null || _isLocked(loc) || (onlyLoc != null && loc != onlyLoc)) continue;
+        if (_noteUnadoptable(e)) continue;
         if (_superseded.containsKey(e.gen)) {
           await _retireSuperseded(rec, e);
           continue;
@@ -12508,6 +12617,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (rec.isLanded(e.gen)) continue;
       final loc = _locOfFolder(e.folder);
       if (loc == null || _isLocked(loc)) {
+        all = false;
+        continue;
+      }
+      if (_noteUnadoptable(e)) {
         all = false;
         continue;
       }
@@ -12586,6 +12699,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // not merged in plainly). An absent folder waits: mark and entry stay.
         _superseded.remove(e.gen);
         _landedText[e.gen] = (out: published, theirs: null, copyPath: null);
+        await _persistLanded(rec, e.gen);
       }
     } on Object catch (ex) {
       debugPrint('Retiring a superseded kept generation failed: $ex');
@@ -13370,8 +13484,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
     final toFolder = _normalizePath(toSt.directory.path);
     // Recheck the current index right before acting (build note 9).
-    final same = rec.entriesFor(toFolder, id).any((o) => o.pageText == e.pageText && o.baseText == e.baseText);
-    if (same) {
+    final kept = rec.entriesFor(toFolder, id).where((o) => o.pageText == e.pageText && o.baseText == e.baseText).firstOrNull;
+    if (kept != null) {
+      // The mark of the dropped copy goes to the kept one first (H); if that
+      // isn't published the copy stays.
+      final mark = e.landed;
+      if (mark != null && kept.landed == null && _lockProblem() == null) {
+        try {
+          if (await rec.writeLandedMark(kept, mark) != LandedMarkOutcome.published) return false;
+        } on Object {
+          return false;
+        }
+        _adoptMarks([for (final x in rec.indexEntries) if (x.gen == kept.gen) x]);
+      }
       await _deleteEntry(rec, e);
       return true;
     }
@@ -13543,6 +13668,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // merged against). Kept in memory from here, before anything is read
         // back, so a retry settles instead of merging again.
         _landedText[e.gen] = (out: out, theirs: theirs, copyPath: null);
+        await _persistLanded(rec, e.gen);
         await syncHook?.call('recover-published', path);
         return _settleLanded(rec, e, loc, st, path, base, mine, theirs, merged, out, label);
       }
@@ -13580,6 +13706,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // settled from this (not merged again, which could bring back a box
       // another writer deleted meanwhile).
       _landedText[e.gen] = (out: back, theirs: theirs, copyPath: null);
+      await _persistLanded(rec, e.gen);
       if (!await _deleteEntry(rec, e, _pageHolds(path, back))) _retireKept(label);
       return true;
     }
@@ -13709,6 +13836,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         if (copy == null) wait("the saved page of $label can't be copied beside its file", 'copy not published');
         final kept = _landedText[e.gen];
         if (kept != null) _landedText[e.gen] = (out: kept.out, theirs: kept.theirs, copyPath: copy);
+        await _persistLanded(rec, e.gen);
         final name = copy.split(RegExp(r'[\\/]')).last;
         final notice = 'The edits kept for $label were saved, but the page was then changed and can no longer '
             'be read ($unreadable). They are kept in $name';
@@ -13732,6 +13860,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
             : verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: now);
         if (why != null) {
           _landedText.remove(e.gen);
+          await _clearMark(rec, e.gen);
           throw _ReplayFailure(_notAllKept(label), detail: why);
         }
       }
@@ -19381,6 +19510,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (published == null || published == text) continue;
       _superseded.remove(e.gen);
       _landedText[e.gen] = (out: published, theirs: null, copyPath: null);
+      unawaited(_persistLanded(rec, e.gen));
       // No longer the session's to supersede: a later save must not mark it again.
       final s = _session;
       if (s != null && s.pageId == pageId) s.own.remove(e.gen);

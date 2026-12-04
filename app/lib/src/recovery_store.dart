@@ -1425,7 +1425,22 @@ class RecoveryStore {
     for (final e in entries) {
       if (e.isDone) markLanded(e.gen);
     }
+    // The settle marks are adopted here, in the same synchronous step as the
+    // fill, before anything reads the new index (P6).
+    final adopt = onIndexed;
+    if (adopt != null) {
+      try {
+        adopt(List.unmodifiable(entries));
+      } on Object {
+        // An adoption that fails leaves the entries as unmarked ones.
+      }
+    }
   }
+
+  /// Called synchronously inside every index fill (a listing and
+  /// [indexReadOnly]) with the entries just indexed: the notebook adopts the
+  /// settle marks they carry. Must not await or start store work.
+  void Function(List<RecoveryEntry> entries)? onIndexed;
 
   /// Writes (or, with a null [mark], clears) [entry]'s `landed` mark in a
   /// transaction of its own: only for a caller outside any transaction (inside
