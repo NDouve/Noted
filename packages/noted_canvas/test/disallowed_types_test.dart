@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -61,6 +63,22 @@ class _Module extends BoxModule<String> {
   @override
   Future<(String, Size)?> createFromFile(IncomingFile file, AttachmentStore store) async =>
       ('from file', const Size(100, 40));
+}
+
+/// Its conversion runs [hook] first, then converts.
+class _HookModule extends _Module {
+  const _HookModule(super.id, this.hook);
+  final Future<void> Function() hook;
+  @override
+  Future<String?> convertAttachments(
+    String data,
+    AttachmentStorage to,
+    AttachmentStore store,
+    List<String> overLimit,
+  ) async {
+    await hook();
+    return 'converted';
+  }
 }
 
 void main() {
@@ -187,6 +205,34 @@ void main() {
     // Without the skip the module converts it.
     final r2 = await convertPageAttachments(c, _NoStore(), AttachmentStorage.embedded);
     expect(r2.changed, 1);
+    c.dispose();
+  });
+
+  test('a type disallowed while an earlier box converts is not converted', () async {
+    final gate = Completer<void>();
+    var bCalls = 0;
+    final reg = ModuleRegistry()
+      ..register(const _Module('test.note'), alwaysOn: true, isDefault: true)
+      ..register(_HookModule('test.a', () => gate.future))
+      ..register(
+        _HookModule('test.b', () async {
+          bCalls++;
+        }),
+      );
+    final c = CanvasController(NotedPage.create(PageMeta.create(id: 'p', title: 'T', order: 0)), reg);
+    for (final id in ['test.a', 'test.b']) {
+      c.insertBox(commitBox(createBox(_Codec(id), const Bounds(50, 50, 200, 60)), _Codec(id), 'text $id'));
+    }
+    final bId = [for (final n in c.page.nodes) if (n is BoxRecord && n.typeId == 'test.b') n.id].single;
+    final bBefore = c.page.node(bId)!.toRaw();
+    final f = convertPageAttachments(c, _NoStore(), AttachmentStorage.embedded);
+    await Future<void>.delayed(Duration.zero);
+    c.disallowedTypes = {'test.a', 'test.b'};
+    gate.complete();
+    final r = await f;
+    expect(bCalls, 0, reason: 'a type disallowed meanwhile is not converted');
+    expect(r.changed, 0, reason: 'nor is a box converted before its type was disallowed committed');
+    expect(c.page.node(bId)!.toRaw(), bBefore);
     c.dispose();
   });
 
