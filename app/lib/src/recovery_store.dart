@@ -599,7 +599,10 @@ class RecoveryStore {
     await directory.create(recursive: true);
     try {
       // An entry of the old layout for this page is converted first, so the
-      // new generation replaces it, not sits beside it.
+      // new generation replaces it, not sits beside it. A file a crashed
+      // checked delete set aside is put back first, so no pair is split.
+      await sweepAsideFiles(directory, extension: '.canvas');
+      await sweepAsideFiles(directory, extension: '.json');
       await _migrate([], [], tx);
     } on Object {
       // Never let it stop the edit from being kept.
@@ -711,11 +714,13 @@ class RecoveryStore {
   //
   // Each file goes only while it still holds the bytes that were read and
   // converted (0124, 0131); one that was replaced meanwhile is kept and
-  // reported as a lone file on every start. When the first file was replaced or its delete failed,
-  // the second is still removed against the bytes that were read: left in
-  // place, it would be paired with the replacement on the next start, and the
-  // time rule (a strictly later entry stands for the pair) would then remove
-  // the replacement against its own fresh bytes.
+  // reported as a lone file on every start. When the first file now holds
+  // other bytes than were read (it was replaced), the second is still removed
+  // against the bytes that were read: left in place, it would be paired with
+  // the replacement on the next start, and the time rule (a strictly later
+  // entry stands for the pair) would then remove the replacement against its
+  // own fresh bytes. When the first delete failed for any other reason (busy
+  // folder, I/O error), both stay and the next start retries the pair.
   //
   // Known gap: a file replaced before the first read can't be told apart from
   // the original pair, so the time rule treats the pair as superseded.
@@ -728,8 +733,16 @@ class RecoveryStore {
       await _deleteChecked(first, bytesOf(first));
     } on Object catch (e) {
       if (e is RecoveryTimeout) rethrow;
-      // Whatever went wrong, the first file may hold a replacement.
       var message = e is FormatException ? e.message : 'it could not be removed ($e)';
+      // Only a first file that now holds other bytes is a replacement.
+      var replaced = false;
+      try {
+        final now = File(first);
+        replaced = await now.exists() && !_sameBytes(await now.readAsBytes(), bytesOf(first));
+      } on Object {
+        replaced = false;
+      }
+      if (!replaced) throw FormatException(message);
       try {
         await _deleteChecked(second, bytesOf(second));
       } on Object catch (e2) {
@@ -740,6 +753,14 @@ class RecoveryStore {
     }
     await hook?.call('legacy-first-deleted');
     await _deleteChecked(second, bytesOf(second));
+  }
+
+  static bool _sameBytes(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   // Deletes [path] only while it holds [bytes]; otherwise it is kept and a

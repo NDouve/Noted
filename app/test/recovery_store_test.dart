@@ -181,6 +181,42 @@ void main() {
       expect(l.entries.single.page.meta.title, 'existing');
     });
 
+    test('a transient failure of the first delete of a superseded pair keeps both files; the next start removes both', () async {
+      const rel = 'relative_notes_folder';
+      final abs = File(rel).absolute.path;
+      await store().write(folder: rel, page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(abs, _page('p1', 'old'), time: t);
+      var failed = false;
+      // A write migrates once, so the one injected failure is not retried within the call.
+      await store(
+        hook: (p) async {
+          if (p == 'legacy-compare' && !failed) {
+            failed = true;
+            throw const FileSystemException('injected');
+          }
+        },
+      ).write(folder: rel, page: _page('p2', 'other'), baseText: null, time: later);
+      expect(failed, isTrue);
+      expect(files('.canvas'), hasLength(1));
+      expect(files('.json'), hasLength(1));
+      final l2 = await store().list();
+      expect(l2.problems, isEmpty);
+      expect(files('.canvas'), isEmpty);
+      expect(files('.json'), isEmpty);
+      expect(l2.entries.map((e) => e.page.meta.title).toSet(), {'existing', 'other'});
+    });
+
+    test('a write before any listing puts a crash-left set-aside file back first, so the pair is not split', () async {
+      legacy(r'D:\Notes', _page('p1', 'old'));
+      File('${dir.path}/${_legacyName(r'D:\Notes', 'p1')}.canvas').renameSync('${dir.path}/${_legacyName(r'D:\Notes', 'p1')}.canvas.1-2-3.cas-old');
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'new'), baseText: null, time: later);
+      expect(dir.listSync().where((f) => f.path.contains('.cas-')), isEmpty);
+      expect(files('.canvas'), isEmpty);
+      expect(files('.json'), isEmpty);
+      final l = await store().list();
+      expect(l.problems, isEmpty);
+    });
+
     test('a migration stopped after publishing is finished later without a duplicate', () async {
       legacy(r'D:\Notes', _page('p1', 'old'));
       final first = await store(hook: _failAt('envelope-published')).list();
