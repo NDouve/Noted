@@ -1224,7 +1224,7 @@ void main() {
       });
       // The mark is published; the set-aside copy of the earlier bytes can't be dropped.
       expect(await crashing.writeLandedMark(e, done), LandedMarkOutcome.published);
-      List<String> strays() => [for (final f in dir.listSync().whereType<File>()) if (f.path.contains('cas-old') || f.path.contains('-conflict-') || f.path.contains('-recovered-')) f.path];
+      List<String> strays() => [for (final f in dir.listSync().whereType<File>()) if (f.path.contains('cas-old') || f.path.contains('cas-verified') || f.path.contains('-conflict-') || f.path.contains('-recovered-')) f.path];
       expect(strays(), isEmpty, reason: 'the copy the replace kept is removed at once (F)');
       final l = await store().list();
       expect(l.entries.single.isDone, isTrue);

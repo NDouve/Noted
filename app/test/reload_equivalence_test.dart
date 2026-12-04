@@ -8453,6 +8453,31 @@ void main() {
       expect(page.node(y.id), isNotNull, reason: 'visible, nothing lost');
     });
 
+    // Step E: the delete of the entry fails on a working folder (no crash): the
+    // entry is marked done, so after the restart it is retired, not merged, and
+    // the page the user deleted stays deleted.
+    test('the entry delete fails, then a restart: the entry is retired without a merge and the deleted page stays deleted', () async {
+      final id = run.model.entries.firstWhere((e) => e.value.parent == null && e.value.loc == 'x').key;
+      final y = run._newBox('kept');
+      await run._entryFor(id, y);
+      await run.nb.open(run.model.keys.first);
+      run.nb.questioner = (q, t) async => true;
+      run.nb.recoveryStoreForTest!.hook = (p) async {
+        if (p == 'delete') throw const FileSystemException('the delete failed');
+      };
+      run.model[id]!.boxes[y.id] = _val(y);
+      await run.nb.delete(id);
+      expect(File(run._pathOf(id)).existsSync(), isFalse);
+      expect(RecoveryStore(run.rec).list().then((l) => l.entries.map((e) => e.isDone).toList()), completion([true]));
+      run._drop();
+      run.nb = run._make();
+      run._spare.add(run.nb);
+      await run.nb.load();
+      await run.nb.recoverNowForTest();
+      expect(File(run._pathOf(id)).existsSync(), isFalse, reason: 'the deleted page is not brought back');
+      expect((await run.nb.pendingRecovery()).entries.where((e) => e.pageId == id), isEmpty);
+    });
+
     test('two kept generations of one page: a move gives each its own new key and settles both', () async {
       final id = run.model.entries.firstWhere((e) => e.value.loc == 'a').key;
       final from = run.dirs['a']!.path;

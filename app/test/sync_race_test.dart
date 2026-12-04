@@ -3546,6 +3546,41 @@ void main() {
       });
     }
 
+    // Step E: the delete of the entry fails on a working folder, so the entry is
+    // marked done; after the kill it is retired without a merge. The copy's own
+    // merge still holds the deleted version, once.
+    for (final own in [false, true]) {
+      test('7c: the copy published, the entry\'s delete fails (the folder works), then a kill: the entry is retired, not merged; '
+          '${own ? 'a box with its own record' : 'one record'}', () async {
+        await treeWithBoxes(ownRecord: own);
+        final text = writePage(fileVersion);
+        counting.onFailDelete = () => File(pathOf(parent)).writeAsStringSync(text);
+        var entryDeletes = 0;
+        nb.recoveryStoreForTest!.hook = (point) async {
+          if (point != 'delete') return;
+          entryDeletes++;
+          throw const FileSystemException('the delete of the entry failed');
+        };
+        await startDelete();
+        expect(entryDeletes, greaterThan(0), reason: 'the delete of ours was reached');
+        expect(copies(), hasLength(1));
+        expect(entryFiles(), isNotEmpty, reason: 'its delete failed');
+        await killAndLaunch();
+        await nb.checkFolders();
+        expect(copies(), isEmpty, reason: 'the copy was merged and removed');
+        nb.now = () => DateTime.now().add(const Duration(hours: 1));
+        await nb.createPage();
+        await nb.recoverNowForTest();
+        expect(entryFiles(), isEmpty, reason: 'the done entry was retired, and the copy\'s after its re-check');
+        final merged = readPage(File(pathOf(parent)).readAsStringSync());
+        expect(merged.node(onlyP), isNotNull, reason: 'the copy merge holds the deleted version');
+        final a = merged.node(boxA)! as BoxRecord;
+        final records = a.conflicts.where((k) => k.node!.text.contains('a in the deleted version'));
+        expect(records, hasLength(1), reason: 'the version is held once: the entry was not merged on top');
+        expect(a.conflicts.where((k) => k.node!.text.contains('conflicts')), hasLength(own ? 1 : 0), reason: 'only the copy merge nests');
+      });
+    }
+
     test('8: a different file and the copy fails: the entry stays, the page is not held, and replay merges it', () async {
       await treeWithBoxes();
       final text = writePage(fileVersion);

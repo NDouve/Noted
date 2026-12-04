@@ -559,6 +559,62 @@ void _notebookTests() {
     expect(twin.readAsBytesSync(), twinBytes, reason: 'the twin is still done');
   });
 
+  test('the twin kept done is not replaced by a failed save of the open page (the session keep) either', () async {
+    await container('c1');
+    var nb = build('c1');
+    await nb.load();
+    final id = nb.currentId!;
+    await nb.flush();
+    final pagesDir = Directory('${docs('c1').path}/Noted/pages').absolute.path;
+    nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await RecoveryStore(Directory('${support('c1')}/Noted/recovery')).write(
+      folder: pagesDir,
+      page: nb.current!.page,
+      baseText: File('$pagesDir/$id.canvas').readAsStringSync(),
+      time: DateTime.now(),
+    );
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    close(nb);
+
+    docs('c1').parent.renameSync(docs('c2').parent.path);
+    await container('c2');
+    nb = build('c2');
+    nb.recoveryStoreForTest!.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    await nb.load();
+    close(nb);
+    final recDir = Directory('${support('c2')}/Noted/recovery');
+    List<File> entries() => [for (final f in recDir.listSync()) if (f is File && f.path.endsWith('.entry')) f];
+    final twin = entries().singleWhere((f) => f.readAsStringSync().contains('@documents'));
+    final alias = entries().singleWhere((f) => !f.readAsStringSync().contains('@documents'));
+    final twinBytes = twin.readAsBytesSync();
+    final aliasBytes = alias.readAsBytesSync();
+    expect(twin.readAsStringSync(), contains('"landed":{"done":true}'));
+
+    // The page opens with a store whose saves fail: the edit is kept by the session.
+    final failing = FailStore(Directory('${docs('c2').path}/Noted/pages'));
+    settings = AppSettings(File('${support('c2')}/Noted/settings.json'));
+    nb = Notebook(
+      failing,
+      buildModules(),
+      saveDelay: const Duration(hours: 1),
+      bindersFile: File('${docs('c2').path}/Noted/binders.json'),
+      recoveryDirectory: recDir,
+      settings: settings,
+      folderCheckInterval: Duration.zero,
+    );
+    opened.add(nb);
+    nb.recoveryStoreForTest!.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+    await nb.load();
+    nb.current!.createBoxAt(const Bounds(80, 80, 0, 0));
+    failing.failWith = const FileSystemException('access denied');
+    await nb.flush();
+    expect(nb.trouble.isTrouble, isTrue, reason: 'the save failed');
+    expect(entries().length, greaterThan(2), reason: 'the edit is kept in a slot of its own');
+    expect(twin.readAsBytesSync(), twinBytes, reason: 'the done twin is not replaced');
+    expect(alias.readAsBytesSync(), aliasBytes);
+  });
+
   test('1: after a container change every binder, folder and default is found; the next save writes @documents/ forms', () async {
     await container('c1');
     var nb = build('c1');
@@ -1223,6 +1279,33 @@ void _recoveryTests() {
     await s.delete(twin);
     expect(twin.file.existsSync(), isTrue, reason: 'it changed, so it is kept');
     expect(entryFiles(), hasLength(1));
+  });
+
+  test('a newer temp is not promoted over the twin kept done: it stays for a later listing', () async {
+    await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+    final s = store();
+    s.deleteForTest = (path, expected) async => throw held(path);
+    final twin = (await s.list()).entries.single;
+    await s.delete(twin); // marked done, kept for its alias
+    final twinBytes = twin.file.readAsBytesSync();
+    // A newer generation of the page whose publish did not finish: its tmp stays.
+    await expectLater(
+      store(hook: (p) async {
+        if (p == 'tmp-written') throw held('injected');
+      }).write(folder: twin.folder, page: _page('p1', 'newer'), baseText: null, time: t2),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(others(), hasLength(1));
+    final l = await s.list();
+    expect(twin.file.readAsBytesSync(), twinBytes, reason: 'the done twin is not replaced');
+    expect(others(), hasLength(1), reason: 'the temp is left for a later listing');
+    expect(l.entries.map((e) => e.page.meta.title), ['one']);
+    // Once the twin is retired (its alias deleted), the temp is promoted.
+    s.deleteForTest = null;
+    await s.delete(l.entries.single);
+    final l2 = await s.list();
+    expect(l2.entries.map((e) => e.page.meta.title), ['newer']);
+    expect(others(), isEmpty);
   });
 
   test('after a restart the new-form entry was deleted: no re-keyed entry is offered unlanded', () async {

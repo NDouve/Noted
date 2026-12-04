@@ -1054,6 +1054,9 @@ class RecoveryStore {
               break;
             }
             if (!env.timeOk) throw const FormatException('its time can\'t be read, so it is kept');
+            // A twin marked done (kept for its old-form aliases) is never replaced:
+            // the temp stays for a later listing.
+            if (e.landed?.done ?? false) break;
             if (e.rawKey == env.rawKey && e.timeOk && env.time.isAfter(e.time)) {
               await f.rename(target.path);
               envs = null;
@@ -1382,7 +1385,10 @@ class RecoveryStore {
         // The temp's mark, if the slot lacks it, goes to the slot first (G).
         if (env.landed != null && e.landed == null) {
           final held = _entryOf(e, readPage(e.text), _stemOf(slot.path));
-          if ((await _markNow(held, env.landed, tx)).outcome != LandedMarkOutcome.published) return null;
+          if ((await _markNow(held, env.landed, tx)).outcome != LandedMarkOutcome.published) {
+            if (deleteOnStop) await _tryDelete(tmp);
+            return null;
+          }
         }
         await _tryDelete(tmp);
         return (file: slot, published: false);
@@ -1499,7 +1505,15 @@ class RecoveryStore {
       } on Object {
         return notPublished();
       }
-      if (r.keptPath != null && sweep) await _removeLeftovers(tx, sweep: false);
+      if (r.keptPath != null && sweep) {
+        // A kept copy under an aside or verified name becomes a conflict copy first.
+        try {
+          await sweepAsideFiles(directory, extension: '.entry');
+        } on Object {
+          // The next listing sweeps it.
+        }
+        await _removeLeftovers(tx, sweep: false);
+      }
       if (r.refused) {
         await _tryDelete(tmp);
         return no(LandedMarkOutcome.refused);
