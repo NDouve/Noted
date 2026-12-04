@@ -195,6 +195,219 @@ void main() {
       expect(files('.json'), isEmpty);
     });
 
+    // Replaces the file every time the point is reached, each time with other
+    // bytes (a listing runs the migration twice).
+    Future<void> Function(String) replaceAt(String point, String ext, String content) {
+      var n = 0;
+      return (p) async {
+        if (p != point) return;
+        File('${dir.path}/${_legacyName(r'D:\Notes', 'p1')}$ext').writeAsStringSync('$content${' ' * n++}');
+      };
+    }
+
+    test('an old page file replaced after it was converted is kept and reported on every start, never duplicated',() async {
+      legacy(r'D:\Notes', _page('p1', 'old'));
+      final b = writePage(_page('p1', 'replacement'));
+      final first = await store(hook: replaceAt('envelope-published', '.canvas', b)).list();
+      expect(first.problems, hasLength(1));
+      expect(File(files('.canvas').single).readAsStringSync(), startsWith(b));
+      expect(files('.entry'), hasLength(1));
+      // The metadata went first, so the kept page is now a lone file: it stays
+      // and is reported on every start, with no duplicate envelope.
+      for (var i = 0; i < 2; i++) {
+        final l = await store().list();
+        expect(l.problems, hasLength(1));
+        expect(l.entries, hasLength(1));
+        expect(File(files('.canvas').single).readAsStringSync(), startsWith(b));
+        expect(files('.entry'), hasLength(1));
+      }
+    });
+
+    String stem() => _legacyName(r'D:\Notes', 'p1');
+
+    test('an old file left under a set-aside name by a crash is put back and migrated', () async {
+      legacy(r'D:\Notes', _page('p1', 'old'));
+      File('${dir.path}/${stem()}.canvas').renameSync('${dir.path}/${stem()}.canvas.1-2-3.cas-old');
+      final l = await store().list();
+      expect(l.problems, isEmpty);
+      expect(l.entries, hasLength(1));
+      expect(dir.listSync().where((f) => f.path.contains('.cas-old')), isEmpty);
+      expect(files('.canvas'), isEmpty);
+      expect(files('.json'), isEmpty);
+    });
+
+    test('an old file left under a set-aside name beside a newer one is kept and reported', () async {
+      legacy(r'D:\Notes', _page('p1', 'replacement'));
+      final a = writePage(_page('p1', 'old'));
+      File('${dir.path}/${stem()}.canvas.1-2-3.cas-old').writeAsStringSync(a);
+      final l = await store().list();
+      expect(l.problems, hasLength(1));
+      expect(dir.listSync().where((f) => f.path.contains('.cas-old')), isEmpty);
+      final left = files('.canvas');
+      expect(left, hasLength(1));
+      expect(left.single, contains('-recovered-'));
+      expect(File(left.single).readAsStringSync(), a);
+    });
+
+    test('a file that appears while the compared one is set aside survives', () async {
+      legacy(r'D:\Notes', _page('p1', 'old'));
+      final b = writePage(_page('p1', 'replacement'));
+      var n = 0;
+      final l = await store(
+        hook: (p) async {
+          if (p == 'legacy-compare' && ++n == 2) File('${dir.path}/${stem()}.canvas').writeAsStringSync(b);
+        },
+      ).list();
+      expect(l.problems, isNotEmpty); // the lone replacement is reported
+      expect(files('.canvas'), hasLength(1));
+      expect(File(files('.canvas').single).readAsStringSync(), startsWith(b));
+      expect(dir.listSync().where((f) => f.path.contains('.cas-')), isEmpty);
+    });
+
+    test('an old file that changes under the final check is kept under another name and reported', () async {
+      legacy(r'D:\Notes', _page('p1', 'old'));
+      final c = File('${dir.path}/${stem()}.json');
+      final original = c.readAsStringSync();
+      var calls = 0;
+      final l = await store(
+        hook: (p) async {
+          if (p != 'legacy-final-check') return;
+          calls++;
+          for (final f in dir.listSync()) {
+            if (f is File && f.path.contains('.json.') && f.path.contains('.cas-')) f.writeAsStringSync('$original${' ' * calls}');
+          }
+        },
+      ).list();
+      expect(calls, greaterThan(0));
+      expect(l.problems, isNotEmpty);
+      final kept = [for (final f in files('.json')) File(f).readAsStringSync()];
+      expect(kept.any((s) => s.startsWith(original) && s.length > original.length), isTrue);
+      expect(dir.listSync().where((f) => f.path.contains('.cas-')), isEmpty);
+    });
+
+    test('a failure of the checked delete keeps both old files and is reported', () async {
+      legacy(r'D:\Notes', _page('p1', 'old'));
+      final l = await store(hook: _failAt('legacy-compare')).list();
+      expect(l.problems, hasLength(1));
+      expect(files('.canvas'), hasLength(1));
+      expect(files('.json'), hasLength(1));
+      expect(files('.entry'), hasLength(1));
+    });
+
+    // Replaces the file once, the first time the point is reached.
+    Future<void> Function(String) replaceOnce(String point, String ext, String content) {
+      var done = false;
+      return (p) async {
+        if (p != point || done) return;
+        done = true;
+        File('${dir.path}/${stem()}$ext').writeAsStringSync(content);
+      };
+    }
+
+    test('an old metadata file replaced after it was converted is kept and reported, never paired again', () async {
+      legacy(r'D:\Notes', _page('p1', 'old'));
+      final other = jsonEncode({
+        'format': 1,
+        'folder': r'D:\Notes',
+        'pageId': 'p1',
+        'time': later.toIso8601String(),
+        'base': writePage(_page('p1', 'b')),
+      });
+      final first = await store(hook: replaceOnce('envelope-published', '.json', other)).list();
+      expect(first.problems, hasLength(1));
+      for (var i = 0; i < 2; i++) {
+        final l = i == 0 ? first : await store().list();
+        expect(l.problems, hasLength(1));
+        expect(l.entries, hasLength(1));
+        expect(files('.entry'), hasLength(1));
+        expect(files('.canvas'), isEmpty); // the converted page went, the entry holds it
+        expect(File(files('.json').single).readAsStringSync(), other);
+        if (i == 1) expect(l.entries.single.page.meta.title, 'old');
+      }
+    });
+
+    test('an old metadata file replaced with the same content and a space is removed without a report', () async {
+      legacy(r'D:\Notes', _page('p1', 'old'));
+      final meta = File('${dir.path}/${stem()}.json').readAsStringSync();
+      final first = await store(hook: replaceOnce('envelope-published', '.json', '$meta ')).list();
+      expect(first.problems, isEmpty);
+      final l = await store().list();
+      expect(l.problems, isEmpty);
+      expect(l.entries, hasLength(1));
+      expect(files('.json'), isEmpty);
+      expect(files('.canvas'), isEmpty);
+    });
+
+    test('an old file whose checked delete fails after a replacement appeared is kept, its partner is removed', () async {
+      legacy(r'D:\Notes', _page('p1', 'old'));
+      final other = jsonEncode({
+        'format': 1,
+        'folder': r'D:\Notes',
+        'pageId': 'p1',
+        'time': later.toIso8601String(),
+        'base': writePage(_page('p1', 'b')),
+      });
+      var done = false;
+      final first = await store(
+        hook: (p) async {
+          if (p != 'legacy-compare' || done) return;
+          done = true;
+          File('${dir.path}/${stem()}.json').writeAsStringSync(other);
+          throw const FileSystemException('injected');
+        },
+      ).list();
+      for (var i = 0; i < 2; i++) {
+        final l = i == 0 ? first : await store().list();
+        expect(l.problems, isNotEmpty);
+        expect(files('.canvas'), isEmpty);
+        expect(files('.json').any((f) => File(f).readAsStringSync() == other), isTrue);
+        // A set-aside copy that couldn't be put back waits for the next start's sweep.
+        if (i == 1) expect(dir.listSync().where((f) => f.path.contains('.cas-')), isEmpty);
+      }
+    });
+
+    test('an old page file replaced once while a later entry stands is kept and reported, never paired again', () async {
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(r'D:\Notes', _page('p1', 'old'), time: t); // superseded by the later entry
+      final b = writePage(_page('p1', 'replacement'));
+      final first = await store(hook: replaceOnce('envelope-published', '.canvas', b)).list();
+      for (var i = 0; i < 3; i++) {
+        final l = i == 0 ? first : await store().list();
+        expect(l.problems, hasLength(1));
+        expect(File(files('.canvas').single).readAsStringSync(), b);
+        expect(files('.json'), isEmpty); // the metadata went, so the replacement is never paired with it
+        expect(l.entries.map((e) => e.page.meta.title), ['existing']);
+      }
+    });
+
+    test('a lone old page file replaced before it is removed is kept and reported', () async {
+      legacy(r'D:\Notes', _page('p1', 'old'));
+      await store().list();
+      legacy(r'D:\Notes', _page('p1', 'old'));
+      File('${dir.path}/${_legacyName(r'D:\Notes', 'p1')}.json').deleteSync();
+      final b = writePage(_page('p1', 'replacement'));
+      final l = await store(hook: replaceAt('legacy-half-read', '.canvas', b)).list();
+      expect(l.problems, hasLength(1));
+      expect(File(files('.canvas').single).readAsStringSync(), startsWith(b));
+    });
+
+    test('a lone old metadata file replaced before it is removed is kept and reported', () async {
+      legacy(r'D:\Notes', _page('p1', 'old'), base: writePage(_page('p1', 'b')));
+      await store().list();
+      final meta = jsonEncode({
+        'format': 1,
+        'folder': r'D:\Notes',
+        'pageId': 'p1',
+        'time': t.toIso8601String(),
+        'base': writePage(_page('p1', 'b')),
+      });
+      final j = File('${dir.path}/${_legacyName(r'D:\Notes', 'p1')}.json')..writeAsStringSync(meta);
+      final other = '$meta '; // different bytes, still the same entry
+      final l = await store(hook: replaceAt('legacy-half-read', '.json', other)).list();
+      expect(l.problems, hasLength(1));
+      expect(j.readAsStringSync(), startsWith(other));
+    });
+
     test('a migration stopped between the two deletes leaves nothing to report', () async {
       legacy(r'D:\Notes', _page('p1', 'old'));
       await store().list();
