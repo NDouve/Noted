@@ -18,6 +18,9 @@
 //     it as <id>-undo-*.canvas (not merged yet); the post-Undo edit was saved
 //     into zdupA.canvas (A); after restart P is listed from the -undo- copy,
 //     zdupA.canvas is a listed duplicate holding MARK_A + MARK_POST.
+// Since scan ranks <id>.canvas first (design-review-3 R-2) the restart shows P
+// from <id>.canvas in either set-up: from A in (i), from B in (ii); the test
+// asserts that below.
 
 import 'dart:io';
 
@@ -248,8 +251,8 @@ void main() {
       );
 
       // Force-stop: dispose without prepareToExit, then launch fresh. The store is made in
-      // the tracing zone, so its listings come in name order and which of two files
-      // holding P is listed first is fixed on every filesystem.
+      // the tracing zone, so its listings come in name order on every filesystem (the
+      // outcome no longer depends on it: <id>.canvas is ranked first).
       nb.dispose();
       listOrderForTest = 'sort';
       await IOOverrides.runWithIOOverrides(() {
