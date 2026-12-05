@@ -1293,5 +1293,37 @@ void main() {
       }, what: 'the copy to merge');
       await waitFor(() => hnb.pendingReconcileForTest.isEmpty && !File(copy).existsSync(), what: 'the copy to retire');
     });
+
+    test('6b. a copy listed copyBad, repaired while the root is locked, is merged once the self-test passes', () async {
+      final f = await w.picked();
+      final home = await Directory(w.path('home')).create();
+      final hnb = w.notebook(f, pages: home);
+      await hnb.load();
+      final extra = await Directory(w.path('extra')).create();
+      final store = PageStore(extra);
+      final base = NotedPage.create(PageMeta.create(id: 'q1', title: 'Q', order: 5));
+      await store.saveNew(base);
+      await hnb.addStandaloneFolder(extra.path);
+      final codec = modules.codecs.codecFor('noted.note')!;
+      final x = commitBox(createBox(codec, const Bounds(300, 300, 200, 40)), codec, codec.decode(doc('only in the copy'), 1));
+      final copy = '${extra.path}${sep}q1-NOTED-MCP-0123456789abcdef.canvas';
+      File(copy).writeAsBytesSync([0xff, 0xfe, 0x80]);
+      f.onRootWritable!(w.drive.path, false); // the self-test has not passed
+      await hnb.checkFile(copy);
+      expect(hnb.pendingReconcileForTest.single.cause, PendingCause.copyBad);
+      File(copy).writeAsStringSync(writePage(base.insertNode(x))); // repaired
+      await hnb.checkFile(copy); // its change event, still locked
+      expect(hnb.pendingReconcileForTest.single.kind, PendingKind.transient, reason: 'waits for the unlock');
+      expect(readPage(File(store.pathFor('q1')).readAsStringSync()).node(x.id), isNull);
+      f.onRootWritable!(w.drive.path, true);
+      await waitFor(() {
+        try {
+          return readPage(File(store.pathFor('q1')).readAsStringSync()).node(x.id) != null;
+        } on FileSystemException {
+          return false; // mid-replace
+        }
+      }, what: 'the copy to merge');
+      await waitFor(() => hnb.pendingReconcileForTest.isEmpty && !File(copy).existsSync(), what: 'the copy to retire');
+    });
   });
 }

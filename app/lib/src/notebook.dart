@@ -16182,6 +16182,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
   }
 
+  // Whether [key] is a page's file: the open page's, a registered, chosen or
+  // pinned one.
+  bool _isPageFileKey(String key, bool isOpen) =>
+      isOpen ||
+      _pathId[key] != null ||
+      _adoptedFiles.values.any((v) => _key(v) == key) ||
+      _pinned.values.any((v) => _key(v) == key);
+
   // Whether a conflict copy whose check ended early may be listed so that the
   // folder check retries it: it is no page's file, has no row or pending state
   // of any kind yet, and its location is the same and not pull-only. A locked
@@ -16190,8 +16198,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (_disposed || isOpen) return false;
     if (conflictCopyOriginalNames(path.split(RegExp(r'[\\/]')).last).isEmpty) return false;
     if (_pullOnly(loc) || _locationOf(path) != loc) return false;
-    if (_pathId[key] != null) return false;
-    if (_adoptedFiles.values.any((v) => _key(v) == key) || _pinned.values.any((v) => _key(v) == key)) return false;
+    if (_isPageFileKey(key, isOpen)) return false;
     if (_listedPending().any((e) => e.key == key)) return false;
     final rows = loc == _standalone
         ? _unreadable
@@ -16355,6 +16362,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // allowed: nothing is merged or registered from it now; the retry comes
         // with the next folder check once they are (the root's self-test).
         if (_hasEarlyRow(key)) return false;
+        // A copy this change listed as copyBad that reads now (repaired while
+        // locked): it waits as transient, so the folder check that follows the
+        // unlock retries it. A copy with no row, or any other row, is as before.
+        if (_pending[key] case final p? when !p.own && p.kind == PendingKind.permanent && p.cause == PendingCause.copyBad && !_isPageFileKey(key, isOpen)) {
+          _listEarly(loc, key, path, const FileSystemException('the copy is readable; it waits for writes'));
+          return false;
+        }
       } else if (await _tryConflictCopy(loc, key, path, text, time)) {
         return false;
       }
