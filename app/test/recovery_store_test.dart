@@ -728,6 +728,27 @@ void main() {
       expect(files('.tmp'), isEmpty);
     });
 
+    test('a write with a mark: the file carries it, and a failed rename leaves a marked tmp that the listing promotes marked', () async {
+      final s = store();
+      const mark = RecoveryLanded.settle(out: 'out text', copyName: 'c');
+      final w = await s.write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, landed: mark);
+      expect(w.landed, mark);
+      expect(File(files('.entry').single).readAsStringSync(), contains('"landed"'));
+      final entry = File(files('.entry').single);
+      entry.deleteSync();
+      Directory(entry.path).createSync();
+      await expectLater(
+        s.write(folder: '/n', page: _page('p1', 'two'), baseText: null, time: later, landed: mark),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(files('.tmp'), hasLength(1));
+      expect(File(files('.tmp').single).readAsStringSync(), contains('"landed"'), reason: 'never an unmarked tmp');
+      Directory(entry.path).deleteSync();
+      final l = await s.list();
+      expect(l.entries.single.page.meta.title, 'two');
+      expect(l.entries.single.landed, mark, reason: 'promoted marked');
+      expect(files('.tmp'), isEmpty);
+    });
     test('deleting a listed entry keeps a generation written after the listing', () async {
       final s = store();
       await s.write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);

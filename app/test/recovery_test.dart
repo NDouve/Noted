@@ -1435,6 +1435,166 @@ void main() {
         expect(publishes, 0, reason: 'the landed edits were not merged again');
       });
 
+      // Another device moved the page from folder A (extra) to B (pages) while
+      // the marked entry waited in A.
+      Future<String> markedThenMoved() async {
+        // The entry adds a box; after the landing the box is deleted. Merged again
+        // without its mark, the box would come back with no conflict.
+        final x = await endedInDelete(
+          (f, cur, base) => f.writeAsStringSync(writePage(cur.removeNode('added1'))),
+          mineOf: (b) => b.insertNode(
+            BoxRecord.create(
+              id: 'added1',
+              typeId: 'test.other',
+              dataVersion: 1,
+              bounds: const Bounds(300, 300, 100, 40),
+              data: RawJson.encode({'n': 1}),
+              snapshotText: 'added',
+              rev: 'r-added1',
+            ),
+          ),
+        );
+        expect(entryText(), contains('"landed"'));
+        final src = pageFile(extra, x);
+        pageFile(pages, x).writeAsStringSync(src.readAsStringSync());
+        src.deleteSync();
+        return x;
+      }
+
+      // As if another device accepted the deletion of the box in the new folder.
+      void deletedInB(String x) {
+        final f = pageFile(pages, x);
+        f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).removeNode('added1')));
+      }
+
+      void expectBoxBackFlagged(String x) {
+        final d = readPage(pageFile(pages, x).readAsStringSync());
+        final added = d.nodes.whereType<BoxRecord>().where((n) => n.id == 'added1');
+        expect(added.single.conflicts.single.deleted, isTrue, reason: 'the box deleted after the landing is back only with its deletion conflict (0156)');
+      }
+
+      test('a marked entry whose page another device moved: the re-keyed copy keeps the mark, nothing is merged, the lost edits are recorded', () async {
+        final x = await markedThenMoved();
+        deletedInB(x);
+        final again = restart();
+        await again.load();
+        await again.recoverNowForTest();
+        expect(publishes, 0, reason: 'the deleted box does not return: nothing is merged (0156)');
+        expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty, reason: 'settled and retired');
+        expectBoxBackFlagged(x);
+      });
+
+      test('a marked entry re-keyed to the moved page: the copy is marked on disk before the source goes', () async {
+        final x = await markedThenMoved();
+        deletedInB(x);
+        final again = restart();
+        // Nothing is deleted or merged in this pass: what is on disk is what a restart finds.
+        again.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw const FileSystemException('the delete fails');
+        };
+        again.syncHook = (point, path) async {
+          if (point == 'recover-reread') throw const FileSystemException('the replay stops');
+        };
+        await again.load();
+        final texts = [for (final p in recFiles().where((p) => p.endsWith('.entry'))) File(p).readAsStringSync()];
+        expect(texts, hasLength(2), reason: 'the source stays (its delete failed) beside the copy');
+        expect(texts.every((t) => t.contains('"landed"')), isTrue, reason: 'no unmarked generation exists');
+        quit(again);
+        final third = restart();
+        await third.load();
+        await third.recoverNowForTest();
+        expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty, reason: 'the source and the copy are settled and retired');
+        expect(publishes, 0, reason: 'nothing is merged after the crash');
+        expectBoxBackFlagged(x);
+      });
+
+      test('the write of the marked copy fails: the source stays and no copy exists', () async {
+        await markedThenMoved();
+        final src = entryText();
+        final again = restart();
+        again.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'write') throw const FileSystemException('the write fails');
+        };
+        await again.load();
+        final texts = [for (final p in recFiles().where((p) => p.endsWith('.entry'))) File(p).readAsStringSync()];
+        expect(texts, hasLength(1), reason: 'only the source is left');
+        expect(texts.single, src, reason: 'the marked source is as it was');
+        expect(publishes, 0);
+      });
+
+      test('a marked source with a non-matching entry in the new folder: not merged into it, and it stays', () async {
+        final x = await markedThenMoved();
+        final marked = entryText();
+        final other = readPage(pageFile(pages, x).readAsStringSync());
+        final theirs = other.replaceNode(edited(other.nodes.first as BoxRecord, 'other'));
+        await RecoveryStore(rec).write(folder: pages.path, page: theirs, baseText: pageFile(pages, x).readAsStringSync(), time: DateTime.now());
+        final again = restart();
+        again.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw const FileSystemException('nothing is deleted here');
+        };
+        await again.load();
+        final texts = [for (final p in recFiles().where((p) => p.endsWith('.entry'))) File(p).readAsStringSync()];
+        expect(texts, contains(marked), reason: 'the marked source stays where it is');
+        expect(texts, hasLength(2), reason: 'the entry already in the new folder, and the source: no third generation');
+      });
+
+      test('a marked source that waited on another entry of the new folder is re-keyed and lands once that entry has gone', () async {
+        final x = await markedThenMoved();
+        deletedInB(x);
+        final text = pageFile(pages, x).readAsStringSync();
+        final other = readPage(text);
+        await RecoveryStore(rec).write(folder: pages.path, page: other.insertNode(BoxRecord.create(id: 'extra1', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(0, 0, 10, 10), data: RawJson.encode({'n': 2}), snapshotText: 'e', rev: 'r-e')), baseText: text, time: DateTime.now());
+        final again = restart();
+        again.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw const FileSystemException('nothing is deleted yet');
+        };
+        await again.load();
+        expect(recFiles().where((p) => p.endsWith('.entry')), hasLength(2), reason: 'the source waits');
+        again.recoveryStoreForTest!.hook = null;
+        await again.recoverNowForTest();
+        await again.recoverNowForTest(); // the next pass, as the backoff does
+        expect(recFiles().where((p) => p.endsWith('.entry')), isEmpty, reason: 'the other entry is gone, the source is re-keyed and settled');
+        expectBoxBackFlagged(x);
+      });
+
+      test('the copy of a marked source stops being written (a crash at the tmp file): the tmp is marked, and the restart settles without a merge', () async {
+        final x = await markedThenMoved();
+        deletedInB(x);
+        final again = restart();
+        again.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'tmp-written') throw const FileSystemException('the process ends');
+        };
+        await again.load();
+        final tmps = recFiles().where((p) => p.endsWith('.tmp')).toList();
+        expect(tmps, hasLength(1));
+        expect(File(tmps.single).readAsStringSync(), contains('"landed"'), reason: 'a complete tmp is never unmarked');
+        expect(recFiles().where((p) => p.endsWith('.entry')), hasLength(1), reason: 'the source stays');
+        quit(again);
+        final third = restart();
+        await third.load();
+        await third.recoverNowForTest();
+        expect(recFiles().where((p) => p.endsWith('.entry') || p.endsWith('.tmp')), isEmpty);
+        expect(publishes, 0);
+        expectBoxBackFlagged(x);
+      });
+
+      test('the copy of a marked source does not read back: it is removed, the source stays', () async {
+        final x = await markedThenMoved();
+        deletedInB(x);
+        final src = entryText();
+        final again = restart();
+        again.recoveryStoreForTest!.hook = (p) async {
+          if (p != 'verify') return;
+          for (final f in recFiles().where((f) => f.endsWith('.entry') && File(f).readAsStringSync() != src)) {
+            File(f).deleteSync();
+          }
+        };
+        await again.load();
+        final texts = [for (final p in recFiles().where((p) => p.endsWith('.entry'))) File(p).readAsStringSync()];
+        expect(texts, [src], reason: 'only the marked source is left');
+        expect(publishes, 0);
+      });
+
       test('a copy name that leaves the folder is ignored', () async {
         final (x, _) = await markedEntry({'theirs': null, 'copy': '../x'});
         pageFile(extra, x).writeAsStringSync('{ nope'); // unreadable: the copy name is resolved

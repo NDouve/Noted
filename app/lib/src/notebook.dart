@@ -5501,6 +5501,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           } else {
             // Its own fresh slot, so the pair is the generation and its copy.
             if (_lockProblem() != null) refuse(_recovery == null ? 'no recovery' : recoveryLock!.problem);
+            // The exact copy carries the victim's mark (H), written with the
+            // file itself: no unmarked generation exists at any moment, so a
+            // restart between here and the victim's delete never merges the
+            // landed edits again.
+            final cleared = _clearedMarks.contains(e.gen);
+            final m = cleared ? null : (_markOf(e.gen) ?? e.landed);
             final fresh = await rec.transaction((tx) async {
               final w = await tx.write(
                 folder: toFolder,
@@ -5508,19 +5514,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
                 baseText: e.baseText,
                 time: DateTime.now(),
                 freshSlot: true,
+                landed: m,
               );
-              // The exact copy carries the victim's mark (H): a restart between
-              // here and the victim's delete never merges the landed edits again.
-              final cleared = _clearedMarks.contains(e.gen);
               if (cleared) _clearedMarks.add(w.gen); // a mark that was cleared is not carried back
-              final m = cleared ? null : (_markOf(e.gen) ?? e.landed);
-              if (m != null) {
-                try {
-                  await tx.mark(w, m);
-                } on Object catch (ex) {
-                  debugPrint('Carrying the landed mark to the moved copy failed: $ex');
-                }
-              }
               return w;
             });
             mine.add(_Rekey(p, e, fresh.gen, false));
@@ -13526,6 +13522,61 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           return false;
         }
         _adoptMarks([for (final x in rec.indexEntries) if (x.gen == kept.gen) x]);
+      }
+      await _deleteEntry(rec, e);
+      return true;
+    }
+    // A settle-marked source (0226) never becomes an unmarked generation: an
+    // unmarked copy would merge again and could bring back what was deleted
+    // after the landing (0156).
+    final cleared = _clearedMarks.contains(e.gen);
+    final mark = cleared ? null : (_markOf(e.gen) ?? e.landed);
+    if (mark != null) {
+      // A non-matching entry in the target: nothing is merged into it unmarked.
+      // The source waits where it is and is tried again by the backoff; once
+      // that entry lands or goes, the page is re-keyed as an exact marked copy.
+      if (rec.entriesFor(toFolder, id).isNotEmpty) {
+        if (!_disposed) _backoff.schedule();
+        return false;
+      }
+      if (_unadoptable.contains(e.gen) || _lockProblem() != null) return false;
+      // The copy is written with the mark in the one file write, so no unmarked
+      // generation exists at any moment (a failed rename, a crash, or a write
+      // that lands late all leave a marked file or none).
+      final RecoveryEntry copy;
+      try {
+        copy = await rec.transaction(
+          (tx) => tx.write(
+            folder: toFolder,
+            page: e.page,
+            baseText: e.baseText,
+            time: DateTime.now(),
+            freshSlot: true,
+            landed: mark,
+          ),
+        );
+      } on Object catch (ex) {
+        debugPrint('Writing the marked re-keyed copy failed: $ex');
+        return false;
+      }
+      _adoptMarks([for (final x in rec.indexEntries) if (x.gen == copy.gen) x]);
+      final inMemory = _landedText[e.gen];
+      if (inMemory != null) {
+        // The copy name is a bare name beside the page: it is resolved against
+        // the new folder, as after a restart.
+        final name = inMemory.copyPath?.split(RegExp(r'[\\/]')).last;
+        _landedText[copy.gen] = (
+          out: inMemory.out,
+          theirs: inMemory.theirs,
+          copyPath: name == null ? null : '${copy.folder}${Platform.pathSeparator}$name',
+        );
+      }
+      final ok = await rec.transaction((tx) => tx.verify(copy));
+      if (!ok) {
+        // The copy is marked, so it is harmless; the source stays.
+        _landedText.remove(copy.gen);
+        await _deleteEntry(rec, copy);
+        return false;
       }
       await _deleteEntry(rec, e);
       return true;

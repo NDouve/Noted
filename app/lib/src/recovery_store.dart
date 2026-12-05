@@ -609,7 +609,7 @@ class RecoveryStore {
     }
   }
 
-  static String _encode(String folder, String pageId, String time, String? base, String page) =>
+  static String _encode(String folder, String pageId, String time, String? base, String page, [RecoveryLanded? landed]) =>
       jsonEncode({
         'format': 2,
         'folder': folder,
@@ -617,6 +617,7 @@ class RecoveryStore {
         'time': time,
         'base': base,
         'page': page,
+        if (landed != null) 'landed': landed.toJson(),
       });
 
   static DateTime? _tryTime(Object? raw) => DateTime.tryParse('$raw')?.toUtc();
@@ -697,6 +698,7 @@ class RecoveryStore {
     Set<String>? replaceable,
     bool freshSlot = false,
     Set<String> passOver = const {},
+    RecoveryLanded? landed,
   }) => _serial(
     (tx) => _writeNow(
       folder: folder,
@@ -706,6 +708,7 @@ class RecoveryStore {
       replaceable: replaceable,
       freshSlot: freshSlot,
       passOver: passOver,
+      landed: landed,
       tx: tx,
     ),
   );
@@ -718,6 +721,7 @@ class RecoveryStore {
     Set<String>? replaceable,
     bool freshSlot = false,
     Set<String> passOver = const {},
+    RecoveryLanded? landed,
     RecoveryTx? tx,
   }) async {
     await hook?.call('write');
@@ -761,7 +765,7 @@ class RecoveryStore {
     final text = writePage(page);
     await _atomic(
       target,
-      _encode(stored, page.id, time.toUtc().toIso8601String(), baseText, text),
+      _encode(stored, page.id, time.toUtc().toIso8601String(), baseText, text, landed),
       checkSlot: true,
       selectedGen: selectedGen,
       tx: tx,
@@ -776,6 +780,7 @@ class RecoveryStore {
       page,
       _stemOf(target.path),
       directory,
+      landed,
     );
     // The generation this one replaced is retired, and so is its old-form twin.
     if (replacedGen != null) _retireTwin(replacedGen);
@@ -1863,6 +1868,7 @@ class RecoveryTx {
     Set<String>? replaceable,
     bool freshSlot = false,
     Set<String> passOver = const {},
+    RecoveryLanded? landed,
   }) => store._writeNow(
     folder: folder,
     page: page,
@@ -1871,6 +1877,7 @@ class RecoveryTx {
     replaceable: replaceable,
     freshSlot: freshSlot,
     passOver: passOver,
+    landed: landed,
     tx: this,
   );
 
