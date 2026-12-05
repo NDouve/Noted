@@ -505,6 +505,15 @@ final class ClosedAccess {
       if (next == null) return attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
       if (next is AiLinkCode) return _Refusal(next, page);
       if (expired) return _Refusal(AiLinkCode.busy, page);
+      // The saved codes are read once more after the page read and the
+      // splice, the last wait before the replace: a store that changed under
+      // the hold (a synced copy) is honoured. Noted itself can't change it
+      // while the hold is kept.
+      final last = await _check(token, op);
+      if (last.error != null) return ClosedWriteResult.response(last.error!);
+      final lastDenied = _denied(last.code!, last.view!, boxId, mode, page);
+      if (lastDenied != null) return _Refusal(lastDenied.code, page, lastDenied.message);
+      if (expired) return _Refusal(AiLinkCode.busy, page);
       if (beforeReplace != null) await beforeReplace!(attempt);
       switch (await writer.replacePage(
         page.path!,

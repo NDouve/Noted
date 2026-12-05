@@ -316,6 +316,39 @@ void main() {
     });
   });
 
+  group('the saved codes after the page was read', () {
+    // The store changes (a synced copy) after the first re-check and the page
+    // read, before the replace: refused, the page file is not touched.
+    test('a Writer permission withdrawn there refuses the write', () async {
+      writeStore(data, [writer()], allowClosed());
+      final path = aiOpenPath();
+      final before = File(path).readAsBytesSync();
+      var reachedReplace = false;
+      final out = await append(
+        toolbox(
+          beforeRead: (_) async => writeStore(data, [writer()], const {}),
+          beforeReplace: (_) async => reachedReplace = true,
+        ),
+      );
+      expect(reachedReplace, isFalse);
+      expect(out.isError, isTrue);
+      expect(File(path).readAsBytesSync(), before);
+      expectNoStrays(path);
+    });
+
+    test('a code revoked there refuses the write', () async {
+      writeStore(data, [writer()], allowClosed());
+      final path = aiOpenPath();
+      final before = File(path).readAsBytesSync();
+      final out = await append(
+        toolbox(beforeRead: (_) async => writeStore(data, const [], const {})),
+      );
+      expect(out.isError, isTrue);
+      expect(File(path).readAsBytesSync(), before);
+      expectNoStrays(path);
+    });
+  });
+
   group('the gate', () {
     test('5. a probe paused in the gate does not let go of a write\'s hold', () async {
       writeStore(data, [writer()], allowClosed());
