@@ -34,7 +34,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0003 — Canvas implementation
 - **Date:** 2026-10-24
-- **Status:** Active; extended by 0083 (zoom anchoring)
+- **Status:** Active; extended by 0083 (zoom anchoring); zoom limits amended by 0224 (Fit all)
 - **Decision:** A custom canvas built on Flutter's `InteractiveViewer`:
   - Zoom and pan, with panning bounded to the content plus padding.
   - A "Fit all" control.
@@ -1048,7 +1048,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0083 — Zoom anchored to the pointer
 - **Date:** 2026-10-26
-- **Status:** Active (extends 0003)
+- **Status:** Active (extends 0003); "Limits" amended by 0224
 - **Decision:**
   - **Anchor:** Ctrl+mouse wheel and touchpad pinch keep the canvas point under the pointer (for a pinch, under the fingers' current centre) in place after every zoom step.
     - Each step is computed from the current view and the current pointer position.
@@ -1497,7 +1497,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0106 — The AI write path
 - **Date:** 2026-10-31
-- **Status:** Active, amended by 0110 (ai-link/2, codes instead of tokens, MCP tools 0.3.0) and 0124 (closed-page writes reread and merge); implements invariant 4 as worded in 0103; extends 0101; "Applying" amended by 0195 (a turn per box)
+- **Status:** Active, amended by 0110 (ai-link/2, codes instead of tokens, MCP tools 0.3.0) and 0124 (closed-page writes reread and merge); implements invariant 4 as worded in 0103; extends 0101; "Applying" amended by 0195 (a turn per box); "Local link" amended by 0225 (ai-link/3)
 - **Decision:**
   - **Local link:** while it runs, the app listens on loopback TCP (`127.0.0.1`, a port chosen by the system) and writes `ai-link.json` (`{"format":1,"port","pid","nonce"}`) in its data folder (`%APPDATA%\Noted`), removed on a clean exit. A client connects to loopback only and reads the greeting line `{"noted":"ai-link/1","nonce":…}`; it sends nothing unless the nonce matches the file. One request per connection, as one JSON line of at most 1 MiB: `{"noted":"ai-link/1","op":"write_box","token":…,"box":…,"mode":"replace"|"append","content":…}`. The app answers with one line, `{"ok":true,"page":…,"box":…}` or `{"ok":false,"code":…,"message":…}`, and closes the connection. Reads time out after 5 s, and at most 8 connections are open at once.
   - **Acceptance:** a write is accepted only if all of these hold, otherwise it gets the code in brackets:
@@ -1530,7 +1530,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0108 — Per-box AI codes and their safeguards
 - **Date:** 2026-11-01
-- **Status:** Active, amended by 0115 (approval per code, not per session) and 0117 (Writer permissions, closed-app writes) and 0123 (revoked codes keep their history) (approved by the maintainer; supersedes 0105 and the owner and *Connected AI* parts of 0104)
+- **Status:** Active, amended by 0115 (approval per code, not per session) and 0117 (Writer permissions, closed-app writes) and 0123 (revoked codes keep their history) (approved by the maintainer; supersedes 0105 and the owner and *Connected AI* parts of 0104); approval wording amended by 0225
 - **Decision:**
   - **Rules live in the AI box.** Page and binder settings never govern what happens inside an AI box. An AI box is reachable through its own codes whatever its page's AI access (0109).
   - **Connecting:** in an AI box, *Connect a chat* → *Writer* or *Reader* → a label the user types (for example "Feedback – work chat") and an optional expiry (none, 1, 7 or 30 days). Noted shows the code once, titled "Code for <label>", with *Copy*; the dialog can't be dismissed by accident while the code shows, nor while it is being issued.
@@ -1570,7 +1570,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0110 — How code checks work: ai-link/2 and MCP server 0.3.0
 - **Date:** 2026-11-01
-- **Status:** Active, amended by 0116 (closed-app reads, the running lock, the server log) and 0117 (closed-app writes) and 0122 (merge_requests and propose_merge) and 0133 (registering a copy) (approved by the maintainer; amends 0101 and 0106; implements invariant 4 for codes); "Order of checks" amended by 0195
+- **Status:** Active, amended by 0116 (closed-app reads, the running lock, the server log) and 0117 (closed-app writes) and 0122 (merge_requests and propose_merge) and 0133 (registering a copy) (approved by the maintainer; amends 0101 and 0106; implements invariant 4 for codes); "Order of checks" amended by 0195; "Link protocol" amended by 0225 (ai-link/3)
 - **Decision:**
   - **Open pages** are read by `noted_mcp` from saved files, as before; this works with Noted closed.
   - **Anything that needs a code** (box reads and writes, Privileged pages) goes through the running app over the link, so the app checks the code, its expiry, its role and target, and the session's approval, and logs the request. With Noted closed, code-based access fails with "This needs Noted running: codes are checked by the app. Open Noted and try again."
@@ -1636,7 +1636,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0115 — Approval per code
 - **Date:** 2026-11-01
-- **Status:** Active (approved by the maintainer; amends 0108, replacing approval per MCP session)
+- **Status:** Active (approved by the maintainer; amends 0108, replacing approval per MCP session); the question's wording amended by 0225
 - **Decision:**
   - A code is approved the first time it is used: Noted asks "<app> wants to read and write <label>. Allow?" (*read* for a Reader). The answer is stored on the code (`"approved"` in `ai-access.json`); after that the code needs no question until it is revoked or expires. Per-session approval is gone; an old `"sessions"` value is kept in the file as written and unused.
   - One question per code at a time, with the queue, limits, 30 s pause after a Deny and 50 s request deadline of 0108 and 0110.
@@ -1647,7 +1647,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0116 — Reading while Noted is closed, and the server's access log
 - **Date:** 2026-11-01
-- **Status:** Active (approved by the maintainer; amends 0110); amended by 0144
+- **Status:** Active (approved by the maintainer; amends 0110); amended by 0144 and 0225 (ai-link/3)
 - **Decision:**
   - **Is Noted running?** The app holds an exclusive OS lock on `noted-running.lock` in its data folder for its whole life (opened without truncating; a few quick retries at start, then every 3 s, with a banner "Noted can't tell AI tools it's running…" while it isn't held). `noted_mcp` treats Noted as running if that lock is held, or if `ai-link.json`'s port answers the nonce greeting. Only when neither holds is Noted closed. When Noted is running but its link doesn't answer, the server answers "Noted is running but didn't answer; try again." and never falls back to the closed path.
   - **Closed-app reads:** `noted_mcp` verifies Reader and Writer codes itself against the saved `ai-access.json`: SHA-256 of the key in constant time, expiry, approval, role and target. It computes the same grants as the app (0110) from saved files: Privileged pages a page or binder code covers (one tree over all standalone folders, one per binder), minus Guarded and tightened pages and locked or unreadable binders; a box code reads that box only, with no page information. A missing store answers the "Open Noted" message; a damaged one "Noted can't read its codes. Open Noted to fix it."
@@ -1923,7 +1923,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0137 — Failed saves never lose edits; opening a same-id file in a joined folder; links when the note changes under the dialog
 - **Date:** 2026-11-05
-- **Status:** Active (the failed-save behaviour decided by the maintainer and built from the reviewed R-1 v5 design; the merge with one locally fixed pre-merge finding under the maintainer's merge rule; the rest decided by the PM and awaiting the maintainer's confirmation; amends 0070, 0130 and 0136); same-id file naming amended by 0171; a refused save's entry base amended by 0207; opening a same-id file during a delete hold amended by 0216; same-id ranking amended by 0223
+- **Status:** Active (the failed-save behaviour decided by the maintainer and built from the reviewed R-1 v5 design; the merge with one locally fixed pre-merge finding under the maintainer's merge rule; the rest decided by the PM and awaiting the maintainer's confirmation; amends 0070, 0130 and 0136); same-id file naming amended by 0171; a refused save's entry base amended by 0207; opening a same-id file during a delete hold amended by 0216; same-id ranking amended by 0223; "Quit-time trade-off" amended by 0226
 - **Decision:**
   - **One process owns recovery (amends 0070).** At startup Noted takes an exclusive lock on `recovery.lock` beside the recovery folder and holds it for the life of the process. A second process shows "Noted is already open." and quits. If the lock can't be taken for another reason, Noted runs, but every recovery write and replay is refused with the cause shown, and the lock is tried again on Retry.
   - **A failed save stays on screen (amends 0070).** When a save of the open page fails while its folder exists, the page keeps its edits and shows a bar with Retry, Save a copy elsewhere… and Discard changes. Retries back off from 2 s to 30 s. Each failure keeps the edits as the page's own recovery generation. If recovery fails too, a persistent warning names the cause, offers Save a copy elsewhere, Copy page text and Retry, and stays until a save or a recovery write succeeds.
@@ -2005,7 +2005,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0142 — Mobile folders are stored relative to the documents folder; recovery entries are re-keyed without dropping any
 - **Date:** 2026-11-05
-- **Status:** Active (the mobile-only format change approved by the maintainer as stage 1 of the OneDrive sync design; built from the reviewed design `2026-11-05-05-mobile-relative-paths`; the details below decided by the PM; amends 0124 and 0130 for mobile recovery)
+- **Status:** Active (the mobile-only format change approved by the maintainer as stage 1 of the OneDrive sync design; built from the reviewed design `2026-11-05-05-mobile-relative-paths`; the details below decided by the PM; amends 0124 and 0130 for mobile recovery); "Re-keying" amended by 0226 (the landed mark)
 - **Decision:**
   - **Stored form.** On phones and tablets a folder inside the app's documents folder is stored as `@documents/<relative path>` in `binders.json` (`binders`, `standaloneFolders`, `binderIds` keys), `settings.json` (`defaultPageFolder`, `defaultBinderFolder`) and the `folder` of recovery entries (`docs/file-format.md` §9). Folders outside it stay absolute. `format` stays 1. Old absolute values are converted when read and written in the new form at the next ordinary save, not at launch.
   - **Old containers.** An absolute path under an earlier app container (the documents path differs in one folder name, the last folder name is the same, `Noted` follows, and the old path no longer exists; a leading `/private` is ignored) is read as the same path in the current container. Other paths stay as written and show unavailable. Android's `/data/data` and `/data/user/0` forms are not matched; Android paths are assumed stable across reinstalls (unverified).
@@ -2037,7 +2037,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0144 — A closed-app MCP write holds Noted's running lock until it publishes; Noted owns the lock before its link or any page
 - **Date:** 2026-11-06
-- **Status:** Active (finding accepted and the reading of "running" decided by the maintainer's PM chat; built from the reviewed design `2026-11-06-01-mcp-closed-start`; details decided by the build team; amends 0116 and 0117)
+- **Status:** Active (finding accepted and the reading of "running" decided by the maintainer's PM chat; built from the reviewed design `2026-11-06-01-mcp-closed-start`; details decided by the build team; amends 0116 and 0117); what "its link answers" means amended by 0225
 - **Decision:**
   - **Running** means Noted holds `noted-running.lock`, or its link answers. A missing lock file refuses a closed write ("Open Noted once, then try again.").
   - **The server holds the lock across the write.** A closed write takes the shared lock just before reading the page and releases it after publishing or giving up. One process-wide gate owns every open, lock and close of the file, so a read tool's probe can't drop a write's hold. The app's exclusive lock and the shared lock exclude each other.
@@ -2200,7 +2200,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0156 — Recovered edits overwritten right after landing become a version conflict
 - **Date:** 2026-11-09
-- **Status:** Active (decided by the maintainer; details decided by the build team from the reviewed note `2026-11-09-01-landed-conflict`; supersedes 0130 "Replay"'s sentences from "Once replay's write has landed…" to "…removes its binder or folder", except for a file that can't be read); "Limits"' landed-text sentence amended by 0158; page-justified retirement amended by 0210
+- **Status:** Active (decided by the maintainer; details decided by the build team from the reviewed note `2026-11-09-01-landed-conflict`; supersedes 0130 "Replay"'s sentences from "Once replay's write has landed…" to "…removes its binder or folder", except for a file that can't be read); "Limits"' landed-text sentence amended by 0158; page-justified retirement amended by 0210; "Limits" amended by 0226 (the landed mark)
 - **Decision:**
   - **Settle, don't retire.** After replay's write lands, the page is read back. A recovery entry is deleted only once a read shows every edit it holds is in the file or recorded there as a conflict, or its page is in a published copy.
   - **What is put back.**
@@ -2235,7 +2235,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0158 — Landed text belongs to one recovery generation
 - **Date:** 2026-11-09
-- **Status:** Active (the Codex finding and its fix decided by the maintainer's PM chat; details decided by the build team from the reviewed note `2026-11-09-02-rekey-landed`; amends 0156 "Limits")
+- **Status:** Active (the Codex finding and its fix decided by the maintainer's PM chat; details decided by the build team from the reviewed note `2026-11-09-02-rekey-landed`; amends 0156 "Limits"); "Limits" amended by 0226
 - **Decision:**
   - The settle-without-merging state that 0156 keeps for a landed, unsettled entry moves to another generation only when that generation holds exactly the same page and base: a re-keyed copy written to a fresh slot.
   - A generation that combines entries starts without it and merges again: a move into a location that already holds an entry for the page, or a closed writer folding entries together.
@@ -2933,7 +2933,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0210 — A delete justified by another copy re-checks that copy, and an uncertain copy is kept
 - **Date:** 2026-12-02
-- **Status:** Active (the build team (PM), run 2026-12-01-02, task 4, B2–B5); amends 0130, 0131, 0156 and 0172; recovery entries across reopenings amended by 0214
+- **Status:** Active (the build team (PM), run 2026-12-01-02, task 4, B2–B5); amends 0130, 0131, 0156 and 0172; recovery entries across reopenings amended by 0214; "Limits" amended by 0226
 - **Decision:**
   - **Checked deletes** end with a full read of the file being deleted, synchronously before the unlink, so a same-length rewrite with its time put back is kept. This narrows, and does not close, the gap with another process.
   - **Sync move keep:** the keep is deleted only while the new path, the old path, a restored or `-recovered-` copy, or the base blob still holds the snapshot. With no holder the move is cleared and the keep is retained and reported; the sweep keeps every complete keep. A keep set aside under its aside name keeps the move pending.
@@ -2967,7 +2967,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0214 — A superseded recovery entry follows its page across reopenings while the file holds what was published
 - **Date:** 2026-12-02
-- **Status:** Active (the build team (PM), run 2026-12-02-01, task 2); amends 0210 ("Recovery entries")
+- **Status:** Active (the build team (PM), run 2026-12-02-01, task 2); amends 0210 ("Recovery entries"); "Limits" amended by 0226
 - **Decision:**
   - A recovery entry whose retirement was refused after its save landed (superseded, 0210) stays superseded when its page is left and opened again, as long as the page opens from the exact text that save published; later saves that land and read back as written then carry the mark, so a box deleted after reopening stays deleted.
   - Any other text, whether the page is opened from it or an open page takes it in from outside (a moved, changed, put-back or retitled box or header), drops the mark: the entry is settled under 0156, never retired against that text. A file whose only change is its time keeps the mark.
@@ -3067,6 +3067,49 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** after a restart the listing order decided which file was the page, which differs between NTFS, ext4 and Android, so P could show another file's content (`2026-12-02-codex-design-review-3` R-2).
 - **Alternatives considered:** persisting the session's choice (a format change, the maintainer's); keeping listing order.
 - **Limits:** a file chosen in a session and not named `<id>.canvas` is forgotten at a restart (0137, 0216): P then shows `<id>.canvas`, with the chosen file, holding its edits, listed as a duplicate. The MCP server compares `<id>.canvas` with case on Windows.
+
+
+## 0224 — Fit all fits all content, below the manual zoom minimum
+- **Date:** 2026-12-04
+- **Status:** Active (the build team (PM), run 2026-12-04-02, task 4; the default the maintainer's PM chat chose on 2026-12-04); amends 0003 ("zoom limits") and 0083 ("Limits")
+- **Decision:**
+  - Fit all computes its scale from the content bounds and may go below the manual minimum, down to a floor of 0.5% (about 200 view widths of content).
+  - Manual zoom-out (Ctrl+wheel, Ctrl+-, the toolbar, a pinch) still stops at the manual minimum (10%, or higher where the bounded area fills the view, 0003). From a view below the manual minimum, zooming in works from the current scale; zooming out does nothing. A pinch started there can return to its start scale, never further out.
+  - Showing a box (find, reveal) may also go below the manual minimum for a box too large to show whole at it.
+  - The zoom readout shows one decimal below 1% ("0.5%"), a whole percent otherwise.
+- **Rationale:** content wider than about ten screens could not be fitted, so Fit all did not do what 0003 names (`2026-12-04-codex-area-spec-drift` R-1).
+- **Alternatives considered:** lowering the manual minimum too (zoom-out past 10% is rarely wanted and loses the readable floor); no floor (a scale near zero on a page with a far-away stray box).
+- **Limits:** a page wider than the floor allows is fitted at 0.5% and is not fully in view.
+
+
+## 0225 — The AI link proves the app before any code is sent: `ai-link/3`
+- **Date:** 2026-12-04
+- **Status:** Active (approved by the maintainer on 2026-12-04; details decided by the build team (PM) from the reviewed note `2026-12-04-02-t3-ai-link-handshake`, run 2026-12-04-02, task 3); amends 0106 ("Local link"), 0108 and 0115 (the approval question), 0110 ("Link protocol"), 0116 ("Is Noted running?", "Code") and 0144 (what "its link answers" means)
+- **Decision:**
+  - **File.** `ai-link.json` is `{"format":2,"port","pid","secret"}`: a random 32-byte secret, new at each launch, that is never sent. The app writes it through a temp file and rename and deletes it on exit only while it holds this launch's secret.
+  - **Handshake.** The app greets with the version only (`{"noted":"ai-link/3"}`). The client sends a hello with a fresh random 32-byte challenge; the app answers with the HMAC-SHA256 of the challenge and the port, keyed by the secret. The client compares it in constant time and only then sends the request on the same connection. The client gives greeting and proof one 2 s deadline after connecting; the greeting, hello and proof lines are at most 4 KiB, and the request stays at 1 MiB (0110). The app sends nothing but the greeting until one well-formed hello arrives, and drops a connection that sends a request first, a second hello, or bytes before the proof is written.
+  - **Versions.** A client never sends a code to another version. With a link file that isn't a usable format 2, the server reads the greeting only and sends nothing: another `ai-link/N` greeting tells the AI that Noted and the AI server are different versions; anything else is "not running".
+  - **Second guard (0116).** With the running lock free, Noted counts as running when the link's port greets with another `ai-link/N`, or with `ai-link/3` and a valid proof, or with `ai-link/3` and no usable format-2 secret in the file. The guard only decides that Noted counts as running, so no closed-app read or write happens; it never authenticates a request.
+  - **Approval wording.** The question names the client as unverified: `An app that says it is "<name>" wants to …`; with no name it stays `An AI app wants to …`.
+  - **Code.** `noted_core`'s `ai_link.dart` may use `crypto`'s `Hmac` and `sha256` (besides the code-hash library); the challenge comes from `ids.dart`'s secure random helper. The MCP server holds no key that unlocks data: the link secret only proves the app.
+- **Rationale:** the app greeted every connection with the nonce before any check, so after a crash a process on the port could replay it and receive codes (invariant 4; approved 2026-12-04).
+- **Alternatives considered:** the server proving itself to the app (the app does not hold the codes' secrets); keeping the nonce and binding it to the PID (a PID is reused).
+- **Limits:** any account that can read the data folder can read the secret (on Linux, other local accounts under the default umask). An `ai-link/2` server with an `ai-link/3` app whose running lock isn't held sees Noted as closed. The proof assumes only the app can listen on its port while it runs, so nothing can relay to the live app; on Windows this needs an exclusive bind (`SO_EXCLUSIVEADDRUSE`), verified at Dart 3.13.7; macOS and Linux are not verified.
+
+
+## 0226 — A recovery entry records that it landed, so a restart neither merges it again nor brings back an old twin
+- **Date:** 2026-12-04
+- **Status:** Active (the recovery-format change, a key in the entry, approved by the maintainer on 2026-12-04; details decided by the build team (PM) from the reviewed note `2026-12-04-02-t2-landed-marker`, run 2026-12-04-02, task 2); amends 0137 ("Quit-time trade-off"), 0142 ("Re-keying"), 0156 and 0158 ("Limits"), 0210 and 0214 ("Limits")
+- **Decision:**
+  - **The key.** A recovery entry may hold an optional `landed` key (`format` stays 2): `{"done": true}` (its edits are held elsewhere: delete only, never merge) or a settle mark (`out`, `theirs`, `copy`, `superseded`). The parser reads it leniently; the generation hash and verification ignore it; a new generation of the entry starts without it; a re-key carries it. Entries without the key behave as before. The MCP server never reads or writes it.
+  - **Writing it.** A mark is published over the entry's current bytes with publish-if-unchanged, inside the store's transaction when called from one; a refused or failed write leaves the entry to merge again after a restart, never a deletion. `done` is terminal: no later mark or clear replaces it.
+  - **Settle and superseded marks.** The settle state 0156/0158 keep for a landed entry, and 0214's superseded mark, are written right after they are set and taken back into memory at every listing, before any open, keep or replay. A settle-marked entry stays waiting (preview, never replaced by a keep); a superseded one is not waiting. A mark the app clears is not taken back in the same session; one whose stored page no longer parses keeps the entry waiting and unmerged. A re-key carries the mark. A move carries the settle state only to an exact copy (0158); a combined generation, and a superseded state, start without it. A mark that could not be written is written by a later pass.
+  - **Old twins.** When an entry re-keyed on a phone or tablet is retired while an old-form copy can't be deleted, the new-form entry is marked `done` first, then the old copies are deleted with delete-if-unchanged, and the entry goes last. Keeps never take a `done` entry's slot. A `done` entry is deleted only after a full re-key pass that read every old-form file of its page; while one can't be read it stays. A retirement that keeps its entry fails for a caller that set no guard (Discard reports it).
+  - **Failed deletes.** An entry whose edits a check showed held elsewhere, whose delete then fails, is marked `done` instead of merging again after a restart. The quit notice warns only for a landed entry not marked `done`, and for a superseded entry still on disk.
+- **Rationale:** after a restart a landed or superseded entry was merged again, bringing back boxes deleted since, and an old-form copy left by a failed delete was re-keyed into a new entry and replayed; both needed a persisted record (approved 2026-12-04).
+- **Alternatives considered:** a separate marker file per entry (another file to remove, and a second write to keep in step); keeping the state in memory (the gap stays).
+- **Limits:** a mark not yet written when the app ends leaves that entry to merge again after a restart. The quit notice still warns for a superseded entry whose mark was written. Consumed conflict-copy marks (0183) stay memory-only. A process without the recovery lock that lists during a mark write can miss the entry for that session. A done entry kept for an unreadable old-form file stays until that file reads or is removed.
+
 
 ---
 
