@@ -1794,6 +1794,33 @@ void main() {
       expect(l.entries, hasLength(1));
       expect(files('.tmp'), isEmpty);
     });
+
+    test('mobile: the re-key keeps the origin, and an entry identical but for its origin is not taken for the same generation', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        resetDeviceStorage();
+      });
+      resetDeviceStorage();
+      final docs = Directory('${root.path}/Documents')..createSync(recursive: true);
+      await initDeviceStorage(documents: () async => docs, cache: () async => docs, support: () async => docs);
+      final folder = '${docs.path}/Noted/pages';
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await store().write(folder: folder, page: _page('p1', 'same'), baseText: null, time: t, freshSlot: true, ai: origin);
+      await store().write(folder: folder, page: _page('p1', 'same'), baseText: null, time: t, freshSlot: true);
+      expect(files('.entry'), hasLength(2));
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+
+      final l = await store().list();
+
+      expect(l.problems, isEmpty);
+      expect(l.entries, hasLength(2), reason: 'not merged into one');
+      expect(l.entries.where((e) => e.ai == origin), hasLength(1), reason: 'the re-keyed copy keeps its origin');
+      expect(l.entries.where((e) => e.ai == null), hasLength(1));
+      for (final f in files('.entry')) {
+        expect(File(f).readAsStringSync(), contains('@documents/'), reason: 're-keyed');
+      }
+    });
   });
 }
 

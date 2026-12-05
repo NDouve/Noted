@@ -1645,17 +1645,25 @@ class _Run {
       await prev?.call(point, path);
       if (point != 'recover-published' || !path.endsWith('$id.canvas') || failed) return;
       failed = true;
+      // The page is held from here until the assertion below: a pass of the
+      // notebook's backoff (a clock of its own, 2 s, that a loaded machine
+      // can reach first) would otherwise settle and retire the landed entry
+      // before it is looked at.
+      nb.setBusyForTest(id, true);
       throw const FileSystemException('injected failure while settling');
     };
     try {
       await _entryFor(id, y1);
       await nb.recoverNowForTest();
-      await _until(() => !nb.isBusy(id), 'a background replay of the page to end');
+      await _until(() => failed, 'the entry to land and its settling to fail');
+      await Future<void>.delayed(const Duration(milliseconds: 50)); // the failing pass unwinds
     } finally {
       nb.syncHook = prev;
     }
     expect(failed, isTrue, reason: 'the entry landed and its settling failed');
     expect(nb.recoveryStoreForTest!.indexEntries.any((e) => e.pageId == id), isTrue, reason: 'the landed entry is kept');
+    nb.setBusyForTest(id, false);
+    await _until(() => !nb.isBusy(id), 'a background replay of the page to end');
     // Written after the landing, so the replay above did not merge it into the
     // source (the stale key goes first).
     final text = File(_pathOf(id)).readAsStringSync();

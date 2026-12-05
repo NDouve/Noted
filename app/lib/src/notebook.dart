@@ -342,7 +342,7 @@ class HeldAiWrite {
       'box changed' => 'its box has a sync conflict',
       _ => 'its page was deleted or moved',
     };
-    final what = reason == 'the page was deleted or moved' ? 'Delete it.' : 'Add it to the page, or delete it.';
+    final what = canAdd ? 'Add it to the page, or delete it.' : 'Delete it.';
     return 'Held because $because. $what';
   }
 }
@@ -2185,6 +2185,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (_loc[id] != null && _current?.page.id == id) {
         _disposeCurrent();
         await _openFresh(id);
+      } else {
+        _syncReadOnly(); // the leave froze the editor of a page that is not shown any more
       }
     } else {
       _aiApproved.add(gen);
@@ -2219,7 +2221,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
     _forgetAi(gen);
     _replayProblems.remove(_entryKey(e));
-    if (!_disposed) notifyListeners();
+    if (!_disposed) {
+      notifyListeners();
+      // An entry that waited behind this one is tried again.
+      unawaited(_recoverPending());
+    }
     return true;
   }
 
@@ -2242,7 +2248,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (ai == null || !seen.add('${ai.code}/${ai.box}/${ai.mode}')) continue;
       final c = doc.code(ai.code);
       b.write(
-        '${ai.code}/${ai.box}/${ai.mode}=${c == null ? '-' : '${c.hash}/${c.isRevoked}/${c.expires?.microsecondsSinceEpoch}/${c.canWriteBox}/${c.target.id}'}'
+        '${ai.code}/${ai.box}/${ai.mode}=${c == null ? '-' : '${c.hash}/${c.isRevoked}/${c.expires?.microsecondsSinceEpoch}/${c.isExpired(DateTime.now())}/${c.canWriteBox}/${c.target.id}'}'
         '/${doc.writerPermission(ai.box).name};',
       );
     }
@@ -20803,12 +20809,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (problem != null) throw StateError(problem);
       await rec.transaction((tx) async {
         for (final e in p.entries) {
-          // An AI write is never discarded here: it stays listed, held or
-          // waiting (the user deletes it from its own row).
-          if (e.ai != null) continue;
+          // A held AI write keeps its own row (the user deletes it there);
+          // the pending ones shown here go with the rest, so none can publish
+          // after the discard.
+          if (_isHeldAi(e)) continue;
           await tx.delete(e);
         }
       });
+      for (final e in p.entries) {
+        if (!_isHeldAi(e)) _forgetAi(e.gen);
+      }
     } on Object catch (e) {
       throw NotebookException("Couldn't remove the changes kept for this page: ${e is StateError ? e.message : describeError(e)}", needsAction: true);
     } finally {

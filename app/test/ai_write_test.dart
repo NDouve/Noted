@@ -3286,7 +3286,7 @@ void main() {
       final h = t.nb.heldAiWrites.single;
 
       expect(h.reason, 'box deleted');
-      expect(find.byTooltip('Held because its box was deleted. Add it to the page, or delete it.'), findsOneWidget);
+      expect(find.byTooltip('Held because its box was deleted. Delete it.'), findsOneWidget);
       expect(find.byKey(ValueKey('held-ai-write-add-${h.gen}')), findsNothing);
       expect(find.byKey(ValueKey('held-ai-write-delete-${h.gen}')), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
@@ -3298,9 +3298,9 @@ void main() {
         'withdrawn': ('Held because its code was withdrawn. Add it to the page, or delete it.', true),
         'expired': ('Held because its code expired. Add it to the page, or delete it.', true),
         'not permitted': ('Held because its box no longer allows this change. Add it to the page, or delete it.', true),
-        'box deleted': ('Held because its box was deleted. Add it to the page, or delete it.', false),
-        'type not allowed': ("Held because its box can't be written on this page now. Add it to the page, or delete it.", false),
-        'box changed': ('Held because its box has a sync conflict. Add it to the page, or delete it.', false),
+        'box deleted': ('Held because its box was deleted. Delete it.', false),
+        'type not allowed': ("Held because its box can't be written on this page now. Delete it.", false),
+        'box changed': ('Held because its box has a sync conflict. Delete it.', false),
         'the page was deleted or moved': ('Held because its page was deleted or moved. Delete it.', false),
       };
       sentences.forEach((reason, want) {
@@ -3405,6 +3405,126 @@ void main() {
       expect(t.file.existsSync(), isFalse, reason: 'an AI write never creates a page file');
       expect(reasons(t.nb), ['the page was deleted or moved']);
       expect(entryFiles(), hasLength(1));
+    });
+
+    test('22. Discard kept changes on a preview deletes the pending AI entry shown; nothing is published afterwards', () async {
+      final t = await kept(backoff: const Duration(milliseconds: 20));
+      t.store.failWrites = const FileSystemException('denied');
+      await folderBack(t.nb, t.file, t.bytes);
+      expect(entryFiles(), hasLength(1));
+      expect(t.nb.heldAiWrites, isEmpty, reason: 'the code is valid: pending, not held');
+      await t.nb.createPage();
+      await t.nb.open(t.a);
+      expect(t.nb.trouble.kind, TroubleKind.preview);
+      await t.nb.retrySave(); // starts the backoff, which ends in the unlandable preview
+      await until(() => t.nb.trouble.canDiscardKept, what: 'Discard kept changes');
+      t.nb.questioner = (q, title) async => true;
+
+      await t.nb.discardKept();
+
+      expect(entryFiles(), isEmpty, reason: 'the discarded AI write is gone');
+      t.store.failWrites = null;
+      await t.nb.recoverNowForTest();
+      expect(textIn(t.file.readAsBytesSync()), 'old', reason: 'nothing is published');
+      await until(() => t.nb.trouble.kind != TroubleKind.preview, what: 'the page to reopen');
+      expect(await opensEditable(t.nb, t.a), isTrue);
+    });
+
+    test('23. deleting a held entry retries one that waited behind it', () async {
+      final t = await kept();
+      final held = entryFiles().single;
+      final json = jsonDecode(held.readAsStringSync()) as Map<String, dynamic>;
+      final ai = json['ai'] as Map<String, dynamic>;
+      final origin = RecoveryAiOrigin.fromJson(ai)!;
+      ai['code'] = 'gone';
+      held.writeAsStringSync(jsonEncode(json));
+      folder.createSync(recursive: true);
+      await t.nb.addStandaloneFolder(folder.path);
+      await RecoveryStore(recDir()).write(
+        folder: folder.path,
+        page: readPage(json['page'] as String),
+        baseText: json['base'] as String?,
+        time: DateTime.now(),
+        ai: origin,
+      );
+      await t.nb.recoverNowForTest();
+      final waiting = entryFiles().where((f) => f.path != held.path).single;
+      expect(jsonDecode(waiting.readAsStringSync())['folder'], folder.path, reason: 'it waits behind the held entry');
+      t.nb.questioner = (q, title) async => true;
+
+      expect(await t.nb.deleteHeldAiWrite(t.nb.heldAiWrites.single.gen), isTrue);
+
+      await until(
+        () => entryFiles().length == 1 && jsonDecode(entryFiles().single.readAsStringSync())['folder'] != folder.path,
+        what: 'the waiting entry to be re-keyed',
+      );
+    });
+
+    test('24. an approved entry re-keyed through _twoKeys lands (the approval is carried)', () async {
+      final t = await kept();
+      await service.revoke(t.codeId);
+      await folderBack(t.nb, t.file, t.bytes);
+      await t.nb.recoverNowForTest();
+      final b = await t.nb.addBinder(folder.path);
+      final base = readPage(utf8.decode(t.bytes));
+      final out = await t.nb.keepClosedForTest(base.withMeta(base.meta.withTitle('mine')), base, folder.path);
+      expect(out.kind, KeepKind.kept, reason: out.why);
+      await t.nb.moveToLocation(t.a, binderPath: b.path);
+      expect(entryFiles(), hasLength(2), reason: 'the AI entry waits in place behind the user entry');
+      await t.nb.addHeldAiWrite(t.nb.heldAiWrites.single.gen);
+
+      for (var i = 0; i < 6 && entryFiles().isNotEmpty; i++) {
+        await t.nb.recoverNowForTest();
+      }
+
+      expect(entryFiles(), isEmpty);
+      expect(textIn(File('${folder.path}/${t.a}.canvas').readAsBytesSync()), 'new', reason: 'the approved write landed');
+    });
+
+    test('25. a code that expires makes the next notification start a pass', () async {
+      final t = await kept();
+      await service.setExpires(t.codeId, DateTime.now().add(const Duration(milliseconds: 300)));
+      t.nb.aiPassesForTest = 0;
+      service.changed();
+      expect(t.nb.aiPassesForTest, 0);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+
+      service.changed();
+
+      expect(t.nb.aiPassesForTest, 1, reason: 'the answer changed with the clock');
+      expect(reasons(t.nb), ['expired']);
+    });
+
+    test('26. Add to the page whose page is gone while it leaves: no editor stays frozen', () async {
+      final t = await kept();
+      await service.revoke(t.codeId);
+      await folderBack(t.nb, t.file, t.bytes);
+      expect(await opensEditable(t.nb, t.a), isTrue);
+      final h = t.nb.heldAiWrites.single;
+      t.nb.current!.insertBox(box('bz', text: 'mine'));
+      // The page is no longer open when the leave ends.
+      t.store.beforeWrite = () => unawaited(t.nb.createPage().then((_) {}));
+      await t.nb.addHeldAiWrite(h.gen);
+      final c = t.nb.current;
+      expect(c == null || !c.readOnly || t.nb.trouble.kind == TroubleKind.preview, isTrue, reason: 'the shown editor is not left frozen');
+    });
+
+    test('27. a pending (not held) AI entry is no foreign entry for the open page: its edit is kept in recovery', () async {
+      final t = await kept();
+      await service.setWriterPermission('ba', AiWriterPermission.append); // the mode of the entry is not permitted: held
+      await folderBack(t.nb, t.file, t.bytes);
+      expect(await opensEditable(t.nb, t.a), isTrue);
+      expect(reasons(t.nb), ['not permitted']);
+      t.store.failWrites = const FileSystemException('denied');
+      await service.setWriterPermission('ba', AiWriterPermission.full); // pending again, while the page is open
+      expect(t.nb.heldAiWrites, isEmpty);
+      t.nb.current!.insertBox(box('bz', text: 'mine'));
+
+      await t.nb.flush();
+
+      expect(t.nb.trouble.kind, TroubleKind.failing, reason: 'the edit is in recovery, not refused');
+      expect(entryFiles(), hasLength(2), reason: 'the AI entry and the kept edit');
+      t.store.failWrites = null;
     });
 
     test('15. an entry without the ai key replays as before, whatever the codes say', () async {

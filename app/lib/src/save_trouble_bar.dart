@@ -230,8 +230,7 @@ Future<bool> showTroubleQuestion(
     ),
     UserQuestion.deleteKeptAndHeldAiWrite => (
       'Delete this page?',
-      'This page has changes that couldn\'t be saved, and the AI write held back for "$title" '
-          'will be deleted with it.',
+      'This page has changes that couldn\'t be saved and an AI write held back. Delete them too?',
       'Delete them too',
     ),
     UserQuestion.discardKept => (
