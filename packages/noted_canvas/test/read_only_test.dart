@@ -97,7 +97,7 @@ void main() {
       c.resolveKeepTheirs(id);
       c.resolveKeepBoth(id);
       c.resolveDelete(id);
-      expect(c.resolveWithData(id, 'x', expectedVersion: 1, expectedOtherVersion: 1), isFalse);
+      expect(c.resolveWithData(id, 'x', source: const MergeSource(mineVersion: 1, mineRev: null, mineData: null, theirsVersion: 1, theirsRev: null, theirsData: null)), isFalse);
       c.beginToolSession();
       expect(c.isInteracting, isFalse);
       // An empty box losing focus is not discarded either.

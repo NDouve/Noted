@@ -5,7 +5,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:noted_canvas/noted_canvas.dart' show AiMergeProposal, PageAiMerge;
+import 'package:noted_canvas/noted_canvas.dart' show AiMergeProposal, MergeSource, PageAiMerge;
 import 'package:noted_core/noted_core.dart';
 
 import 'ai_access_service.dart';
@@ -60,10 +60,10 @@ abstract interface class AiMergeHost {
 }
 
 class _Version {
-  _Version(this.json, this.link, this.dataVersion);
+  _Version(this.json, this.link, this.box);
 
-  /// The data version the box was saved at.
-  final int dataVersion;
+  /// The saved box this version was read from (its identity for the check at acceptance).
+  final BoxRecord box;
 
   /// The box data as stored.
   final Map<String, Object?> json;
@@ -279,7 +279,7 @@ class AiMergeService implements PageAiMerge {
     if (json is! Map<String, Object?> || json['document'] is! Map) return null;
     final markdown = noteToMarkdown(json, markAi: box.typeId == aiBoxTypeId);
     if (utf8.encode(markdown).length > aiMergeMaxVersionBytes) return null;
-    return _Version(json, AiLinkMergeVersion(at: at, device: device), box.dataVersion);
+    return _Version(json, AiLinkMergeVersion(at: at, device: device), box);
   }
 
   // The AI's side (through the link) -----------------------------------------
@@ -446,8 +446,7 @@ class AiMergeService implements PageAiMerge {
       markdown: markdown,
       data: data,
       dataVersion: r.codec.dataVersion,
-      mineVersion: r.mine.dataVersion,
-      theirsVersion: r.theirs.dataVersion,
+      source: MergeSource.of(r.mine.box, r.theirs.box),
       by: by,
     );
   }

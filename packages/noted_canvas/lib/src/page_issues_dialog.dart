@@ -249,17 +249,14 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     final ok = _c.resolveWithData(
       issue.boxId,
       p.data,
-      expectedVersion: p.mineVersion,
-      expectedOtherVersion: p.theirsVersion,
+      source: p.source,
       conflict: issue.conflict,
     );
     if (!ok) {
-      final changed = !_c.canResolveWith(
-        issue.boxId,
-        expectedVersion: p.mineVersion,
-        expectedOtherVersion: p.theirsVersion,
-        conflict: issue.conflict,
-      );
+      // The box or the record changed (a version, revision or content), as
+      // against this device no longer running the box (module off, type
+      // disallowed): that keeps the generic message.
+      final changed = !_c.sourceUnchanged(issue.boxId, source: p.source, conflict: issue.conflict);
       setState(() {
         _ai = _AiPhase.failed;
         _proposal = null;
@@ -286,7 +283,12 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
         if (!mounted) return;
         // A proposal on show for this same box whose issue changed under it
         // (another device wrote it): say so, rather than just dropping it.
-        final changed = _ai == _AiPhase.proposal && _aiFor?.boxId == issue.boxId;
+        final p = _proposal;
+        final changed =
+            p != null &&
+            _ai == _AiPhase.proposal &&
+            _aiFor?.boxId == issue.boxId &&
+            !_c.sourceUnchanged(issue.boxId, source: p.source, conflict: _aiFor?.conflict);
         setState(() {
           _cancelAi();
           if (changed) {
@@ -438,7 +440,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
                     'edited here. Keep it, or delete it too.'
               : unreadable
               ? 'This box was changed on both sides, and this device can’t open '
-                    'this kind of box. The versions below are the saved previews. '
+                    'this box. The versions below are the saved previews. '
                     'Choose one, or keep both.'
               : 'This box was changed on both sides. Choose a version, or keep both.',
         ),
