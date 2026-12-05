@@ -20075,7 +20075,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           debugPrint('Page ${p.id} is busy (${e.reason.name}): it stays read-only until its file can be read.');
           final st = _storeOf(p.loc);
           final path = st.pathFor(p.id);
-          final back = (published == null ? null : _tryRead(published)) ?? shown;
+          // Only a published text that reads as this page; anything else, the
+          // page the preview showed.
+          NotedPage? fromPublished;
+          try {
+            if (published != null) fromPublished = readPage(published);
+          } on Object {
+            fromPublished = null;
+          }
+          final back = fromPublished != null && fromPublished.id == p.id ? fromPublished : shown;
           _installEditable(p.id, p.loc, st, back == shown ? writePage(shown) : published!, back);
           await _blockOpen(p.loc, _key(path), dataless ? _downloadingWhy : "it couldn't be read", p.id);
           final ask = askDownload;
