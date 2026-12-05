@@ -247,8 +247,12 @@ class PendingReconcile {
 // published (null when nobody asked and the feed wasn't live), and whether
 // nothing was written because the page's file is at another path.
 class _WriteOutcome {
-  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp, this.held = false});
+  const _WriteOutcome({required this.landed, this.identity, this.pathMoved = false, this.stamp, this.held = false, this.denied});
   final bool landed;
+  // Nothing was written: the caller's authorization (an AI write's code and
+  // Writer permission) no longer held at the moment of replacing; this is the
+  // answer to refuse with.
+  final AiLinkCode? denied;
   final ContentIdentity? identity;
   final bool pathMoved;
   // Nothing was written: a delete began to hold the page while the write waited
@@ -11505,7 +11509,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       try {
         // Over exactly the file that was read and merged, checked at the
         // moment of replacing (0128); a file that changed since is merged again.
-        if (!await _writeIfUnchanged(loc, toSave, again.text)) continue;
+        // The rules are asked again right before the replace, after the folder
+        // lock and the temporary file were awaited: the code or the Writer
+        // permission may have been withdrawn while this waited.
+        final w = await _writeIfUnchangedFull(loc, toSave, again.text, authorize: () => check(toSave));
+        if (w.denied != null) throw _SaveRefused(AiLinkResponse.error(w.denied!));
+        if (!w.landed) continue;
       } on FolderUnavailableException {
         throw _SaveRefused(await _keptAnswer(loc, st, toSave, recoveryBase));
       } on NotebookException {
@@ -14872,6 +14881,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // write check were awaited, a hold that began while this waited writes
   // nothing ([_WriteOutcome.held]) unless the path is one the delete leaves the
   // id to.
+  //
+  // [authorize] (an AI write's rules) is asked inside the lock job after the
+  // write check, and again synchronously right before the replace: non-null
+  // writes nothing ([_WriteOutcome.denied]).
   Future<_WriteOutcome> _writeIfUnchangedFull(
     String loc,
     NotedPage page,
@@ -14880,6 +14893,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     String? onlyAtPath,
     String? atPath,
     String? holdFor,
+    AiLinkCode? Function()? authorize,
   }) async {
     assert(atPath == null || expectedText != null, 'a write at a path is over the text read there');
     _assertWritable(loc);
@@ -14887,11 +14901,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final published = wantIdentity || _feedLive ? identityOfForTest(utf8.encode(writePage(page))) : null;
     var pathMoved = false;
     var held = false;
+    AiLinkCode? denied;
     String? publishedAt;
     FileStamp? pubStamp;
     // The check is made inside the lock, right before the replace.
     final result = await _underFolderLock(st, () async {
       await _assertCanWrite(loc);
+      if (authorize != null && (denied = authorize()) != null) return null;
       final path = atPath ?? st.pathFor(page.id);
       if (holdFor != null && _deleteHolds(holdFor) && !_heldPath(holdFor, path)) {
         held = true;
@@ -14903,7 +14919,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       }
       // The last check, synchronous right before the publish: a delete holds the
       // page without the folder lock, so it can begin while the temp file is written.
-      final bool Function()? stillAllowed = holdFor == null ? null : () => !(_deleteHolds(holdFor) && !_heldPath(holdFor, path));
+      final bool Function()? stillAllowed = holdFor == null && authorize == null
+          ? null
+          : () {
+              if (authorize != null && (denied = authorize()) != null) return false;
+              return holdFor == null || !(_deleteHolds(holdFor) && !_heldPath(holdFor, path));
+            };
       final r = atPath != null
           ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed)
           : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed);
@@ -14915,6 +14936,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       }
       return r;
     });
+    if (denied != null) return _WriteOutcome(landed: false, denied: denied);
     if (held || (result?.refused ?? false)) return const _WriteOutcome(landed: false, held: true);
     if (pathMoved) return const _WriteOutcome(landed: false, pathMoved: true);
     if (!result!.replaced) return const _WriteOutcome(landed: false);

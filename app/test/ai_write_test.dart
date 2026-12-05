@@ -101,6 +101,10 @@ class _SyncingStore extends PageStore {
 
   void Function()? beforeWrite;
 
+  /// Awaited once inside the folder lock, after the write check and before the
+  /// replace starts: the wait of a slow temporary-file write.
+  Future<void> Function()? pauseBeforeWrite;
+
   @override
   Future<ReplaceResult> saveIfUnchanged(
     NotedPage page,
@@ -113,10 +117,13 @@ class _SyncingStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
-  }) {
+  }) async {
     final f = beforeWrite;
     beforeWrite = null;
     f?.call();
+    final p = pauseBeforeWrite;
+    pauseBeforeWrite = null;
+    if (p != null) await p();
     return super.saveIfUnchanged(
       page,
       expectedText,
@@ -128,6 +135,7 @@ class _SyncingStore extends PageStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      stillAllowed: stillAllowed,
     );
   }
 }
@@ -1411,6 +1419,61 @@ void main() {
       String text(String id) => ((saved.node(id)! as BoxRecord).data!.decode()! as Map)['text']! as String;
       expect(text('ba'), 'ai');
       expect(text('bx'), 'sync');
+    });
+
+    // 0117, 0124: the code or the Writer permission withdrawn after the gate,
+    // while the write waits inside the folder lock, is checked again right
+    // before the replace.
+    group('authority withdrawn while the write waits for the replace', () {
+      Future<void> run(
+        String name,
+        AiLinkMode mode,
+        Future<void> Function(String codeId) withdraw,
+        AiLinkCode expected, {
+        AiWriterPermission permission = AiWriterPermission.full,
+      }) async {
+        test(name, () async {
+          final store = _SyncingStore(pages);
+          final nb = make(store: store);
+          await nb.load();
+          final a = nb.currentId!;
+          nb.current!.insertBox(box('ba', text: 'old'));
+          await nb.flush();
+          final code = await issue('ba');
+          await service.setWriterPermission('ba', permission);
+          await nb.createPage(); // a is closed now
+          final file = File('${pages.path}/$a.canvas');
+          final before = file.readAsBytesSync();
+          var paused = false;
+          store.pauseBeforeWrite = () async {
+            paused = true;
+            await withdraw(stored(code).id);
+          };
+
+          final r = await nb.handleAiLink(req('ba', code, content: 'ai', mode: mode));
+
+          expect(paused, isTrue, reason: 'the write reached the wait');
+          expect(r, isA<AiLinkError>());
+          expect((r as AiLinkError).code, expected);
+          expect(file.readAsBytesSync(), before);
+          expect(Directory(pages.path).listSync().whereType<File>().where((f) => f.path.endsWith('.tmp')), isEmpty);
+        });
+      }
+
+      run('a replace, the code revoked', AiLinkMode.replace, (id) => service.revoke(id), AiLinkCode.badCode);
+      run('an append, the code revoked', AiLinkMode.append, (id) => service.revoke(id), AiLinkCode.badCode, permission: AiWriterPermission.append);
+      run(
+        'a replace, the permission cut to Append only',
+        AiLinkMode.replace,
+        (_) => service.setWriterPermission('ba', AiWriterPermission.append),
+        AiLinkCode.notPermitted,
+      );
+      run(
+        'a replace, the code expired',
+        AiLinkMode.replace,
+        (id) => service.setExpires(id, DateTime.now().subtract(const Duration(minutes: 1))),
+        AiLinkCode.expired,
+      );
     });
 
     group('a closed page whose file changes while the write is made', () {
