@@ -58,6 +58,7 @@ const Map<String, _Allowed> _allowed = {
   // This key is _markNow's `f.readAsBytes()`: the scan doesn't name a declaration
   // whose return type is a record, so the call is keyed by the declaration
   // before it, _envOfBytes.
+  'app/lib/src/recovery_store.dart::RecoveryStore._legacyCanvasHolds::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._envOfBytes::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._listOnce::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._migrate::readAsBytes': (count: 4, reason: _appState),
