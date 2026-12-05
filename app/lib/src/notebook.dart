@@ -2287,7 +2287,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   /// Test seam: runs a replay pass over the pages that are not open, as the
   /// backoff and the folder checks do.
   @visibleForTesting
-  Future<void> recoverNowForTest() => _recoverPending();
+  Future<void> recoverNowForTest({String? onlyLoc}) => _recoverPending(onlyLoc: onlyLoc);
 
   /// Test seam: the recovery store this notebook writes through.
   @visibleForTesting

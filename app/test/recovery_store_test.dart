@@ -1717,6 +1717,51 @@ void main() {
       expect((await s.list()).entries.single.landed, isNull);
     });
   });
+
+  // Run 2026-12-05-02, task 3: the `ai` key of an AI write kept in recovery.
+  group('the ai key', () {
+    const origin = RecoveryAiOrigin(code: 'c1', hash: 'h1', box: 'b1', mode: 'replace');
+
+    test('is written with the entry, listed back, and is not part of the generation', () async {
+      final s = store();
+      final w = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, ai: origin);
+      final e = (await s.list()).entries.single;
+      expect(e.ai, origin);
+      expect(e.gen, w.gen);
+      expect(jsonDecode(File(e.file.path).readAsStringSync())['ai'], {'code': 'c1', 'hash': 'h1', 'box': 'b1', 'mode': 'replace'});
+      expect(e.gen, s.generationFor('/Notes', t, null, writePage(_page('p1', 'a'))));
+    });
+
+    test('a missing or unreadable value is no origin', () async {
+      final s = store();
+      await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t);
+      expect((await s.list()).entries.single.ai, isNull);
+      final f = files('.entry').single;
+      for (final bad in <Object?>['x', 3, {'code': 'c1'}, {'code': 1, 'hash': 'h', 'box': 'b', 'mode': 'm'}]) {
+        final j = jsonDecode(File(f).readAsStringSync()) as Map<String, dynamic>;
+        File(f).writeAsStringSync(jsonEncode({...j, 'ai': bad}));
+        expect((await s.list()).entries.single.ai, isNull, reason: '$bad');
+      }
+    });
+
+    test('a write that is not an AI write never replaces the slot of one', () async {
+      final s = store();
+      final ai = await s.write(folder: '/Notes', page: _page('p1', 'ai'), baseText: null, time: t, freshSlot: true, ai: origin);
+      await s.write(folder: '/Notes', page: _page('p1', 'mine'), baseText: null, time: later);
+      final l = (await s.list()).entries;
+      expect(l, hasLength(2));
+      expect(l.firstWhere((e) => e.gen == ai.gen).ai, origin);
+      expect(l.firstWhere((e) => e.gen != ai.gen).ai, isNull);
+    });
+
+    test('a mark keeps the key', () async {
+      final s = store();
+      await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, ai: origin);
+      final e = (await s.list()).entries.single;
+      expect(await s.writeLandedMark(e, const RecoveryLanded.done()), LandedMarkOutcome.published);
+      expect((await s.list()).entries.single.ai, origin);
+    });
+  });
 }
 
 class _Busy implements StorageCoordinator {

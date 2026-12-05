@@ -11,8 +11,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
+import 'package:noted/src/home.dart' show Home;
 import 'package:noted/src/notebook.dart';
-import 'package:noted/src/save_trouble.dart' show TroubleKind;
+import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind, UserQuestion;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
@@ -101,6 +102,19 @@ class _SyncingStore extends PageStore {
   _SyncingStore(super.directory);
 
   void Function()? beforeWrite;
+
+  /// As [_VanishingStore]: the folder is deleted right after the
+  /// [vanishOnLoad]th load.
+  int loads = 0;
+  int? vanishOnLoad;
+
+  @override
+  Future<NotedPage> load(String pageId) async {
+    final page = await super.load(pageId);
+    loads++;
+    if (loads == vanishOnLoad) directory.deleteSync(recursive: true);
+    return page;
+  }
 
   /// Awaited once inside the folder lock, after the write check and before the
   /// replace starts: the wait of a slow temporary-file write.
@@ -2546,13 +2560,13 @@ void main() {
     // A notebook with closed page `a` (box `ba`), whose folder vanishes while
     // an AI write to it is made: the write is kept in recovery. The folder is
     // not back yet.
-    Future<({Notebook nb, String a, String code, String codeId, List<int> bytes, File file, _VanishingStore store})> kept({
+    Future<({Notebook nb, String a, String code, String codeId, List<int> bytes, File file, _SyncingStore store})> kept({
       AiLinkMode mode = AiLinkMode.replace,
       AiWriterPermission permission = AiWriterPermission.full,
-      Notebook Function(_VanishingStore store)? build,
+      Future<void> Function(Notebook nb, String a, File file)? beforeAi,
     }) async {
-      final store = _VanishingStore(pages);
-      final nb = build?.call(store) ?? make(store: store, recovery: recDir());
+      final store = _SyncingStore(pages);
+      final nb = make(store: store, recovery: recDir());
       await nb.load();
       final a = nb.currentId!;
       nb.current!.insertBox(box('ba', text: 'old'));
@@ -2562,6 +2576,7 @@ void main() {
       await nb.createPage(); // a is closed now
       final file = File('${pages.path}/$a.canvas');
       final bytes = file.readAsBytesSync();
+      await beforeAi?.call(nb, a, file);
       store.vanishOnLoad = store.loads + 3;
       final r = await nb.handleAiLink(req('ba', code, content: 'new', mode: mode));
       expect((r as AiLinkError).code, AiLinkCode.saveFailed);
@@ -2569,31 +2584,560 @@ void main() {
       return (nb: nb, a: a, code: code, codeId: stored(code).id, bytes: bytes, file: file, store: store);
     }
 
-    // The folder comes back as it was.
-    void folderBack(File file, List<int> bytes) {
+    // The folder comes back (with the page file as it was, unless [bytes] is null), and the folder check sees it.
+    Future<void> folderBack(Notebook nb, File file, List<int>? bytes) async {
       pages.createSync(recursive: true);
-      file.writeAsBytesSync(bytes);
+      if (bytes != null) file.writeAsBytesSync(bytes);
+      await nb.checkFolders();
     }
 
     List<File> entryFiles() =>
         recDir().listSync().whereType<File>().where((f) => f.path.endsWith('.entry')).toList()..sort((x, y) => x.path.compareTo(y.path));
 
-    test('1. a code revoked after the keep: the page and the entry are unchanged, and the page opens editable', () async {
+    // Replay passes until the entries are retired (a landed entry is retired by the pass after the one that published it).
+    Future<void> replayAll(Notebook nb) async {
+      for (var i = 0; i < 6 && entryFiles().isNotEmpty; i++) {
+        await nb.recoverNowForTest();
+      }
+    }
+
+    String textIn(List<int> pageBytes, [String id = 'ba']) =>
+        ((readPage(utf8.decode(pageBytes)).node(id)! as BoxRecord).data!.decode()! as Map)['text']! as String;
+
+    List<String> reasons(Notebook nb) => [for (final h in nb.heldAiWrites) h.reason];
+
+    // A restart: a new notebook over the same folders.
+    Future<Notebook> restart(Notebook old) async {
+      await old.flush();
+      old.dispose();
+      opened.remove(old);
+      final nb = make(store: PageStore(pages), recovery: recDir());
+      await nb.load();
+      await nb.flush();
+      return nb;
+    }
+
+    // The page `a` opened, and whether it is editable (not a preview, not read-only).
+    Future<bool> opensEditable(Notebook nb, String a) async {
+      await nb.open(a);
+      return nb.current!.page.id == a && nb.trouble.kind != TroubleKind.preview && !nb.current!.readOnly;
+    }
+
+    test('1. a code revoked after the keep: the page and the entry are unchanged, the row is listed, the page opens editable', () async {
       final t = await kept();
       final entry = entryFiles().single;
       final entryBytes = entry.readAsBytesSync();
+      expect(jsonDecode(entry.readAsStringSync())['ai'], {'code': t.codeId, 'hash': stored(t.code).hash, 'box': 'ba', 'mode': 'replace'});
       await service.revoke(t.codeId);
-      folderBack(t.file, t.bytes);
+      await folderBack(t.nb, t.file, t.bytes);
 
       await t.nb.recoverNowForTest();
 
       expect(t.file.readAsBytesSync(), t.bytes, reason: 'the withdrawn write is not published');
       expect(entry.readAsBytesSync(), entryBytes, reason: 'the entry is kept as it was');
-      await t.nb.open(t.a);
-      expect(t.nb.current!.page.id, t.a);
-      expect(t.nb.trouble.kind, isNot(TroubleKind.preview));
-      expect(t.nb.current!.readOnly, isFalse);
+      expect(reasons(t.nb), ['withdrawn']);
+      expect(t.nb.heldAiWrites.single.pageId, t.a);
+      expect(await opensEditable(t.nb, t.a), isTrue);
       expect(t.file.readAsBytesSync(), t.bytes);
+    });
+
+    test('2. a valid code: the entry replays and retires as before', () async {
+      final t = await kept();
+      await folderBack(t.nb, t.file, t.bytes);
+
+      await replayAll(t.nb);
+
+      expect(textIn(t.file.readAsBytesSync()), 'new');
+      expect(entryFiles(), isEmpty);
+      expect(t.nb.heldAiWrites, isEmpty);
+    });
+
+    group('3. the code part', () {
+      test('an expired code holds the entry', () async {
+        final t = await kept();
+        await service.setExpires(t.codeId, DateTime.now().subtract(const Duration(minutes: 1)));
+        await folderBack(t.nb, t.file, t.bytes);
+        await t.nb.recoverNowForTest();
+        expect(t.file.readAsBytesSync(), t.bytes);
+        expect(reasons(t.nb), ['expired']);
+        expect(entryFiles(), hasLength(1));
+      });
+
+      test('Full cut to Append holds a replace entry', () async {
+        final t = await kept();
+        await service.setWriterPermission('ba', AiWriterPermission.append);
+        await folderBack(t.nb, t.file, t.bytes);
+        await t.nb.recoverNowForTest();
+        expect(t.file.readAsBytesSync(), t.bytes);
+        expect(reasons(t.nb), ['not permitted']);
+      });
+
+      test('an append entry under Append replays', () async {
+        final t = await kept(mode: AiLinkMode.append, permission: AiWriterPermission.append);
+        await folderBack(t.nb, t.file, t.bytes);
+        await replayAll(t.nb);
+        expect(textIn(t.file.readAsBytesSync()), 'oldnew');
+        expect(entryFiles(), isEmpty);
+      });
+
+      test('a new code of the box does not authorize the old entry', () async {
+        final t = await kept();
+        await issue('ba'); // retires the old Writer
+        await folderBack(t.nb, t.file, t.bytes);
+        await t.nb.recoverNowForTest();
+        expect(t.file.readAsBytesSync(), t.bytes);
+        expect(reasons(t.nb), ['withdrawn']);
+      });
+    });
+
+    test('4. revoked in the guard, after the temporary file is written: nothing is published, the entry is held', () async {
+      final t = await kept();
+      await folderBack(t.nb, t.file, t.bytes);
+      var paused = false;
+      t.store.pauseBeforeWrite = () async {
+        paused = true;
+        await service.revoke(t.codeId);
+      };
+
+      await t.nb.recoverNowForTest();
+
+      expect(paused, isTrue, reason: 'the replay reached the publish');
+      expect(t.file.readAsBytesSync(), t.bytes);
+      expect(Directory(pages.path).listSync().whereType<File>().where((f) => f.path.endsWith('.tmp')), isEmpty);
+      expect(reasons(t.nb), ['withdrawn']);
+      expect(entryFiles(), hasLength(1));
+    });
+
+    test('5. a codes file that can not be read: not held, a transient problem, replays once readable', () async {
+      final t = await kept();
+      await folderBack(t.nb, t.file, t.bytes);
+      final codes = service.store.file;
+      final good = codes.readAsStringSync();
+      codes.writeAsStringSync('{ not json');
+
+      await t.nb.recoverNowForTest();
+
+      expect(t.file.readAsBytesSync(), t.bytes);
+      expect(t.nb.heldAiWrites, isEmpty, reason: 'unreadable is not held');
+      expect(entryFiles(), hasLength(1));
+      expect(t.nb.recoveryProblems.join('\n'), contains('AI codes'));
+      codes.writeAsStringSync(good);
+      await replayAll(t.nb);
+      expect(textIn(t.file.readAsBytesSync()), 'new');
+      expect(entryFiles(), isEmpty);
+    });
+
+    test('6. the page file deleted with its folder there: never recreated, the entry held; also after a restart', () async {
+      final t = await kept();
+      await folderBack(t.nb, t.file, null); // the folder is back, the page file is not
+
+      await t.nb.recoverNowForTest();
+
+      expect(t.file.existsSync(), isFalse);
+      expect(reasons(t.nb), ['the page was deleted or moved']);
+      expect(entryFiles(), hasLength(1));
+
+      final again = await restart(t.nb);
+      expect(t.file.existsSync(), isFalse);
+      expect(reasons(again), ['the page was deleted or moved']);
+      expect(entryFiles(), hasLength(1));
+    });
+
+    group('7. the target part', () {
+      BoxRecord version(String text, String rev) => BoxRecord.create(
+        id: 'ba',
+        typeId: 'test.ai',
+        dataVersion: 1,
+        bounds: const Bounds(40, 40, 200, 80),
+        data: RawJson.encode({'by': null, 'text': text}),
+        snapshotText: text,
+        rev: rev,
+      );
+
+      final cases = <String, (String, NotedPage Function(NotedPage disk))>{
+        'the box type disallowed on the page': ('type not allowed', (d) => d.withMeta(d.meta.withBoxType('test.ai', false))),
+        'the box deleted': ('box deleted', (d) => d.removeNode('ba')),
+        'the box conflicted in the file': (
+          'box changed',
+          (d) => d.replaceNode(
+            version('theirs', 'r-theirs').withConflict(BoxConflict.other(node: version('elsewhere', 'r-other').toRaw(), at: 5)),
+          ),
+        ),
+      };
+      for (final c in cases.entries) {
+        test('${c.key}: held, the page is unchanged, also after a restart', () async {
+          final t = await kept();
+          final theirs = utf8.encode(writePage(c.value.$2(readPage(utf8.decode(t.bytes)))));
+          await folderBack(t.nb, t.file, theirs);
+
+          await t.nb.recoverNowForTest();
+
+          expect(t.file.readAsBytesSync(), theirs);
+          expect(reasons(t.nb), [c.value.$1]);
+          expect(entryFiles(), hasLength(1));
+
+          final again = await restart(t.nb);
+          expect(t.file.readAsBytesSync(), theirs);
+          expect(reasons(again), [c.value.$1]);
+        });
+      }
+    });
+
+    group('8. keeps leave an AI-origin entry alone', () {
+      test('a user closed keep beside a held entry keeps the user edits and leaves the AI entry untouched', () async {
+        final t = await kept();
+        final ai = entryFiles().single;
+        final aiBytes = ai.readAsBytesSync();
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, t.bytes);
+        final base = readPage(utf8.decode(t.bytes));
+        final mine = base.withMeta(base.meta.withTitle('mine'));
+
+        final out = await t.nb.keepClosedForTest(mine, base, pages.path);
+
+        expect(out.kind, KeepKind.kept, reason: out.why);
+        expect(ai.readAsBytesSync(), aiBytes);
+        final files = entryFiles();
+        expect(files, hasLength(2));
+        final user = files.firstWhere((f) => f.path != ai.path);
+        expect(readPage(jsonDecode(user.readAsStringSync())['page'] as String).meta.title, 'mine');
+        expect(jsonDecode(user.readAsStringSync()).containsKey('ai'), isFalse);
+        expect(reasons(t.nb), ['withdrawn']);
+      });
+
+      test('a session keep of the open page beside a held entry is not refused and leaves the AI entry untouched', () async {
+        final t = await kept();
+        final ai = entryFiles().single;
+        final aiBytes = ai.readAsBytesSync();
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, t.bytes);
+        expect(await opensEditable(t.nb, t.a), isTrue);
+        pages.deleteSync(recursive: true); // the folder goes away again
+        t.nb.current!.createBoxAt(const Bounds(5, 5, 10, 10));
+        await t.nb.flush();
+
+        expect(ai.readAsBytesSync(), aiBytes);
+        final files = entryFiles();
+        expect(files, hasLength(2), reason: 'the session entry is beside the AI entry');
+        final user = files.firstWhere((f) => f.path != ai.path);
+        expect(readPage(jsonDecode(user.readAsStringSync())['page'] as String).nodes.length, 2);
+        expect(t.nb.trouble.kind, isNot(TroubleKind.recoveryFailing), reason: 'the keep was not refused');
+      });
+
+      test('an AI keep folds no entry of the user', () async {
+        late List<int> userBytes;
+        late File userEntry;
+        final t = await kept(
+          beforeAi: (nb, a, file) async {
+            final base = readPage(file.readAsStringSync());
+            final out = await nb.keepClosedForTest(base.withMeta(base.meta.withTitle('mine')), base, pages.path);
+            expect(out.kind, KeepKind.kept, reason: out.why);
+            userEntry = entryFiles().single;
+            userBytes = userEntry.readAsBytesSync();
+          },
+        );
+        final files = entryFiles();
+        expect(files, hasLength(2));
+        expect(userEntry.readAsBytesSync(), userBytes, reason: 'the user entry is not folded or replaced');
+        final ai = files.firstWhere((f) => f.path != userEntry.path);
+        expect(jsonDecode(ai.readAsStringSync())['ai']['code'], t.codeId);
+        expect(readPage(jsonDecode(ai.readAsStringSync())['page'] as String).meta.title, isNot('mine'));
+      });
+    });
+
+    test('9. a preview with a user entry and a held AI entry lands the user entry and reopens editable', () async {
+      final t = await kept();
+      final ai = entryFiles().single;
+      final aiBytes = ai.readAsBytesSync();
+      await service.revoke(t.codeId);
+      await folderBack(t.nb, t.file, t.bytes);
+      final base = readPage(utf8.decode(t.bytes));
+      final out = await t.nb.keepClosedForTest(base.withMeta(base.meta.withTitle('mine')), base, pages.path);
+      expect(out.kind, KeepKind.kept, reason: out.why);
+
+      expect(await opensEditable(t.nb, t.a), isTrue);
+      await t.nb.recoverNowForTest();
+
+      expect(t.nb.current!.page.meta.title, 'mine');
+      expect(readPage(t.file.readAsStringSync()).meta.title, 'mine');
+      expect(textIn(t.file.readAsBytesSync()), 'old', reason: 'the AI write is not in the page');
+      expect(ai.readAsBytesSync(), aiBytes);
+      expect(entryFiles(), hasLength(1));
+      expect(reasons(t.nb), ['withdrawn']);
+    });
+
+    group('10. moves and re-keys keep the origin', () {
+      // The page `a` moved into a binder while its AI entry is held.
+      Future<({dynamic t, Directory binder, Map<String, dynamic> before})> held() async {
+        final t = await kept();
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, t.bytes);
+        await t.nb.recoverNowForTest();
+        final before = jsonDecode(entryFiles().single.readAsStringSync()) as Map<String, dynamic>;
+        return (t: t, binder: folder, before: before);
+      }
+
+      test('_rekeyBegin without an entry at the destination: an exact copy with the same ai, the old file gone', () async {
+        final h = await held();
+        final nb = h.t.nb as Notebook;
+        final b = await nb.addBinder(h.binder.path);
+
+        await nb.moveToLocation(h.t.a as String, binderPath: b.path);
+
+        final files = entryFiles();
+        expect(files, hasLength(1));
+        final now = jsonDecode(files.single.readAsStringSync()) as Map<String, dynamic>;
+        expect(now['ai'], h.before['ai']);
+        expect(now['page'], h.before['page']);
+        expect(now['folder'], isNot(h.before['folder']));
+        expect(reasons(nb), ['withdrawn']);
+      });
+
+      test('_rekeyBegin with an entry at the destination: the AI entry waits in place; _twoKeys then re-keys it once the destination is free', () async {
+        final h = await held();
+        final nb = h.t.nb as Notebook;
+        final b = await nb.addBinder(h.binder.path);
+        final aiFile = entryFiles().single;
+        final aiBytes = aiFile.readAsBytesSync();
+        // An entry of the user's at the destination.
+        final base = readPage(utf8.decode(h.t.bytes as List<int>));
+        final out = await nb.keepClosedForTest(base.withMeta(base.meta.withTitle('mine')), base, h.binder.path);
+        expect(out.kind, KeepKind.kept, reason: out.why);
+
+        await nb.moveToLocation(h.t.a as String, binderPath: b.path);
+
+        expect(aiFile.readAsBytesSync(), aiBytes, reason: 'the AI entry waits in place');
+        // The user's entry lands in the moved page; then the AI entry is re-keyed.
+        await nb.recoverNowForTest();
+        await nb.recoverNowForTest();
+        final left = entryFiles();
+        expect(left, hasLength(1));
+        final now = jsonDecode(left.single.readAsStringSync()) as Map<String, dynamic>;
+        expect(now['ai'], h.before['ai']);
+        expect(now['folder'], isNot(h.before['folder']));
+        expect(reasons(nb), ['withdrawn']);
+      });
+    });
+
+    group('11. Add to the page and Delete', () {
+      test('Add to the page on a closed page: lands, retires, the page is editable', () async {
+        final t = await kept();
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, t.bytes);
+        await t.nb.recoverNowForTest();
+        final h = t.nb.heldAiWrites.single;
+
+        await t.nb.addHeldAiWrite(h.gen);
+
+        expect(textIn(t.file.readAsBytesSync()), 'new');
+        expect(entryFiles(), isEmpty);
+        expect(t.nb.heldAiWrites, isEmpty);
+        expect(await opensEditable(t.nb, t.a), isTrue);
+        expect(dataOf(t.nb, 'ba')['text'], 'new');
+      });
+
+      test('Add to the page on the open page: flushed and reopened, lands, the page is editable', () async {
+        final t = await kept();
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, t.bytes);
+        expect(await opensEditable(t.nb, t.a), isTrue);
+        final h = t.nb.heldAiWrites.single;
+
+        await t.nb.addHeldAiWrite(h.gen);
+        await t.nb.recoverNowForTest();
+
+        expect(t.nb.current!.page.id, t.a);
+        expect(t.nb.trouble.kind, isNot(TroubleKind.preview));
+        expect(t.nb.current!.readOnly, isFalse);
+        expect(dataOf(t.nb, 'ba')['text'], 'new');
+        await t.nb.flush();
+        expect(textIn(t.file.readAsBytesSync()), 'new');
+        expect(entryFiles(), isEmpty);
+        expect(t.nb.heldAiWrites, isEmpty);
+      });
+
+      test('Add to the page does not recreate a page file that is gone', () async {
+        final t = await kept();
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, null);
+        await t.nb.recoverNowForTest();
+        await t.nb.addHeldAiWrite(t.nb.heldAiWrites.single.gen);
+        expect(t.file.existsSync(), isFalse);
+        expect(reasons(t.nb), ['the page was deleted or moved']);
+      });
+
+      test('Delete asks first and removes only that generation', () async {
+        final t = await kept();
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, t.bytes);
+        final base = readPage(utf8.decode(t.bytes));
+        final out = await t.nb.keepClosedForTest(base.withMeta(base.meta.withTitle('mine')), base, pages.path);
+        expect(out.kind, KeepKind.kept, reason: out.why);
+        final h = t.nb.heldAiWrites.single;
+        final asked = <UserQuestion>[];
+        var yes = false;
+        t.nb.questioner = (q, title) async {
+          asked.add(q);
+          return yes;
+        };
+
+        expect(await t.nb.deleteHeldAiWrite(h.gen), isFalse);
+        expect(entryFiles(), hasLength(2), reason: 'not confirmed: nothing is deleted');
+        yes = true;
+        expect(await t.nb.deleteHeldAiWrite(h.gen), isTrue);
+
+        expect(asked, [UserQuestion.discardHeldAiWrite, UserQuestion.discardHeldAiWrite]);
+        final left = entryFiles();
+        expect(left, hasLength(1));
+        expect(jsonDecode(left.single.readAsStringSync()).containsKey('ai'), isFalse, reason: "the user's entry stays");
+        expect(t.nb.heldAiWrites, isEmpty);
+      });
+    });
+
+    test('12. a partial pass or the replay of another page keeps the held state', () async {
+      final t = await kept();
+      final theirs = utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba')));
+      await folderBack(t.nb, t.file, theirs);
+      await t.nb.recoverNowForTest();
+      expect(reasons(t.nb), ['box deleted']);
+
+      // A pass over another location only.
+      await t.nb.addStandaloneFolder(folder.path);
+      await t.nb.recoverNowForTest(onlyLoc: folder.path);
+      expect(reasons(t.nb), ['box deleted'], reason: 'a partial pass leaves the record');
+      // Opening another page replays that page only.
+      final other = await t.nb.createPage(folderPath: folder.path);
+      await t.nb.open(other);
+      expect(reasons(t.nb), ['box deleted']);
+      expect(t.file.readAsBytesSync(), theirs);
+    });
+
+    test('13. deleting a page with a held entry asks first', () async {
+      final t = await kept();
+      await service.revoke(t.codeId);
+      await folderBack(t.nb, t.file, t.bytes);
+      await t.nb.recoverNowForTest();
+      final asked = <UserQuestion>[];
+      var yes = false;
+      t.nb.questioner = (q, title) async {
+        asked.add(q);
+        return yes;
+      };
+
+      await expectLater(t.nb.delete(t.a), throwsA(isA<Object>()));
+      expect(asked, [UserQuestion.deleteHeldAiWrite]);
+      expect(t.file.existsSync(), isTrue, reason: 'not confirmed: the page stays');
+      expect(entryFiles(), hasLength(1));
+
+      yes = true;
+      await t.nb.delete(t.a);
+      expect(t.file.existsSync(), isFalse);
+      expect(entryFiles(), isEmpty);
+      expect(t.nb.heldAiWrites, isEmpty);
+    });
+
+    group('14. a restart gives the same answer', () {
+      test('a held entry (code): the same row, page bytes and editability', () async {
+        final t = await kept();
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, t.bytes);
+        await t.nb.recoverNowForTest();
+        final live = (rows: reasons(t.nb), page: t.file.readAsBytesSync(), editable: await opensEditable(t.nb, t.a));
+
+        final again = await restart(t.nb);
+
+        expect(reasons(again), live.rows);
+        expect(t.file.readAsBytesSync(), live.page);
+        expect(await opensEditable(again, t.a), live.editable);
+        expect(entryFiles(), hasLength(1));
+      });
+
+      test('a held entry (target): the same row, page bytes and editability', () async {
+        final t = await kept();
+        await folderBack(t.nb, t.file, utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba'))));
+        await t.nb.recoverNowForTest();
+        final live = (rows: reasons(t.nb), page: t.file.readAsBytesSync(), editable: await opensEditable(t.nb, t.a));
+
+        final again = await restart(t.nb);
+
+        expect(reasons(again), live.rows);
+        expect(t.file.readAsBytesSync(), live.page);
+        expect(await opensEditable(again, t.a), live.editable);
+      });
+
+      test('an allowed entry replays the same as live', () async {
+        final t = await kept();
+        final entryBytes = entryFiles().single.readAsBytesSync();
+        final entryPath = entryFiles().single.path;
+        await folderBack(t.nb, t.file, t.bytes);
+        await replayAll(t.nb);
+        final live = textIn(t.file.readAsBytesSync());
+        expect(entryFiles(), isEmpty);
+        // The same world again, replayed by a new notebook at load.
+        await t.nb.flush();
+        t.nb.dispose();
+        opened.remove(t.nb);
+        t.file.writeAsBytesSync(t.bytes);
+        File(entryPath).writeAsBytesSync(entryBytes);
+        final again = make(store: PageStore(pages), recovery: recDir());
+        await again.load();
+        await again.flush();
+        await replayAll(again);
+        expect(textIn(t.file.readAsBytesSync()), live);
+        expect(entryFiles(), isEmpty);
+        expect(again.heldAiWrites, isEmpty);
+      });
+    });
+
+    testWidgets('16. the row under "Can\'t open": its text, its tooltip and its two buttons; Delete asks first', (tester) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      late ({Notebook nb, String a, String code, String codeId, List<int> bytes, File file, _SyncingStore store}) t;
+      await tester.runAsync(() async {
+        t = await kept();
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, t.bytes);
+        await t.nb.recoverNowForTest();
+      });
+      final asked = <UserQuestion>[];
+      t.nb.questioner = (q, title) async {
+        asked.add(q);
+        return false;
+      };
+      await tester.pumpWidget(MaterialApp(home: Home(notebook: t.nb)));
+      await tester.pump();
+      final h = t.nb.heldAiWrites.single;
+
+      expect(find.text('AI write held: "${h.title}"'), findsOneWidget);
+      expect(
+        find.byTooltip('An AI write held after its code was withdrawn (withdrawn). Add it to the page, or delete it.'),
+        findsOneWidget,
+      );
+      expect(find.text('Add to the page'), findsOneWidget);
+      expect(find.byKey(ValueKey('held-ai-write-add-${h.gen}')), findsOneWidget);
+
+      await tester.tap(find.byKey(ValueKey('held-ai-write-delete-${h.gen}')));
+      await tester.pump();
+
+      expect(asked, [UserQuestion.discardHeldAiWrite], reason: 'Delete asks first');
+      expect(entryFiles(), hasLength(1), reason: 'not confirmed: nothing is deleted');
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    test('15. an entry without the ai key replays as before, whatever the codes say', () async {
+      final t = await kept();
+      final entry = entryFiles().single;
+      final json = jsonDecode(entry.readAsStringSync()) as Map<String, dynamic>..remove('ai');
+      entry.writeAsStringSync(jsonEncode(json));
+      await service.revoke(t.codeId);
+      await folderBack(t.nb, t.file, t.bytes);
+
+      await replayAll(t.nb);
+
+      expect(textIn(t.file.readAsBytesSync()), 'new');
+      expect(entryFiles(), isEmpty);
+      expect(t.nb.heldAiWrites, isEmpty);
     });
   });
 }

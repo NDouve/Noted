@@ -51,6 +51,9 @@ String recoveryLocationKey(String path, {bool? windows}) {
 ///   anything a page file wouldn't (invariant 3).
 /// - `base`: the page file as last read or written by the app, the base of the
 ///   three-way merge. It is itself a former page file.
+/// - `landed` (optional): see [RecoveryLanded].
+/// - `ai` (optional): the entry is an AI write that couldn't be saved, with the
+///   authority it was made under (see [RecoveryAiOrigin]). Replay checks it again.
 ///
 /// The file is written to a unique `<name>.entry.<n>.tmp` file and then
 /// renamed over the entry, so a crash leaves the previous generation intact.
