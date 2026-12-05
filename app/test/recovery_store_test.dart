@@ -1717,6 +1717,111 @@ void main() {
       expect((await s.list()).entries.single.landed, isNull);
     });
   });
+
+  // Run 2026-12-05-02, task 3: the `ai` key of an AI write kept in recovery.
+  group('the ai key', () {
+    const origin = RecoveryAiOrigin(code: 'c1', hash: 'h1', box: 'b1', mode: 'replace');
+
+    test('is written with the entry, listed back, and is not part of the generation', () async {
+      final s = store();
+      final w = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, ai: origin);
+      final e = (await s.list()).entries.single;
+      expect(e.ai, origin);
+      expect(e.gen, w.gen);
+      expect(jsonDecode(File(e.file.path).readAsStringSync())['ai'], {'code': 'c1', 'hash': 'h1', 'box': 'b1', 'mode': 'replace'});
+      expect(e.gen, s.generationFor('/Notes', t, null, writePage(_page('p1', 'a'))));
+    });
+
+    test('a missing or unreadable value is no origin', () async {
+      final s = store();
+      await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t);
+      expect((await s.list()).entries.single.ai, isNull);
+      final f = files('.entry').single;
+      for (final bad in <Object?>['x', 3, {'code': 'c1'}, {'code': 1, 'hash': 'h', 'box': 'b', 'mode': 'm'}]) {
+        final j = jsonDecode(File(f).readAsStringSync()) as Map<String, dynamic>;
+        File(f).writeAsStringSync(jsonEncode({...j, 'ai': bad}));
+        expect((await s.list()).entries.single.ai, isNull, reason: '$bad');
+      }
+    });
+
+    test('a write that is not an AI write never replaces the slot of one', () async {
+      final s = store();
+      final ai = await s.write(folder: '/Notes', page: _page('p1', 'ai'), baseText: null, time: t, freshSlot: true, ai: origin);
+      await s.write(folder: '/Notes', page: _page('p1', 'mine'), baseText: null, time: later);
+      final l = (await s.list()).entries;
+      expect(l, hasLength(2));
+      expect(l.firstWhere((e) => e.gen == ai.gen).ai, origin);
+      expect(l.firstWhere((e) => e.gen != ai.gen).ai, isNull);
+    });
+
+    test('a mark keeps the key', () async {
+      final s = store();
+      await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, ai: origin);
+      final e = (await s.list()).entries.single;
+      expect(await s.writeLandedMark(e, const RecoveryLanded.done()), LandedMarkOutcome.published);
+      expect((await s.list()).entries.single.ai, origin);
+    });
+
+    test('_listOnce: the same content with and without an origin lists as two entries', () async {
+      final s = store();
+      await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, ai: origin);
+      await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true);
+      expect((await s.list()).entries.map((e) => e.ai == null).toSet(), {true, false});
+      expect(files('.entry'), hasLength(2));
+    });
+
+    test('a leftover that is identical but for its origin is kept, not deleted as superseded; promotion keeps the origin', () async {
+      await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+      await expectLater(
+        store(hook: _failAt('tmp-written')).write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, ai: origin),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(files('.tmp'), hasLength(1));
+      final l = await store().list();
+      expect(l.entries, hasLength(2));
+      expect(l.entries.where((e) => e.ai == origin), hasLength(1));
+      expect(files('.tmp'), isEmpty);
+      expect(files('.entry'), hasLength(2));
+    });
+
+    test('a leftover with the same origin as the entry is deleted as identical', () async {
+      await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, ai: origin);
+      await expectLater(
+        store(hook: _failAt('tmp-written')).write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, ai: origin),
+        throwsA(isA<FileSystemException>()),
+      );
+      final l = await store().list();
+      expect(l.entries, hasLength(1));
+      expect(files('.tmp'), isEmpty);
+    });
+
+    test('mobile: the re-key keeps the origin, and an entry identical but for its origin is not taken for the same generation', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        resetDeviceStorage();
+      });
+      resetDeviceStorage();
+      final docs = Directory('${root.path}/Documents')..createSync(recursive: true);
+      await initDeviceStorage(documents: () async => docs, cache: () async => docs, support: () async => docs);
+      final folder = '${docs.path}/Noted/pages';
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await store().write(folder: folder, page: _page('p1', 'same'), baseText: null, time: t, freshSlot: true, ai: origin);
+      await store().write(folder: folder, page: _page('p1', 'same'), baseText: null, time: t, freshSlot: true);
+      expect(files('.entry'), hasLength(2));
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+
+      final l = await store().list();
+
+      expect(l.problems, isEmpty);
+      expect(l.entries, hasLength(2), reason: 'not merged into one');
+      expect(l.entries.where((e) => e.ai == origin), hasLength(1), reason: 'the re-keyed copy keeps its origin');
+      expect(l.entries.where((e) => e.ai == null), hasLength(1));
+      for (final f in files('.entry')) {
+        expect(File(f).readAsStringSync(), contains('@documents/'), reason: 're-keyed');
+      }
+    });
+  });
 }
 
 class _Busy implements StorageCoordinator {

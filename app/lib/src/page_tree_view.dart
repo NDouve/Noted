@@ -108,6 +108,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       ..._nb.recoveryDamaged,
       ..._nb.discoveryNotes,
     ];
+    final held = _nb.heldAiWrites;
     final copies = <(BinderSection, BinderCopyRow)>[];
     for (final b in _nb.binders) {
       rows.add(_binderHeader(context, b));
@@ -197,11 +198,12 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
                     for (final u in cantOpen) _cantOpenRow(context, u),
                   ]),
                 ),
-              if (copies.isNotEmpty)
+              if (copies.isNotEmpty || held.isNotEmpty)
                 SliverList(
                   delegate: SliverChildListDelegate([
                     if (cantOpen.isEmpty) SidebarGroupHeader(title: "Can't open", disabled: true),
                     for (final (b, r) in copies) _copyRow(context, b, r),
+                    for (final h in held) _heldAiRow(context, h),
                   ]),
                 ),
               // The empty area below the list: dropping here moves a page to
@@ -540,6 +542,51 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
                 ],
               ),
             ),
+        ],
+      ),
+    );
+  }
+
+  // An AI write kept in recovery that is held back (0229, amended): it is added
+  // to the page by the user, or deleted after asking.
+  Widget _heldAiRow(BuildContext context, HeldAiWrite h) {
+    return Tooltip(
+      message: h.tooltip,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SidebarRow(
+            key: ValueKey('held-ai-write-${h.gen}'),
+            titleLines: 2,
+            title: 'AI write held: "${h.title}"',
+            disabled: true,
+            leading: Icon(
+              Icons.block_rounded,
+              size: NotedMetrics.of(context).icon,
+              color: NotedColors.of(context).textDisabled,
+            ),
+          ),
+          // The actions sit below the text, so two of them fit a narrow sidebar.
+          Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              children: [
+                if (h.canAdd)
+                  TextButton(
+                    key: ValueKey('held-ai-write-add-${h.gen}'),
+                    onPressed: () => _guard(() => _nb.addHeldAiWrite(h.gen)),
+                    child: const Text('Add to the page'),
+                  ),
+                TextButton(
+                  key: ValueKey('held-ai-write-delete-${h.gen}'),
+                  onPressed: () => _guard(() async {
+                    await _nb.deleteHeldAiWrite(h.gen);
+                  }),
+                  child: const Text('Delete'),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );

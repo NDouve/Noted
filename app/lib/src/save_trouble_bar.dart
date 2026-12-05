@@ -228,6 +228,11 @@ Future<bool> showTroubleQuestion(
       'This page has changes that couldn\'t be saved. Delete them too?',
       'Delete them too',
     ),
+    UserQuestion.deleteKeptAndHeldAiWrite => (
+      'Delete this page?',
+      'This page has changes that couldn\'t be saved and an AI write held back. Delete them too?',
+      'Delete them too',
+    ),
     UserQuestion.discardKept => (
       'Discard kept changes?',
       'The changes kept for "$title" can\'t be saved to the page. Discarding them can\'t be undone.',
@@ -258,6 +263,16 @@ Future<bool> showTroubleQuestion(
       '${title == '1' ? '1 page has' : '$title pages have'} unsaved changes kept for this folder. '
           'They stay kept and are saved if you add the folder again.',
       'Remove binder',
+    ),
+    UserQuestion.deleteHeldAiWrite => (
+      'Delete this page?',
+      'The AI write held back for "$title" will be deleted with it.',
+      'Delete page',
+    ),
+    UserQuestion.discardHeldAiWrite => (
+      'Delete this AI write?',
+      'The AI write held back for "$title" will be deleted. This can\'t be undone.',
+      'Delete the AI write',
     ),
   };
   final answer = await showDialog<bool>(

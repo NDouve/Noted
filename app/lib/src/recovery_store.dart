@@ -51,6 +51,9 @@ String recoveryLocationKey(String path, {bool? windows}) {
 ///   anything a page file wouldn't (invariant 3).
 /// - `base`: the page file as last read or written by the app, the base of the
 ///   three-way merge. It is itself a former page file.
+/// - `landed` (optional): see [RecoveryLanded].
+/// - `ai` (optional): the entry is an AI write that couldn't be saved, with the
+///   authority it was made under (see [RecoveryAiOrigin]). Replay checks it again.
 ///
 /// The file is written to a unique `<name>.entry.<n>.tmp` file and then
 /// renamed over the entry, so a crash leaves the previous generation intact.
@@ -78,7 +81,13 @@ class RecoveryEntry {
     this._stem,
     this._dir, [
     this.landed,
+    this.ai,
   ]);
+
+  /// Where an AI write kept in recovery came from (the optional `ai` key of the
+  /// file; host-only: not part of the Box API); null for an entry that is no
+  /// AI write, or whose key is missing or can't be read. Not part of [gen].
+  final RecoveryAiOrigin? ai;
 
   /// The `landed` mark the entry's file held when it was read or last marked
   /// (host-only: not part of the Box API); null for none. Not part of [gen].
@@ -181,6 +190,45 @@ class RecoveryLanded {
   int get hashCode => Object.hash(done, out, theirs, copyName, superseded);
 }
 
+/// The `ai` key of an entry file (an optional key of format 2): the entry holds
+/// an AI write that couldn't be saved, and the authority it was made under. At
+/// replay the write is published only while that authority still holds (0229,
+/// amended). Not part of the generation hash. A key that is missing or can't be
+/// read is no origin.
+class RecoveryAiOrigin {
+  const RecoveryAiOrigin({required this.code, required this.hash, required this.box, required this.mode});
+
+  /// The code's id.
+  final String code;
+
+  /// The code's stored hash.
+  final String hash;
+
+  /// The box that was written.
+  final String box;
+
+  /// The write's mode: `append`, `replaceAi` or `replace`.
+  final String mode;
+
+  Map<String, Object?> toJson() => {'code': code, 'hash': hash, 'box': box, 'mode': mode};
+
+  /// Reads the value of an `ai` key; null if it is not an origin (never throws).
+  static RecoveryAiOrigin? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final code = raw['code'], hash = raw['hash'], box = raw['box'], mode = raw['mode'];
+    if (code is! String || hash is! String || box is! String || mode is! String) return null;
+    if (code.isEmpty || box.isEmpty) return null;
+    return RecoveryAiOrigin(code: code, hash: hash, box: box, mode: mode);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is RecoveryAiOrigin && other.code == code && other.hash == hash && other.box == box && other.mode == mode;
+
+  @override
+  int get hashCode => Object.hash(code, hash, box, mode);
+}
+
 /// What writing (or clearing) a landed mark did.
 enum LandedMarkOutcome {
   /// The entry holds the mark now (or already did).
@@ -230,7 +278,10 @@ class RecoveryListing {
 
 // A parsed entry file.
 class _Env {
-  _Env(this.folder, this.id, this.time, this.timeOk, this.base, this.text, this.key, this.rawKey, {this.landed, this.path});
+  _Env(this.folder, this.id, this.time, this.timeOk, this.base, this.text, this.key, this.rawKey, {this.landed, this.path, this.ai});
+
+  /// The `ai` key of the file, if it has a readable one.
+  final RecoveryAiOrigin? ai;
   final String folder;
 
   /// The file it was read from, when it was read from one ([RecoveryStore._peek]).
@@ -614,7 +665,7 @@ class RecoveryStore {
     }
   }
 
-  static String _encode(String folder, String pageId, String time, String? base, String page, [RecoveryLanded? landed]) =>
+  static String _encode(String folder, String pageId, String time, String? base, String page, [RecoveryLanded? landed, RecoveryAiOrigin? ai]) =>
       jsonEncode({
         'format': 2,
         'folder': folder,
@@ -623,6 +674,7 @@ class RecoveryStore {
         'base': base,
         'page': page,
         if (landed != null) 'landed': landed.toJson(),
+        if (ai != null) 'ai': ai.toJson(),
       });
 
   static DateTime? _tryTime(Object? raw) => DateTime.tryParse('$raw')?.toUtc();
@@ -672,6 +724,7 @@ class RecoveryStore {
       _locKey(folder),
       _key(folder),
       landed: RecoveryLanded.fromJson(meta['landed']),
+      ai: RecoveryAiOrigin.fromJson(meta['ai']),
       path: path,
     );
   }
@@ -706,6 +759,7 @@ class RecoveryStore {
     bool freshSlot = false,
     Set<String> passOver = const {},
     RecoveryLanded? landed,
+    RecoveryAiOrigin? ai,
   }) => _serial(
     (tx) => _writeNow(
       folder: folder,
@@ -716,6 +770,7 @@ class RecoveryStore {
       freshSlot: freshSlot,
       passOver: passOver,
       landed: landed,
+      ai: ai,
       tx: tx,
     ),
   );
@@ -729,6 +784,7 @@ class RecoveryStore {
     bool freshSlot = false,
     Set<String> passOver = const {},
     RecoveryLanded? landed,
+    RecoveryAiOrigin? ai,
     RecoveryTx? tx,
   }) async {
     await hook?.call('write');
@@ -760,7 +816,8 @@ class RecoveryStore {
       final e = await _peek(f);
       if (e != null && e.key == key && e.id == page.id) {
         final gen = _generationOf(e.folder, e.time, e.base, e.text);
-        if (passOver.contains(gen)) continue;
+        // An AI write kept for recovery is never replaced by a write that is not one.
+        if (passOver.contains(gen) || (e.ai != null && ai == null)) continue;
         selectedGen = gen;
         replacedGen = selectedGen;
         if (replaceable != null && !replaceable.contains(selectedGen)) {
@@ -772,7 +829,7 @@ class RecoveryStore {
     final text = writePage(page);
     await _atomic(
       target,
-      _encode(stored, page.id, time.toUtc().toIso8601String(), baseText, text, landed),
+      _encode(stored, page.id, time.toUtc().toIso8601String(), baseText, text, landed, ai),
       checkSlot: true,
       selectedGen: selectedGen,
       tx: tx,
@@ -788,6 +845,7 @@ class RecoveryStore {
       _stemOf(target.path),
       directory,
       landed,
+      ai,
     );
     // The generation this one replaced is retired, and so is its old-form twin.
     if (replacedGen != null) _retireTwin(replacedGen);
@@ -1150,7 +1208,7 @@ class RecoveryStore {
           // Another slot of this page and location may already hold exactly
           // this; the tmp must not be renamed over an older slot then.
           envs ??= await _envelopes();
-          if (envs.any((e) => e.key == env.key && e.id == env.id && e.text == env.text && e.base == env.base)) {
+          if (envs.any((e) => e.key == env.key && e.id == env.id && e.text == env.text && e.base == env.base && e.ai == env.ai)) {
             await f.delete();
             continue;
           }
@@ -1173,7 +1231,7 @@ class RecoveryStore {
               continue;
             }
             final e = await _peek(target);
-            if (e == null || e.key != env.key || e.id != env.id) continue;
+            if (e == null || e.key != env.key || e.id != env.id || e.ai != env.ai) continue;
             if (_standsFrom(e, env.rawKey, env.text, env.base, env.timeOk ? env.time : null)) {
               await f.delete();
               break;
@@ -1259,6 +1317,7 @@ class RecoveryStore {
     stem,
     directory,
     env.landed,
+    env.ai,
   );
 
   // [e] with another mark (the same file, the same generation).
@@ -1273,6 +1332,7 @@ class RecoveryStore {
     e._stem,
     e._dir,
     mark,
+    e.ai,
   );
 
   Future<RecoveryListing> _listNow(RecoveryTx tx) async {
@@ -1337,7 +1397,7 @@ class RecoveryStore {
   Future<void> _listOnce(List<RecoveryEntry> entries, RecoveryTx tx) async {
     final groups = <String, List<RecoveryEntry>>{};
     for (final e in entries) {
-      final id = contentHash(utf8.encode(jsonEncode([e.pageId, _locKey(e.storedFolder), e.baseText, e.pageText])));
+      final id = contentHash(utf8.encode(jsonEncode([e.pageId, _locKey(e.storedFolder), e.baseText, e.pageText, e.ai?.toJson()])));
       (groups[id] ??= []).add(e);
     }
     for (final g in groups.values) {
@@ -1454,7 +1514,7 @@ class RecoveryStore {
     }
     // A failure injected here stands for a crash: the temp stays.
     await hook?.call('tmp-written');
-    final twin = _Env(newFolder, env.id, env.time, env.timeOk, env.base, env.text, _locKey(newFolder), _key(newFolder), landed: env.landed);
+    final twin = _Env(newFolder, env.id, env.time, env.timeOk, env.base, env.text, _locKey(newFolder), _key(newFolder), landed: env.landed, ai: env.ai);
     final slot = await _publishOrHeld(tmp, twin, tx);
     if (slot == null) return; // abandoned or out of time: the old file stays
     // Read back: only a twin that holds the page, base and text lets the old
@@ -1513,7 +1573,7 @@ class RecoveryStore {
         continue; // taken meanwhile: the next slot, with the same temp
       }
       final e = await _peek(slot);
-      if (e != null && e.key == env.key && e.id == env.id && e.text == env.text && e.base == env.base) {
+      if (e != null && e.key == env.key && e.id == env.id && e.text == env.text && e.base == env.base && e.ai == env.ai) {
         // The temp's mark, if the slot lacks it, goes to the slot first (G).
         if (env.landed != null && e.landed == null) {
           final held = _entryOf(e, readPage(e.text), _stemOf(slot.path));
@@ -1719,7 +1779,7 @@ class RecoveryStore {
           final stem = _leftoverName.firstMatch(l.path.split(RegExp(r'[\\/]')).last)!.group(1)!;
           _checkIdentity(stem, _rawName(env.folder, env.id), env.id, readPage(env.text), env.base);
           final slot = slots
-              .where((s) => s.env.key == env.key && s.env.id == env.id && s.env.text == env.text && s.env.base == env.base)
+              .where((s) => s.env.key == env.key && s.env.id == env.id && s.env.text == env.text && s.env.base == env.base && s.env.ai == env.ai)
               .firstOrNull;
           if (slot == null) continue;
           if (env.landed != null && slot.env.landed == null) {
@@ -2052,6 +2112,7 @@ class RecoveryTx {
     bool freshSlot = false,
     Set<String> passOver = const {},
     RecoveryLanded? landed,
+    RecoveryAiOrigin? ai,
   }) => store._writeNow(
     folder: folder,
     page: page,
@@ -2061,6 +2122,7 @@ class RecoveryTx {
     freshSlot: freshSlot,
     passOver: passOver,
     landed: landed,
+    ai: ai,
     tx: this,
   );
 
