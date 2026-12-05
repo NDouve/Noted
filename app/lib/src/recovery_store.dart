@@ -390,9 +390,10 @@ class RecoveryStore {
   final Map<String, Set<String>> _twinOf = {};
   final Set<String> _landedOld = {};
 
-  // The file of each recorded alias (its generation -> its path), so retiring
-  // the twin can look at each one (the `landed` mark, step D).
-  final Map<String, String> _aliasFile = {};
+  // The files of each recorded alias (its generation -> the paths of its
+  // old-form files; two can share one generation), so retiring the twin can
+  // look at each one (the `landed` mark, step D).
+  final Map<String, Set<String>> _aliasFile = {};
 
   // Whether a re-key pass has looked at every old-form file, and the names
   // (stems) of those it could not read. Until a pass has finished, and while an
@@ -1247,7 +1248,7 @@ class RecoveryStore {
         } on FileSystemException {
           // Can't be deleted now: listed once all the same, and landed with its twin.
           (_twinOf[keep.gen] ??= {}).add(other.gen);
-          _aliasFile[other.gen] = other.file.path;
+          (_aliasFile[other.gen] ??= {}).add(other.file.path);
         }
         entries.remove(other);
       }
@@ -1358,7 +1359,7 @@ class RecoveryStore {
     } on FileSystemException {
       // The twin exists: this generation is one, and lands once.
       (_twinOf[newGen] ??= {}).add(oldGen);
-      _aliasFile[oldGen] = old.path;
+      (_aliasFile[oldGen] ??= {}).add(old.path);
     }
   }
 
@@ -1665,7 +1666,7 @@ class RecoveryStore {
       if (await _retireAlias(ag)) remaining.remove(ag);
     }
     for (final g in aliases.difference(remaining)) {
-      _aliasFile.remove(g);
+      _aliasFile.remove(g); // _retireAlias removed the paths it finished with
     }
     if (remaining.isNotEmpty) {
       _twinOf[entry.gen] = remaining;
@@ -1692,11 +1693,19 @@ class RecoveryStore {
     }
   }
 
-  // Whether the alias of generation [gen] is no longer a copy to keep: its file
-  // is gone, was deleted, or now holds another generation.
+  // Whether the aliases of generation [gen] are no longer copies to keep: each
+  // file is gone, was deleted, or now holds another generation. A path that is
+  // finished is dropped from the record; the rest stay.
   Future<bool> _retireAlias(String gen) async {
-    final path = _aliasFile[gen];
-    if (path == null) return false;
+    final paths = _aliasFile[gen];
+    if (paths == null || paths.isEmpty) return false;
+    for (final p in paths.toList()) {
+      if (await _retireAliasPath(gen, p)) paths.remove(p);
+    }
+    return paths.isEmpty;
+  }
+
+  Future<bool> _retireAliasPath(String gen, String path) async {
     final file = File(path);
     try {
       if (!_occupied(file)) return true;
