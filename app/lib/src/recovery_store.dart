@@ -952,6 +952,20 @@ class RecoveryStore {
     }
   }
 
+  // Whether the entry file at [path] still parses as an entry that passes the
+  // identity check and holds exactly [text] (read synchronously, for the guard
+  // of a lone .canvas's delete).
+  bool _entryStillHasText(String? path, String text) {
+    if (path == null) return false;
+    try {
+      final e = _parse(File(path).readAsStringSync());
+      _checkIdentity(_stemOf(path), _rawName(e.folder, e.id), e.id, readPage(e.text), e.base);
+      return e.text == text;
+    } on Object {
+      return false;
+    }
+  }
+
   // Converts entries of the old two-file layout to the single file. Safe to
   // stop at any point and to run again: the new file is complete before the
   // old ones are removed. An old entry whose page text an entry of the same
@@ -986,10 +1000,11 @@ class RecoveryStore {
             final bytes = await pageFile.readAsBytes();
             final text = utf8.decode(bytes);
             readPage(text);
-            if (envs.any((e) => e.text == text)) {
+            final holding = envs.where((e) => e.text == text).firstOrNull;
+            if (holding != null) {
               await hook?.call('legacy-half-read');
               try {
-                await _deleteChecked(pageFile.path, bytes);
+                await _deleteChecked(pageFile.path, bytes, stillRedundant: () => _entryStillHasText(holding.path, text));
               } finally {
                 envs = null;
               }
@@ -1853,14 +1868,19 @@ class RecoveryStore {
     return _retireOutcomes.remove(gen);
   }
 
-  // Whether a legacy `*.canvas` file in the folder holds exactly [text]. One that
-  // can't be read (or a folder that can't be listed) counts as holding: the
+  // Whether a legacy `*.canvas` file in the folder, or one a failed or interrupted
+  // checked delete left under a set-aside name (`*.canvas.*.cas-old`,
+  // `.cas-verified`; the sweep may not have put it back), holds exactly [text].
+  // One that can't be read (or a folder that can't be listed) counts as holding: the
   // entry is kept, never unlinked on a guess. Only bytes that aren't text count
   // as not holding: the migration never converts them either.
   Future<bool> _legacyCanvasHolds(String text) async {
     try {
       await for (final f in directory.list()) {
-        if (f is! File || !f.path.endsWith('.canvas')) continue;
+        if (f is! File) continue;
+        final n = f.path.split(RegExp(r'[\/]')).last;
+        final aside = n.contains('.canvas.') && (n.endsWith(asideSuffix) || n.endsWith(verifiedSuffix));
+        if (!f.path.endsWith('.canvas') && !aside) continue;
         try {
           if (utf8.decode(await f.readAsBytes()) == text) return true;
         } on FormatException {

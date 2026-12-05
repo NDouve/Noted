@@ -697,6 +697,59 @@ void main() {
       }
     }
 
+    // Codex premerge-3 R-1: a legacy .canvas left under a set-aside name by an
+    // interrupted checked delete still holds the entry's text.
+    test('a .canvas left set aside (not restored yet) still holds the entry: it is marked done, not deleted; once restored no based entry is published', () async {
+      final baseWithX = writePage(withX(_page('p1', 'base')));
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: baseWithX, time: t);
+      final s = store(hook: _failAt('legacy-compare'));
+      var l = await s.list();
+      final dup = l.entries.singleWhere((e) => e.page.meta.title == 'old');
+      final canvas = files('.canvas').single;
+      File(canvas).renameSync('$canvas.1-2-3.cas-old'); // set aside by an interrupted delete, not restored
+      await s.delete(l.entries.singleWhere((e) => e.page.meta.title == 'existing')); // E retired
+      await s.delete(dup); // replay landed it
+      expect(files('.entry'), hasLength(1), reason: 'kept: a set-aside canvas holds its text');
+      expect(File(files('.entry').single).readAsStringSync(), contains('"done":true'));
+      File('$canvas.1-2-3.cas-old').renameSync(canvas); // restored
+      l = await store(hook: _failAt('legacy-compare')).list();
+      expect(l.entries.where((e) => e.baseText != null), isEmpty, reason: 'no entry with the .json base');
+      expect(l.entries.map((e) => e.page.meta.title), ['old']);
+    });
+
+    // Codex design-review R-1 at the lone .canvas: the holder is read again.
+    for (final gone in [false, true]) {
+      test('a lone .canvas whose holder is ${gone ? 'removed' : 'replaced'} while it is set aside stays', () async {
+        await store().write(folder: r'D:\Notes', page: _page('p1', 'old'), baseText: null, time: t);
+        dir.createSync(recursive: true);
+        File('${dir.path}/orphan-1.canvas').writeAsStringSync(writePage(_page('p1', 'old')));
+        final holder = File(files('.entry').single);
+        final scratch = Directory('${root.path}/scratch');
+        final other = await RecoveryStore(scratch, windows: false).write(
+          folder: r'D:\Notes',
+          page: _page('p1', 'other'),
+          baseText: null,
+          time: later,
+        );
+        var acted = false;
+        Future<void> hook(String p) async {
+          if (p != 'legacy-compare' || acted) return;
+          acted = true;
+          if (gone) {
+            holder.deleteSync();
+          } else {
+            holder.writeAsStringSync(other.file.readAsStringSync());
+          }
+        }
+
+        await store(hook: hook).list();
+        expect(acted, isTrue);
+        expect(files('.canvas'), hasLength(1));
+        expect(File(files('.canvas').single).readAsStringSync(), startsWith(writePage(_page('p1', 'old'))));
+      });
+    }
+
     // Revision 5, reviewer 4: `_jsonHeld` by location key.
     test('a lone .json is removed when a later entry of the same location exists in another form (mobile)', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
