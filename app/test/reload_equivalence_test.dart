@@ -7985,10 +7985,13 @@ void main() {
             await run.stop();
           }
         },
-          // Stopped: with the later entry E retired by its own replay, nothing holds the
-          // pair any more (rule H's base-less clause needs E), so the pair is converted
-          // again with its base and the deleted box comes back. See the run report.
-          skip: variant == 'obstructed' ? 'design gap, reported to the PM' : null,
+          // Skipped: a known gap of rule H (the note's "Known gap" section). The
+          // base-less dup holds the pair by text only while a later entry E stands.
+          // Two triggers make T false: E is retired by its own replay, and on
+          // mobile the first start's re-key moves E to @documents/ (a later time
+          // never counts across forms). The pair is then converted again with its
+          // base, and a box the user deleted meanwhile comes back.
+          skip: variant == 'obstructed' ? 'known gap of rule H: E retired by replay, or re-keyed on mobile' : null,
         );
       }
     }

@@ -543,12 +543,16 @@ void main() {
       await nb.load();
       await RecoveryStore(rec).write(folder: pages.path, page: entryPage, baseText: null, time: DateTime.now());
       await nb.refreshRecoveryIndexForTest();
-      // The closed writer deleted a box the entry holds: merged over an empty
-      // base the box would come back, which the check refuses.
-      final mine = base.removeNode(by.id).withMeta(base.meta.withTitle('Kept'));
+      // The closed writer deleted a box the entry holds. Over an empty base the
+      // merge would bring that box back, which the old check refused; folded as
+      // a conflict copy the entry's box is kept beside the writer's page.
+      final mine = base.replaceNode(edited(bx, 'writer')).removeNode(by.id).withMeta(base.meta.withTitle('Kept'));
       final outcome = await nb.keepClosedForTest(mine, base, pages.path);
       expect(outcome.kind, KeepKind.kept, reason: outcome.why);
-      expect(x, isNotEmpty);
+      final written = recFiles().where((f) => f.endsWith('.entry')).map((f) => readPage(jsonDecode(File(f).readAsStringSync())['page'] as String)).toList();
+      final kept = written.singleWhere((p) => p.meta.title == 'Kept', orElse: () => throw TestFailure('no entry holds the writer page'));
+      expect(kept.id, x);
+      expect((kept.node(bx.id)! as BoxRecord).conflicts, isNotEmpty, reason: 'the entry version of the box is recorded');
     });
   });
 
