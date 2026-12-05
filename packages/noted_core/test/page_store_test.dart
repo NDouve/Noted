@@ -430,7 +430,62 @@ void main() {
       }
       // and the copy path spelled with the segments
       expect(await PageStore.findConflictOriginal(dotted, page, preferred: b.path), isNull);
-      expect(await PageStore.findConflictOriginal(up, page, preferred: b.path), isNull);
+    });
+
+    group('lookupConflictOriginal', () {
+      NotedPage pageOf(File f) => readPage(f.readAsStringSync());
+      Future<ConflictOriginal> look(File c, {String? preferred}) =>
+          PageStore.lookupConflictOriginal(c.path, pageOf(c), preferred: preferred);
+
+      test('found, and none for no file or another id', () async {
+        final c = put('p1 (1).canvas', 'p1');
+        expect(await look(c), isA<NoOriginal>());
+        put('p1.canvas', 'other');
+        expect(await look(c), isA<NoOriginal>());
+        put('p1.canvas', 'p1');
+        expect((await look(c) as OriginalFound).path, endsWith('p1.canvas'));
+      });
+
+      test('uncertain: a failed read, bytes that are not UTF-8, a bad page', () async {
+        final c = put('p1 (1).canvas', 'p1');
+        final o = File('${dir.path}/p1.canvas');
+        o.writeAsBytesSync([0xff, 0xfe, 0x00, 0xc3]);
+        expect(await look(c), isA<OriginalUncertain>());
+        o.writeAsStringSync('{oops');
+        expect(await look(c), isA<OriginalUncertain>());
+        o.writeAsStringSync('');
+        expect(await look(c), isA<OriginalUncertain>());
+        o.deleteSync();
+        Directory(o.path).createSync(); // a read that fails
+        final r = await look(c);
+        expect(r, isA<OriginalUncertain>());
+        expect((r as OriginalUncertain).path, endsWith('p1.canvas'));
+        expect(await PageStore.findConflictOriginal(c.path, pageOf(c)), isNull);
+      });
+
+      test('uncertain: the preferred file, with another candidate found', () async {
+        put('p1.canvas', 'p1');
+        final b = put('p1 2.canvas', 'p1');
+        final c = put('p1 2 (1).canvas', 'p1');
+        expect(await look(c, preferred: b.path), isA<OriginalFound>());
+        b.writeAsStringSync('{oops');
+        final r = await look(c, preferred: b.path);
+        expect(r, isA<OriginalUncertain>());
+        expect((r as OriginalUncertain).path, endsWith('p1 2.canvas'));
+      });
+
+      test('uncertain: a shorter stem before a found longer one', () async {
+        // The shortest stem is tried first: it may be the true end of the chain.
+        final c = put('p1 2 (1).canvas', 'p1');
+        File('${dir.path}/p1.canvas').writeAsStringSync('{oops');
+        put('p1 2.canvas', 'p1');
+        final r = await look(c);
+        expect(r, isA<OriginalUncertain>());
+        expect((r as OriginalUncertain).path, endsWith('p1.canvas'));
+        // Without the damaged file the longer stem is found.
+        put('p1.canvas', 'other');
+        expect((await look(c) as OriginalFound).path, endsWith('p1 2.canvas'));
+      });
     });
   });
   group('moveTo', () {

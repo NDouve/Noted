@@ -293,30 +293,61 @@ class PageStore {
   /// compared as absolute paths with either separator (and without case on
   /// Windows).
   static Future<String?> findConflictOriginal(String copyPath, NotedPage copy, {String? preferred}) async {
+    final r = await lookupConflictOriginal(copyPath, copy, preferred: preferred);
+    return r is OriginalFound ? r.path : null;
+  }
+
+  /// Like [findConflictOriginal], but says which of three it is: the original
+  /// ([OriginalFound]), no original ([NoOriginal]: no candidate file, or one
+  /// holding another page), or a candidate that is there but can't be told
+  /// ([OriginalUncertain]: its read failed, it isn't downloaded, or its bytes
+  /// don't parse). The preferred file uncertain, or an uncertain candidate
+  /// ahead of the first found one, gives uncertain; a deeper link of the chain
+  /// that is uncertain keeps the one found.
+  static Future<ConflictOriginal> lookupConflictOriginal(String copyPath, NotedPage copy, {String? preferred}) async {
     final file = File(copyPath);
     final dir = file.parent.path;
     final prefKey = preferred == null ? null : _pathKey(preferred);
-    if (prefKey != null && prefKey == _pathKey(copyPath)) return null;
+    if (prefKey != null && prefKey == _pathKey(copyPath)) return const NoOriginal();
     String? firstOk;
+    OriginalUncertain? uncertain;
     for (final cand in conflictCopyOriginalNames(_name(copyPath))) {
       final other = File('$dir${Platform.pathSeparator}$cand');
+      final isPref = prefKey != null && prefKey == _pathKey(other.path);
+      OriginalUncertain? doubt;
       try {
-        // Not downloaded, gone or failed: not a candidate.
         final r = await readStored(other.path);
-        if (r is! StoredBytes) continue;
-        if (readPage(r.text).id != copy.id) continue;
-      } on PageFormatException {
-        continue;
-      } on FileSystemException {
+        switch (r) {
+          case StoredMissing():
+            continue;
+          case StoredFailed(:final error):
+            doubt = OriginalUncertain(other.path, error);
+          case StoredNotDownloaded():
+            doubt = OriginalUncertain(other.path, FileSystemException('not downloaded', other.path));
+          case StoredBytes():
+            if (readPage(r.text).id != copy.id) continue;
+        }
+      } on PageFormatException catch (e) {
+        doubt = OriginalUncertain(other.path, e);
+      } on FileSystemException catch (e) {
+        doubt = OriginalUncertain(other.path, e);
+      }
+      if (doubt != null) {
+        if (isPref) return doubt;
+        // It may be the true end of the chain, if nothing was found before it.
+        if (firstOk == null) uncertain ??= doubt;
         continue;
       }
-      if (prefKey != null && prefKey == _pathKey(other.path)) return other.path;
+      if (isPref) return OriginalFound(other.path);
+      if (uncertain != null && firstOk == null) return uncertain;
       firstOk ??= other.path;
       if (prefKey == null) break;
     }
-    if (firstOk == null) return null;
-    // Prefer the end of a chain of copies.
-    return await findConflictOriginal(firstOk, copy, preferred: preferred) ?? firstOk;
+    if (firstOk == null) return uncertain ?? const NoOriginal();
+    // Prefer the end of a chain of copies; a deeper link that can't be told
+    // keeps the one found.
+    final deeper = await lookupConflictOriginal(firstOk, copy, preferred: preferred);
+    return deeper is OriginalFound ? deeper : OriginalFound(firstOk);
   }
 
   /// Why a conflict copy is listed as unreadable while the file it is a copy of
@@ -643,4 +674,30 @@ class PageStore {
   String _pathFor(String pageId) =>
       _paths[pageId] ??
       '${directory.path}${Platform.pathSeparator}$pageId$extension';
+}
+
+/// What [PageStore.lookupConflictOriginal] found.
+sealed class ConflictOriginal {
+  const ConflictOriginal();
+}
+
+/// The file the copy is a copy of.
+final class OriginalFound extends ConflictOriginal {
+  const OriginalFound(this.path);
+
+  final String path;
+}
+
+/// There is no original: no candidate file, or none holding the copy's page.
+final class NoOriginal extends ConflictOriginal {
+  const NoOriginal();
+}
+
+/// A candidate is there but can't be told: unreadable, not downloaded or
+/// unparsable (a half-written file included).
+final class OriginalUncertain extends ConflictOriginal {
+  const OriginalUncertain(this.path, this.error);
+
+  final String path;
+  final Object error;
 }
