@@ -1813,20 +1813,22 @@ class RecoveryStore {
     return _retireOutcomes.remove(gen);
   }
 
-  // Whether a legacy `*.canvas` file in the folder holds exactly [text] (one
-  // that can't be read holds nothing: it is reported by the migration).
+  // Whether a legacy `*.canvas` file in the folder holds exactly [text]. One that
+  // can't be read (or a folder that can't be listed) counts as holding: the
+  // entry is kept, never unlinked on a guess. Only bytes that aren't text count
+  // as not holding: the migration never converts them either.
   Future<bool> _legacyCanvasHolds(String text) async {
     try {
       await for (final f in directory.list()) {
         if (f is! File || !f.path.endsWith('.canvas')) continue;
         try {
           if (utf8.decode(await f.readAsBytes()) == text) return true;
-        } on Object {
+        } on FormatException {
           continue;
         }
       }
-    } on Object {
-      return false;
+    } on FileSystemException {
+      return true;
     }
     return false;
   }

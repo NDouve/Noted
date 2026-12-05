@@ -576,6 +576,44 @@ void main() {
       expect(files('.canvas'), isEmpty);
     });
 
+    test('a legacy .canvas that can not be read keeps the entry (done, never unlinked); once it reads, the usual path applies', () async {
+      final s = store();
+      await s.write(folder: r'D:\Notes', page: _page('p1', 'one'), baseText: null, time: t);
+      final entry = (await s.list()).entries.single;
+      dir.createSync(recursive: true);
+      final canvas = File('${dir.path}/orphan-1.canvas')..writeAsStringSync(writePage(_page('p1', 'one')));
+      final lock = canvas.openSync(mode: FileMode.append)..lockSync(FileLock.exclusive);
+      try {
+        await s.delete(entry);
+      } finally {
+        lock.unlockSync();
+        lock.closeSync();
+      }
+      expect(files('.entry'), hasLength(1), reason: 'not unlinked: the .canvas could not be read');
+      expect(File(files('.entry').single).readAsStringSync(), contains('"done":true'));
+      // Readable now: the listing removes the .canvas (an entry holds its text), and
+      // with no .canvas left the done entry goes.
+      final listed = (await s.list()).entries.single;
+      expect(canvas.existsSync(), isFalse);
+      await s.delete(listed);
+      expect(files('.entry'), isEmpty);
+    }, skip: Platform.isWindows ? null : 'needs a mandatory file lock (Windows)');
+
+    test('two pairs of one page with the same text, superseded by a later entry: one entry is published, even when the first publish is cut short', () async {
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: writePage(_page('p1', 'base')), time: t);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: writePage(_page('p1', 'base')), time: t, stem: '${_legacyName(r'D:\Notes', 'p1')}_dup2');
+      var n = 0;
+      await store(
+        hook: (p) async {
+          if (p == 'envelope-published' && n++ == 0) throw const FileSystemException('injected');
+        },
+      ).list();
+      final l = await store().list();
+      expect(l.entries.where((e) => e.page.meta.title == 'old'), hasLength(1));
+      expect(files('.canvas'), isEmpty);
+    });
+
     test('a lone old page file replaced before it is removed is kept and reported', () async {
       legacy(r'D:\Notes', _page('p1', 'old'));
       await store().list();
