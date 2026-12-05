@@ -239,6 +239,9 @@ void main() {
       expect(p.markdown, 'Shared line\n\nMine only\n\nTheirs only');
       expect(p.by, 'Review chat');
       expect(p.dataVersion, 1);
+      // The versions it was made from, for the check at acceptance.
+      expect(p.mineVersion, 1);
+      expect(p.theirsVersion, 1);
       expect(p.data, isA<NoteData>());
       final doc = (p.data! as NoteData).document['document']! as Map;
       expect(doc['type'], 'page');

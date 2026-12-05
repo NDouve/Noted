@@ -717,11 +717,22 @@ class CanvasController extends ChangeNotifier {
 
   /// Resolves the conflicted box [id] by saving [data] (decoded, as the box's
   /// codec takes it) as its content, and drops the resolved record. Returns
-  /// false if the box is gone, isn't conflicted or this device can't run it.
-  bool resolveWithData(String id, Object? data, {BoxConflict? conflict}) {
+  /// false (nothing changes) if the box is gone, isn't conflicted, this device
+  /// can't run it now at its current data version, or the box or the recorded
+  /// other version is no longer at [expectedVersion] / [expectedOtherVersion],
+  /// the data versions [data] was made from.
+  bool resolveWithData(
+    String id,
+    Object? data, {
+    required int expectedVersion,
+    required int expectedOtherVersion,
+    BoxConflict? conflict,
+  }) {
     final box = _boxFor(id);
     if (_readOnly || box == null || !box.isConflicted) return false;
-    if (_disallowed.contains(box.typeId)) return false;
+    if (!canResolveWith(id, expectedVersion: expectedVersion, expectedOtherVersion: expectedOtherVersion, conflict: conflict)) {
+      return false;
+    }
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null) return false;
     final next = acceptMerged(
@@ -737,6 +748,29 @@ class CanvasController extends ChangeNotifier {
     _history.record(PageChange.replaced(box));
     _set(next);
     return true;
+  }
+
+  /// Whether box [id] is, right now, a type this device can run (module on,
+  /// not disallowed, its codec reads the box's data version) and still at the
+  /// data versions a merge was made from: the box at [expectedVersion], the
+  /// recorded other version ([conflict], else the first) at
+  /// [expectedOtherVersion].
+  bool canResolveWith(
+    String id, {
+    required int expectedVersion,
+    required int expectedOtherVersion,
+    BoxConflict? conflict,
+  }) {
+    final box = _boxFor(id);
+    if (box == null || _disallowed.contains(box.typeId)) return false;
+    final codec = modules.codecs.codecFor(box.typeId);
+    if (codec == null || box.dataVersion > codec.dataVersion) return false;
+    if (box.dataVersion != expectedVersion) return false;
+    final c = conflict ?? (box.conflicts.isEmpty ? null : box.conflicts.first);
+    final raw = c?.node;
+    if (raw == null) return false;
+    final other = readNode(raw, fallbackId: id);
+    return other is BoxRecord && other.dataVersion == expectedOtherVersion;
   }
 
   /// Deletes the conflicted box [id], including a box the other side deleted

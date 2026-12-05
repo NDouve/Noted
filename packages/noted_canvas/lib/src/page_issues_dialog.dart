@@ -244,12 +244,26 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     // The proposal is for this recorded version only: whatever happens, it is
     // gone afterwards, so it can't be used for the box's next conflict.
     setState(_cancelAi);
-    final ok = _c.resolveWithData(issue.boxId, p.data, conflict: issue.conflict);
+    final ok = _c.resolveWithData(
+      issue.boxId,
+      p.data,
+      expectedVersion: p.mineVersion,
+      expectedOtherVersion: p.theirsVersion,
+      conflict: issue.conflict,
+    );
     if (!ok) {
+      final changed = !_c.canResolveWith(
+        issue.boxId,
+        expectedVersion: p.mineVersion,
+        expectedOtherVersion: p.theirsVersion,
+        conflict: issue.conflict,
+      );
       setState(() {
         _ai = _AiPhase.failed;
         _proposal = null;
-        _aiError = "The AI's merge could not be used. Choose a version instead.";
+        _aiError = changed
+            ? 'This box changed on another device. Choose a version instead.'
+            : "The AI's merge could not be used. Choose a version instead.";
       });
     }
   }

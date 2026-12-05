@@ -688,6 +688,20 @@ void main() {
       expect(m.isConflicted, isFalse);
     });
 
+    test('acceptMerged refuses a box whose data version the codec does not read', () {
+      final newer = BoxRecord.create(
+        id: 'a',
+        typeId: 'test.plain',
+        dataVersion: 2,
+        bounds: const Bounds(0, 0, 100, 50),
+        data: RawJson.encode('from v2'),
+        snapshotText: 'snap:from v2',
+        rev: 'r-a2',
+      ).withConflict(BoxConflict.other(node: box('a', 'theirs').toRaw(), at: 5));
+      final p = pageOf([newer]);
+      expect(acceptMerged(p, 'a', _plain, 'merged'), same(p));
+    });
+
     test('only the resolved conflict goes; the next one shows', () {
       final second = BoxConflict.other(node: box('a', 'third').toRaw(), at: 9);
       final p = pageOf([conflicted.withConflict(second)]);

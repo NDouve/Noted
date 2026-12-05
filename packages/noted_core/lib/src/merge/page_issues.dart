@@ -275,7 +275,8 @@ NotedPage deleteBox(NotedPage page, String boxId) {
 
 /// Accept merged content: commits [data] to the box through [codec] (a new
 /// revision, as an edit) and drops the resolved conflict record. Returns
-/// [page] if the box or record isn't there or the codec is for another type.
+/// [page] if the box or record isn't there, the codec is for another type or
+/// the box's data version is newer than the codec's.
 NotedPage acceptMerged(
   NotedPage page,
   String boxId,
@@ -287,6 +288,9 @@ NotedPage acceptMerged(
 }) {
   final box = _box(page, boxId);
   if (box == null || box.typeId != codec.typeId) return page;
+  // Newer data than the codec reads: committing would rewrite it through the
+  // older codec and downgrade it.
+  if (box.dataVersion > codec.dataVersion) return page;
   final c = _pick(box, conflict);
   if (c == null) return page;
   final next = commitBox(

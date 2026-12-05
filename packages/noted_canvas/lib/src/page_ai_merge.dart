@@ -27,6 +27,8 @@ final class AiMergeProposal {
     required this.markdown,
     required this.data,
     required this.dataVersion,
+    required this.mineVersion,
+    required this.theirsVersion,
     this.by,
   });
 
@@ -40,4 +42,10 @@ final class AiMergeProposal {
   /// `codec.decode` returns), ready to be committed through it.
   final Object? data;
   final int dataVersion;
+
+  /// The data version of the box's own content and of the recorded other
+  /// version when the proposal was built. Accepting is refused if either has
+  /// changed since (the box changed on another device).
+  final int mineVersion;
+  final int theirsVersion;
 }

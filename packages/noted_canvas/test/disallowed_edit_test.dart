@@ -136,12 +136,12 @@ void main() {
       final c = controller([conflicted]);
       c.disallowedTypes = _offSet;
       final before = bytes(c);
-      expect(c.resolveWithData(other.id, 'merged'), isFalse);
+      expect(c.resolveWithData(other.id, 'merged', expectedVersion: 1, expectedOtherVersion: 1), isFalse);
       expect(bytes(c), before);
       expect(c.canUndo, isFalse);
       expect(_Counts.decodes, 0);
       c.disallowedTypes = const {};
-      expect(c.resolveWithData(other.id, 'merged'), isTrue);
+      expect(c.resolveWithData(other.id, 'merged', expectedVersion: 1, expectedOtherVersion: 1), isTrue);
     });
 
     test('focus-loss cleanup keeps an empty box of a disallowed type, undecoded', () {

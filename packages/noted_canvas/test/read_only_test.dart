@@ -97,7 +97,7 @@ void main() {
       c.resolveKeepTheirs(id);
       c.resolveKeepBoth(id);
       c.resolveDelete(id);
-      expect(c.resolveWithData(id, 'x'), isFalse);
+      expect(c.resolveWithData(id, 'x', expectedVersion: 1, expectedOtherVersion: 1), isFalse);
       c.beginToolSession();
       expect(c.isInteracting, isFalse);
       // An empty box losing focus is not discarded either.

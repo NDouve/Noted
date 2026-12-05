@@ -508,7 +508,7 @@ void main() {
       expect(merge.cancelled, ['a']);
       expect((c.page.node('a')! as BoxRecord).snapshotText, 'theirs');
       // A late proposal changes nothing.
-      merge.pending!.complete(const AiMergeProposal(markdown: 'late', data: 'late', dataVersion: 1));
+      merge.pending!.complete(const AiMergeProposal(markdown: 'late', data: 'late', dataVersion: 1, mineVersion: 1, theirsVersion: 1));
       await t.pumpAndSettle();
       expect((c.page.node('a')! as BoxRecord).snapshotText, 'theirs');
     });
@@ -519,7 +519,7 @@ void main() {
       await pump(t, c, merge: merge);
       await t.tap(key('conflict-ask-ai'));
       await t.pump();
-      merge.pending!.complete(const AiMergeProposal(markdown: 'merged text', data: 'merged', dataVersion: 1, by: 'Claude'));
+      merge.pending!.complete(const AiMergeProposal(markdown: 'merged text', data: 'merged', dataVersion: 1, mineVersion: 1, theirsVersion: 1, by: 'Claude'));
       await t.pumpAndSettle();
       expect(find.descendant(of: key('conflict-ai-proposal'), matching: find.text('merged text')), findsOneWidget);
       expect(key('conflict-mine'), findsOneWidget);
@@ -548,7 +548,7 @@ void main() {
       await pump(t, c, merge: merge);
       await t.tap(key('conflict-ask-ai'));
       await t.pump();
-      merge.pending!.complete(const AiMergeProposal(markdown: 'm', data: 'm', dataVersion: 1));
+      merge.pending!.complete(const AiMergeProposal(markdown: 'm', data: 'm', dataVersion: 1, mineVersion: 1, theirsVersion: 1));
       await t.pumpAndSettle();
       await t.tap(key('conflict-discard-ai'));
       await t.pumpAndSettle();
@@ -581,7 +581,7 @@ void main() {
       await pump(t, c, merge: merge);
       await t.tap(key('conflict-ask-ai'));
       await t.pump();
-      merge.pending!.complete(const AiMergeProposal(markdown: 'merged', data: 'merged', dataVersion: 1));
+      merge.pending!.complete(const AiMergeProposal(markdown: 'merged', data: 'merged', dataVersion: 1, mineVersion: 1, theirsVersion: 1));
       await t.pumpAndSettle();
       await t.tap(key('conflict-use-ai'));
       await t.pumpAndSettle();
@@ -593,6 +593,76 @@ void main() {
       expect(key('conflict-use-ai'), findsNothing);
       expect(key('conflict-ask-ai'), findsOneWidget);
       expect(find.textContaining('Phone'), findsWidgets);
+    });
+
+    group('a proposal is checked again when it is accepted', () {
+      const changed = 'This box changed on another device. Choose a version instead.';
+
+      BoxRecord v2(String id, String text) => BoxRecord.create(
+        id: id,
+        typeId: 'test.text',
+        dataVersion: 2,
+        bounds: const Bounds(100, 100, 200, 60),
+        data: RawJson.encode(text),
+        snapshotText: text,
+        rev: 'r-$id-$text-v2',
+      );
+
+      Future<CanvasController> proposed(WidgetTester t) async {
+        final merge = _FakeMerge();
+        final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
+        await pump(t, c, merge: merge);
+        await t.tap(key('conflict-ask-ai'));
+        await t.pump();
+        merge.pending!.complete(const AiMergeProposal(markdown: 'merged', data: 'merged', dataVersion: 1, mineVersion: 1, theirsVersion: 1));
+        await t.pumpAndSettle();
+        return c;
+      }
+
+      void expectUntouched(CanvasController c, BoxRecord expected) {
+        final n = c.page.node('a')! as BoxRecord;
+        expect(n.toRaw(), expected.toRaw());
+        expect(n.data!.text, expected.data!.text);
+        expect(n.dataVersion, expected.dataVersion);
+        expect(n.conflicts, expected.conflicts);
+        expect(c.canUndo, isFalse);
+        expect(find.text(changed), findsOneWidget);
+        expect(key('conflict-use-ai'), findsNothing);
+      }
+
+      testWidgets('the box was replaced by a newer data version, same conflict record', (t) async {
+        final c = await proposed(t);
+        final newer = v2('a', 'newer').withConflicts((c.page.node('a')! as BoxRecord).conflicts);
+        c.applyExternal(c.page.replaceNode(newer));
+        await t.pumpAndSettle();
+        await t.tap(key('conflict-use-ai'));
+        await t.pumpAndSettle();
+        expectUntouched(c, newer);
+      });
+
+      test('the recorded other version changed its data version', () {
+        final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
+        final box = c.page.node('a')! as BoxRecord;
+        final first = box.conflicts.first;
+        final other = BoxConflict.other(node: v2('a', 'theirs').toRaw(), at: 5, device: 'Laptop');
+        c.applyExternal(c.page.replaceNode(box.withConflicts([other])));
+        final before = c.page.node('a')!.toRaw();
+        expect(c.resolveWithData('a', 'merged', expectedVersion: 1, expectedOtherVersion: 1, conflict: first), isFalse);
+        expect(c.resolveWithData('a', 'merged', expectedVersion: 1, expectedOtherVersion: 1), isFalse);
+        expect(c.page.node('a')!.toRaw(), before);
+        expect(c.canUndo, isFalse);
+      });
+
+      test('the type was switched off or disallowed', () {
+        final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
+        final before = c.page.node('a')!.toRaw();
+        c.disallowedTypes = {'test.text'};
+        expect(c.resolveWithData('a', 'merged', expectedVersion: 1, expectedOtherVersion: 1), isFalse);
+        expect(c.page.node('a')!.toRaw(), before);
+        expect(c.canUndo, isFalse);
+        c.disallowedTypes = const {};
+        expect(c.resolveWithData('a', 'merged', expectedVersion: 1, expectedOtherVersion: 1), isTrue);
+      });
     });
 
     testWidgets('the dialog closes, withdrawing the request, when the page turns read-only', (t) async {
