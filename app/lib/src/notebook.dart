@@ -13577,7 +13577,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         _landedText.remove(copy.gen);
         await _deleteEntry(rec, copy);
         return false;
-      }      await _deleteEntry(rec, e);
+      }
+      await _deleteEntry(rec, e);
       return true;
     }
     final NotedPage? basePage = e.baseText == null ? null : _tryRead(e.baseText!);
