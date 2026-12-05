@@ -41,6 +41,7 @@ void main() {
     Future<void> Function(int attempt)? beforeRead,
     Future<void> Function(int attempt)? beforeHold,
     Future<void> Function(int attempt)? beforeRecheck,
+    DateTime Function()? clock,
     Duration limit = const Duration(seconds: 60),
     Duration greeting = const Duration(milliseconds: 500),
     void Function(int n)? onLinkSend,
@@ -56,6 +57,7 @@ void main() {
     beforeClosedHold: beforeHold,
     beforeClosedRecheck: beforeRecheck,
     closedHoldLimit: limit,
+    closedClock: clock,
     onLinkSend: onLinkSend,
     linkRetryDelay: retryDelay,
   );
@@ -312,6 +314,84 @@ void main() {
       expect(out.isError, isTrue);
       expect(out.text, contains('busy'));
       expect(File(path).readAsStringSync(), before);
+      expectNoStrays(path);
+    });
+  });
+
+  group('the saved codes after the page was read', () {
+    // The store changes (a synced copy) after the first re-check and the page
+    // read, before the replace: refused, the page file is not touched.
+    test('closed writes turned off there refuse the write', () async {
+      writeStore(data, [writer()], allowClosed());
+      final path = aiOpenPath();
+      final before = File(path).readAsBytesSync();
+      var reachedReplace = false;
+      final out = await append(
+        toolbox(
+          beforeRead: (_) async => writeStore(data, [writer()], const {}),
+          beforeReplace: (_) async => reachedReplace = true,
+        ),
+      );
+      expect(reachedReplace, isFalse);
+      expect(out.isError, isTrue);
+      expect(File(path).readAsBytesSync(), before);
+      expectNoStrays(path);
+    });
+
+    test('a Full replace whose permission is cut to Append only there is refused not_permitted', () async {
+      writeStore(data, [writer()], allowClosed('full'));
+      final path = aiOpenPath();
+      final before = File(path).readAsBytesSync();
+      var reachedReplace = false;
+      final out = await toolbox(
+        beforeRead: (_) async => writeStore(data, [writer()], allowClosed('append')),
+        beforeReplace: (_) async => reachedReplace = true,
+      ).writeBox(boxId: 'aiA', code: token(idWriter), mode: 'replace', content: 'all new');
+      expect(reachedReplace, isFalse);
+      expect(out.isError, isTrue);
+      expect(out.text, contains("Writer permission doesn't allow"));
+      expect(File(path).readAsBytesSync(), before);
+      expectNoStrays(path);
+    });
+
+    test('a code that expires while the temporary file is written is refused expired, the file unchanged', () async {
+      // A controlled clock: the code is valid at every check, then the clock
+      // passes its expiry inside the hook, before the commit.
+      var now = DateTime.utc(2026, 6, 1);
+      final expires = now.add(const Duration(hours: 1));
+      writeStore(
+        data,
+        [codeOf(idWriter, const AiCodeTarget.box('aiA', page: Ids.aiOpen), role: 'writer', expires: expires)],
+        allowClosed(),
+      );
+      final path = aiOpenPath();
+      final before = File(path).readAsBytesSync();
+      var reached = false;
+      final out = await append(
+        toolbox(
+          clock: () => now,
+          beforeReplace: (_) async {
+            reached = true;
+            now = expires.add(const Duration(minutes: 1));
+          },
+        ),
+      );
+      expect(reached, isTrue, reason: 'the earlier checks passed; only the commit saw the expiry');
+      expect(out.isError, isTrue);
+      expect(out.text, contains('expired'));
+      expect(File(path).readAsBytesSync(), before);
+      expectNoStrays(path);
+    });
+
+    test('a code revoked there refuses the write', () async {
+      writeStore(data, [writer()], allowClosed());
+      final path = aiOpenPath();
+      final before = File(path).readAsBytesSync();
+      final out = await append(
+        toolbox(beforeRead: (_) async => writeStore(data, const [], const {})),
+      );
+      expect(out.isError, isTrue);
+      expect(File(path).readAsBytesSync(), before);
       expectNoStrays(path);
     });
   });

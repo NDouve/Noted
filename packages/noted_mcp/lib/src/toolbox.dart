@@ -104,6 +104,7 @@ final class NotedToolbox {
     this.beforeClosedHold,
     this.beforeClosedRecheck,
     this.closedHoldLimit,
+    this.closedClock,
     this.onLinkSend,
     this.linkRetryDelay = const Duration(seconds: 1),
     this.boxDecode = decodeBoxData,
@@ -120,6 +121,9 @@ final class NotedToolbox {
 
   /// Test hook: see [ClosedAccess.beforeHold].
   final Future<void> Function(int attempt)? beforeClosedHold;
+
+  /// Test seam: the clock of the closed-app checks (default: the real one).
+  final DateTime Function()? closedClock;
 
   /// Test hook: see [ClosedAccess.beforeRecheck].
   final Future<void> Function(int attempt)? beforeClosedRecheck;
@@ -163,6 +167,7 @@ final class NotedToolbox {
   ClosedAccess get _closed => ClosedAccess(
     dataDir,
     app: app,
+    clock: closedClock,
     beforeReplace: beforeClosedReplace,
     beforeRead: beforeClosedRead,
     beforeHold: beforeClosedHold,

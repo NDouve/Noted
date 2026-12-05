@@ -452,8 +452,17 @@ final class ClosedAccess {
       expired = true;
       unawaited(hold.release());
     });
+    // The code's expiry, known after the last re-check: it can pass while the
+    // temporary file is written, so the commit asks the clock (no I/O).
+    DateTime? codeExpires;
+    var passedExpiry = false;
     bool mayCommit() {
       if (expired) return false;
+      final until = codeExpires;
+      if (until != null && !_clock().isBefore(until)) {
+        passedExpiry = true;
+        return false;
+      }
       committed = true;
       return true;
     }
@@ -505,6 +514,16 @@ final class ClosedAccess {
       if (next == null) return attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
       if (next is AiLinkCode) return _Refusal(next, page);
       if (expired) return _Refusal(AiLinkCode.busy, page);
+      // The saved codes are read once more after the page read and the
+      // splice, the last wait before the replace: a store that changed under
+      // the hold (a synced copy) is honoured. Noted itself can't change it
+      // while the hold is kept.
+      final last = await _check(token, op);
+      if (last.error != null) return ClosedWriteResult.response(last.error!);
+      final lastDenied = _denied(last.code!, last.view!, boxId, mode, page);
+      if (lastDenied != null) return _Refusal(lastDenied.code, page, lastDenied.message);
+      codeExpires = last.code!.expires;
+      if (expired) return _Refusal(AiLinkCode.busy, page);
       if (beforeReplace != null) await beforeReplace!(attempt);
       switch (await writer.replacePage(
         page.path!,
@@ -518,7 +537,7 @@ final class ClosedAccess {
         case PageReplace.changed:
           return attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
         case PageReplace.busy:
-          return _Refusal(AiLinkCode.busy, page);
+          return _Refusal(passedExpiry ? AiLinkCode.expired : AiLinkCode.busy, page);
         case PageReplace.refused:
           return _Refusal(AiLinkCode.saveFailed, page);
       }
