@@ -1654,10 +1654,11 @@ class _Run {
     };
     try {
       await _entryFor(id, y1);
+      final problemsBefore = nb.recoveryProblems.where((p) => p.contains(id)).length;
       await nb.recoverNowForTest();
       await _until(() => failed, 'the entry to land and its settling to fail');
       // The failing pass has ended once its failure is recorded for the entry.
-      await _until(() => nb.recoveryProblems.isNotEmpty, 'the failing pass to record its problem');
+      await _until(() => nb.recoveryProblems.where((p) => p.contains(id)).length > problemsBefore, 'the failing pass to record its problem');
     } finally {
       nb.syncHook = prev;
     }

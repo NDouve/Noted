@@ -2700,7 +2700,8 @@ void main() {
     });
 
     test('4. revoked in the guard, after the temporary file is written: nothing is published, the entry is held', () async {
-      final t = await kept();
+      // No background pass: only this test's pass replays (and is paused).
+      final t = await kept(backoff: const Duration(minutes: 1));
       await folderBack(t.nb, t.file, t.bytes);
       var paused = false;
       t.store.pauseBeforeWrite = () async {
@@ -3541,6 +3542,7 @@ void main() {
       expect(t.nb.trouble.canDiscardKept, isTrue);
       final gate = Completer<void>();
       var reached = false;
+      var asked = false;
       t.nb.questioner = (q, title) async {
         // A replay of the page starts and is held while the question is open.
         t.nb.syncHook = (point, path) async {
@@ -3551,10 +3553,12 @@ void main() {
         };
         unawaited(t.nb.recoverNowForTest());
         await until(() => reached, what: 'the replay to start');
+        asked = true;
         return true;
       };
 
       await expectLater(t.nb.discardKept(), throwsA(isA<NotebookException>()));
+      expect(asked, isTrue, reason: 'refused after the question, not before it');
 
       expect(entryFiles(), hasLength(1), reason: 'nothing is deleted under the replay');
       gate.complete();
