@@ -1056,7 +1056,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     _realKeys.clear();
     final k = _key(_normalizePath(root));
     if (writable) {
-      _untestedRoots.remove(k);
+      // A copy listed while the root was locked is retried now (not before the load).
+      if (_untestedRoots.remove(k) && _loaded.isCompleted && !_disposed) _spawnOutside(() => unawaited(checkFolders()));
     } else {
       _untestedRoots.add(k);
     }
@@ -15553,7 +15554,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (_disposed) return;
       _known.remove(_key(p));
       _fileStamps.remove(_key(p));
-      await (inQueue ? _checkFile(p) : checkFile(p));
+      try {
+        await (inQueue ? _checkFile(p) : checkFile(p));
+      } on Object catch (e) {
+        // A copy whose check keeps throwing (a listed R5) must not stop the rest.
+        debugPrint('Checking $p failed: $e');
+      }
     }
   }
 
@@ -16176,6 +16182,43 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
   }
 
+  // Whether [key] is a page's file: the open page's, a registered, chosen or
+  // pinned one.
+  bool _isPageFileKey(String key, bool isOpen) =>
+      isOpen ||
+      _pathId[key] != null ||
+      _adoptedFiles.values.any((v) => _key(v) == key) ||
+      _pinned.values.any((v) => _key(v) == key);
+
+  // Whether a conflict copy whose check ended early may be listed so that the
+  // folder check retries it: it is no page's file, has no row or pending state
+  // of any kind yet, and its location is the same and not pull-only. A locked
+  // location is included: the row is in memory only.
+  bool _mayListEarly(String loc, String key, String path, bool isOpen) {
+    if (_disposed || isOpen) return false;
+    if (conflictCopyOriginalNames(path.split(RegExp(r'[\\/]')).last).isEmpty) return false;
+    if (_pullOnly(loc) || _locationOf(path) != loc) return false;
+    if (_isPageFileKey(key, isOpen)) return false;
+    if (_listedPending().any((e) => e.key == key)) return false;
+    final rows = loc == _standalone
+        ? _unreadable
+        : (_folders[loc]?.unreadable ?? _binders[loc]?.unreadable ?? const <UnreadablePage>[]);
+    return !rows.any((u) => _key(u.path) == key);
+  }
+
+  void _listEarly(String loc, String key, String path, Object e) {
+    final p = _classify(e, path, null, ++_mergeAttemptSeq, 0);
+    _knownUnreadable(loc, key, path, p.reason, pending: p);
+  }
+
+  // Whether [key] has a typed, retried row of the kinds [_listEarly] makes.
+  bool _hasEarlyRow(String key) {
+    final p = _pending[key];
+    return p != null &&
+        !p.own &&
+        const {PendingKind.transient, PendingKind.stillDownloading, PendingKind.versionsPending, PendingKind.dataless}.contains(p.kind);
+  }
+
   Future<bool> _checkFileNow(String path) => _inFlight('checkFileNow', () => _checkFileNowInner(path));
 
   Future<bool> _checkFileNowInner(String path) async {
@@ -16190,15 +16233,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // would download it, and is not gone: nothing is learned from it now. The
     // download is asked for, and the file is looked at again on its change
     // event. An open page's save meets the same file and keeps its edit (R5.5).
-    if (notDownloaded(path)) {
-      askSafely(path, askDownload);
-      return false;
-    }
     final file = File(path);
     final openId = _current?.page.id;
     // Decided by path, not by _pathId: that entry is dropped when the file is
     // deleted, and a sync client often deletes first and renames the new file in.
     final isOpen = openId != null && _preview == null && _isOpenFile(loc, key);
+    if (notDownloaded(path)) {
+      askSafely(path, askDownload);
+      // A conflict copy with no row would have no retry: listed (R2).
+      if (_mayListEarly(loc, key, path, isOpen)) _listEarly(loc, key, path, const _NotDownloaded());
+      return false;
+    }
     String? text;
     FileStamp? readStamp; // the file's stamp, if it didn't change during the read
     var time = DateTime.now().millisecondsSinceEpoch;
@@ -16214,10 +16259,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       //
       // A file whose stamp is the one last classified is not read (rule P, S): the
       // open page's file and a blocked page are always read.
-      Future<({String? text, int time, FileStamp? stamp, bool skip, bool downloading})> read() => _readUnderFolderLock(file.parent, () async {
+      Future<({String? text, int time, FileStamp? stamp, bool skip, bool downloading, bool notText})> read() => _readUnderFolderLock(file.parent, () async {
         final before = fileStamp(path);
         if (!isOpen && _diskBlockId == null && before != null && _fileStamps[key] == before) {
-          return (text: '', time: 0, stamp: before, skip: true, downloading: false);
+          return (text: '', time: 0, stamp: before, skip: true, downloading: false, notText: false);
         }
         if (before != null) await syncHook?.call('check-read', path);
         // The routed read answers "gone" (no file and no stub) and "not
@@ -16225,11 +16270,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         final String s;
         switch (await _read(path)) {
           case final StoredBytes b:
-            s = b.text;
+            try {
+              s = utf8.decode(b.bytes);
+            } on FormatException {
+              // A decode failure is the file's, not a read failure (R4).
+              return (text: null, time: 0, stamp: null, skip: false, downloading: false, notText: true);
+            }
           case StoredMissing():
-            return (text: null, time: 0, stamp: null, skip: false, downloading: false);
+            return (text: null, time: 0, stamp: null, skip: false, downloading: false, notText: false);
           case StoredNotDownloaded():
-            return (text: null, time: 0, stamp: null, skip: false, downloading: true);
+            return (text: null, time: 0, stamp: null, skip: false, downloading: true, notText: false);
           case StoredFailed(:final error):
             throw error;
         }
@@ -16241,11 +16291,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         }
         // Unchanged across the read, and not a link (a link is read through).
         final stable = before != null && before == fileStamp(path) && !FileSystemEntity.isLinkSync(path);
-        return (text: s, time: t, stamp: stable ? before : null, skip: false, downloading: false);
+        return (text: s, time: t, stamp: stable ? before : null, skip: false, downloading: false, notText: false);
       });
 
       final got = isOpen ? await _whileBusy(read) : await read();
-      if (got.skip || got.downloading) return false;
+      if (got.skip) return false;
+      if (got.downloading) {
+        // R3, as R2.
+        if (_mayListEarly(loc, key, path, isOpen)) _listEarly(loc, key, path, const _NotDownloaded());
+        return false;
+      }
+      if (got.notText) {
+        if (_disposed) return false;
+        debugPrint('Reading $path failed: not valid UTF-8 text');
+        // A bad copy is copyBad, retried when the copy changes (0208).
+        if (_mayListEarly(loc, key, path, isOpen)) _listEarly(loc, key, path, _CopyBad('not valid UTF-8 text'));
+        return isOpen && await _blockOpen(loc, key, "it couldn't be read", openId);
+      }
       if (_pathId[key] case final moving? when _busy[moving] == _busyMoving) return false;
       text = got.text;
       time = got.time;
@@ -16254,12 +16316,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // It is there but can't be read now: not the same as missing.
       if (_disposed) return false;
       debugPrint('Reading $path failed: $e');
+      // A conflict copy with no row would have no retry: listed as transient (R1).
+      if (_mayListEarly(loc, key, path, isOpen)) _listEarly(loc, key, path, e);
       return isOpen && await _blockOpen(loc, key, "it couldn't be read", openId);
     } on FormatException {
       if (_disposed) return false;
       if (isOpen) return _blockOpen(loc, key, "it isn't a valid page file", openId);
       _knownUnreadable(loc, key, path, 'not valid UTF-8 text');
       return false;
+    } on Object catch (e) {
+      // R5: anything else the read throws (a hook, the folder lock) is listed
+      // for a copy and passed on, so the caller's print is unchanged.
+      if (_mayListEarly(loc, key, path, isOpen)) _listEarly(loc, key, path, e);
+      rethrow;
     }
     if (_disposed) return false;
     // The folder may have been removed while the file was read: nothing of it
@@ -16288,7 +16357,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // Never merged here: a copy with a same-id original is listed as a
         // duplicate, also for the open page; any other file is handled as usual.
         if (await _listPullOnlyCopy(loc, key, path, text)) return false;
-      } else if (!_isLocked(loc) && await _tryConflictCopy(loc, key, path, text, time)) {
+      } else if (_isLocked(loc)) {
+        // A copy listed by an early return keeps its row while writes aren't
+        // allowed: nothing is merged or registered from it now; the retry comes
+        // with the next folder check once they are (the root's self-test).
+        if (_hasEarlyRow(key)) return false;
+        // A copy this change listed as copyBad that reads now (repaired while
+        // locked): it waits as transient, so the folder check that follows the
+        // unlock retries it. A copy with no row, or any other row, is as before.
+        if (_pending[key] case final p? when !p.own && p.kind == PendingKind.permanent && p.cause == PendingCause.copyBad && !_isPageFileKey(key, isOpen)) {
+          _listEarly(loc, key, path, const FileSystemException('the copy is readable; it waits for writes'));
+          return false;
+        }
+      } else if (await _tryConflictCopy(loc, key, path, text, time)) {
         return false;
       }
     }
