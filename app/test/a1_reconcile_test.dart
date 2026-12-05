@@ -1325,5 +1325,342 @@ void main() {
       }, what: 'the copy to merge');
       await waitFor(() => hnb.pendingReconcileForTest.isEmpty && !File(copy).existsSync(), what: 'the copy to retire');
     });
+
+    test('t3-9. a readable copy first checked while the root is locked is transient, not a duplicate; merged once writable', () async {
+      final f = await w.picked();
+      final home = await Directory(w.path('home')).create();
+      final hnb = w.notebook(f, pages: home);
+      await hnb.load();
+      final extra = await Directory(w.path('extra')).create();
+      final store = PageStore(extra);
+      final base = NotedPage.create(PageMeta.create(id: 'q1', title: 'Q', order: 5));
+      await store.saveNew(base);
+      await hnb.addStandaloneFolder(extra.path);
+      final codec = modules.codecs.codecFor('noted.note')!;
+      final x = commitBox(createBox(codec, const Bounds(300, 300, 200, 40)), codec, codec.decode(doc('only in the copy'), 1));
+      final copy = '${extra.path}${sep}q1-NOTED-MCP-0123456789abcdef.canvas';
+      File(copy).writeAsStringSync(writePage(base.insertNode(x)));
+      f.onRootWritable!(w.drive.path, false); // the self-test has not passed
+      await hnb.checkFile(copy);
+      expect(hnb.pendingReconcileForTest.single.kind, PendingKind.transient);
+      expect(hnb.unreadable.where((u) => u.path == copy).single.reason, isNot(startsWith('duplicate page id')));
+      expect(readPage(File(store.pathFor('q1')).readAsStringSync()).node(x.id), isNull);
+      f.onRootWritable!(w.drive.path, true);
+      await hnb.checkFolders();
+      await waitFor(() {
+        try {
+          return readPage(File(store.pathFor('q1')).readAsStringSync()).node(x.id) != null;
+        } on FileSystemException {
+          return false; // mid-replace
+        }
+      }, what: 'the copy to merge');
+      await waitFor(() => hnb.pendingReconcileForTest.isEmpty && !File(copy).existsSync(), what: 'the copy to retire');
+    });
+
+    test('t3-9c. control: a copy-named file with no original in a locked root is listed as a page', () async {
+      final f = await w.picked();
+      final home = await Directory(w.path('home')).create();
+      final hnb = w.notebook(f, pages: home);
+      await hnb.load();
+      final extra = await Directory(w.path('extra')).create();
+      await hnb.addStandaloneFolder(extra.path);
+      final lone = NotedPage.create(PageMeta.create(id: 'q2', title: 'Q2', order: 6));
+      final copy = '${extra.path}${sep}q2-NOTED-MCP-0123456789abcdef.canvas';
+      File(copy).writeAsStringSync(writePage(lone));
+      f.onRootWritable!(w.drive.path, false);
+      await hnb.checkFile(copy);
+      expect(hnb.tree['q2'], isNotNull);
+      expect(hnb.pendingReconcileForTest, isEmpty);
+    });
+  });
+
+  // Run 2026-12-05-01, task 3: a conflict copy whose original can't be told is
+  // kept pending, never merged as the page (design t3-copy-uncertain-original).
+  group('t3: a copy whose original can not be told', () {
+    int faults = 0;
+    tearDown(() {
+      storedReadObserver = null;
+      faults = 0;
+    });
+
+    // The next read of [p] by the stored reader meets [fault] (one-shot).
+    void faultNextRead(String p, void Function() fault) {
+      var armed = true;
+      storedReadObserver = (path) {
+        if (armed && normPath(path) == normPath(p)) {
+          armed = false;
+          faults++;
+          fault();
+        }
+      };
+    }
+
+    String copyNamed(String id) => '${dir.path}$sep$id-icloud-0123abcd.canvas';
+
+    // Page [id] open, P = base + Y on disk, C = base + X.
+    Future<({String id, BoxRecord x, BoxRecord y, String copy, String p, NotedPage base})> openWithCopy({bool open = true}) async {
+      final id = nb.currentId!;
+      if (!open) {
+        await nb.createPage();
+      }
+      await nb.flush();
+      final base = onDisk(id);
+      final x = noteBox('only in the copy', at: const Bounds(300, 300, 200, 40));
+      final y = noteBox('only in the page', at: const Bounds(100, 300, 200, 40));
+      File(pathOf(id)).writeAsStringSync(writePage(base.insertNode(y)));
+      final copy = copyNamed(id);
+      File(copy).writeAsStringSync(writePage(base.insertNode(x)));
+      return (id: id, x: x, y: y, copy: copy, p: pathOf(id), base: base);
+    }
+
+    bool onScreen(String boxId) => nb.current!.page.node(boxId) != null;
+
+    // One kind of fault for the next read of P: what the read meets, and the
+    // text P holds again afterwards.
+    Map<String, void Function(String p, String good)> kinds() => {
+      'partial (empty bytes)': (p, good) => File(p).writeAsBytesSync(const []),
+      'not UTF-8': (p, good) => File(p).writeAsBytesSync(const [0xff, 0xfe, 0x80]),
+      'newer format': (p, good) => File(p).writeAsStringSync(good.replaceFirst(RegExp(r'"format"\s*:\s*1'), '"format":99')),
+      'read throws': (p, good) => throw FileSystemException('read failed', p),
+      'not downloaded': (p, good) {
+        debugMarkDataless(p);
+        throw FileSystemException('evicted', p);
+      },
+    };
+
+    test('1. Codex reproduction: an open page, the original read as empty once: the copy is kept, then merged', () async {
+      final s = await openWithCopy();
+      final good = File(s.p).readAsStringSync();
+      faultNextRead(s.p, () => File(s.p).writeAsBytesSync(const []));
+      await nb.checkFile(s.copy);
+      storedReadObserver = null;
+      expect(faults, 1);
+      File(s.p).writeAsStringSync(good);
+      expect(onScreen(s.x.id), isFalse, reason: 'X is not installed as the page');
+      expect(File(s.copy).existsSync(), isTrue);
+      final p = only();
+      expect(p.kind, PendingKind.transient);
+      expect(normPath(p.originalPath!), normPath(s.p));
+      await nb.checkFile(s.p);
+      expect(onScreen(s.y.id), isTrue, reason: 'Y on screen');
+      await nb.checkFolders();
+      expect(onScreen(s.x.id) && onScreen(s.y.id), isTrue);
+      expect(File(s.copy).existsSync(), isFalse);
+      expect(pending(), isEmpty);
+      final kept = (await nb.recoveryStoreForTest!.list()).entries.where((e) => e.page.node(s.x.id) != null);
+      expect(kept, isNotEmpty, reason: 'recovery holds the copy\'s bytes');
+      await nb.flush();
+      nb.dispose();
+      nb = makeNotebook();
+      await nb.load();
+      await nb.checkFolders();
+      await nb.flush();
+      expect(onDisk(s.id).node(s.x.id), isNotNull);
+      expect(onDisk(s.id).node(s.y.id), isNotNull);
+    });
+
+    test('2. uncertain kinds keep the copy transient and never reach _mergeOpen', () async {
+      for (final e in kinds().entries) {
+        final s = await openWithCopy();
+        final good = File(s.p).readAsStringSync();
+        faultNextRead(s.p, () => e.value(s.p, good));
+        await nb.checkFile(s.copy);
+        storedReadObserver = null;
+        debugUnmarkDataless(s.p);
+        expect(faults, 1, reason: e.key);
+        File(s.p).writeAsStringSync(good);
+        expect(onScreen(s.x.id), isFalse, reason: e.key);
+        expect(File(s.copy).existsSync(), isTrue, reason: e.key);
+        expect(only().kind, PendingKind.transient, reason: e.key);
+        await nb.checkFile(s.p);
+        await nb.checkFolders();
+        expect(onScreen(s.x.id), isTrue, reason: '${e.key}: merged later');
+        expect(pending(), isEmpty, reason: e.key);
+        faults = 0;
+        await nb.flush();
+        await nb.createPage(); // leave the page for the next round
+      }
+    });
+
+    test('2c. control: a not-downloaded (iCloud stub) original is still the dataless kind', () async {
+      final s = await openWithCopy();
+      debugMarkDataless(s.p);
+      await nb.checkFile(s.copy);
+      debugUnmarkDataless(s.p);
+      expect(only().kind, PendingKind.dataless);
+    });
+
+    test('3. backstop: a lookup that gave none while the own file is there keeps the copy; the own file back merges it', () async {
+      final s = await openWithCopy();
+      nb.lookupNoOriginalForTest = (path) => normPath(path) == normPath(s.copy);
+      await nb.checkFile(s.copy);
+      expect(onScreen(s.x.id), isFalse);
+      expect(only().kind, PendingKind.transient);
+      await nb.checkFile(s.p);
+      expect(onScreen(s.y.id), isTrue);
+      expect(File(s.copy).existsSync(), isTrue);
+      nb.lookupNoOriginalForTest = null;
+      await nb.checkFolders();
+      expect(onScreen(s.x.id), isTrue);
+      expect(File(s.copy).existsSync(), isFalse);
+    });
+
+    test('3b. backstop: the own file absent (deleted, renamed back by a sync client)', () async {
+      final s = await openWithCopy();
+      final text = File(s.p).readAsStringSync();
+      File(s.p).deleteSync();
+      await nb.checkFile(s.copy);
+      expect(onScreen(s.x.id), isFalse, reason: 'the copy is not the page');
+      expect(only().kind, PendingKind.transient);
+      File(s.p).writeAsStringSync(text);
+      await nb.checkFile(s.p);
+      await nb.checkFolders();
+      expect(onScreen(s.x.id), isTrue);
+      expect(onScreen(s.y.id), isTrue);
+      expect(File(s.copy).existsSync(), isFalse);
+      expect(pending(), isEmpty);
+    });
+
+    test('3c. backstop: a copyBad row of a copy that parses now becomes transient; the own file back merges it', () async {
+      final s = await openWithCopy();
+      final text = File(s.p).readAsStringSync();
+      final goodCopy = File(s.copy).readAsStringSync();
+      File(s.p).deleteSync();
+      File(s.copy).writeAsBytesSync(const [0xff, 0xfe, 0x80]);
+      await nb.checkFile(s.copy);
+      expect(only().cause, PendingCause.copyBad);
+      File(s.copy).writeAsStringSync(goodCopy);
+      File(s.copy).setLastModifiedSync(DateTime.now().add(const Duration(seconds: 5)));
+      await nb.checkFile(s.copy);
+      expect(only().kind, PendingKind.transient, reason: 'the stale copyBad row is replaced');
+      File(s.p).writeAsStringSync(text);
+      await nb.checkFile(s.p);
+      await nb.checkFolders();
+      expect(onScreen(s.x.id), isTrue);
+      expect(File(s.copy).existsSync(), isFalse);
+      expect(pending(), isEmpty);
+    });
+
+    test('6b (control). restart while the original is unreadable: the page is shown from the copy; repairing the original gives it back', () async {
+      final s = await closedWithCopy();
+      final good = File(pathOf(s.id)).readAsStringSync();
+      File(pathOf(s.id)).writeAsStringSync('{oops');
+      nb.dispose();
+      nb = makeNotebook();
+      await nb.load();
+      expect(nb.tree[s.id], isNotNull, reason: 'shown from the copy');
+      expect(nb.unreadable.where((u) => normPath(u.path) == normPath(s.copy)), isEmpty);
+      File(pathOf(s.id)).writeAsStringSync(good); // repaired, no copy event
+      await nb.checkFile(pathOf(s.id));
+      await nb.checkFolders();
+      await nb.flush();
+      expect(textOf(onDisk(s.id), s.x.id), s.x.snapshotText, reason: 'the copy is merged into the original');
+      expect(nb.tree[s.id], isNotNull);
+    });
+
+    test('4. backstop: a same-id file not named after the own file is a duplicate, no pending state', () async {
+      final id = nb.currentId!;
+      await nb.flush();
+      nb.dispose();
+      // The page's file is named Foo.canvas, not <id>.canvas.
+      final foo = '${dir.path}${sep}Foo.canvas';
+      File(pathOf(id)).renameSync(foo);
+      nb = makeNotebook();
+      await nb.load();
+      await nb.open(id);
+      final other = '${dir.path}$sep$id 2.canvas';
+      File(other).writeAsStringSync(File(foo).readAsStringSync());
+      await nb.checkFile(other);
+      UnreadablePage row() => nb.unreadable.firstWhere((u) => normPath(u.path) == normPath(other));
+      expect(row().reason, startsWith('duplicate page id'));
+      expect(pending(), isEmpty);
+      expect(File(other).existsSync(), isTrue);
+      nb.dispose();
+      nb = makeNotebook();
+      await nb.load();
+      // A reload lists one of the two files as the page's duplicate, and nothing is pending.
+      expect(nb.unreadable.where((u) => u.reason.startsWith('duplicate page id')), hasLength(1));
+      expect(pending(), isEmpty);
+    });
+
+    test('5. a closed page: the copy is transient, not a duplicate row; the folder check merges it', () async {
+      final s = await closedWithCopy();
+      final good = File(pathOf(s.id)).readAsStringSync();
+      faultNextRead(pathOf(s.id), () => File(pathOf(s.id)).writeAsBytesSync(const []));
+      await nb.checkFile(s.copy);
+      storedReadObserver = null;
+      File(pathOf(s.id)).writeAsStringSync(good);
+      expect(faults, 1);
+      final p = only();
+      expect(p.kind, PendingKind.transient);
+      expect(nb.unreadable.where((u) => normPath(u.path) == normPath(s.copy)).single.reason, isNot(startsWith('duplicate page id')));
+      await nb.checkFolders();
+      expectMerged(s);
+    });
+
+    test('6. a page registered at a copy-named file (0215): kept in the tree, nothing listed; the original reading gives it back', () async {
+      final s = await closedWithCopy();
+      final good = File(pathOf(s.id)).readAsStringSync();
+      File(pathOf(s.id)).deleteSync();
+      await nb.checkFile(pathOf(s.id));
+      await nb.checkFile(s.copy); // the page is shown from the copy
+      expect(nb.tree[s.id], isNotNull);
+      File(pathOf(s.id)).writeAsStringSync(good);
+      File(s.copy).setLastModifiedSync(DateTime.now().add(const Duration(seconds: 5)));
+      faultNextRead(pathOf(s.id), () => File(pathOf(s.id)).writeAsBytesSync(const []));
+      await nb.checkFile(s.copy);
+      storedReadObserver = null;
+      File(pathOf(s.id)).writeAsStringSync(good);
+      expect(faults, 1);
+      expect(nb.tree[s.id], isNotNull, reason: 'the page stays in the tree');
+      expect(nb.unreadable.where((u) => normPath(u.path) == normPath(s.copy)), isEmpty, reason: 'nothing listed');
+      expect(pending(), isEmpty);
+      await nb.checkFile(pathOf(s.id));
+      await nb.checkFolders();
+      await nb.flush();
+      expect(textOf(onDisk(s.id), s.x.id), s.x.snapshotText, reason: 'given back, with the copy merged');
+      expect(nb.tree[s.id], isNotNull);
+    });
+
+    test('7. the re-lookup after a source change finds the original uncertain: transient with its path', () async {
+      final s = await closedWithCopy();
+      var once = true;
+      nb.syncHook = (point, path) async {
+        if (point != 'copy-merged' || !once) return;
+        once = false;
+        // The copy changes after the merge read it, and the next look at the
+        // original fails.
+        File(s.copy).writeAsStringSync(writePage(s.base.insertNode(s.x).insertNode(noteBox('more', at: const Bounds(50, 50, 100, 40)))));
+        faultNextRead(pathOf(s.id), () => throw FileSystemException('read failed', pathOf(s.id)));
+      };
+      await nb.checkFile(s.copy);
+      nb.syncHook = null;
+      storedReadObserver = null;
+      expect(faults, 1);
+      final p = only();
+      expect(p.kind, PendingKind.transient);
+      expect(normPath(p.originalPath!), normPath(pathOf(s.id)));
+      await nb.checkFolders();
+      expect(pending(), isEmpty);
+      expect(File(s.copy).existsSync(), isFalse);
+    });
+
+    test('8. a held page\'s copy with the original uncertain: transient, merged once the hold lets go', () async {
+      final s = await closedWithCopy();
+      nb.holdDeleteForTest(s.id);
+      final good = File(pathOf(s.id)).readAsStringSync();
+      faultNextRead(pathOf(s.id), () => File(pathOf(s.id)).writeAsBytesSync(const []));
+      await nb.checkFile(s.copy);
+      storedReadObserver = null;
+      File(pathOf(s.id)).writeAsStringSync(good);
+      expect(faults, 1);
+      expect(only().kind, PendingKind.transient);
+      expect(File(s.copy).existsSync(), isTrue);
+      expect(nb.deferralsForTest(s.id).map(normPath), contains(normPath(s.copy)), reason: 'recorded for the drain');
+      nb.holdDeleteForTest(s.id, hold: false);
+      await nb.drainAfterDeleteForTest();
+      await nb.checkFolders();
+      expectMerged(s);
+    });
   });
 }

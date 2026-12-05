@@ -136,6 +136,19 @@ class _CopyBad extends FormatException {
   _CopyBad(super.message);
 }
 
+// A file that may be the original of a conflict copy is there but can't be told
+// now (its read failed, it isn't downloaded, or its bytes don't parse: a
+// half-written file during a sync client's rewrite, or a damaged one). The copy
+// is kept, transient, and retried; never merged as an ordinary change.
+class _OriginalUncertain implements Exception {
+  const _OriginalUncertain(this.candidate, this.error);
+  final String candidate;
+  final Object error;
+
+  @override
+  String toString() => 'its original could not be read yet: $error';
+}
+
 /// What a conflict copy that is not merged yet is waiting for (A1). The kind
 /// is read from the exception's type where the failure is caught, never from
 /// the words of a message.
@@ -1909,6 +1922,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   /// Test seam: whether a delete that Undo can still reach holds page [id].
   @visibleForTesting
   bool deleteHoldsForTest(String id) => _deleteHolds(id);
+
+  /// Test seam: the files recorded for page [id]'s drain after its delete hold.
+  @visibleForTesting
+  Set<String> deferralsForTest(String id) => {...?_promoteAfterDelete[id]};
 
   /// Test seam: puts a hold on page [id] as a delete in flight would ([hold]
   /// false lets it go and runs the drain).
@@ -15458,6 +15475,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       kind = PendingKind.permanent;
       cause = PendingCause.copyBad;
       triggers = const {RetryOn.copyChanged};
+    } else if (e is _OriginalUncertain) {
+      // Transient (0208): a missing or unreadable original passes. The folder
+      // check is the retry a partial read needs, so this is not "original bad".
+      kind = PendingKind.transient;
     } else if (e is _NotDownloaded) {
       kind = PendingKind.stillDownloading;
       triggers = const {RetryOn.copyChanged, RetryOn.folderCheck};
@@ -16432,6 +16453,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           _listEarly(loc, key, path, const FileSystemException('the copy is readable; it waits for writes'));
           return false;
         }
+        // A readable copy with no row, whose original is there (or can't be told
+        // now): listed transient, so the folder check after the unlock retries it
+        // instead of a duplicate row with no retry (0228). No original: as before.
+        if (_mayListEarly(loc, key, path, isOpen)) {
+          NotedPage? c;
+          try {
+            c = readPage(text);
+          } on PageFormatException {
+            c = null;
+          }
+          if (c != null) {
+            final r = await _lookupOriginal(path, c);
+            if (_disposed) return false;
+            if (r is! NoOriginal && _mayListEarly(loc, key, path, isOpen)) {
+              _listEarly(loc, key, path, const FileSystemException('the copy is readable; it waits for writes'));
+              return false;
+            }
+          }
+        }
       } else if (await _tryConflictCopy(loc, key, path, text, time)) {
         return false;
       }
@@ -16519,6 +16559,43 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       saveAfterMerge = _session?.own.isNotEmpty ?? false;
     }
     if (_current?.page.id == page.id && _loc[page.id] == loc && _preview == null) {
+      if (!isOpen && !_pullOnly(loc) && !_isPageFileKey(key, false) && conflictCopyOriginalNames(_folderName(path)).isNotEmpty) {
+        // A copy-shaped file with the open page's id that is no page's file and
+        // that no lookup confirmed as a copy: never merged as the page's change.
+        final own = _storeOf(loc).pathFor(page.id);
+        if (_key(own) != key) {
+          if (_namedCopyOf(path, _key(own))) {
+            // Named as a copy of the page's own file, there or not (a sync
+            // client may have deleted it and be renaming it back): kept
+            // transient, retried when that file changes and at every folder
+            // check; once it reads, the retry merges it.
+            if (_chain.insideJob) {
+              if (previous == null) {
+                _known.remove(key);
+              } else {
+                _known[key] = previous;
+              }
+              return false;
+            }
+            _keepUncertainCopy(
+              loc,
+              key,
+              path,
+              text,
+              page,
+              own,
+              const FileSystemException('its original could not be confirmed'),
+              keepPermanent: true,
+            );
+            return false;
+          }
+          if (File(own).existsSync()) {
+            _known.remove(key);
+            _knownUnreadable(loc, key, path, 'duplicate page id ${page.id}');
+            return false;
+          }
+        }
+      }
       if (!isOpen && !_pullOnly(loc) && conflictCopyOriginalNames(_folderName(path)).isEmpty) {
         // Another file that holds the open page's id (another page's file that
         // took a moved page's name, a copy): while the page's own file is there it
@@ -16826,6 +16903,41 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     return true;
   }
 
+  /// Test seam: copies whose original lookup answers "none" while the file is
+  /// there, to reach the backstop for a lookup this check didn't confirm.
+  @visibleForTesting
+  bool Function(String copyPath)? lookupNoOriginalForTest;
+
+  Future<ConflictOriginal> _lookupOriginal(String path, NotedPage copy) async {
+    if (lookupNoOriginalForTest?.call(path) ?? false) return const NoOriginal();
+    return PageStore.lookupConflictOriginal(path, copy, preferred: _preferredOf(copy.id));
+  }
+
+  // Keeps conflict copy [path] listed as transient while its original at
+  // [candidate] can't be told ([error]); the original's change and the folder
+  // check retry it. A duplicate state is left as it is, and a permanent one too
+  // when [keepPermanent] (a copyBad row never: the copy parsed). Always true.
+  bool _keepUncertainCopy(
+    String loc,
+    String key,
+    String path,
+    String text,
+    NotedPage copy,
+    String candidate,
+    Object error, {
+    bool keepPermanent = false,
+  }) {
+    if (_deleteHolds(copy.id)) _noteDeferral(copy.id, path);
+    _known.remove(key);
+    final prev = _pending[key];
+    // A duplicate state stays; so does a permanent one the caller names, except a
+    // copyBad row: the copy parsed just now, so that row is stale.
+    if (prev != null && !prev.own && (prev.kind == PendingKind.duplicate || (keepPermanent && prev.kind == PendingKind.permanent && prev.cause != PendingCause.copyBad))) return true;
+    final p = _classify(_OriginalUncertain(candidate, error), path, candidate, ++_mergeAttemptSeq, text.hashCode);
+    _knownUnreadable(loc, key, path, p.reason, pending: p);
+    return true;
+  }
+
   // Whether [copyPath]'s name is a conflict copy's name of the file at
   // [originalKey] (same folder).
   bool _namedCopyOf(String copyPath, String originalKey) {
@@ -16943,9 +17055,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       _knownUnreadable(loc, key, path, PageStore.copyOfDatalessReason, pending: _datalessOriginalPending(path, null, text.hashCode));
       return true;
     }
-    var originalPath = await PageStore.findConflictOriginal(path, copy, preferred: _preferredOf(copy.id));
-    if (originalPath == null) return false;
-    final yielded = _checkOfYieldingCopy(loc, key, path, text, copy, originalPath);
+    final looked = await _lookupOriginal(path, copy);
+    if (_disposed) return false;
+    final String found;
+    switch (looked) {
+      case NoOriginal():
+        return false;
+      case OriginalUncertain():
+        // A page's own file is never listed: the original's change and 0215's
+        // give-back own the return. Any other copy waits, transient.
+        if (isOwn || _isPageFileKey(key, false)) return false;
+        return _keepUncertainCopy(loc, key, path, text, copy, looked.path, looked.error);
+      case final OriginalFound f:
+        found = f.path;
+    }
+    String? originalPath = found;
+    final yielded = _checkOfYieldingCopy(loc, key, path, text, copy, found);
     if (yielded != null) return yielded;
     // The file it copies is listed as a duplicate (another file with its id
     // was chosen): merging would land in a file the copy is not of. It is left
@@ -17024,8 +17149,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           } on PageFormatException catch (e) {
             throw _CopyBad(e.message);
           }
-          originalPath = await PageStore.findConflictOriginal(path, copy, preferred: _preferredOf(copy.id));
-          if (originalPath == null) throw const FormatException('its page file is gone');
+          switch (await _lookupOriginal(path, copy)) {
+            case final OriginalFound f:
+              originalPath = f.path;
+            case final OriginalUncertain u:
+              originalPath = u.path;
+              throw _OriginalUncertain(u.path, u.error);
+            case NoOriginal():
+              originalPath = null;
+              throw const FormatException('its page file is gone');
+          }
         }
       }
       if (waiting) {
