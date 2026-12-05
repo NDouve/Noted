@@ -265,7 +265,9 @@ class RecoveryStore {
   /// [windows] says whether locations compare without regard to case (see
   /// [recoveryLocationKey]); [hook] is called at named points of a write
   /// (write: before anything is written; delete: before an entry is removed) or a
-  /// migration, so tests can inject a failure there (`tmp-written`: a new
+  /// migration, so tests can inject a failure there (`legacy-scan`: the scan for
+  /// a legacy `.canvas` holding an entry starts, from a delete and from
+  /// [RecoveryTx.legacyCanvasHolds]; `tmp-written`: a new
   /// generation is complete but not yet published; `envelope-published`: an
   /// old entry is converted but its old files are still there;
   /// `legacy-first-deleted`: the first of the old files is removed;
