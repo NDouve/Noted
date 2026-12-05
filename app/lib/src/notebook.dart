@@ -18996,7 +18996,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (id != null && _trouble.isTrouble && _trouble.pageId == id) {
         for (final p in paths) {
           if (_pathId[_key(p)] == id && !isDataless(p)) {
-            unawaited(retrySave());
+            unawaited(retrySave().catchError((Object e) {
+              // The save keeps its normal retry (the backoff).
+              debugPrint('Retrying the save after a change in an iCloud folder failed: $e');
+            }));
             break;
           }
         }
@@ -19035,7 +19038,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         final back = <String>[];
         if (l.leftover && l.resolved > 0) back.addAll(await _sweepAfterLanding(dir));
         await filesChanged([...back, ...l.published, if (!l.leftover) l.path]);
-        if (!_disposed && _trouble.isTrouble) unawaited(retrySave());
+        if (!_disposed && _trouble.isTrouble) {
+          unawaited(retrySave().catchError((Object e) {
+            // The save keeps its normal retry (the backoff).
+            debugPrint('Retrying the save after the landed iCloud versions failed: $e');
+          }));
+        }
       } on Object catch (e) {
         debugPrint('Looking at the landed iCloud versions failed: $e');
       }
@@ -20176,9 +20184,38 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (pending.isEmpty) {
       _reopening = true;
       try {
+        // What the preview shows is what landed. If the reopen below can't read the
+        // file, the page is put back from the text the landing published (when
+        // it is known), else from what the preview shows.
+        final shown = _current?.page;
+        final published = _known[_key(_storeOf(p.loc).pathFor(p.id))];
         _disposeCurrent();
         try {
           await _openFresh(p.id);
+        } on StorageBusy catch (e) {
+          if (shown == null) rethrow;
+          // The file can't be read now. As for any open page in that case (0194),
+          // the page stays, read-only, and the folder check or the change that
+          // brings the file looks at it again.
+          final dataless = e.reason == StorageBusyReason.dataless;
+          debugPrint('Page ${p.id} is busy (${e.reason.name}): it stays read-only until its file can be read.');
+          final st = _storeOf(p.loc);
+          final path = st.pathFor(p.id);
+          // Only a published text that reads as this page; anything else, the
+          // page the preview showed.
+          NotedPage? fromPublished;
+          try {
+            if (published != null) fromPublished = readPage(published);
+          } on Object {
+            fromPublished = null;
+          }
+          final back = fromPublished != null && fromPublished.id == p.id ? fromPublished : shown;
+          _installEditable(p.id, p.loc, st, back == shown ? writePage(shown) : published!, back);
+          await _blockOpen(p.loc, _key(path), dataless ? _downloadingWhy : "it couldn't be read", p.id);
+          final ask = askDownload;
+          if (dataless && ask != null) askSafely(path, ask);
+          // A change may have passed while no page was open.
+          if (!dataless || !isDataless(path)) await _recheckBlocked();
         } on PageFormatException catch (e) {
           // Nothing is kept for the page any more and its file can't be read:
           // it is listed as a page that can't be opened; another page is shown.
@@ -20214,14 +20251,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   Future<void> retryPreview() async {
     final p = _preview;
     if (p == null || _isBusy(p.id)) return;
-    _busy[p.id] = _busyReplaying;
     try {
-      await _replayPage(p.id);
+      _busy[p.id] = _busyReplaying;
+      try {
+        await _replayPage(p.id);
+      } finally {
+        _free(p.id, _busyReplaying);
+      }
+      await _refreshPreview();
     } finally {
-      _free(p.id, _busyReplaying);
+      _backoff.schedule();
     }
-    await _refreshPreview();
-    _backoff.schedule();
   }
 
   /// "Discard kept changes" on a preview that can't land: asks first, then
@@ -20302,8 +20342,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final s = _session;
     if (c == null || s == null || !_trouble.isTrouble) return;
     _backoff.cancelWait();
-    final r = await _enqueueSave(c.page, s.seq);
-    if (r.end != SaveEnd.landed) _backoff.schedule();
+    var landed = false;
+    try {
+      landed = (await _enqueueSave(c.page, s.seq)).end == SaveEnd.landed;
+    } finally {
+      if (!landed) _backoff.schedule();
+    }
   }
 
   /// Discard changes (bar button): throws away what the page holds that was
