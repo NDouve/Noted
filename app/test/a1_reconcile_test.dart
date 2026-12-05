@@ -1541,7 +1541,7 @@ void main() {
       expect(pending(), isEmpty);
     });
 
-    test('6b. restart while the original is unreadable: the page is shown from the copy; repairing the original gives it back', () async {
+    test('6b (control). restart while the original is unreadable: the page is shown from the copy; repairing the original gives it back', () async {
       final s = await closedWithCopy();
       final good = File(pathOf(s.id)).readAsStringSync();
       File(pathOf(s.id)).writeAsStringSync('{oops');

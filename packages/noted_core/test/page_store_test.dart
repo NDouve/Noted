@@ -504,7 +504,10 @@ void main() {
         final c = put('p1 (1).canvas', 'p1');
         final o = put('p1.canvas', 'p1');
         debugMarkDataless(o.path);
-        addTearDown(debugResetDataless);
+        addTearDown(() {
+          debugResetDataless();
+          debugDatalessPaths = null;
+        });
         final r = await look(c);
         expect(r, isA<OriginalUncertain>());
         expect((r as OriginalUncertain).path, endsWith('p1.canvas'));
