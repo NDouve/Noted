@@ -1276,6 +1276,10 @@ class _Sim {
         daemonCopyReadFault();
       case 'daemonCopyHeal':
         daemonCopyHeal();
+      case 'daemonLookupFaultClosed':
+        await daemonLookupFault(open: false);
+      case 'daemonLookupFaultOpen':
+        await daemonLookupFault(open: true);
     }
     await pause();
   }
@@ -1415,7 +1419,41 @@ class _Sim {
     firstLookFault = seed.isEven ? 'io' : 'dataless';
   }
 
+  // Run 2026-12-05-01, task 3: a conflict on one page (closed, or the open one)
+  // whose first check of the copy finds the original's read failing once, as a
+  // sync client's in-place rewrite makes a read fail or come back partial. A
+  // step outside the plan's `ops`: the seeds' plans never contain it. The copy
+  // must be kept and merged by a later check, so live and reload agree.
+  bool lookupFaultArmed = false;
+  int lookupFaultHits = 0;
+
+  Future<void> daemonLookupFault({required bool open}) async {
+    final cur = nb.currentId;
+    final file = pageFiles().where((f) => (idOf(f) == cur) == open).firstOrNull;
+    if (file == null) return;
+    lookupFaultArmed = true;
+    await daemonConflict(only: file);
+  }
+
+  void _armLookupFault(String copyPath) {
+    final dir = File(copyPath).parent.path;
+    final originals = {
+      for (final n in conflictCopyOriginalNames(_base(copyPath))) _norm('$dir/$n'),
+    };
+    storedReadObserver = (p) {
+      if (!originals.contains(_norm(p))) return;
+      storedReadObserver = null;
+      lookupFaultHits++;
+      log.add('lookup fault: the read of ${_base(p)} fails');
+      throw FileSystemException('injected read fault', p);
+    };
+  }
+
   Future<void> _copyFaultHook(String point, String path) async {
+    if (lookupFaultArmed && point == 'check-start' && conflictCopyOriginalNames(_base(path)).isNotEmpty) {
+      lookupFaultArmed = false;
+      _armLookupFault(path);
+    }
     final kind = firstLookFault;
     if (kind == null || conflictCopyOriginalNames(_base(path)).isEmpty) return;
     if (kind == 'io' && point == 'check-read') {
@@ -1439,8 +1477,8 @@ class _Sim {
     firstLookMarked.clear();
   }
 
-  Future<void> daemonConflict() async {
-    final file = pick((f) => true);
+  Future<void> daemonConflict({File? only}) async {
+    final file = only ?? pick((f) => true);
     if (file == null) return;
     final text = readText(file);
     if (text == null) return;
@@ -2916,6 +2954,7 @@ class _Sim {
   Future<void> dispose() async {
     await disposeSeam?.call();
     debugDatalessPaths = null;
+    storedReadObserver = null;
     debugAppleMode = null;
     attachmentBeforePublishHook = null;
     Notebook.strayQuiet = const Duration(seconds: 30);
@@ -3515,6 +3554,30 @@ void main() {
     test('a replacement before a merge\'s read-back: the folder check merges the copy again and a reload agrees', () async {
       expect(await replacementBeforeReadBack(), isTrue, reason: 'the replacement was injected');
     }, timeout: const Timeout(Duration(minutes: 4)));
+
+    // Run 2026-12-05-01, task 3: while a landed copy is checked, the read of its
+    // original fails once (a sync client's rewrite in place). The copy is kept,
+    // then merged: live equals reload, nothing pending (`verify`). A closed page
+    // fails with the folder-check retry of the uncertain copy removed; the open
+    // page's also with the backstop removed.
+    for (final open in [false, true]) {
+      for (final seed in const [3, 14]) {
+        test('seed $seed, the original\'s first read fails while a landed copy of the ${open ? 'open' : 'closed'} page is checked (t3)', () async {
+          late _Sim sim;
+          await _sequence(
+            seed,
+            setUp: (s) {
+              s.killKind = 'none';
+              sim = s;
+            },
+            plan: open
+                ? const ['appEdit', 'daemonLookupFaultOpen', 'appCheck', 'appCheck']
+                : const ['appEdit', 'appCreate', 'appEdit', 'daemonLookupFaultClosed', 'appCheck', 'appCheck'],
+          );
+          expect(sim.lookupFaultHits, 1, reason: 'the fault was reached');
+        }, timeout: const Timeout(Duration(minutes: 4)));
+      }
+    }
 
     // A disposal that hangs fails the seed, naming what is in flight (it used
     // to be cut off after 15 s and the seed passed).
