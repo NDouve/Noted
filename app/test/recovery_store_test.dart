@@ -6,7 +6,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/device_storage.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
@@ -574,6 +576,159 @@ void main() {
       expect(l.entries.map((e) => e.baseText).toSet(), {writePage(withX0), writePage(_page('p1', 'same'))});
       expect(l.problems, isEmpty);
       expect(files('.canvas'), isEmpty);
+    });
+
+    // Revision 4, test 11 (Codex deletion case): X is in the page and in the
+    // .json's base but missing from the replacement .canvas, which can never be
+    // removed. After E retires, no entry is published with that base.
+    test('a base-less entry holding the pair\'s text holds it after the later entry retires (rule H without T)', () async {
+      final baseWithX = writePage(withX(_page('p1', 'base')));
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: baseWithX, time: t);
+      final s = store(hook: _failAt('legacy-compare'));
+      var l = await s.list();
+      final dup = l.entries.singleWhere((e) => e.page.meta.title == 'old');
+      expect(dup.baseText, isNull);
+      await s.delete(dup); // replay landed it: done
+      await s.delete(l.entries.singleWhere((e) => e.page.meta.title == 'existing')); // E retires
+      for (var i = 0; i < 2; i++) {
+        l = await store(hook: _failAt('legacy-compare')).list();
+        expect(l.entries.map((e) => e.page.meta.title), ['old'], reason: 'restart $i');
+        expect(l.entries.single.baseText, isNull, reason: 'no entry with the .json\'s base');
+        expect(l.entries.single.isDone, isTrue);
+        expect(files('.entry'), hasLength(1));
+      }
+    });
+
+    // Test 13: E retires while the dup's own replay was refused; the dup is
+    // still pending and holds the pair all the same.
+    test('a pending base-less entry holding the pair\'s text holds it after the later entry retires; it replays then', () async {
+      final baseWithX = writePage(withX(_page('p1', 'base')));
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: baseWithX, time: t);
+      var l = await store(hook: _failAt('legacy-compare')).list();
+      await store().delete(l.entries.singleWhere((e) => e.page.meta.title == 'existing'));
+      final s = store(hook: _failAt('legacy-compare'));
+      l = await s.list();
+      expect(l.entries.map((e) => e.page.meta.title), ['old']);
+      final dup = l.entries.single;
+      expect(dup.baseText, isNull);
+      expect(dup.isDone, isFalse, reason: 'still pending');
+      expect(files('.entry'), hasLength(1));
+      await s.delete(dup); // it replays now: done
+      l = await store(hook: _failAt('legacy-compare')).list();
+      expect(l.entries.single.baseText, isNull);
+      expect(l.entries.single.isDone, isTrue);
+    });
+
+    // Test 14 (Codex R-1 of the design round): the holder is read again right
+    // before the .canvas is unlinked.
+    for (final gone in [false, true]) {
+      test('the holder of the pair\'s text is replaced ${gone ? '(removed) ' : ''}while the .canvas is set aside: the .canvas is kept and the page survives', () async {
+        final base = writePage(_page('p1', 'base'));
+        await store().write(folder: r'D:\Notes', page: _page('p1', 'old'), baseText: base, time: t);
+        legacy(r'D:\Notes', _page('p1', 'old'), base: base, time: t);
+        final holder = File(files('.entry').single);
+        // A valid entry of the same slot with other text, from another folder.
+        final scratch = Directory('${root.path}/scratch');
+        final copy = await RecoveryStore(scratch, windows: false).write(
+          folder: r'D:\Notes',
+          page: _page('p1', 'other'),
+          baseText: null,
+          time: later,
+        );
+        var replaced = false;
+        Future<void> hook(String p) async {
+          if (p != 'legacy-compare' || replaced) return;
+          replaced = true;
+          if (gone) {
+            holder.deleteSync();
+          } else {
+            holder.writeAsStringSync(copy.file.readAsStringSync());
+          }
+        }
+
+        final first = await store(hook: hook).list();
+        expect(replaced, isTrue);
+        final second = await store().list();
+        for (final l in [first, second]) {
+          expect(l.entries.any((e) => e.page.meta.title == 'old'), isTrue, reason: 'the page text is still held by an entry');
+        }
+        expect(files('.canvas'), isEmpty);
+        expect((await store().list()).entries.where((e) => e.page.meta.title == 'old'), hasLength(1));
+      });
+    }
+
+    // Revision 5, reviewer 4: `_jsonHeld` by location key.
+    test('a lone .json is removed when a later entry of the same location exists in another form (mobile)', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        resetDeviceStorage();
+      });
+      resetDeviceStorage();
+      final docs = Directory('${root.path}/Documents')..createSync(recursive: true);
+      await initDeviceStorage(documents: () async => docs, cache: () async => docs, support: () async => docs);
+      final folder = '${docs.path}/Noted/pages';
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await store().write(folder: folder, page: _page('p1', 'existing'), baseText: null, time: t);
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      // The entry is re-keyed to @documents/ by the first listing.
+      final first = await store().list();
+      expect(File(files('.entry').single).readAsStringSync(), contains('@documents/'));
+      expect(first.entries, hasLength(1));
+      // A lone .json (the .canvas is gone, its delete failed once) of an older time, in the absolute form.
+      dir.createSync(recursive: true);
+      File('${dir.path}/${_legacyName(folder, 'p1')}.json').writeAsStringSync(
+        jsonEncode({
+          'format': 1,
+          'folder': folder,
+          'pageId': 'p1',
+          'time': t.subtract(const Duration(hours: 1)).toIso8601String(),
+          'base': writePage(_page('p1', 'base')),
+        }),
+      );
+      final l = await store().list();
+      expect(l.problems, isEmpty);
+      expect(files('.json'), isEmpty);
+    });
+
+    // Test 12 (rewritten, revision 5): on mobile E and the dup move to
+    // @documents/ between two starts; the second start still finds T.
+    test('mobile: after the re-key moved E and the dup, a replaced .canvas is published base-less, never with the .json base', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        resetDeviceStorage();
+      });
+      resetDeviceStorage();
+      final docs = Directory('${root.path}/Documents')..createSync(recursive: true);
+      await initDeviceStorage(documents: () async => docs, cache: () async => docs, support: () async => docs);
+      final folder = '${docs.path}/Noted/pages';
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await store().write(folder: folder, page: _page('p1', 'existing'), baseText: null, time: later);
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      legacy(folder, _page('p1', 'old'), base: writePage(withX(_page('p1', 'base'))), time: t);
+      var n = 0;
+      // The first start: D is published; the .canvas delete fails once.
+      final first = await store(
+        hook: (p) async {
+          if (p == 'legacy-compare' && n++ < 2) throw const FileSystemException('injected'); // both passes of the listing
+        },
+      ).list();
+      expect(first.problems, isNotEmpty);
+      expect(files('.canvas'), hasLength(1));
+      expect(files('.entry'), hasLength(2));
+      for (final f in files('.entry')) {
+        expect(File(f).readAsStringSync(), contains('@documents/'), reason: 're-keyed');
+      }
+      // The .canvas is replaced before the next start.
+      File(files('.canvas').single).writeAsStringSync(writePage(_page('p1', 'replacement')));
+      final second = await store().list();
+      expect(second.entries.map((e) => e.page.meta.title).toSet(), {'existing', 'old', 'replacement'});
+      expect(second.entries.where((e) => e.baseText != null), isEmpty, reason: 'no entry with the .json base');
+      expect(files('.canvas'), isEmpty);
+      expect(files('.json'), isEmpty);
     });
 
     test('a legacy .canvas that can not be read keeps the entry (done, never unlinked); once it reads, the usual path applies', () async {

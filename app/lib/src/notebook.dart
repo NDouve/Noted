@@ -12366,6 +12366,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       }
       np = result;
     }
+    // A pending base-less entry whose text a legacy `.canvas` holds is passed
+    // over by the write (it would be replaced in its slot with no done mark);
+    // it is folded above and retired below, which writes the done mark.
+    final heldByCanvas = <String>{};
+    for (final e in entries) {
+      if (consumed.contains(e.gen) || e.baseText != null) continue;
+      if (await tx.legacyCanvasHolds(e.pageText)) heldByCanvas.add(e.gen);
+    }
     final time = DateTime.now().toUtc();
     final written = await tx.write(
       folder: folder,
@@ -12373,7 +12381,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       baseText: baseText,
       time: time,
       replaceable: {for (final e in entries) if (!consumed.contains(e.gen)) e.gen},
-      passOver: consumed,
+      passOver: {...consumed, ...heldByCanvas},
     );
     for (final e in entries) {
       if (e.gen == written.gen || e.file.path == written.file.path) continue;
