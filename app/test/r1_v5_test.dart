@@ -147,6 +147,87 @@ void main() {
       expect(w.recFiles(), isEmpty);
     });
 
+    test('a preview whose page file is not downloaded when its kept changes have landed stays open, read-only, and is reopened editable once it is (0194)', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      final store = w.storeFor(w.pages)..failWith = accessDenied();
+      await nb.flush();
+      await nb.createPage();
+      await nb.open(id);
+      expect(nb.trouble.kind, TroubleKind.preview);
+      final path = w.pageFile(id).path;
+      var notDownloaded = true;
+      nb.syncHook = (point, p) async {
+        if (point == 'open-read' && notDownloaded) {
+          // From here on the file is not downloaded (every existing file fails closed).
+          debugDatalessAbi = Abi.macosX64;
+          debugResetDataless();
+          throw StorageBusy(StorageBusyReason.dataless, [path]);
+        }
+      };
+      addTearDown(() {
+        nb.syncHook = null;
+        debugDatalessAbi = null;
+        debugResetDataless();
+      });
+      // The kept changes land; the reopen after them meets a file that is not downloaded.
+      store.failWith = null;
+      await nb.retryPreview();
+      expect(nb.currentId, id, reason: 'the page is still shown');
+      expect(nb.current!.readOnly, isTrue);
+      expect(nb.readOnlyReason, contains('while its file downloads'));
+      expect(boxCount(nb.current!.page), 1);
+      // The download arrives, as another version of the page (a box more): the
+      // change is looked at, the page shows it and is editable, the file keeps it.
+      notDownloaded = false;
+      debugDatalessAbi = null;
+      debugResetDataless();
+      final file = w.pageFile(id);
+      final theirs = readPage(file.readAsStringSync()).insertNode(
+        BoxRecord.create(
+          id: '00000000000000e1',
+          typeId: 'x.unregistered',
+          dataVersion: 1,
+          bounds: const Bounds(500, 500, 10, 10),
+          data: const RawJson.trusted('{"k":1}'),
+          snapshotText: 'theirs',
+          rev: 'r',
+        ),
+      );
+      file.writeAsStringSync(writePage(theirs));
+      await nb.filesChanged([path]);
+      expect(nb.currentId, id);
+      expect(nb.current!.readOnly, isFalse);
+      expect(boxCount(nb.current!.page), 2);
+      expect(boxCount(readPage(file.readAsStringSync())), 2);
+    }, skip: (Platform.isMacOS || Platform.isIOS) ? 'a real lstat exists: nothing fails closed' : null);
+
+    test('a file already downloaded when the reopen is blocked is looked at at once', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      final store = w.storeFor(w.pages)..failWith = accessDenied();
+      await nb.flush();
+      await nb.createPage();
+      await nb.open(id);
+      final path = w.pageFile(id).path;
+      // The change event passes while no page is open: the hook's one throw is the
+      // only moment the file is not downloaded.
+      var thrown = false;
+      nb.syncHook = (point, p) async {
+        if (point == 'open-read' && !thrown) {
+          thrown = true;
+          throw StorageBusy(StorageBusyReason.dataless, [path]);
+        }
+      };
+      addTearDown(() => nb.syncHook = null);
+      store.failWith = null;
+      await nb.retryPreview();
+      expect(thrown, isTrue);
+      expect(nb.currentId, id);
+      expect(nb.current!.readOnly, isFalse, reason: 'the file was there: no wait for another event');
+      expect(boxCount(nb.current!.page), 1);
+    });
+
     test('the notice is shown once per failure streak', () async {
       final nb = w.make();
       final id = await w.editedPage(nb);
