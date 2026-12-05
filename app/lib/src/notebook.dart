@@ -18877,7 +18877,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         final back = <String>[];
         if (l.leftover && l.resolved > 0) back.addAll(await _sweepAfterLanding(dir));
         await filesChanged([...back, ...l.published, if (!l.leftover) l.path]);
-        if (!_disposed && _trouble.isTrouble) unawaited(retrySave());
+        if (!_disposed && _trouble.isTrouble) {
+          unawaited(retrySave().catchError((Object e) {
+            // The save keeps its normal retry (the backoff).
+            debugPrint('Retrying the save after the landed iCloud versions failed: $e');
+          }));
+        }
       } on Object catch (e) {
         debugPrint('Looking at the landed iCloud versions failed: $e');
       }
@@ -20062,7 +20067,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     } finally {
       _free(p.id, _busyReplaying);
     }
-    await _refreshPreview();
+    try {
+      await _refreshPreview();
+    } on StorageBusy catch (e) {
+      // The page's folder is busy (not downloaded, versions pending): the
+      // preview stays as it is and the next check refreshes it.
+      debugPrint('Refreshing the preview waits, the folder is busy (${e.reason.name}).');
+    }
     _backoff.schedule();
   }
 
