@@ -2235,7 +2235,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0158 — Landed text belongs to one recovery generation
 - **Date:** 2026-11-09
-- **Status:** Active (the Codex finding and its fix decided by the maintainer's PM chat; details decided by the build team from the reviewed note `2026-11-09-02-rekey-landed`; amends 0156 "Limits"); "Limits" amended by 0226
+- **Status:** Active (the Codex finding and its fix decided by the maintainer's PM chat; details decided by the build team from the reviewed note `2026-11-09-02-rekey-landed`; amends 0156 "Limits"); "Limits" amended by 0226 and 0227
 - **Decision:**
   - The settle-without-merging state that 0156 keeps for a landed, unsettled entry moves to another generation only when that generation holds exactly the same page and base: a re-keyed copy written to a fresh slot.
   - A generation that combines entries starts without it and merges again: a move into a location that already holds an entry for the page, or a closed writer folding entries together.
@@ -2725,7 +2725,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0194 — Reading a stored file that may not be downloaded; iCloud version temps; new iCloud versions; conflict-copy retries
 - **Date:** 2026-11-26
-- **Status:** Active (the build team (PM), run 2026-11-25-01, from the reviewed notes `2026-11-25-01-t3a-evicted-reads`, `2026-11-25-01-t3c-resolve-keep` and `2026-11-24-01-t2b-icloud-new-versions`); amends 0190; an open page's own conflict-copy file amended by 0200; conflict-copy retries amended by 0208
+- **Status:** Active (the build team (PM), run 2026-11-25-01, from the reviewed notes `2026-11-25-01-t3a-evicted-reads`, `2026-11-25-01-t3c-resolve-keep` and `2026-11-24-01-t2b-icloud-new-versions`); amends 0190; an open page's own conflict-copy file amended by 0200; conflict-copy retries amended by 0208 and 0228
 - **Decision:**
   - **One guarded read (amends 0190's "never read").** The app and the core read a page, binder, template, recovery or attachment file only through `readStored` / `openStoredRead` / `openStoredFile` (`noted_core/lib/src/storage/stored_read.dart`). Each checks first, with metadata only, that the file is downloaded. The answer is the bytes, *not downloaded* (the file's download is asked for, and nothing is read), *missing* (no file and no stub), or a failure. No separate `exists` or `type` check decides that a file is gone. A test (`stored_reads_test.dart`) scans every raw file read in the app and packages and fails on one that isn't routed or allow-listed with a reason. The MCP server keeps its own check (0190) and isn't routed.
   - **What the user sees:** an open page whose file is no longer downloaded becomes read-only, "This page is read-only while its file downloads. Your edits are kept in recovery."; a conflict copy whose page is not downloaded is listed "A copy; its page is still downloading" and merged once it is.
@@ -2915,7 +2915,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0208 — A conflict copy that couldn't be merged keeps a typed pending state with a retry trigger
 - **Date:** 2026-12-02
-- **Status:** Active (the build team (PM), run 2026-12-01-02, task 3, A1); amends 0194 and 0200; typed duplicate rows amended by 0215
+- **Status:** Active (the build team (PM), run 2026-12-01-02, task 3, A1); amends 0194 and 0200; typed duplicate rows amended by 0215; a copy whose first check ends early amended by 0228
 - **Decision:**
   - Each conflict copy that is not merged yet has one pending state: a kind (transient, versions pending, not downloaded, still downloading, duplicate, permanent), a cause for permanent ones (the copy is bad, the merge would drop data, the original is bad), and the triggers that retry it (the copy changes, the original changes, the folder check, the duplicate resolves). Retries and the download ask go by kind, never by the row's text.
   - After a merge is published, a valid page read back that differs (another writer replaced it) is transient: the copy stays and is merged again at the next folder check or change of the original. A read-back that doesn't parse, is another page's or is of a newer format is "original bad", retried when the original changes. A merge that would drop data is refused before publishing, as before.
@@ -3099,7 +3099,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0226 — A recovery entry records that it landed, so a restart neither merges it again nor brings back an old twin
 - **Date:** 2026-12-04
-- **Status:** Active (the recovery-format change, a key in the entry, approved by the maintainer on 2026-12-04; details decided by the build team (PM) from the reviewed note `2026-12-04-02-t2-landed-marker`, run 2026-12-04-02, task 2); amends 0137 ("Quit-time trade-off"), 0142 ("Re-keying"), 0156 and 0158 ("Limits"), 0210 and 0214 ("Limits")
+- **Status:** Active (the recovery-format change, a key in the entry, approved by the maintainer on 2026-12-04; details decided by the build team (PM) from the reviewed note `2026-12-04-02-t2-landed-marker`, run 2026-12-04-02, task 2); amends 0137 ("Quit-time trade-off"), 0142 ("Re-keying"), 0156 and 0158 ("Limits"), 0210 and 0214 ("Limits"); "Settle and superseded marks" (re-keys) amended by 0227
 - **Decision:**
   - **The key.** A recovery entry may hold an optional `landed` key (`format` stays 2): `{"done": true}` (its edits are held elsewhere: delete only, never merge) or a settle mark (`out`, `theirs`, `copy`, `superseded`). The parser reads it leniently; the generation hash and verification ignore it; a new generation of the entry starts without it; a re-key carries it. Entries without the key behave as before. The MCP server never reads or writes it.
   - **Writing it.** A mark is published over the entry's current bytes with publish-if-unchanged, inside the store's transaction when called from one; a refused or failed write leaves the entry to merge again after a restart, never a deletion. `done` is terminal: no later mark or clear replaces it.
@@ -3109,6 +3109,28 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** after a restart a landed or superseded entry was merged again, bringing back boxes deleted since, and an old-form copy left by a failed delete was re-keyed into a new entry and replayed; both needed a persisted record (approved 2026-12-04).
 - **Alternatives considered:** a separate marker file per entry (another file to remove, and a second write to keep in step); keeping the state in memory (the gap stays).
 - **Limits:** a mark not yet written when the app ends leaves that entry to merge again after a restart. The quit notice still warns for a superseded entry whose mark was written. Consumed conflict-copy marks (0183) stay memory-only. A process without the recovery lock that lists during a mark write can miss the entry for that session. A done entry kept for an unreadable old-form file stays until that file reads or is removed.
+
+## 0227 — A re-keyed recovery entry carries its settle mark in its own write, or waits
+- **Date:** 2026-12-05
+- **Status:** Active (the build team (PM), run 2026-12-04-03, task 1, from the accepted Codex run-diff-2 2026-12-04 R-1); amends 0158 ("Limits") and 0226 ("Settle and superseded marks")
+- **Decision:**
+  - When recovery re-keys an entry that holds a settle mark, both when replay finds the page listed in another folder (for example, another device moved it) and on a move in the app into a folder with no entry for the page, the exact copy is written with the mark in the same file write. No unmarked copy of a marked entry exists at any point, including after a crash, a failed rename or a timeout. The source is deleted only after the copy reads back.
+  - When the destination already holds a different entry for the page, an automatic re-key of a marked entry waits: the entry stays where it is and is retried on the save backoff, until that other entry has landed or gone. A move in the app still combines into an existing entry, starting without the mark (0226).
+  - An unmarked entry is re-keyed as before.
+- **Rationale:** an automatic re-key into an empty folder wrote an unmarked copy and deleted the marked source, so the next replay merged it again and a box deleted after the landing came back without 0156's conflict (Codex run-diff-2, 2026-12-04, R-1).
+- **Alternatives considered:** writing the mark in a second step (an unmarked copy survives a crash or a failed rename); settling the entry in place (it would settle against a file in the wrong folder).
+- **Limits:** a waiting entry is not shown as waiting, and waits as long as the other entry stays. A move in the app into a folder that holds an entry for the page combines the marked edits into an unmarked generation, which merges again (0158).
+
+## 0228 — A conflict copy whose first check ends early keeps a retry
+- **Date:** 2026-12-05
+- **Status:** Active (the build team (PM), run 2026-12-04-03, task 4, from the reviewed note `2026-12-04-03-t4-copy-first-read`); amends 0194 ("Conflict-copy retries") and 0208
+- **Decision:**
+  - A file named as a conflict copy, outside a pull-only location, that is not the open page or any page's file and has no row or pending state yet, gets a typed pending state when its check stops before its text is read. A failed read is transient (or versions pending or not downloaded, by the error's kind). A file not downloaded is still downloading. A file that isn't valid UTF-8 is a bad copy, retried when it changes. The folder check retries the transient kinds. An existing state (a duplicate, a dataless original, a permanent one) is never replaced, and a page shown from a copy-named file is never listed.
+  - In a location that can't be written (for example an iCloud root not yet self-tested, or a held binder), such a copy keeps its state and is not merged. When an iCloud root becomes writable after the notebook has loaded, a folder check runs. A bad copy repaired while its location is locked becomes transient again.
+  - A retry that throws is logged and skipped; the folder check goes on with the rest.
+- **Rationale:** a copy whose first read failed, or that wasn't downloaded yet, had no retry and stayed out of its page until another event or a restart (Codex diagnose, 2026-12-04, R-1).
+- **Alternatives considered:** listing every early return, including the merge's own (those already have owners: the copy's change event and the original's arrival); a periodic listing of every folder for new copies (a full listing per folder check).
+- **Limits:** a copy whose first check never runs (a dropped event) still waits for another event or a restart. In a pull-only location such a copy still gets no state. A readable copy first checked while its location is locked is listed as a duplicate with no folder-check retry. A read of the original that returns a partial file while it is looked up lets a copy of the open page merge as an ordinary change of the page: the copy becomes the base, the copy's own boxes drop from the live page at the next check of the original, and the copy keeps no pending state until a restart (a defect against 0053 and 0208, open: Codex diagnose 2026-12-05, R-1).
 
 
 ---
