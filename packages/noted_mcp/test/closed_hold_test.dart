@@ -41,6 +41,7 @@ void main() {
     Future<void> Function(int attempt)? beforeRead,
     Future<void> Function(int attempt)? beforeHold,
     Future<void> Function(int attempt)? beforeRecheck,
+    DateTime Function()? clock,
     Duration limit = const Duration(seconds: 60),
     Duration greeting = const Duration(milliseconds: 500),
     void Function(int n)? onLinkSend,
@@ -56,6 +57,7 @@ void main() {
     beforeClosedHold: beforeHold,
     beforeClosedRecheck: beforeRecheck,
     closedHoldLimit: limit,
+    closedClock: clock,
     onLinkSend: onLinkSend,
     linkRetryDelay: retryDelay,
   );
@@ -353,7 +355,10 @@ void main() {
     });
 
     test('a code that expires while the temporary file is written is refused expired, the file unchanged', () async {
-      final expires = DateTime.now().add(const Duration(seconds: 3));
+      // A controlled clock: the code is valid at every check, then the clock
+      // passes its expiry inside the hook, before the commit.
+      var now = DateTime.utc(2026, 6, 1);
+      final expires = now.add(const Duration(hours: 1));
       writeStore(
         data,
         [codeOf(idWriter, const AiCodeTarget.box('aiA', page: Ids.aiOpen), role: 'writer', expires: expires)],
@@ -361,14 +366,17 @@ void main() {
       );
       final path = aiOpenPath();
       final before = File(path).readAsBytesSync();
+      var reached = false;
       final out = await append(
         toolbox(
+          clock: () => now,
           beforeReplace: (_) async {
-            final wait = expires.difference(DateTime.now());
-            if (!wait.isNegative) await Future<void>.delayed(wait + const Duration(milliseconds: 100));
+            reached = true;
+            now = expires.add(const Duration(minutes: 1));
           },
         ),
       );
+      expect(reached, isTrue, reason: 'the earlier checks passed; only the commit saw the expiry');
       expect(out.isError, isTrue);
       expect(out.text, contains('expired'));
       expect(File(path).readAsBytesSync(), before);
