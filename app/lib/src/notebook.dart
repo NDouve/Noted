@@ -14904,10 +14904,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     AiLinkCode? denied;
     String? publishedAt;
     FileStamp? pubStamp;
+    // [authorize] must not throw out of the publish guard: a throw refuses as busy.
+    AiLinkCode? ask() {
+      try {
+        return authorize!();
+      } on Object {
+        return AiLinkCode.busy;
+      }
+    }
+
     // The check is made inside the lock, right before the replace.
     final result = await _underFolderLock(st, () async {
       await _assertCanWrite(loc);
-      if (authorize != null && (denied = authorize()) != null) return null;
+      if (authorize != null && (denied = ask()) != null) return null;
       final path = atPath ?? st.pathFor(page.id);
       if (holdFor != null && _deleteHolds(holdFor) && !_heldPath(holdFor, path)) {
         held = true;
@@ -14922,7 +14931,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       final bool Function()? stillAllowed = holdFor == null && authorize == null
           ? null
           : () {
-              if (authorize != null && (denied = authorize()) != null) return false;
+              if (authorize != null && (denied = ask()) != null) return false;
               return holdFor == null || !(_deleteHolds(holdFor) && !_heldPath(holdFor, path));
             };
       final r = atPath != null

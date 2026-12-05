@@ -319,7 +319,7 @@ void main() {
   group('the saved codes after the page was read', () {
     // The store changes (a synced copy) after the first re-check and the page
     // read, before the replace: refused, the page file is not touched.
-    test('a Writer permission withdrawn there refuses the write', () async {
+    test('closed writes turned off there refuse the write', () async {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();
       final before = File(path).readAsBytesSync();
@@ -332,6 +332,45 @@ void main() {
       );
       expect(reachedReplace, isFalse);
       expect(out.isError, isTrue);
+      expect(File(path).readAsBytesSync(), before);
+      expectNoStrays(path);
+    });
+
+    test('a Full replace whose permission is cut to Append only there is refused not_permitted', () async {
+      writeStore(data, [writer()], allowClosed('full'));
+      final path = aiOpenPath();
+      final before = File(path).readAsBytesSync();
+      var reachedReplace = false;
+      final out = await toolbox(
+        beforeRead: (_) async => writeStore(data, [writer()], allowClosed('append')),
+        beforeReplace: (_) async => reachedReplace = true,
+      ).writeBox(boxId: 'aiA', code: token(idWriter), mode: 'replace', content: 'all new');
+      expect(reachedReplace, isFalse);
+      expect(out.isError, isTrue);
+      expect(out.text, contains("Writer permission doesn't allow"));
+      expect(File(path).readAsBytesSync(), before);
+      expectNoStrays(path);
+    });
+
+    test('a code that expires while the temporary file is written is refused expired, the file unchanged', () async {
+      final expires = DateTime.now().add(const Duration(seconds: 3));
+      writeStore(
+        data,
+        [codeOf(idWriter, const AiCodeTarget.box('aiA', page: Ids.aiOpen), role: 'writer', expires: expires)],
+        allowClosed(),
+      );
+      final path = aiOpenPath();
+      final before = File(path).readAsBytesSync();
+      final out = await append(
+        toolbox(
+          beforeReplace: (_) async {
+            final wait = expires.difference(DateTime.now());
+            if (!wait.isNegative) await Future<void>.delayed(wait + const Duration(milliseconds: 100));
+          },
+        ),
+      );
+      expect(out.isError, isTrue);
+      expect(out.text, contains('expired'));
       expect(File(path).readAsBytesSync(), before);
       expectNoStrays(path);
     });
