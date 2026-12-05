@@ -1131,6 +1131,48 @@ void _recoveryTests() {
     expect(entryFiles(), isEmpty);
   });
 
+  // Two old-form files of one generation in one folder (a normal slot and _dup2).
+  for (final firstGoes in [true, false]) {
+    test('two aliases of one generation in separate slots: the twin stays until both are gone (${firstGoes ? 'first' : 'second'} goes first)', () async {
+      await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+      final a = entryFiles().single;
+      final b = File(a.path.replaceFirst(RegExp(r'\.entry$'), '_dup2.entry'))..writeAsBytesSync(a.readAsBytesSync());
+      final paths = [a.path, b.path];
+      final before = bytesOf([a, b]);
+      final s = store();
+      s.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+      final l1 = await s.list();
+      expect(l1.entries, hasLength(1), reason: 'one generation');
+      final twin = l1.entries.single.file.path;
+      expect(entryFiles().map((f) => f.path).toSet(), {...paths, twin});
+      await s.delete(l1.entries.single); // landed: marked done, kept for both aliases
+      final l2 = await s.list(); // both deletes fail again
+      // One delete works now: the other alias is still there, so the twin stays.
+      final goes = firstGoes ? paths[0] : paths[1];
+      final stays = firstGoes ? paths[1] : paths[0];
+      s.deleteForTest = (path, expected) async {
+        if (path == stays) throw FileSystemException('held', path);
+        return deleteFileIfUnchanged(path, expected);
+      };
+      await s.delete(l2.entries.single);
+      expect(File(goes).existsSync(), isFalse);
+      expect(File(stays).readAsBytesSync(), before[stays], reason: 'the other alias is untouched');
+      expect(File(twin).existsSync(), isTrue, reason: 'the done twin stays for the alias that is still there');
+      expect(File(twin).readAsStringSync(), contains('"landed":{"done":true}'));
+      // A restart: the remaining alias is not re-keyed or replayed.
+      final s2 = store();
+      s2.deleteForTest = (path, expected) async => throw FileSystemException('held', path);
+      final l3 = await s2.list();
+      expect(entryFiles().map((f) => f.path).toSet(), {stays, twin}, reason: 'nothing re-keyed');
+      expect(l3.entries, hasLength(1));
+      expect(s2.isLanded(l3.entries.single.gen), isTrue, reason: 'it would replay the landed page again');
+      // The last delete works: the alias, then the twin.
+      s2.deleteForTest = null;
+      await s2.delete(l3.entries.single);
+      expect(entryFiles(), isEmpty);
+    });
+  }
+
   test('some alias deletions fail: the failed ones stay retired and are deleted once the failure ends', () async {
     final aliases = await writeAliases(['c1', 'c0', 'c9']);
     final before = bytesOf(aliases);
