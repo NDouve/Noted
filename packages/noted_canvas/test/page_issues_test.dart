@@ -10,6 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+int _decodes = 0;
+
 class _Codec extends BoxCodec<String> {
   const _Codec();
   @override
@@ -23,7 +25,10 @@ class _Codec extends BoxCodec<String> {
   @override
   String create() => '';
   @override
-  String decode(Object? json, int storedVersion) => json! as String;
+  String decode(Object? json, int storedVersion) {
+    _decodes++;
+    return json! as String;
+  }
   @override
   Object? encode(String data) => data;
   @override
@@ -82,6 +87,7 @@ void main() {
   late List<NotedPage> saved;
 
   setUp(() {
+    _decodes = 0;
     modules = ModuleRegistry()..register(const _Module(), alwaysOn: true, isDefault: true);
     saved = [];
   });
@@ -463,6 +469,57 @@ void main() {
         c.undo();
         expect(c.page.nodes, hasLength(1));
       });
+
+      group('of a supported type saved at a newer data version', () {
+        BoxRecord newer(String text, {double x = 100}) => BoxRecord.create(
+          id: 'n',
+          typeId: 'test.text',
+          dataVersion: 2,
+          bounds: Bounds(x, 100, 200, 60),
+          data: RawJson.encode(text),
+          snapshotText: text,
+          rev: 'r-n-$text',
+        );
+        BoxRecord conflictedNewer() =>
+            newer('mine').withConflict(BoxConflict.other(node: newer('theirs', x: 400).toRaw(), at: 5, device: 'Laptop'));
+
+        testWidgets('is settled from snapshots, never decoded, with no AI option', (t) async {
+          final c = controllerOf([conflictedNewer()]);
+          await pump(t, c, merge: _FakeMerge());
+          expect(find.text('Conflicting changes in a box this device can’t open'), findsOneWidget);
+          expect(key('conflict-ask-ai'), findsNothing);
+          expect(_decodes, 0);
+        });
+
+        testWidgets('keep this version leaves the data byte for byte', (t) async {
+          final c = controllerOf([conflictedNewer()]);
+          await pump(t, c);
+          await choose(t, 'conflict-keep-mine');
+          expect((c.page.node('n')! as BoxRecord).toRaw(), newer('mine').toRaw());
+          expect(_decodes, 0);
+        });
+
+        testWidgets('keep the other version takes its data byte for byte', (t) async {
+          final c = controllerOf([conflictedNewer()]);
+          await pump(t, c);
+          await choose(t, 'conflict-keep-theirs');
+          final n = c.page.node('n')! as BoxRecord;
+          expect(n.data?.text, newer('theirs').data?.text);
+          expect(n.dataVersion, 2);
+          expect(_decodes, 0);
+        });
+
+        testWidgets('place both copies the other version byte for byte', (t) async {
+          final c = controllerOf([conflictedNewer()]);
+          await pump(t, c);
+          await choose(t, 'conflict-place-both');
+          expect(c.page.nodes, hasLength(2));
+          final added = c.page.nodes.firstWhere((x) => x.id != 'n') as BoxRecord;
+          expect(added.data?.text, newer('theirs').data?.text);
+          expect(added.dataVersion, 2);
+          expect(_decodes, 0);
+        });
+      });
     });
   });
 
@@ -635,6 +692,16 @@ void main() {
         final newer = v2('a', 'newer').withConflicts((c.page.node('a')! as BoxRecord).conflicts);
         c.applyExternal(c.page.replaceNode(newer));
         await t.pumpAndSettle();
+        // The box now counts as one this device can't open: the proposal is
+        // gone and the dialog says why.
+        expect(key('conflict-use-ai'), findsNothing);
+        expectUntouched(c, newer);
+      });
+
+      testWidgets('accepted before the dialog has rebuilt after the replacement', (t) async {
+        final c = await proposed(t);
+        final newer = v2('a', 'newer').withConflicts((c.page.node('a')! as BoxRecord).conflicts);
+        c.applyExternal(c.page.replaceNode(newer));
         await t.tap(key('conflict-use-ai'));
         await t.pumpAndSettle();
         expectUntouched(c, newer);

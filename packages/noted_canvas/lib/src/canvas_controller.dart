@@ -657,14 +657,17 @@ class CanvasController extends ChangeNotifier {
 
   /// The page's issues in reading order (landed boxes and conflicts). A box
   /// this device can't open (its module is off, or its type is in
-  /// [disallowedTypes]) has an unreadable conflict: it is settled from its
+  /// [disallowedTypes], or it is saved at a newer data version than its codec
+  /// reads) has an unreadable conflict: it is settled from its
   /// snapshots, never decoded (0035).
   List<PageIssue> issues({Set<String> disallowedTypes = const {}}) => pageIssues(
     _page,
-    canOpen: (box) =>
-        modules.moduleFor(box.typeId) != null &&
-        modules.codecs.codecFor(box.typeId) != null &&
-        !disallowedTypes.contains(box.typeId),
+    canOpen: (box) {
+      if (modules.moduleFor(box.typeId) == null || disallowedTypes.contains(box.typeId)) return false;
+      // Saved at a newer data version than the codec reads: not decoded.
+      final codec = modules.codecs.codecFor(box.typeId);
+      return codec != null && box.dataVersion <= codec.dataVersion;
+    },
   );
 
   // Each resolution below is one undo step and uses the core helper of the

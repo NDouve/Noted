@@ -111,6 +111,8 @@ class PageIssuesDialog extends StatefulWidget {
   State<PageIssuesDialog> createState() => _PageIssuesDialogState();
 }
 
+const _changedText = 'This box changed on another device. Choose a version instead.';
+
 class _PageIssuesDialogState extends State<PageIssuesDialog> {
   int _index = 0;
 
@@ -262,7 +264,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
         _ai = _AiPhase.failed;
         _proposal = null;
         _aiError = changed
-            ? 'This box changed on another device. Choose a version instead.'
+            ? _changedText
             : "The AI's merge could not be used. Choose a version instead.";
       });
     }
@@ -281,7 +283,17 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     // A change of issue (after a resolution) drops a request made for another.
     if (_aiFor != null && _aiFor != issue) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) setState(_cancelAi);
+        if (!mounted) return;
+        // A proposal on show for this same box whose issue changed under it
+        // (another device wrote it): say so, rather than just dropping it.
+        final changed = _ai == _AiPhase.proposal && _aiFor?.boxId == issue.boxId;
+        setState(() {
+          _cancelAi();
+          if (changed) {
+            _ai = _AiPhase.failed;
+            _aiError = _changedText;
+          }
+        });
       });
     }
     final metrics = NotedMetrics.of(context);
