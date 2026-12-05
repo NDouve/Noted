@@ -497,6 +497,74 @@ void main() {
       expect(File('${rec.path}/${legacyName(pages.path, x)}.canvas').existsSync(), isTrue);
     });
 
+    // Revision 4, test 11 (Codex's deletion case): X is in the page and in the
+    // .json's base but not in the .canvas, which can never be removed.
+    test('X in the page and the .json base, missing from a .canvas that can never be removed: it stays after the later entry retires and a restart', () async {
+      final (x, baseText) = await twoBoxes();
+      final base = readPage(baseText);
+      final keep = base.nodes.first as BoxRecord;
+      final other = base.nodes.last as BoxRecord;
+      // E, later: the page with the other box edited.
+      await RecoveryStore(rec).write(
+        folder: pages.path,
+        page: base.replaceNode(edited(other, 'e')),
+        baseText: null,
+        time: DateTime.now().add(const Duration(minutes: 1)),
+      );
+      // The pair (written after E, so E's write does not migrate it): its base is the
+      // page, its .canvas lacks `keep` (the X of the note).
+      legacyPair(x, base.removeNode(keep.id), baseText);
+      final first = make();
+      first.recoveryStoreForTest!.hook = blockCompare;
+      await first.load();
+      await first.recoverNowForTest();
+      expect(readPage(pageFile(pages, x).readAsStringSync()).node(keep.id), isNotNull, reason: 'X kept after the first replay');
+      quit(first);
+      // E is retired by now; the restart must not convert the pair with its base.
+      for (var i = 0; i < 2; i++) {
+        final again = make();
+        again.recoveryStoreForTest!.hook = blockCompare;
+        await again.load();
+        await again.recoverNowForTest();
+        expect(readPage(pageFile(pages, x).readAsStringSync()).node(keep.id), isNotNull, reason: 'X kept after restart $i');
+        for (final f in recFiles().where((f) => f.endsWith('.entry'))) {
+          expect(jsonDecode(File(f).readAsStringSync())['base'], isNull, reason: 'no entry with the .json base');
+        }
+        quit(again);
+      }
+    });
+
+    // Revision 5, reviewer 3, test 15: a closed save never replaces a pending
+    // dup in its slot while a legacy .canvas holds the dup's text.
+    test('a closed save passes over a pending base-less entry whose text a legacy .canvas holds: it is marked done, not replaced', () async {
+      final (x, baseText) = await twoBoxes();
+      final base = readPage(baseText);
+      final bx = base.nodes.first as BoxRecord;
+      final by = base.nodes.last as BoxRecord;
+      final nb = make();
+      nb.recoveryStoreForTest!.hook = blockCompare;
+      await nb.load();
+      final s = RecoveryStore(rec);
+      // E in slot 1, consumed (done); the dup D pending in slot 2.
+      final e = await s.write(folder: pages.path, page: base.replaceNode(edited(bx, 'e')), baseText: null, time: DateTime.now());
+      await s.writeLandedMark(e, const RecoveryLanded.done());
+      final dupPage = base.replaceNode(edited(by, 'dup'));
+      final d = await s.write(folder: pages.path, page: dupPage, baseText: null, time: DateTime.now(), freshSlot: true);
+      expect(d.file.path, isNot(e.file.path));
+      File('${rec.path}/orphan-1.canvas').writeAsStringSync(writePage(dupPage)); // can never be removed
+      await nb.refreshRecoveryIndexForTest();
+      final mine = base.replaceNode(edited(bx, 'writer')).withMeta(base.meta.withTitle('Kept'));
+      final outcome = await nb.keepClosedForTest(mine, base, pages.path);
+      expect(outcome.kind, KeepKind.kept, reason: outcome.why);
+      expect(d.file.existsSync(), isTrue);
+      final dText = jsonDecode(d.file.readAsStringSync()) as Map;
+      expect(readPage(dText['page'] as String).meta.title, dupPage.meta.title, reason: 'the dup was not replaced by the save');
+      expect(dText['landed'], isNotNull, reason: 'retired as done');
+      expect(File(d.file.path).readAsStringSync(), contains('"done":true'));
+      final written = recFiles().where((f) => f.endsWith('.entry')).map((f) => readPage(jsonDecode(File(f).readAsStringSync())['page'] as String)).toList();
+      expect(written.any((p) => p.meta.title == 'Kept'), isTrue, reason: 'the writer page is kept in another slot');
+    });
+
     test('an entry with no base replays as a conflict copy: the page keeps its other box, the version conflict is recorded, the entry is retired', () async {
       final (x, baseText) = await twoBoxes();
       final base = readPage(baseText);
