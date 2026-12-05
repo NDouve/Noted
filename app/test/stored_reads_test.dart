@@ -55,9 +55,12 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_sync/lib/src/journal.dart::JournalStore.load::readAsString': (count: 1, reason: _appState),
   'packages/noted_sync/lib/src/journal.dart::BlobStore.put::copy': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._listNow::readAsString': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore._holderStillHolds::readAsStringSync': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore._entryStillHasText::readAsStringSync': (count: 1, reason: _appState),
   // This key is _markNow's `f.readAsBytes()`: the scan doesn't name a declaration
   // whose return type is a record, so the call is keyed by the declaration
   // before it, _envOfBytes.
+  'app/lib/src/recovery_store.dart::RecoveryStore._legacyCanvasHolds::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._envOfBytes::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._listOnce::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._migrate::readAsBytes': (count: 4, reason: _appState),

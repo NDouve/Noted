@@ -230,8 +230,11 @@ class RecoveryListing {
 
 // A parsed entry file.
 class _Env {
-  _Env(this.folder, this.id, this.time, this.timeOk, this.base, this.text, this.key, this.rawKey, {this.landed});
+  _Env(this.folder, this.id, this.time, this.timeOk, this.base, this.text, this.key, this.rawKey, {this.landed, this.path});
   final String folder;
+
+  /// The file it was read from, when it was read from one ([RecoveryStore._peek]).
+  final String? path;
 
   /// The `landed` mark of the file, if it has a readable one.
   final RecoveryLanded? landed;
@@ -638,14 +641,15 @@ class RecoveryStore {
       held.rawKey == rawKey ? _stands(held, text, base, time) : (held.text == text && held.base == base);
 
   // Whether an entry already holds what an old metadata file holds.
+  // The metadata holds no page text, so a strictly later entry of the same
+  // location key and page stands for it whatever form it is in.
   bool _jsonHeld(_Env e, ({String folder, String id, DateTime? time, String? base}) m) =>
       e.key == _locKey(m.folder) &&
       e.id == m.id &&
-      (e.base == m.base ||
-          (e.rawKey == _key(m.folder) && m.time != null && e.timeOk && e.time.isAfter(m.time!)));
+      (e.base == m.base || (m.time != null && e.timeOk && e.time.isAfter(m.time!)));
 
   // Parses an entry file's text. Throws a FormatException if it isn't one.
-  _Env _parse(String text) {
+  _Env _parse(String text, {String? path}) {
     final meta = jsonDecode(text);
     if (meta is! Map || meta['format'] != 2) throw const FormatException('unknown format');
     final folder = meta['folder'];
@@ -666,6 +670,7 @@ class RecoveryStore {
       _locKey(folder),
       _key(folder),
       landed: RecoveryLanded.fromJson(meta['landed']),
+      path: path,
     );
   }
 
@@ -675,7 +680,7 @@ class RecoveryStore {
   // or superseding anything, and is left to [list] to report.
   Future<_Env?> _peek(File f) async {
     try {
-      final env = _parse(await f.readAsString());
+      final env = _parse(await f.readAsString(), path: f.path);
       _checkIdentity(_stemOf(f.path), _rawName(env.folder, env.id), env.id, readPage(env.text), env.base);
       return env;
     } on Object {
@@ -852,18 +857,22 @@ class RecoveryStore {
   // own fresh bytes. When the first delete failed for any other reason (busy
   // folder, I/O error), both stay and the next start retries the pair.
   //
-  // Known gaps: a file replaced before the first read can't be told apart from
-  // the original pair, so the time rule treats the pair as superseded. The same
-  // holds when both files were kept after a transient first-delete failure and
-  // the first one is replaced before the next start: the replacement and the
-  // old partner then look like an original pair.
-  Future<void> _removeLegacy(String base, List<int> metaBytes, List<int> pageBytes, {required bool pageFirst}) async {
+  // A pair's page text is deleted only once an entry holds it (see [_migrate]),
+  // so a replacement that looks like part of an original pair is published
+  // first and loses nothing.
+  Future<void> _removeLegacy(
+    String base,
+    List<int> metaBytes,
+    List<int> pageBytes, {
+    required bool pageFirst,
+    bool Function()? stillRedundant,
+  }) async {
     final (first, second) = pageFirst
         ? ('$base.canvas', '$base.json')
         : ('$base.json', '$base.canvas');
     List<int> bytesOf(String p) => p.endsWith('.json') ? metaBytes : pageBytes;
     try {
-      await _deleteChecked(first, bytesOf(first));
+      await _deleteChecked(first, bytesOf(first), stillRedundant: first.endsWith('.canvas') ? stillRedundant : null);
     } on Object catch (e) {
       if (e is RecoveryTimeout) rethrow;
       var message = e is FormatException ? e.message : 'it could not be removed ($e)';
@@ -876,8 +885,13 @@ class RecoveryStore {
         replaced = false;
       }
       if (!replaced) throw FormatException(message);
+      // Page first (an entry holds the text, or it was published base-less): a
+      // replaced .canvas keeps the .json, so the next pass pairs the
+      // replacement and deals with it. Only the converted path (json first)
+      // still deletes its partner against the bytes read (0219).
+      if (pageFirst) throw FormatException(message);
       try {
-        await _deleteChecked(second, bytesOf(second));
+        await _deleteChecked(second, bytesOf(second), stillRedundant: second.endsWith('.canvas') ? stillRedundant : null);
       } on Object catch (e2) {
         if (e2 is RecoveryTimeout) rethrow;
         message += '; the other file: ${e2 is FormatException ? e2.message : e2}';
@@ -885,7 +899,7 @@ class RecoveryStore {
       throw FormatException(message);
     }
     await hook?.call('legacy-first-deleted');
-    await _deleteChecked(second, bytesOf(second));
+    await _deleteChecked(second, bytesOf(second), stillRedundant: second.endsWith('.canvas') ? stillRedundant : null);
   }
 
   static bool _sameBytes(List<int> a, List<int> b) {
@@ -900,10 +914,16 @@ class RecoveryStore {
   // FormatException tells why, so the caller reports it with the path. The
   // primitive sets a file aside while it compares; a leftover under that name
   // is put back by the sweep at the start of [_listNow] and of [_writeNow].
-  Future<void> _deleteChecked(String path, List<int> bytes) async {
+  Future<void> _deleteChecked(String path, List<int> bytes, {bool Function()? stillRedundant}) async {
     final DeleteResult r;
     try {
-      r = await deleteFileIfMatches(path, bytes: bytes, beforeDelete: () async => await hook?.call('legacy-compare'), beforeFinalCheck: (_) async => await hook?.call('legacy-final-check'));
+      r = await deleteFileIfMatches(
+        path,
+        bytes: bytes,
+        beforeDelete: () async => await hook?.call('legacy-compare'),
+        stillRedundant: stillRedundant,
+        beforeFinalCheck: (_) async => await hook?.call('legacy-final-check'),
+      );
     } on KeptFileSystemException catch (e) {
       throw FormatException('it could not be removed and is kept as ${e.keptPaths.join(', ')}');
     } on StorageBusy {
@@ -917,12 +937,45 @@ class RecoveryStore {
     );
   }
 
+  // Whether the entry file that held a pair's page text still does: read again
+  // synchronously, right before the unlink, so a holder replaced or removed
+  // after rule H looked keeps the pair. It must parse as an entry of the same
+  // location key and page with the exact text and the pair's base or no base.
+  bool _holderStillHolds(String? path, String key, String id, String text, String? base) {
+    if (path == null) return false;
+    try {
+      final e = _parse(File(path).readAsStringSync());
+      _checkIdentity(_stemOf(path), _rawName(e.folder, e.id), e.id, readPage(e.text), e.base);
+      return e.key == key && e.id == id && e.text == text && (e.base == base || e.base == null);
+    } on Object {
+      return false;
+    }
+  }
+
+  // Whether the entry file at [path] still parses as an entry that passes the
+  // identity check and holds exactly [text] (read synchronously, for the guard
+  // of a lone .canvas's delete).
+  bool _entryStillHasText(String? path, String text) {
+    if (path == null) return false;
+    try {
+      final e = _parse(File(path).readAsStringSync());
+      _checkIdentity(_stemOf(path), _rawName(e.folder, e.id), e.id, readPage(e.text), e.base);
+      return e.text == text;
+    } on Object {
+      return false;
+    }
+  }
+
   // Converts entries of the old two-file layout to the single file. Safe to
   // stop at any point and to run again: the new file is complete before the
-  // old ones are removed, and an old entry that an existing entry of the same
-  // page and location stands for (identical page and base, or a strictly later
-  // time) is just removed. Otherwise both are kept, the converted one under
-  // `<name>_dup<n>`; but one whose time can't be read stays as it is. Old
+  // old ones are removed. An old entry whose page text an entry of the same
+  // page and location holds (the same text and base, or the same text with no
+  // base) is just removed. One that a
+  // strictly later entry stands for, but nothing holds, is published with no
+  // base (a replacement's base is unknown). Otherwise it is converted with its
+  // base, under `<name>_dup<n>` if the name is taken; one whose time can't be
+  // read stays as it is. Done entries count as holders, and none is deleted
+  // here (the landed-leftover pass does that). Old
   // files that can't be converted stay, and are described in [problems] and
   // [damaged].
   Future<void> _migrate(List<String> problems, List<UnreadablePage> damaged, [RecoveryTx? tx]) async {
@@ -947,9 +1000,14 @@ class RecoveryStore {
             final bytes = await pageFile.readAsBytes();
             final text = utf8.decode(bytes);
             readPage(text);
-            if (envs.any((e) => e.text == text)) {
+            final holding = envs.where((e) => e.text == text).firstOrNull;
+            if (holding != null) {
               await hook?.call('legacy-half-read');
-              await _deleteChecked(pageFile.path, bytes);
+              try {
+                await _deleteChecked(pageFile.path, bytes, stillRedundant: () => _entryStillHasText(holding.path, text));
+              } finally {
+                envs = null;
+              }
               continue;
             }
             throw const FormatException('the .json file of the entry is missing');
@@ -958,7 +1016,11 @@ class RecoveryStore {
           final m = _legacyMeta(jsonDecode(utf8.decode(bytes)));
           if (envs.any((e) => _jsonHeld(e, m))) {
             await hook?.call('legacy-half-read');
-            await _deleteChecked(metaFile.path, bytes);
+            try {
+              await _deleteChecked(metaFile.path, bytes);
+            } finally {
+              envs = null;
+            }
             continue;
           }
           throw const FormatException('the .canvas file of the entry is missing');
@@ -968,28 +1030,62 @@ class RecoveryStore {
         final m = _legacyMeta(jsonDecode(utf8.decode(metaBytes)));
         final text = utf8.decode(pageBytes);
         _checkIdentity(stem, _legacyName(m.folder, m.id), m.id, readPage(text), m.base);
-        final content = _encode(m.folder, m.id, (m.time ?? _time(null)).toIso8601String(), m.base, text);
         final key = _locKey(m.folder);
-        final rawKey = _key(m.folder);
         var already = false;
+        String? holder;
+        // One pass over the entries (done ones too) before the slots. T: a
+        // strictly later entry of this location key and page stands for the
+        // pair by time, whatever form it is in. Rule H: an entry holds the
+        // pair's page text, with the same base or with no base (a base-less
+        // entry's replay keeps every box of the text), whether or not T holds.
+        envs ??= await _envelopes();
+        var timeSuperseded = false;
+        for (final e in envs) {
+          if (e.key == key &&
+              e.id == m.id &&
+              m.time != null &&
+              e.timeOk &&
+              e.time.isAfter(m.time!)) {
+            timeSuperseded = true;
+            break;
+          }
+        }
+        for (final e in envs) {
+          if (e.key == key && e.id == m.id && e.text == text && (e.base == m.base || e.base == null)) {
+            already = true;
+            holder = e.path;
+            break;
+          }
+        }
+        // Not held but superseded by time: the page comes back as an entry
+        // with no base (a replacement's base is unknown). Otherwise it is
+        // converted with its base.
+        final converted = !already && !timeSuperseded;
+        final content = _encode(
+          m.folder,
+          m.id,
+          (m.time ?? _time(null)).toIso8601String(),
+          timeSuperseded ? null : m.base,
+          text,
+        );
         // The slots of the entry's own raw name: an old-form entry is
         // converted in its own form and moved by the re-key pass.
-        for (var k = 1; ; k++) {
+        for (var k = 1; !already; k++) {
           final f = _slot(m.folder, m.id, k, raw: true);
           if (tx?.abandoned ?? false) throw const RecoveryTimeout();
           if (!_occupied(f)) {
             // Taken without replacing anything; if something appeared
             // meanwhile, the same slot is looked at again.
-            if (await _atomicNew(f, content)) break;
+            if (await _atomicNew(f, content)) {
+              envs = null; // the entries changed
+              holder = f.path; // the entry just published holds the text
+              break;
+            }
             k = _afterLostPublish(f, k);
             continue;
           }
           final e = await _peek(f);
           if (e == null || e.key != key || e.id != m.id) continue;
-          if (_standsFrom(e, rawKey, text, m.base, m.time)) {
-            already = true;
-            break;
-          }
           if (m.time == null) {
             throw const FormatException(
               'its time can\'t be read, so it is kept beside the entry that has its name',
@@ -997,7 +1093,17 @@ class RecoveryStore {
           }
         }
         await hook?.call('envelope-published');
-        await _removeLegacy(base, metaBytes, pageBytes, pageFirst: already);
+        try {
+          await _removeLegacy(
+            base,
+            metaBytes,
+            pageBytes,
+            pageFirst: !converted,
+            stillRedundant: () => _holderStillHolds(holder, key, m.id, text, timeSuperseded && !already ? null : m.base),
+          );
+        } finally {
+          envs = null; // a delete may have changed the folder
+        }
       } on Object catch (e) {
         if (e is RecoveryTimeout) rethrow;
         _report(problems, damaged, base, _why(e));
@@ -1640,8 +1746,9 @@ class RecoveryStore {
     Set<String> aliases,
     bool Function() guardsHold,
     void Function(RetireOutcome) note,
-    bool guarded,
-  ) async {
+    bool guarded, {
+    bool keepTwin = false,
+  }) async {
     final m = await _markNow(entry, const RecoveryLanded.done(), tx, stillAllowed: guardsHold);
     switch (m.outcome) {
       case LandedMarkOutcome.refused || LandedMarkOutcome.failed:
@@ -1689,6 +1796,8 @@ class RecoveryStore {
       return;
     }
     _twinOf.remove(entry.gen);
+    // A legacy .canvas holds the text: the done twin stays until it is gone.
+    if (keepTwin) return;
     if (tx?.abandoned ?? false) return;
     try {
       final r = await deleteFileIfUnchanged(entry.file.path, m.bytes!);
@@ -1759,6 +1868,59 @@ class RecoveryStore {
     return _retireOutcomes.remove(gen);
   }
 
+  // Whether a legacy `*.canvas` file in the folder, or one a failed or interrupted
+  // checked delete left under a set-aside name (`*.canvas.*.cas-old`,
+  // `.cas-verified`; the sweep may not have put it back), holds exactly [text].
+  // One that can't be read (or a folder that can't be listed) counts as holding: the
+  // entry is kept, never unlinked on a guess. Only bytes that aren't text count
+  // as not holding: the migration never converts them either.
+  Future<bool> _legacyCanvasHolds(String text) async {
+    try {
+      await for (final f in directory.list()) {
+        if (f is! File) continue;
+        final n = f.path.split(RegExp(r'[\\/]')).last;
+        final aside = n.contains('.canvas.') && (n.endsWith(asideSuffix) || n.endsWith(verifiedSuffix));
+        if (!f.path.endsWith('.canvas') && !aside) continue;
+        try {
+          if (utf8.decode(await f.readAsBytes()) == text) return true;
+        } on FormatException {
+          continue;
+        }
+      }
+    } on FileSystemException {
+      return true;
+    }
+    return false;
+  }
+
+  // Retires [entry] while a legacy `.canvas` holds its text: the done mark is
+  // written (step A, the retire guards asked at the last moment) and the file
+  // stays. A refusal or a failure keeps the entry, as a failed mark does.
+  Future<void> _markHeldDone(
+    RecoveryEntry entry,
+    RecoveryTx? tx,
+    bool Function() guardsHold,
+    void Function(RetireOutcome) note,
+    bool guarded,
+  ) async {
+    final m = await _markNow(entry, const RecoveryLanded.done(), tx, stillAllowed: guardsHold);
+    switch (m.outcome) {
+      case LandedMarkOutcome.refused || LandedMarkOutcome.failed:
+        note(RetireOutcome.kept);
+        if (!guarded) {
+          throw FileSystemException('the retirement of the entry could not be recorded, so it is kept', entry.file.path);
+        }
+      case LandedMarkOutcome.newer:
+        note(RetireOutcome.newer);
+      case LandedMarkOutcome.gone:
+        _indexRemove(entry);
+        note(RetireOutcome.gone);
+      case LandedMarkOutcome.published:
+        markLanded(entry.gen);
+        note(RetireOutcome.deleted);
+    }
+  }
+
   Future<void> _deleteNow(RecoveryEntry entry, [RecoveryTx? tx, bool guarded = false]) async {
     // An outcome is kept only for a generation that a caller guarded (and will
     // take); an unguarded delete leaves none behind.
@@ -1798,9 +1960,25 @@ class RecoveryStore {
         return held;
       }
 
+      // An entry is never unlinked while a legacy `.canvas` still holds its
+      // exact text: the next migration would publish that page again and replay
+      // it. It is marked done instead and goes once no `.canvas` holds it.
+      final canvasHolds = await _legacyCanvasHolds(e.text);
       final aliases = _twinOf[entry.gen];
       if (aliases != null && aliases.isNotEmpty) {
-        await _retireWithAliases(entry, tx, aliases, guardsHold, note, guarded);
+        await _retireWithAliases(entry, tx, aliases, guardsHold, note, guarded, keepTwin: canvasHolds);
+        return;
+      }
+      if (canvasHolds) {
+        if (e.landed?.done ?? false) {
+          if (!guardsHold()) {
+            note(RetireOutcome.kept);
+            return;
+          }
+          note(RetireOutcome.deleted); // done already: stays, listed landed
+          return;
+        }
+        await _markHeldDone(entry, tx, guardsHold, note, guarded);
         return;
       }
       if (!guardsHold()) {
@@ -1880,6 +2058,10 @@ class RecoveryTx {
     landed: landed,
     tx: this,
   );
+
+  /// Whether a legacy `*.canvas` file in the folder holds exactly [text] (one
+  /// that can't be read counts as holding; see [RecoveryStore._legacyCanvasHolds]).
+  Future<bool> legacyCanvasHolds(String text) => store._legacyCanvasHolds(text);
 
   Future<void> delete(RecoveryEntry entry, {bool guarded = false}) => store._deleteNow(entry, this, guarded);
 
