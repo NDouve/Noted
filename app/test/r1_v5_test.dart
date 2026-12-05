@@ -147,6 +147,35 @@ void main() {
       expect(w.recFiles(), isEmpty);
     });
 
+    test('a preview whose page file is not downloaded when its kept changes have landed stays open, read-only, and is reopened editable once it is (0194)', () async {
+      final nb = w.make();
+      final id = await w.editedPage(nb);
+      final store = w.storeFor(w.pages)..failWith = accessDenied();
+      await nb.flush();
+      await nb.createPage();
+      await nb.open(id);
+      expect(nb.trouble.kind, TroubleKind.preview);
+      final path = w.pageFile(id).path;
+      var notDownloaded = true;
+      nb.syncHook = (point, p) async {
+        if (point == 'open-read' && notDownloaded) throw StorageBusy(StorageBusyReason.dataless, [path]);
+      };
+      addTearDown(() => nb.syncHook = null);
+      // The kept changes land; the reopen after them meets a file that is not downloaded.
+      store.failWith = null;
+      await nb.retryPreview();
+      expect(nb.currentId, id, reason: 'the page is still shown');
+      expect(nb.current!.readOnly, isTrue);
+      expect(nb.readOnlyReason, contains('while its file downloads'));
+      expect(boxCount(nb.current!.page), 1);
+      // The download arrives: the change is looked at and the page is editable.
+      notDownloaded = false;
+      await nb.filesChanged([path]);
+      expect(nb.currentId, id);
+      expect(nb.current!.readOnly, isFalse);
+      expect(boxCount(nb.current!.page), 1);
+    });
+
     test('the notice is shown once per failure streak', () async {
       final nb = w.make();
       final id = await w.editedPage(nb);

@@ -20058,9 +20058,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (pending.isEmpty) {
       _reopening = true;
       try {
+        // What the preview shows is what landed: kept if the file can't be read yet.
+        final shown = _current?.page;
         _disposeCurrent();
         try {
           await _openFresh(p.id);
+        } on StorageBusy catch (e) {
+          if (e.reason != StorageBusyReason.dataless || shown == null) rethrow;
+          // The file is not downloaded: as for any open page whose file is not
+          // downloaded (0194), the page stays, read-only while it downloads, and
+          // the change that brings the file refreshes it.
+          debugPrint('Page ${p.id} is not downloaded yet: it stays read-only until it is.');
+          final st = _storeOf(p.loc);
+          _installEditable(p.id, p.loc, st, writePage(shown), shown);
+          await _blockOpen(p.loc, _key(st.pathFor(p.id)), _downloadingWhy, p.id);
+          final ask = askDownload;
+          if (ask != null) askSafely(st.pathFor(p.id), ask);
         } on PageFormatException catch (e) {
           // Nothing is kept for the page any more and its file can't be read:
           // it is listed as a page that can't be opened; another page is shown.
@@ -20104,12 +20117,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
     try {
       await _refreshPreview();
-    } on StorageBusy catch (e) {
-      // The page's folder is busy (not downloaded, versions pending): the
-      // preview stays as it is and the next check refreshes it.
-      debugPrint('Refreshing the preview waits, the folder is busy (${e.reason.name}).');
+    } finally {
+      _backoff.schedule();
     }
-    _backoff.schedule();
   }
 
   /// "Discard kept changes" on a preview that can't land: asks first, then
@@ -20190,8 +20200,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final s = _session;
     if (c == null || s == null || !_trouble.isTrouble) return;
     _backoff.cancelWait();
-    final r = await _enqueueSave(c.page, s.seq);
-    if (r.end != SaveEnd.landed) _backoff.schedule();
+    var landed = false;
+    try {
+      landed = (await _enqueueSave(c.page, s.seq)).end == SaveEnd.landed;
+    } finally {
+      if (!landed) _backoff.schedule();
+    }
   }
 
   /// Discard changes (bar button): throws away what the page holds that was
