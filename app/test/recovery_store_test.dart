@@ -1761,6 +1761,39 @@ void main() {
       expect(await s.writeLandedMark(e, const RecoveryLanded.done()), LandedMarkOutcome.published);
       expect((await s.list()).entries.single.ai, origin);
     });
+
+    test('_listOnce: the same content with and without an origin lists as two entries', () async {
+      final s = store();
+      await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, ai: origin);
+      await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true);
+      expect((await s.list()).entries.map((e) => e.ai == null).toSet(), {true, false});
+      expect(files('.entry'), hasLength(2));
+    });
+
+    test('a leftover that is identical but for its origin is kept, not deleted as superseded; promotion keeps the origin', () async {
+      await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+      await expectLater(
+        store(hook: _failAt('tmp-written')).write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, ai: origin),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(files('.tmp'), hasLength(1));
+      final l = await store().list();
+      expect(l.entries, hasLength(2));
+      expect(l.entries.where((e) => e.ai == origin), hasLength(1));
+      expect(files('.tmp'), isEmpty);
+      expect(files('.entry'), hasLength(2));
+    });
+
+    test('a leftover with the same origin as the entry is deleted as identical', () async {
+      await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, ai: origin);
+      await expectLater(
+        store(hook: _failAt('tmp-written')).write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, ai: origin),
+        throwsA(isA<FileSystemException>()),
+      );
+      final l = await store().list();
+      expect(l.entries, hasLength(1));
+      expect(files('.tmp'), isEmpty);
+    });
   });
 }
 

@@ -2106,6 +2106,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
   }
 
+  // Whether [e] is a reason to try again later: not a held AI write, and not
+  // an entry that waits to be re-keyed behind entries that are all held.
+  bool _keepsBackoff(RecoveryStore rec, RecoveryEntry e) {
+    if (_isHeldAi(e)) return false;
+    final listed = _loc[e.pageId];
+    if (listed == null || _keyedOnlyHere(listed) || _isLocked(listed)) return true;
+    final String toFolder;
+    try {
+      toFolder = _normalizePath(_storeOf(listed).directory.path);
+    } on NotebookException {
+      return true;
+    }
+    if (_key(e.folder) == _key(toFolder)) return true;
+    final there = rec.entriesFor(toFolder, e.pageId);
+    return !(e.ai != null && there.isNotEmpty && there.every(_isHeldAi));
+  }
+
   // A re-keyed entry keeps what is known of it: the refusal replay recorded and
   // the user's approval.
   void _carryAi(String from, String to) {
@@ -2206,13 +2223,49 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     return true;
   }
 
+  // What the code parts of the AI entries depend on, as of the last pass.
+  String? _aiSignature;
+
+  String _aiAnswersSignature(RecoveryStore rec) {
+    final service = aiAccess;
+    if (service == null) return 'none';
+    final AiAccessDoc doc;
+    try {
+      doc = service.store.read();
+    } on Object {
+      return 'unreadable/${DateTime.now().microsecondsSinceEpoch}'; // always a change
+    }
+    final b = StringBuffer();
+    final seen = <String>{};
+    for (final e in rec.indexEntries) {
+      final ai = e.ai;
+      if (ai == null || !seen.add('${ai.code}/${ai.box}/${ai.mode}')) continue;
+      final c = doc.code(ai.code);
+      b.write(
+        '${ai.code}/${ai.box}/${ai.mode}=${c == null ? '-' : '${c.hash}/${c.isRevoked}/${c.expires?.microsecondsSinceEpoch}/${c.canWriteBox}/${c.target.id}'}'
+        '/${doc.writerPermission(ai.box).name};',
+      );
+    }
+    return b.toString();
+  }
+
+  /// Test seam: how many replay passes a change of the codes started.
+  
+  int aiPassesForTest = 0;
+
   // The codes file changed (a revoke, a new expiry, a permission): held entries
   // are checked again, and what is shown follows.
   void _aiCodesChanged() {
     if (_disposed) return;
     final rec = _recovery;
     if (rec != null && rec.indexEntries.any((e) => e.ai != null)) {
+      // Only a change in what the entries' answers depend on starts a pass, not
+      // a log write or a poll.
+      final sig = _aiAnswersSignature(rec);
+      if (sig == _aiSignature) return;
+      _aiSignature = sig;
       _aiCodeCache.clear();
+      aiPassesForTest++;
       notifyListeners();
       unawaited(_recoverPending());
     }
@@ -12891,7 +12944,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
     _clearKeptNotice(saved.id);
     _backoff.reset();
-    if (rec != null && rec.indexEntries.any((e) => !_isHeldAi(e))) _backoff.schedule();
+    if (rec != null && rec.indexEntries.any((e) => _keepsBackoff(rec, e))) _backoff.schedule();
   }
 
   // Deletes the entries holding generations [gens] (of [session], if given),
@@ -14009,8 +14062,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // A non-matching entry in the target: nothing is merged into it unmarked.
       // The source waits where it is and is tried again by the backoff; once
       // that entry lands or goes, the page is re-keyed as an exact marked copy.
-      if (rec.entriesFor(toFolder, id).isNotEmpty) {
-        if (!_disposed) _backoff.schedule();
+      final there = rec.entriesFor(toFolder, id);
+      if (there.isNotEmpty) {
+        // Entries that are all held don't change by waiting: no backoff for them.
+        if (!_disposed && !there.every(_isHeldAi)) _backoff.schedule();
         return false;
       }
       if (_unadoptable.contains(e.gen) || _lockProblem() != null) return false;
@@ -20029,6 +20084,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
   }
 
+  /// Test seam: whether the save backoff has a wait running.
+  
+  bool get backoffScheduledForTest => _backoff.scheduled;
+
+  /// Test seam: cancels the backoff's running wait.
+  
+  void cancelBackoffForTest() => _backoff.cancelWait();
+
   void _free(String id, String why) {
     if (_busy[id] != why) return;
     _busy.remove(id);
@@ -20776,7 +20839,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         await _recoverPending();
         await _deleteGens(rec, [for (final e in rec.landedEntries) e.gen], null);
         // A held AI write is not waiting: it doesn't keep the backoff going.
-        if (rec.indexEntries.any((e) => !_isHeldAi(e))) again = true;
+        if (rec.indexEntries.any((e) => _keepsBackoff(rec, e))) again = true;
       } else if (rec != null && !lockOk) {
         again = true;
         if (_trouble.kind == TroubleKind.saved && rec.indexEntries.isNotEmpty) notifyListeners();

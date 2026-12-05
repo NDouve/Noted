@@ -13,6 +13,7 @@ import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
 import 'package:noted/src/home.dart' show Home;
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_store.dart' show RecoveryAiOrigin, RecoveryStore;
 import 'package:noted/src/save_trouble.dart' show KeepKind, TroubleKind, UserQuestion;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -195,10 +196,12 @@ void main() {
     await deleteTestFolder(root);
   });
 
-  Notebook make({PageStore? store, Directory? recovery}) {
+  Notebook make({PageStore? store, Directory? recovery, Duration? backoff}) {
     final nb = Notebook(
       store ?? PageStore(pages),
       modules,
+      backoffFirst: backoff ?? const Duration(seconds: 2),
+      backoffMax: backoff ?? const Duration(seconds: 30),
       saveDelay: Duration.zero,
       bindersFile: File('${root.path}/app/binders.json'),
       deviceName: 'TestPC',
@@ -2569,9 +2572,10 @@ void main() {
       AiLinkMode mode = AiLinkMode.replace,
       AiWriterPermission permission = AiWriterPermission.full,
       Future<void> Function(Notebook nb, String a, File file)? beforeAi,
+      Duration? backoff,
     }) async {
       final store = _SyncingStore(pages);
-      final nb = make(store: store, recovery: recDir());
+      final nb = make(store: store, recovery: recDir(), backoff: backoff);
       await nb.load();
       final a = nb.currentId!;
       nb.current!.insertBox(box('ba', text: 'old'));
@@ -3303,6 +3307,104 @@ void main() {
         expect(of(reason).tooltip, want.$1, reason: reason);
         expect(of(reason).canAdd, want.$2, reason: reason);
       });
+    });
+
+    test('18a. a held entry does not keep the backoff going', () async {
+      final t = await kept();
+      await service.revoke(t.codeId);
+      await folderBack(t.nb, t.file, t.bytes);
+      await t.nb.recoverNowForTest();
+      t.nb.cancelBackoffForTest();
+      await t.nb.recoverNowForTest();
+      expect(t.nb.heldAiWrites, hasLength(1));
+      expect(t.nb.backoffScheduledForTest, isFalse);
+    });
+
+    test('18b. an AI entry waiting behind a held entry at its destination does not keep the backoff going', () async {
+      final t = await kept();
+      // The entry kept for the page (in the folder the page is listed in) becomes a held one: its code is not stored.
+      final held = entryFiles().single;
+      final json = jsonDecode(held.readAsStringSync()) as Map<String, dynamic>;
+      final ai = json['ai'] as Map<String, dynamic>;
+      final origin = RecoveryAiOrigin.fromJson(ai)!;
+      ai['code'] = 'gone';
+      held.writeAsStringSync(jsonEncode(json));
+      // An entry with the stored code, keyed to another folder: it waits to be re-keyed behind it.
+      folder.createSync(recursive: true);
+      await t.nb.addStandaloneFolder(folder.path);
+      await RecoveryStore(recDir()).write(
+        folder: folder.path,
+        page: readPage(json['page'] as String),
+        baseText: json['base'] as String?,
+        time: DateTime.now(),
+        ai: origin,
+      );
+      expect(entryFiles(), hasLength(2));
+      t.nb.cancelBackoffForTest();
+
+      await t.nb.recoverNowForTest();
+      await t.nb.recoverNowForTest();
+
+      expect(entryFiles(), hasLength(2), reason: 'both wait where they are');
+      expect(t.nb.backoffScheduledForTest, isFalse, reason: 'nothing can change by trying again');
+    });
+
+    test('19. a log or poll write of the codes file starts no pass; a change that can move a held entry\'s answer does', () async {
+      final t = await kept();
+      t.nb.aiPassesForTest = 0;
+
+      service.changed(); // as a log write or a poll does: nothing in the codes changed
+      service.changed();
+      expect(t.nb.aiPassesForTest, 0, reason: 'no pass for a notification alone');
+
+      await service.revoke(t.codeId);
+      expect(t.nb.aiPassesForTest, 1, reason: 'a revoke can hold the entry');
+      expect(t.nb.heldAiWrites, hasLength(1));
+      service.changed();
+      expect(t.nb.aiPassesForTest, 1, reason: 'the same codes again: no pass');
+    });
+
+    test('20. Discard kept changes on an unlandable preview deletes the user entry and leaves the AI entry', () async {
+      final t = await kept(backoff: const Duration(milliseconds: 20));
+      await service.revoke(t.codeId);
+      await folderBack(t.nb, t.file, t.bytes);
+      expect(await opensEditable(t.nb, t.a), isTrue);
+      t.store.failWrites = const FileSystemException('denied');
+      t.nb.current!.insertBox(box('bz', text: 'mine'));
+      await t.nb.flush();
+      expect(entryFiles(), hasLength(2), reason: 'the AI entry and the kept edit');
+      await t.nb.createPage();
+      await t.nb.open(t.a);
+      await until(() => t.nb.trouble.canDiscardKept, what: 'Discard kept changes');
+      t.nb.questioner = (q, title) async => true;
+
+      await t.nb.discardKept();
+
+      final left = entryFiles();
+      expect(left, hasLength(1));
+      expect(jsonDecode(left.single.readAsStringSync()).containsKey('ai'), isTrue, reason: 'the AI write is never discarded here');
+      expect(t.nb.heldAiWrites, hasLength(1));
+      t.store.failWrites = null;
+    });
+
+    test('21. a landed AI write whose page file is gone at settlement is not recreated: the entry is held', () async {
+      final t = await kept();
+      await folderBack(t.nb, t.file, t.bytes);
+      var gone = false;
+      t.nb.syncHook = (point, path) async {
+        if (point == 'recover-published' && !gone) {
+          gone = true;
+          File(path).deleteSync();
+        }
+      };
+
+      await replayAll(t.nb);
+      await until(() => t.nb.heldAiWrites.isNotEmpty, what: 'the hold');
+
+      expect(gone, isTrue);
+      expect(t.file.existsSync(), isFalse, reason: 'an AI write never creates a page file');
+      expect(reasons(t.nb), ['the page was deleted or moved']);
+      expect(entryFiles(), hasLength(1));
     });
 
     test('15. an entry without the ai key replays as before, whatever the codes say', () async {
