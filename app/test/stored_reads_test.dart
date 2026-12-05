@@ -66,7 +66,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/recovery_store.dart::RecoveryStore._rekeyPass::readAsString': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._removeLeftovers::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._removeLegacy::readAsBytes': (count: 1, reason: _appState),
-  'app/lib/src/recovery_store.dart::RecoveryStore._retireAlias::readAsBytes': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore._retireAliasPath::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._settleTmps::readAsString': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore.indexReadOnly::readAsString': (count: 1, reason: _appState),
   'app/lib/src/notebook.dart::Notebook._landFiles::copy': (count: 1, reason: _appState),
