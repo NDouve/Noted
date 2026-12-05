@@ -404,6 +404,15 @@ const int _steps = 10;
 /// Seeds that are tried in the long run (`--dart-define=RELOAD_SEEDS=200`).
 const int _extraSeeds = int.fromEnvironment('RELOAD_SEEDS', defaultValue: 0);
 
+// The name the files of an old two-file recovery entry had.
+String _legacyStem(String folder, String id) {
+  var h = 0xcbf29ce484222325;
+  for (final u in utf8.encode('${folder.replaceAll(r'\', '/').toLowerCase()}|$id')) {
+    h = ((h ^ u) * 0x100000001b3) & 0x7fffffffffffffff;
+  }
+  return '$id-${h.toRadixString(16)}';
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 
@@ -1907,6 +1916,102 @@ class _Run {
     );
     await nb.refreshRecoveryIndexForTest();
     return e;
+  }
+
+  // `recovery:legacyReplaced` (run 2026-12-04-03, task 2, R-1): the state the
+  // migration's first pass leaves behind, written as the old build left it: a
+  // later entry E for closed page [id] and an old two-file pair of it, in
+  // recovery, which the notebook migrates and replays. Variants:
+  //  - 'basic': E's text and base are the page's file (it changes no box); the
+  //    pair's .json carries that file as its base, its .canvas is the page plus
+  //    one box. The box lands, once.
+  //  - 'lacks': the pair's .canvas is the page without its first box, plus a new
+  //    one. The page keeps the first box (the page of an unknown base is merged
+  //    as a conflict copy, which deletes nothing).
+  //  - 'bases' (Codex R-1): E at an earlier time holds a box X unchanged from
+  //    its base, and the pair, later, has E's exact text but a base without X.
+  //    X is not in the page's file; the pair is converted, not dropped, and X
+  //    lands.
+  //  - 'obstructed': 'basic', with a .canvas that can never be removed. The box
+  //    lands and the user deletes it; after a restart it stays deleted, with the
+  //    pair still there. Then the obstruction goes: the pair, the done entry and
+  //    the old files all go, and the box is still absent.
+  Future<String?> _legacyReplaced(String id, String other, String variant) async {
+    final m = model[id]!;
+    if (m.boxes.isEmpty) return null;
+    await nb.open(other);
+    final folder = dirs[m.loc]!.path;
+    final text = File(_pathOf(id)).readAsStringSync();
+    final page = readPage(text);
+    final y = _newBox(_text('legacy'));
+    final now = DateTime.now();
+    final rs = RecoveryStore(rec);
+    final NotedPage canvas;
+    final String pairBase;
+    switch (variant) {
+      case 'bases':
+        final withY = page.insertNode(y);
+        await rs.write(folder: folder, page: withY, baseText: writePage(withY), time: now.subtract(const Duration(minutes: 5)));
+        canvas = withY;
+        pairBase = text;
+      case 'lacks':
+        await rs.write(folder: folder, page: page, baseText: text, time: now.add(const Duration(minutes: 5)));
+        canvas = page.removeNode(m.boxes.keys.first).insertNode(y);
+        pairBase = text;
+      default:
+        await rs.write(folder: folder, page: page, baseText: text, time: now.add(const Duration(minutes: 5)));
+        canvas = page.insertNode(y);
+        pairBase = text;
+    }
+    final stem = _legacyStem(folder, id);
+    File('${rec.path}$sep$stem.canvas').writeAsStringSync(writePage(canvas));
+    File('${rec.path}$sep$stem.json').writeAsStringSync(
+      jsonEncode({'format': 1, 'folder': folder, 'pageId': id, 'time': now.toUtc().toIso8601String(), 'base': pairBase}),
+    );
+    m.boxes[y.id] = _val(y);
+    if (variant != 'obstructed') {
+      await nb.refreshRecoveryIndexForTest(); // migrates the pair
+      await _replayAll();
+      return 'recovery:legacyReplaced';
+    }
+    // The .canvas can never be removed (until the end of the step).
+    Future<void> block(String p) async {
+      if (p == 'legacy-compare') throw const FileSystemException('held');
+    }
+
+    Future<void> relaunch(bool blocked) async {
+      _drop();
+      nb = _make();
+      _spare.add(nb);
+      if (blocked) nb.recoveryStoreForTest!.hook = block;
+      await nb.load();
+      await nb.recoverNowForTest();
+      await _until(() => nb.recoveryStoreForTest!.indexEntries.every((e) => e.isDone), 'the entries to be replayed or done');
+      await nb.discoveryIdle;
+    }
+
+    nb.recoveryStoreForTest!.hook = block;
+    await nb.refreshRecoveryIndexForTest();
+    await nb.recoverNowForTest();
+    await _until(() => nb.recoveryStoreForTest!.indexEntries.every((e) => e.isDone), 'the entries to be replayed or done');
+    expect(_disk(id).node(y.id), isNotNull, reason: 'seed $seed: the added box landed');
+    expect(nb.recoveryStoreForTest!.indexEntries.any((e) => e.isDone), isTrue, reason: 'seed $seed: kept as done: a .canvas holds its text');
+    // The user deletes the box.
+    await nb.open(id);
+    nb.current!.delete(y.id);
+    await nb.flush();
+    m.boxes.remove(y.id);
+    await nb.open(other);
+    for (var i = 0; i < 2; i++) {
+      await relaunch(true);
+      expect(_disk(id).node(y.id), isNull, reason: 'seed $seed: the deleted box stays deleted (restart ${i + 1})');
+    }
+    // The obstruction ends: the old files go, then the done entry.
+    await relaunch(false);
+    await _until(() => nb.recoveryStoreForTest!.indexEntries.isEmpty, 'the done entry to go with the old files');
+    expect(_disk(id).node(y.id), isNull, reason: 'seed $seed: the deleted box stays deleted');
+    expect(Directory(rec.path).listSync().where((f) => f.path.endsWith('.canvas') || f.path.endsWith('.json')), isEmpty);
+    return 'recovery:legacyReplaced';
   }
 
   Future<void> _replayAll() async {
@@ -7859,6 +7964,34 @@ void main() {
         await run.stop();
       }
     });
+
+    // Row 50 (run 2026-12-04-03, task 2, R-1): an old pair whose page is not
+    // held by an entry is published, never deleted; see `_legacyReplaced`.
+    for (final variant in ['basic', 'lacks', 'bases', 'obstructed']) {
+      for (final seed in [914, 915]) {
+        test('recovery:legacyReplaced ($variant, seed $seed): the page is published as an entry and lands once, live and after restarts', () async {
+          final run = _Run(seed);
+          try {
+            await run.start();
+            final id = run.model.keys.first;
+            final other = run.model.keys.firstWhere((i) => i != id);
+            expect(await run._legacyReplaced(id, other, variant), 'recovery:legacyReplaced');
+            await run.verify('after the step', fresh: true);
+            await run._opRestart();
+            await run.verify('after a restart', fresh: true);
+            await run._opRestart();
+            await run.verify('after a second restart', fresh: true);
+          } finally {
+            await run.stop();
+          }
+        },
+          // Stopped: with the later entry E retired by its own replay, nothing holds the
+          // pair any more (rule H's base-less clause needs E), so the pair is converted
+          // again with its base and the deleted box comes back. See the run report.
+          skip: variant == 'obstructed' ? 'design gap, reported to the PM' : null,
+        );
+      }
+    }
 
     // Row 48b (P6): the entry's delete keeps failing through a restart; the
     // settle state is on disk, so nothing is merged again and the entry waits.

@@ -537,13 +537,15 @@ void main() {
       final (x, baseText) = await twoBoxes();
       final base = readPage(baseText);
       final bx = base.nodes.first as BoxRecord;
-      pageFile(pages, x).writeAsStringSync(writePage(base.replaceNode(edited(bx, 'theirs'))));
-      final entryPage = base.removeNode((base.nodes.last as BoxRecord).id).replaceNode(edited(bx, 'mine'));
-      await RecoveryStore(rec).write(folder: pages.path, page: entryPage, baseText: null, time: DateTime.now());
+      final by = base.nodes.last as BoxRecord;
+      final entryPage = base.replaceNode(edited(bx, 'mine'));
       final nb = make();
       await nb.load();
+      await RecoveryStore(rec).write(folder: pages.path, page: entryPage, baseText: null, time: DateTime.now());
       await nb.refreshRecoveryIndexForTest();
-      final mine = base.withMeta(base.meta.withTitle('Kept'));
+      // The closed writer deleted a box the entry holds: merged over an empty
+      // base the box would come back, which the check refuses.
+      final mine = base.removeNode(by.id).withMeta(base.meta.withTitle('Kept'));
       final outcome = await nb.keepClosedForTest(mine, base, pages.path);
       expect(outcome.kind, KeepKind.kept, reason: outcome.why);
       expect(x, isNotEmpty);
