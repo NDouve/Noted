@@ -42,8 +42,47 @@ BoxRecord _box(String id, Map<String, Object?> data, {String type = 'noted.note'
       at: at,
     );
 
+/// A store whose writes can be made to fail while reads keep working: the
+/// file stays as it was, an older version of the open page.
+class _FlakyStore extends PageStore {
+  _FlakyStore(super.directory);
+
+  bool failWrites = false;
+
+  @override
+  Future<ReplaceResult> saveIfUnchanged(
+    NotedPage page,
+    String? expectedText, {
+    void Function()? beforeMoveAside,
+    void Function()? afterRead,
+    void Function()? beforePublish,
+    void Function()? beforeRestore,
+    Future<void> Function(String path)? beforeAsideDelete,
+    Future<void> Function(String path)? beforeFinalCheck,
+    Future<void> Function(String path)? afterFinalRead,
+    void Function(FileStamp?)? onPublishStamp,
+    bool Function()? stillAllowed,
+  }) {
+    if (failWrites) throw const FileSystemException('disk full');
+    return super.saveIfUnchanged(
+      page,
+      expectedText,
+      beforeMoveAside: beforeMoveAside,
+      afterRead: afterRead,
+      beforePublish: beforePublish,
+      beforeRestore: beforeRestore,
+      beforeAsideDelete: beforeAsideDelete,
+      beforeFinalCheck: beforeFinalCheck,
+      afterFinalRead: afterFinalRead,
+      onPublishStamp: onPublishStamp,
+      stillAllowed: stillAllowed,
+    );
+  }
+}
+
 void main() {
   late Directory root;
+  late _FlakyStore store;
   late Directory data;
   late AiAccessService service;
   late Notebook nb;
@@ -97,7 +136,7 @@ void main() {
     data = await Directory('${root.path}/data').create();
     service = AiAccessService(dataFolder: data);
     nb = Notebook(
-      PageStore(Directory('${data.path}/pages')),
+      store = _FlakyStore(Directory('${data.path}/pages')),
       buildModules(aiAccess: service),
       saveDelay: Duration.zero,
       bindersFile: File('${data.path}/binders.json'),
@@ -239,6 +278,13 @@ void main() {
       expect(p.markdown, 'Shared line\n\nMine only\n\nTheirs only');
       expect(p.by, 'Review chat');
       expect(p.dataVersion, 1);
+      // The versions it was made from, for the check at acceptance.
+      expect(p.source.mine.dataVersion, 1);
+      expect(p.source.theirs.dataVersion, 1);
+      expect(p.source.mine.rev, 'r-n1-1000');
+      expect(p.source.theirs.rev, 'r-n1-2000');
+      expect(p.source.mine.data, RawJson.encode(_doc([_para('Shared line'), _para('Mine only')])).text);
+      expect(p.source.theirs.data, RawJson.encode(_doc([_para('Shared line'), _para('Theirs only')])).text);
       expect(p.data, isA<NoteData>());
       final doc = (p.data! as NoteData).document['document']! as Map;
       expect(doc['type'], 'page');
@@ -332,6 +378,39 @@ void main() {
       expect([for (final b in blocks) b['type']], ['paragraph', 'paragraph', 'table', 'paragraph']);
       expect(blocks[2], table, reason: 'the formula table is the saved block, formulas and all');
       expect([for (final b in blocks) isAiWritten(b)], [false, false, false, false]);
+    });
+
+    test('end to end: ask, propose, then accepting the proposal on the open page commits it', () async {
+      await conflicted('n1');
+      final pending = nb.aiMerge!.ask(pageId, 'n1');
+      final done = expectLater(pending, completes);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final item = await theItem(pageCode);
+      expect(await link(propose(pageCode, item.id, 'Shared line\n\nMerged here')), isA<AiLinkProposed>());
+      await done;
+      final p = await pending;
+      // The identity read from the saved file is the live box's.
+      final c = nb.current!;
+      final live = c.page.node('n1')! as BoxRecord;
+      final issue = c.issues().single;
+      expect(c.sourceUnchanged('n1', source: p.source, conflict: issue.conflict), isTrue);
+      expect(c.resolveWithData('n1', p.data, source: p.source, conflict: issue.conflict), isTrue);
+      final after = c.page.node('n1')! as BoxRecord;
+      expect(after.isConflicted, isFalse);
+      expect(after.snapshotText, contains('Merged here'));
+      expect(after.rev, isNot(live.rev));
+    });
+
+    test('a save that did not land: the ask fails instead of building a proposal from the stale file', () async {
+      await conflicted('n1');
+      // An edit that cannot be saved: the file holds an older page.
+      store.failWrites = true;
+      nb.current!.insertBox(_box('extra', _doc([_para('unsaved')])).withBounds(const Bounds(400, 400, 100, 50)));
+      Object? error;
+      unawaited(nb.aiMerge!.ask(pageId, 'n1').then((_) {}, onError: (Object e) => error = e));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(error, isA<AiMergeException>());
+      expect(await link(list(pageCode)), isA<AiLinkMerges>().having((m) => m.items, 'items', isEmpty));
     });
 
     test('one request per box: asking again joins the first', () async {

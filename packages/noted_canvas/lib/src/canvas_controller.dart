@@ -9,6 +9,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'editor_focus_hold.dart';
 import 'module_registry.dart';
+import 'page_ai_merge.dart' show MergeSource;
 
 /// Default size of a box created by clicking the canvas.
 const double newBoxWidth = 360;
@@ -657,14 +658,21 @@ class CanvasController extends ChangeNotifier {
 
   /// The page's issues in reading order (landed boxes and conflicts). A box
   /// this device can't open (its module is off, or its type is in
-  /// [disallowedTypes]) has an unreadable conflict: it is settled from its
+  /// [disallowedTypes], or it is saved at a newer data version than its codec
+  /// reads) has an unreadable conflict: it is settled from its
   /// snapshots, never decoded (0035).
   List<PageIssue> issues({Set<String> disallowedTypes = const {}}) => pageIssues(
     _page,
-    canOpen: (box) =>
-        modules.moduleFor(box.typeId) != null &&
-        modules.codecs.codecFor(box.typeId) != null &&
-        !disallowedTypes.contains(box.typeId),
+    canOpen: (box) {
+      if (modules.moduleFor(box.typeId) == null || disallowedTypes.contains(box.typeId)) return false;
+      // Saved at a newer data version than the codec reads: not decoded.
+      final codec = modules.codecs.codecFor(box.typeId);
+      if (codec == null || box.dataVersion > codec.dataVersion) return false;
+      // The same for the recorded other version (it is what the AI would read).
+      final raw = box.conflicts.isEmpty ? null : box.conflicts.first.node;
+      final other = raw == null ? null : readNode(raw, fallbackId: box.id);
+      return other is! BoxRecord || other.dataVersion <= codec.dataVersion;
+    },
   );
 
   // Each resolution below is one undo step and uses the core helper of the
@@ -717,11 +725,18 @@ class CanvasController extends ChangeNotifier {
 
   /// Resolves the conflicted box [id] by saving [data] (decoded, as the box's
   /// codec takes it) as its content, and drops the resolved record. Returns
-  /// false if the box is gone, isn't conflicted or this device can't run it.
-  bool resolveWithData(String id, Object? data, {BoxConflict? conflict}) {
+  /// false (nothing changes) if the box is gone, isn't conflicted, this device
+  /// can't run it now at its current data version, or the box or the recorded
+  /// other version is no longer exactly the [source] [data] was made from.
+  bool resolveWithData(
+    String id,
+    Object? data, {
+    required MergeSource source,
+    BoxConflict? conflict,
+  }) {
     final box = _boxFor(id);
     if (_readOnly || box == null || !box.isConflicted) return false;
-    if (_disallowed.contains(box.typeId)) return false;
+    if (!canResolveWith(id, source: source, conflict: conflict)) return false;
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null) return false;
     final next = acceptMerged(
@@ -737,6 +752,32 @@ class CanvasController extends ChangeNotifier {
     _history.record(PageChange.replaced(box));
     _set(next);
     return true;
+  }
+
+  /// Whether box [id] is, right now, a type this device can run (module on,
+  /// not disallowed, its codec reads the box's data version) and still
+  /// exactly the [source] a merge was made from ([sourceUnchanged]).
+  bool canResolveWith(String id, {required MergeSource source, BoxConflict? conflict}) {
+    final box = _boxFor(id);
+    if (box == null || _disallowed.contains(box.typeId)) return false;
+    if (modules.moduleFor(box.typeId) == null) return false;
+    final codec = modules.codecs.codecFor(box.typeId);
+    if (codec == null || box.dataVersion > codec.dataVersion) return false;
+    return sourceUnchanged(id, source: source, conflict: conflict);
+  }
+
+  /// Whether box [id] and its recorded other version ([conflict], else the
+  /// first) are still exactly the versions [source] was made from: same data
+  /// version, revision and raw data on both.
+  bool sourceUnchanged(String id, {required MergeSource source, BoxConflict? conflict}) {
+    final box = _boxFor(id);
+    if (box == null) return false;
+    final c = conflict ?? (box.conflicts.isEmpty ? null : box.conflicts.first);
+    if (c == null || !box.conflicts.contains(c)) return false;
+    final raw = c.node;
+    if (raw == null) return false;
+    final other = readNode(raw, fallbackId: id);
+    return other is BoxRecord && source.matches(box, other);
   }
 
   /// Deletes the conflicted box [id], including a box the other side deleted

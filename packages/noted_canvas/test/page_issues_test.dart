@@ -10,10 +10,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+int _decodes = 0;
+
 class _Codec extends BoxCodec<String> {
-  const _Codec();
+  const _Codec([this.typeId = 'test.text']);
   @override
-  String get typeId => 'test.text';
+  final String typeId;
   @override
   int get dataVersion => 1;
   @override
@@ -23,7 +25,10 @@ class _Codec extends BoxCodec<String> {
   @override
   String create() => '';
   @override
-  String decode(Object? json, int storedVersion) => json! as String;
+  String decode(Object? json, int storedVersion) {
+    _decodes++;
+    return json! as String;
+  }
   @override
   Object? encode(String data) => data;
   @override
@@ -33,9 +38,10 @@ class _Codec extends BoxCodec<String> {
 }
 
 class _Module extends BoxModule<String> {
-  const _Module();
+  const _Module([this.typeId = 'test.text']);
+  final String typeId;
   @override
-  BoxCodec<String> get codec => const _Codec();
+  BoxCodec<String> get codec => _Codec(typeId);
   @override
   Widget buildEditor(BuildContext context, BoxContext<String> box) => Text(box.data);
   @override
@@ -82,6 +88,7 @@ void main() {
   late List<NotedPage> saved;
 
   setUp(() {
+    _decodes = 0;
     modules = ModuleRegistry()..register(const _Module(), alwaysOn: true, isDefault: true);
     saved = [];
   });
@@ -463,6 +470,66 @@ void main() {
         c.undo();
         expect(c.page.nodes, hasLength(1));
       });
+
+      group('of a supported type saved at a newer data version', () {
+        BoxRecord newer(String text, {double x = 100}) => BoxRecord.create(
+          id: 'n',
+          typeId: 'test.text',
+          dataVersion: 2,
+          bounds: Bounds(x, 100, 200, 60),
+          data: RawJson.encode(text),
+          snapshotText: text,
+          rev: 'r-n-$text',
+        );
+        BoxRecord conflictedNewer() =>
+            newer('mine').withConflict(BoxConflict.other(node: newer('theirs', x: 400).toRaw(), at: 5, device: 'Laptop'));
+
+        testWidgets('is settled from snapshots, never decoded, with no AI option', (t) async {
+          final c = controllerOf([conflictedNewer()]);
+          await pump(t, c, merge: _FakeMerge());
+          expect(find.text('Conflicting changes in a box this device can’t open'), findsOneWidget);
+          expect(key('conflict-ask-ai'), findsNothing);
+          expect(_decodes, 0);
+        });
+
+        testWidgets('a recorded other version that is newer is also unreadable, with no AI option', (t) async {
+          final box = _box('n', 'mine').withConflict(BoxConflict.other(node: newer('theirs', x: 400).toRaw(), at: 5, device: 'Laptop'));
+          final c = controllerOf([box]);
+          await pump(t, c, merge: _FakeMerge());
+          expect(find.text('Conflicting changes in a box this device can’t open'), findsOneWidget);
+          expect(find.textContaining('can’t open this box.'), findsOneWidget);
+          expect(key('conflict-ask-ai'), findsNothing);
+        });
+
+        testWidgets('keep this version leaves the data byte for byte', (t) async {
+          final c = controllerOf([conflictedNewer()]);
+          await pump(t, c);
+          await choose(t, 'conflict-keep-mine');
+          expect((c.page.node('n')! as BoxRecord).toRaw(), newer('mine').toRaw());
+          expect(_decodes, 0);
+        });
+
+        testWidgets('keep the other version takes its data byte for byte', (t) async {
+          final c = controllerOf([conflictedNewer()]);
+          await pump(t, c);
+          await choose(t, 'conflict-keep-theirs');
+          final n = c.page.node('n')! as BoxRecord;
+          expect(n.data?.text, newer('theirs').data?.text);
+          expect(n.dataVersion, 2);
+          expect(_decodes, 0);
+        });
+
+        testWidgets('place both copies the other version byte for byte', (t) async {
+          final c = controllerOf([conflictedNewer()]);
+          await pump(t, c);
+          await choose(t, 'conflict-place-both');
+          expect(c.page.nodes, hasLength(2));
+          final added = c.page.nodes.firstWhere((x) => x.id != 'n') as BoxRecord;
+          expect(added.data?.text, newer('theirs').data?.text);
+          expect(added.dataVersion, 2);
+          expect(_decodes, 0);
+        });
+      });
     });
   });
 
@@ -508,7 +575,7 @@ void main() {
       expect(merge.cancelled, ['a']);
       expect((c.page.node('a')! as BoxRecord).snapshotText, 'theirs');
       // A late proposal changes nothing.
-      merge.pending!.complete(const AiMergeProposal(markdown: 'late', data: 'late', dataVersion: 1));
+      merge.pending!.complete(AiMergeProposal(markdown: 'late', data: 'late', dataVersion: 1, source: MergeSource.ofConflicted(_conflicted('a', 'mine', 'theirs'))));
       await t.pumpAndSettle();
       expect((c.page.node('a')! as BoxRecord).snapshotText, 'theirs');
     });
@@ -519,7 +586,7 @@ void main() {
       await pump(t, c, merge: merge);
       await t.tap(key('conflict-ask-ai'));
       await t.pump();
-      merge.pending!.complete(const AiMergeProposal(markdown: 'merged text', data: 'merged', dataVersion: 1, by: 'Claude'));
+      merge.pending!.complete(AiMergeProposal(markdown: 'merged text', data: 'merged', dataVersion: 1, source: MergeSource.ofConflicted(_conflicted('a', 'mine', 'theirs')), by: 'Claude'));
       await t.pumpAndSettle();
       expect(find.descendant(of: key('conflict-ai-proposal'), matching: find.text('merged text')), findsOneWidget);
       expect(key('conflict-mine'), findsOneWidget);
@@ -548,7 +615,7 @@ void main() {
       await pump(t, c, merge: merge);
       await t.tap(key('conflict-ask-ai'));
       await t.pump();
-      merge.pending!.complete(const AiMergeProposal(markdown: 'm', data: 'm', dataVersion: 1));
+      merge.pending!.complete(AiMergeProposal(markdown: 'm', data: 'm', dataVersion: 1, source: MergeSource.ofConflicted(_conflicted('a', 'mine', 'theirs'))));
       await t.pumpAndSettle();
       await t.tap(key('conflict-discard-ai'));
       await t.pumpAndSettle();
@@ -581,7 +648,7 @@ void main() {
       await pump(t, c, merge: merge);
       await t.tap(key('conflict-ask-ai'));
       await t.pump();
-      merge.pending!.complete(const AiMergeProposal(markdown: 'merged', data: 'merged', dataVersion: 1));
+      merge.pending!.complete(AiMergeProposal(markdown: 'merged', data: 'merged', dataVersion: 1, source: MergeSource.ofConflicted(_conflicted('a', 'mine', 'theirs'))));
       await t.pumpAndSettle();
       await t.tap(key('conflict-use-ai'));
       await t.pumpAndSettle();
@@ -593,6 +660,213 @@ void main() {
       expect(key('conflict-use-ai'), findsNothing);
       expect(key('conflict-ask-ai'), findsOneWidget);
       expect(find.textContaining('Phone'), findsWidgets);
+    });
+
+    group('a proposal is checked again when it is accepted', () {
+      const changed = 'This box changed on another device. Choose a version instead.';
+
+      BoxRecord v2(String id, String text) => BoxRecord.create(
+        id: id,
+        typeId: 'test.text',
+        dataVersion: 2,
+        bounds: const Bounds(100, 100, 200, 60),
+        data: RawJson.encode(text),
+        snapshotText: text,
+        rev: 'r-$id-$text-v2',
+      );
+
+      Future<CanvasController> proposed(WidgetTester t) async {
+        final merge = _FakeMerge();
+        final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
+        await pump(t, c, merge: merge);
+        await t.tap(key('conflict-ask-ai'));
+        await t.pump();
+        merge.pending!.complete(AiMergeProposal(markdown: 'merged', data: 'merged', dataVersion: 1, source: MergeSource.ofConflicted(_conflicted('a', 'mine', 'theirs'))));
+        await t.pumpAndSettle();
+        return c;
+      }
+
+      void expectUntouched(CanvasController c, BoxRecord expected) {
+        final n = c.page.node('a')! as BoxRecord;
+        expect(n.toRaw(), expected.toRaw());
+        expect(n.data!.text, expected.data!.text);
+        expect(n.dataVersion, expected.dataVersion);
+        expect(n.conflicts, expected.conflicts);
+        expect(c.canUndo, isFalse);
+        expect(find.text(changed), findsOneWidget);
+        expect(key('conflict-use-ai'), findsNothing);
+      }
+
+      testWidgets('the box was replaced by a newer data version, same conflict record', (t) async {
+        final c = await proposed(t);
+        final newer = v2('a', 'newer').withConflicts((c.page.node('a')! as BoxRecord).conflicts);
+        c.applyExternal(c.page.replaceNode(newer));
+        await t.pumpAndSettle();
+        // The box now counts as one this device can't open: the proposal is
+        // gone and the dialog says why.
+        expect(key('conflict-use-ai'), findsNothing);
+        expectUntouched(c, newer);
+      });
+
+      testWidgets('accepted before the dialog has rebuilt after the replacement', (t) async {
+        final c = await proposed(t);
+        final newer = v2('a', 'newer').withConflicts((c.page.node('a')! as BoxRecord).conflicts);
+        c.applyExternal(c.page.replaceNode(newer));
+        await t.tap(key('conflict-use-ai'));
+        await t.pumpAndSettle();
+        expectUntouched(c, newer);
+      });
+
+      testWidgets('the box got an ordinary edit from another device, same conflict record', (t) async {
+        final c = await proposed(t);
+        final edited = BoxRecord.create(
+          id: 'a',
+          typeId: 'test.text',
+          dataVersion: 1,
+          bounds: const Bounds(100, 100, 200, 60),
+          data: RawJson.encode('mine, edited elsewhere'),
+          snapshotText: 'mine, edited elsewhere',
+          rev: 'r-a-edited',
+        ).withConflicts((c.page.node('a')! as BoxRecord).conflicts);
+        c.applyExternal(c.page.replaceNode(edited));
+        await t.pumpAndSettle();
+        // Dropped on the rebuild, before anything can be tapped.
+        expectUntouched(c, edited);
+      });
+
+      testWidgets('the same edit, accepted before the dialog has rebuilt', (t) async {
+        final c = await proposed(t);
+        final edited = BoxRecord.create(
+          id: 'a',
+          typeId: 'test.text',
+          dataVersion: 1,
+          bounds: const Bounds(100, 100, 200, 60),
+          data: RawJson.encode('mine, edited elsewhere'),
+          snapshotText: 'mine, edited elsewhere',
+          rev: 'r-a-edited',
+        ).withConflicts((c.page.node('a')! as BoxRecord).conflicts);
+        c.applyExternal(c.page.replaceNode(edited));
+        await t.tap(key('conflict-use-ai'));
+        await t.pumpAndSettle();
+        expectUntouched(c, edited);
+      });
+
+      // The box as proposed on, but with [snapshot] and [type] changed and
+      // everything else (rev, payload, data version, record) kept.
+      BoxRecord sameButFor(CanvasController c, {String snapshot = 'mine', String type = 'test.text'}) => BoxRecord.create(
+        id: 'a',
+        typeId: type,
+        dataVersion: 1,
+        bounds: const Bounds(100, 100, 200, 60),
+        data: RawJson.encode('mine'),
+        snapshotText: snapshot,
+        rev: 'r-a-mine',
+      ).withConflicts((c.page.node('a')! as BoxRecord).conflicts);
+
+      testWidgets('only the snapshot text changed: refused, bytes unchanged', (t) async {
+        final c = await proposed(t);
+        final changedSnapshot = sameButFor(c, snapshot: 'mine, snapshot differs');
+        c.applyExternal(c.page.replaceNode(changedSnapshot));
+        await t.tap(key('conflict-use-ai'));
+        await t.pumpAndSettle();
+        expectUntouched(c, changedSnapshot);
+      });
+
+      testWidgets('the box type changed, everything else kept: refused without a type error', (t) async {
+        modules.register(const _Module('test.other'));
+        final c = await proposed(t);
+        final retyped = sameButFor(c, type: 'test.other');
+        c.applyExternal(c.page.replaceNode(retyped));
+        await t.tap(key('conflict-use-ai'));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        expectUntouched(c, retyped);
+        expect((c.page.node('a')! as BoxRecord).typeId, 'test.other');
+      });
+
+      testWidgets('a proposal on show is dropped, with the changed text, when the box changes under the same issue', (t) async {
+        final c = await proposed(t);
+        c.applyExternal(c.page.replaceNode(sameButFor(c, snapshot: 'mine, snapshot differs')));
+        await t.pumpAndSettle();
+        expect(key('conflict-use-ai'), findsNothing);
+        expect(find.text(changed), findsOneWidget);
+      });
+
+      testWidgets('the recorded version left the box: the stale proposal is refused with the changed text', (t) async {
+        final c = await proposed(t);
+        final box = c.page.node('a')! as BoxRecord;
+        final other = BoxConflict.other(node: _box('a', 'third').toRaw(), at: 9, device: 'Phone');
+        final replaced = box.withConflicts([other]);
+        c.applyExternal(c.page.replaceNode(replaced));
+        await t.tap(key('conflict-use-ai'));
+        await t.pumpAndSettle();
+        expect(c.page.node('a')!.toRaw(), replaced.toRaw());
+        expect(c.canUndo, isFalse);
+        expect(find.text(changed), findsOneWidget);
+      });
+
+      test('a same-version edit of the recorded version: refused even without naming the record', () {
+        final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
+        final source = MergeSource.ofConflicted(c.page.node('a')! as BoxRecord);
+        final box = c.page.node('a')! as BoxRecord;
+        final edited = BoxConflict.other(node: _box('a', 'theirs, edited').toRaw(), at: 5, device: 'Laptop');
+        c.applyExternal(c.page.replaceNode(box.withConflicts([edited])));
+        final before = c.page.node('a')!.toRaw();
+        expect(c.resolveWithData('a', 'merged', source: source), isFalse);
+        expect(c.resolveWithData('a', 'merged', source: source, conflict: null), isFalse);
+        expect(c.page.node('a')!.toRaw(), before);
+        expect(c.canUndo, isFalse);
+      });
+
+      testWidgets('the module was switched off: refused with the generic message, not the changed one', (t) async {
+        modules = ModuleRegistry()..register(const _Module(), isDefault: true);
+        final c = await proposed(t);
+        final before = c.page.node('a')!.toRaw();
+        modules.setEnabled('test.text', false);
+        await t.tap(key('conflict-use-ai'));
+        await t.pumpAndSettle();
+        expect(c.page.node('a')!.toRaw(), before);
+        expect(c.canUndo, isFalse);
+        expect(find.text(changed), findsNothing);
+        expect(find.text("The AI's merge could not be used. Choose a version instead."), findsOneWidget);
+      });
+
+      test('the module was switched off: resolveWithData refuses', () {
+        modules = ModuleRegistry()..register(const _Module(), isDefault: true);
+        final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
+        final source = MergeSource.ofConflicted(c.page.node('a')! as BoxRecord);
+        final before = c.page.node('a')!.toRaw();
+        modules.setEnabled('test.text', false);
+        expect(c.resolveWithData('a', 'merged', source: source), isFalse);
+        expect(c.sourceUnchanged('a', source: source), isTrue);
+        expect(c.page.node('a')!.toRaw(), before);
+        modules.setEnabled('test.text', true);
+        expect(c.resolveWithData('a', 'merged', source: source), isTrue);
+      });
+
+      test('the recorded other version changed its data version', () {
+        final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
+        final box = c.page.node('a')! as BoxRecord;
+        final first = box.conflicts.first;
+        final other = BoxConflict.other(node: v2('a', 'theirs').toRaw(), at: 5, device: 'Laptop');
+        c.applyExternal(c.page.replaceNode(box.withConflicts([other])));
+        final before = c.page.node('a')!.toRaw();
+        expect(c.resolveWithData('a', 'merged', source: MergeSource.ofConflicted(_conflicted('a', 'mine', 'theirs')), conflict: first), isFalse);
+        expect(c.resolveWithData('a', 'merged', source: MergeSource.ofConflicted(_conflicted('a', 'mine', 'theirs'))), isFalse);
+        expect(c.page.node('a')!.toRaw(), before);
+        expect(c.canUndo, isFalse);
+      });
+
+      test('the type was switched off or disallowed', () {
+        final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
+        final before = c.page.node('a')!.toRaw();
+        c.disallowedTypes = {'test.text'};
+        expect(c.resolveWithData('a', 'merged', source: MergeSource.ofConflicted(_conflicted('a', 'mine', 'theirs'))), isFalse);
+        expect(c.page.node('a')!.toRaw(), before);
+        expect(c.canUndo, isFalse);
+        c.disallowedTypes = const {};
+        expect(c.resolveWithData('a', 'merged', source: MergeSource.ofConflicted(_conflicted('a', 'mine', 'theirs'))), isTrue);
+      });
     });
 
     testWidgets('the dialog closes, withdrawing the request, when the page turns read-only', (t) async {

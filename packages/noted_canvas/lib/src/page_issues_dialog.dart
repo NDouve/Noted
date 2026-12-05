@@ -111,6 +111,8 @@ class PageIssuesDialog extends StatefulWidget {
   State<PageIssuesDialog> createState() => _PageIssuesDialogState();
 }
 
+const _changedText = 'This box changed on another device. Choose a version instead.';
+
 class _PageIssuesDialogState extends State<PageIssuesDialog> {
   int _index = 0;
 
@@ -244,12 +246,23 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     // The proposal is for this recorded version only: whatever happens, it is
     // gone afterwards, so it can't be used for the box's next conflict.
     setState(_cancelAi);
-    final ok = _c.resolveWithData(issue.boxId, p.data, conflict: issue.conflict);
+    final ok = _c.resolveWithData(
+      issue.boxId,
+      p.data,
+      source: p.source,
+      conflict: issue.conflict,
+    );
     if (!ok) {
+      // The box or the record changed (a version, revision or content), as
+      // against this device no longer running the box (module off, type
+      // disallowed): that keeps the generic message.
+      final changed = !_c.sourceUnchanged(issue.boxId, source: p.source, conflict: issue.conflict);
       setState(() {
         _ai = _AiPhase.failed;
         _proposal = null;
-        _aiError = "The AI's merge could not be used. Choose a version instead.";
+        _aiError = changed
+            ? _changedText
+            : "The AI's merge could not be used. Choose a version instead.";
       });
     }
   }
@@ -264,10 +277,32 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     final issue = issues[index];
     final box = _c.page.node(issue.boxId);
     if (box is! BoxRecord) return const SizedBox.shrink();
+    // A proposal whose two versions are no longer exactly the ones it was made
+    // from (whatever the rebuild is for) is not offered.
+    final shown = _proposal;
+    final stale =
+        shown != null &&
+        _ai == _AiPhase.proposal &&
+        !_c.sourceUnchanged(issue.boxId, source: shown.source, conflict: _aiFor?.conflict);
     // A change of issue (after a resolution) drops a request made for another.
-    if (_aiFor != null && _aiFor != issue) {
+    if ((_aiFor != null && _aiFor != issue) || stale) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) setState(_cancelAi);
+        if (!mounted) return;
+        // A proposal on show for this same box whose issue changed under it
+        // (another device wrote it): say so, rather than just dropping it.
+        final p = _proposal;
+        final changed =
+            p != null &&
+            _ai == _AiPhase.proposal &&
+            _aiFor?.boxId == issue.boxId &&
+            !_c.sourceUnchanged(issue.boxId, source: p.source, conflict: _aiFor?.conflict);
+        setState(() {
+          _cancelAi();
+          if (changed) {
+            _ai = _AiPhase.failed;
+            _aiError = _changedText;
+          }
+        });
       });
     }
     final metrics = NotedMetrics.of(context);
@@ -277,7 +312,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
       PageIssueKind.deleteConflict => 'Deleted on the other side',
       PageIssueKind.unreadableConflict => 'Conflicting changes in a box this device can’t open',
     };
-    final showProposal = _ai == _AiPhase.proposal && _proposal != null;
+    final showProposal = _ai == _AiPhase.proposal && _proposal != null && !stale;
     final width = MediaQuery.sizeOf(context).width - 120;
 
     return CallbackShortcuts(
@@ -412,7 +447,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
                     'edited here. Keep it, or delete it too.'
               : unreadable
               ? 'This box was changed on both sides, and this device can’t open '
-                    'this kind of box. The versions below are the saved previews. '
+                    'this box. The versions below are the saved previews. '
                     'Choose one, or keep both.'
               : 'This box was changed on both sides. Choose a version, or keep both.',
         ),

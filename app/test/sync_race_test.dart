@@ -2573,7 +2573,7 @@ void main() {
           case 'placeBoth':
             c.resolveKeepBoth(box.id);
           case 'acceptMerged':
-            expect(c.resolveWithData(box.id, codec.decode(doc('merged by hand'), 1)), isTrue);
+            expect(c.resolveWithData(box.id, codec.decode(doc('merged by hand'), 1), source: MergeSource.ofConflicted(c.page.node(box.id)! as BoxRecord)), isTrue);
           case 'keepOtherThenEdit':
             c.resolveKeepTheirs(box.id);
             c.editBox(box.id, codec.decode(doc('then edited'), 1));
