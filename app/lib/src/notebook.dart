@@ -1056,9 +1056,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     _realKeys.clear();
     final k = _key(_normalizePath(root));
     if (writable) {
-      _untestedRoots.remove(k);
-      // A copy listed while the root was locked is retried now.
-      if (!_disposed) _spawnOutside(() => unawaited(checkFolders()));
+      // A copy listed while the root was locked is retried now (not before the load).
+      if (_untestedRoots.remove(k) && _loaded.isCompleted && !_disposed) _spawnOutside(() => unawaited(checkFolders()));
     } else {
       _untestedRoots.add(k);
     }
@@ -15555,7 +15554,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (_disposed) return;
       _known.remove(_key(p));
       _fileStamps.remove(_key(p));
-      await (inQueue ? _checkFile(p) : checkFile(p));
+      try {
+        await (inQueue ? _checkFile(p) : checkFile(p));
+      } on Object catch (e) {
+        // A copy whose check keeps throwing (a listed R5) must not stop the rest.
+        debugPrint('Checking $p failed: $e');
+      }
     }
   }
 
@@ -16248,10 +16252,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       //
       // A file whose stamp is the one last classified is not read (rule P, S): the
       // open page's file and a blocked page are always read.
-      Future<({String? text, int time, FileStamp? stamp, bool skip, bool downloading})> read() => _readUnderFolderLock(file.parent, () async {
+      Future<({String? text, int time, FileStamp? stamp, bool skip, bool downloading, bool notText})> read() => _readUnderFolderLock(file.parent, () async {
         final before = fileStamp(path);
         if (!isOpen && _diskBlockId == null && before != null && _fileStamps[key] == before) {
-          return (text: '', time: 0, stamp: before, skip: true, downloading: false);
+          return (text: '', time: 0, stamp: before, skip: true, downloading: false, notText: false);
         }
         if (before != null) await syncHook?.call('check-read', path);
         // The routed read answers "gone" (no file and no stub) and "not
@@ -16259,11 +16263,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         final String s;
         switch (await _read(path)) {
           case final StoredBytes b:
-            s = b.text;
+            try {
+              s = utf8.decode(b.bytes);
+            } on FormatException {
+              // A decode failure is the file's, not a read failure (R4).
+              return (text: null, time: 0, stamp: null, skip: false, downloading: false, notText: true);
+            }
           case StoredMissing():
-            return (text: null, time: 0, stamp: null, skip: false, downloading: false);
+            return (text: null, time: 0, stamp: null, skip: false, downloading: false, notText: false);
           case StoredNotDownloaded():
-            return (text: null, time: 0, stamp: null, skip: false, downloading: true);
+            return (text: null, time: 0, stamp: null, skip: false, downloading: true, notText: false);
           case StoredFailed(:final error):
             throw error;
         }
@@ -16275,7 +16284,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         }
         // Unchanged across the read, and not a link (a link is read through).
         final stable = before != null && before == fileStamp(path) && !FileSystemEntity.isLinkSync(path);
-        return (text: s, time: t, stamp: stable ? before : null, skip: false, downloading: false);
+        return (text: s, time: t, stamp: stable ? before : null, skip: false, downloading: false, notText: false);
       });
 
       final got = isOpen ? await _whileBusy(read) : await read();
@@ -16284,6 +16293,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         // R3, as R2.
         if (_mayListEarly(loc, key, path, isOpen)) _listEarly(loc, key, path, const _NotDownloaded());
         return false;
+      }
+      if (got.notText) {
+        if (_disposed) return false;
+        debugPrint('Reading $path failed: not valid UTF-8 text');
+        // A bad copy is copyBad, retried when the copy changes (0208).
+        if (_mayListEarly(loc, key, path, isOpen)) _listEarly(loc, key, path, _CopyBad('not valid UTF-8 text'));
+        return isOpen && await _blockOpen(loc, key, "it couldn't be read", openId);
       }
       if (_pathId[key] case final moving? when _busy[moving] == _busyMoving) return false;
       text = got.text;

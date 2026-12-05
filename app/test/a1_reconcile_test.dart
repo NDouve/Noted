@@ -953,11 +953,13 @@ void main() {
   group('a copy whose first look ends early keeps a retry', () {
 
     // One-shot: [fault] is thrown by the read of [copy] (the hook at check-read).
+    int faultHits = 0; // how often the read of the copy reached the hook
     void faultRead(String copy, Object Function() fault) {
       var armed = true;
       nb.syncHook = (p, path) async {
         if (armed && p == 'check-read' && isCopy(path, copy)) {
           armed = false;
+          faultHits++;
           throw fault();
         }
       };
@@ -1082,11 +1084,16 @@ void main() {
     });
 
     test('5. no owner replaced, no page delisted', () async {
+      var bump = 0;
       Future<void> hitByR1AndR2(String id, String file, String why) async {
         expect(nb.tree[id], isNotNull, reason: why);
+        // A new mtime, so the stamp skip does not keep the read from the hook.
+        File(file).setLastModifiedSync(DateTime.now().add(Duration(seconds: ++bump)));
+        final hits = faultHits;
         faultRead(file, () => const FileSystemException('read failed'));
         await nb.checkFile(file);
         nb.syncHook = null;
+        expect(faultHits, hits + 1, reason: '$why: the R1 fault was reached');
         expect(nb.tree[id], isNotNull, reason: '$why, R1: the page stays');
         expect(pending(), isEmpty, reason: '$why, R1');
         expect(nb.unreadable.where((u) => u.path.contains(id)), isEmpty, reason: '$why, R1');
@@ -1126,6 +1133,78 @@ void main() {
       await nb.checkFile(chosen);
       await nb.adoptUnlistedPageFile(chosen, id);
       await hitByR1AndR2(id, chosen, 'chosen');
+    });
+
+    test('5c. a chosen file whose page entry is gone is still no copy to list (the _adoptedFiles clause)', () async {
+      final id = nb.currentId!;
+      await nb.createPage();
+      await nb.flush();
+      final text = File(pathOf(id)).readAsStringSync();
+      final chosen = '${dir.path}$sep$id 2.canvas';
+      final dupe = '${dir.path}${sep}dupe.canvas';
+      File(pathOf(id)).renameSync(dupe);
+      await nb.checkFile(pathOf(id));
+      await nb.checkFile(dupe);
+      File(chosen).writeAsStringSync(text);
+      await nb.checkFile(chosen);
+      await nb.adoptUnlistedPageFile(chosen, id);
+      // The chosen file is seen gone once (the choice is kept until a later check
+      // finds it still gone), then it is back, and its first look fails.
+      File(chosen).deleteSync();
+      await nb.checkFile(chosen);
+      File(chosen).writeAsStringSync(text);
+      final hits = faultHits;
+      faultRead(chosen, () => const FileSystemException('read failed'));
+      await nb.checkFile(chosen);
+      nb.syncHook = null;
+      expect(faultHits, hits + 1, reason: 'the fault was reached');
+      expect(pending(), isEmpty);
+      expect(nb.unreadable.where((u) => u.path.contains(' 2.canvas')), isEmpty);
+    });
+
+    test('8. an R5 that recurs on the retry does not stop the rest of the folder check', () async {
+      final s = await closedWithCopy();
+      final t = await closedWithCopy();
+      // s is listed first, so it is retried first; its read throws every time.
+      nb.syncHook = (p, path) async {
+        if (p == 'check-read' && isCopy(path, s.copy)) throw StateError('every time');
+      };
+      await nb.checkFile(s.copy);
+      expect(pending(), hasLength(1));
+      faultRead(t.copy, () => StateError('once'));
+      final both = nb.syncHook!;
+      nb.syncHook = (p, path) async {
+        await both(p, path);
+        if (p == 'check-read' && isCopy(path, s.copy)) throw StateError('every time');
+      };
+      await nb.checkFile(t.copy);
+      expect(pending(), hasLength(2));
+      await nb.checkFolders();
+      expect(textOf(onDisk(t.id), t.x.id), t.x.snapshotText, reason: 't is merged by the same check');
+      expect(File(t.copy).existsSync(), isFalse);
+      expect(pending().single.ownedCopy, s.copy, reason: 's is still listed, retried again later');
+    });
+
+    test('2b. R4: a copy that is not UTF-8 is copyBad, retried when it changes, not at the folder check', () async {
+      final s = await closedWithCopy();
+      final good = File(s.copy).readAsStringSync();
+      File(s.copy).writeAsBytesSync([0xff, 0xfe, 0x80]);
+      var reads = 0;
+      nb.syncHook = (p, path) async {
+        if (p == 'check-read' && isCopy(path, s.copy)) reads++;
+      };
+      await nb.checkFile(s.copy);
+      expect(reads, 1);
+      expect(only().kind, PendingKind.permanent);
+      expect(only().cause, PendingCause.copyBad);
+      expect(only().triggers, {RetryOn.copyChanged});
+      await nb.checkFolders();
+      await nb.checkFolders();
+      expect(reads, 1, reason: 'the folder check does not read it again');
+      File(s.copy).writeAsStringSync(good); // the copy changes
+      await nb.checkFile(s.copy);
+      nb.syncHook = null;
+      expectMerged(s);
     });
 
     test('5b. an existing row is not replaced: a copy of a page that is not downloaded, and a row of this change', () async {
