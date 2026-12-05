@@ -12323,6 +12323,30 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       }
       // Already in the writer's base: nothing to merge.
       if (nb != null && _editsIn(eb, e.page, nb)) continue;
+      if (e.baseText == null) {
+        // An entry with no base (a `_dupN` copy of an old pair, a rollback copy)
+        // is folded as replay folds it: a conflict copy in its recovery form,
+        // checked the same way. Over an empty base every box np lacks would
+        // count as the entry's own and every box of np's own as deleted.
+        final top = _topOfChain(_locOfFolder(folder) ?? folder, np);
+        final merged = mergeConflictCopy(
+          np,
+          e.page,
+          _mergeCodecs(page.id, [np, e.page]),
+          copyTime: e.time.millisecondsSinceEpoch,
+          topOfChain: top,
+          forRecovery: true,
+        ).page;
+        final why = verifyConflictCopyMerge(readPage(writePage(merged)), np, e.page, topOfChain: top, forRecovery: true);
+        if (why != null) {
+          return KeepOutcome(
+            KeepKind.refused,
+            why: 'the kept changes could not be combined safely ($why)',
+          );
+        }
+        np = merged;
+        continue;
+      }
       final result = mergePage(
         eb,
         e.page,
