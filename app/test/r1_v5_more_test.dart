@@ -245,7 +245,9 @@ void main() {
       // which retires the entries. Nothing is lost and nothing waits for ever.
       store.stall!.complete();
       await until(() => !nb.isBusy(id), what: 'the page to be free');
-      await until(() => w.recFiles().isEmpty, what: 'the entry to be retired');
+      // The replay's landed mark replaces the entry file (moved aside, then published), so
+      // the folder is briefly empty while the replay is still running: also wait for it to end.
+      await until(() => w.recFiles().isEmpty && !nb.isBusy(id), what: 'the entry to be retired');
       expect(readPage(w.pageFile(id).readAsStringSync()).nodes, hasLength(4));
       await nb.open(id);
       expect(boxCount(nb.current!.page), 4);
