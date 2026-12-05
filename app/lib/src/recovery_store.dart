@@ -891,7 +891,7 @@ class RecoveryStore {
       // still deletes its partner against the bytes read (0219).
       if (pageFirst) throw FormatException(message);
       try {
-        await _deleteChecked(second, bytesOf(second));
+        await _deleteChecked(second, bytesOf(second), stillRedundant: second.endsWith('.canvas') ? stillRedundant : null);
       } on Object catch (e2) {
         if (e2 is RecoveryTimeout) rethrow;
         message += '; the other file: ${e2 is FormatException ? e2.message : e2}';
@@ -899,7 +899,7 @@ class RecoveryStore {
       throw FormatException(message);
     }
     await hook?.call('legacy-first-deleted');
-    await _deleteChecked(second, bytesOf(second));
+    await _deleteChecked(second, bytesOf(second), stillRedundant: second.endsWith('.canvas') ? stillRedundant : null);
   }
 
   static bool _sameBytes(List<int> a, List<int> b) {
@@ -945,6 +945,7 @@ class RecoveryStore {
     if (path == null) return false;
     try {
       final e = _parse(File(path).readAsStringSync());
+      _checkIdentity(_stemOf(path), _rawName(e.folder, e.id), e.id, readPage(e.text), e.base);
       return e.key == key && e.id == id && e.text == text && (e.base == base || e.base == null);
     } on Object {
       return false;
@@ -1062,6 +1063,7 @@ class RecoveryStore {
             // meanwhile, the same slot is looked at again.
             if (await _atomicNew(f, content)) {
               envs = null; // the entries changed
+              holder = f.path; // the entry just published holds the text
               break;
             }
             k = _afterLostPublish(f, k);
@@ -1082,7 +1084,7 @@ class RecoveryStore {
             metaBytes,
             pageBytes,
             pageFirst: !converted,
-            stillRedundant: already ? () => _holderStillHolds(holder, key, m.id, text, m.base) : null,
+            stillRedundant: () => _holderStillHolds(holder, key, m.id, text, timeSuperseded && !already ? null : m.base),
           );
         } finally {
           envs = null; // a delete may have changed the folder

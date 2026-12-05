@@ -659,6 +659,44 @@ void main() {
       });
     }
 
+    // Codex's note on design-review R-1: the entry this pass just published is
+    // the holder; it is read again right before the .canvas goes.
+    for (final converted in [false, true]) {
+      for (final gone in [false, true]) {
+        test('the entry just published (${converted ? 'converted' : 'time-superseded'}) is ${gone ? 'removed' : 'replaced'} while the .canvas is set aside: the .canvas stays, nothing is lost', () async {
+          final base = writePage(_page('p1', 'base'));
+          if (!converted) await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+          final before = files('.entry').toSet();
+          legacy(r'D:\Notes', _page('p1', 'old'), base: base, time: t);
+          final scratch = Directory('${root.path}/scratch');
+          final rs = RecoveryStore(scratch, windows: false);
+          await rs.write(folder: r'D:\Notes', page: _page('p1', 'first'), baseText: null, time: later);
+          final other = await rs.write(folder: r'D:\Notes', page: _page('p1', 'other'), baseText: null, time: later, freshSlot: true);
+          var compares = 0;
+          var acted = false;
+          Future<void> hook(String p) async {
+            if (p != 'legacy-compare') return;
+            // The converted path deletes the .json first, the .canvas second.
+            if (++compares != (converted ? 2 : 1) || acted) return;
+            acted = true;
+            final fresh = files('.entry').where((f) => !before.contains(f)).single;
+            if (gone) {
+              File(fresh).deleteSync();
+            } else {
+              // A valid entry of the same name, with other text.
+              File(fresh).writeAsStringSync(other.file.readAsStringSync());
+            }
+          }
+
+          await store(hook: hook).list();
+          expect(acted, isTrue);
+          final l = await store().list();
+          final all = [...l.entries.map((e) => e.page.meta.title), ...files('.canvas').map((f) => 'canvas:${readPage(File(f).readAsStringSync()).meta.title}')];
+          expect(all.any((s) => s == 'old' || s == 'canvas:old'), isTrue, reason: 'the page text is still held: $all');
+        });
+      }
+    }
+
     // Revision 5, reviewer 4: `_jsonHeld` by location key.
     test('a lone .json is removed when a later entry of the same location exists in another form (mobile)', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;

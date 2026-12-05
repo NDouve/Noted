@@ -565,6 +565,33 @@ void main() {
       expect(written.any((p) => p.meta.title == 'Kept'), isTrue, reason: 'the writer page is kept in another slot');
     });
 
+    // Codex run-diff R-1: the same, for a normally converted entry that has a base.
+    test('a closed save passes over a pending entry WITH a base whose text a legacy .canvas holds: marked done, not replaced; X does not come back', () async {
+      final (x, baseText) = await twoBoxes();
+      final base = readPage(baseText);
+      final bx = base.nodes.first as BoxRecord; // X
+      final nb = make();
+      nb.recoveryStoreForTest!.hook = blockCompare;
+      await nb.load();
+      final s = RecoveryStore(rec);
+      // The pending entry records adding X to a base that lacks it.
+      final withoutX = base.removeNode(bx.id);
+      final d = await s.write(folder: pages.path, page: base, baseText: writePage(withoutX), time: DateTime.now());
+      File('${rec.path}/orphan-1.canvas').writeAsStringSync(writePage(base)); // can never be removed
+      await nb.refreshRecoveryIndexForTest();
+      // A closed writer whose base already includes X keeps a page without X.
+      final mine = withoutX.withMeta(base.meta.withTitle('Kept'));
+      final outcome = await nb.keepClosedForTest(mine, base, pages.path);
+      expect(outcome.kind, KeepKind.kept, reason: outcome.why);
+      expect(d.file.existsSync(), isTrue);
+      expect(jsonDecode(d.file.readAsStringSync())['page'], writePage(base), reason: 'the entry was not replaced by the save');
+      expect(d.file.readAsStringSync(), contains('"done":true'));
+      final l = await RecoveryStore(rec, hook: blockCompare).list();
+      for (final e in l.entries.where((e) => e.pageText == writePage(base))) {
+        expect(e.isDone, isTrue, reason: 'no unmarked entry with the old text');
+      }
+    });
+
     test('an entry with no base replays as a conflict copy: the page keeps its other box, the version conflict is recorded, the entry is retired', () async {
       final (x, baseText) = await twoBoxes();
       final base = readPage(baseText);
