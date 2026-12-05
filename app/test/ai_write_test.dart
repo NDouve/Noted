@@ -103,6 +103,9 @@ class _SyncingStore extends PageStore {
 
   void Function()? beforeWrite;
 
+  /// While set, every save fails with it.
+  Object? failWrites;
+
   /// As [_VanishingStore]: the folder is deleted right after the
   /// [vanishOnLoad]th load.
   int loads = 0;
@@ -136,6 +139,8 @@ class _SyncingStore extends PageStore {
     final f = beforeWrite;
     beforeWrite = null;
     f?.call();
+    final fail = failWrites;
+    if (fail != null) throw fail;
     final p = pauseBeforeWrite;
     pauseBeforeWrite = null;
     if (p != null) await p();
@@ -2954,6 +2959,30 @@ void main() {
         expect(textIn(t.file.readAsBytesSync()), 'new');
         expect(entryFiles(), isEmpty);
         expect(t.nb.heldAiWrites, isEmpty);
+      });
+
+      test('Add to the page with the page open, an unsaved edit, and saves and recovery failing: the edit stays, the page is not reopened, the entry stays held', () async {
+        final t = await kept();
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, t.bytes);
+        expect(await opensEditable(t.nb, t.a), isTrue);
+        final h = t.nb.heldAiWrites.single;
+        final controller = t.nb.current!;
+        controller.insertBox(box('bz', text: 'mine'));
+        t.store.failWrites = const FileSystemException('denied');
+        final moved = Directory('${root.path}/rec-away');
+        recDir().renameSync(moved.path);
+        File(recDir().path).writeAsStringSync('in the way');
+
+        await t.nb.addHeldAiWrite(h.gen);
+
+        expect(identical(t.nb.current, controller), isTrue, reason: 'the page was not reopened');
+        expect(t.nb.current!.page.node('bz'), isNotNull, reason: 'the unsaved edit is still there');
+        File(recDir().path).deleteSync();
+        moved.renameSync(recDir().path);
+        t.store.failWrites = null;
+        await t.nb.recoverNowForTest();
+        expect(t.nb.heldAiWrites, hasLength(1), reason: 'the entry stays held');
       });
 
       test('Add to the page does not recreate a page file that is gone', () async {

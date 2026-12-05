@@ -2122,18 +2122,29 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final rec = _recovery;
     final e = rec?.indexEntries.where((x) => x.gen == gen && x.ai != null).firstOrNull;
     if (rec == null || e == null || !_isHeldAi(e)) return;
-    _aiApproved.add(gen);
-    _aiHeld.remove(gen);
     final id = e.pageId;
     if (_current?.page.id == id && !_current!.readOnly && _preview == null) {
-      // The open page is saved first, then reopened: the open path finds the
-      // entry waiting and shows a preview while replay lands it.
-      await flush();
-      final loc = _loc[id];
-      if (loc != null && _current?.page.id == id) {
+      // The open page's edits must be saved or kept in recovery before the
+      // editor goes (0137); otherwise the page stays open and the write stays
+      // held. Then it is reopened: the open path finds the entry waiting and
+      // shows a preview while replay lands it.
+      if (!await _leaveOpenPage(stayIfUnsafe: true)) {
+        if (!_disposed) {
+          _notices.add("Couldn't add the AI write: this page's changes aren't saved yet. Try again once saving works.");
+          notifyListeners();
+        }
+        return;
+      }
+      _aiApproved.add(gen);
+      _aiHeld.remove(gen);
+      if (_disposed) return;
+      if (_loc[id] != null && _current?.page.id == id) {
         _disposeCurrent();
         await _openFresh(id);
       }
+    } else {
+      _aiApproved.add(gen);
+      _aiHeld.remove(gen);
     }
     if (!_disposed) notifyListeners();
     await _recoverPending();
