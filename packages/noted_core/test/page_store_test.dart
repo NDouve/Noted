@@ -430,6 +430,7 @@ void main() {
       }
       // and the copy path spelled with the segments
       expect(await PageStore.findConflictOriginal(dotted, page, preferred: b.path), isNull);
+      expect(await PageStore.findConflictOriginal(up, page, preferred: b.path), isNull);
     });
 
     group('lookupConflictOriginal', () {
@@ -485,6 +486,41 @@ void main() {
         // Without the damaged file the longer stem is found.
         put('p1.canvas', 'other');
         expect((await look(c) as OriginalFound).path, endsWith('p1 2.canvas'));
+      });
+
+      test('an uncertain shorter stem does not end the lookup before the chosen file is considered', () async {
+        File('${dir.path}/p1.canvas').writeAsStringSync('{oops');
+        put('p1 2.canvas', 'p1');
+        final chosen = put('p1 2 (1).canvas', 'p1');
+        final c = put('p1 2 (1) (2).canvas', 'p1');
+        final r = await look(c, preferred: chosen.path);
+        expect((r as OriginalFound).path, endsWith('p1 2 (1).canvas'));
+        // Without the chosen file found, the earlier uncertain one is the answer.
+        chosen.deleteSync();
+        expect(await look(c, preferred: chosen.path), isA<OriginalUncertain>());
+      });
+
+      test('a not-downloaded original is uncertain (the seam, no throw)', () async {
+        final c = put('p1 (1).canvas', 'p1');
+        final o = put('p1.canvas', 'p1');
+        debugMarkDataless(o.path);
+        addTearDown(debugResetDataless);
+        final r = await look(c);
+        expect(r, isA<OriginalUncertain>());
+        expect((r as OriginalUncertain).path, endsWith('p1.canvas'));
+      });
+
+      test('findConflictOriginal still skips what can not be told and returns the readable match', () async {
+        File('${dir.path}/p1.canvas').writeAsStringSync('{oops');
+        final b = put('p1 2.canvas', 'p1');
+        final c = put('p1 2 (1).canvas', 'p1');
+        final page = pageOf(c);
+        expect(await PageStore.findConflictOriginal(c.path, page), endsWith('p1 2.canvas'));
+        // An unreadable preferred file is skipped too.
+        b.writeAsStringSync('{oops');
+        put('p1.canvas', 'p1');
+        expect(await PageStore.findConflictOriginal(c.path, page, preferred: b.path), endsWith('p1.canvas'));
+        expect(await look(c, preferred: b.path), isA<OriginalUncertain>());
       });
     });
   });

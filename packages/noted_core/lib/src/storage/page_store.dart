@@ -293,7 +293,7 @@ class PageStore {
   /// compared as absolute paths with either separator (and without case on
   /// Windows).
   static Future<String?> findConflictOriginal(String copyPath, NotedPage copy, {String? preferred}) async {
-    final r = await lookupConflictOriginal(copyPath, copy, preferred: preferred);
+    final r = await _lookup(copyPath, copy, preferred, strict: false);
     return r is OriginalFound ? r.path : null;
   }
 
@@ -301,16 +301,23 @@ class PageStore {
   /// ([OriginalFound]), no original ([NoOriginal]: no candidate file, or one
   /// holding another page), or a candidate that is there but can't be told
   /// ([OriginalUncertain]: its read failed, it isn't downloaded, or its bytes
-  /// don't parse). The preferred file uncertain, or an uncertain candidate
-  /// ahead of the first found one, gives uncertain; a deeper link of the chain
-  /// that is uncertain keeps the one found.
-  static Future<ConflictOriginal> lookupConflictOriginal(String copyPath, NotedPage copy, {String? preferred}) async {
+  /// don't parse). The preferred file uncertain gives uncertain. With no
+  /// preferred file found, an uncertain candidate ahead of the first found one
+  /// gives uncertain too (it may be the true end of the chain). A deeper link
+  /// of the chain that is uncertain keeps the one found.
+  static Future<ConflictOriginal> lookupConflictOriginal(String copyPath, NotedPage copy, {String? preferred}) =>
+      _lookup(copyPath, copy, preferred, strict: true);
+
+  // [strict] false skips a candidate that can't be told, as before the three
+  // answers (see [findConflictOriginal]).
+  static Future<ConflictOriginal> _lookup(String copyPath, NotedPage copy, String? preferred, {required bool strict}) async {
     final file = File(copyPath);
     final dir = file.parent.path;
     final prefKey = preferred == null ? null : _pathKey(preferred);
     if (prefKey != null && prefKey == _pathKey(copyPath)) return const NoOriginal();
     String? firstOk;
     OriginalUncertain? uncertain;
+    var blocked = false; // an uncertain candidate came before the first found one
     for (final cand in conflictCopyOriginalNames(_name(copyPath))) {
       final other = File('$dir${Platform.pathSeparator}$cand');
       final isPref = prefKey != null && prefKey == _pathKey(other.path);
@@ -333,20 +340,28 @@ class PageStore {
         doubt = OriginalUncertain(other.path, e);
       }
       if (doubt != null) {
+        if (!strict) continue;
         if (isPref) return doubt;
-        // It may be the true end of the chain, if nothing was found before it.
         if (firstOk == null) uncertain ??= doubt;
         continue;
       }
       if (isPref) return OriginalFound(other.path);
-      if (uncertain != null && firstOk == null) return uncertain;
-      firstOk ??= other.path;
+      if (firstOk == null) {
+        if (uncertain != null) {
+          // Without a preferred file that is the answer; with one, the scan goes
+          // on, so a readable preferred candidate is still found.
+          if (prefKey == null) return uncertain;
+          blocked = true;
+        }
+        firstOk = other.path;
+      }
       if (prefKey == null) break;
     }
+    if (blocked) return uncertain!;
     if (firstOk == null) return uncertain ?? const NoOriginal();
     // Prefer the end of a chain of copies; a deeper link that can't be told
     // keeps the one found.
-    final deeper = await lookupConflictOriginal(firstOk, copy, preferred: preferred);
+    final deeper = await _lookup(firstOk, copy, preferred, strict: strict);
     return deeper is OriginalFound ? deeper : OriginalFound(firstOk);
   }
 
