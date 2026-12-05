@@ -1173,6 +1173,63 @@ void _recoveryTests() {
     });
   }
 
+  // A done twin that a legacy .canvas holds (4c): it goes only once no
+  // .canvas holds its text and its aliases are retired, in either order.
+  for (final aliasFirst in [false, true]) {
+    test('a done twin with a legacy .canvas and an alias goes only when both are gone (${aliasFirst ? 'alias' : 'canvas'} first)', () async {
+      await writeOld(oldFolder('pages'), _page('p1', 'one'), t1);
+      final alias = entryFiles().single;
+      final canvas = File('${rec.path}/orphan-1.canvas')..writeAsStringSync(writePage(_page('p1', 'one')));
+      Future<void> blockCanvas(String p) async {
+        if (p == 'legacy-compare') throw const FileSystemException('held');
+      }
+
+      Future<RecoveryListing> restart({bool canvasHeld = true, bool aliasHeld = true, RecoveryStore? into}) async {
+        final s = into ?? RecoveryStore(rec, hook: canvasHeld ? blockCanvas : null);
+        s.deleteForTest = aliasHeld ? (path, expected) async => throw FileSystemException('held', path) : null;
+        return s.list();
+      }
+
+      var s = RecoveryStore(rec, hook: blockCanvas);
+      var l = await restart(into: s);
+      final twin = l.entries.single.file.path;
+      await s.delete(l.entries.single); // landed: marked done, kept for the alias and the canvas
+      expect(File(twin).readAsStringSync(), contains('"landed":{"done":true}'));
+      expect(alias.existsSync(), isTrue);
+      // A restart with both held: nothing replays, nothing goes.
+      s = RecoveryStore(rec, hook: blockCanvas);
+      l = await restart(into: s);
+      expect(s.isLanded(l.entries.single.gen), isTrue);
+      expect(entryFiles(), hasLength(2));
+      if (aliasFirst) {
+        // The alias goes; the canvas still holds the text: the done twin stays.
+        s = RecoveryStore(rec, hook: blockCanvas);
+        l = await restart(into: s, aliasHeld: false);
+        await s.delete(l.entries.single);
+        expect(alias.existsSync(), isFalse);
+        expect(File(twin).existsSync(), isTrue, reason: 'a .canvas holds its text');
+        expect(canvas.existsSync(), isTrue);
+        s = RecoveryStore(rec);
+        l = await restart(into: s, aliasHeld: false); // the obstruction is gone: the canvas goes
+        expect(canvas.existsSync(), isFalse);
+        await s.delete(l.entries.single);
+        expect(entryFiles(), isEmpty);
+      } else {
+        // The canvas goes; the alias still stays: the done twin stays.
+        s = RecoveryStore(rec);
+        l = await restart(into: s);
+        expect(canvas.existsSync(), isFalse);
+        await s.delete(l.entries.single);
+        expect(File(twin).existsSync(), isTrue, reason: 'its alias is still there');
+        expect(alias.existsSync(), isTrue);
+        s = RecoveryStore(rec);
+        l = await restart(into: s, aliasHeld: false);
+        await s.delete(l.entries.single);
+        expect(entryFiles(), isEmpty);
+      }
+    });
+  }
+
   test('some alias deletions fail: the failed ones stay retired and are deleted once the failure ends', () async {
     final aliases = await writeAliases(['c1', 'c0', 'c9']);
     final before = bytesOf(aliases);

@@ -6,7 +6,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/device_storage.dart';
 import 'package:noted/src/recovery_store.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
@@ -146,10 +148,13 @@ void main() {
       expect(files('.json'), isEmpty);
 
       legacy(abs, _page('p1', 'other'), time: t.subtract(const Duration(hours: 1)));
+      // Older than the entry, but its page text is not held: it comes back as an
+      // entry with no base, never dropped.
       final l2 = await store().list();
-      expect(l2.entries.single.page.meta.title, 'existing');
+      expect(l2.entries.map((e) => e.page.meta.title).toSet(), {'existing', 'other'});
+      expect(l2.entries.singleWhere((e) => e.page.meta.title == 'other').baseText, isNull);
       expect(l2.problems, isEmpty);
-      expect(files('.entry'), hasLength(1));
+      expect(files('.entry'), hasLength(2));
       expect(files('.canvas'), isEmpty);
       expect(files('.json'), isEmpty);
     });
@@ -203,7 +208,7 @@ void main() {
       expect(l2.problems, isEmpty);
       expect(files('.canvas'), isEmpty);
       expect(files('.json'), isEmpty);
-      expect(l2.entries.map((e) => e.page.meta.title).toSet(), {'existing', 'other'});
+      expect(l2.entries.map((e) => e.page.meta.title).toSet(), {'existing', 'old', 'other'});
     });
 
     test('a first file left set aside by a failed put-back keeps the partner; the next start restores and removes both', () async {
@@ -233,7 +238,7 @@ void main() {
       expect(files('.canvas'), isEmpty);
       expect(files('.json'), isEmpty);
       expect(dir.listSync().where((f) => f.path.contains('.cas-')), isEmpty);
-      expect(l.entries.map((e) => e.page.meta.title).toSet(), {'existing', 'other'});
+      expect(l.entries.map((e) => e.page.meta.title).toSet(), {'existing', 'old', 'other'});
     });
 
     test('a write before any listing puts a crash-left set-aside file back first, so the pair is not split', () async {
@@ -432,18 +437,427 @@ void main() {
       }
     });
 
-    test('an old page file replaced once while a later entry stands is kept and reported, never paired again', () async {
+    test('an old page file replaced once while a later entry stands is published as an entry, never deleted (R-1)', () async {
       await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
-      legacy(r'D:\Notes', _page('p1', 'old'), time: t); // superseded by the later entry
+      legacy(r'D:\Notes', _page('p1', 'old'), base: writePage(_page('p1', 'base')), time: t); // superseded by the later entry
       final b = writePage(_page('p1', 'replacement'));
-      final first = await store(hook: replaceOnce('envelope-published', '.canvas', b)).list();
-      for (var i = 0; i < 3; i++) {
-        final l = i == 0 ? first : await store().list();
-        expect(l.problems, hasLength(1));
-        expect(File(files('.canvas').single).readAsStringSync(), b);
-        expect(files('.json'), isEmpty); // the metadata went, so the replacement is never paired with it
-        expect(l.entries.map((e) => e.page.meta.title), ['existing']);
+      var compares = 0;
+      var replaced = false;
+      Future<void> hook(String p) async {
+        if (p == 'envelope-published' && !replaced) {
+          replaced = true;
+          File('${dir.path}/${stem()}.canvas').writeAsStringSync(b);
+        }
+        // The first pass's .canvas delete is refused (replaced) without this;
+        // the second pass's is the one that fails.
+        if (p == 'legacy-compare' && ++compares == 1) throw const FileSystemException('injected');
       }
+
+      final first = await store(hook: hook).list();
+      expect(first.entries.map((e) => e.page.meta.title).toSet(), {'existing', 'old', 'replacement'});
+      expect(first.entries.where((e) => e.page.meta.title != 'existing').every((e) => e.baseText == null), isTrue);
+      expect(first.problems, isNotEmpty);
+      expect(files('.canvas'), hasLength(1)); // the pair is still there and reported
+      expect(files('.json'), hasLength(1));
+      // A restart: the same three entries, no old files, nothing reported.
+      final l = await store().list();
+      expect(l.entries.map((e) => e.page.meta.title).toSet(), {'existing', 'old', 'replacement'});
+      expect(l.problems, isEmpty);
+      expect(files('.canvas'), isEmpty);
+      expect(files('.json'), isEmpty);
+      expect((await store().list()).entries, hasLength(3));
+      expect(files('.entry'), hasLength(3));
+    });
+
+    // A page with one more node: a box added to [p].
+    NotedPage withX(NotedPage p) => p.insertNode(
+      ForeignNode.read(
+        const RawJson.trusted('{"id":"x","type":"group","x":10,"y":10,"width":50,"height":50,"label":"x"}'),
+        fallbackId: 'x',
+      ),
+    );
+
+    test('an old page file replaced before the first read, while a later entry stands, comes back as an entry with no base (0219 limit 1)', () async {
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(
+        r'D:\Notes',
+        _page('p1', 'old'),
+        base: writePage(_page('p1', 'base')),
+        canvas: _page('p1', 'replacement'),
+        time: t,
+      );
+      final l = await store().list();
+      expect(l.entries.map((e) => e.page.meta.title).toSet(), {'existing', 'replacement'});
+      expect(l.entries.singleWhere((e) => e.page.meta.title == 'replacement').baseText, isNull);
+      expect(l.problems, isEmpty);
+      expect(files('.canvas'), isEmpty);
+      expect(files('.json'), isEmpty);
+    });
+
+    test('a crash after the publish of a superseded pair: one entry, the old files go', () async {
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: writePage(_page('p1', 'base')), time: t);
+      await store(hook: _failAt('envelope-published')).list();
+      await store().list();
+      final l = await store().list();
+      expect(l.entries.where((e) => e.page.meta.title == 'old'), hasLength(1));
+      expect(l.entries, hasLength(2));
+      expect(l.problems, isEmpty);
+      expect(files('.canvas'), isEmpty);
+      expect(files('.json'), isEmpty);
+    });
+
+    test('a .canvas that can never be removed: the entry is published once, retired as done, and never again', () async {
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: writePage(_page('p1', 'base')), time: t);
+      final s = store(hook: _failAt('legacy-compare'));
+      var l = await s.list();
+      expect(l.entries, hasLength(2));
+      expect(l.problems, isNotEmpty);
+      final dup = l.entries.singleWhere((e) => e.page.meta.title == 'old');
+      expect(dup.baseText, isNull);
+      // Replay landed it and retires it: it stays, marked done.
+      await s.delete(dup);
+      expect(s.isLanded(dup.gen), isTrue);
+      expect(files('.entry'), hasLength(2));
+      for (var i = 0; i < 3; i++) {
+        l = await store(hook: _failAt('legacy-compare')).list();
+        expect(l.entries, hasLength(2));
+        expect(l.problems, isNotEmpty); // the pair is reported
+        final again = l.entries.singleWhere((e) => e.page.meta.title == 'old');
+        expect(again.isDone, isTrue);
+        expect(files('.canvas'), hasLength(1));
+      }
+    });
+
+    test('a done entry goes once no legacy .canvas holds its text', () async {
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: writePage(_page('p1', 'base')), time: t);
+      var s = store(hook: _failAt('legacy-compare'));
+      final dup = (await s.list()).entries.singleWhere((e) => e.page.meta.title == 'old');
+      await s.delete(dup);
+      File(files('.canvas').single).deleteSync(); // the obstruction is gone
+      File(files('.json').single).deleteSync();
+      s = store();
+      final l = await s.list();
+      final done = l.entries.singleWhere((e) => e.page.meta.title == 'old');
+      expect(done.isDone, isTrue);
+      await s.delete(done);
+      expect((await store().list()).entries.map((e) => e.page.meta.title), ['existing']);
+    });
+
+    test('a .json that can never be removed: the .canvas goes, one entry, the lone .json reported each time, no second entry', () async {
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: writePage(_page('p1', 'base')), time: t);
+      // Throws at every compare of the .json: the .canvas, set aside while it
+      // is compared, is the one that goes.
+      Future<void> hook(String p) async {
+        if (p != 'legacy-compare') return;
+        if (dir.listSync().any((f) => f.path.contains('.canvas.') && f.path.contains('.cas-'))) return;
+        throw const FileSystemException('injected');
+      }
+
+      for (var i = 0; i < 3; i++) {
+        final l = await store(hook: hook).list();
+        expect(l.entries, hasLength(2));
+        expect(l.problems, isNotEmpty);
+        expect(files('.canvas'), isEmpty);
+        expect(files('.json'), hasLength(1));
+      }
+    });
+
+    test('an entry holding the pair\'s text with another base does not hold it (Codex R-1): the pair is converted with its base', () async {
+      final withX0 = withX(_page('p1', 'same'));
+      // E at t: box X unchanged from its base. The pair, later, holds E's text but its base lacks X.
+      await store().write(folder: r'D:\Notes', page: withX0, baseText: writePage(withX0), time: t);
+      legacy(r'D:\Notes', withX0, base: writePage(_page('p1', 'same')), time: later);
+      final l = await store().list();
+      expect(l.entries, hasLength(2));
+      expect(l.entries.map((e) => e.baseText).toSet(), {writePage(withX0), writePage(_page('p1', 'same'))});
+      expect(l.problems, isEmpty);
+      expect(files('.canvas'), isEmpty);
+    });
+
+    // Revision 4, test 11 (Codex deletion case): X is in the page and in the
+    // .json's base but missing from the replacement .canvas, which can never be
+    // removed. After E retires, no entry is published with that base.
+    test('a base-less entry holding the pair\'s text holds it after the later entry retires (rule H without T)', () async {
+      final baseWithX = writePage(withX(_page('p1', 'base')));
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: baseWithX, time: t);
+      final s = store(hook: _failAt('legacy-compare'));
+      var l = await s.list();
+      final dup = l.entries.singleWhere((e) => e.page.meta.title == 'old');
+      expect(dup.baseText, isNull);
+      await s.delete(dup); // replay landed it: done
+      await s.delete(l.entries.singleWhere((e) => e.page.meta.title == 'existing')); // E retires
+      for (var i = 0; i < 2; i++) {
+        l = await store(hook: _failAt('legacy-compare')).list();
+        expect(l.entries.map((e) => e.page.meta.title), ['old'], reason: 'restart $i');
+        expect(l.entries.single.baseText, isNull, reason: 'no entry with the .json\'s base');
+        expect(l.entries.single.isDone, isTrue);
+        expect(files('.entry'), hasLength(1));
+      }
+    });
+
+    // Test 13: E retires while the dup's own replay was refused; the dup is
+    // still pending and holds the pair all the same.
+    test('a pending base-less entry holding the pair\'s text holds it after the later entry retires; it replays then', () async {
+      final baseWithX = writePage(withX(_page('p1', 'base')));
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: baseWithX, time: t);
+      var l = await store(hook: _failAt('legacy-compare')).list();
+      await store().delete(l.entries.singleWhere((e) => e.page.meta.title == 'existing'));
+      final s = store(hook: _failAt('legacy-compare'));
+      l = await s.list();
+      expect(l.entries.map((e) => e.page.meta.title), ['old']);
+      final dup = l.entries.single;
+      expect(dup.baseText, isNull);
+      expect(dup.isDone, isFalse, reason: 'still pending');
+      expect(files('.entry'), hasLength(1));
+      await s.delete(dup); // it replays now: done
+      l = await store(hook: _failAt('legacy-compare')).list();
+      expect(l.entries.single.baseText, isNull);
+      expect(l.entries.single.isDone, isTrue);
+    });
+
+    // Test 14 (Codex R-1 of the design round): the holder is read again right
+    // before the .canvas is unlinked.
+    for (final gone in [false, true]) {
+      test('the holder of the pair\'s text is replaced ${gone ? '(removed) ' : ''}while the .canvas is set aside: the .canvas is kept and the page survives', () async {
+        final base = writePage(_page('p1', 'base'));
+        await store().write(folder: r'D:\Notes', page: _page('p1', 'old'), baseText: base, time: t);
+        legacy(r'D:\Notes', _page('p1', 'old'), base: base, time: t);
+        final holder = File(files('.entry').single);
+        // A valid entry of the same slot with other text, from another folder.
+        final scratch = Directory('${root.path}/scratch');
+        final copy = await RecoveryStore(scratch, windows: false).write(
+          folder: r'D:\Notes',
+          page: _page('p1', 'other'),
+          baseText: null,
+          time: later,
+        );
+        var replaced = false;
+        Future<void> hook(String p) async {
+          if (p != 'legacy-compare' || replaced) return;
+          replaced = true;
+          if (gone) {
+            holder.deleteSync();
+          } else {
+            holder.writeAsStringSync(copy.file.readAsStringSync());
+          }
+        }
+
+        final first = await store(hook: hook).list();
+        expect(replaced, isTrue);
+        final second = await store().list();
+        for (final l in [first, second]) {
+          expect(l.entries.any((e) => e.page.meta.title == 'old'), isTrue, reason: 'the page text is still held by an entry');
+        }
+        expect(files('.canvas'), isEmpty);
+        expect((await store().list()).entries.where((e) => e.page.meta.title == 'old'), hasLength(1));
+      });
+    }
+
+    // Codex's note on design-review R-1: the entry this pass just published is
+    // the holder; it is read again right before the .canvas goes.
+    for (final converted in [false, true]) {
+      for (final gone in [false, true]) {
+        test('the entry just published (${converted ? 'converted' : 'time-superseded'}) is ${gone ? 'removed' : 'replaced'} while the .canvas is set aside: the .canvas stays, nothing is lost', () async {
+          final base = writePage(_page('p1', 'base'));
+          if (!converted) await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+          final before = files('.entry').toSet();
+          legacy(r'D:\Notes', _page('p1', 'old'), base: base, time: t);
+          final scratch = Directory('${root.path}/scratch');
+          final rs = RecoveryStore(scratch, windows: false);
+          await rs.write(folder: r'D:\Notes', page: _page('p1', 'first'), baseText: null, time: later);
+          final other = await rs.write(folder: r'D:\Notes', page: _page('p1', 'other'), baseText: null, time: later, freshSlot: true);
+          var compares = 0;
+          var acted = false;
+          Future<void> hook(String p) async {
+            if (p != 'legacy-compare') return;
+            // The converted path deletes the .json first, the .canvas second.
+            if (++compares != (converted ? 2 : 1) || acted) return;
+            acted = true;
+            final fresh = files('.entry').where((f) => !before.contains(f)).single;
+            if (gone) {
+              File(fresh).deleteSync();
+            } else {
+              // A valid entry of the same name, with other text.
+              File(fresh).writeAsStringSync(other.file.readAsStringSync());
+            }
+          }
+
+          await store(hook: hook).list();
+          expect(acted, isTrue);
+          final l = await store().list();
+          final all = [...l.entries.map((e) => e.page.meta.title), ...files('.canvas').map((f) => 'canvas:${readPage(File(f).readAsStringSync()).meta.title}')];
+          expect(all.any((s) => s == 'old' || s == 'canvas:old'), isTrue, reason: 'the page text is still held: $all');
+        });
+      }
+    }
+
+    // Codex premerge-3 R-1: a legacy .canvas left under a set-aside name by an
+    // interrupted checked delete still holds the entry's text.
+    test('a .canvas left set aside (not restored yet) still holds the entry: it is marked done, not deleted; once restored no based entry is published', () async {
+      final baseWithX = writePage(withX(_page('p1', 'base')));
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: baseWithX, time: t);
+      final s = store(hook: _failAt('legacy-compare'));
+      var l = await s.list();
+      final dup = l.entries.singleWhere((e) => e.page.meta.title == 'old');
+      final canvas = files('.canvas').single;
+      File(canvas).renameSync('$canvas.1-2-3.cas-old'); // set aside by an interrupted delete, not restored
+      await s.delete(l.entries.singleWhere((e) => e.page.meta.title == 'existing')); // E retired
+      await s.delete(dup); // replay landed it
+      expect(files('.entry'), hasLength(1), reason: 'kept: a set-aside canvas holds its text');
+      expect(File(files('.entry').single).readAsStringSync(), contains('"done":true'));
+      File('$canvas.1-2-3.cas-old').renameSync(canvas); // restored
+      l = await store(hook: _failAt('legacy-compare')).list();
+      expect(l.entries.where((e) => e.baseText != null), isEmpty, reason: 'no entry with the .json base');
+      expect(l.entries.map((e) => e.page.meta.title), ['old']);
+    });
+
+    // Codex design-review R-1 at the lone .canvas: the holder is read again.
+    for (final gone in [false, true]) {
+      test('a lone .canvas whose holder is ${gone ? 'removed' : 'replaced'} while it is set aside stays', () async {
+        await store().write(folder: r'D:\Notes', page: _page('p1', 'old'), baseText: null, time: t);
+        dir.createSync(recursive: true);
+        File('${dir.path}/orphan-1.canvas').writeAsStringSync(writePage(_page('p1', 'old')));
+        final holder = File(files('.entry').single);
+        final scratch = Directory('${root.path}/scratch');
+        final other = await RecoveryStore(scratch, windows: false).write(
+          folder: r'D:\Notes',
+          page: _page('p1', 'other'),
+          baseText: null,
+          time: later,
+        );
+        var acted = false;
+        Future<void> hook(String p) async {
+          if (p != 'legacy-compare' || acted) return;
+          acted = true;
+          if (gone) {
+            holder.deleteSync();
+          } else {
+            holder.writeAsStringSync(other.file.readAsStringSync());
+          }
+        }
+
+        await store(hook: hook).list();
+        expect(acted, isTrue);
+        expect(files('.canvas'), hasLength(1));
+        expect(File(files('.canvas').single).readAsStringSync(), startsWith(writePage(_page('p1', 'old'))));
+      });
+    }
+
+    // Revision 5, reviewer 4: `_jsonHeld` by location key.
+    test('a lone .json is removed when a later entry of the same location exists in another form (mobile)', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        resetDeviceStorage();
+      });
+      resetDeviceStorage();
+      final docs = Directory('${root.path}/Documents')..createSync(recursive: true);
+      await initDeviceStorage(documents: () async => docs, cache: () async => docs, support: () async => docs);
+      final folder = '${docs.path}/Noted/pages';
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await store().write(folder: folder, page: _page('p1', 'existing'), baseText: null, time: t);
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      // The entry is re-keyed to @documents/ by the first listing.
+      final first = await store().list();
+      expect(File(files('.entry').single).readAsStringSync(), contains('@documents/'));
+      expect(first.entries, hasLength(1));
+      // A lone .json (the .canvas is gone, its delete failed once) of an older time, in the absolute form.
+      dir.createSync(recursive: true);
+      File('${dir.path}/${_legacyName(folder, 'p1')}.json').writeAsStringSync(
+        jsonEncode({
+          'format': 1,
+          'folder': folder,
+          'pageId': 'p1',
+          'time': t.subtract(const Duration(hours: 1)).toIso8601String(),
+          'base': writePage(_page('p1', 'base')),
+        }),
+      );
+      final l = await store().list();
+      expect(l.problems, isEmpty);
+      expect(files('.json'), isEmpty);
+    });
+
+    // Test 12 (rewritten, revision 5): on mobile E and the dup move to
+    // @documents/ between two starts; the second start still finds T.
+    test('mobile: after the re-key moved E and the dup, a replaced .canvas is published base-less, never with the .json base', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        resetDeviceStorage();
+      });
+      resetDeviceStorage();
+      final docs = Directory('${root.path}/Documents')..createSync(recursive: true);
+      await initDeviceStorage(documents: () async => docs, cache: () async => docs, support: () async => docs);
+      final folder = '${docs.path}/Noted/pages';
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await store().write(folder: folder, page: _page('p1', 'existing'), baseText: null, time: later);
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      legacy(folder, _page('p1', 'old'), base: writePage(withX(_page('p1', 'base'))), time: t);
+      var n = 0;
+      // The first start: D is published; the .canvas delete fails once.
+      final first = await store(
+        hook: (p) async {
+          if (p == 'legacy-compare' && n++ < 2) throw const FileSystemException('injected'); // both passes of the listing
+        },
+      ).list();
+      expect(first.problems, isNotEmpty);
+      expect(files('.canvas'), hasLength(1));
+      expect(files('.entry'), hasLength(2));
+      for (final f in files('.entry')) {
+        expect(File(f).readAsStringSync(), contains('@documents/'), reason: 're-keyed');
+      }
+      // The .canvas is replaced before the next start.
+      File(files('.canvas').single).writeAsStringSync(writePage(_page('p1', 'replacement')));
+      final second = await store().list();
+      expect(second.entries.map((e) => e.page.meta.title).toSet(), {'existing', 'old', 'replacement'});
+      expect(second.entries.where((e) => e.baseText != null), isEmpty, reason: 'no entry with the .json base');
+      expect(files('.canvas'), isEmpty);
+      expect(files('.json'), isEmpty);
+    });
+
+    test('a legacy .canvas that can not be read keeps the entry (done, never unlinked); once it reads, the usual path applies', () async {
+      final s = store();
+      await s.write(folder: r'D:\Notes', page: _page('p1', 'one'), baseText: null, time: t);
+      final entry = (await s.list()).entries.single;
+      dir.createSync(recursive: true);
+      final canvas = File('${dir.path}/orphan-1.canvas')..writeAsStringSync(writePage(_page('p1', 'one')));
+      final lock = canvas.openSync(mode: FileMode.append)..lockSync(FileLock.exclusive);
+      try {
+        await s.delete(entry);
+      } finally {
+        lock.unlockSync();
+        lock.closeSync();
+      }
+      expect(files('.entry'), hasLength(1), reason: 'not unlinked: the .canvas could not be read');
+      expect(File(files('.entry').single).readAsStringSync(), contains('"done":true'));
+      // Readable now: the listing removes the .canvas (an entry holds its text), and
+      // with no .canvas left the done entry goes.
+      final listed = (await s.list()).entries.single;
+      expect(canvas.existsSync(), isFalse);
+      await s.delete(listed);
+      expect(files('.entry'), isEmpty);
+    }, skip: Platform.isWindows ? null : 'needs a mandatory file lock (Windows)');
+
+    test('two pairs of one page with the same text, superseded by a later entry: one entry is published, even when the first publish is cut short', () async {
+      await store().write(folder: r'D:\Notes', page: _page('p1', 'existing'), baseText: null, time: later);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: writePage(_page('p1', 'base')), time: t);
+      legacy(r'D:\Notes', _page('p1', 'old'), base: writePage(_page('p1', 'base')), time: t, stem: '${_legacyName(r'D:\Notes', 'p1')}_dup2');
+      var n = 0;
+      await store(
+        hook: (p) async {
+          if (p == 'envelope-published' && n++ == 0) throw const FileSystemException('injected');
+        },
+      ).list();
+      final l = await store().list();
+      expect(l.entries.where((e) => e.page.meta.title == 'old'), hasLength(1));
+      expect(files('.canvas'), isEmpty);
     });
 
     test('a lone old page file replaced before it is removed is kept and reported', () async {
