@@ -1521,6 +1521,43 @@ void main() {
       expect(pending(), isEmpty);
     });
 
+    test('3c. backstop: a copyBad row of a copy that parses now becomes transient; the own file back merges it', () async {
+      final s = await openWithCopy();
+      final text = File(s.p).readAsStringSync();
+      final goodCopy = File(s.copy).readAsStringSync();
+      File(s.p).deleteSync();
+      File(s.copy).writeAsBytesSync(const [0xff, 0xfe, 0x80]);
+      await nb.checkFile(s.copy);
+      expect(only().cause, PendingCause.copyBad);
+      File(s.copy).writeAsStringSync(goodCopy);
+      File(s.copy).setLastModifiedSync(DateTime.now().add(const Duration(seconds: 5)));
+      await nb.checkFile(s.copy);
+      expect(only().kind, PendingKind.transient, reason: 'the stale copyBad row is replaced');
+      File(s.p).writeAsStringSync(text);
+      await nb.checkFile(s.p);
+      await nb.checkFolders();
+      expect(onScreen(s.x.id), isTrue);
+      expect(File(s.copy).existsSync(), isFalse);
+      expect(pending(), isEmpty);
+    });
+
+    test('6b. restart while the original is unreadable: the page is shown from the copy; repairing the original gives it back', () async {
+      final s = await closedWithCopy();
+      final good = File(pathOf(s.id)).readAsStringSync();
+      File(pathOf(s.id)).writeAsStringSync('{oops');
+      nb.dispose();
+      nb = makeNotebook();
+      await nb.load();
+      expect(nb.tree[s.id], isNotNull, reason: 'shown from the copy');
+      expect(nb.unreadable.where((u) => normPath(u.path) == normPath(s.copy)), isEmpty);
+      File(pathOf(s.id)).writeAsStringSync(good); // repaired, no copy event
+      await nb.checkFile(pathOf(s.id));
+      await nb.checkFolders();
+      await nb.flush();
+      expect(textOf(onDisk(s.id), s.x.id), s.x.snapshotText, reason: 'the copy is merged into the original');
+      expect(nb.tree[s.id], isNotNull);
+    });
+
     test('4. backstop: a same-id file not named after the own file is a duplicate, no pending state', () async {
       final id = nb.currentId!;
       await nb.flush();
@@ -1619,6 +1656,7 @@ void main() {
       expect(faults, 1);
       expect(only().kind, PendingKind.transient);
       expect(File(s.copy).existsSync(), isTrue);
+      expect(nb.deferralsForTest(s.id).map(normPath), contains(normPath(s.copy)), reason: 'recorded for the drain');
       nb.holdDeleteForTest(s.id, hold: false);
       await nb.drainAfterDeleteForTest();
       await nb.checkFolders();

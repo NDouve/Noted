@@ -1923,6 +1923,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   @visibleForTesting
   bool deleteHoldsForTest(String id) => _deleteHolds(id);
 
+  /// Test seam: the files recorded for page [id]'s drain after its delete hold.
+  @visibleForTesting
+  Set<String> deferralsForTest(String id) => {...?_promoteAfterDelete[id]};
+
   /// Test seam: puts a hold on page [id] as a delete in flight would ([hold]
   /// false lets it go and runs the drain).
   @visibleForTesting
@@ -16581,7 +16585,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
               page,
               own,
               const FileSystemException('its original could not be confirmed'),
-              keep: const {PendingKind.duplicate, PendingKind.permanent},
+              keepPermanent: true,
             );
             return false;
           }
@@ -16911,7 +16915,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   // Keeps conflict copy [path] listed as transient while its original at
   // [candidate] can't be told ([error]); the original's change and the folder
-  // check retry it. A state of [keep] kinds is left as it is. Always true.
+  // check retry it. A duplicate state is left as it is, and a permanent one too
+  // when [keepPermanent] (a copyBad row never: the copy parsed). Always true.
   bool _keepUncertainCopy(
     String loc,
     String key,
@@ -16920,12 +16925,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     NotedPage copy,
     String candidate,
     Object error, {
-    Set<PendingKind> keep = const {PendingKind.duplicate},
+    bool keepPermanent = false,
   }) {
     if (_deleteHolds(copy.id)) _noteDeferral(copy.id, path);
     _known.remove(key);
     final prev = _pending[key];
-    if (prev != null && !prev.own && keep.contains(prev.kind)) return true;
+    // A duplicate state stays; so does a permanent one the caller names, except a
+    // copyBad row: the copy parsed just now, so that row is stale.
+    if (prev != null && !prev.own && (prev.kind == PendingKind.duplicate || (keepPermanent && prev.kind == PendingKind.permanent && prev.cause != PendingCause.copyBad))) return true;
     final p = _classify(_OriginalUncertain(candidate, error), path, candidate, ++_mergeAttemptSeq, text.hashCode);
     _knownUnreadable(loc, key, path, p.reason, pending: p);
     return true;
