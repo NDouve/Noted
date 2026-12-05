@@ -14430,13 +14430,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       await syncHook?.call('recover-conflict-before-publish', path);
       var published = false;
       try {
-        published = e.ai != null
-            ? await _publishAi(e, loc, r.page, back, label)
-            : await _writeIfUnchanged(loc, r.page, back);
-      } on _AiHeldStop {
-        rethrow;
-      } on _ReplayFailure {
-        rethrow;
+        // Preserves a version that is already published, so it is not a new AI
+        // edit: no code or target check (an AI entry still never creates a page).
+        published = await _writeIfUnchanged(loc, r.page, back);
       } on Object catch (ex) {
         wait("the saved page of $label can't be written just now", '$ex');
       }

@@ -3023,6 +3023,26 @@ void main() {
       });
     });
 
+    test('17. a landed AI write overwritten by sync before it was settled: the version conflict is recorded and the entry retires', () async {
+      final t = await kept();
+      await folderBack(t.nb, t.file, t.bytes);
+      var restored = false;
+      t.nb.syncHook = (point, path) async {
+        if (point == 'recover-published' && !restored) {
+          restored = true;
+          File(path).writeAsBytesSync(t.bytes);
+        }
+      };
+      await replayAll(t.nb);
+
+      expect(restored, isTrue);
+      expect(entryFiles(), isEmpty, reason: 'the entry is retired');
+      expect(t.nb.heldAiWrites, isEmpty);
+      final box = readPage(t.file.readAsStringSync()).node('ba')! as BoxRecord;
+      expect(box.conflicts, hasLength(1), reason: 'the landed version is kept as a conflict');
+      expect(box.conflicts.single.node!.text, contains('new'));
+    });
+
     test('12. a partial pass or the replay of another page keeps the held state', () async {
       final t = await kept();
       final theirs = utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba')));
