@@ -3527,6 +3527,41 @@ void main() {
       t.store.failWrites = null;
     });
 
+    test('28. Discard kept changes refuses when a replay of the page starts while the question is open', () async {
+      final t = await kept(backoff: const Duration(milliseconds: 20));
+      t.store.failWrites = const FileSystemException('denied');
+      await folderBack(t.nb, t.file, t.bytes);
+      await t.nb.createPage();
+      await t.nb.open(t.a);
+      expect(t.nb.trouble.kind, TroubleKind.preview);
+      for (var i = 0; i < 40 && !t.nb.trouble.canDiscardKept; i++) {
+        await t.nb.retrySave();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(t.nb.trouble.canDiscardKept, isTrue);
+      final gate = Completer<void>();
+      var reached = false;
+      t.nb.questioner = (q, title) async {
+        // A replay of the page starts and is held while the question is open.
+        t.nb.syncHook = (point, path) async {
+          if (point == 'recover-reread' && !reached) {
+            reached = true;
+            await gate.future;
+          }
+        };
+        unawaited(t.nb.recoverNowForTest());
+        await until(() => reached, what: 'the replay to start');
+        return true;
+      };
+
+      await expectLater(t.nb.discardKept(), throwsA(isA<NotebookException>()));
+
+      expect(entryFiles(), hasLength(1), reason: 'nothing is deleted under the replay');
+      gate.complete();
+      t.nb.syncHook = null;
+      t.store.failWrites = null;
+    });
+
     test('15. an entry without the ai key replays as before, whatever the codes say', () async {
       final t = await kept();
       final entry = entryFiles().single;

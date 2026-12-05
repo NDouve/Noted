@@ -1656,7 +1656,8 @@ class _Run {
       await _entryFor(id, y1);
       await nb.recoverNowForTest();
       await _until(() => failed, 'the entry to land and its settling to fail');
-      await Future<void>.delayed(const Duration(milliseconds: 50)); // the failing pass unwinds
+      // The failing pass has ended once its failure is recorded for the entry.
+      await _until(() => nb.recoveryProblems.isNotEmpty, 'the failing pass to record its problem');
     } finally {
       nb.syncHook = prev;
     }

@@ -20803,10 +20803,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
     final title = _trouble.title;
     if (!await _ask(UserQuestion.discardKept, title)) return;
+    // A replay may have started while the question was open.
+    if (_isBusy(p.id)) {
+      throw const NotebookException('Noted is still trying to save this page. Try again in a moment.');
+    }
     _busy[p.id] = _busyDiscarding;
     try {
       final problem = _lockProblem(); // without the recovery lock nothing is deleted
       if (problem != null) throw StateError(problem);
+      final deleted = <String>[];
       await rec.transaction((tx) async {
         for (final e in p.entries) {
           // A held AI write keeps its own row (the user deletes it there);
@@ -20814,11 +20819,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
           // after the discard.
           if (_isHeldAi(e)) continue;
           await tx.delete(e);
+          deleted.add(e.gen);
         }
       });
-      for (final e in p.entries) {
-        if (!_isHeldAi(e)) _forgetAi(e.gen);
-      }
+      deleted.forEach(_forgetAi);
     } on Object catch (e) {
       throw NotebookException("Couldn't remove the changes kept for this page: ${e is StateError ? e.message : describeError(e)}", needsAction: true);
     } finally {
