@@ -18838,7 +18838,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (id != null && _trouble.isTrouble && _trouble.pageId == id) {
         for (final p in paths) {
           if (_pathId[_key(p)] == id && !isDataless(p)) {
-            unawaited(retrySave());
+            unawaited(retrySave().catchError((Object e) {
+              // The save keeps its normal retry (the backoff).
+              debugPrint('Retrying the save after a change in an iCloud folder failed: $e');
+            }));
             break;
           }
         }
