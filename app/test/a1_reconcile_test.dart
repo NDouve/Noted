@@ -19,6 +19,7 @@ import 'package:noted_core/src/storage/dataless.dart'
     show debugMarkDataless, debugUnmarkDataless;
 
 import 'support/gate_store.dart';
+import 'support/icloud_world.dart';
 import 'support/notebook_folder.dart';
 import 'support/pending_excuse.dart';
 
@@ -941,6 +942,277 @@ void main() {
       );
       expect(onDisk(r.s.id).node(r.s.x.id), isNull);
       expect(rule(r), contains('its cause is not in force'));
+    });
+  });
+
+  // Run 2026-12-04-03, task 4 (design 2026-12-04-03-t4-copy-first-read): a
+  // conflict copy whose first look ends early (the read throws, or it is not
+  // downloaded) is listed, so the folder check retries it.
+  bool isCopy(String path, String copy) => normPath(path) == normPath(copy);
+
+  group('a copy whose first look ends early keeps a retry', () {
+
+    // One-shot: [fault] is thrown by the read of [copy] (the hook at check-read).
+    void faultRead(String copy, Object Function() fault) {
+      var armed = true;
+      nb.syncHook = (p, path) async {
+        if (armed && p == 'check-read' && isCopy(path, copy)) {
+          armed = false;
+          throw fault();
+        }
+      };
+    }
+
+    Future<void> restartAndEdit(String id) async {
+      await nb.open(id);
+      final typed = nb.current!.createBoxAt(const Bounds(60, 60, 0, 0));
+      await nb.flush();
+      nb.dispose();
+      nb = makeNotebook();
+      await nb.load();
+      await nb.checkFolders();
+      await nb.flush();
+      final page = onDisk(id);
+      expect(page.node(typed.id), isNotNull, reason: 'the edit');
+    }
+
+    test('1. R1, the diagnosis\' reproduction: listed transient, merged by the next folder check', () async {
+      final s = await closedWithCopy();
+      faultRead(s.copy, () => const FileSystemException('read failed'));
+      await nb.checkFile(s.copy);
+      nb.syncHook = null;
+      final p = only();
+      expect(p.kind, PendingKind.transient);
+      expect(p.triggers, contains(RetryOn.folderCheck));
+      expect(nb.unreadable.map((u) => normPath(u.path)), contains(normPath(s.copy)));
+      expect(onDisk(s.id).node(s.x.id), isNull, reason: 'P lacks X');
+      await nb.checkFolders();
+      expectMerged(s);
+      await restartAndEdit(s.id);
+      expect(textOf(onDisk(s.id), s.x.id), s.x.snapshotText, reason: 'X after the restart');
+    });
+
+    test('2. R1 with a busy reason, and R5: listed by kind, retried at the folder check', () async {
+      final s = await closedWithCopy();
+      faultRead(s.copy, () => StorageBusy(StorageBusyReason.versionsPending, [s.copy]));
+      await nb.checkFile(s.copy);
+      nb.syncHook = null;
+      expect(only().kind, PendingKind.versionsPending);
+      await nb.checkFolders();
+      expectMerged(s);
+
+      final t = await closedWithCopy();
+      faultRead(t.copy, () => StateError('a hook broke'));
+      await nb.checkFile(t.copy);
+      nb.syncHook = null;
+      expect(only().kind, PendingKind.transient);
+      expect(only().lastError, 'StateError');
+      await nb.checkFolders();
+      expectMerged(t);
+    });
+
+    test('3. R2 and R3, with no event and no scan in between: listed stillDownloading, merged by the folder check', () async {
+      for (final point in ['check-start', 'check-read']) {
+        final s = await closedWithCopy();
+        var armed = true;
+        nb.syncHook = (p, path) async {
+          if (armed && p == point && isCopy(path, s.copy)) {
+            armed = false;
+            debugMarkDataless(s.copy);
+          }
+        };
+        await nb.checkFile(s.copy);
+        nb.syncHook = null;
+        expect(only().kind, PendingKind.stillDownloading, reason: point);
+        expect(only().triggers, {RetryOn.copyChanged, RetryOn.folderCheck}, reason: point);
+        expect(onDisk(s.id).node(s.x.id), isNull, reason: point);
+        debugUnmarkDataless(s.copy); // no event
+        await nb.checkFolders();
+        expectMerged(s);
+      }
+    });
+
+    test('4. gone and removed: the row drops, nothing is merged, nothing recovered', () async {
+      // The copy deleted before the retry.
+      final s = await closedWithCopy();
+      faultRead(s.copy, () => const FileSystemException('read failed'));
+      await nb.checkFile(s.copy);
+      nb.syncHook = null;
+      expect(only().kind, PendingKind.transient);
+      File(s.copy).deleteSync();
+      await nb.checkFolders();
+      expect(pending(), isEmpty);
+      expect(nb.unreadable.where((u) => u.path.contains(s.id)), isEmpty);
+      expect(onDisk(s.id).node(s.x.id), isNull);
+
+      // A standalone folder removed from disk: one folder check.
+      final extra = await Directory('${root.path}${sep}extra').create();
+      await nb.addStandaloneFolder(extra.path);
+      final c1 = '${extra.path}${sep}zz-NOTED-MCP-0123456789abcdef.canvas';
+      File(c1).writeAsStringSync('{}');
+      faultRead(c1, () => const FileSystemException('read failed'));
+      await nb.checkFile(c1);
+      nb.syncHook = null;
+      expect(only().kind, PendingKind.transient);
+      await extra.delete(recursive: true);
+      await nb.checkFolders();
+      expect(pending(), isEmpty);
+      expect(nb.unreadable.where((u) => u.path.contains('zz-NOTED')), isEmpty);
+
+      // A binder folder removed from disk: `_binderGone` keeps the binder's
+      // rows (it is "on another device"), so the row stays, idle, until the
+      // folder is back or the binder is removed; nothing is merged or recovered.
+      final work = await Directory('${root.path}${sep}work').create();
+      final b = await nb.addBinder(work.path);
+      final c2 = '${b.path}${sep}zz-NOTED-MCP-0123456789abcdef.canvas';
+      File(c2).writeAsStringSync('{}');
+      faultRead(c2, () => const FileSystemException('read failed'));
+      await nb.checkFile(c2);
+      nb.syncHook = null;
+      expect(only().kind, PendingKind.transient);
+      await work.delete(recursive: true);
+      await nb.checkFolders();
+      await nb.checkFolders();
+      expect(only().kind, PendingKind.transient);
+      await Directory(work.path).create();
+      await nb.checkFolders();
+      await nb.checkFolders();
+      expect(pending(), isEmpty, reason: 'the folder is back: the copy is gone, the row drops');
+      expect(Directory(rec.path).existsSync() ? Directory(rec.path).listSync() : const [], isEmpty, reason: 'no recovery entry');
+    });
+
+    test('5. no owner replaced, no page delisted', () async {
+      Future<void> hitByR1AndR2(String id, String file, String why) async {
+        expect(nb.tree[id], isNotNull, reason: why);
+        faultRead(file, () => const FileSystemException('read failed'));
+        await nb.checkFile(file);
+        nb.syncHook = null;
+        expect(nb.tree[id], isNotNull, reason: '$why, R1: the page stays');
+        expect(pending(), isEmpty, reason: '$why, R1');
+        expect(nb.unreadable.where((u) => u.path.contains(id)), isEmpty, reason: '$why, R1');
+        var armed = true;
+        nb.syncHook = (p, path) async {
+          if (armed && p == 'check-start' && isCopy(path, file)) {
+            armed = false;
+            debugMarkDataless(file);
+          }
+        };
+        await nb.checkFile(file);
+        nb.syncHook = null;
+        debugUnmarkDataless(file);
+        expect(nb.tree[id], isNotNull, reason: '$why, R2: the page stays');
+        expect(pending(), isEmpty, reason: '$why, R2');
+        expect(nb.unreadable.where((u) => u.path.contains(id)), isEmpty, reason: '$why, R2');
+      }
+
+      // (a) the copy became the page's file because its original is gone.
+      final s = await closedWithCopy();
+      File(pathOf(s.id)).deleteSync();
+      await nb.checkFile(pathOf(s.id));
+      await nb.checkFile(s.copy);
+      await hitByR1AndR2(s.id, s.copy, 'promoted');
+
+      // (b) a copy-named file the user chose for the page (<id> 2.canvas).
+      final id = nb.currentId!;
+      await nb.createPage();
+      await nb.flush();
+      final text = File(pathOf(id)).readAsStringSync();
+      final chosen = '${dir.path}$sep$id 2.canvas';
+      final dupe = '${dir.path}${sep}dupe.canvas';
+      File(pathOf(id)).renameSync(dupe);
+      await nb.checkFile(pathOf(id));
+      await nb.checkFile(dupe);
+      File(chosen).writeAsStringSync(text);
+      await nb.checkFile(chosen);
+      await nb.adoptUnlistedPageFile(chosen, id);
+      await hitByR1AndR2(id, chosen, 'chosen');
+    });
+
+    test('5b. an existing row is not replaced: a copy of a page that is not downloaded, and a row of this change', () async {
+      String? reasonOf(String path) => nb.unreadable.where((u) => normPath(u.path) == normPath(path)).map((u) => u.reason).firstOrNull;
+      // A row this change made (transient) is not replaced by a later R2.
+      final t = await closedWithCopy();
+      faultRead(t.copy, () => const FileSystemException('read failed'));
+      await nb.checkFile(t.copy);
+      var armed = true;
+      nb.syncHook = (p, path) async {
+        if (armed && p == 'check-start' && isCopy(path, t.copy)) {
+          armed = false;
+          debugMarkDataless(t.copy);
+        }
+      };
+      final seq = only().attemptSeq;
+      await nb.checkFile(t.copy);
+      nb.syncHook = null;
+      debugUnmarkDataless(t.copy);
+      expect(only().kind, PendingKind.transient);
+      expect(only().attemptSeq, seq, reason: 'not replaced');
+      await nb.checkFolders();
+      expectMerged(t);
+
+      final s = await closedWithCopy();
+      debugMarkDataless(pathOf(s.id));
+      await nb.checkFile(s.copy);
+      expect(only().kind, PendingKind.dataless);
+      final before = reasonOf(s.copy);
+      faultRead(s.copy, () => const FileSystemException('read failed'));
+      await nb.checkFile(s.copy);
+      nb.syncHook = null;
+      expect(only().kind, PendingKind.dataless, reason: 'the typed state is unchanged');
+      expect(reasonOf(s.copy), before);
+      debugUnmarkDataless(pathOf(s.id));
+    });
+  });
+
+  group('a copy listed in a locked root', () {
+    late IcloudWorld w;
+    setUp(() async {
+      w = IcloudWorld();
+      await w.init();
+    });
+    tearDown(() => w.dispose());
+
+    test('6. kept while the root is locked, merged once the self-test passes (no event for the copy)', () async {
+      final f = await w.picked();
+      final home = await Directory(w.path('home')).create();
+      final hnb = w.notebook(f, pages: home);
+      await hnb.load();
+      final extra = await Directory(w.path('extra')).create();
+      final store = PageStore(extra);
+      final base = NotedPage.create(PageMeta.create(id: 'q1', title: 'Q', order: 5));
+      await store.saveNew(base);
+      await hnb.addStandaloneFolder(extra.path);
+      expect((hnb.tree['q1'] != null), isTrue);
+      final codec = modules.codecs.codecFor('noted.note')!;
+      final x = commitBox(createBox(codec, const Bounds(300, 300, 200, 40)), codec, codec.decode(doc('only in the copy'), 1));
+      final copy = '${extra.path}${sep}q1-NOTED-MCP-0123456789abcdef.canvas';
+      File(copy).writeAsStringSync(writePage(base.insertNode(x)));
+      f.onRootWritable!(w.drive.path, false); // the self-test has not passed
+      var armed = true;
+      hnb.syncHook = (p, path) async {
+        if (armed && p == 'check-start' && isCopy(path, copy)) {
+          armed = false;
+          debugMarkDataless(copy);
+        }
+      };
+      await hnb.checkFile(copy);
+      hnb.syncHook = null;
+      debugUnmarkDataless(copy); // materialised, no event
+      expect(hnb.pendingReconcileForTest.single.kind, PendingKind.stillDownloading);
+      await hnb.checkFolders();
+      await hnb.checkFolders();
+      expect(hnb.pendingReconcileForTest.single.kind, PendingKind.stillDownloading, reason: 'kept while locked');
+      expect(File(copy).existsSync(), isTrue);
+      expect(readPage(File(store.pathFor('q1')).readAsStringSync()).node(x.id), isNull);
+      f.onRootWritable!(w.drive.path, true); // the self-test passes
+      await waitFor(() {
+        try {
+          return readPage(File(store.pathFor('q1')).readAsStringSync()).node(x.id) != null;
+        } on FileSystemException {
+          return false; // mid-replace
+        }
+      }, what: 'the copy to merge');
+      await waitFor(() => hnb.pendingReconcileForTest.isEmpty && !File(copy).existsSync(), what: 'the copy to retire');
     });
   });
 }
