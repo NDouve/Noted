@@ -427,6 +427,129 @@ void main() {
     expect(recFiles(), isEmpty);
   });
 
+  group('R-1 an old pair whose page is published as an entry with no base', () {
+    // The name an entry's two files had before the single-file layout.
+    String legacyName(String folder, String id) {
+      var h = 0xcbf29ce484222325;
+      for (final u in utf8.encode('${folder.replaceAll(r'\', '/').toLowerCase()}|$id')) {
+        h = ((h ^ u) * 0x100000001b3) & 0x7fffffffffffffff;
+      }
+      return '$id-${h.toRadixString(16)}';
+    }
+
+    // A page of `pages` with two boxes, saved; returns its id and file text.
+    Future<(String, String)> twoBoxes() async {
+      final nb = make();
+      await nb.load();
+      final x = await nb.createPage(folderPath: pages.path);
+      await nb.flush();
+      await nb.open(x);
+      nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+      nb.current!.createBoxAt(const Bounds(240, 40, 0, 0));
+      await nb.flush();
+      final text = pageFile(pages, x).readAsStringSync();
+      quit(nb);
+      return (x, text);
+    }
+
+    BoxRecord edited(BoxRecord b, String tag) => b.withContent(
+      data: RawJson.encode({'tag': tag}),
+      dataVersion: b.dataVersion,
+      snapshotText: tag,
+      newRev: 'r-$tag',
+    );
+
+    Future<void> blockCompare(String p) async {
+      if (p == 'legacy-compare') throw const FileSystemException('held');
+    }
+
+    // An old two-file entry: [canvas] beside the metadata of [id] (with [base]).
+    void legacyPair(String id, NotedPage canvas, String? base) {
+      rec.createSync(recursive: true);
+      final stem = legacyName(pages.path, id);
+      File('${rec.path}/$stem.canvas').writeAsStringSync(writePage(canvas));
+      File('${rec.path}/$stem.json').writeAsStringSync(
+        jsonEncode({'format': 1, 'folder': pages.path, 'pageId': id, 'time': DateTime.now().toUtc().toIso8601String(), 'base': base}),
+      );
+    }
+
+    test('the pair adds a box, which lands once: after deleting it, a restart does not bring it back (a .canvas that can never be removed)', () async {
+      final (x, baseText) = await twoBoxes();
+      final base = readPage(baseText);
+      final added = base.nodes.first as BoxRecord;
+      // The pair's page holds the first box only; its base lacks it.
+      final without = base.removeNode(added.id);
+      pageFile(pages, x).writeAsStringSync(writePage(without));
+      legacyPair(x, base, writePage(without));
+      final first = make();
+      first.recoveryStoreForTest!.hook = blockCompare;
+      await first.load();
+      await first.recoverNowForTest();
+      expect(readPage(pageFile(pages, x).readAsStringSync()).node(added.id), isNotNull, reason: 'the added box landed');
+      quit(first);
+      // The user deletes it.
+      pageFile(pages, x).writeAsStringSync(writePage(without));
+      final again = make();
+      again.recoveryStoreForTest!.hook = blockCompare;
+      await again.load();
+      await again.recoverNowForTest();
+      expect(readPage(pageFile(pages, x).readAsStringSync()).node(added.id), isNull, reason: 'the deleted box stays deleted');
+      expect(File('${rec.path}/${legacyName(pages.path, x)}.canvas').existsSync(), isTrue);
+    });
+
+    test('an entry with no base replays as a conflict copy: the page keeps its other box, the version conflict is recorded, the entry is retired', () async {
+      final (x, baseText) = await twoBoxes();
+      final base = readPage(baseText);
+      final bx = base.nodes.first as BoxRecord;
+      final by = base.nodes.last as BoxRecord;
+      pageFile(pages, x).writeAsStringSync(writePage(base.replaceNode(edited(bx, 'theirs')))); // the page edited the same box
+      final entryPage = base.removeNode(by.id).replaceNode(edited(bx, 'mine'));
+      await RecoveryStore(rec).write(folder: pages.path, page: entryPage, baseText: null, time: DateTime.now());
+      final nb = make();
+      await nb.load();
+      await nb.recoverNowForTest();
+      final p = readPage(pageFile(pages, x).readAsStringSync());
+      expect(p.node(by.id), isNotNull, reason: 'the box only the page holds is kept');
+      expect((p.node(bx.id)! as BoxRecord).conflicts, isNotEmpty, reason: 'the differing version is recorded');
+      expect(recFiles().where((f) => f.endsWith('.entry')), isEmpty, reason: 'retired');
+    });
+
+    test('with a legacy .canvas holding the entry\'s text, the replayed entry is retired as done, not deleted', () async {
+      final (x, baseText) = await twoBoxes();
+      final base = readPage(baseText);
+      final bx = base.nodes.first as BoxRecord;
+      pageFile(pages, x).writeAsStringSync(writePage(base.replaceNode(edited(bx, 'theirs'))));
+      final entryPage = base.removeNode((base.nodes.last as BoxRecord).id).replaceNode(edited(bx, 'mine'));
+      await RecoveryStore(rec).write(folder: pages.path, page: entryPage, baseText: null, time: DateTime.now());
+      File('${rec.path}/orphan-1.canvas').writeAsStringSync(writePage(entryPage));
+      final nb = make();
+      nb.recoveryStoreForTest!.hook = blockCompare;
+      await nb.load();
+      await nb.recoverNowForTest();
+      expect((readPage(pageFile(pages, x).readAsStringSync()).node(bx.id)! as BoxRecord).conflicts, isNotEmpty);
+      final entries = recFiles().where((f) => f.endsWith('.entry')).toList();
+      expect(entries, hasLength(1), reason: 'kept: a .canvas holds its text');
+      expect(File(entries.single).readAsStringSync(), contains('"done":true'));
+      expect((await nb.pendingRecovery()).entries, isEmpty, reason: 'landed, never offered or merged again');
+    });
+
+    test('a closed page\'s save to recovery is kept, not refused, while a base-less entry of it is listed', () async {
+      final (x, baseText) = await twoBoxes();
+      final base = readPage(baseText);
+      final bx = base.nodes.first as BoxRecord;
+      pageFile(pages, x).writeAsStringSync(writePage(base.replaceNode(edited(bx, 'theirs'))));
+      final entryPage = base.removeNode((base.nodes.last as BoxRecord).id).replaceNode(edited(bx, 'mine'));
+      await RecoveryStore(rec).write(folder: pages.path, page: entryPage, baseText: null, time: DateTime.now());
+      final nb = make();
+      await nb.load();
+      await nb.refreshRecoveryIndexForTest();
+      final mine = base.withMeta(base.meta.withTitle('Kept'));
+      final outcome = await nb.keepClosedForTest(mine, base, pages.path);
+      expect(outcome.kind, KeepKind.kept, reason: outcome.why);
+      expect(x, isNotEmpty);
+    });
+  });
+
   test('a change made elsewhere while away: both are kept', () async {
     final (nb, x, _) = await pendingEdit();
     await vanish(nb);
