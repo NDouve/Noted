@@ -390,6 +390,10 @@ enum UserQuestion {
   /// delete it too.
   deleteHeldAiWrite,
 
+  /// Deleting a page that has waiting edits and an AI write held back. True:
+  /// delete both.
+  deleteKeptAndHeldAiWrite,
+
   /// Deleting an AI write held back, from its row under "Can't open". True:
   /// delete.
   discardHeldAiWrite,

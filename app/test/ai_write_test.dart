@@ -2922,6 +2922,45 @@ void main() {
         expect(now['folder'], isNot(h.before['folder']));
         expect(reasons(nb), ['withdrawn']);
       });
+      // Held by a refusal replay recorded (the box is gone), not by the code.
+      Future<({Notebook nb, String a, Directory binder, Map<String, dynamic> before, List<int> bytes})> heldByReplay() async {
+        final t = await kept();
+        final theirs = utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba')));
+        await folderBack(t.nb, t.file, theirs);
+        await t.nb.recoverNowForTest();
+        expect(reasons(t.nb), ['box deleted']);
+        final before = jsonDecode(entryFiles().single.readAsStringSync()) as Map<String, dynamic>;
+        return (nb: t.nb, a: t.a, binder: folder, before: before, bytes: theirs);
+      }
+
+      test('_rekeyBegin carries the recorded refusal to the new generation', () async {
+        final h = await heldByReplay();
+        final b = await h.nb.addBinder(h.binder.path);
+
+        await h.nb.moveToLocation(h.a, binderPath: b.path);
+
+        expect(entryFiles(), hasLength(1));
+        expect(reasons(h.nb), ['box deleted']);
+      });
+
+      test('_twoKeys carries the recorded refusal (and an approval) to the copy', () async {
+        final h = await heldByReplay();
+        final b = await h.nb.addBinder(h.binder.path);
+        final aiFile = entryFiles().single;
+        final base = readPage(utf8.decode(h.bytes));
+        final out = await h.nb.keepClosedForTest(base.withMeta(base.meta.withTitle('mine')), base, h.binder.path);
+        expect(out.kind, KeepKind.kept, reason: out.why);
+        await h.nb.moveToLocation(h.a, binderPath: b.path);
+        expect(aiFile.existsSync(), isTrue, reason: 'the AI entry waits in place');
+
+        await h.nb.recoverNowForTest();
+        await h.nb.recoverNowForTest();
+
+        final left = entryFiles();
+        expect(left, hasLength(1));
+        expect(jsonDecode(left.single.readAsStringSync())['folder'], isNot(h.before['folder']));
+        expect(reasons(h.nb), ['box deleted']);
+      });
     });
 
     group('11. Add to the page and Delete', () {
@@ -2983,6 +3022,27 @@ void main() {
         t.store.failWrites = null;
         await t.nb.recoverNowForTest();
         expect(t.nb.heldAiWrites, hasLength(1), reason: 'the entry stays held');
+      });
+
+      test('Delete refuses while the page is busy, and holds it while the entry is deleted', () async {
+        final t = await kept();
+        await service.revoke(t.codeId);
+        await folderBack(t.nb, t.file, t.bytes);
+        final h = t.nb.heldAiWrites.single;
+        var asked = 0;
+        t.nb.questioner = (q, title) async {
+          asked++;
+          return true;
+        };
+        t.nb.setBusyForTest(t.a, true);
+        await expectLater(t.nb.deleteHeldAiWrite(h.gen), throwsA(isA<NotebookException>()));
+        expect(asked, 0, reason: 'nothing is asked while the page is busy');
+        expect(entryFiles(), hasLength(1));
+        t.nb.setBusyForTest(t.a, false);
+
+        expect(await t.nb.deleteHeldAiWrite(h.gen), isTrue);
+        expect(entryFiles(), isEmpty);
+        expect(t.nb.stuckStateForTest(t.a), isNot(contains('discarding')), reason: 'the hold is released');
       });
 
       test('Add to the page does not recreate a page file that is gone', () async {
@@ -3085,6 +3145,41 @@ void main() {
       expect(t.nb.heldAiWrites, isEmpty);
     });
 
+    test('13b. deleting a page with waiting edits and a held entry asks one question that names both', () async {
+      final t = await kept();
+      await service.revoke(t.codeId);
+      await folderBack(t.nb, t.file, t.bytes);
+      final base = readPage(utf8.decode(t.bytes));
+      final out = await t.nb.keepClosedForTest(base.withMeta(base.meta.withTitle('mine')), base, pages.path);
+      expect(out.kind, KeepKind.kept, reason: out.why);
+      final asked = <UserQuestion>[];
+      t.nb.questioner = (q, title) async {
+        asked.add(q);
+        return false;
+      };
+
+      await expectLater(t.nb.delete(t.a), throwsA(isA<Object>()));
+
+      expect(asked, [UserQuestion.deleteKeptAndHeldAiWrite]);
+      expect(t.file.existsSync(), isTrue);
+    });
+
+    test('13c. deleting a page whose AI entry is pending (not held) asks the kept-changes question', () async {
+      final t = await kept();
+      await folderBack(t.nb, t.file, t.bytes);
+      final asked = <UserQuestion>[];
+      t.nb.questioner = (q, title) async {
+        asked.add(q);
+        return false;
+      };
+
+      await expectLater(t.nb.delete(t.a), throwsA(isA<Object>()));
+
+      expect(t.nb.heldAiWrites, isEmpty);
+      expect(asked, [UserQuestion.deleteKept]);
+      expect(entryFiles(), hasLength(1));
+    });
+
     group('14. a restart gives the same answer', () {
       test('a held entry (code): the same row, page bytes and editability', () async {
         final t = await kept();
@@ -3159,10 +3254,7 @@ void main() {
       final h = t.nb.heldAiWrites.single;
 
       expect(find.text('AI write held: "${h.title}"'), findsOneWidget);
-      expect(
-        find.byTooltip('An AI write held after its code was withdrawn (withdrawn). Add it to the page, or delete it.'),
-        findsOneWidget,
-      );
+      expect(find.byTooltip('Held because its code was withdrawn. Add it to the page, or delete it.'), findsOneWidget);
       expect(find.text('Add to the page'), findsOneWidget);
       expect(find.byKey(ValueKey('held-ai-write-add-${h.gen}')), findsOneWidget);
 
@@ -3172,6 +3264,45 @@ void main() {
       expect(asked, [UserQuestion.discardHeldAiWrite], reason: 'Delete asks first');
       expect(entryFiles(), hasLength(1), reason: 'not confirmed: nothing is deleted');
       await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('16b. a row held for a reason the code is not behind has no Add button; each reason has its sentence', (tester) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      late ({Notebook nb, String a, String code, String codeId, List<int> bytes, File file, _SyncingStore store}) t;
+      await tester.runAsync(() async {
+        t = await kept();
+        final theirs = utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba')));
+        await folderBack(t.nb, t.file, theirs);
+        await t.nb.recoverNowForTest();
+      });
+      await tester.pumpWidget(MaterialApp(home: Home(notebook: t.nb)));
+      await tester.pump();
+      final h = t.nb.heldAiWrites.single;
+
+      expect(h.reason, 'box deleted');
+      expect(find.byTooltip('Held because its box was deleted. Add it to the page, or delete it.'), findsOneWidget);
+      expect(find.byKey(ValueKey('held-ai-write-add-${h.gen}')), findsNothing);
+      expect(find.byKey(ValueKey('held-ai-write-delete-${h.gen}')), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    test('16c. the sentence and the Add button follow the reason', () {
+      HeldAiWrite of(String r) => HeldAiWrite(gen: 'g', pageId: 'p', title: 't', reason: r);
+      const sentences = {
+        'withdrawn': ('Held because its code was withdrawn. Add it to the page, or delete it.', true),
+        'expired': ('Held because its code expired. Add it to the page, or delete it.', true),
+        'not permitted': ('Held because its box no longer allows this change. Add it to the page, or delete it.', true),
+        'box deleted': ('Held because its box was deleted. Add it to the page, or delete it.', false),
+        'type not allowed': ("Held because its box can't be written on this page now. Add it to the page, or delete it.", false),
+        'box changed': ('Held because its box has a sync conflict. Add it to the page, or delete it.', false),
+        'the page was deleted or moved': ('Held because its page was deleted or moved. Delete it.', false),
+      };
+      sentences.forEach((reason, want) {
+        expect(of(reason).tooltip, want.$1, reason: reason);
+        expect(of(reason).canAdd, want.$2, reason: reason);
+      });
     });
 
     test('15. an entry without the ai key replays as before, whatever the codes say', () async {

@@ -228,6 +228,12 @@ Future<bool> showTroubleQuestion(
       'This page has changes that couldn\'t be saved. Delete them too?',
       'Delete them too',
     ),
+    UserQuestion.deleteKeptAndHeldAiWrite => (
+      'Delete this page?',
+      'This page has changes that couldn\'t be saved, and the AI write held back for "$title" '
+          'will be deleted with it.',
+      'Delete them too',
+    ),
     UserQuestion.discardKept => (
       'Discard kept changes?',
       'The changes kept for "$title" can\'t be saved to the page. Discarding them can\'t be undone.',
@@ -261,8 +267,8 @@ Future<bool> showTroubleQuestion(
     ),
     UserQuestion.deleteHeldAiWrite => (
       'Delete this page?',
-      'An AI write held back for "$title" is kept with it. Delete it too?',
-      'Delete it too',
+      'The AI write held back for "$title" will be deleted with it.',
+      'Delete page',
     ),
     UserQuestion.discardHeldAiWrite => (
       'Delete this AI write?',

@@ -551,7 +551,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   // to the page by the user, or deleted after asking.
   Widget _heldAiRow(BuildContext context, HeldAiWrite h) {
     return Tooltip(
-      message: 'An AI write held after its code was withdrawn (${h.reason}). Add it to the page, or delete it.',
+      message: h.tooltip,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -571,11 +571,12 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
             alignment: Alignment.centerRight,
             child: Wrap(
               children: [
-                TextButton(
-                  key: ValueKey('held-ai-write-add-${h.gen}'),
-                  onPressed: () => _guard(() => _nb.addHeldAiWrite(h.gen)),
-                  child: const Text('Add to the page'),
-                ),
+                if (h.canAdd)
+                  TextButton(
+                    key: ValueKey('held-ai-write-add-${h.gen}'),
+                    onPressed: () => _guard(() => _nb.addHeldAiWrite(h.gen)),
+                    child: const Text('Add to the page'),
+                  ),
                 TextButton(
                   key: ValueKey('held-ai-write-delete-${h.gen}'),
                   onPressed: () => _guard(() async {

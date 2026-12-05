@@ -327,6 +327,24 @@ class HeldAiWrite {
   /// `box deleted`, `type not allowed`, `box changed`, `the page was deleted or
   /// moved`).
   final String reason;
+
+  /// Whether "Add to the page" is offered: only when the code is what refused.
+  bool get canAdd => reason == 'withdrawn' || reason == 'expired' || reason == 'not permitted';
+
+  /// The sidebar's explanation, ending with what can be done.
+  String get tooltip {
+    final because = switch (reason) {
+      'withdrawn' => 'its code was withdrawn',
+      'expired' => 'its code expired',
+      'not permitted' => 'its box no longer allows this change',
+      'box deleted' => 'its box was deleted',
+      'type not allowed' => "its box can't be written on this page now",
+      'box changed' => 'its box has a sync conflict',
+      _ => 'its page was deleted or moved',
+    };
+    final what = reason == 'the page was deleted or moved' ? 'Delete it.' : 'Add it to the page, or delete it.';
+    return 'Held because $because. $what';
+  }
 }
 
 // The kept files landed, but others stay in the kept folder.
@@ -1996,7 +2014,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   static String _aiTargetWhy(AiLinkCode c) => switch (c) {
     AiLinkCode.noBox => 'box deleted',
     AiLinkCode.conflict => 'box changed',
-    _ => 'type not allowed',
+    AiLinkCode.notWritable => 'type not allowed',
+    _ => _aiCodeWhy(c),
   };
 
   static String _aiCodeWhy(AiLinkCode c) => switch (c) {
@@ -2087,6 +2106,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
   }
 
+  // A re-keyed entry keeps what is known of it: the refusal replay recorded and
+  // the user's approval.
+  void _carryAi(String from, String to) {
+    final held = _aiHeld[from];
+    if (held != null) _aiHeld[to] = held;
+    if (_aiApproved.contains(from)) _aiApproved.add(to);
+  }
+
   // The AI state of [gen] goes with its entry.
   void _forgetAi(String gen) {
     _aiHeld.remove(gen);
@@ -2156,13 +2183,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final rec = _recovery;
     final e = rec?.indexEntries.where((x) => x.gen == gen && x.ai != null).firstOrNull;
     if (rec == null || e == null) return false;
+    const busyText = 'Noted is still working on this page. Try again in a moment.';
+    if (_isBusy(e.pageId)) throw const NotebookException(busyText);
     if (!await _ask(UserQuestion.discardHeldAiWrite, _titleOrUntitled(_metas[e.pageId]?.title ?? e.page.meta.title))) return false;
-    final problem = _lockProblem();
-    if (problem != null) throw NotebookException("Couldn't delete the held AI write: $problem");
+    // Checked again after the question; the page is held while the entry goes.
+    if (_isBusy(e.pageId)) throw const NotebookException(busyText);
+    _busy[e.pageId] = _busyDiscarding;
     try {
-      await rec.transaction((tx) => tx.delete(e));
-    } on Object catch (ex) {
-      throw NotebookException("Couldn't delete the held AI write: ${describeError(ex)}", needsAction: true);
+      final problem = _lockProblem();
+      if (problem != null) throw NotebookException("Couldn't delete the held AI write: $problem");
+      try {
+        await rec.transaction((tx) => tx.delete(e));
+      } on Object catch (ex) {
+        throw NotebookException("Couldn't delete the held AI write: ${describeError(ex)}", needsAction: true);
+      }
+    } finally {
+      _free(e.pageId, _busyDiscarding);
     }
     _forgetAi(gen);
     _replayProblems.remove(_entryKey(e));
@@ -5274,7 +5310,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (kept || troubled) {
         final title = _titleOrUntitled(pageTitleOf(ids.first) ?? '');
         asked = true;
-        if (!await _ask(UserQuestion.deleteKept, title)) throw const LeaveCancelled();
+        if (!await _ask(_deleteKeptQuestion(ids), title)) throw const LeaveCancelled();
         refuseIfHeld(); // a put-back or another hold started while the question was open
         if (troubled && _preview == null) {
           // The user chose to delete the changes with the page: the session
@@ -5288,6 +5324,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       if (why == 'deleting') _beginHold(p, loc);
     }
     return asked;
+  }
+
+  // The question for deleting pages whose edits wait: it also names a held AI
+  // write of those pages.
+  UserQuestion _deleteKeptQuestion(List<String> ids) {
+    final rec = _recovery;
+    final held = rec != null && ids.any((p) => rec.entriesOfPage(p).any((e) => _isHeldAi(e)));
+    return held ? UserQuestion.deleteKeptAndHeldAiWrite : UserQuestion.deleteKept;
   }
 
   Future<DeletedPages> _deleteGuarded(
@@ -5304,7 +5348,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // user was asked about: ask now, so they are not deleted unseen.
     final rec = _recovery;
     if (!asked && rec != null && ids.any((p) => rec.entriesOfPage(p).any((e) => _waitingEntry(rec, e)))) {
-      if (!await _ask(UserQuestion.deleteKept, _titleOrUntitled(pageTitleOf(ids.first) ?? ''))) {
+      if (!await _ask(_deleteKeptQuestion(ids), _titleOrUntitled(pageTitleOf(ids.first) ?? ''))) {
         throw const LeaveCancelled();
       }
     } else if (!asked && rec != null && ids.any((p) => rec.entriesOfPage(p).any((e) => _isHeldAi(e)))) {
@@ -5860,6 +5904,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
               if (cleared) _clearedMarks.add(w.gen); // a mark that was cleared is not carried back
               return w;
             });
+            _carryAi(e.gen, fresh.gen);
             mine.add(_Rekey(p, e, fresh.gen, false));
           }
         }
@@ -13947,6 +13992,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         }
         _adoptMarks([for (final x in rec.indexEntries) if (x.gen == kept.gen) x]);
       }
+      _carryAi(e.gen, kept.gen);
       await _deleteEntry(rec, e);
       return true;
     }
@@ -13988,7 +14034,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
         debugPrint('Writing the marked re-keyed copy failed: $ex');
         return false;
       }
-      if (_aiApproved.contains(e.gen)) _aiApproved.add(copy.gen);
+      _carryAi(e.gen, copy.gen);
       _adoptMarks([for (final x in rec.indexEntries) if (x.gen == copy.gen) x]);
       final inMemory = _landedText[e.gen];
       if (inMemory != null) {
