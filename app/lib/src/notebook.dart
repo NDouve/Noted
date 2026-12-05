@@ -20058,22 +20058,30 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (pending.isEmpty) {
       _reopening = true;
       try {
-        // What the preview shows is what landed: kept if the file can't be read yet.
+        // What the preview shows is what landed. If the reopen below can't read the
+        // file, the page is put back from the text the landing published (when
+        // it is known), else from what the preview shows.
         final shown = _current?.page;
+        final published = _known[_key(_storeOf(p.loc).pathFor(p.id))];
         _disposeCurrent();
         try {
           await _openFresh(p.id);
         } on StorageBusy catch (e) {
-          if (e.reason != StorageBusyReason.dataless || shown == null) rethrow;
-          // The file is not downloaded: as for any open page whose file is not
-          // downloaded (0194), the page stays, read-only while it downloads, and
-          // the change that brings the file refreshes it.
-          debugPrint('Page ${p.id} is not downloaded yet: it stays read-only until it is.');
+          if (shown == null) rethrow;
+          // The file can't be read now. As for any open page in that case (0194),
+          // the page stays, read-only, and the folder check or the change that
+          // brings the file looks at it again.
+          final dataless = e.reason == StorageBusyReason.dataless;
+          debugPrint('Page ${p.id} is busy (${e.reason.name}): it stays read-only until its file can be read.');
           final st = _storeOf(p.loc);
-          _installEditable(p.id, p.loc, st, writePage(shown), shown);
-          await _blockOpen(p.loc, _key(st.pathFor(p.id)), _downloadingWhy, p.id);
+          final path = st.pathFor(p.id);
+          final back = (published == null ? null : _tryRead(published)) ?? shown;
+          _installEditable(p.id, p.loc, st, back == shown ? writePage(shown) : published!, back);
+          await _blockOpen(p.loc, _key(path), dataless ? _downloadingWhy : "it couldn't be read", p.id);
           final ask = askDownload;
-          if (ask != null) askSafely(st.pathFor(p.id), ask);
+          if (dataless && ask != null) askSafely(path, ask);
+          // A change may have passed while no page was open.
+          if (!dataless || !isDataless(path)) await _recheckBlocked();
         } on PageFormatException catch (e) {
           // Nothing is kept for the page any more and its file can't be read:
           // it is listed as a page that can't be opened; another page is shown.
@@ -20109,13 +20117,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   Future<void> retryPreview() async {
     final p = _preview;
     if (p == null || _isBusy(p.id)) return;
-    _busy[p.id] = _busyReplaying;
     try {
-      await _replayPage(p.id);
-    } finally {
-      _free(p.id, _busyReplaying);
-    }
-    try {
+      _busy[p.id] = _busyReplaying;
+      try {
+        await _replayPage(p.id);
+      } finally {
+        _free(p.id, _busyReplaying);
+      }
       await _refreshPreview();
     } finally {
       _backoff.schedule();
