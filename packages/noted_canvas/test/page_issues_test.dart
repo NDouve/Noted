@@ -13,9 +13,9 @@ import 'package:noted_core/noted_core.dart';
 int _decodes = 0;
 
 class _Codec extends BoxCodec<String> {
-  const _Codec();
+  const _Codec([this.typeId = 'test.text']);
   @override
-  String get typeId => 'test.text';
+  final String typeId;
   @override
   int get dataVersion => 1;
   @override
@@ -38,9 +38,10 @@ class _Codec extends BoxCodec<String> {
 }
 
 class _Module extends BoxModule<String> {
-  const _Module();
+  const _Module([this.typeId = 'test.text']);
+  final String typeId;
   @override
-  BoxCodec<String> get codec => const _Codec();
+  BoxCodec<String> get codec => _Codec(typeId);
   @override
   Widget buildEditor(BuildContext context, BoxContext<String> box) => Text(box.data);
   @override
@@ -729,8 +730,7 @@ void main() {
         ).withConflicts((c.page.node('a')! as BoxRecord).conflicts);
         c.applyExternal(c.page.replaceNode(edited));
         await t.pumpAndSettle();
-        await t.tap(key('conflict-use-ai'));
-        await t.pumpAndSettle();
+        // Dropped on the rebuild, before anything can be tapped.
         expectUntouched(c, edited);
       });
 
@@ -749,6 +749,73 @@ void main() {
         await t.tap(key('conflict-use-ai'));
         await t.pumpAndSettle();
         expectUntouched(c, edited);
+      });
+
+      // The box as proposed on, but with [snapshot] and [type] changed and
+      // everything else (rev, payload, data version, record) kept.
+      BoxRecord sameButFor(CanvasController c, {String snapshot = 'mine', String type = 'test.text'}) => BoxRecord.create(
+        id: 'a',
+        typeId: type,
+        dataVersion: 1,
+        bounds: const Bounds(100, 100, 200, 60),
+        data: RawJson.encode('mine'),
+        snapshotText: snapshot,
+        rev: 'r-a-mine',
+      ).withConflicts((c.page.node('a')! as BoxRecord).conflicts);
+
+      testWidgets('only the snapshot text changed: refused, bytes unchanged', (t) async {
+        final c = await proposed(t);
+        final changedSnapshot = sameButFor(c, snapshot: 'mine, snapshot differs');
+        c.applyExternal(c.page.replaceNode(changedSnapshot));
+        await t.tap(key('conflict-use-ai'));
+        await t.pumpAndSettle();
+        expectUntouched(c, changedSnapshot);
+      });
+
+      testWidgets('the box type changed, everything else kept: refused without a type error', (t) async {
+        modules.register(const _Module('test.other'));
+        final c = await proposed(t);
+        final retyped = sameButFor(c, type: 'test.other');
+        c.applyExternal(c.page.replaceNode(retyped));
+        await t.tap(key('conflict-use-ai'));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        expectUntouched(c, retyped);
+        expect((c.page.node('a')! as BoxRecord).typeId, 'test.other');
+      });
+
+      testWidgets('a proposal on show is dropped, with the changed text, when the box changes under the same issue', (t) async {
+        final c = await proposed(t);
+        c.applyExternal(c.page.replaceNode(sameButFor(c, snapshot: 'mine, snapshot differs')));
+        await t.pumpAndSettle();
+        expect(key('conflict-use-ai'), findsNothing);
+        expect(find.text(changed), findsOneWidget);
+      });
+
+      testWidgets('the recorded version left the box: the stale proposal is refused with the changed text', (t) async {
+        final c = await proposed(t);
+        final box = c.page.node('a')! as BoxRecord;
+        final other = BoxConflict.other(node: _box('a', 'third').toRaw(), at: 9, device: 'Phone');
+        final replaced = box.withConflicts([other]);
+        c.applyExternal(c.page.replaceNode(replaced));
+        await t.tap(key('conflict-use-ai'));
+        await t.pumpAndSettle();
+        expect(c.page.node('a')!.toRaw(), replaced.toRaw());
+        expect(c.canUndo, isFalse);
+        expect(find.text(changed), findsOneWidget);
+      });
+
+      test('a same-version edit of the recorded version: refused even without naming the record', () {
+        final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
+        final source = MergeSource.ofConflicted(c.page.node('a')! as BoxRecord);
+        final box = c.page.node('a')! as BoxRecord;
+        final edited = BoxConflict.other(node: _box('a', 'theirs, edited').toRaw(), at: 5, device: 'Laptop');
+        c.applyExternal(c.page.replaceNode(box.withConflicts([edited])));
+        final before = c.page.node('a')!.toRaw();
+        expect(c.resolveWithData('a', 'merged', source: source), isFalse);
+        expect(c.resolveWithData('a', 'merged', source: source, conflict: null), isFalse);
+        expect(c.page.node('a')!.toRaw(), before);
+        expect(c.canUndo, isFalse);
       });
 
       testWidgets('the module was switched off: refused with the generic message, not the changed one', (t) async {

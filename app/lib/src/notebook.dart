@@ -11159,7 +11159,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     if (loc == null) return null;
     try {
       // What the file holds now: let the pending save land, then read it.
+      final failures = _saveFailures[pageId] ?? 0;
       await flush();
+      // A save that failed, or edits still waiting, mean the file is an older
+      // page than the screen: a proposal built from it would be stale.
+      if ((_saveFailures[pageId] ?? 0) != failures || (_current?.page.id == pageId && _pendingSave != null)) return null;
       return await _afterSaves(() => _loadPage(_storeOf(loc), pageId));
     } on Object {
       return null;

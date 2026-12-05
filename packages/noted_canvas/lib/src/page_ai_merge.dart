@@ -50,26 +50,13 @@ final class AiMergeProposal {
 }
 
 /// The identity of the two versions a merge was made from: for each, the data
-/// version, the content revision and the raw data as saved.
+/// type, data version, revision, raw data and snapshot, as saved.
 final class MergeSource {
-  const MergeSource({
-    required this.mineVersion,
-    required this.mineRev,
-    required this.mineData,
-    required this.theirsVersion,
-    required this.theirsRev,
-    required this.theirsData,
-  });
+  const MergeSource({required this.mine, required this.theirs});
 
   /// The identity of [mine] (the box) and [theirs] (the recorded other node).
-  factory MergeSource.of(BoxRecord mine, BoxRecord theirs) => MergeSource(
-    mineVersion: mine.dataVersion,
-    mineRev: mine.rev,
-    mineData: mine.data?.text,
-    theirsVersion: theirs.dataVersion,
-    theirsRev: theirs.rev,
-    theirsData: theirs.data?.text,
-  );
+  factory MergeSource.of(BoxRecord mine, BoxRecord theirs) =>
+      MergeSource(mine: BoxIdentity.of(mine), theirs: BoxIdentity.of(theirs));
 
   /// The identity of a conflicted [box] and its first recorded other version.
   /// Throws if there is none, or it isn't a Noted box.
@@ -78,19 +65,42 @@ final class MergeSource {
     return MergeSource.of(box, readNode(raw, fallbackId: box.id) as BoxRecord);
   }
 
-  final int mineVersion;
-  final String? mineRev;
-  final String? mineData;
-  final int theirsVersion;
-  final String? theirsRev;
-  final String? theirsData;
+  final BoxIdentity mine;
+  final BoxIdentity theirs;
 
   /// Whether [mine] and [theirs] are exactly the versions this was made from.
-  bool matches(BoxRecord mine, BoxRecord theirs) =>
-      mine.dataVersion == mineVersion &&
-      mine.rev == mineRev &&
-      mine.data?.text == mineData &&
-      theirs.dataVersion == theirsVersion &&
-      theirs.rev == theirsRev &&
-      theirs.data?.text == theirsData;
+  bool matches(BoxRecord mine, BoxRecord theirs) => this.mine.matches(mine) && this.theirs.matches(theirs);
+}
+
+/// What makes one saved version of a box that version (0199, 0203): its type,
+/// data version, revision, raw data and snapshot text.
+final class BoxIdentity {
+  const BoxIdentity({
+    required this.type,
+    required this.dataVersion,
+    required this.rev,
+    required this.data,
+    required this.snapshot,
+  });
+
+  factory BoxIdentity.of(BoxRecord box) => BoxIdentity(
+    type: box.typeId,
+    dataVersion: box.dataVersion,
+    rev: box.rev,
+    data: box.data?.text,
+    snapshot: box.snapshotText,
+  );
+
+  final String type;
+  final int dataVersion;
+  final String? rev;
+  final String? data;
+  final String snapshot;
+
+  bool matches(BoxRecord box) =>
+      box.typeId == type &&
+      box.dataVersion == dataVersion &&
+      box.rev == rev &&
+      box.data?.text == data &&
+      box.snapshotText == snapshot;
 }

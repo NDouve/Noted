@@ -277,8 +277,15 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     final issue = issues[index];
     final box = _c.page.node(issue.boxId);
     if (box is! BoxRecord) return const SizedBox.shrink();
+    // A proposal whose two versions are no longer exactly the ones it was made
+    // from (whatever the rebuild is for) is not offered.
+    final shown = _proposal;
+    final stale =
+        shown != null &&
+        _ai == _AiPhase.proposal &&
+        !_c.sourceUnchanged(issue.boxId, source: shown.source, conflict: _aiFor?.conflict);
     // A change of issue (after a resolution) drops a request made for another.
-    if (_aiFor != null && _aiFor != issue) {
+    if ((_aiFor != null && _aiFor != issue) || stale) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         // A proposal on show for this same box whose issue changed under it
@@ -305,7 +312,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
       PageIssueKind.deleteConflict => 'Deleted on the other side',
       PageIssueKind.unreadableConflict => 'Conflicting changes in a box this device can’t open',
     };
-    final showProposal = _ai == _AiPhase.proposal && _proposal != null;
+    final showProposal = _ai == _AiPhase.proposal && _proposal != null && !stale;
     final width = MediaQuery.sizeOf(context).width - 120;
 
     return CallbackShortcuts(
