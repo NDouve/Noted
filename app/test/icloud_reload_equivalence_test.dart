@@ -941,6 +941,8 @@ class _Sim {
     );
     w.notebooks.add(n);
     // t2a: kill points inside a template save and an attachment copy.
+    n.syncHook = _copyFaultHook;
+    // t2a: kill points inside a template save and an attachment copy.
     n.templateStepHook = (step) async => point('template:$step');
     attachmentBeforePublishHook = (target) async => point('attachment:copy');
     // 0150: a stray folder the app declines to move says so (once); that is its answer.
@@ -1270,6 +1272,10 @@ class _Sim {
         await appPromoteCopy();
       case 'daemonSameIdOrdinary':
         await daemonSameIdOrdinary();
+      case 'daemonCopyReadFault':
+        daemonCopyReadFault();
+      case 'daemonCopyHeal':
+        daemonCopyHeal();
     }
     await pause();
   }
@@ -1397,6 +1403,41 @@ class _Sim {
 
   /// Whether the planned kill is in a landing, which an event starts.
   bool get _feedsLanding => killKind.startsWith('landing:') || killKind == 'versionTemp';
+
+  // Run 2026-12-04-03, task 4: a one-shot fault on the first check of the next
+  // conflict copy: its read throws, or it is not downloaded and is un-marked
+  // later with no event. A step outside the plan's `ops`, placed with random
+  // numbers of its own, so no other step of a seed changes.
+  String? firstLookFault;
+  final Set<String> firstLookMarked = {};
+
+  void daemonCopyReadFault() {
+    firstLookFault = seed.isEven ? 'io' : 'dataless';
+  }
+
+  Future<void> _copyFaultHook(String point, String path) async {
+    final kind = firstLookFault;
+    if (kind == null || conflictCopyOriginalNames(_base(path)).isEmpty) return;
+    if (kind == 'io' && point == 'check-read') {
+      firstLookFault = null;
+      log.add('copy fault: the read of ${_base(path)} throws');
+      throw FileSystemException('injected read fault', path);
+    }
+    if (kind == 'dataless' && point == 'check-start') {
+      firstLookFault = null;
+      log.add('copy fault: ${_base(path)} is not downloaded');
+      debugMarkDataless(path);
+      firstLookMarked.add(path);
+    }
+  }
+
+  /// The daemon downloads the copies the fault held back, with no event.
+  void daemonCopyHeal() {
+    for (final p in firstLookMarked) {
+      debugUnmarkDataless(p);
+    }
+    firstLookMarked.clear();
+  }
 
   Future<void> daemonConflict() async {
     final file = pick((f) => true);
@@ -2454,6 +2495,9 @@ class _Sim {
       await daemonMaterialize(path: p, told: true); // its own event
     }
     for (var round = 0; round < 6; round++) {
+      // The copies the fault held back are downloaded, with no event: the folder
+      // check of the round is what retries them.
+      daemonCopyHeal();
       // The backstop: the clock moves past the scan interval and the largest
       // backoff, and the folder tick scans for versions (no launch pass, no
       // event for a file the daemon did not materialise).
@@ -2503,6 +2547,8 @@ class _Sim {
       }
       await Future<void>.delayed(const Duration(milliseconds: 150));
     }
+    firstLookFault = null; // a fault that met no copy is let go; one that did is healed
+    daemonCopyHeal();
     if (_traceTrail) {
       // A copy that is still there after the rounds: what the app holds for its page.
       for (final e in w.drive.listSync()) {
@@ -2776,6 +2822,10 @@ class _Sim {
                 copySnapshots: copySnapshots,
               );
         if (a != null && !same && notExcused != null && !(reloadedA && id == ownCopyId)) {
+          reloadOnly.addAll([
+            for (final k in b.difference(a))
+              if (durable.containsKey(texts[k])) texts[k]!,
+          ]);
           problems.add(
             'page $id: live ${a.length} boxes, reload ${b.length}; only in the reload: ${[for (final k in b.difference(a)) '$k ${texts[k]}']}; '
             'not excused: $notExcused; pending at the live capture: $pendingAtLive; '
@@ -2821,9 +2871,12 @@ class _Sim {
 
   // What touched the files that held each lost marker (and the file its claim
   // names), from the trail: who did what, in which life, in which step.
+  // The markers a reload has and the live notebook lacked (set by [verify]).
+  final Set<String> reloadOnly = {};
+
   String _lostTrail() {
     final out = StringBuffer();
-    for (final m in {...reportedMissing, ...missing()}) {
+    for (final m in {...reportedMissing, ...missing(), ...reloadOnly}) {
       final files = <String>{
         ...?_held[m],
         ...RegExp(
@@ -2907,8 +2960,7 @@ List<String> _plan(_Sim s) {
   }
   // t2a: the attachments that are not downloaded follow the rest, with random numbers
   // of their own (the sequence above is what it always was).
-  return [
-    ...plan,
+  final tail = [
     'daemonForeignAssets',
     'daemonEvictAttachment',
     'appPaste',
@@ -2920,6 +2972,12 @@ List<String> _plan(_Sim s) {
     'appPaste',
     'appTemplate',
   ];
+  // Task 4 (a copy's first check ends early): the fault is armed at a place in the
+  // tail drawn from random numbers of its own, and a told or untold conflict follows
+  // at the very end, so the existing steps draw what they always drew. The copy is
+  // downloaded (no event) at the end.
+  tail.insert(Random(s.seed ^ 0x7c0f).nextInt(tail.length + 1), 'daemonCopyReadFault');
+  return [...plan, ...tail, 'daemonConflict', 'appCheck', 'daemonCopyHeal'];
 }
 
 Future<void> _sequence(
