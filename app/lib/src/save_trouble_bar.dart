@@ -259,6 +259,16 @@ Future<bool> showTroubleQuestion(
           'They stay kept and are saved if you add the folder again.',
       'Remove binder',
     ),
+    UserQuestion.deleteHeldAiWrite => (
+      'Delete this page?',
+      'An AI write held back for "$title" is kept with it. Delete it too?',
+      'Delete it too',
+    ),
+    UserQuestion.discardHeldAiWrite => (
+      'Delete this AI write?',
+      'The AI write held back for "$title" will be deleted. This can\'t be undone.',
+      'Delete the AI write',
+    ),
   };
   final answer = await showDialog<bool>(
     context: context,

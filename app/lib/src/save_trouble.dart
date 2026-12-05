@@ -385,6 +385,14 @@ enum UserQuestion {
   /// Removing a held binder whose folder has changes kept in recovery (the
   /// title is how many pages). They stay kept. True: remove.
   removeWithKeptChanges,
+
+  /// Deleting a page that has an AI write held back (0229, amended). True:
+  /// delete it too.
+  deleteHeldAiWrite,
+
+  /// Deleting an AI write held back, from its row under "Can't open". True:
+  /// delete.
+  discardHeldAiWrite,
 }
 
 /// A page whose edits were put in recovery on leaving it: the window shows a

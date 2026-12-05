@@ -12,6 +12,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/save_trouble.dart' show TroubleKind;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
@@ -2534,6 +2535,65 @@ void main() {
       // Held now: nothing of the folder is open to AI.
       expect(await codeOf(t.nb, req('ba', t.code, content: 'later')), AiLinkCode.locked);
       expect(t.file.readAsStringSync(), before);
+    });
+  });
+
+  // Run 2026-12-05-02, task 3: an AI write kept in recovery is authorized again
+  // at replay (amends 0229's last limit).
+  group('an AI write kept in recovery is checked again at replay', () {
+    Directory recDir() => Directory('${root.path}/rec');
+
+    // A notebook with closed page `a` (box `ba`), whose folder vanishes while
+    // an AI write to it is made: the write is kept in recovery. The folder is
+    // not back yet.
+    Future<({Notebook nb, String a, String code, String codeId, List<int> bytes, File file, _VanishingStore store})> kept({
+      AiLinkMode mode = AiLinkMode.replace,
+      AiWriterPermission permission = AiWriterPermission.full,
+      Notebook Function(_VanishingStore store)? build,
+    }) async {
+      final store = _VanishingStore(pages);
+      final nb = build?.call(store) ?? make(store: store, recovery: recDir());
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      await service.setWriterPermission('ba', permission);
+      await nb.createPage(); // a is closed now
+      final file = File('${pages.path}/$a.canvas');
+      final bytes = file.readAsBytesSync();
+      store.vanishOnLoad = store.loads + 3;
+      final r = await nb.handleAiLink(req('ba', code, content: 'new', mode: mode));
+      expect((r as AiLinkError).code, AiLinkCode.saveFailed);
+      expect(r.message, contains("don't retry an append"));
+      return (nb: nb, a: a, code: code, codeId: stored(code).id, bytes: bytes, file: file, store: store);
+    }
+
+    // The folder comes back as it was.
+    void folderBack(File file, List<int> bytes) {
+      pages.createSync(recursive: true);
+      file.writeAsBytesSync(bytes);
+    }
+
+    List<File> entryFiles() =>
+        recDir().listSync().whereType<File>().where((f) => f.path.endsWith('.entry')).toList()..sort((x, y) => x.path.compareTo(y.path));
+
+    test('1. a code revoked after the keep: the page and the entry are unchanged, and the page opens editable', () async {
+      final t = await kept();
+      final entry = entryFiles().single;
+      final entryBytes = entry.readAsBytesSync();
+      await service.revoke(t.codeId);
+      folderBack(t.file, t.bytes);
+
+      await t.nb.recoverNowForTest();
+
+      expect(t.file.readAsBytesSync(), t.bytes, reason: 'the withdrawn write is not published');
+      expect(entry.readAsBytesSync(), entryBytes, reason: 'the entry is kept as it was');
+      await t.nb.open(t.a);
+      expect(t.nb.current!.page.id, t.a);
+      expect(t.nb.trouble.kind, isNot(TroubleKind.preview));
+      expect(t.nb.current!.readOnly, isFalse);
+      expect(t.file.readAsBytesSync(), t.bytes);
     });
   });
 }
