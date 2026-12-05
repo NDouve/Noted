@@ -13530,6 +13530,62 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       await _deleteEntry(rec, e);
       return true;
     }
+    // A settle-marked source (0226) never becomes an unmarked generation: an
+    // unmarked copy would merge again and could bring back what was deleted
+    // after the landing (0156).
+    final cleared = _clearedMarks.contains(e.gen);
+    final mark = cleared ? null : (_markOf(e.gen) ?? e.landed);
+    if (mark != null) {
+      // A non-matching entry in the target: nothing is merged into it unmarked.
+      // The source waits where it is; once that entry lands or goes, the page
+      // is re-keyed as an exact marked copy.
+      if (rec.entriesFor(toFolder, id).isNotEmpty) return false;
+      if (_unadoptable.contains(e.gen) || _lockProblem() != null) return false;
+      RecoveryEntry? fresh;
+      try {
+        fresh = await rec.transaction((tx) async {
+          final w = await tx.write(
+            folder: toFolder,
+            page: e.page,
+            baseText: e.baseText,
+            time: DateTime.now(),
+            freshSlot: true,
+          );
+          // The copy is marked in the same transaction; if that fails the
+          // transaction fails and the copy is removed below.
+          if (await tx.mark(w, mark) != LandedMarkOutcome.published) {
+            throw const FileSystemException('the mark of the re-keyed copy was not published');
+          }
+          return w;
+        });
+      } on Object catch (ex) {
+        debugPrint('Carrying the settle mark to the re-keyed copy failed: $ex');
+      }
+      if (fresh == null) {
+        // No unmarked generation survives: a copy the write left is deleted
+        // (or, if that fails, marked landed so nothing merges it).
+        final stray = rec.entriesFor(toFolder, id).where((o) => o.pageText == e.pageText && o.baseText == e.baseText);
+        for (final s in stray.toList()) {
+          if (s.landed == null) await _deleteEntry(rec, s);
+        }
+        return false;
+      }
+      final copy = fresh;
+      _adoptMarks([for (final x in rec.indexEntries) if (x.gen == copy.gen) x]);
+      final inMemory = _landedText[e.gen];
+      if (inMemory != null) _landedText[copy.gen] = inMemory;
+      final sup = _superseded[e.gen];
+      if (sup != null) _superseded[copy.gen] = sup;
+      final ok = await rec.transaction((tx) => tx.verify(copy));
+      if (!ok) {
+        _landedText.remove(copy.gen);
+        _superseded.remove(copy.gen);
+        await _deleteEntry(rec, copy);
+        return false;
+      }
+      await _deleteEntry(rec, e);
+      return true;
+    }
     final NotedPage? basePage = e.baseText == null ? null : _tryRead(e.baseText!);
     if (e.baseText != null && basePage == null) return false;
     final out = await _keepForRecovery(
