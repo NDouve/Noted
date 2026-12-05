@@ -390,9 +390,9 @@ class RecoveryStore {
   final Map<String, Set<String>> _twinOf = {};
   final Set<String> _landedOld = {};
 
-  // The file of each recorded alias (its generation -> its path), so retiring
-  // the twin can look at each one (the `landed` mark, step D).
-  // Two old-form files can share one generation, so each has a set of paths.
+  // The files of each recorded alias (its generation -> the paths of its
+  // old-form files; two can share one generation), so retiring the twin can
+  // look at each one (the `landed` mark, step D).
   final Map<String, Set<String>> _aliasFile = {};
 
   // Whether a re-key pass has looked at every old-form file, and the names
