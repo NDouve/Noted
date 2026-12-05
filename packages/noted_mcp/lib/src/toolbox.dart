@@ -156,7 +156,7 @@ final class NotedToolbox {
   );
 
   /// Whether Noted is running: it holds its lock, or (defence in depth) the
-  /// lock says closed but its link file is there and greets with the nonce.
+  /// lock says closed but its link answers as a running Noted (0225).
   /// Only then is the link used; otherwise the server works closed.
   Future<bool> _running() async => await isNotedRunning(dataDir) || await _client.greets();
 

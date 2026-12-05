@@ -1734,11 +1734,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   // Generations whose edits a later successful save of the open page has
   // superseded (the file read back as published), but whose entry is still on
-  // disk because its guarded delete was kept. In memory only, and apart from
-  // markLanded (which leads to unchecked deletes): replay and open never merge
-  // such a generation, and its physical delete goes only through the guarded
-  // _deleteEntry/_deleteGens. After a restart the mark is gone and the entry is
-  // merged again (the P6 gap, 0137).
+  // disk because its guarded delete was kept. Apart from markLanded (which
+  // leads to unchecked deletes): replay and open never merge such a generation,
+  // and its physical delete goes only through the guarded
+  // _deleteEntry/_deleteGens. The mark is written into the entry (0226) and
+  // taken back after a restart; one not yet written merges again (0137).
   final Map<String, String> _superseded = {}; // gen -> the exact page text the superseding save published
 
   // Generations whose settle mark was cleared because the settled page failed
@@ -20285,8 +20285,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       _exitLandedLeft = rec.landedEntries.any((e) => !e.isDone);
     }
     // Superseded entries (a kept retirement, 0137) get the same bounded, guarded
-    // try; those still present are merged again at the next start, so the quit
-    // notice warns like it does for a landed entry that is left.
+    // try; the quit notice still warns for those left, though a written mark
+    // keeps them from merging again (0226's Limits).
     if (rec != null && _superseded.isNotEmpty) {
       await Future(() async {
         for (final e in [...rec.indexEntries]) {
