@@ -1297,7 +1297,7 @@ void main() {
         return again;
       }
 
-      String entryText() => File(recFiles().firstWhere((p) => p.endsWith('.entry'))).readAsStringSync();
+      String entryText() => File(recFiles().singleWhere((p) => p.endsWith('.entry'))).readAsStringSync();
 
       setUp(() => publishes = 0);
 
@@ -1369,7 +1369,9 @@ void main() {
           (f, cur, base) => f.writeAsStringSync(writePage(cur.replaceNode(base.nodes.single))),
           store: toggle,
         );
-        final marked = entryText();
+        final markedPath = recFiles().singleWhere((p) => p.endsWith('.entry'));
+        String markedText() => File(markedPath).readAsStringSync(); // a second entry comes later; listing order differs by OS
+        final marked = markedText();
         expect(marked, contains('"landed"'));
         const y = 'ypage'; // another page of the same folder
         pageFile(extra, y).writeAsStringSync(writePage(NotedPage.create(PageMeta.create(id: y, title: 'y', order: 5))));
@@ -1382,13 +1384,14 @@ void main() {
         toggle.failWrite = true; // nothing can be written into a page of this folder any more
         await again.open(x);
         expect(again.trouble.kind, TroubleKind.preview, reason: 'adopted, still waiting');
-        expect(entryText(), marked, reason: 'the entry is as it was');
+        expect(markedText(), marked, reason: 'the entry is as it was');
         await again.open(y);
         again.current!.createBoxAt(const Bounds(40, 40, 0, 0));
         await again.flush(); // the save of the other page fails and is kept
         final entries = recFiles().where((p) => p.endsWith('.entry')).toList();
         expect(entries, hasLength(2), reason: 'the other page was kept beside it');
-        expect(entryText(), marked, reason: 'the marked entry is neither replaced nor folded');
+        expect(markedText(), marked, reason: 'the marked entry is neither replaced nor folded');
+        expect(entries, contains(markedPath), reason: 'the marked entry is one of them, under its own name');
         final asked = <UserQuestion>[];
         again.questioner = (q, t) async {
           asked.add(q);
@@ -1400,7 +1403,7 @@ void main() {
           // The user said no.
         }
         expect(asked, [UserQuestion.deleteKept], reason: 'the entry is still waiting');
-        expect(entryText(), marked);
+        expect(markedText(), marked);
       });
 
 
