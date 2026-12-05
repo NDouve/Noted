@@ -1878,7 +1878,7 @@ class RecoveryStore {
     try {
       await for (final f in directory.list()) {
         if (f is! File) continue;
-        final n = f.path.split(RegExp(r'[\/]')).last;
+        final n = f.path.split(RegExp(r'[\\/]')).last;
         final aside = n.contains('.canvas.') && (n.endsWith(asideSuffix) || n.endsWith(verifiedSuffix));
         if (!f.path.endsWith('.canvas') && !aside) continue;
         try {
