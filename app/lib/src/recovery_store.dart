@@ -1876,6 +1876,7 @@ class RecoveryStore {
   // as not holding: the migration never converts them either.
   Future<bool> _legacyCanvasHolds(String text) async {
     try {
+      await hook?.call('legacy-scan');
       await for (final f in directory.list()) {
         if (f is! File) continue;
         final n = f.path.split(RegExp(r'[\\/]')).last;
@@ -1964,6 +1965,8 @@ class RecoveryStore {
       // exact text: the next migration would publish that page again and replay
       // it. It is marked done instead and goes once no `.canvas` holds it.
       final canvasHolds = await _legacyCanvasHolds(e.text);
+      // The scan was awaited: a transaction that timed out meanwhile changes nothing.
+      if (tx?.abandoned ?? false) throw const RecoveryTimeout();
       final aliases = _twinOf[entry.gen];
       if (aliases != null && aliases.isNotEmpty) {
         await _retireWithAliases(entry, tx, aliases, guardsHold, note, guarded, keepTwin: canvasHolds);

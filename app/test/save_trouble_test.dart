@@ -585,6 +585,25 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(e.file.existsSync(), isTrue);
     });
+    for (final held in [false, true]) {
+      test('a delete abandoned during the legacy scan changes nothing${held ? ' (a .canvas holds the text)' : ''}', () async {
+        final e = await store.write(folder: '${dir.path}/pages', page: page('one'), baseText: null, time: DateTime.now());
+        final canvas = File('${store.directory.path}/p1.canvas');
+        if (held) canvas.writeAsStringSync(e.pageText);
+        final before = e.file.readAsBytesSync();
+        final release = Completer<void>();
+        store.hook = (point) async {
+          if (point == 'legacy-scan') await release.future;
+        };
+        store.transactionLimit = const Duration(milliseconds: 100);
+        await expectLater(store.delete(e), throwsA(isA<RecoveryTimeout>()));
+        release.complete();
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        expect(e.file.existsSync(), isTrue);
+        expect(e.file.readAsBytesSync(), before);
+        if (held) expect(canvas.readAsStringSync(), e.pageText);
+      });
+    }
     test('transactions run one after another', () async {
       final order = <int>[];
       final a = store.transaction((tx) async {
