@@ -443,6 +443,22 @@ void main() {
       expect(block().type, 'paragraph');
     });
 
+    testWidgets('changing a heading level keeps the AI mark; changing the block type drops it', (t) async {
+      await pump(t);
+      final editor = await focusNote(t);
+      Node block() => editor.document.root.children.first;
+      await run(t, NoteCommands.heading1);
+      await editor.apply(editor.transaction..updateNode(block(), {aiWrittenKey: 'tag'}));
+      editor.selection = Selection.collapsed(Position(path: [0], offset: 2));
+      await frames(t);
+      await run(t, NoteCommands.heading2);
+      expect(block().attributes['level'], 2);
+      expect(block().attributes[aiWrittenKey], 'tag');
+      await run(t, NoteCommands.bulletedList);
+      expect(block().type, 'bulleted_list');
+      expect(block().attributes.containsKey(aiWrittenKey), isFalse);
+    });
+
     testWidgets('indent and outdent nest a list item under the one above', (t) async {
       await pump(t);
       final editor = await focusNote(t);
