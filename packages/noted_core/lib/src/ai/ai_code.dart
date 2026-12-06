@@ -23,14 +23,19 @@ enum AiCodeTargetKind {
 }
 
 /// What a code lets its holder do. A role this build doesn't know (written
-/// by a newer app, such as a later `organize`) is kept in the file as written
-/// and grants nothing here.
+/// by a newer app) is kept in the file as written and grants nothing here.
 enum AiCodeRole {
   /// Read and write one box (a box target only).
   writer('writer'),
 
   /// Read the target.
-  reader('reader');
+  reader('reader'),
+
+  /// A binder's steward (0237): organize the binder within the Organize
+  /// permission its steward box grants. Organize codes live in the steward
+  /// box, never in `ai-access.json`; as an entry there it grants nothing
+  /// ([AiCode.canRead] and [AiCode.canWriteBox] stay false).
+  organize('organize');
 
   const AiCodeRole(this.wire);
 

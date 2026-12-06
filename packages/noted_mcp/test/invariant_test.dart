@@ -82,7 +82,7 @@ void main() {
   });
 
   test('of Noted\'s own code only the read-only core and the server itself are reachable', () {
-    const allowedCore = {'ai', 'binder', 'format', 'json', 'model', 'search', 'tree'};
+    const allowedCore = {'ai', 'binder', 'format', 'json', 'model', 'search', 'steward', 'tree'};
     // The storage files, exactly: the exclusive publisher, the checked drop, the coordination hook (dart:async and dart:io only; empty in the server) and the dataless check (metadata only) the narrow writer and the library use.
     const storage = {
       'package:noted_core/src/storage/exclusive_publish.dart',

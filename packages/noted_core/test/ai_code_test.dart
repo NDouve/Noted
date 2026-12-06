@@ -141,7 +141,7 @@ void main() {
     final json = {
       'id': id,
       'target': {'kind': 'page', 'id': 'p'},
-      'role': 'organize',
+      'role': 'curate',
       'label': 'Future',
       'hash': aiKeyHash(key),
       'created': now.toIso8601String(),
@@ -149,11 +149,11 @@ void main() {
     };
     final c = AiCode.fromJson(json)!;
     expect(c.role, isNull);
-    expect(c.roleName, 'organize');
+    expect(c.roleName, 'curate');
     expect(c.canRead, isFalse);
     expect(c.canWriteBox, isFalse);
     expect(verifyAiCode('noted_${id}_$key', [c], now).ok, isTrue);
-    expect(c.toJson()['role'], 'organize');
+    expect(c.toJson()['role'], 'curate');
     expect(c.toJson()['newField'], [1, 2]);
   });
 

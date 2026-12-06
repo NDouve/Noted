@@ -73,6 +73,7 @@ String aiRevokedLabel(AiCode c) =>
 String aiRoleLabel(AiCode c) => switch (c.role) {
   AiCodeRole.writer => 'Writer',
   AiCodeRole.reader => 'Reader',
+  AiCodeRole.organize => 'Steward',
   null => 'Unknown role',
 };
 

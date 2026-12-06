@@ -3,10 +3,14 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import '../ai/ai_box.dart' show AiWrite;
+import '../steward/steward_write.dart' show StewardWrite;
 
 // AiWrite and AiWriteMode are declared in ai_box.dart (the read export needs
 // them there); they are part of the Box API all the same.
 export '../ai/ai_box.dart' show AiWrite, AiWriteMode;
+// StewardWrite and StewardWriteMode are declared in steward_write.dart (the
+// MCP server applies the same write); they are part of the Box API too.
+export '../steward/steward_write.dart' show StewardWrite, StewardWriteMode;
 
 /// A Box API version.
 ///
@@ -43,7 +47,7 @@ final class BoxApiVersion {
 /// frame style; 0.6 added Find on page (`BoxFind`); 0.7 added images and files;
 /// 0.8 added `aspectRatioExtraHeight`; 0.9 added AI writes (`AiWrite`,
 /// `BoxCodec.aiOwner` and `BoxCodec.aiWrite`); 0.10 added
-/// `AiWriteMode.replaceAiText`; 0.11 added `CanvasTool.stylusRole`; 0.12 added `VerifyingAttachmentStore`; 0.13 added `PageFolderAttachmentStore`; 0.14 added `BoxCodec.folderFiles`; 0.15 added `BoxModule.linkAt`; 0.17 added `DownloadingAttachmentStore`; 0.18 added box export (`ExportFormat`, `BoxModule.exportFormats` and `export`, `BoxContext.offscreen`); 0.19 added box settings (`BoxCodec.boxSettings` and `withBoxSettings`). See `BOX_API_CHANGELOG.md` in this package.
+/// `AiWriteMode.replaceAiText`; 0.11 added `CanvasTool.stylusRole`; 0.12 added `VerifyingAttachmentStore`; 0.13 added `PageFolderAttachmentStore`; 0.14 added `BoxCodec.folderFiles`; 0.15 added `BoxModule.linkAt`; 0.17 added `DownloadingAttachmentStore`; 0.18 added box export (`ExportFormat`, `BoxModule.exportFormats` and `export`, `BoxContext.offscreen`); 0.19 added box settings (`BoxCodec.boxSettings` and `withBoxSettings`) and steward writes (`StewardWrite`, `BoxCodec.stewardWrite`). See `BOX_API_CHANGELOG.md` in this package.
 const BoxApiVersion boxApiVersion = BoxApiVersion(0, 19);
 
 /// How a box's size relates to its content.
@@ -170,6 +174,13 @@ abstract class BoxCodec<D> {
   /// AI writes. The host checks ownership and the page's rules before calling
   /// it.
   D? aiWrite(D data, AiWrite write) => null;
+
+  /// The box's data after a steward's [write] (0237), or null if this type
+  /// doesn't take steward writes (the default). The host checks the code, its
+  /// reach and the box's owner and auto-commit settings first; a type that
+  /// owns settings updates its `steward.text` in the same data when the box is
+  /// owned by the writing code.
+  D? stewardWrite(D data, StewardWrite write) => null;
 
   /// The box's `settings` object as stored in its data (0237: settings,
   /// configuration and permissions live in the document), or null: the box

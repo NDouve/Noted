@@ -807,6 +807,7 @@ class _CodesSection extends StatelessWidget {
       switch (c.role) {
         AiCodeRole.reader => 'Reader',
         AiCodeRole.writer => 'Writer',
+        AiCodeRole.organize => 'Steward',
         null => 'Unknown role',
       },
       'Created ${_date(c.created)}',
