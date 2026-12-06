@@ -995,7 +995,12 @@ class _NoteEditorState extends State<_NoteEditor>
         blockComponentBuilders: _builders,
         blockWrapper: _blockWrapper(),
         characterShortcutEvents: _shortcuts,
-        commandShortcutEvents: _formulas.commandShortcuts(noteCommandShortcuts),
+        commandShortcutEvents: _formulas.commandShortcuts(
+          switch (widget.options.copyHandler) {
+            final handler? => _withCopyHandler(noteCommandShortcuts, handler),
+            null => noteCommandShortcuts,
+          },
+        ),
         focusNode: _focus,
         autoFocus: widget.editable && widget.box.autofocus,
         header: SizedBox(key: _headerKey, height: _verticalPadding),
@@ -1053,6 +1058,34 @@ Map<String, BlockComponentBuilder> _blockBuilders(
   ),
   ...mathBlockBuilders(editor),
 };
+
+/// [base] with copy and cut sending the selection's plain text to [handler]
+/// instead of the clipboard (`NoteEditorOptions.copyHandler`).
+List<CommandShortcutEvent> _withCopyHandler(
+  List<CommandShortcutEvent> base,
+  void Function(String text) handler,
+) => [
+  for (final e in base)
+    if (e.key == copyCommand.key)
+      e.copyWith(handler: (s) => _copyTo(s, handler, cut: false))
+    else if (e.key == cutCommand.key)
+      e.copyWith(handler: (s) => _copyTo(s, handler, cut: true))
+    else
+      e,
+];
+
+KeyEventResult _copyTo(
+  EditorState editor,
+  void Function(String text) handler, {
+  required bool cut,
+}) {
+  final selection = editor.selection?.normalized;
+  if (selection == null || selection.isCollapsed) return KeyEventResult.ignored;
+  final text = editor.getTextInSelection(selection).join('\n');
+  if (text.isNotEmpty) handler(text);
+  if (cut) unawaited(editor.deleteSelection(selection));
+  return KeyEventResult.handled;
+}
 
 bool _hasTable(Node root) =>
     root.children.any((n) => n.type == TableBlockKeys.type);

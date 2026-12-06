@@ -30,7 +30,7 @@ final class NoteBlockMark {
 
 /// Options for [NoteEditorView]. The defaults are the plain note box.
 final class NoteEditorOptions {
-  const NoteEditorOptions({this.blockMark, this.beforeCommit});
+  const NoteEditorOptions({this.blockMark, this.beforeCommit, this.copyHandler});
 
   /// Marks some top-level blocks, in the editor and in the light view alike.
   /// The mark is drawn beside the block and takes no room.
@@ -42,6 +42,12 @@ final class NoteEditorOptions {
   /// copy.
   final Map<String, Object?> Function(Map<String, Object?> document)?
   beforeCommit;
+
+  /// Takes copy and cut (Ctrl/Cmd+C and +X) instead of the clipboard: it is
+  /// given the plain text of the selection, and nothing is written to the
+  /// clipboard by the editor. Cut then deletes the selection. Null: the
+  /// editor's own copy and cut.
+  final void Function(String text)? copyHandler;
 }
 
 /// Wraps [child], a top-level block, with the mark of [mark] while it is

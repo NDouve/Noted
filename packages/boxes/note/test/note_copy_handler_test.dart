@@ -1,0 +1,129 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+/// A note box whose editor hands copy and cut to [copied].
+final class _CopyModule extends BoxModule<NoteData> {
+  _CopyModule(this.copied);
+
+  final List<String> copied;
+
+  @override
+  BoxCodec<NoteData> get codec => const NoteCodec();
+
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<NoteData> box) => NoteEditorView(
+    box: box,
+    editable: true,
+    options: NoteEditorOptions(copyHandler: copied.add),
+  );
+
+  @override
+  Widget buildView(BuildContext context, BoxContext<NoteData> box) =>
+      NoteEditorView(box: box, editable: false);
+}
+
+BoxRecord _note(String text) {
+  const codec = NoteCodec();
+  final data = NoteData({
+    'document': {
+      'type': 'page',
+      'children': [
+        {
+          'type': 'paragraph',
+          'data': {
+            'delta': [
+              {'insert': text},
+            ],
+          },
+        },
+      ],
+    },
+  });
+  return BoxRecord.create(
+    id: 'n',
+    typeId: NoteCodec.id,
+    dataVersion: 1,
+    bounds: const Bounds(100, 100, 300, 40),
+    data: RawJson.encode(codec.encode(data)),
+    snapshotText: codec.snapshotText(data),
+    rev: 'r',
+  );
+}
+
+void main() {
+  late List<String> copied;
+  late List<MethodCall> platform;
+
+  setUp(() {
+    copied = [];
+    platform = [];
+  });
+
+  Future<(CanvasController, EditorState)> pump(WidgetTester t) async {
+    t.view.physicalSize = const Size(1200, 800);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      platform.add(call);
+      return null;
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    final modules = ModuleRegistry()..register(_CopyModule(copied), alwaysOn: true, isDefault: true);
+    var page = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0));
+    page = page.insertNode(_note('hello world'));
+    final c = CanvasController(page, modules);
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: noteLocalizationsDelegates,
+        home: Scaffold(body: PageCanvas(controller: c)),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.textContaining('hello world', findRichText: true));
+    for (var i = 0; i < 5; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    final editor = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).editorState;
+    editor.selection = Selection(
+      start: Position(path: [0]),
+      end: Position(path: [0], offset: 5),
+    );
+    await t.pump();
+    return (c, editor);
+  }
+
+  Future<void> press(WidgetTester t, LogicalKeyboardKey key) async {
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(key);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+  }
+
+  bool wroteClipboard() => platform.any((c) => c.method == 'Clipboard.setData');
+
+  testWidgets('copy goes to the handler, never to the clipboard', (t) async {
+    final (c, _) = await pump(t);
+    await press(t, LogicalKeyboardKey.keyC);
+    expect(copied, ['hello']);
+    expect(wroteClipboard(), isFalse);
+    expect((c.page.node('n')! as BoxRecord).snapshotText, 'hello world');
+  });
+
+  testWidgets('cut goes to the handler and deletes the selection', (t) async {
+    final (c, _) = await pump(t);
+    await press(t, LogicalKeyboardKey.keyX);
+    expect(copied, ['hello']);
+    expect(wroteClipboard(), isFalse);
+    expect((c.page.node('n')! as BoxRecord).snapshotText, ' world');
+  });
+}
