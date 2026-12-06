@@ -355,7 +355,7 @@ void main() {
       for (final e in sources.entries) {
         // RawJson.decode(): only the helper.
         expect(count(e.value, methodDecode), e.key == 'tools.dart' ? 1 : 0, reason: '.decode() in ${e.key}');
-        // The injected function: one call in _decodeSafe (tools) and one in _spliced (closed_access).
+        // The injected function: one call in _decodeSafe (tools) and one in _aiBoxJson (closed_access, used by _spliced and the settings lookup).
         expect(
           count(e.value, injected),
           const {'tools.dart', 'closed_access.dart'}.contains(e.key) ? 1 : 0,
@@ -366,7 +366,7 @@ void main() {
         expect(count(e.value, dataText), 0, reason: 'data.text in ${e.key}');
       }
       // The two injected calls sit in the gated methods.
-      for (final (file, method) in [('tools.dart', 'Object? _decodeSafe('), ('closed_access.dart', 'Object? _spliced(')]) {
+      for (final (file, method) in [('tools.dart', 'Object? _decodeSafe('), ('closed_access.dart', 'Map<String, Object?>? _aiBoxJson(')]) {
         final src = sources[file]!;
         final at = src.indexOf(method);
         expect(at, isNonNegative, reason: method);
