@@ -93,6 +93,12 @@ const List<Site> deleteSites = [
     'a recovery-store transaction (app-private)',
   ),
   (
+    'app/lib/src/notebook.dart',
+    'await rec.transaction((tx) => tx.delete(e));',
+    1,
+    'a recovery-store transaction (app-private): the user deletes a held AI write after confirming (0235); only that generation',
+  ),
+  (
     'app/lib/src/recovery_store.dart',
     'if (await f.exists()) await f.delete();',
     1,
