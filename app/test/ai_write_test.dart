@@ -2720,12 +2720,13 @@ void main() {
     test('4. revoked in the guard, after the temporary file is written: nothing is published, the entry is held', () async {
       // No background pass: only this test's pass replays (and is paused).
       final t = await kept(backoff: const Duration(minutes: 1));
-      await folderBack(t.nb, t.file, t.bytes);
+      // The hook goes in before the folder comes back: the folder check can start the replay itself.
       var paused = false;
       t.store.pauseBeforeWrite = () async {
         paused = true;
         await service.revoke(t.codeId);
       };
+      await folderBack(t.nb, t.file, t.bytes);
 
       await t.nb.recoverNowForTest();
       // The folder check may have started the pass that reaches the publish; wait for it to end.
@@ -3110,7 +3111,7 @@ void main() {
 
     test('17. a landed AI write overwritten by sync before it was settled: the version conflict is recorded and the entry retires', () async {
       final t = await kept();
-      await folderBack(t.nb, t.file, t.bytes);
+      // The hook goes in before the folder comes back: the folder check can start the replay itself.
       var restored = false;
       t.nb.syncHook = (point, path) async {
         if (point == 'recover-published' && !restored) {
@@ -3118,6 +3119,7 @@ void main() {
           File(path).writeAsBytesSync(t.bytes);
         }
       };
+      await folderBack(t.nb, t.file, t.bytes);
       await replayAll(t.nb);
 
       expect(restored, isTrue);
@@ -3410,7 +3412,7 @@ void main() {
 
     test('21. a landed AI write whose page file is gone at settlement is not recreated: the entry is held', () async {
       final t = await kept();
-      await folderBack(t.nb, t.file, t.bytes);
+      // The hook goes in before the folder comes back: the folder check can start the replay itself.
       var gone = false;
       t.nb.syncHook = (point, path) async {
         if (point == 'recover-published' && !gone) {
@@ -3418,6 +3420,7 @@ void main() {
           File(path).deleteSync();
         }
       };
+      await folderBack(t.nb, t.file, t.bytes);
 
       await replayAll(t.nb);
       await until(() => t.nb.heldAiWrites.isNotEmpty, what: 'the hold');
