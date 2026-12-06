@@ -5,5 +5,6 @@
 /// The steward's box types (0237): the steward box and its inbox.
 library;
 
+export 'src/steward_actions.dart';
 export 'src/steward_codecs.dart';
 export 'src/steward_modules.dart';

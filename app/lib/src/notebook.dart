@@ -12522,6 +12522,58 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await flush();
   }
 
+  /// The Organize codes of the open page's binder approved on this machine,
+  /// by id (labels from the binder's steward box on the open page when it is
+  /// there, else the id).
+  Map<String, String> stewardCodesApprovedHere() {
+    final c = _current;
+    final loc = c == null ? null : _loc[c.page.id];
+    final binder = loc == null ? null : _binders[loc]?.binder;
+    final store = aiAccess?.store;
+    if (c == null || binder == null || store == null) return const {};
+    final Map<String, Object?> json;
+    try {
+      json = parseAiAccessJson(store.file.readAsStringSync());
+    } on Object {
+      return const {};
+    }
+    final labels = <String, String>{};
+    for (final n in c.page.nodes) {
+      if (n is! BoxRecord || n.typeId != stewardBoxTypeId) continue;
+      final d = _stewardLive(c.page, n.id, stewardBoxTypeId)?.data;
+      if (d is StewardBoxData) {
+        for (final code in d.codes) {
+          labels[code.id] = code.label;
+        }
+      }
+    }
+    return {
+      for (final a in stewardApprovalsOf(json))
+        if (a.isApproved && a.binder == binder.id) a.code: labels[a.code] ?? a.code,
+    };
+  }
+
+  /// Delete… on a delete request in the inbox [inboxId]: deletes what
+  /// [source] names (`page:<id>`, or `page:<id> box:<id>` for a box on the open
+  /// page) through Noted's own delete, then dismisses the entry.
+  Future<void> deleteRequestedBySteward(String inboxId, String entryId, String source) async {
+    final page = RegExp(r'page:([0-9a-zA-Z]+)').firstMatch(source)?.group(1);
+    final box = RegExp(r'box:([0-9a-zA-Z]+)').firstMatch(source)?.group(1);
+    if (page == null) throw const NotebookException("The request doesn't name a page.");
+    final c = _current;
+    if (box != null) {
+      if (c == null || c.page.id != page) {
+        throw const NotebookException('Open the page with that box first.');
+      }
+      if (!c.canDelete(box)) throw const NotebookException("That box can't be deleted here.");
+      c.delete(box);
+      await flush();
+    } else {
+      await delete(page);
+    }
+    if (_current?.page.node(inboxId) != null) await setInboxEntryStatus(inboxId, entryId, 'dismissed');
+  }
+
   // Codes in AI boxes' settings (0237) ----------------------------------------
 
   // The page a code was last found on, to look there first.
