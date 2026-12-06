@@ -45,9 +45,8 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
     Future<void> Function(bool excluded)? setCaptureExcluded,
     TargetPlatform? platform,
     bool? web,
-    int? androidSdk,
+    this.androidSdk,
   }) : _storage = storage ?? _defaultStorage,
-       _androidSdk = androidSdk,
        _authenticate = authenticate ?? _localAuth,
        _setCaptureExcluded = setCaptureExcluded ?? setWindowCaptureExcluded,
        platform = platform ?? defaultTargetPlatform,
@@ -98,8 +97,9 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   /// Returns the window's context for the module's dialogs; set by the app.
   BuildContext? Function()? dialogContextOf;
 
-  /// The Android API level, once known (null elsewhere and until read).
-  int? _androidSdk;
+  /// The Android API level, once known (null elsewhere and until read at
+  /// [start]).
+  int? androidSdk;
 
   final LockPulse _lockAll = LockPulse();
   Timer? _autoLock;
@@ -122,7 +122,7 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   void start() {
     if (_started) return;
     _started = true;
-    if (!web && platform == TargetPlatform.android && _androidSdk == null) {
+    if (!web && platform == TargetPlatform.android && androidSdk == null) {
       unawaited(_readAndroidSdk());
     }
     WidgetsBinding.instance.addObserver(this);
@@ -178,13 +178,13 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   @override
   bool get canRemember {
     if (web || platform == TargetPlatform.linux || platform == TargetPlatform.fuchsia) return false;
-    if (platform == TargetPlatform.android) return (_androidSdk ?? 0) >= 28;
+    if (platform == TargetPlatform.android) return (androidSdk ?? 0) >= 28;
     return true;
   }
 
   Future<void> _readAndroidSdk() async {
     try {
-      _androidSdk = await const MethodChannel('noted/window').invokeMethod<int>('androidSdk');
+      androidSdk = await const MethodChannel('noted/window').invokeMethod<int>('androidSdk');
     } on Object {
       // Unknown: nothing is remembered.
     }
