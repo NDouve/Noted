@@ -4,6 +4,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
+import 'package:noted_box_note/noted_box_note.dart' show mergeNoteJson;
 import 'package:noted_core/noted_core.dart';
 
 Map<String, Object?> para(String text) => {
@@ -280,6 +281,33 @@ void main() {
       final out = merged(codec.merge(base, base, theirs));
       expect(codec.boxSettings(out), v2);
       expect(BoxSettings.read(codec.boxSettings(out)), isNull);
+    });
+  });
+
+  group('an older build (0237: v1 codec without settings support)', () {
+    // An older build merges the whole data map, `settings` included, with
+    // the note merge: a key both sides changed is a conflict, one side's
+    // change is kept. It never revives a code.
+    const a = '00000000000000a1';
+    Map<String, Object?> withS(Object? s) => {...boxOf([para('a')]).json, 'settings': s};
+    final live = {
+      'v': 1,
+      'access': {
+        'codes': [
+          {'id': a, 'hash': 'h', 'box': 'b', 'page': 'p'},
+        ],
+      },
+    };
+    final revoked = boxSettingsRevoke(live, [a]);
+
+    test('only one side changed the settings: kept as that side has them', () {
+      final out = mergeNoteJson(withS(live), withS(revoked), withS(live))!;
+      expect(BoxSettings.read(out['settings'])!.access!.revoked, {a});
+    });
+
+    test('both sides changed them: a conflict, so the box can\'t be written', () {
+      final other = boxSettingsSetAccess(live, 'closedWrites', true);
+      expect(mergeNoteJson(withS(live), withS(revoked), withS(other)), isNull);
     });
   });
 }
