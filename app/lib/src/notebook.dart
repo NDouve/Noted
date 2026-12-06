@@ -12344,6 +12344,184 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return null;
   }
 
+  // The steward, as the user sets it up (0237) --------------------------------
+
+  // The open page's box [boxId] of [typeId] and the open page's binder id;
+  // throws when there is none.
+  ({CanvasController c, String binderId}) _openStewardBox(String boxId, String typeId) {
+    final c = _current;
+    final loc = c == null ? null : _loc[c.page.id];
+    final binder = loc == null ? null : _binders[loc]?.binder;
+    final box = c?.page.node(boxId);
+    if (c == null || binder == null || box is! BoxRecord || box.typeId != typeId) {
+      throw const NotebookException('Open the page with the steward box first.');
+    }
+    if (c.readOnly) throw const NotebookException('This page is read-only.');
+    return (c: c, binderId: binder.id);
+  }
+
+  // Commits [settings] to box [boxId] on the open page outside undo and waits
+  // for the save; throws if it wasn't saved.
+  Future<void> _commitStewardSettings(CanvasController c, String boxId, Object? settings) async {
+    final pageId = c.page.id;
+    if (c.commitBoxSettings(boxId, settings) == null) {
+      throw const NotebookException("Noted couldn't change the box, so nothing was changed.");
+    }
+    final failures = _saveFailures[pageId] ?? 0;
+    await flush();
+    if ((_saveFailures[pageId] ?? 0) != failures) {
+      throw const NotebookException("Noted couldn't save the page, so nothing was changed.");
+    }
+  }
+
+  /// Insert → Steward: the steward box and its inbox side by side, as one undo
+  /// step, on the open page. Offered only on a binder page, and only while no
+  /// listed folder with the same binder id holds either box (B5).
+  Future<void> insertSteward() async {
+    final c = _current;
+    final loc = c == null ? null : _loc[c.page.id];
+    final binder = loc == null ? null : _binders[loc]?.binder;
+    if (c == null || binder == null) throw const NotebookException('The steward belongs to a binder: open a page in a binder.');
+    if (c.readOnly) throw const NotebookException('This page is read-only.');
+    if ((await _binderBoxesOf(binder.id, stewardBoxTypeId)).isNotEmpty ||
+        (await _binderBoxesOf(binder.id, stewardInboxTypeId)).isNotEmpty) {
+      throw const NotebookException('This binder already has a steward.');
+    }
+    final sc = modules.codecs.codecFor(stewardBoxTypeId);
+    final ic = modules.codecs.codecFor(stewardInboxTypeId);
+    final off = disallowedBoxTypesFor(c.page.id);
+    if (sc == null || ic == null || off.contains(stewardBoxTypeId) || off.contains(stewardInboxTypeId)) {
+      throw const NotebookException('The steward is switched off here.');
+    }
+    var bottom = 0.0;
+    for (final b in c.page.nodes.whereType<BoxRecord>()) {
+      if (b.bounds.bottom > bottom) bottom = b.bounds.bottom;
+    }
+    final y = bottom + 24;
+    final at = deviceName == null ? null : DateTime.now().millisecondsSinceEpoch;
+    c.insertBoxes([
+      createBox(sc, Bounds(40, y, 360, 200), device: deviceName, at: at),
+      createBox(ic, Bounds(420, y, 360, 200), device: deviceName, at: at),
+    ]);
+    await flush();
+  }
+
+  /// Connect a steward: issues an Organize code with [label] into the steward
+  /// box [boxId] on the open page (its hash only, bound to this box and the
+  /// binder, B5), outside undo. Returns the code, shown once, only after the
+  /// page was saved.
+  Future<String> connectSteward(String boxId, String label, {DateTime? expires}) async {
+    final o = _openStewardBox(boxId, stewardBoxTypeId);
+    final token = newAiToken();
+    final name = label.trim().isEmpty ? 'Steward' : label.trim();
+    final entry = StewardCode.entry(
+      id: token.id,
+      label: name,
+      hash: token.hash,
+      created: DateTime.now(),
+      expires: expires,
+      binder: o.binderId,
+      box: boxId,
+    );
+    await _commitStewardSettings(o.c, boxId, boxSettingsAddCode(o.c.boxSettingsOf(boxId), entry));
+    return token.token;
+  }
+
+  /// Revokes the Organize code [codeId] of the steward box [boxId]: a
+  /// tombstone in the box, outside undo.
+  Future<void> revokeSteward(String boxId, String codeId) async {
+    final o = _openStewardBox(boxId, stewardBoxTypeId);
+    await _commitStewardSettings(o.c, boxId, boxSettingsRevoke(o.c.boxSettingsOf(boxId), [codeId]));
+  }
+
+  /// Turns the steward box's writes while Noted is closed on or off (0239),
+  /// outside undo. This machine's approved codes count as approved under the
+  /// new value (only a change from another computer asks again, B8).
+  Future<void> setStewardClosedWrites(String boxId, bool value) async {
+    final o = _openStewardBox(boxId, stewardBoxTypeId);
+    await _commitStewardSettings(o.c, boxId, boxSettingsSetAccess(o.c.boxSettingsOf(boxId), 'closedWrites', value));
+    final store = aiAccess?.store;
+    final live = _stewardLive(o.c.page, boxId, stewardBoxTypeId)?.data;
+    if (store == null || live is! StewardBoxData) return;
+    for (final code in live.codes) {
+      try {
+        if (store.read().stewardApproval(code.id)?.isApproved ?? false) {
+          store.approveSteward(code.id, binder: o.binderId, box: boxId, closedWrites: value);
+        }
+      } on Object {
+        // Asked again on the next write: the safe side.
+      }
+    }
+  }
+
+  /// Let my steward add to this box: sets or clears the Organize code [code]
+  /// in the note box [boxId]'s auto-commit on the open page, outside undo.
+  /// Turning it on here confirms it on this machine at the same time (B8).
+  Future<void> setStewardAutoCommit(String boxId, String code, bool on) async {
+    final c = _current;
+    final box = c?.page.node(boxId);
+    if (c == null || box is! BoxRecord || box.typeId != 'noted.note' || c.readOnly) {
+      throw const NotebookException('Open the page with that box first.');
+    }
+    final current = c.boxSettingsOf(boxId);
+    if (current != null && !isKnownBoxSettings(current)) {
+      throw const NotebookException('This box was set up by a newer version of Noted.');
+    }
+    final next = boxSettingsWith(current, (s) {
+      final st = s['steward'] is Map ? Map<String, Object?>.from(s['steward']! as Map) : <String, Object?>{};
+      final list = [
+        if (st['autoCommit'] is List)
+          for (final e in st['autoCommit']! as List)
+            if (e is String && e != code) e,
+        if (on) code,
+      ];
+      if (list.isEmpty) {
+        st.remove('autoCommit');
+      } else {
+        st['autoCommit'] = list;
+      }
+      if (st.isEmpty) {
+        s.remove('steward');
+      } else {
+        s['steward'] = st;
+      }
+    });
+    await _commitStewardSettings(c, boxId, next);
+    if (on) aiAccess?.store.confirmAutoCommit(code, page: c.page.id, box: boxId);
+  }
+
+  /// The user's inbox actions on the open page (one undo step each): file or
+  /// dismiss entry [entryId], or add an entry for the code [to].
+  Future<void> setInboxEntryStatus(String boxId, String entryId, String status, {String? filedPage, String? filedBox}) async {
+    final c = _openStewardBox(boxId, stewardInboxTypeId).c;
+    final live = _stewardLive(c.page, boxId, stewardInboxTypeId)?.data;
+    if (live is! StewardInboxData) throw const NotebookException("This inbox can't be changed here.");
+    final next = live.withStatus(entryId, status, filed: filedPage == null ? null : (page: filedPage, box: filedBox));
+    if (c.replaceBoxData({boxId: next}) == 0) throw const NotebookException("This inbox can't be changed here.");
+    await flush();
+  }
+
+  Future<void> addInboxEntry(String boxId, String text, {required String to}) async {
+    final c = _openStewardBox(boxId, stewardInboxTypeId).c;
+    final live = _stewardLive(c.page, boxId, stewardInboxTypeId)?.data;
+    if (live is! StewardInboxData) throw const NotebookException("This inbox can't be changed here.");
+    final next = live.withEntry({
+      'id': newId(),
+      'text': text,
+      'type': 'question',
+      'commitment': 'none',
+      'by': {'kind': 'user', 'device': deviceName ?? ''},
+      'to': to,
+      'reason': '',
+      'source': '',
+      'created': DateTime.now().toUtc().toIso8601String(),
+      'status': 'open',
+    });
+    if (next.encodedBytes > stewardInboxMaxBytes) throw const NotebookException(stewardInboxFullText);
+    if (c.replaceBoxData({boxId: next}) == 0) throw const NotebookException("This inbox can't be changed here.");
+    await flush();
+  }
+
   // Codes in AI boxes' settings (0237) ----------------------------------------
 
   // The page a code was last found on, to look there first.

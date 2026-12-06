@@ -423,6 +423,19 @@ class CanvasController extends ChangeNotifier {
     _set(_page.insertNode(box));
   }
 
+  /// Inserts [boxes] as one undo step (Insert → Steward adds the steward box
+  /// and its inbox together, 0237). Nothing is inserted when the page is
+  /// read-only or any of them is of a type the page disallows.
+  void insertBoxes(List<BoxRecord> boxes) {
+    if (_readOnly || boxes.isEmpty || boxes.any((b) => _disallowed.contains(b.typeId))) return;
+    var page = _page;
+    for (final b in boxes) {
+      page = page.insertNode(b);
+    }
+    _history.record(PageChange.group([for (final b in boxes) PageChange.added(b.id)]));
+    _set(page);
+  }
+
   /// Whether [move] would change where node [id] sits in the z-order, and the
   /// page isn't read-only.
   bool canRestack(String id, StackMove move) =>
