@@ -2604,9 +2604,27 @@ void main() {
         recDir().listSync().whereType<File>().where((f) => f.path.endsWith('.entry')).toList()..sort((x, y) => x.path.compareTo(y.path));
 
     // Replay passes until the entries are retired (a landed entry is retired by the pass after the one that published it).
+    // A pass skips a page another pass (the folder check, the backoff) holds, so it keeps trying for a while instead
+    // of counting passes: on a slow machine that other pass may still be running.
     Future<void> replayAll(Notebook nb) async {
-      for (var i = 0; i < 6 && entryFiles().isNotEmpty; i++) {
+      final end = DateTime.now().add(const Duration(seconds: 30));
+      while (entryFiles().isNotEmpty && DateTime.now().isBefore(end)) {
         await nb.recoverNowForTest();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    }
+
+    // Discard kept changes once no replay of [page] runs. A background pass makes it refuse as busy, which is
+    // right (test 28) but not what these tests are about.
+    Future<void> discardWhenIdle(Notebook nb, String page) async {
+      for (var i = 0; ; i++) {
+        await until(() => !nb.isBusy(page), what: 'replays of the page to end');
+        try {
+          await nb.discardKept();
+          return;
+        } on NotebookException {
+          if (i >= 50) rethrow;
+        }
       }
     }
 
@@ -2710,6 +2728,8 @@ void main() {
       };
 
       await t.nb.recoverNowForTest();
+      // The folder check may have started the pass that reaches the publish; wait for it to end.
+      await until(() => paused && !t.nb.isBusy(t.a), what: 'the replay to reach the publish and end');
 
       expect(paused, isTrue, reason: 'the replay reached the publish');
       expect(t.file.readAsBytesSync(), t.bytes);
@@ -3379,7 +3399,7 @@ void main() {
       await until(() => t.nb.trouble.canDiscardKept, what: 'Discard kept changes');
       t.nb.questioner = (q, title) async => true;
 
-      await t.nb.discardKept();
+      await discardWhenIdle(t.nb, t.a);
 
       final left = entryFiles();
       expect(left, hasLength(1));
@@ -3421,7 +3441,7 @@ void main() {
       await until(() => t.nb.trouble.canDiscardKept, what: 'Discard kept changes');
       t.nb.questioner = (q, title) async => true;
 
-      await t.nb.discardKept();
+      await discardWhenIdle(t.nb, t.a);
 
       expect(entryFiles(), isEmpty, reason: 'the discarded AI write is gone');
       t.store.failWrites = null;
@@ -3557,8 +3577,20 @@ void main() {
         return true;
       };
 
-      await expectLater(t.nb.discardKept(), throwsA(isA<NotebookException>()));
-      expect(asked, isTrue, reason: 'refused after the question, not before it');
+      // A background pass running when Discard is chosen refuses before the question; that is not this case, so
+      // try again once it ends, until a call gets as far as the question.
+      Object? refused;
+      for (var i = 0; i < 50 && !asked; i++) {
+        await until(() => !t.nb.isBusy(t.a), what: 'replays of the page to end');
+        try {
+          await t.nb.discardKept();
+          refused = null;
+        } on NotebookException catch (e) {
+          refused = e;
+        }
+      }
+      expect(asked, isTrue, reason: 'a discard got as far as the question');
+      expect(refused, isA<NotebookException>(), reason: 'refused after the question');
 
       expect(entryFiles(), hasLength(1), reason: 'nothing is deleted under the replay');
       gate.complete();
