@@ -38,11 +38,7 @@ final class StewardBoxCodec extends BoxCodec<StewardBoxData> {
 
   /// The rules, then one line per code (label only: never a hash).
   @override
-  String snapshotText(StewardBoxData data) {
-    final rules = noteToMarkdown(data.rules);
-    final codes = [for (final c in data.codes) if (!data.revoked.contains(c.id)) 'Steward: ${c.label}'];
-    return [if (rules.trim().isNotEmpty) rules.trim(), ...codes].join('\n');
-  }
+  String snapshotText(StewardBoxData data) => stewardBoxSnapshot(data);
 
   /// Never empty: removing it on focus loss would drop its codes.
   @override
@@ -120,10 +116,7 @@ final class StewardInboxCodec extends BoxCodec<StewardInboxData> {
 
   /// One line per open entry: its type and text.
   @override
-  String snapshotText(StewardInboxData data) => [
-    for (final e in data.entries)
-      if (e.status == 'open') '[${e.type}] ${e.text}',
-  ].join('\n');
+  String snapshotText(StewardInboxData data) => stewardInboxSnapshot(data);
 
   @override
   bool isEmpty(StewardInboxData data) => false;

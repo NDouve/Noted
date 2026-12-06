@@ -7,6 +7,7 @@ import 'dart:convert';
 import '../ai/ai_code.dart';
 import '../ai/ai_code_format.dart';
 import '../ai/box_settings.dart' show AiLocalRow;
+import '../format/note_markdown.dart' show noteToMarkdown;
 
 // The steward box (0237, 0239): a binder's one steward box holds the user's
 // rules for the steward, its Organize codes (the key's hash only) and the
@@ -331,3 +332,14 @@ List<StewardApproval> stewardApprovalsOf(Map<String, Object?> aiAccessJson) => [
   if (aiAccessJson['stewardApprovals'] is List)
     for (final e in aiAccessJson['stewardApprovals']! as List) ?StewardApproval.fromJson(e),
 ];
+
+/// The steward box's text snapshot: the rules, then one line per live code
+/// (its label only, never a hash).
+String stewardBoxSnapshot(StewardBoxData data) {
+  final rules = noteToMarkdown(data.rules).trim();
+  final codes = [
+    for (final c in data.codes)
+      if (!data.revoked.contains(c.id)) 'Steward: ${c.label}',
+  ];
+  return [if (rules.isNotEmpty) rules, ...codes].join('\n');
+}

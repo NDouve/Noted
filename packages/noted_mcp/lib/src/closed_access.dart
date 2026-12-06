@@ -23,6 +23,29 @@ const String closedWritesOffText =
     "This box doesn't take writes while Noted is closed. Open Noted and try again, "
     'or ask the user to allow it in the box.';
 
+/// What a steward is told when its binder's steward box is of a version this
+/// build doesn't read.
+const String stewardNeedsUpdateText = 'This steward box was made by a newer version of Noted. Update Noted and its AI server.';
+
+/// What a steward is told when its binder has two steward or inbox boxes.
+const String stewardTwoBoxesText = 'This binder has two steward (or inbox) boxes. Delete one in Noted.';
+
+/// What a steward is told when its steward box doesn't allow writes while
+/// Noted is closed.
+const String stewardClosedOffText =
+    "This binder's steward doesn't write while Noted is closed. Open Noted and try again, "
+    'or ask the user to allow it in the steward box.';
+
+/// What a steward is told for a page it doesn't reach.
+const String stewardNotReachableText = 'No such page, or this steward does not reach it.';
+
+/// What a steward is told when the steward or inbox type isn't allowed where
+/// its boxes are.
+const String stewardTypeOffText = 'The steward is switched off on its page or binder.';
+
+/// What a steward is told when its binder has no inbox box.
+const String stewardNoInboxText = 'This binder has no steward inbox. Insert the steward again in Noted.';
+
 /// What the AI is told when `ai-access.json` exists but can't be read.
 const String storeUnreadableText = "Noted can't read its codes. Open Noted to fix it.";
 
@@ -890,8 +913,13 @@ final class ClosedAccess {
   // The data of an AI box as a JSON object: the one place this class parses box
   // data, after the gate (the type, the data version this server writes, not
   // encrypted). Null when the gate refuses or the data isn't an object.
-  Map<String, Object?>? _aiBoxJson(BoxRecord box) {
-    if (box.typeId != aiBoxTypeId || box.dataVersion != aiWriteVersion || isEncrypted(box)) return null;
+  Map<String, Object?>? _aiBoxJson(BoxRecord box) => _boxJson(box, aiBoxTypeId, aiWriteVersion);
+
+  // The data of [box] as a JSON object when it is of [typeId] at [version]
+  // and not encrypted; null otherwise. The gate comes before the only decode
+  // in this class.
+  Map<String, Object?>? _boxJson(BoxRecord box, String typeId, int version) {
+    if (box.typeId != typeId || box.dataVersion != version || isEncrypted(box)) return null;
     final raw = box.data;
     if (raw == null) return null;
     try {
@@ -899,6 +927,744 @@ final class ClosedAccess {
       return d is Map ? d.cast<String, Object?>() : null;
     } on Object {
       return null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // the steward (0237, 0239)
+
+  // A steward box found in the library, with its decoded data when this build
+  // reads its version.
+  List<({LibraryPage page, BoxRecord box, StewardBoxData? data})> _stewardBoxes(NotedLibrary library) {
+    final out = <({LibraryPage page, BoxRecord box, StewardBoxData? data})>[];
+    for (final p in library.pages) {
+      if (p.location.binder == null) continue;
+      for (final n in p.page.nodes) {
+        if (n is! BoxRecord || n.typeId != stewardBoxTypeId) continue;
+        StewardBoxData? data;
+        final json = _boxJson(n, stewardBoxTypeId, stewardBoxVersion);
+        if (json != null) {
+          try {
+            data = StewardBoxData.decode(json);
+          } on FormatException {
+            data = null;
+          }
+        }
+        out.add((page: p, box: n, data: data));
+      }
+    }
+    return out;
+  }
+
+  // The boxes of [typeId] in binder [binderId], across every folder with that
+  // id (B5, N9), each counted once.
+  List<({LibraryPage page, BoxRecord box})> _binderBoxes(NotedLibrary library, String binderId, String typeId) {
+    final seen = <String>{};
+    return [
+      for (final p in library.pages)
+        if (p.location.binder?.id == binderId)
+          for (final n in p.page.nodes)
+            if (n is BoxRecord && n.typeId == typeId && seen.add('${p.path}|${p.id}|${n.id}')) (page: p, box: n),
+    ];
+  }
+
+  // Whether [page] is reached by an Organize code of [binderId]: in that binder,
+  // Open or Privileged in effect, not locked, not ambiguous.
+  bool _reaches(NotedLibrary library, LibraryPage page, String binderId) =>
+      page.location.binder?.id == binderId &&
+      stewardReaches(page.access) &&
+      !page.locked &&
+      !library.isAmbiguous(page.id);
+
+  /// Answers a steward tool [op] with the Organize code [token] while Noted is
+  /// closed (0237). Reads are built from the saved files; writes go into the
+  /// page files under one hold of the running lock, only when the steward box
+  /// allows writes while Noted is closed and the code was approved here under
+  /// that setting (B8). [ClosedWriteResult.runningNow]: Noted turned out to be
+  /// running, and the caller sends the tool over the link.
+  Future<ClosedWriteResult> steward(String token, String op, Map<String, Object?> args) {
+    final run = _queue.then((_) async {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final r = await _stewardOnce(attempt, token, op, args);
+        if (r != null) return r;
+      }
+      return ClosedWriteResult.response(_error(AiLinkCode.busy));
+    });
+    _queue = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  static const Set<String> _stewardReads = {'steward_info', 'list_binder', 'read_inbox'};
+
+  /// A steward read that the running app granted (it checked the code and
+  /// its approval): built from the saved files, with the code checked here
+  /// again against them. Not logged here (the app logged it).
+  Future<AiLinkResponse> stewardReadGranted(String token, String op, Map<String, Object?> args) async {
+    if (!_stewardReads.contains(op)) return AiLinkError(AiLinkCode.badRequest);
+    final library = await NotedLibrary.load(dataDir);
+    final checked = await _stewardCheck(token, op, library);
+    if (checked is AiLinkError) return checked;
+    return _stewardRead(library, checked as _StewardChecked, op, args);
+  }
+
+  // Checks [token] as an Organize code against [library] and the store, up to
+  // approval and validity. Logs what it refuses once the code is known.
+  Future<Object> _stewardCheck(String token, String op, NotedLibrary library) async {
+    final parsed = parseAiToken(token);
+    if (parsed == null) return _error(AiLinkCode.badCode);
+    final f = File('${dataDir.path}${Platform.pathSeparator}$aiAccessFileName');
+    final view = await _store();
+    if (view == null) {
+      return await f.exists()
+          ? AiLinkError(AiLinkCode.busy, storeUnreadableText)
+          : AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
+    }
+    final boxes = _stewardBoxes(library);
+    ({LibraryPage page, BoxRecord box, StewardBoxData data, StewardCode code})? hit;
+    for (final b in boxes) {
+      final c = b.data?.code(parsed.id);
+      final binder = b.page.location.binder!.id;
+      if (c != null && c.boundTo(box: b.box.id, binder: binder)) {
+        hit = (page: b.page, box: b.box, data: b.data!, code: c);
+        break;
+      }
+    }
+    if (hit == null) {
+      // A steward box of a version this build doesn't read grants nothing.
+      if (boxes.any((b) => b.data == null && b.box.dataVersion > stewardBoxVersion)) {
+        return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
+      }
+      return _error(AiLinkCode.badCode);
+    }
+    final approval = view.stewardApproval(parsed.id);
+    final ai = hit.code.toAiCode(local: approval?.asLocalRow, revoked: hit.data.revoked.contains(parsed.id));
+    final verdict = verifyAiCode(token, [ai], _clock());
+    final writer = ClosedWriter(dataDir: dataDir, folders: const []);
+    final binderId = hit.page.location.binder!.id;
+    final target = AiCodeTarget.binder(binderId);
+    Future<AiLinkError> refuse(AiLinkError e, [String? result]) async {
+      await _log(writer, ai, target, 'steward_$op', result ?? e.wireCode);
+      return e;
+    }
+
+    if (!verdict.ok) {
+      if (verdict.failure == AiCodeFailure.expired) return refuse(_error(AiLinkCode.expired));
+      return _error(AiLinkCode.badCode);
+    }
+    if (approval == null || !approval.isApproved) {
+      return refuse(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst), aiMcpResultPendingApproval);
+    }
+    // Validity, for every tool (N7).
+    final two = _binderBoxes(library, binderId, stewardBoxTypeId).length > 1 ||
+        _binderBoxes(library, binderId, stewardInboxTypeId).length > 1;
+    if (two && op != 'steward_info') return refuse(AiLinkError(AiLinkCode.notWritable, stewardTwoBoxesText));
+    if (hit.box.isConflicted) return refuse(_error(AiLinkCode.conflict));
+    if (hit.page.locked) return refuse(_error(AiLinkCode.locked));
+    if (library.isAmbiguous(hit.page.id)) {
+      return refuse(AiLinkError(AiLinkCode.notWritable, ambiguousPageText), aiMcpResultAmbiguous);
+    }
+    final chain = _chain(library, hit.page);
+    for (final t in [stewardBoxTypeId, stewardInboxTypeId]) {
+      if (!effectiveBoxTypeAllowed(t, chain.metas, binder: hit.page.location.binder).allowed) {
+        return refuse(AiLinkError(AiLinkCode.notWritable, stewardTypeOffText));
+      }
+    }
+    final inboxes = _binderBoxes(library, binderId, stewardInboxTypeId);
+    final inbox = inboxes.isEmpty ? null : inboxes.single;
+    return _StewardChecked(
+      code: hit.code,
+      ai: ai,
+      approval: approval,
+      page: hit.page,
+      box: hit.box,
+      data: hit.data,
+      binder: binderId,
+      inboxPage: inbox?.page,
+      inbox: inbox?.box,
+      view: view,
+    );
+  }
+
+  // The inbox's data, when the inbox resolves at a version this build reads,
+  // isn't conflicted and its type is allowed (N8); else the refusal.
+  Object _inboxOf(_StewardChecked c) {
+    final box = c.inbox;
+    final page = c.inboxPage;
+    if (box == null || page == null) return AiLinkError(AiLinkCode.noBox, stewardNoInboxText);
+    if (box.dataVersion != stewardInboxVersion) return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
+    if (box.isConflicted) return _error(AiLinkCode.conflict);
+    final json = _boxJson(box, stewardInboxTypeId, stewardInboxVersion);
+    if (json == null) return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
+    try {
+      return StewardInboxData.decode(json);
+    } on FormatException {
+      return _error(AiLinkCode.notWritable);
+    }
+  }
+
+  // One try of a steward tool. Null: look again (the page changed under it).
+  Future<ClosedWriteResult?> _stewardOnce(int attempt, String token, String op, Map<String, Object?> args) async {
+    final library = await NotedLibrary.load(dataDir, keepSources: true);
+    final checked = await _stewardCheck(token, op, library);
+    if (checked is AiLinkError) return ClosedWriteResult.response(checked);
+    final c = checked as _StewardChecked;
+    final writer0 = ClosedWriter(dataDir: dataDir, folders: const []);
+    Future<ClosedWriteResult> done(AiLinkResponse r) async {
+      await _log(writer0, c.ai, AiCodeTarget.binder(c.binder), 'steward_$op', r is AiLinkError ? r.wireCode : aiMcpResultOk);
+      return ClosedWriteResult.response(r);
+    }
+
+    if (_stewardReads.contains(op)) return done(_stewardRead(library, c, op, args));
+    final plan = _stewardPlan(library, c, op, args);
+    if (plan is AiLinkError) return done(plan);
+    // Writes while Noted is closed: only when the steward box allows them, and
+    // the code was approved under that (B8).
+    if (!c.data.closedWrites) return done(AiLinkError(AiLinkCode.notWritable, stewardClosedOffText));
+    if (!c.approval.grantedClosedWrites) {
+      await _log(writer0, c.ai, AiCodeTarget.binder(c.binder), 'steward_$op', aiMcpResultPendingApproval);
+      return ClosedWriteResult.response(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst));
+    }
+    final first = plan as _StewardPlan;
+
+    // ---- The hold -------------------------------------------------------
+    if (beforeHold != null) await beforeHold!(attempt);
+    final hold = await LockGate.instance.take(dataDir);
+    switch (hold.lockClass) {
+      case LockClass.running:
+      case LockClass.unusable:
+        return ClosedWriteResult.running(hold.lockClass);
+      case LockClass.noLockFile:
+        return done(AiLinkError(AiLinkCode.busy, openNotedOnceText));
+      case LockClass.held:
+        break;
+    }
+    var expired = false;
+    var committed = false;
+    final timer = Timer(holdLimit, () {
+      if (committed) return;
+      expired = true;
+      unawaited(hold.release());
+    });
+    DateTime? codeExpires;
+    bool mayCommit() {
+      if (expired) return false;
+      final until = codeExpires;
+      if (until != null && !_clock().isBefore(until)) return false;
+      committed = true;
+      return true;
+    }
+
+    Future<Object?> held() async {
+      final greeter = greets;
+      if (greeter != null && await greeter()) return ClosedWriteResult.running(LockClass.running);
+      if (beforeRecheck != null) await beforeRecheck!(attempt);
+      if (expired) return _error(AiLinkCode.busy);
+      // Every check again, on the files as they are under the hold: the code,
+      // its approval, the steward box, reach and the target.
+      final again = await NotedLibrary.load(dataDir, keepSources: true);
+      if (expired) return _error(AiLinkCode.busy);
+      final c2 = await _stewardCheck(token, op, again);
+      if (c2 is AiLinkError) return c2;
+      final checked2 = c2 as _StewardChecked;
+      if (!checked2.data.closedWrites) return AiLinkError(AiLinkCode.notWritable, stewardClosedOffText);
+      if (!checked2.approval.grantedClosedWrites) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
+      final p2 = _stewardPlan(again, checked2, op, args, newId: first.newId);
+      if (p2 is AiLinkError) return p2;
+      final plan2 = p2 as _StewardPlan;
+      if (plan2.path != first.path) return null;
+      codeExpires = checked2.ai.expires;
+      final writer = ClosedWriter(dataDir: dataDir, folders: again.folders);
+      if (plan2.create) {
+        if (beforeReplace != null) await beforeReplace!(attempt);
+        final bytes = plan2.build(const []);
+        if (bytes is! List<int>) return bytes;
+        return switch (await writer.createPage(plan2.folder, plan2.newId!, bytes, alive: () => !expired, mayCommit: mayCommit)) {
+          PageCreate.done => AiLinkStewardDone(plan2.result),
+          PageCreate.taken => attempt == 0 ? null : AiLinkError(AiLinkCode.busy),
+          PageCreate.busy => _error(AiLinkCode.busy),
+          PageCreate.refused => _error(AiLinkCode.saveFailed),
+        };
+      }
+      final List<int> bytes;
+      try {
+        if (beforeRead != null) await beforeRead!(attempt);
+        final read = await NotedLibrary.readSource(await LockIdentity.of(dataDir), plan2.path);
+        if (read == null) return _error(AiLinkCode.noBox);
+        bytes = read;
+      } on Object {
+        return _error(AiLinkCode.noBox);
+      }
+      if (expired) return _error(AiLinkCode.busy);
+      final next = plan2.build(bytes);
+      if (next is! List<int>) return next;
+      // The store once more, the last wait before the replace.
+      final last = await _store();
+      final lastApproval = last?.stewardApproval(checked2.code.id);
+      if (lastApproval == null || !lastApproval.isApproved || !lastApproval.grantedClosedWrites) {
+        return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
+      }
+      if (beforeReplace != null) await beforeReplace!(attempt);
+      return switch (await writer.replacePage(plan2.path, expected: bytes, text: next, alive: () => !expired, mayCommit: mayCommit)) {
+        PageReplace.done => AiLinkStewardDone(plan2.result),
+        PageReplace.changed => attempt == 0 ? null : _error(AiLinkCode.busy),
+        PageReplace.busy => _error(AiLinkCode.busy),
+        PageReplace.refused => _error(AiLinkCode.saveFailed),
+      };
+    }
+
+    final Object? outcome;
+    try {
+      outcome = await held();
+    } finally {
+      timer.cancel();
+      await hold.release();
+    }
+    if (outcome == null) return null;
+    if (outcome is ClosedWriteResult) return outcome;
+    return done(outcome as AiLinkResponse);
+  }
+
+  // The bytes of [text], keeping a leading byte order mark as it was.
+  static String? _text(List<int> bytes) {
+    try {
+      final decoded = utf8.decode(bytes);
+      final bom = bytes.length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+      return bom && !decoded.startsWith('﻿') ? '﻿$decoded' : decoded;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  // The page in [text], read through its byte order mark.
+  static NotedPage? _parse(String text) {
+    try {
+      return readPage(text.startsWith('﻿') ? text.substring(1) : text);
+    } on Object {
+      return null;
+    }
+  }
+
+  // What a steward write changes: the file, and how its new bytes are built
+  // from the bytes read under the hold (every check on the page again there).
+  Object _stewardPlan(NotedLibrary library, _StewardChecked c, String op, Map<String, Object?> args, {String? newId}) {
+    String? str(String k) => args[k] is String ? args[k]! as String : null;
+    LibraryPage? reachable(String? id) {
+      if (id == null) return null;
+      final p = library.page(id);
+      return p != null && p.path != null && _reaches(library, p, c.binder) ? _inBinder(library, id, c.binder) ?? p : null;
+    }
+
+    final notReachable = AiLinkError(AiLinkCode.noBox, stewardNotReachableText);
+    final device = _computerName();
+    final at = device == null ? null : _clock().millisecondsSinceEpoch;
+
+    // The inbox record with [change] applied, as a plan.
+    Object inboxPlan(Object? Function(StewardInboxData inbox) change, Map<String, Object?> result, {String? id}) {
+      final inbox = _inboxOf(c);
+      if (inbox is AiLinkError) return inbox;
+      final page = c.inboxPage!;
+      final probe = change(inbox as StewardInboxData);
+      if (probe is AiLinkError) return probe;
+      return _StewardPlan(
+        path: page.path!,
+        result: result,
+        newId: id,
+        build: (bytes) {
+          final text = _text(bytes);
+          final parsed = text == null ? null : _parse(text);
+          final box = parsed?.node(c.inbox!.id);
+          if (text == null || parsed == null || box is! BoxRecord) return _error(AiLinkCode.noBox);
+          if (box.isConflicted) return _error(AiLinkCode.conflict);
+          final json = _boxJson(box, stewardInboxTypeId, stewardInboxVersion);
+          if (json == null) return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
+          final now = change(StewardInboxData.decode(json));
+          if (now is! StewardInboxData) return now ?? _error(AiLinkCode.notWritable);
+          if (now.encodedBytes > stewardInboxMaxBytes) return AiLinkError(AiLinkCode.notWritable, stewardInboxFullText);
+          final out = spliceBoxContent(
+            text,
+            box.id,
+            data: RawJson.encode(now.json),
+            dataVersion: stewardInboxVersion,
+            snapshotText: stewardInboxSnapshot(now),
+            newRev: _newRev(),
+            device: device,
+            at: at,
+          );
+          return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+        },
+      );
+    }
+
+    switch (op) {
+      case 'add_inbox_entry':
+      case 'request_delete':
+        final text = op == 'request_delete' ? (str('reason') ?? '') : (str('text') ?? '');
+        if (text.isEmpty) return AiLinkError(AiLinkCode.badRequest, 'The entry needs text.');
+        if (text.length > stewardEntryMaxChars) return AiLinkError(AiLinkCode.badRequest, 'The entry is longer than 20,000 characters.');
+        String source = str('source') ?? '';
+        if (op == 'request_delete') {
+          final target = reachable(str('page_id'));
+          if (target == null) return notReachable;
+          final boxId = str('box_id');
+          if (boxId != null && target.page.node(boxId) == null) return notReachable;
+          source = boxId == null ? 'page:${target.id}' : 'page:${target.id} box:$boxId';
+        }
+        final id = newId ?? _newRev();
+        final entry = StewardEntry.bySteward(
+          id: id,
+          code: c.code.id,
+          label: c.code.label,
+          text: text,
+          type: op == 'request_delete' ? 'delete_request' : (str('type') ?? 'finding'),
+          commitment: str('commitment') ?? 'none',
+          reason: str('reason') ?? '',
+          source: source,
+          created: _clock(),
+        );
+        return inboxPlan((inbox) => inbox.withEntry(entry), {'entry': id}, id: id);
+      case 'update_inbox_entry':
+        final id = str('entry_id');
+        final status = str('status');
+        if (id == null || (status != 'filed' && status != 'dismissed')) {
+          return AiLinkError(AiLinkCode.badRequest, 'update_inbox_entry needs entry_id and status "filed" or "dismissed".');
+        }
+        ({String page, String? box})? filed;
+        if (status == 'filed') {
+          final p = reachable(str('page_id'));
+          if (p == null) return notReachable;
+          filed = (page: p.id, box: str('box_id'));
+        }
+        return inboxPlan((inbox) {
+          final e = inbox.entry(id);
+          if (e == null || !e.isFor(c.code.id)) return AiLinkError(AiLinkCode.noBox, 'No such entry for this steward.');
+          return inbox.withStatus(id, status!, filed: filed);
+        }, {'entry': id});
+      case 'create_box':
+      case 'edit_box':
+      case 'move_box':
+        final page = reachable(str('page_id'));
+        if (page == null) return notReachable;
+        return _boxPlan(library, c, op, page, args, newId: newId, device: device, at: at);
+      case 'rename_page':
+        final page = reachable(str('page_id'));
+        final title = str('title');
+        if (page == null) return notReachable;
+        if (title == null) return AiLinkError(AiLinkCode.badRequest, 'rename_page needs a title.');
+        return _StewardPlan(
+          path: page.path!,
+          result: {'page': page.id},
+          build: (bytes) {
+            final text = _text(bytes);
+            final parsed = text == null ? null : _parse(text);
+            if (text == null || parsed == null || parsed.id != page.id) return _error(AiLinkCode.noBox);
+            final out = spliceMetaFields(text, (m) => m.withTitle(title));
+            return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+          },
+        );
+      case 'move_page':
+        return _movePlan(library, c, str('page_id'), str('parent_id'), reachable);
+      case 'create_page':
+        final parentId = str('parent_id');
+        final title = str('title') ?? '';
+        final parent = parentId == null ? null : reachable(parentId);
+        if (parentId != null && parent == null) return notReachable;
+        final folder = (parent ?? c.page).location.path;
+        final id = newId ?? _newRev();
+        final order = stewardNextOrder([
+          for (final p in library.pages)
+            if (p.location.binder?.id == c.binder && p.page.meta.parentId == parentId) p.page.meta.order,
+        ]);
+        final page = NotedPage.create(PageMeta.create(id: id, parentId: parentId, title: title, order: order));
+        return _StewardPlan(
+          path: '$folder${Platform.pathSeparator}$id${ClosedWriter.pageExtension}',
+          folder: folder,
+          create: true,
+          newId: id,
+          result: {'page': id},
+          build: (_) => utf8.encode(writePage(page)),
+        );
+    }
+    return AiLinkError(AiLinkCode.badRequest, 'Unknown steward tool.');
+  }
+
+  // The binder entry of page [id] (a folder listed both ways has two entries).
+  LibraryPage? _inBinder(NotedLibrary library, String id, String binderId) {
+    for (final p in library.pages) {
+      if (p.id == id && p.location.binder?.id == binderId) return p;
+    }
+    return null;
+  }
+
+  // create_box, edit_box and move_box on [page].
+  Object _boxPlan(
+    NotedLibrary library,
+    _StewardChecked c,
+    String op,
+    LibraryPage page,
+    Map<String, Object?> args, {
+    String? newId,
+    String? device,
+    int? at,
+  }) {
+    String? str(String k) => args[k] is String ? args[k]! as String : null;
+    double? dbl(String k) {
+      final v = args[k];
+      return v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null);
+    }
+    final chain = _chain(library, page);
+    if (op == 'create_box') {
+      final content = str('content') ?? '';
+      if (!effectiveBoxTypeAllowed('noted.note', chain.metas, binder: page.location.binder).allowed) {
+        return _error(AiLinkCode.notWritable);
+      }
+      final id = newId ?? _newRev();
+      return _StewardPlan(
+        path: page.path!,
+        newId: id,
+        result: {'page': page.id, 'box': id},
+        build: (bytes) {
+          final text = _text(bytes);
+          final parsed = text == null ? null : _parse(text);
+          if (text == null || parsed == null || parsed.id != page.id) return _error(AiLinkCode.noBox);
+          var bottom = 0.0;
+          var left = double.infinity;
+          for (final n in parsed.nodes) {
+            if (n is! BoxRecord) continue;
+            if (n.bounds.bottom > bottom) bottom = n.bounds.bottom;
+            if (n.bounds.x < left) left = n.bounds.x;
+          }
+          final data = stewardNewNoteData(content, code: c.code.id);
+          final record = BoxRecord.create(
+            id: id,
+            typeId: 'noted.note',
+            dataVersion: 1,
+            bounds: Bounds(
+              dbl('x') ?? (left.isFinite ? left : 40),
+              dbl('y') ?? (parsed.nodes.whereType<BoxRecord>().isEmpty ? 40 : bottom + 24),
+              dbl('width') ?? 360,
+              40,
+            ),
+            data: RawJson.encode(data),
+            snapshotText: noteToMarkdown(data),
+            rev: _newRev(),
+            device: device,
+            at: at,
+          );
+          final out = spliceAppendNode(text, record);
+          return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+        },
+      );
+    }
+    final boxId = str('box_id');
+    if (boxId == null) return AiLinkError(AiLinkCode.badRequest, 'The tool needs box_id.');
+    Object? boxRefusal(NotedPage parsed) {
+      final box = parsed.node(boxId);
+      if (box is! BoxRecord) return _error(AiLinkCode.noBox);
+      if (isEncrypted(box) || !isSupportedBox(box, page.disallowed) || box.isConflicted) return _error(AiLinkCode.notWritable);
+      if (!effectiveBoxTypeAllowed(box.typeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
+        return _error(AiLinkCode.notWritable);
+      }
+      if (op == 'edit_box' && box.typeId != 'noted.note') return _error(AiLinkCode.notWritable);
+      return null;
+    }
+
+    final pre = boxRefusal(page.page);
+    if (pre != null) return pre;
+    if (op == 'move_box') {
+      final x = dbl('x'), y = dbl('y');
+      if (x == null || y == null) return AiLinkError(AiLinkCode.badRequest, 'move_box needs x and y.');
+      return _StewardPlan(
+        path: page.path!,
+        result: {'page': page.id, 'box': boxId},
+        build: (bytes) {
+          final text = _text(bytes);
+          final parsed = text == null ? null : _parse(text);
+          if (text == null || parsed == null) return _error(AiLinkCode.noBox);
+          final refused = boxRefusal(parsed);
+          if (refused != null) return refused;
+          final old = (parsed.node(boxId)! as BoxRecord).bounds;
+          final out = spliceNodeBounds(text, boxId, Bounds(x, y, dbl('width') ?? old.width, dbl('height') ?? old.height));
+          return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+        },
+      );
+    }
+    final mode = StewardWriteMode.fromWire(str('mode'));
+    if (mode == null) return AiLinkError(AiLinkCode.badRequest, 'mode must be "append" or "replace".');
+    final content = str('content') ?? '';
+    return _StewardPlan(
+      path: page.path!,
+      result: {'page': page.id, 'box': boxId},
+      build: (bytes) {
+        final text = _text(bytes);
+        final parsed = text == null ? null : _parse(text);
+        if (text == null || parsed == null) return _error(AiLinkCode.noBox);
+        final refused = boxRefusal(parsed);
+        if (refused != null) return refused;
+        final box = parsed.node(boxId)! as BoxRecord;
+        final json = _boxJson(box, 'noted.note', 1);
+        if (json == null || json['document'] is! Map) return _error(AiLinkCode.notWritable);
+        final confirmed = c.approval.autoCommitConfirmed.contains((page.id, boxId));
+        final why = stewardEditRefusal(json, c.code.id, mode, autoCommitConfirmed: confirmed);
+        if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
+        if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
+        final next = applyStewardNoteWrite(json, StewardWrite(content: content, mode: mode, code: c.code.id));
+        final out = spliceBoxContent(
+          text,
+          boxId,
+          data: RawJson.encode(next),
+          dataVersion: 1,
+          snapshotText: noteToMarkdown(next),
+          newRev: _newRev(),
+          device: device,
+          at: at,
+        );
+        return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+      },
+    );
+  }
+
+  // move_page: same binder, no loop, every descendant reachable and readable,
+  // never loosening (N4); only the moved page's parent and order change, and
+  // no sibling is written (B3).
+  Object _movePlan(
+    NotedLibrary library,
+    _StewardChecked c,
+    String? pageId,
+    String? parentId,
+    LibraryPage? Function(String? id) reachable,
+  ) {
+    final notReachable = AiLinkError(AiLinkCode.noBox, stewardNotReachableText);
+    final page = reachable(pageId);
+    if (page == null) return notReachable;
+    final parent = parentId == null ? null : reachable(parentId);
+    if (parentId != null && parent == null) return notReachable;
+    final inBinder = {
+      for (final p in library.pages)
+        if (p.location.binder?.id == c.binder) p.id: p,
+    };
+    String? parentOf(String id) => inBinder[id]?.page.meta.parentId;
+    if (stewardMoveCycles(page.id, parentId, parentOf)) {
+      return AiLinkError(AiLinkCode.notPermitted, 'A page can\'t move under itself.');
+    }
+    final descendants = stewardDescendants(page.id, (id) => [
+      for (final p in inBinder.values)
+        if (p.page.meta.parentId == id) p.id,
+    ]);
+    for (final d in descendants) {
+      final p = inBinder[d];
+      if (p == null || !_reaches(library, p, c.binder)) {
+        return AiLinkError(AiLinkCode.notPermitted, 'A page under it is not reachable, so it can\'t be moved.');
+      }
+    }
+    // The chains before and after: the moved page's new parent chain.
+    List<PageMeta> chainOf(String id, {required bool after}) {
+      final out = <PageMeta>[];
+      final seen = <String>{};
+      String? at = id;
+      while (at != null && seen.add(at)) {
+        final m = inBinder[at]?.page.meta;
+        if (m == null) break;
+        out.add(m);
+        at = after && at == page.id ? parentId : m.parentId;
+      }
+      return out;
+    }
+
+    final binder = page.location.binder;
+    final types = boxDataVersions.keys.toSet();
+    Set<String> off(List<PageMeta> chain) => {
+      for (final t in types)
+        if (!effectiveBoxTypeAllowed(t, chain, binder: binder).allowed) t,
+    };
+    final moved = [page.id, ...descendants];
+    if (stewardMoveLoosens(
+      pages: moved,
+      accessBefore: (id) => effectiveAiAccess(chainOf(id, after: false), binder: binder).value,
+      accessAfter: (id) => effectiveAiAccess(chainOf(id, after: true), binder: binder).value,
+      disallowedBefore: (id) => off(chainOf(id, after: false)),
+      disallowedAfter: (id) => off(chainOf(id, after: true)),
+    )) {
+      return AiLinkError(AiLinkCode.notPermitted, 'That move would open pages to more access, so it was refused.');
+    }
+    final order = stewardNextOrder([
+      for (final p in inBinder.values)
+        if (p.page.meta.parentId == parentId && p.id != page.id) p.page.meta.order,
+    ]);
+    return _StewardPlan(
+      path: page.path!,
+      result: {'page': page.id},
+      build: (bytes) {
+        final text = _text(bytes);
+        final parsed = text == null ? null : _parse(text);
+        if (text == null || parsed == null || parsed.id != page.id) return _error(AiLinkCode.noBox);
+        final out = spliceMetaFields(text, (m) => m.withPlacement(parentId: parentId, order: order));
+        return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+      },
+    );
+  }
+
+  // A steward read (`steward_info`, `list_binder`, `read_inbox`) built from
+  // the saved files for the checked code [c]: ids filtered to the reachable
+  // set (N5), entries only the code's own (B9), never a hash or another code.
+  AiLinkResponse _stewardRead(NotedLibrary library, _StewardChecked c, String op, Map<String, Object?> args) {
+    final reach = [
+      for (final p in library.pages)
+        if (_reaches(library, p, c.binder)) p,
+    ];
+    final ids = {for (final p in reach) p.id};
+    switch (op) {
+      case 'list_binder':
+        return AiLinkStewardDone({
+          'pages': [
+            for (final p in reach)
+              {
+                'id': p.id,
+                'title': p.title,
+                'parent': ids.contains(p.page.meta.parentId) ? p.page.meta.parentId : null,
+                'order': p.page.meta.order,
+              },
+          ],
+        });
+      case 'read_inbox':
+        final inbox = _inboxOf(c);
+        if (inbox is AiLinkError) return inbox;
+        final status = args['status'] is String ? args['status']! as String : null;
+        return AiLinkStewardDone({
+          'entries': [
+            for (final e in (inbox as StewardInboxData).entriesFor(c.code.id, status: status))
+              {
+                ...e.json,
+                if (e.filed != null && !ids.contains(e.filed!.page)) 'filed': '(not reachable)',
+              },
+          ],
+        });
+      default:
+        final own = <Map<String, Object?>>[];
+        for (final p in reach) {
+          for (final n in p.page.nodes) {
+            if (n is! BoxRecord) continue;
+            final json = _boxJson(n, 'noted.note', 1);
+            final s = json == null ? null : BoxSettings.read(settingsOfData(json));
+            if (s == null) continue;
+            if (s.ownerCode == c.code.id) own.add({'page': p.id, 'box': n.id, 'owned': true});
+            if (s.autoCommit.contains(c.code.id)) {
+              own.add({
+                'page': p.id,
+                'box': n.id,
+                'autoCommit': true,
+                'confirmed': c.approval.autoCommitConfirmed.contains((p.id, n.id)),
+              });
+            }
+          }
+        }
+        return AiLinkStewardDone({
+          'label': c.code.label,
+          'rules': noteToMarkdown(c.data.rules),
+          'closedWrites': c.data.closedWrites,
+          'stewardBox': c.box.id,
+          'inbox': c.inbox?.id,
+          'boxes': own,
+        });
     }
   }
 
@@ -971,3 +1737,53 @@ class _Checked {
 }
 
 class _Written {}
+
+// What [ClosedAccess._stewardCheck] found for an Organize code.
+class _StewardChecked {
+  const _StewardChecked({
+    required this.code,
+    required this.ai,
+    required this.approval,
+    required this.page,
+    required this.box,
+    required this.data,
+    required this.binder,
+    required this.inboxPage,
+    required this.inbox,
+    required this.view,
+  });
+
+  final StewardCode code;
+  final AiCode ai;
+  final StewardApproval approval;
+  final LibraryPage page;
+  final BoxRecord box;
+  final StewardBoxData data;
+  final String binder;
+  final LibraryPage? inboxPage;
+  final BoxRecord? inbox;
+  final AiAccessView view;
+}
+
+// A steward write's target file and how its new bytes are built.
+class _StewardPlan {
+  _StewardPlan({
+    required this.path,
+    required this.result,
+    required this.build,
+    this.folder = '',
+    this.create = false,
+    this.newId,
+  });
+
+  final String path;
+  final String folder;
+  final bool create;
+
+  /// The id a new page, box or entry gets, kept for the re-check under the hold.
+  final String? newId;
+  final Map<String, Object?> result;
+
+  /// The new bytes from the bytes read under the hold, or an [AiLinkError].
+  final Object Function(List<int> bytes) build;
+}

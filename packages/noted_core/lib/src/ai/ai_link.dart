@@ -380,6 +380,19 @@ sealed class AiLinkRequest {
         );
       case 'describe_code':
         return AiLinkDescribeCode(code: code, session: session, app: app);
+      case 'steward':
+        final stewardOp = json['stewardOp'];
+        final args = json['args'];
+        if (stewardOp is! String || !aiLinkStewardOps.contains(stewardOp) || (args != null && args is! Map)) {
+          return const AiLinkMalformed('steward needs a known stewardOp and args as an object.');
+        }
+        return AiLinkSteward(
+          code: code,
+          session: session,
+          app: app,
+          stewardOp: stewardOp,
+          args: args == null ? const {} : {for (final e in (args as Map).entries) '${e.key}': e.value},
+        );
       case 'merge_requests':
         return AiLinkMergeRequests(code: code, session: session, app: app);
       case 'propose_merge':
@@ -491,6 +504,46 @@ final class AiLinkProposeMerge extends AiLinkRequest {
 
   @override
   Map<String, Object?> _fields() => {'request': request, 'content': content};
+}
+
+/// The steward tools that go to the running app (0237).
+const List<String> aiLinkStewardOps = [
+  'steward_info',
+  'list_binder',
+  'read_inbox',
+  'add_inbox_entry',
+  'update_inbox_entry',
+  'request_delete',
+  'create_page',
+  'rename_page',
+  'move_page',
+  'create_box',
+  'edit_box',
+  'move_box',
+];
+
+/// A steward tool, sent with an Organize code (0237): `stewardOp` is one of
+/// [aiLinkStewardOps] and `args` its arguments as the AI gave them. The app
+/// answers a read with what the code may see (ids only; the server renders the
+/// saved files), and a write with what it changed ([AiLinkStewardDone]). An
+/// older app answers `bad_request`.
+final class AiLinkSteward extends AiLinkRequest {
+  const AiLinkSteward({
+    required super.code,
+    required super.session,
+    super.app,
+    required this.stewardOp,
+    this.args = const {},
+  });
+
+  final String stewardOp;
+  final Map<String, Object?> args;
+
+  @override
+  String get op => 'steward';
+
+  @override
+  Map<String, Object?> _fields() => {'stewardOp': stewardOp, 'args': args};
 }
 
 /// A line in this protocol that the app can't act on. It is not sent, only
@@ -672,6 +725,10 @@ sealed class AiLinkResponse {
         }
         return AiLinkMerges(List.unmodifiable(items));
       }
+      if (json.containsKey('steward')) {
+        final result = json['steward'];
+        return result is Map ? AiLinkStewardDone({for (final e in result.entries) '${e.key}': e.value}) : null;
+      }
       if (json.containsKey('proposed')) {
         final id = json['proposed'];
         return id is String ? AiLinkProposed(request: id) : null;
@@ -713,6 +770,18 @@ final class AiLinkWritten extends AiLinkResponse {
 
   @override
   String encode() => jsonEncode({'ok': true, 'box': box});
+}
+
+/// A steward tool's answer (0237): for a read, the ids the code may see
+/// (`binder`, `stewardBox`, `stewardPage`, `inbox`, `inboxPage`, `pages`); for a
+/// write, what changed (`page`, `box`, `entry`). Never content.
+final class AiLinkStewardDone extends AiLinkResponse {
+  const AiLinkStewardDone(this.result);
+
+  final Map<String, Object?> result;
+
+  @override
+  String encode() => jsonEncode({'ok': true, 'steward': result});
 }
 
 /// What an `access` is granted.

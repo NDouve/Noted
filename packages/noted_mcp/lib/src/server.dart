@@ -37,7 +37,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
          responseTimeout: responseTimeout,
        ),
        super.fromStreamChannel(
-         implementation: Implementation(name: 'noted', version: '0.5.0'),
+         implementation: Implementation(name: 'noted', version: '0.6.0'),
          instructions:
              'Access to the user\'s Noted pages. Without a code you see only '
              'pages the user set to Open, and boxes only by their id. If the '
@@ -62,6 +62,9 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     registerTool(describeCodeTool, (r) => _run(() => toolbox.describeCode(_opt(r, 'code'))));
     registerTool(mergeRequestsTool, (r) => _run(() => toolbox.mergeRequests(_opt(r, 'code'))));
     registerTool(proposeMergeTool, _proposeMerge);
+    for (final t in stewardTools) {
+      registerTool(t, (r) => _run(() => toolbox.steward(t.name, code: _opt(r, 'code'), args: {...?r.arguments}..remove('code'))));
+    }
   }
 
   /// The tools' implementation, with this process's session id.
@@ -255,6 +258,87 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     ),
     annotations: ToolAnnotations(readOnlyHint: false, destructiveHint: false),
   );
+
+  static Schema _s(String d) => Schema.string(description: d);
+
+  static final Schema _stewardCode = Schema.string(description: 'The steward code the user gave you for this binder.');
+
+  static Tool _stewardTool(String name, String description, Map<String, Schema> props, List<String> required, {bool read = false}) =>
+      Tool(
+        name: name,
+        description: description,
+        inputSchema: Schema.object(properties: {'code': _stewardCode, ...props}, required: ['code', ...required]),
+        annotations: ToolAnnotations(readOnlyHint: read, destructiveHint: false),
+      );
+
+  /// The steward's tools (0237). Each needs the binder's steward code. A
+  /// steward never deletes: request_delete asks the user.
+  static final List<Tool> stewardTools = [
+    _stewardTool(
+      'steward_info',
+      'What this steward is: its rules (markdown), whether it writes while Noted is closed, its inbox and its own boxes.',
+      {},
+      [],
+      read: true,
+    ),
+    _stewardTool('list_binder', 'The pages of the binder this steward reaches, with titles, parents and order.', {}, [], read: true),
+    _stewardTool(
+      'read_inbox',
+      "This steward's inbox entries (its own, and those the user addressed to it).",
+      {'status': _s('Only entries with this status: "open", "filed" or "dismissed".')},
+      [],
+      read: true,
+    ),
+    _stewardTool('add_inbox_entry', 'Adds an entry to the inbox.', {
+      'text': _s('The entry (at most 20,000 characters).'),
+      'type': _s('decision, roadmap, theorycraft, question, run_log, finding or reference.'),
+      'commitment': _s('decided, planned, considering or none.'),
+      'reason': _s('Why it is recorded.'),
+      'source': _s('Where it came from.'),
+    }, ['text', 'type']),
+    _stewardTool('update_inbox_entry', 'Files or dismisses one of this steward\'s entries.', {
+      'entry_id': _s('The entry id.'),
+      'status': _s('"filed" or "dismissed".'),
+      'page_id': _s('Where it was filed (for "filed").'),
+      'box_id': _s('The box it was filed into, if any.'),
+    }, ['entry_id', 'status']),
+    _stewardTool('request_delete', 'Asks the user to delete a page or a box: an inbox entry with a Delete button. Nothing is deleted.', {
+      'page_id': _s('The page.'),
+      'box_id': _s('The box, to delete only that box.'),
+      'reason': _s('Why.'),
+    }, ['page_id', 'reason']),
+    _stewardTool('create_page', 'Creates a blank page in the binder, last under its parent.', {
+      'parent_id': _s('The parent page; none for the top of the binder.'),
+      'title': _s('The title.'),
+    }, ['title']),
+    _stewardTool('rename_page', 'Renames a page.', {'page_id': _s('The page.'), 'title': _s('The new title.')}, ['page_id', 'title']),
+    _stewardTool('move_page', 'Moves a page under another parent in the same binder. Refused if it would open anything to more access.', {
+      'page_id': _s('The page.'),
+      'parent_id': _s('The new parent; none for the top of the binder.'),
+    }, ['page_id']),
+    _stewardTool('create_box', 'Creates a note box on a page, owned by this steward.', {
+      'page_id': _s('The page.'),
+      'content': _s('Markdown.'),
+      'x': _s('Left edge, a number (optional).'),
+      'y': _s('Top edge, a number (optional; default below the lowest box).'),
+      'width': _s('Width, a number (optional).'),
+    }, ['page_id', 'content']),
+    _stewardTool(
+      'edit_box',
+      'Writes to a note box: "replace" only in a box this steward made and nobody changed since; '
+          '"append" to its own boxes or boxes the user set to let it add.',
+      {'page_id': _s('The page.'), 'box_id': _s('The box.'), 'content': _s('Markdown.'), 'mode': _s('"append" or "replace".')},
+      ['page_id', 'box_id', 'content', 'mode'],
+    ),
+    _stewardTool('move_box', 'Moves or resizes a box on its page.', {
+      'page_id': _s('The page.'),
+      'box_id': _s('The box.'),
+      'x': _s('Left edge, a number.'),
+      'y': _s('Top edge, a number.'),
+      'width': _s('Width, a number (optional).'),
+      'height': _s('Height, a number (optional).'),
+    }, ['page_id', 'box_id', 'x', 'y']),
+  ];
 
   static final describeCodeTool = Tool(
     name: 'describe_code',

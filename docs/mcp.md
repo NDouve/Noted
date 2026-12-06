@@ -216,3 +216,18 @@ dart compile exe packages\noted_mcp\bin\noted_mcp.dart -o noted_mcp.exe
 - **`closed_hold_test.dart`** checks that a closed write holds the running lock until it publishes (0144).
 - **`binder_identity_test.dart`** checks that a folder holding another binder than `binders.json` records is left out or Guarded and locked, and refuses closed writes.
 - **`no_noted_auth_test.dart`** and **`no_noted_sync_test.dart`** fail if sign-in or sync code is reachable from the server.
+
+## Steward tools (server 0.6.0)
+
+A binder's steward (0237) uses its Organize code, issued from the binder's steward box. Every tool needs it as `code`.
+
+| Tool | Does |
+|---|---|
+| `steward_info` | The rules, whether it writes while Noted is closed, its inbox and its own and auto-commit boxes |
+| `list_binder` | The pages it reaches: Open or Privileged in effect, not locked |
+| `read_inbox(status?)` | Its own entries and those addressed to it |
+| `add_inbox_entry`, `update_inbox_entry`, `request_delete` | Inbox entries; a delete request is a button for the user, nothing is deleted |
+| `create_page`, `rename_page`, `move_page` | Pages it reaches; a move never loosens access or box types |
+| `create_box`, `edit_box`, `move_box` | Note boxes: `replace` only in a box it made that nobody changed since; `append` to its own boxes or boxes set to let it add |
+
+While Noted runs, the app decides and saves. While Noted is closed, the server checks the code against the steward box and the local approval and writes only when the steward box allows closed writes and the code was approved under that setting; otherwise the answer is `pending_approval`.

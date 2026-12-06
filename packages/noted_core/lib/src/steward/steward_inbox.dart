@@ -217,3 +217,10 @@ StewardInboxData mergeStewardInbox(StewardInboxData base, StewardInboxData mine,
   }
   return StewardInboxData({...mine.json, 'entries': out});
 }
+
+/// The inbox box's text snapshot: one line per open entry, its type and
+/// text (the codec and the MCP server write the same).
+String stewardInboxSnapshot(StewardInboxData data) => [
+  for (final e in data.entries)
+    if (e.status == 'open') '[${e.type}] ${e.text}',
+].join('\n');
