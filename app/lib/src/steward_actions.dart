@@ -3,7 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:noted_box_steward/noted_box_steward.dart';
-import 'package:noted_core/noted_core.dart';
 
 import 'notebook.dart';
 
