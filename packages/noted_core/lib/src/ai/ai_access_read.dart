@@ -6,6 +6,7 @@ import 'dart:convert';
 
 import 'ai_code.dart';
 import 'ai_link.dart';
+import '../steward/steward_rules.dart' show StewardApproval, stewardApprovalsOf;
 import 'box_settings.dart' show AiLocalRow;
 
 /// The name of the codes file in the app's data folder (next to
@@ -135,6 +136,15 @@ final class AiAccessView {
     if (v is! List) return null;
     for (final e in v) {
       if (e is Map && e['id'] == id) return AiLocalRow.fromJson(e);
+    }
+    return null;
+  }
+
+  /// This machine's approval of the Organize code [code] (`stewardApprovals`,
+  /// 0237), or null. The MCP server reads it and never writes it.
+  StewardApproval? stewardApproval(String code) {
+    for (final a in stewardApprovalsOf(_json)) {
+      if (a.code == code) return a;
     }
     return null;
   }

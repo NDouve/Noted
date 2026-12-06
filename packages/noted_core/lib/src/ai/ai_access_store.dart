@@ -357,6 +357,56 @@ final class AiAccessStore {
     }
   });
 
+  // The `stewardApprovals` row of [code], changed by [change] (added when there
+  // is none). Other rows and keys are kept.
+  void _putSteward(AiAccessDoc d, String code, Map<String, Object?> Function(Map<String, Object?> row) change) {
+    final rows = <Object?>[...?(d._json['stewardApprovals'] is List ? d._json['stewardApprovals']! as List : null)];
+    for (var i = 0; i < rows.length; i++) {
+      final e = rows[i];
+      if (e is Map && e['code'] == code) {
+        rows[i] = change({for (final x in e.entries) '${x.key}': x.value});
+        d._json['stewardApprovals'] = rows;
+        return;
+      }
+    }
+    rows.add(change({'code': code}));
+    d._json['stewardApprovals'] = rows;
+  }
+
+  /// Approves the Organize code [code] of the steward box [box] in binder
+  /// [binder] on this machine (0115, B7), under the steward box's
+  /// closed-writes switch as it is now (B8). An approved row keeps its first
+  /// time.
+  void approveSteward(String code, {required String binder, required String box, required bool closedWrites, DateTime? now}) =>
+      update(
+        (d) => _putSteward(d, code, (row) {
+          final approved = row['approved'];
+          return {
+            ...row,
+            'binder': binder,
+            'box': box,
+            if (approved is! String || DateTime.tryParse(approved) == null)
+              'approved': (now ?? DateTime.now()).toUtc().toIso8601String(),
+            'grantedUnder': {'closedWrites': closedWrites},
+          };
+        }),
+      );
+
+  /// Records that the auto-commit of note box [box] on page [page] for the
+  /// Organize code [code] is confirmed on this machine (B8): turning it on in
+  /// this app, or allowing it when asked.
+  void confirmAutoCommit(String code, {required String page, required String box}) => update(
+    (d) => _putSteward(d, code, (row) {
+      final list = [
+        if (row['autoCommitConfirmed'] is List)
+          for (final e in row['autoCommitConfirmed']! as List)
+            if (!(e is Map && e['page'] == page && e['box'] == box)) e,
+        {'page': page, 'box': box},
+      ];
+      return {...row, 'autoCommitConfirmed': list};
+    }),
+  );
+
   /// Allows [session] to use the code [id]. Sessions no longer decide
   /// anything (approval is per code); kept for old callers.
   void addSession(String id, AiCodeSession session) => update((d) {
