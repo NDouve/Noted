@@ -3224,6 +3224,45 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Alternatives considered:** definitions only inside this file (hard to find); a glossary section in this file (mixes the spec with an index); a glossary outside the repository (drifts from the code); prose rules without a hook.
 
 
+## 0237 — The steward
+- **Date:** 2026-11-09 (recorded 2026-12-06)
+- **Status:** Active (the maintainer, 2026-11-09; in scope since 0238). The build design is pending; each prerequisite below needs its own decision.
+- **Decision:**
+  - **What it is:** the outside-the-box AI module (the "AI module" of earlier notes, renamed). An AI chosen and run by the user that organizes a binder: creates pages and boxes, moves and arranges them, summarizes and edits, works in any box it is allowed to, and writes in boxes it creates. Filing only into AI boxes is an interim starting point, not the intended design.
+  - **Scope:** binder-only. One steward per binder, set up by a steward box in the binder that holds all its rules. A standalone page that wants one goes in a binder, even a one-page binder. Page-level and multi-binder stewards are later modules.
+  - **Personal:** each user's steward follows the binder's rules with only that user's access and cannot suggest anything to another user's steward. It never reads an encrypted box (0009), even one its user can open; it reads binder-encrypted content only while the binder is unlocked in the running app (0026).
+  - **Inbox:** one per binder. Each entry carries a tag (type, commitment level, who made it, reason, source) so the steward can tell a decision from a roadmap item, theorycraft, an open question, a run log entry, a finding or a reference.
+  - **Commits and proposals:** auto-commit is a setting per box being written to (for example a decisions log or a run report). Pending proposals are private to their user and are not commits; where they are kept is the user's choice, explained when the steward is set up.
+  - **Decision logs:** a separate PM decision log box records an AI PM's own calls. It can auto-commit, each entry carries an AI-assigned cost-to-undo the maintainer can overrule, scope changes are never logged there, and only the maintainer can promote an entry into his own log.
+  - **Trigger:** from outside Noted, by hand from a chat, on a schedule, or both. Noted has no internal AI.
+  - **Writes while Noted is closed:** required. Invariant 4 is to be changed so it no longer limits the steward to its own AI box; the exact wording comes with the steward design, for the maintainer's approval.
+  - **Settings live in the document:** box settings, configuration and permissions carry over to every machine (design note `2026-11-09-settings-in-document`, proposed). Each box has an owner; whether others may edit it, and whether others may let an AI write in it, are settings on the box.
+- **Rationale:** routing content needs a view across every box of a binder, so the steward is per binder, not per box. Personal stewards keep shared binders from leaking what one user can see to another. An external trigger is needed because Noted has no AI of its own, which is why closed-app writes are required.
+- **Alternatives considered:** one steward per box (can't route); a steward per page with inheritance (nesting rules not needed while binders don't nest); steward-to-steward suggestions (a leak path in shared binders); proposals in the binder inbox (visible to other members); writes only while Noted is running (the steward is triggered from outside, often while Noted is closed).
+- **Open:** how a user is identified without accounts (invariant 5); that in a shared folder these settings bind only people who use Noted.
+
+## 0238 — The steward and encrypted boxes join this phase
+- **Date:** 2026-12-06
+- **Status:** Active (approved by the maintainer, 2026-12-06)
+- **Decision:** after the stability line, the steward (0237) and encrypted boxes (0009, 0010, 0029) are in this phase's scope, designed and built together, ahead of other modules. The structural cleanup goes on alongside them. Where they meet (the AI read path shows an encrypted box as a placeholder, invariant 3) is designed first, so neither waits on the other. Amends the order in which encrypted boxes came before stewards: they are now built together.
+- **Rationale:** the steward is what lets a binder, including this project's own, be organized inside Noted; encrypted boxes are needed alongside it. Their only shared point is already fixed by invariant 3.
+- **Alternatives considered:** encrypted boxes first, then the steward (delays the steward with no technical need); the steward alone first (delays encrypted boxes).
+
+## 0239 — Invariant 4: the steward writes while Noted is closed
+- **Date:** 2026-12-06
+- **Status:** Active (the maintainer: the steward writes beyond its own AI box, including while Noted is closed, 2026-11-09, confirmed 2026-12-06; wording by the PM chat)
+- **Decision:** invariant 4 (in `CLAUDE.md`) now allows a third write: a steward's changes in its binder (creating, moving and editing pages and boxes), within the Organize permission the binder's steward box grants, only while Noted isn't running and the binder allows writes while Noted is closed. Keyless and decryption-free stays absolute; closed-app writes stay opt-in per box and per binder; every write keeps publish-if-unchanged and conflict copies.
+- **Rationale:** the steward is triggered from outside Noted (a chat or a schedule), often while Noted is closed (0237).
+- **Alternatives considered:** steward writes only through the running app (fails the external trigger); a second executable for the steward (two keyless writers instead of one, no gain).
+
+## 0240 — The encryption library
+- **Date:** 2026-12-06
+- **Status:** Active (the maintainer approved the dependency, 2026-12-06; library chosen by the PM chat)
+- **Decision:** `cryptography` 2.9.0 (Apache-2.0, publisher dint.dev), pinned exactly, for 0029's AES-256-GCM or XChaCha20-Poly1305 and Argon2id. Key storage per device uses `flutter_secure_storage`, already a dependency (BSD-3-Clause). Used only by the app and the encrypted box module, never by `noted_mcp` (invariant 4).
+- **Rationale:** Dart-team packages only hash; this covers every algorithm 0029 names, on all six platforms, in Dart.
+- **Alternatives considered:** `pointycastle` (MIT; older API, slower Argon2); platform-native crypto per OS (six code paths).
+
+
 ---
 
 ## Open items
