@@ -30,6 +30,7 @@ export 'src/ai/box_settings.dart';
 export 'src/binder/binder.dart';
 export 'src/format/note_markdown.dart';
 export 'src/format/note_markdown_import.dart';
+export 'src/format/note_snapshot.dart';
 export 'src/format/page_format.dart';
 export 'src/format/page_splice.dart';
 export 'src/json/raw_json.dart';

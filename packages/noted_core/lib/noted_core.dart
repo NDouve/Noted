@@ -30,6 +30,7 @@ export 'src/format/note_blocks_build.dart';
 export 'src/format/note_html.dart';
 export 'src/format/note_markdown.dart';
 export 'src/format/note_markdown_import.dart';
+export 'src/format/note_snapshot.dart';
 export 'src/format/page_format.dart'
     hide pageParseCount, resetPageParseCount;
 export 'src/format/page_splice.dart';
