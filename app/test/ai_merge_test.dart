@@ -429,8 +429,9 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 200));
       expect(error, isA<AiMergeException>());
       expect(await link(list(pageCode)), isA<AiLinkMerges>().having((m) => m.items, 'items', isEmpty));
-      // The disk comes back: the retry saves the screen, and a request goes through.
+      // The disk comes back: the bar's Retry saves the screen, and a request goes through.
       store.failWrites = false;
+      await nb.retrySave();
       final again = nb.aiMerge!.ask(pageId, 'n1');
       unawaited(again.then((_) {}, onError: (_) {}));
       await Future<void>.delayed(const Duration(milliseconds: 100));

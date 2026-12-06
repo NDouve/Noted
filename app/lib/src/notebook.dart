@@ -11593,15 +11593,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       // What the file holds now: let the pending save land, then read it.
       final failures = _saveFailures[pageId] ?? 0;
       await flush();
-      // A save that failed before this ask leaves nothing pending, yet the file
-      // is older than the screen (0233, 0137): try it once more now.
-      if (_pendingSave == null && _screenAheadOfFile(pageId)) {
-        final c = _current!;
-        unawaited(_enqueueSave(c.page, _session?.seq ?? 0));
-        await _chain.idle;
-      }
-      // A save that failed, or edits still waiting or unsaved, mean the file is an
-      // older page than the screen: a proposal built from it would be stale.
+      // A save that failed (in this call, or earlier: the screen is then ahead of
+      // the file) or edits still waiting mean the file is an older page than the
+      // screen: a proposal built from it would be stale.
       if ((_saveFailures[pageId] ?? 0) != failures || (_current?.page.id == pageId && _pendingSave != null) || _screenAheadOfFile(pageId)) return null;
       return await _afterSaves(() => _loadPage(_storeOf(loc), pageId));
     } on Object {
