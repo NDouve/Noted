@@ -198,6 +198,8 @@ void main() {
       await t.pump();
       expect(excluded, [true]);
       expect(s.captureExcluded, isTrue);
+      // Its auto-lock timer goes with it.
+      s.dispose();
     });
   });
 }

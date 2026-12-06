@@ -292,10 +292,13 @@ E = mc^2
       final body = ((fixture['data']! as Map)['body']! as Map)['c']! as String;
       final wrap = ((fixture['data']! as Map)['wrap']! as Map)['c']! as String;
       final marker = fixture['marker']! as String;
+      List<Object?> results(String q) => jsonDecode(sealedTools.search(q).text)['results'] as List;
+      // A search output repeats its query, so only its results are checked.
       final outputs = <String>[
         sealedTools.readPage(pageId).text,
         sealedTools.readBox('sealed').text,
-        for (final q in [marker, 'encrypted', body.substring(10, 30), 'zebra']) sealedTools.search(q).text,
+        for (final q in [marker, 'encrypted', body.substring(10, 30), wrap.substring(10, 30), 'zebra'])
+          jsonEncode(results(q)),
       ];
       expect(sealedTools.readBox('sealed').text, '**encrypted** · box `sealed`\n\n[encrypted box]');
       for (final o in outputs) {
@@ -303,7 +306,6 @@ E = mc^2
         expect(o, isNot(contains(body.substring(10, 30))));
         expect(o, isNot(contains(wrap.substring(10, 30))));
       }
-      List<Object?> results(String q) => jsonDecode(sealedTools.search(q).text)['results'] as List;
       expect(results('encrypted'), isEmpty);
       expect(results(body.substring(10, 30)), isEmpty);
       final zebra = results('zebra').cast<Map<String, Object?>>().where((r) => r['id'] == pageId).single;

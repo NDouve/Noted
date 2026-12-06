@@ -817,25 +817,34 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
           ),
           SizedBox(width: m.space2),
           Expanded(
-            child: Text(
-              _access.scopeLabel(_current.scope),
-              key: const ValueKey('enc-scope'),
-              overflow: TextOverflow.ellipsis,
-              style: type.small.copyWith(color: muted),
-            ),
+            // With a rewrap on offer, its button takes the room of the scope
+            // label (a narrow box can't show both).
+            child: target == null
+                ? Text(
+                    _access.scopeLabel(_current.scope),
+                    key: const ValueKey('enc-scope'),
+                    overflow: TextOverflow.ellipsis,
+                    style: type.small.copyWith(color: muted),
+                  )
+                : Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: TextButton(
+                      key: const ValueKey('enc-rewrap'),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 24),
+                        padding: EdgeInsets.symmetric(horizontal: m.space2),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: _rewrap,
+                      child: const Text(
+                        'Use this location’s passphrase',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
           ),
-          if (target != null)
-            TextButton(
-              key: const ValueKey('enc-rewrap'),
-              style: TextButton.styleFrom(
-                minimumSize: const Size(0, 24),
-                padding: EdgeInsets.symmetric(horizontal: m.space2),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                visualDensity: VisualDensity.compact,
-              ),
-              onPressed: _rewrap,
-              child: const Text('Use this location’s passphrase'),
-            ),
           Tooltip(
             message: 'Lock this box',
             child: IconButton(

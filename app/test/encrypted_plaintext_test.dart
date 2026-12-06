@@ -97,6 +97,14 @@ void main() {
     // Create the box (a new scope: the passphrase twice) and type the marker.
     final canvas = t.state<PageCanvasState>(find.byType(PageCanvas));
     unawaited(canvas.commands[EncryptedCommands.insert]!.run());
+    // Before the dialog, the scope's pages are read from disk (real IO): pump
+    // with real time until it shows.
+    final dialog = find.byKey(const ValueKey('enc-passphrase-dialog'));
+    for (var i = 0; i < 100 && dialog.evaluate().isEmpty; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    }
+    expect(dialog, findsOneWidget);
     await t.pumpAndSettle();
     await t.enterText(find.byKey(const ValueKey('enc-passphrase')), _passphrase);
     await t.enterText(find.byKey(const ValueKey('enc-passphrase-confirm')), _passphrase);

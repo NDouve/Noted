@@ -130,6 +130,11 @@ void main() {
 
   String rawOf(CanvasController c, String id) => (c.page.node(id)! as BoxRecord).data!.text;
 
+  // The box data of [id] in every saved page. A box that sizes itself to its
+  // content saves its new bounds too (requestBounds), so "nothing committed"
+  // means every save still holds the same data.
+  Set<String> savedData(String id) => {for (final p in saved) (p.node(id)! as BoxRecord).data!.text};
+
   String pageJson(CanvasController c) => jsonEncode(c.page.nodes.map((n) => n.toRaw().decode()).toList());
 
   group('create', () {
@@ -422,7 +427,7 @@ void main() {
           await frames(t, 2);
         }
       }
-      expect(saved, isEmpty);
+      expect(savedData('e'), everyElement(raw));
       expect(rawOf(c, 'e'), raw);
     }
 
@@ -447,11 +452,12 @@ void main() {
       bytes[bytes.length - 1] ^= 1;
       final bad = SealedField.read({...good.json, 'c': b64(bytes)});
       final changed = encryptedRecord('e', data.withBody(bad));
+      saved.clear();
       c.applyExternal(c.page.replaceNode(changed), save: false);
       await t.pumpAndSettle();
       expect(k('enc-damaged'), findsOneWidget);
       expect(encryptedBoxDebugState('e'), (plain: false, lastJson: false, dataKey: false));
-      expect(saved, isEmpty);
+      expect(savedData('e'), everyElement(changed.data!.text));
       expect(rawOf(c, 'e'), changed.data!.text);
     });
 
@@ -460,10 +466,11 @@ void main() {
       final c = await pump(t, pageOf([encryptedRecord('e', data)]));
       await unlock(t, passphrase: _p1);
       final changed = encryptedRecord('e', data.withBody(sealBodyFor(dataKey, data, 'theirs')));
+      saved.clear();
       c.applyExternal(c.page.replaceNode(changed), save: false);
       await t.pumpAndSettle();
       expect(find.textContaining('theirs', findRichText: true), findsOneWidget);
-      expect(saved, isEmpty);
+      expect(savedData('e'), everyElement(changed.data!.text), reason: 'shown, never sealed again');
     });
   });
 
