@@ -1,0 +1,471 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core.dart';
+
+// A box type whose data is `{"text": ..., "settings"?: ...}`: the text merges
+// only when one side changed it; settings merge by rule.
+class _SettingsCodec extends BoxCodec<Map<String, Object?>> {
+  const _SettingsCodec();
+
+  @override
+  String get typeId => aiBoxTypeId;
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  Map<String, Object?> create() => {'text': ''};
+  @override
+  Map<String, Object?> decode(Object? json, int storedVersion) =>
+      (json! as Map).map((k, v) => MapEntry('$k', v));
+  @override
+  Object? encode(Map<String, Object?> data) => data;
+  @override
+  String snapshotText(Map<String, Object?> data) => '${data['text']}';
+  @override
+  AiExposure aiExposure(Map<String, Object?> data) => AiText(snapshotText(data));
+  @override
+  Object? boxSettings(Map<String, Object?> data) => settingsOfData(data);
+  @override
+  Map<String, Object?>? withBoxSettings(Map<String, Object?> data, Object? settings) =>
+      dataWithSettings(data, settings);
+  @override
+  MergeResult<Map<String, Object?>> merge(
+    Map<String, Object?> base,
+    Map<String, Object?> mine,
+    Map<String, Object?> theirs,
+  ) {
+    final m = mergeDataWithSettings(base, mine, theirs, (b, m, t) {
+      if (jsonEncode(m) == jsonEncode(t) || jsonEncode(b) == jsonEncode(t)) return m;
+      if (jsonEncode(b) == jsonEncode(m)) return t;
+      return null;
+    });
+    return m == null ? const Conflicted() : Merged(m);
+  }
+}
+
+const _codec = _SettingsCodec();
+
+CodecRegistry _registry() => CodecRegistry()..register(_codec);
+
+Map<String, Object?> _code(String id, {String box = 'b1', String page = 'p', AiCodeRole role = AiCodeRole.writer}) =>
+    BoxSettingsCode.entry(
+      id: id,
+      role: role,
+      label: 'L$id',
+      hash: aiKeyHash('key-$id'),
+      created: DateTime.utc(2026, 12, 1),
+      box: box,
+      page: page,
+    );
+
+const _a = '00000000000000a1';
+const _b = '00000000000000b2';
+const _c = '00000000000000c3';
+
+Object? _settingsWith(List<Map<String, Object?>> codes, {List<String> revoked = const [], Map<String, Object?> extra = const {}}) => {
+  'v': 1,
+  'access': {'codes': codes, if (revoked.isNotEmpty) 'revoked': revoked, ...extra},
+};
+
+BoxRecord _box(String id, Map<String, Object?> data, {String rev = 'r'}) => BoxRecord.create(
+  id: id,
+  typeId: aiBoxTypeId,
+  dataVersion: 1,
+  bounds: const Bounds(0, 0, 100, 50),
+  data: RawJson.encode(data),
+  snapshotText: '${data['text']}',
+  rev: rev,
+);
+
+NotedPage _page(List<CanvasNode> nodes, {String id = 'p'}) {
+  var p = NotedPage.create(PageMeta.create(id: id, title: 'T', order: 0));
+  for (final n in nodes) {
+    p = p.insertNode(n);
+  }
+  return p;
+}
+
+Object? _settingsOf(BoxRecord b) => settingsOfData((b.data!.decode()! as Map).cast<String, Object?>());
+
+AiAccessSettings _access(Object? s) => BoxSettings.read(s)!.access!;
+
+void main() {
+  group('the version gate', () {
+    test('only v 1 is read; anything else grants nothing', () {
+      expect(isKnownBoxSettings({'v': 1}), isTrue);
+      expect(isKnownBoxSettings({'v': 2, 'access': {}}), isFalse);
+      expect(isKnownBoxSettings(null), isFalse);
+      expect(isKnownBoxSettings('x'), isFalse);
+      expect(BoxSettings.read({'v': 2, 'owner': {'kind': 'steward', 'code': _a}}), isNull);
+    });
+
+    test('a v 2 object lists no code and is never rewritten by a merge it did not change', () {
+      final v2 = {
+        'v': 2,
+        'access': {
+          'codes': [_code(_a)],
+        },
+      };
+      final page = _page([
+        _box('b1', {'text': 'x', 'settings': v2}),
+      ]);
+      expect(findDocCode(page, _a, _settingsOf), isEmpty);
+      final r = mergeBoxSettings(v2, v2, {'v': 1});
+      expect(r.ok, isTrue);
+      expect(r.value, {'v': 1});
+      expect(mergeBoxSettings(null, v2, null).value, same(v2));
+    });
+
+    test('both sides changing an unknown version is a conflict', () {
+      expect(mergeBoxSettings(null, {'v': 2, 'a': 1}, {'v': 2, 'a': 2}).ok, isFalse);
+    });
+
+    test('changing a settings object of an unknown version throws', () {
+      expect(() => boxSettingsRevoke({'v': 2}, [_a]), throwsStateError);
+    });
+  });
+
+  group('merge', () {
+    test('a revocation from either side wins', () {
+      final base = _settingsWith([_code(_a)]);
+      final mine = boxSettingsRevoke(base, [_a]);
+      final theirs = boxSettingsSetAccess(base, 'closedWrites', true);
+      final r = mergeBoxSettings(base, mine, theirs);
+      expect(r.ok, isTrue);
+      expect(_access(r.value).revoked, {_a});
+      expect(_access(r.value).closedWritesSwitch, isTrue);
+      // The other way round gives the same.
+      final r2 = mergeBoxSettings(base, theirs, mine);
+      expect(jsonEncode(r2.value), jsonEncode(r.value));
+    });
+
+    test('a removal of a code from either side wins; additions are kept by id', () {
+      final base = _settingsWith([_code(_a), _code(_b)]);
+      final mine = _settingsWith([_code(_a), _code(_b), _code(_c)]);
+      final theirs = _settingsWith([_code(_a)]);
+      final codes = _access(mergeBoxSettings(base, mine, theirs).value).codes.map((c) => c.id);
+      expect(codes, [_a, _c]);
+    });
+
+    test('a one-sided scalar change survives a merge with an unrelated document edit', () {
+      final base = {'text': 'a', 'settings': _settingsWith([_code(_a)])};
+      final mine = {'text': 'a', 'settings': boxSettingsSetAccess(base['settings'], 'writerPermission', 'full')};
+      final theirs = {'text': 'b', 'settings': base['settings']};
+      final m = _codec.merge(base, mine, theirs);
+      expect(m, isA<Merged<Map<String, Object?>>>());
+      final out = (m as Merged<Map<String, Object?>>).data;
+      expect(out['text'], 'b');
+      expect(_access(out['settings']).writerPermission, AiWriterPermission.full);
+    });
+
+    test('both sides changed a scalar: the restrictive value wins', () {
+      final base = _settingsWith([], extra: {'writerPermission': 'edit', 'askBeforeWrite': false});
+      final mine = boxSettingsWith(base, (s) {
+        s['access'] = {...(s['access']! as Map<String, Object?>), 'writerPermission': 'full', 'askBeforeWrite': true, 'closedWrites': true};
+      });
+      final theirs = boxSettingsWith(base, (s) {
+        s['access'] = {...(s['access']! as Map<String, Object?>), 'writerPermission': 'append', 'closedWrites': false};
+      });
+      final a = _access(mergeBoxSettings(base, mine, theirs).value);
+      expect(a.writerPermission, AiWriterPermission.append);
+      expect(a.askBeforeWrite, isTrue);
+      expect(a.closedWritesSwitch, isFalse);
+    });
+
+    test('both machines produce the same merge', () {
+      final base = _settingsWith([_code(_a)]);
+      final mine = boxSettingsAddCode(boxSettingsRevoke(base, [_a]), _code(_b));
+      final theirs = boxSettingsAddCode(boxSettingsSetAccess(base, 'askBeforeWrite', true), _code(_c));
+      final one = mergeBoxSettings(base, mine, theirs).value;
+      final two = mergeBoxSettings(base, theirs, mine).value;
+      final a1 = _access(one), a2 = _access(two);
+      expect(a1.codes.map((c) => c.id).toSet(), a2.codes.map((c) => c.id).toSet());
+      expect(a1.revoked, a2.revoked);
+      expect(a1.askBeforeWrite, a2.askBeforeWrite);
+    });
+
+    test('owner: both changed it, so the box belongs to the user', () {
+      final base = {'v': 1, 'owner': {'kind': 'steward', 'code': _a}};
+      final mine = {'v': 1, 'owner': {'kind': 'steward', 'code': _b}};
+      final theirs = {'v': 1, 'owner': {'kind': 'steward', 'code': _c}};
+      expect(BoxSettings.read(mergeBoxSettings(base, mine, theirs).value)!.ownerCode, isNull);
+    });
+
+    test('steward text both changed is removed; auto-commit merges as a set', () {
+      final base = {
+        'v': 1,
+        'steward': {'autoCommit': [_a, _b], 'text': 'x'},
+      };
+      final mine = {
+        'v': 1,
+        'steward': {'autoCommit': [_a, _b, _c], 'text': 'y'},
+      };
+      final theirs = {
+        'v': 1,
+        'steward': {'autoCommit': [_a], 'text': 'z'},
+      };
+      final s = BoxSettings.read(mergeBoxSettings(base, mine, theirs).value)!;
+      expect(s.stewardText, isNull);
+      expect(s.autoCommit, [_a, _c]);
+    });
+
+    test('two-way: codes and tombstones are a union, auto-commit an intersection, differences restrictive', () {
+      final mine = {
+        'v': 1,
+        'access': {
+          'codes': [_code(_a)],
+          'writerPermission': 'full',
+        },
+        'steward': {'autoCommit': [_a, _b]},
+      };
+      final theirs = {
+        'v': 1,
+        'access': {
+          'codes': [_code(_b)],
+          'revoked': [_a],
+          'writerPermission': 'edit',
+        },
+        'steward': {'autoCommit': [_b]},
+      };
+      final r = mergeBoxSettingsTwoWay(mine, theirs);
+      final s = BoxSettings.read(r.value)!;
+      expect(s.access!.codes.map((c) => c.id).toSet(), {_a, _b});
+      expect(s.access!.revoked, {_a});
+      expect(s.access!.writerPermission, AiWriterPermission.edit);
+      expect(s.autoCommit, [_b]);
+      expect(mergeBoxSettingsTwoWay({'v': 2}, mine).ok, isFalse);
+    });
+  });
+
+  group('copies', () {
+    test('a copy keeps tombstones and scalars, and loses codes, owner and auto-commit', () {
+      final s = {
+        'v': 1,
+        'owner': {'kind': 'steward', 'code': _a},
+        'access': {
+          'codes': [_code(_a)],
+          'revoked': [_b],
+          'askBeforeWrite': true,
+        },
+        'steward': {'autoCommit': [_a], 'text': 'h'},
+      };
+      final copy = BoxSettings.read(boxSettingsForCopy(s))!;
+      expect(copy.ownerCode, isNull);
+      expect(copy.access!.codes, isEmpty);
+      expect(copy.access!.revoked, {_b});
+      expect(copy.access!.askBeforeWrite, isTrue);
+      expect(copy.autoCommit, isEmpty);
+      expect(copy.stewardText, isNull);
+      expect(boxSettingsForCopy({'v': 2}), isNull);
+    });
+
+    test('keep both: the copy carries no codes, and a code grants only in its own box', () {
+      final settings = _settingsWith([_code(_a)]);
+      final mine = _box('b1', {'text': 'm', 'settings': settings});
+      final theirs = _box('b1', {'text': 't', 'settings': settings}, rev: 'r2');
+      final conflicted = mine.withConflicts([BoxConflict.other(node: theirs.toRaw(), at: 1)]);
+      final page = placeBoth(_page([conflicted]), 'b1', codec: _codec);
+      final copy = page.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != 'b1');
+      expect(_access(_settingsOf(copy)).codes, isEmpty);
+      // Without the codec the copy keeps the entry, but it is inert there.
+      final raw = placeBoth(_page([conflicted]), 'b1');
+      final rawCopy = raw.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != 'b1');
+      final hits = findDocCode(raw, _a, _settingsOf);
+      expect(hits.firstWhere((h) => h.box.id == rawCopy.id).bound, isFalse);
+      expect(hits.firstWhere((h) => h.box.id == 'b1').bound, isTrue);
+      expect(hits.firstWhere((h) => h.box.id == rawCopy.id).toAiCode(null).extra[aiCodeCopiedKey], isTrue);
+    });
+
+    test('a code on another page id is inert there', () {
+      final page = _page([
+        _box('b1', {'text': 'x', 'settings': _settingsWith([_code(_a, page: 'other')])}),
+      ]);
+      expect(findDocCode(page, _a, _settingsOf).single.bound, isFalse);
+    });
+  });
+
+  group('conflict choices', () {
+    BoxRecord conflicted({required Object? mine, required Object? theirs}) {
+      final m = _box('b1', {'text': 'm', 'settings': mine});
+      final t = _box('b1', {'text': 't', 'settings': theirs}, rev: 'r2');
+      return m.withConflicts([BoxConflict.other(node: t.toRaw(), at: 1)]);
+    }
+
+    final live = _settingsWith([_code(_a)]);
+    final revoked = boxSettingsRevoke(live, [_a]);
+
+    test('keep mine, resolved to the side without the tombstone, keeps the revocation', () {
+      final page = keepMine(_page([conflicted(mine: live, theirs: revoked)]), 'b1', codec: _codec);
+      final b = page.node('b1')! as BoxRecord;
+      expect(b.isConflicted, isFalse);
+      expect(_access(_settingsOf(b)).revoked, {_a});
+      expect(b.data!.decode(), containsPair('text', 'm'));
+    });
+
+    test('keep theirs keeps a revocation made on this side', () {
+      final page = keepOther(_page([conflicted(mine: revoked, theirs: live)]), 'b1', codec: _codec);
+      final b = page.node('b1')! as BoxRecord;
+      expect(_access(_settingsOf(b)).revoked, {_a});
+      expect(b.data!.decode(), containsPair('text', 't'));
+    });
+
+    test('an accepted merge keeps the revocation whatever the merged data carried', () {
+      final page = acceptMerged(
+        _page([conflicted(mine: live, theirs: revoked)]),
+        'b1',
+        _codec,
+        {'text': 'merged', 'settings': live},
+      );
+      final b = page.node('b1')! as BoxRecord;
+      expect(_access(_settingsOf(b)).revoked, {_a});
+    });
+
+    test('without a codec (the box is not decoded here) the raw choice is unchanged', () {
+      final before = conflicted(mine: live, theirs: revoked);
+      final page = keepMine(_page([before]), 'b1');
+      expect((page.node('b1')! as BoxRecord).data!.text, before.data!.text);
+    });
+
+    test('the closed check takes the union of tombstones over conflict versions', () {
+      final page = _page([conflicted(mine: live, theirs: revoked)]);
+      final hit = findDocCode(page, _a, _settingsOf).single;
+      expect(hit.isRevoked, isTrue);
+      expect(hit.toAiCode(null).isRevoked, isTrue);
+    });
+  });
+
+  group('undo', () {
+    test('undo after a revoke keeps the revocation', () {
+      final codecs = _registry();
+      final h = PageHistory(settings: CodecBoxSettingsGraft(codecs));
+      final live = _settingsWith([_code(_a)]);
+      final b0 = _box('b1', {'text': 'one', 'settings': live});
+      var page = _page([b0]);
+      // An edit of the text, recorded as a replace.
+      final b1 = commitBox(b0, _codec, {'text': 'two', 'settings': live});
+      h.record(PageChange.replaced(b0));
+      page = page.replaceNode(b1);
+      // The revoke: outside the history.
+      final b2 = commitBox(b1, _codec, {'text': 'two', 'settings': boxSettingsRevoke(live, [_a])});
+      final revokedPage = page.replaceNode(b2);
+      h.changedElsewhere(page, revokedPage);
+      page = revokedPage;
+      // The edit is still undoable, and the revocation stays.
+      final step = h.undo(page, codecs);
+      expect(step.page, isNotNull);
+      final b = step.page!.node('b1')! as BoxRecord;
+      expect(b.data!.decode(), containsPair('text', 'one'));
+      expect(_access(_settingsOf(b)).revoked, {_a});
+      // And redo too.
+      final again = h.redo(step.page!, codecs);
+      final r = again.page!.node('b1')! as BoxRecord;
+      expect(r.data!.decode(), containsPair('text', 'two'));
+      expect(_access(_settingsOf(r)).revoked, {_a});
+    });
+
+    test('a content change from outside still makes the step stale', () {
+      final codecs = _registry();
+      final h = PageHistory(settings: CodecBoxSettingsGraft(codecs));
+      final b0 = _box('b1', {'text': 'one'});
+      var page = _page([b0]);
+      final b1 = commitBox(b0, _codec, {'text': 'two'});
+      h.record(PageChange.replaced(b0));
+      page = page.replaceNode(b1);
+      final outside = page.replaceNode(commitBox(b1, _codec, {'text': 'three'}));
+      h.changedElsewhere(page, outside);
+      expect(h.undo(outside, codecs).isChangedElsewhere, isTrue);
+    });
+
+    test('a box of a disallowed type is never decoded for the graft', () {
+      final codecs = _registry();
+      final graft = CodecBoxSettingsGraft(codecs, disallowed: () => {aiBoxTypeId});
+      final a = _box('b1', {'text': 'x', 'settings': _settingsWith([_code(_a)])});
+      final b = commitBox(a, _codec, {'text': 'x', 'settings': boxSettingsRevoke(_settingsOf(a), [_a])});
+      expect(graft.onlySettingsDiffer(a, b), isFalse);
+      expect(graft.graft(a, b), isNull);
+    });
+  });
+
+  group('the code from the record', () {
+    test('composes the record with the local row', () {
+      final page = _page([
+        _box('b1', {'text': 'x', 'settings': _settingsWith([_code(_a)])}),
+      ]);
+      final hit = findDocCode(page, _a, _settingsOf).single;
+      final local = AiLocalRow.fromJson({
+        'id': _a,
+        'local': true,
+        'approved': '2026-12-02T00:00:00.000Z',
+      });
+      final code = hit.toAiCode(local);
+      expect(isDocumentCode(code), isTrue);
+      expect(code.isApproved, isTrue);
+      expect(code.canWriteBox, isTrue);
+      expect(code.target.id, 'b1');
+      expect(verifyAiCode('noted_${_a}_${'k' * 43}', [code], DateTime.utc(2026, 12, 3)).ok, isFalse);
+      // Without a local row it is not approved here (approval never syncs).
+      expect(hit.toAiCode(null).isApproved, isFalse);
+    });
+
+    test('an unparseable expiry counts as expired', () {
+      final entry = {..._code(_a), 'expires': 'soon'};
+      final c = BoxSettingsCode.fromJson(entry)!.toAiCode();
+      expect(c.isExpired(DateTime.utc(2026)), isTrue);
+    });
+  });
+
+  group('granted under', () {
+    test('a loosening asks again; tightening needs nothing', () {
+      const g = AiGrantedUnder(writerPermission: AiWriterPermission.edit, closedWrites: false, askBeforeWrite: true);
+      expect(g.loosenedBy(const AiGrantedUnder(writerPermission: AiWriterPermission.full, closedWrites: false, askBeforeWrite: true)), isTrue);
+      expect(g.loosenedBy(const AiGrantedUnder(writerPermission: AiWriterPermission.edit, closedWrites: true, askBeforeWrite: true)), isTrue);
+      expect(g.loosenedBy(const AiGrantedUnder(writerPermission: AiWriterPermission.edit, closedWrites: false, askBeforeWrite: false)), isTrue);
+      expect(g.loosenedBy(const AiGrantedUnder(writerPermission: AiWriterPermission.append, closedWrites: false, askBeforeWrite: true)), isFalse);
+      expect(AiGrantedUnder.fromJson(g.toJson())!.writerPermission, AiWriterPermission.edit);
+    });
+  });
+
+  group('the local store', () {
+    late Directory dir;
+    late AiAccessStore store;
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('box_settings_');
+      store = AiAccessStore(File('${dir.path}${Platform.pathSeparator}$aiAccessFileName'));
+    });
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    test('a local-only row holds approval and what it was granted under, and older builds skip it', () {
+      store.approveLocal(_a, grantedUnder: AiGrantedUnder.narrowest, box: 'b1', page: 'p');
+      final row = store.read().localRow(_a)!;
+      expect(row.isApproved, isTrue);
+      expect(row.grantedUnder!.askBeforeWrite, isTrue);
+      expect(row.box, 'b1');
+      // No hash: it is no code to a build that reads `codes`.
+      expect(store.codes(), isEmpty);
+      expect(store.verify('noted_${_a}_${'k' * 43}').ok, isFalse);
+      store.recordLocalUse(_a);
+      expect(store.read().localRow(_a)!.lastUsed, isNotNull);
+      expect(store.dropLocal(_a), isTrue);
+      expect(store.read().localRow(_a), isNull);
+    });
+
+    test('a moved entry keeps its approval and stops being a code of its own', () {
+      final issued = store.issue(target: const AiCodeTarget.box('b1', page: 'p'), role: AiCodeRole.writer, label: 'w');
+      store.approveCode(issued.record.id);
+      store.markMoved([issued.record.id], AiGrantedUnder.narrowest);
+      final c = store.codes().single;
+      expect(isMovedToDocument(c), isTrue);
+      expect(c.isApproved, isTrue);
+      expect(store.read().localRow(c.id)!.movedToDocument, isTrue);
+    });
+  });
+}

@@ -43,8 +43,8 @@ final class BoxApiVersion {
 /// frame style; 0.6 added Find on page (`BoxFind`); 0.7 added images and files;
 /// 0.8 added `aspectRatioExtraHeight`; 0.9 added AI writes (`AiWrite`,
 /// `BoxCodec.aiOwner` and `BoxCodec.aiWrite`); 0.10 added
-/// `AiWriteMode.replaceAiText`; 0.11 added `CanvasTool.stylusRole`; 0.12 added `VerifyingAttachmentStore`; 0.13 added `PageFolderAttachmentStore`; 0.14 added `BoxCodec.folderFiles`; 0.15 added `BoxModule.linkAt`; 0.17 added `DownloadingAttachmentStore`; 0.18 added box export (`ExportFormat`, `BoxModule.exportFormats` and `export`, `BoxContext.offscreen`). See `BOX_API_CHANGELOG.md` in this package.
-const BoxApiVersion boxApiVersion = BoxApiVersion(0, 18);
+/// `AiWriteMode.replaceAiText`; 0.11 added `CanvasTool.stylusRole`; 0.12 added `VerifyingAttachmentStore`; 0.13 added `PageFolderAttachmentStore`; 0.14 added `BoxCodec.folderFiles`; 0.15 added `BoxModule.linkAt`; 0.17 added `DownloadingAttachmentStore`; 0.18 added box export (`ExportFormat`, `BoxModule.exportFormats` and `export`, `BoxContext.offscreen`); 0.19 added box settings (`BoxCodec.boxSettings` and `withBoxSettings`). See `BOX_API_CHANGELOG.md` in this package.
+const BoxApiVersion boxApiVersion = BoxApiVersion(0, 19);
 
 /// How a box's size relates to its content.
 enum BoxSizing {
@@ -170,6 +170,18 @@ abstract class BoxCodec<D> {
   /// AI writes. The host checks ownership and the page's rules before calling
   /// it.
   D? aiWrite(D data, AiWrite write) => null;
+
+  /// The box's `settings` object as stored in its data (0237: settings,
+  /// configuration and permissions live in the document), or null: the box
+  /// has none, or this type has no settings (the default). The host reads
+  /// settings only through this; it never parses a module's data itself.
+  /// The value is passed on as stored: the host gates on its `v`
+  /// (`isKnownBoxSettings`) before reading anything inside it.
+  Object? boxSettings(D data) => null;
+
+  /// [data] with [settings] as its `settings` object (null removes it), every
+  /// other part kept; or null if this type has no settings (the default).
+  D? withBoxSettings(D data, Object? settings) => null;
 
   /// Merges concurrent edits (0020). The default marks the box conflicted.
   MergeResult<D> merge(D base, D mine, D theirs) => Conflicted<D>();

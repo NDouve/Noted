@@ -2,8 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import '../ai/box_settings.dart';
 import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
+import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/ids.dart';
 import '../model/page.dart';
@@ -191,13 +193,67 @@ List<BoxConflict> _without(BoxRecord box, BoxConflict c) => [
     if (x != c) x,
 ];
 
-/// Keep this version: the recorded other version is dropped.
-NotedPage keepMine(NotedPage page, String boxId, {BoxConflict? conflict}) {
+// The decoded data of [box] through [codec], or null when it isn't decoded
+// here: another type, a newer data version, or data the codec can't read.
+Object? _decoded(BoxRecord? box, BoxCodec<Object?> codec) {
+  if (box == null || box.typeId != codec.typeId || box.dataVersion > codec.dataVersion) return null;
+  try {
+    return codec.decode(box.data?.decode(), box.dataVersion);
+  } on Object {
+    return null;
+  }
+}
+
+// The settings both versions of a conflicted box merge to when the conflict is
+// settled (0237): a union of codes and tombstones, the restrictive value where
+// they differ. Null: leave the kept version's settings as they are (no codec,
+// a version not decoded here, or a settings object this build can't read).
+({Object? value})? _settledSettings(BoxRecord kept, BoxRecord? other, BoxCodec<Object?>? codec) {
+  if (codec == null || other == null) return null;
+  final k = _decoded(kept, codec), o = _decoded(other, codec);
+  if (k == null || o == null) return null;
+  final mine = codec.boxSettings(k);
+  final merged = mergeBoxSettingsTwoWay(mine, codec.boxSettings(o));
+  if (!merged.ok || RawJson.encode(merged.value).text == RawJson.encode(mine).text) return null;
+  return (value: merged.value);
+}
+
+// [kept] with the settled settings of it and [other], committed through
+// [codec] as an edit; [kept] itself when nothing changes.
+BoxRecord _withSettled(BoxRecord kept, BoxRecord? other, BoxCodec<Object?>? codec, {String? device, int? at}) {
+  final s = _settledSettings(kept, other, codec);
+  if (s == null) return kept;
+  final cc = codec!;
+  final next = cc.withBoxSettings(_decoded(kept, cc), s.value);
+  if (next == null) return kept;
+  return commitBox(kept, cc, next, device: device, at: at);
+}
+
+BoxRecord? _otherOf(BoxConflict c, String boxId) {
+  final raw = c.node;
+  if (raw == null) return null;
+  final n = readNode(raw, fallbackId: boxId);
+  return n is BoxRecord ? n : null;
+}
+
+/// Keep this version: the recorded other version is dropped. With [codec]
+/// (the box's, given only when this device decodes the box: its module is on
+/// and its type allowed, 0166) the kept version's settings become the merge of
+/// both versions' settings, so a revocation on the dropped side still holds.
+NotedPage keepMine(
+  NotedPage page,
+  String boxId, {
+  BoxConflict? conflict,
+  BoxCodec<Object?>? codec,
+  String? device,
+  int? at,
+}) {
   final box = _box(page, boxId);
   if (box == null) return page;
   final c = _pick(box, conflict);
   if (c == null) return page;
-  return page.replaceNode(box.withConflicts(_without(box, c)));
+  final kept = _withSettled(box, _otherOf(c, boxId), codec, device: device, at: at);
+  return page.replaceNode(kept.withConflicts(_without(box, c)));
 }
 
 /// Keep the other version: the recorded other node's content replaces this
@@ -205,8 +261,16 @@ NotedPage keepMine(NotedPage page, String boxId, {BoxConflict? conflict}) {
 /// fixed height (the rest of the node is the other's as recorded). Conflicts recorded on the
 /// replaced box (apart from the resolved one) stay; a `landed` marker on this
 /// box stays. Returns [page] if the record is a deletion or the other node is
-/// not a Noted box.
-NotedPage keepOther(NotedPage page, String boxId, {BoxConflict? conflict}) {
+/// not a Noted box. With [codec] the kept version's settings become the
+/// merge of both versions' settings (see [keepMine]).
+NotedPage keepOther(
+  NotedPage page,
+  String boxId, {
+  BoxConflict? conflict,
+  BoxCodec<Object?>? codec,
+  String? device,
+  int? at,
+}) {
   final box = _box(page, boxId);
   if (box == null) return page;
   final c = _pick(box, conflict);
@@ -215,6 +279,7 @@ NotedPage keepOther(NotedPage page, String boxId, {BoxConflict? conflict}) {
   final other = readNode(raw, fallbackId: boxId);
   if (other is! BoxRecord) return page;
   var r = other.id == boxId ? other : other.withId(boxId);
+  r = _withSettled(r, box, codec, device: device, at: at);
   // Only the content comes from the other node; where the box is and its
   // fixed height stay as this device has them.
   r = r.withBounds(box.bounds).withFixedHeight(box.fixedHeight);
@@ -230,6 +295,9 @@ NotedPage keepOther(NotedPage page, String boxId, {BoxConflict? conflict}) {
 /// id, just above this one in the z-order. It goes to the right of this box
 /// with a [placeBothGap] gap, or below it if that would pass
 /// [placeBothMaxRight]. Its own conflicts and `landed` marker are cleared.
+/// With [codec] the copy's settings lose their codes, owner and auto-commit and
+/// keep their tombstones ([boxSettingsForCopy]); without it the copy's codes
+/// are inert all the same, since a code grants only in its own box's record.
 /// Returns [page] if the record is a deletion or the other node is not a
 /// Noted box.
 NotedPage placeBoth(
@@ -237,6 +305,7 @@ NotedPage placeBoth(
   String boxId, {
   BoxConflict? conflict,
   double maxRight = placeBothMaxRight,
+  BoxCodec<Object?>? codec,
 }) {
   final box = _box(page, boxId);
   if (box == null) return page;
@@ -251,11 +320,19 @@ NotedPage placeBoth(
   if (at.right > maxRight) {
     at = Bounds(mine.x, mine.bottom + placeBothGap, size.width, size.height);
   }
-  final added = other
+  var added = other
       .withId(newId())
       .withoutConflicts()
       .withoutLanded()
       .withBounds(at);
+  if (codec != null) {
+    final d = _decoded(added, codec);
+    final settings = d == null ? null : codec.boxSettings(d);
+    if (d != null && settings != null) {
+      final stripped = codec.withBoxSettings(d, boxSettingsForCopy(settings));
+      if (stripped != null) added = commitBox(added, codec, stripped);
+    }
+  }
   final i = page.indexOf(boxId);
   return page
       .replaceNode(box.withConflicts(_without(box, c)))
@@ -293,10 +370,18 @@ NotedPage acceptMerged(
   if (box.dataVersion > codec.dataVersion) return page;
   final c = _pick(box, conflict);
   if (c == null) return page;
+  // The settings are those of both versions merged, whatever the merged data
+  // carried (0237).
+  var kept = data;
+  final mine = _decoded(box, codec), theirs = _decoded(_otherOf(c, boxId), codec);
+  if (mine != null && theirs != null) {
+    final m = mergeBoxSettingsTwoWay(codec.boxSettings(mine), codec.boxSettings(theirs));
+    if (m.ok) kept = codec.withBoxSettings(data, m.value) ?? data;
+  }
   final next = commitBox(
     box,
     codec,
-    data,
+    kept,
     device: device,
     at: at,
   ).withConflicts(_without(box, c));

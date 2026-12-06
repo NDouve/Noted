@@ -26,6 +26,7 @@ export 'src/ai/ai_code.dart';
 export 'src/ai/ai_code_format.dart';
 export 'src/ai/ai_link.dart';
 export 'src/ai/ai_mcp_log.dart';
+export 'src/ai/box_settings.dart';
 export 'src/binder/binder.dart';
 export 'src/format/note_markdown.dart';
 export 'src/format/note_markdown_import.dart';

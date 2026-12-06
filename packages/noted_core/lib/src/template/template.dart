@@ -52,7 +52,9 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import '../ai/box_settings.dart';
 import '../binder/binder.dart';
+import '../box_api/codec_registry.dart';
 import '../format/page_format.dart';
 import '../json/raw_json.dart';
 import '../model/ids.dart';
@@ -596,4 +598,36 @@ final class TemplateStore {
     }
     return deleteFileIfMatches(path, identity: expected);
   }
+}
+
+/// [page] as a template or another copy keeps it (0237): every box whose
+/// settings this device reads loses its codes, owner and auto-commit, and
+/// keeps its tombstones ([boxSettingsForCopy]); boxes of the types in
+/// [dropTypes] are left out (chosen by type id, never decoded); boxes of the
+/// types in [skipTypes] (disallowed on the page, 0166), and boxes the codecs
+/// don't decode, are kept as they are: their codes grant only in their own
+/// box's record on its own page, so a copy holds them inert.
+NotedPage withoutCopiedSettings(
+  NotedPage page,
+  CodecRegistry codecs, {
+  Set<String> skipTypes = const {},
+  Set<String> dropTypes = const {},
+}) {
+  var out = page;
+  for (final n in page.nodes) {
+    if (n is! BoxRecord) continue;
+    if (dropTypes.contains(n.typeId)) {
+      out = out.removeNode(n.id);
+      continue;
+    }
+    if (skipTypes.contains(n.typeId)) continue;
+    final live = codecs.resolve(n);
+    if (live is! LiveBox) continue;
+    final settings = live.codec.boxSettings(live.data);
+    if (settings == null) continue;
+    final next = live.codec.withBoxSettings(live.data, boxSettingsForCopy(settings));
+    if (next == null) continue;
+    out = out.replaceNode(commitBox(n, live.codec, next));
+  }
+  return out;
 }
