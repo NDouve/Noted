@@ -87,6 +87,10 @@ String rememberKeyName(String scope, KdfParams kdf) {
   return 'noted.enc.kek.${b64(digest.bytes)}';
 }
 
+/// The SHA-256 of [text] (base64url): how the app tells, on desktop, that the
+/// clipboard still holds its secure copy without keeping the text.
+String textDigest(String text) => b64(const DartSha256().hashSync(utf8.encode(text)).bytes);
+
 SealedField _seal(SecretKeyData key, List<int> clear, String aad) {
   final box = _cipher.encryptSync(clear, secretKey: key, aad: utf8.encode(aad));
   return SealedField.create(
