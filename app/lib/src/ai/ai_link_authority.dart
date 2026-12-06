@@ -24,7 +24,13 @@ class AiApprovalRequest {
     this.reachName,
     this.settingsChanged = false,
     this.stewardBinder,
+    this.autoCommitName,
   });
+
+  /// For an auto-commit set on another computer (B8): the note box's first
+  /// line. The question reads: LABEL may add to "NAME", set on another
+  /// computer. Allow here?
+  final String? autoCommitName;
 
   /// For an Organize code: the title of the binder its steward would organize
   /// (0237). The question reads: An app that says it is "NAME" wants to
@@ -80,6 +86,11 @@ class AiApprovalRequest {
   /// that carried one reads `An app that says it is "NAME" wants to ...`; one
   /// without reads `An AI app wants to ...`.
   String get message {
+    final box = autoCommitName;
+    if (box != null) {
+      final what = '$label may add to "$box", set on another computer.';
+      return closedApp ? '$what It asked while Noted was closed. Allow here?' : '$what Allow here?';
+    }
     final binder = stewardBinder;
     if (binder != null) {
       final who = app == _unnamedApp ? app : 'An app that says it is "$app"';
@@ -188,7 +199,12 @@ abstract interface class AiLinkHost {
     Map<String, Object?> args,
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
+    Future<bool> Function(String boxName)? confirmAutoCommit,
   });
+
+  /// The note boxes whose auto-commit names the Organize code [code] and is
+  /// not confirmed on this machine, with each box's first line (B8).
+  Future<List<({String page, String box, String name})>> aiUnconfirmedAutoCommits(String code);
 
   /// Applies a write (the 0106 rules without ownership and the page setting).
   /// [recheck] says whether the code still holds and the client is still
@@ -606,8 +622,90 @@ class AiLinkAuthority {
           }
           return null;
         },
+        confirmAutoCommit: (name) => _askAutoCommit(_appName(req), code, name, deadline),
       ),
     );
+  }
+
+  // Asks whether the steward of [code] may add to the note box named [name],
+  // whose auto-commit was set on another computer (B8). True if allowed.
+  Future<bool> _askAutoCommit(String app, AiCode code, String name, DateTime deadline, {bool closedApp = false}) async {
+    if (!_canWait(code.id)) return false;
+    _enter(code.id);
+    try {
+      final answer = await _ask(
+        app: app,
+        write: true,
+        label: code.label,
+        perWrite: false,
+        closedApp: closedApp,
+        deadline: deadline,
+        target: code.target,
+        autoCommitName: name,
+      );
+      return answer == _Answer.allowed;
+    } finally {
+      _leave(code.id);
+    }
+  }
+
+  // The steward codes an AI app tried to use while Noted was closed (0237):
+  // one not approved here is asked about ("wants to organize the binder"); one
+  // approved while the steward box's closed writes were off, now on, is asked
+  // about again (B8); and each note box whose auto-commit for it was set on
+  // another computer is asked about (B8). Once per code per run, and not again
+  // for entries older than the user's last answer.
+  Future<void> _askPendingStewardCodes(List<AiMcpLogEntry> entries) async {
+    final ids = <String>{
+      for (final e in entries)
+        if (e.op.startsWith('steward_')) e.code,
+    };
+    for (final id in ids) {
+      if (_closedAsked.contains(id)) continue;
+      final hit = await host.aiFindStewardCode(id);
+      if (hit == null || hit.data.revoked.contains(id)) continue;
+      final StewardApproval? approval;
+      try {
+        approval = service.store.read().stewardApproval(id);
+      } on Object {
+        return;
+      }
+      final code = hit.code.toAiCode(local: approval?.asLocalRow);
+      if (code.isExpired(DateTime.now())) continue;
+      final since = approval?.answered;
+      final latest = entries.where((e) => e.code == id && (since == null || e.time.isAfter(since))).lastOrNull;
+      if (latest == null) continue;
+      _closedAsked.add(id);
+      final app = _cleanName(latest.app);
+      final deadline = DateTime.now().add(timings.deadline);
+      final loosened = approval != null && approval.isApproved && hit.data.closedWrites && !approval.grantedClosedWrites;
+      if (approval == null || !approval.isApproved || loosened) {
+        final refusal = await _approveCode(
+          app,
+          code,
+          deadline,
+          closedApp: true,
+          settingsChanged: loosened,
+          stewardBinder: loosened ? null : hit.binderTitle,
+        );
+        if (refusal != null) continue;
+        try {
+          service.store.approveSteward(id, binder: hit.binderId, box: hit.box.id, closedWrites: hit.data.closedWrites);
+          service.changed();
+        } on Object {
+          continue;
+        }
+      }
+      for (final b in await host.aiUnconfirmedAutoCommits(id)) {
+        if (await _askAutoCommit(app, code, b.name, DateTime.now().add(timings.deadline), closedApp: true)) {
+          try {
+            service.store.confirmAutoCommit(id, page: b.page, box: b.box);
+          } on Object {
+            // Asked again next start.
+          }
+        }
+      }
+    }
   }
 
   // Checks an older build's code against the store as it is now.
@@ -850,7 +948,12 @@ class AiLinkAuthority {
         // The store is busy or unreadable: asked again next start.
       }
     }
-    await _askPendingDocumentCodes(entries, {...moved, for (final e in entries) if (!ids.contains(e.code)) e.code});
+    await _askPendingDocumentCodes(entries, {
+      ...moved,
+      for (final e in entries)
+        if (!ids.contains(e.code) && !e.op.startsWith('steward_')) e.code,
+    });
+    await _askPendingStewardCodes(entries);
   }
 
   // The same for codes that live in an AI box's settings (0237): one not yet
@@ -962,6 +1065,7 @@ class AiLinkAuthority {
     bool closedApp = false,
     bool settingsChanged = false,
     String? stewardBinder,
+    String? autoCommitName,
   }) async {
     final ask = approver;
     if (ask == null) return _Answer.none;
@@ -1007,6 +1111,7 @@ class AiLinkAuthority {
             expired: expired.future,
             settingsChanged: settingsChanged,
             stewardBinder: stewardBinder,
+            autoCommitName: autoCommitName,
           ),
         ),
         expired.future.then((_) => null),

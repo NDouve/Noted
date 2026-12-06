@@ -11915,6 +11915,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Map<String, Object?> args,
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
+    Future<bool> Function(String boxName)? confirmAutoCommit,
   }) async {
     if (!await aiWaitLoaded(const Duration(seconds: 30))) return AiLinkResponse.error(AiLinkCode.busy);
     String? str(String k) => args[k] is String ? args[k]! as String : null;
@@ -11957,6 +11958,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     for (final id in targets) {
       if (!_stewardReaches(id, binder)) return notReachable;
+    }
+    // An append to a box whose auto-commit for this code was set on another
+    // computer: asked here first, outside the job (B8).
+    if (op == 'edit_box' && str('mode') == 'append' && confirmAutoCommit != null) {
+      final b = await _unconfirmedAutoCommit(pageArg!, str('box_id') ?? '', hit.code.id);
+      if (b != null) {
+        if (!await confirmAutoCommit(b)) return AiLinkResponse.error(AiLinkCode.notApproved);
+        try {
+          aiAccess?.store.confirmAutoCommit(hit.code.id, page: pageArg, box: str('box_id')!);
+        } on Object {
+          return AiLinkResponse.error(AiLinkCode.busy);
+        }
+      }
     }
     final writes = {...declared, hit.pageId};
     // The authority right before a change: the code and its approval, the
@@ -12006,6 +12020,61 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } finally {
       _stewardJobs.remove(writes);
     }
+  }
+
+  // The first line of note box [boxId] on page [pageId] when its auto-commit
+  // names [code], [code] doesn't own it, and it isn't confirmed here; else null.
+  Future<String?> _unconfirmedAutoCommit(String pageId, String boxId, String code) async {
+    final loc = _loc[pageId];
+    if (loc == null) return null;
+    final c = _current;
+    final NotedPage page;
+    if (c != null && c.page.id == pageId) {
+      page = c.page;
+    } else {
+      try {
+        page = await _loadPage(_storeOf(loc), pageId);
+      } on Object {
+        return null;
+      }
+    }
+    final live = _stewardLive(page, boxId, 'noted.note');
+    if (live == null) return null;
+    final s = BoxSettings.read(live.codec.boxSettings(live.data));
+    if (s == null || s.ownerCode == code || !s.autoCommit.contains(code)) return null;
+    try {
+      if (aiAccess?.store.read().stewardApproval(code)?.autoCommitConfirmed.contains((pageId, boxId)) ?? false) return null;
+    } on Object {
+      return null;
+    }
+    final first = live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
+    return first.length > 60 ? '${first.substring(0, 60)}…' : first;
+  }
+
+  @override
+  Future<List<({String page, String box, String name})>> aiUnconfirmedAutoCommits(String code) async {
+    final out = <({String page, String box, String name})>[];
+    for (final id in _loc.keys.toList()) {
+      final loc = _loc[id];
+      if (loc == null || _isLocked(loc)) continue;
+      final c = _current;
+      final NotedPage page;
+      if (c != null && c.page.id == id) {
+        page = c.page;
+      } else {
+        try {
+          page = await _loadPage(_storeOf(loc), id);
+        } on Object {
+          continue;
+        }
+      }
+      for (final n in page.nodes) {
+        if (n is! BoxRecord || n.typeId != 'noted.note') continue;
+        final name = await _unconfirmedAutoCommit(id, n.id, code);
+        if (name != null) out.add((page: id, box: n.id, name: name));
+      }
+    }
+    return out;
   }
 
   // One steward write, inside its job.
