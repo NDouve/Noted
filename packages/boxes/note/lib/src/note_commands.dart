@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart' show aiWrittenKey;
 
 import 'math_input.dart';
 import 'note_link.dart' show linkLog;
@@ -322,14 +323,19 @@ bool _blockIs(EditorState e, String type, {int? level}) {
 }
 
 /// Turns the selected blocks that hold text into [type] blocks (with heading
-/// [level]), keeping their text, as appflowy's own toolbar does.
+/// [level]), keeping their text, as appflowy's own toolbar does. A block that
+/// keeps its type (a heading given another level) keeps its AI mark; its text
+/// is unchanged and the mark's fingerprint covers the type, so a new type ends
+/// the mark.
 Future<void> _setBlock(EditorState e, String type, {int? level}) =>
     e.formatNode(e.selection, (node) {
       if (node.delta == null) return node;
+      final mark = node.attributes[aiWrittenKey];
       return node.copyWith(
         type: type,
         attributes: {
           blockComponentDelta: node.delta!.toJson(),
+          if (node.type == type && mark != null) aiWrittenKey: mark,
           HeadingBlockKeys.level: ?level,
           if (type == TodoListBlockKeys.type) TodoListBlockKeys.checked: false,
           blockComponentBackgroundColor:
