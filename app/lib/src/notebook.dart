@@ -1059,7 +1059,7 @@ const String _standalone = '';
 
 /// The open notebook: standalone pages and binders (0026), the page on
 /// screen, and autosave.
-class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
+class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxSettingsHost {
   Notebook(
     this.store,
     this.modules, {
@@ -1113,6 +1113,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     icloud?.onIssuesChanged = _notifyLoad;
     // Held AI writes are checked again whenever the codes file changes.
     aiAccess?.addListener(_aiCodesChanged);
+    // AI boxes keep their codes and Writer settings in their own records (0237).
+    aiAccess?.boxSettingsHost = this;
   }
 
   /// Access to iCloud folders and bookmarked folders (R5.3, R5.9): resolved
@@ -1976,7 +1978,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // Writer of the recorded box, whose Writer permission allows the mode. With
   // [fresh] the codes file is read now, whatever the cache holds (the publish
   // guard).
-  _AiCodeAnswer _aiCodeAllows(RecoveryEntry e, {bool fresh = false}) {
+  //
+  // A code that lives in a box's settings (0237) is judged from the box's
+  // record: on [on] (the page about to be written) when given, else on the
+  // page the entry kept.
+  _AiCodeAnswer _aiCodeAllows(RecoveryEntry e, {bool fresh = false, NotedPage? on}) {
     final ai = e.ai!;
     final service = aiAccess;
     if (service == null) return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
@@ -1994,6 +2000,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
     final code = doc.code(ai.code);
     final mode = AiLinkMode.values.where((m) => m.name == ai.mode).firstOrNull;
+    if (code == null || isMovedToDocument(code)) {
+      final page = on ?? e.page;
+      DocCodeHit? hit;
+      for (final h in findDocCode(page, ai.code, (b) => _aiSettingsOn(page, b))) {
+        if (h.box.id == ai.box && h.bound) hit = h;
+      }
+      if (hit != null) {
+        final c = hit.toAiCode(null);
+        if (hit.isRevoked || ai.hash.isEmpty || hit.code.hash != ai.hash) {
+          return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
+        }
+        if (c.isExpired(now)) return const _AiCodeAnswer.refused('expired', AiLinkCode.expired);
+        if (!c.canWriteBox || mode == null || !hit.access.writerPermission.allows(mode)) {
+          return const _AiCodeAnswer.refused('not permitted', AiLinkCode.notPermitted);
+        }
+        return const _AiCodeAnswer.allowed();
+      }
+      // An older build's entry moved into a box that no longer lists it.
+      if (code != null) return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
+    }
     final _AiCodeAnswer answer;
     DateTime? until;
     if (code == null || code.isRevoked || ai.hash.isEmpty || code.hash != ai.hash) {
@@ -2030,7 +2056,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // A codes file that can't be read answers busy: a transient problem.
   AiLinkCode? _aiReplayGuard(RecoveryEntry e, NotedPage page, String loc) {
     if (!_aiApproved.contains(e.gen)) {
-      final a = _aiCodeAllows(e, fresh: true);
+      final a = _aiCodeAllows(e, fresh: true, on: page);
       if (!a.allowed) return a.code;
     }
     return _aiTargetRefusal(page, loc, e.ai!.box);
@@ -9684,7 +9710,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   ) async {
     final dir = _templatesDirFor(binder);
     await flush();
-    final page = await _loadPage(_storeOf(loc), pageId);
+    // A template carries no grants: codes, owners and auto-commit are left out
+    // of every box's settings (0237).
+    final page = withoutCopiedSettings(
+      await _loadPage(_storeOf(loc), pageId),
+      modules.codecs,
+      skipTypes: disallowedBoxTypesFor(pageId),
+    );
     final title = page.meta.title.trim();
     final template = NotedTemplate.forPage(
       name: name.trim().isNotEmpty ? name.trim() : (title.isEmpty ? 'Untitled page' : title),
@@ -9903,7 +9935,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     for (final id in ids) {
       if (!ordered.contains(id)) ordered.add(id);
     }
-    final pages = [for (final id in ordered) await _loadPage(st, id)];
+    // A template carries no grants (0237).
+    final pages = [
+      for (final id in ordered)
+        withoutCopiedSettings(await _loadPage(st, id), modules.codecs, skipTypes: disallowedBoxTypesFor(id)),
+    ];
     final template = NotedTemplate.forBinder(
       name: name.trim().isNotEmpty ? name.trim() : section.title,
       binder: binder,
@@ -11708,13 +11744,247 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // change itself.
     final gone = recheck();
     if (gone != null) return gone;
+    if (isDocumentCode(code)) {
+      // A code in the box's settings (0237): decided by the record as [page]
+      // holds it, right before the change.
+      final target = _aiTargetRefusal(page, loc, req.box);
+      if (target != null) return target;
+      final doc = _aiDocRefusal(page, code, req.box, req.mode);
+      if (doc != null) return doc;
+      if (readOnly) return AiLinkCode.locked;
+      return null;
+    }
     // The Writer permission may have changed while this waited.
-    final permission = aiAccess?.writerPermission(req.box) ?? AiWriterPermission.append;
+    final permission = aiAccess?.store.writerPermission(req.box) ?? AiWriterPermission.append;
     if (!permission.allows(req.mode)) return AiLinkCode.notPermitted;
     final target = _aiTargetRefusal(page, loc, req.box);
     if (target != null) return target;
     if (readOnly) return AiLinkCode.locked;
     return null;
+  }
+
+  // The settings of [box] as stored, decoded only when its type is allowed on
+  // [page] and its module reads it (0166); null otherwise.
+  Object? _aiSettingsOn(NotedPage page, BoxRecord box) {
+    final chain = [page.meta, ..._metaChain(page.id).skip(1)];
+    if (!effectiveBoxTypeAllowed(box.typeId, chain, binder: _aiBinderOf(page.id)).allowed) return null;
+    final r = modules.codecs.resolve(box);
+    return r is LiveBox ? r.codec.boxSettings(r.data) : null;
+  }
+
+  // Why the code [code], which lives in a box's settings, may not write box
+  // [boxId] on [page] in [mode], from the record [page] holds: the code must be
+  // listed there, bound to this box and page (B5), not tombstoned on the box
+  // or any version in its conflicts, the same key, unexpired, within the Writer
+  // permission; and approved on this machine under settings no looser than
+  // they are now (B8). Null: allowed.
+  AiLinkCode? _aiDocRefusal(NotedPage page, AiCode code, String boxId, AiLinkMode mode) {
+    DocCodeHit? hit;
+    for (final h in findDocCode(page, code.id, (b) => _aiSettingsOn(page, b))) {
+      if (h.box.id == boxId && h.bound) hit = h;
+    }
+    if (hit == null || hit.isRevoked || hit.code.hash != code.hash) return AiLinkCode.badCode;
+    if (hit.toAiCode(null).isExpired(DateTime.now())) return AiLinkCode.expired;
+    if (!hit.access.writerPermission.allows(mode)) return AiLinkCode.notPermitted;
+    final AiLocalRow? row;
+    try {
+      row = aiAccess?.store.read().localRow(code.id);
+    } on Object {
+      return AiLinkCode.busy;
+    }
+    if (row == null || !row.isApproved) return AiLinkCode.notApproved;
+    if ((row.grantedUnder ?? AiGrantedUnder.narrowest).loosenedBy(AiGrantedUnder.of(hit.access))) {
+      return AiLinkCode.notApproved;
+    }
+    return null;
+  }
+
+  // Codes in AI boxes' settings (0237) ----------------------------------------
+
+  // The page a code was last found on, to look there first.
+  final Map<String, String> _aiCodePages = {};
+
+  @override
+  Future<DocCodeHit?> aiFindCode(String codeId) async {
+    DocCodeHit? bound(NotedPage page) {
+      for (final h in findDocCode(page, codeId, (b) => _aiSettingsOn(page, b))) {
+        if (h.bound) return h;
+      }
+      return null;
+    }
+
+    final c = _current;
+    if (c != null) {
+      final h = bound(c.page);
+      if (h != null) {
+        _aiCodePages[codeId] = h.pageId;
+        return h;
+      }
+    }
+    String? hint = _aiCodePages[codeId];
+    if (hint == null) {
+      try {
+        hint = aiAccess?.store.read().localRow(codeId)?.page;
+      } on Object {
+        hint = null;
+      }
+    }
+    final order = [?hint, for (final id in _loc.keys) if (id != hint) id];
+    for (final id in order) {
+      if (id == c?.page.id) continue;
+      final loc = _loc[id];
+      if (loc == null) continue;
+      final NotedPage page;
+      try {
+        page = await _loadPage(_storeOf(loc), id);
+      } on Object {
+        continue; // not readable: not found there
+      }
+      // Opened while this read the file: the open page is what counts.
+      if (_current?.page.id == id) {
+        final h = bound(_current!.page);
+        if (h != null) return h;
+        continue;
+      }
+      final h = bound(page);
+      if (h != null) {
+        _aiCodePages[codeId] = id;
+        return h;
+      }
+    }
+    _aiCodePages.remove(codeId);
+    return null;
+  }
+
+  @override
+  ({String page, Object? settings})? aiOpenBoxSettings(String boxId) {
+    final c = _current;
+    if (c == null) return null;
+    final box = c.page.node(boxId);
+    // Only AI boxes keep codes in their settings.
+    if (box is! BoxRecord || box.typeId != aiBoxTypeId || c.disallowedTypes.contains(box.typeId)) return null;
+    final r = modules.codecs.resolve(box);
+    if (r is! LiveBox) return null;
+    return (page: c.page.id, settings: r.codec.boxSettings(r.data));
+  }
+
+  @override
+  String? aiOpenBoxWithCode(String codeId) {
+    final c = _current;
+    if (c == null) return null;
+    for (final n in c.page.nodes) {
+      if (n is! BoxRecord || n.typeId != aiBoxTypeId) continue;
+      if (BoxSettings.read(aiOpenBoxSettings(n.id)?.settings)?.access?.code(codeId) != null) return n.id;
+    }
+    return null;
+  }
+
+  @override
+  Future<bool> aiCommitBoxSettings(String boxId, Object? Function(Object? current) change) async {
+    final c = _current;
+    final open = aiOpenBoxSettings(boxId);
+    if (c == null || open == null || c.readOnly) return false;
+    final pageId = c.page.id;
+    if (_trouble.isTrouble && _trouble.pageId == pageId) return false;
+    final next = change(open.settings);
+    if (c.commitBoxSettings(boxId, next) == null) return false;
+    final failures = _saveFailures[pageId] ?? 0;
+    await flush();
+    return (_saveFailures[pageId] ?? 0) == failures && !(_trouble.isTrouble && _trouble.pageId == pageId);
+  }
+
+  // Moves the codes and Writer settings an older build kept for the AI boxes of
+  // the open page [id] (in `ai-access.json`) into each box's settings (0237):
+  // merged with what the box already holds, committed once per box outside
+  // the undo history, and saved; only then is each local entry marked as
+  // moved, keeping its approval, answer and last use (B7). A box that is
+  // conflicted, of a type the page disallows, not decoded here, or on a
+  // read-only or locked page is skipped: its local entries stay in use. A crash
+  // before the commit leaves the local entries in use; one after it leaves both,
+  // and the next open finds nothing new to merge and marks them.
+  Future<void> _migrateAiCodes(String id, CanvasController controller) async {
+    final service = aiAccess;
+    if (service == null || service.boxSettingsHost != this) return;
+    final List<AiCode> codes;
+    final AiAccessDoc doc;
+    try {
+      doc = service.store.read();
+      codes = doc.codes;
+    } on Object {
+      return; // unreadable: nothing moves, and nothing is lost
+    }
+    final pending = <String, List<AiCode>>{};
+    for (final code in codes) {
+      if (isMovedToDocument(code) || code.target.kind != AiCodeTargetKind.box) continue;
+      (pending[code.target.id] ??= []).add(code);
+    }
+    if (pending.isEmpty) return;
+    for (final e in pending.entries) {
+      if (!identical(_current, controller) || controller.readOnly || _disposed) return;
+      final boxId = e.key;
+      final box = controller.page.node(boxId);
+      if (box is! BoxRecord || box.typeId != aiBoxTypeId || box.isConflicted) continue;
+      final open = aiOpenBoxSettings(boxId);
+      if (open == null) continue;
+      final current = open.settings;
+      if (current != null && !isKnownBoxSettings(current)) continue;
+      final ask = doc.askBeforeWrite(boxId);
+      final local = <String, Object?>{
+        'v': boxSettingsVersion,
+        'access': {
+          'codes': [
+            for (final c in e.value)
+              if (!c.isRevoked)
+                {
+                  ...BoxSettingsCode.entry(
+                    id: c.id,
+                    role: c.role ?? AiCodeRole.reader,
+                    label: c.label,
+                    hash: c.hash,
+                    created: c.created,
+                    expires: c.expires,
+                    box: boxId,
+                    page: id,
+                  ),
+                  // A role this build doesn't know is kept as written.
+                  'role': c.roleName,
+                  if (c.rawTimes.containsKey('expires')) 'expires': c.rawTimes['expires'],
+                },
+          ],
+          'revoked': [
+            for (final c in e.value)
+              if (c.isRevoked) c.id,
+          ],
+          if (doc.writerPermission(boxId) != AiWriterPermission.append) 'writerPermission': doc.writerPermission(boxId).wire,
+          if (ask) 'askBeforeWrite': true,
+          if (doc.closedWrites(boxId)) 'closedWrites': true,
+        },
+      };
+      // A box with no settings yet takes the local ones as they are; one that
+      // another computer migrated already merges with them (a union of codes
+      // and tombstones, the restrictive value where they differ), the same
+      // result on both machines.
+      final Object? merged;
+      if (BoxSettings.read(current)?.access == null) {
+        merged = boxSettingsWith(current, (s) => s['access'] = local['access']);
+      } else {
+        final m = mergeBoxSettingsTwoWay(current, local);
+        if (!m.ok) continue;
+        merged = m.value;
+      }
+      if (RawJson.encode(merged).text != RawJson.encode(current).text) {
+        if (!await aiCommitBoxSettings(boxId, (_) => merged)) continue;
+      }
+      try {
+        service.store.markMoved(
+          [for (final c in e.value) c.id],
+          AiGrantedUnder.of(BoxSettings.read(merged)?.access),
+        );
+      } on Object {
+        // Marked at a later open; until then the local entries are used too.
+      }
+    }
+    service.changed();
   }
 
   // The target part of the check, on [page] as it is: used by [_aiGate] and,
@@ -20583,6 +20853,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     _setTrouble(TroubleState.saved);
     _syncReadOnly();
     _rebuildTree();
+    // The page's AI boxes take in the codes an older build kept only here.
+    unawaited(_migrateAiCodes(id, controller).catchError((Object e) {
+      debugPrint('Moving the AI codes of page $id into its boxes failed: $e');
+    }));
   }
 
   // Shows [id] read-only: the file with the kept [entries] merged in memory,
