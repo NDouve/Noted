@@ -250,7 +250,12 @@ void main() {
       final a = await create(t, c);
       // A body, so A isn't removed as empty when B takes the focus.
       await type(t, await edit(t), 'A text');
-      c.select(a);
+      // Out of the way of B, which is placed in the middle of the view too.
+      final at = c.page.node(a)!.bounds!;
+      c.beginGesture(a);
+      c.updateGesture(a, Bounds(at.x, at.y + 300, at.width, at.height));
+      c.endGesture(a);
+      await t.pump();
       final b = await create(t, c, newScope: false);
       expect(find.byKey(const ValueKey('enc-passphrase-dialog')), findsNothing, reason: 'the KEK of this run');
       expect(storedData(c.page, b).kdf, storedData(c.page, a).kdf);

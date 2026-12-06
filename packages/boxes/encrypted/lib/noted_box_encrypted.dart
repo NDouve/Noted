@@ -18,4 +18,4 @@ export 'src/encrypted_module.dart'
         showPassphraseDialog;
 export 'src/key_session.dart';
 export 'src/scope_references.dart';
-export 'src/seal.dart' show SealException, SealFailure, rememberKeyName, textDigest;
+export 'src/seal.dart' show DeriveRequest, SealException, SealFailure, rememberKeyName, textDigest;
