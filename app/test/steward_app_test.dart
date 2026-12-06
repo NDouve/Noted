@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -166,5 +167,142 @@ void main() {
     final r = await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': note.id, 'content': 'added', 'mode': 'append'});
     expect(r.ok, isTrue, reason: '$r');
     expect((await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': note.id, 'content': 'x', 'mode': 'replace'})).ok, isFalse);
+  });
+
+  group('serialization (B1)', () {
+    test('a delete while a steward job on the page is queued refuses; the job then lands', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final page = nb.currentId!;
+      final queued = Completer<void>();
+      final go = Completer<void>();
+      nb.stewardJobQueuedHook = (_) async {
+        queued.complete();
+        await go.future;
+      };
+      final job = tool(code, 'create_box', {'page_id': page, 'content': 'x'});
+      await queued.future;
+      await expectLater(nb.delete(page), throwsA(isA<NotebookException>()));
+      go.complete();
+      expect((await job).ok, isTrue);
+    });
+
+    test('the parent\'s delete while create_page is queued refuses; no orphan', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final parent = nb.currentId!;
+      final queued = Completer<void>();
+      final go = Completer<void>();
+      nb.stewardJobQueuedHook = (_) async {
+        queued.complete();
+        await go.future;
+      };
+      final job = tool(code, 'create_page', {'parent_id': parent, 'title': 'Child'});
+      await queued.future;
+      await expectLater(nb.delete(parent), throwsA(isA<NotebookException>()));
+      go.complete();
+      final r = await job;
+      expect(r.ok, isTrue, reason: '$r');
+      final child = (r as AiLinkStewardDone).result['page']! as String;
+      expect(nb.pageTitleOf(child), 'Child');
+    });
+
+    test('a steward job after a delete refuses and recreates nothing', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.open(other);
+      final steward = nb.currentId;
+      expect(steward, other);
+      final victim = await nb.createPage(binderPath: binderPath);
+      await nb.open(other);
+      await nb.delete(victim);
+      final r = await tool(code, 'rename_page', {'page_id': victim, 'title': 'Back'});
+      expect(r.ok, isFalse);
+      expect(File('$binderPath/$victim.canvas').existsSync(), isFalse);
+    });
+  });
+
+  group('publish-time withdrawal (B2)', () {
+    // The approval is withdrawn after the job read the page and before it
+    // publishes: each tool must refuse and leave the file as it was.
+    Future<void> withdrawAt(String point) async {
+      nb.syncHook = (p, _) async {
+        if (p == point) File('${data.path}/$aiAccessFileName').writeAsStringSync('{"format":1,"codes":[]}');
+      };
+    }
+
+    late String code;
+    late String stewardPage;
+    late String target;
+    setUp(() async {
+      code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      stewardPage = nb.currentId!;
+      target = await nb.createPage(binderPath: binderPath);
+      final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 300, 40));
+      nb.current!.insertBox(note);
+      await nb.open(stewardPage); // the target is closed now
+      await nb.flush();
+    });
+
+    for (final op in ['rename_page', 'move_page', 'create_box', 'move_box']) {
+      test(op, () async {
+        final file = File('$binderPath/$target.canvas');
+        final before = file.readAsStringSync();
+        final noteId = readPage(before).nodes.whereType<BoxRecord>().first.id;
+        await withdrawAt('closed-update-read');
+        final args = switch (op) {
+          'rename_page' => {'page_id': target, 'title': 'X'},
+          'move_page' => {'page_id': target, 'parent_id': stewardPage},
+          'create_box' => {'page_id': target, 'content': 'x'},
+          _ => {'page_id': target, 'box_id': noteId, 'x': '5', 'y': '5'},
+        };
+        final r = await tool(code, op, args);
+        expect(r.ok, isFalse, reason: '$op published after its approval was withdrawn');
+        expect(file.readAsStringSync(), before);
+      });
+    }
+
+    test('create_page', () async {
+      final before = Directory(binderPath).listSync().length;
+      await withdrawAt('new-before-publish');
+      final r = await tool(code, 'create_page', {'title': 'X'});
+      expect(r.ok, isFalse);
+      expect(Directory(binderPath).listSync().length, before);
+    });
+  });
+
+  test('reload equivalence: an edit through the open page and through the closed page give the same box', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    final made = await tool(code, 'create_box', {'page_id': page, 'content': 'one'});
+    final boxId = (made as AiLinkStewardDone).result['box']! as String;
+    // Open: the steward page itself.
+    expect((await tool(code, 'edit_box', {'page_id': page, 'box_id': boxId, 'content': 'two', 'mode': 'append'})).ok, isTrue);
+    await nb.flush();
+    final open = readPage(File('$binderPath/$page.canvas').readAsStringSync()).node(boxId)! as BoxRecord;
+    // Closed: the same edit again with the page closed, then compared as text.
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(other);
+    expect((await tool(code, 'edit_box', {'page_id': page, 'box_id': boxId, 'content': 'three', 'mode': 'append'})).ok, isTrue);
+    final closed = readPage(File('$binderPath/$page.canvas').readAsStringSync()).node(boxId)! as BoxRecord;
+    expect(closed.snapshotText, '${open.snapshotText}\nthree');
+    final s = BoxSettings.read(settingsOfData((closed.data!.decode()! as Map).cast<String, Object?>()))!;
+    expect(s.stewardText, stewardDocumentHash((closed.data!.decode()! as Map)['document']));
+    // A fresh notebook reads the same.
+    await nb.flush();
+    final fresh = Notebook(
+      PageStore(Directory('${data.path}/pages')),
+      buildModules(),
+      saveDelay: Duration.zero,
+      bindersFile: File('${data.path}/binders.json'),
+    );
+    await fresh.load();
+    await fresh.open(page);
+    expect((fresh.current!.page.node(boxId)! as BoxRecord).snapshotText, closed.snapshotText);
+    await fresh.flush();
+    fresh.dispose();
   });
 }

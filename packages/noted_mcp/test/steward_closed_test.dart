@@ -256,4 +256,37 @@ void main() {
     expect((await t.readPage(Ids.binderGuarded, code: token(_id))).text, noSuchPage(Ids.binderGuarded));
     expect((await t.readPage(Ids.privBinderPage, code: token(_id))).text, noSuchPage(Ids.privBinderPage), reason: 'another binder');
   });
+
+  test('a v2 inbox refuses every inbox tool and stays byte for byte', () async {
+    install();
+    approve();
+    final text = File(pagePath(Ids.binderPage)).readAsStringSync();
+    final page = readPage(text);
+    final inbox = page.node('inb')! as BoxRecord;
+    final v2 = BoxRecord.create(
+      id: 'inb',
+      typeId: stewardInboxTypeId,
+      dataVersion: 2,
+      bounds: inbox.bounds,
+      data: RawJson.encode({'entries': <Object?>[], 'future': true}),
+      snapshotText: '',
+      rev: 'r2',
+    );
+    File(pagePath(Ids.binderPage)).writeAsStringSync(writePage(page.replaceNode(v2)));
+    final before = File(pagePath(Ids.binderPage)).readAsStringSync();
+    for (final op in ['read_inbox', 'add_inbox_entry']) {
+      final out = await call(op, {'text': 'x', 'type': 'finding'});
+      expect(out.isError, isTrue, reason: op);
+    }
+    expect(File(pagePath(Ids.binderPage)).readAsStringSync(), before);
+  });
+
+  test('a full inbox refuses a new entry', () async {
+    install(entries: [
+      {'id': 'big', 'text': 'x' * (stewardInboxMaxBytes + 10), 'type': 'finding', 'status': 'open', 'by': {'kind': 'steward', 'code': _id}},
+    ]);
+    approve();
+    final out = await call('add_inbox_entry', {'text': 'one more', 'type': 'finding'});
+    expect(out.text, stewardInboxFullText);
+  });
 }

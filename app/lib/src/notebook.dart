@@ -11855,6 +11855,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // of any of them refuses while the job is there.
   final List<Set<String>> _stewardJobs = [];
 
+  /// Test seam: awaited once a steward job has declared its pages and before
+  /// it is queued on the save chain.
+  @visibleForTesting
+  Future<void> Function(String op)? stewardJobQueuedHook;
+
   static const String _stewardBusyText = 'Noted is still saving or deleting that page. Try again in a moment.';
 
   // Whether an Organize code of [binderId] reaches page [id]: in that binder,
@@ -11997,6 +12002,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
     _stewardJobs.add(writes);
     try {
+      await stewardJobQueuedHook?.call(op);
       return await _afterSaves(
         () async {
           for (final id in writes) {
