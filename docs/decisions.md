@@ -3181,7 +3181,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0233 — An AI merge proposal is used only while both versions it was made from are unchanged
 - **Date:** 2026-12-05
-- **Status:** Active (the build team (PM), run 2026-12-05-02, task 1, from the accepted Codex area-invariants 2026-12-05 R-1 and run-diff-3 2026-12-05 R-1 (its remainder in run-diff-4)); amends 0120 and 0122
+- **Status:** Active (the build team (PM), run 2026-12-05-02, task 1, from the accepted Codex area-invariants 2026-12-05 R-1 and run-diff-3 2026-12-05 R-1 (its remainder in run-diff-4)); amends 0120 and 0122; the ask's save check and the unreadable conflict's explanation amended by 0237
 - **Decision:**
   - A proposal records the identity of both versions it was built from: type, data version, revision, data and snapshot text of the box and of the recorded other version, as saved. *Use the AI's merge* commits only if, in the same step, the box and the recorded version still have exactly that identity, the module is on, the type is allowed on the page and the codec reads the box's data version. Otherwise nothing changes and the dialog says "This box changed on another device. Choose a version instead." (a module switched off or a type disallowed keeps the general message).
   - A proposal on show is dropped as soon as the box or the recorded version no longer matches it; while that box's issue is still shown, the dialog gives that message.
@@ -3201,7 +3201,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0235 — An AI write kept in recovery is authorized again when it is replayed
 - **Date:** 2026-12-05
-- **Status:** Active (approved by the maintainer, 2026-12-05: option (a) of the run 2026-12-05-01 report, item 3, including the recovery-format addition; built by the build team (PM), run 2026-12-05-02, task 3, from the reviewed note `2026-12-05-02-t3-ai-replay-check`, revision 2, and the pre-merge findings run-diff-5 and run-diff-6); amends 0070 (entry format), 0124 ("Replay"), 0156 and 0229 (removes its last limit)
+- **Status:** Active (approved by the maintainer, 2026-12-05: option (a) of the run 2026-12-05-01 report, item 3, including the recovery-format addition; built by the build team (PM), run 2026-12-05-02, task 3, from the reviewed note `2026-12-05-02-t3-ai-replay-check`, revision 2, and the pre-merge findings run-diff-5 and run-diff-6); amends 0070 (entry format), 0124 ("Replay"), 0156 and 0229 (removes its last limit); the held row's tooltip amended by 0237
 - **Decision:**
   - **Format:** a recovery entry kept for an app-mediated AI write (a closed-page write whose folder was gone) carries an optional `ai` key, written with the entry: the code's id and stored hash, the box and the write mode. It isn't part of the entry's generation. The MCP server never reads recovery.
   - **Kept apart:** such an entry has its own slot. Keeps never fold, replace or delete it, and it never makes the user's own keep refuse. Moves and re-keys copy it exactly, with its key and landed mark, or leave it waiting while the destination holds an entry. Two files count as the same entry only with the same `ai` value.
@@ -3222,6 +3222,16 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Build process (in the build repository, 0127):** a hook blocks git commands that discard work or rewrite shared history (force pushes, `reset --hard`, `clean -f`, discarding checkouts and restores, force-deleting `main`, `stash`); builders follow fixed debugging steps (a failing loop first, falsifiable hypotheses, tagged debug logs removed before commit) before a failure goes to a diagnose review; every run report ends with a retro of suggested improvements to the build environment, triaged outside the run.
 - **Rationale:** The spec is over 3,000 lines, and some concepts appear under several names in code and reports (the landed mark and the settle mark; the set-aside and the aside), which slows reading and review. Mechanical rules hold better as checks than as prose; unexplained failures cost runs when debugging starts from guesses.
 - **Alternatives considered:** definitions only inside this file (hard to find); a glossary section in this file (mixes the spec with an index); a glossary outside the repository (drifts from the code); prose rules without a hook.
+
+## 0237 — An AI merge is asked only while the open page's file holds what the screen shows
+- **Date:** 2026-12-06
+- **Status:** Active (the build team (PM), run 2026-12-06-01, tasks 1 and 4, from the accepted Codex run-diff 2026-12-06 R-1 and the maintainer's PM chat's wording answers of 2026-12-06); amends 0233 and 0235
+- **Decision:**
+  - **The ask (amends 0233):** after its save, asking the page AI to merge on the open page fails unless the page as shown is the page its file was last read or written as. A save that failed before the ask, a save queued but not landed, or a read-only preview of kept changes makes it fail. The ask starts no save beyond its existing flush; once a retry lands, the next ask goes through.
+  - **Unreadable conflict (amends 0233):** the dialog's title says "this device can’t open"; its explanation no longer repeats it: "This box was changed on both sides. The versions below are the saved previews. Choose one, or keep both."
+  - **Held AI write (amends 0235):** the row's tooltip starts with its page: `AI write to "<page title>". Held because <reason>.` followed by what can be done. Add to the page still acts without a question.
+- **Rationale:** the ask compared only failures during its own save, so after an earlier failed autosave it built the proposal from the older file (Codex run-diff, 2026-12-06, R-1). A long page title is cut off on the held row.
+- **Alternatives considered:** retrying the save from the ask (a new write started by an AI request); checking only for failures since the last success (misses a preview, whose changes were never saved).
 
 
 ---
