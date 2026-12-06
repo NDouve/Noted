@@ -10,10 +10,12 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_merge_service.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/save_trouble.dart' show TroubleKind;
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
+import 'support/trouble_world.dart' show until;
 
 Map<String, Object?> _para(String text) => {
   'type': 'paragraph',
@@ -52,6 +54,9 @@ class _FlakyStore extends PageStore {
   /// Runs as a write ends (an edit made just as the save completes).
   void Function()? afterWrite;
 
+  /// While set, a write waits for it before it starts (a save queued, not landed).
+  Completer<void>? gate;
+
   @override
   Future<ReplaceResult> saveIfUnchanged(
     NotedPage page,
@@ -65,9 +70,11 @@ class _FlakyStore extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
-  }) {
+  }) async {
+    final g = gate;
+    if (g != null) await g.future;
     if (failWrites) throw const FileSystemException('disk full');
-    return super.saveIfUnchanged(
+    final r = await super.saveIfUnchanged(
       page,
       expectedText,
       beforeMoveAside: beforeMoveAside,
@@ -79,10 +86,9 @@ class _FlakyStore extends PageStore {
       afterFinalRead: afterFinalRead,
       onPublishStamp: onPublishStamp,
       stillAllowed: stillAllowed,
-    ).then((r) {
-      afterWrite?.call();
-      return r;
-    });
+    );
+    afterWrite?.call();
+    return r;
   }
 }
 
@@ -434,25 +440,49 @@ void main() {
       await nb.retrySave();
       final again = nb.aiMerge!.ask(pageId, 'n1');
       unawaited(again.then((_) {}, onError: (_) {}));
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final merge = nb.aiMerge! as AiMergeService;
+      await until(() => merge.pendingFor(service.store.codes().single).isNotEmpty, what: 'the request to be listed');
       expect((await link(list(pageCode)) as AiLinkMerges).items, hasLength(1));
       nb.aiMerge!.cancel(pageId, 'n1');
     });
 
-    test('an edit still waiting to be saved when asked: the ask fails', () async {
+    test('a save queued but not landed when asked: the ask fails (only the unsaved screen can refuse)', () async {
       await conflicted('n1');
+      final gate = Completer<void>();
       var edited = false;
       store.afterWrite = () {
-        // An edit lands as the save completes: it is pending after.
+        // An edit lands as the first save completes, and its save is queued at
+        // once (nothing is pending) and held: queued, not landed.
         if (edited) return;
         edited = true;
+        store.gate = gate;
         nb.current!.insertBox(_box('late', _doc([_para('late')])).withBounds(const Bounds(400, 400, 100, 50)));
+        Zone.root.run(() => unawaited(nb.flush()));
       };
       nb.current!.insertBox(_box('extra', _doc([_para('first')])).withBounds(const Bounds(300, 300, 100, 50)));
       Object? error;
       unawaited(nb.aiMerge!.ask(pageId, 'n1').then((_) {}, onError: (Object e) => error = e));
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await until(() => error != null, what: 'the ask to fail');
       expect(edited, isTrue);
+      expect(error, isA<AiMergeException>());
+      expect(await link(list(pageCode)), isA<AiLinkMerges>().having((m) => m.items, 'items', isEmpty));
+      gate.complete();
+      await nb.flush();
+    });
+
+    test('a page open as a read-only preview of kept edits: the ask fails (the screen is not on disk)', () async {
+      await conflicted('n1');
+      store.failWrites = true;
+      nb.current!.insertBox(_box('extra', _doc([_para('kept')])).withBounds(const Bounds(400, 400, 100, 50)));
+      await nb.flush();
+      final other = await nb.createPage();
+      expect(nb.currentId, other);
+      await nb.open(pageId);
+      expect(nb.trouble.kind, TroubleKind.preview);
+      expect(nb.current!.readOnly, isTrue);
+      Object? error;
+      unawaited(nb.aiMerge!.ask(pageId, 'n1').then((_) {}, onError: (Object e) => error = e));
+      await until(() => error != null, what: 'the ask to fail');
       expect(error, isA<AiMergeException>());
       expect(await link(list(pageCode)), isA<AiLinkMerges>().having((m) => m.items, 'items', isEmpty));
     });
