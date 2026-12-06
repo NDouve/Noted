@@ -22,7 +22,11 @@
 //     no box is conflicted;
 //  3. the open page in the live notebook shows the same boxes as its file;
 //  4. no recovery entry or recovery problem is pending and no file is listed
-//     as unreadable (the live notebook finished everything it started);
+//     as unreadable (the live notebook finished everything it started). When a
+//     save cut off on leaving a page is still tracked as unfinished
+//     (`unsavedDescription`), verify first waits, bounded, for it and for the
+//     entries to clear (a trace line says so); with no such work, a pending
+//     entry fails at once;
 //  5. a fresh notebook over the same folders lists the same pages in the same
 //     places and shows the same boxes for each one (end of the sequence).
 //
@@ -4987,21 +4991,30 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     }
   }
 
-  /// Waits, up to a deadline, for the work `flush` does not cover: a save the
-  /// notebook cut off on leaving a page (`unsavedDescription` keeps it until it
-  /// ends) and the recovery entries that save, or a move's copy of its kept
-  /// entry, leaves for the notebook's own backoff to retire. `flush` joins the
-  /// save chain, which lets go of a detached save. On the deadline it fails as
-  /// the pending-entry check does, naming the entries and the outstanding work.
+  /// Waits, up to a deadline, for a save the notebook cut off on leaving a page
+  /// (`unsavedDescription` keeps it until it ends; `flush` joins the save chain,
+  /// which lets go of a detached save) and for the recovery entries that save,
+  /// or a move's copy of its kept entry, leaves for the notebook's own backoff
+  /// to retire. It waits only when, at the first look, such tracked work is
+  /// outstanding. With none, it returns at once and the pending-entry check
+  /// stands as it was (a scheduled backoff is not proof of active work). A wait
+  /// adds a line to the trace; on the deadline it fails like that check, naming
+  /// the entries and the outstanding work.
   Future<void> _awaitRecoverySettled(String where) async {
+    if (nb.unsavedDescription == null) return;
     final limit = const Duration(seconds: 20) * realIoScale;
     final clock = Stopwatch()..start();
+    String? first;
     while (true) {
       final unsaved = nb.unsavedDescription;
       final pending = (await nb.pendingRecovery()).entries;
-      if (unsaved == null && pending.isEmpty) return;
+      final entries = [for (final e in pending) '${_short(e.pageId)}@${_xName(e.folder)} gen ${e.gen}'];
+      first ??= 'unsaved: $unsaved; entries $entries';
+      if (unsaved == null && pending.isEmpty) {
+        trace.add('  ($where: waited ${clock.elapsedMilliseconds} ms for a detached save and its recovery entries; at first $first)');
+        return;
+      }
       if (clock.elapsed > limit) {
-        final entries = [for (final e in pending) '${_short(e.pageId)}@${_xName(e.folder)} gen ${e.gen}'];
         fail(
           '$where: recovery entries are pending after $limit: entries $entries; unsaved: ${unsaved ?? 'nothing'}; '
           'in flight: ${nb.inFlightForTest ?? 'nothing'}; busy pages: ${[for (final p in model.keys) if (nb.isBusy(p)) _short(p)]}',
@@ -8134,7 +8147,9 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 300));
         expect(verified, isFalse, reason: 'verify waits while the old save is held');
         staged.releaseRead.complete();
-        await verifying.timeout(const Duration(seconds: 60), onTimeout: () => fail('verify did not settle after the read was released'));
+        await verifying.timeout(Duration(seconds: 90) * realIoScale, onTimeout: () => fail('verify did not settle after the read was released'));
+        // The preview reopens as editable a moment after the entry is retired.
+        await run._until(() => !run.nb.isBusy(id) && run.nb.trouble.kind != TroubleKind.preview && !run.nb.current!.readOnly, 'the page to be editable again');
         expect(run.nb.isBusy(id), isFalse);
         expect(run.nb.recoveryStoreForTest!.indexEntries.where((e) => e.pageId == id), isEmpty);
         expect(run.nb.trouble.kind, isNot(TroubleKind.preview));
@@ -8150,18 +8165,19 @@ void main() {
       } finally {
         await run.stop();
       }
-    });
+    }, timeout: const Timeout(Duration(minutes: 5)));
 
     test('move:pendingEdit with a slow save on leaving: a restart while the entry is pending keeps U', () async {
       final run = _Run(916);
+      Completer<void>? held;
       try {
         await run.start();
         final staged = await stageDetachedMove(run);
+        held = staged.releaseRead;
         final id = staged.id;
         // The notebook is closed with the old save still held, as a quit would,
         // and a fresh one starts from the files and the pending entry.
         run._drop();
-        staged.releaseRead.complete();
         run.nb = run._make();
         run._spare.add(run.nb);
         await run.nb.load();
@@ -8170,6 +8186,7 @@ void main() {
         expect(run._disk(id).nodes.map((n) => n.id), contains(staged.u));
         expect(run.nb.current!.page.nodes.map((n) => n.id), contains(staged.u));
       } finally {
+        if (held != null && !held.isCompleted) held.complete();
         await run.stop();
       }
     });
