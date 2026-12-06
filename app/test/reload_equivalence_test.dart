@@ -22,12 +22,14 @@
 //     no box is conflicted;
 //  3. the open page in the live notebook shows the same boxes as its file;
 //  4. no recovery entry or recovery problem is pending and no file is listed
-//     as unreadable (the live notebook finished everything it started). When a
-//     save cut off on leaving a page is still tracked as unfinished
-//     (`unsavedDescription`), or a leave-save was kept since the last verify
-//     (`keptNotices`), verify first waits, bounded, for it and for the entries
-//     to clear (a trace line says so); with neither, a pending entry fails at
-//     once;
+//     as unreadable (the live notebook finished everything it started). While
+//     a save cut off on leaving a page is still tracked as unfinished
+//     (`unsavedDescription`), verify first waits, bounded, for it and for the
+//     entries to clear (a trace line says so); once none is, it goes on
+//     waiting only while every pending entry is of a page for which any keep
+//     was announced since the last verify (`keptNotices`: a timed-out or
+//     failed leave-save, or a held-folder keep). Any other pending entry
+//     fails at once;
 //  5. a fresh notebook over the same folders lists the same pages in the same
 //     places and shows the same boxes for each one (end of the sequence).
 //
@@ -981,10 +983,11 @@ class _Run {
     await deleteTestFolder(root);
   }
 
-  /// Set when a notebook of this run kept a page's edits on leaving it (its
-  /// `keptNotices`): the recovery entry that leaves can outlive the save that
-  /// made it, until the notebook's backoff retires it. Cleared by [verify].
-  bool _keptSinceVerify = false;
+  /// The pages a notebook of this run announced a keep for since the last
+  /// [verify] (its `keptNotices`: a timed-out or failed leave-save, or a
+  /// held-folder keep). The recovery entry of such a page can outlive the save
+  /// that made it, until the notebook's backoff retires it.
+  final Set<String> _keptPages = {};
 
   Notebook _make() {
     final n = Notebook(
@@ -1003,7 +1006,7 @@ class _Run {
     coverRetryFirst: const Duration(milliseconds: 100),
     readOnlyRoots: pullOnly ? [root.path] : const [],
     );
-    n.keptNotices.listen((_) => _keptSinceVerify = true);
+    n.keptNotices.listen((k) => _keptPages.add(k.pageId));
     return n;
   }
 
@@ -5005,29 +5008,33 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
   /// (`unsavedDescription` keeps it until it ends; `flush` joins the save chain,
   /// which lets go of a detached save) and for the recovery entries that save,
   /// or a move's copy of its kept entry, leaves for the notebook's own backoff
-  /// to retire. It waits only when such work is tracked at the first look (a
-  /// detached save still unfinished) or a leave-save was kept since the last
-  /// verify (`keptNotices`): once the save ends, its entry can stay until the
-  /// first backoff tick. With neither, it returns at once and the pending-entry
-  /// check stands as it was (a scheduled backoff is not proof of active work). A wait
-  /// adds a line to the trace; on the deadline it fails like that check, naming
-  /// the entries and the outstanding work.
+  /// to retire. It waits while such work is tracked as unsaved, and, once none
+  /// is, while every pending entry belongs to a page for which a keep was
+  /// announced since the last verify (`keptNotices`: a timed-out or failed
+  /// leave-save, or a held-folder keep): the entry can stay until the first
+  /// backoff tick after the save ends. A pending entry of any other page fails
+  /// at once, as the check does (a scheduled backoff is not proof of active
+  /// work). A wait adds a line to the trace; on the deadline it fails like that
+  /// check, naming the entries and the outstanding work.
   Future<void> _awaitRecoverySettled(String where) async {
-    final kept = _keptSinceVerify;
-    _keptSinceVerify = false;
-    if (nb.unsavedDescription == null && !kept) return;
+    final kept = {..._keptPages};
+    _keptPages.clear();
     final limit = const Duration(seconds: 20) * realIoScale;
     final clock = Stopwatch()..start();
     String? first;
     while (true) {
       final unsaved = nb.unsavedDescription;
       final pending = (await nb.pendingRecovery()).entries;
-      final entries = [for (final e in pending) '${_short(e.pageId)}@${_xName(e.folder)} gen ${e.gen}'];
-      first ??= 'unsaved: $unsaved; entries $entries';
-      if (unsaved == null && pending.isEmpty) {
-        trace.add('  ($where: waited ${clock.elapsedMilliseconds} ms for a detached save and its recovery entries; at first $first)');
+      if (pending.isEmpty && unsaved == null) {
+        if (first != null) {
+          trace.add('  ($where: waited ${clock.elapsedMilliseconds} ms for a detached save and its recovery entries; at first $first)');
+        }
         return;
       }
+      // Nothing tracked explains these entries: the check below reports them.
+      if (unsaved == null && (pending.isEmpty || pending.any((e) => !kept.contains(e.pageId)))) return;
+      final entries = [for (final e in pending) '${_short(e.pageId)}@${_xName(e.folder)} gen ${e.gen}'];
+      first ??= 'unsaved: $unsaved; entries $entries';
       if (clock.elapsed > limit) {
         fail(
           '$where: recovery entries are pending after $limit: entries $entries; unsaved: ${unsaved ?? 'nothing'}; '
