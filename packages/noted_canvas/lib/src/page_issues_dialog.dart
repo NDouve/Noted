@@ -446,8 +446,8 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               ? '${otherName ?? 'The other side'} deleted this box while it was '
                     'edited here. Keep it, or delete it too.'
               : unreadable
-              ? 'This box was changed on both sides, and this device can’t open '
-                    'this box. The versions below are the saved previews. '
+              ? 'This box was changed on both sides. '
+                    'The versions below are the saved previews. '
                     'Choose one, or keep both.'
               : 'This box was changed on both sides. Choose a version, or keep both.',
         ),

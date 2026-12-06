@@ -343,7 +343,7 @@ class HeldAiWrite {
       _ => 'its page was deleted or moved',
     };
     final what = canAdd ? 'Add it to the page, or delete it.' : 'Delete it.';
-    return 'Held because $because. $what';
+    return 'AI write to "$title". Held because $because. $what';
   }
 }
 

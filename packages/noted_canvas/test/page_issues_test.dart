@@ -497,7 +497,7 @@ void main() {
           final c = controllerOf([box]);
           await pump(t, c, merge: _FakeMerge());
           expect(find.text('Conflicting changes in a box this device can’t open'), findsOneWidget);
-          expect(find.textContaining('can’t open this box.'), findsOneWidget);
+          expect(find.textContaining('This box was changed on both sides. The versions below are the saved previews.'), findsOneWidget);
           expect(key('conflict-ask-ai'), findsNothing);
         });
 
