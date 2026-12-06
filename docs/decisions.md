@@ -841,7 +841,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0070 — Recovery store for edits that can't be saved
 - **Date:** 2026-10-26
-- **Status:** Active; extended by 0077 (damaged entries in the sidebar); entry layout, identity checks and replay amended by 0124 (the two-file layout below is replaced by one entry file); failed saves of the open page, one recovery owner and kept edits shown as a preview amended by 0137; the quit notice's wording amended by 0155; a refused save's entry base amended by 0207
+- **Status:** Active; extended by 0077 (damaged entries in the sidebar); entry layout, identity checks and replay amended by 0124 (the two-file layout below is replaced by one entry file); failed saves of the open page, one recovery owner and kept edits shown as a preview amended by 0137; the quit notice's wording amended by 0155; a refused save's entry base amended by 0207; AI-origin entries amended by 0235
 - **Decision:**
   - **Writing an entry:** when a save can't land because its folder (standalone or binder) is unavailable (0064), the page is written at once to `%APPDATA%\Noted\recovery` as two files:
     - `<name>.canvas`: exactly the text a normal save would write, so it can never hold anything a page file wouldn't (invariant 3)
@@ -1691,7 +1691,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0120 — Sync issues: how they are shown and settled
 - **Date:** 2026-11-01
-- **Status:** Active (approved by the maintainer; refines 0020 and 0051, extends 0053, supersedes 0035's rule that a conflict on a box the device can't run waits for a supporting device; amended by 0127)
+- **Status:** Active (approved by the maintainer; refines 0020 and 0051, extends 0053, supersedes 0035's rule that a conflict on a box the device can't run waits for a supporting device; amended by 0127; unreadable conflicts amended by 0233)
 - **Decision:**
   - **Kinds of issue**, each belonging to one box and kept in the page file until resolved, so it survives restarts and reaches other devices:
     - **Landed:** a box that arrived from another device in a merge (0051's three-way merge or 0053's conflict-copy merge) and overlaps a box the other device couldn't see there (one it didn't have, or had elsewhere). Stored as `"landed":{"at":<ms>,"device":"<name>"}` in the box's `noted` header. A deliberate overlap made on the other device is not an issue. In the three-way merge the marker follows the rule of `conflicts` (the side that changed it wins); a conflict-copy merge keeps it if either side has it. The recovery merge never marks.
@@ -1722,7 +1722,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0122 — Asking the page AI to merge a conflict
 - **Date:** 2026-11-01
-- **Status:** Active (approved by the maintainer; amends 0110)
+- **Status:** Active (approved by the maintainer; amends 0110); unreadable conflicts and the proposal's check at acceptance amended by 0233
 - **Decision:**
   - **Available** for a conflict (not a delete conflict) on a note or AI box whose module is on and whose type is allowed on the page, when the page's AI access is Open or Privileged and a page or binder Reader code covering it is approved, unexpired, not revoked and was used over the link in the last 15 minutes. Otherwise the option isn't shown.
   - **Request:** in the app's memory, one per box, withdrawn when the user chooses anything else, moves on or closes, and expiring after 10 minutes.
@@ -1746,7 +1746,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0124 — Saves, moves and recovery never overwrite or delete what they can't verify
 - **Date:** 2026-11-02
-- **Status:** Active (approved by the maintainer through the Codex data-integrity review, findings R-1 to R-7, R-9 and R-10; amends 0049, 0051, 0053, 0059, 0070, 0077, 0098 and 0106; amended by 0127 and 0130; amended by 0131; mobile recovery re-keying amended by 0142); replay's retirement after a landed write amended by 0156; a merged conflict copy's retirement amended by 0183; moves amended by 0186; landing kept files amended by 0206; AI writes to a closed page amended by 0229; old two-file entries amended by 0230
+- **Status:** Active (approved by the maintainer through the Codex data-integrity review, findings R-1 to R-7, R-9 and R-10; amends 0049, 0051, 0053, 0059, 0070, 0077, 0098 and 0106; amended by 0127 and 0130; amended by 0131; mobile recovery re-keying amended by 0142); replay's retirement after a landed write amended by 0156; a merged conflict copy's retirement amended by 0183; moves amended by 0186; landing kept files amended by 0206; AI writes to a closed page amended by 0229; old two-file entries amended by 0230; replay of AI writes amended by 0235
 - **Decision:**
   - **The open page's file (0051):** before every save of the open page, its file is read again, found by path. If it is unreadable, from a newer format, holds a different page, or can't be read for any reason other than not existing, nothing is written: the file stays as it is, the edits go to recovery, and the page becomes read-only with a plain reason and a way out ("Put back a readable version, or open another page"). The block is rechecked by the watcher and the folder timer; when a readable version appears it is merged three-way and the page is editable again, and the block's recovery entry is removed once the merged save reads back. A folder that comes back while the open page waits for it is handled the same way, with or without a recovery entry: a file that is there but unreadable blocks the page, and a missing file puts the page back in place so a file that lands later is merged.
   - **Conflict copies (0053):** a copy is deleted only if its bytes still equal the ones that were merged, and the original is replaced only if it still equals what the merge read. Otherwise the merge is redone, up to five times; then the copy is kept and listed under "Can't open".
@@ -2200,7 +2200,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0156 — Recovered edits overwritten right after landing become a version conflict
 - **Date:** 2026-11-09
-- **Status:** Active (decided by the maintainer; details decided by the build team from the reviewed note `2026-11-09-01-landed-conflict`; supersedes 0130 "Replay"'s sentences from "Once replay's write has landed…" to "…removes its binder or folder", except for a file that can't be read); "Limits"' landed-text sentence amended by 0158; page-justified retirement amended by 0210; "Limits" amended by 0226 (the landed mark)
+- **Status:** Active (decided by the maintainer; details decided by the build team from the reviewed note `2026-11-09-01-landed-conflict`; supersedes 0130 "Replay"'s sentences from "Once replay's write has landed…" to "…removes its binder or folder", except for a file that can't be read); "Limits"' landed-text sentence amended by 0158; page-justified retirement amended by 0210; "Limits" amended by 0226 (the landed mark); "A file that's gone" amended by 0235 (AI entries)
 - **Decision:**
   - **Settle, don't retire.** After replay's write lands, the page is read back. A recovery entry is deleted only once a read shows every edit it holds is in the file or recorded there as a conflict, or its page is in a published copy.
   - **What is put back.**
@@ -3134,18 +3134,18 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0229 — An AI write is authorized again at the moment it publishes
 - **Date:** 2026-12-05
-- **Status:** Active (the build team (PM), run 2026-12-05-01, task 1, from the accepted Codex area-data-integrity 2026-12-05 R-1); amends 0117 and 0124 ("AI writes to a closed page")
+- **Status:** Active (the build team (PM), run 2026-12-05-01, task 1, from the accepted Codex area-data-integrity 2026-12-05 R-1); amends 0117 and 0124 ("AI writes to a closed page"); its last limit closed by 0235
 - **Decision:**
   - An app-mediated AI write to a closed page (append and replace, queued or not) checks the code, its expiry and the Writer permission again inside the publish guard, in the same synchronous step as the replace, after the folder lock, the write check and the temporary file. If anything changed, nothing is published, the temporary file is removed, and the AI gets the usual answer (`bad_code` for a revoked code, `expired`, `not_permitted`). A check that throws refuses with `busy`.
   - An AI write to the open page needs no second check: its gate and its change to the page run with nothing awaited between them, and with Ask before each write the gate runs again after the approval.
   - The closed-app writer in `noted_mcp` reads the saved codes again under its hold, after reading and splicing the page and before replacing it, and refuses a code whose expiry has passed at the moment it commits.
 - **Rationale:** a replace checked before the folder lock and the file write still published after its code was revoked, cut to Append only or expired in that wait, removing box content (Codex area-data-integrity, 2026-12-05, R-1).
 - **Alternatives considered:** re-checking only before the folder lock (leaves the temporary-file write and the replace unchecked).
-- **Limits:** the `noted_mcp` re-read is asynchronous, so a codes file that changes during its temporary-file write isn't seen; only the passing of the expiry it read last is. Noted itself can't start during that hold. A closed-page AI write kept in recovery because its folder was gone is replayed later without checking the code again.
+- **Limits:** the `noted_mcp` re-read is asynchronous, so a codes file that changes during its temporary-file write isn't seen; only the passing of the expiry it read last is. Noted itself can't start during that hold. A closed-page AI write kept in recovery because its folder was gone is replayed later without checking the code again. *(This last limit is closed by 0235.)*
 
 ## 0230 — Legacy recovery migration keeps a page it can't prove an entry holds
 - **Date:** 2026-12-05
-- **Status:** Active (the build team (PM) from the maintainer's approved option (b), run 2026-12-04-01 report, and option (a), run 2026-12-04-03 report; built in runs 2026-12-04-03 and 2026-12-05-01, task 2, from the reviewed note `2026-12-04-02-t1-legacy-replaced`, revisions 1 to 5); amends 0124 ("Recovery store"), 0142 ("Leftover temps across forms") and 0219; extends 0131's trade-off to old pairs
+- **Status:** Active (the build team (PM) from the maintainer's approved option (b), run 2026-12-04-01 report, and option (a), run 2026-12-04-03 report; built in runs 2026-12-04-03 and 2026-12-05-01, task 2, from the reviewed note `2026-12-04-02-t1-legacy-replaced`, revisions 1 to 5); amends 0124 ("Recovery store"), 0142 ("Leftover temps across forms") and 0219; extends 0131's trade-off to old pairs; a timed-out delete's legacy scan amended by 0234
 - **Decision:**
   - An old two-file recovery entry (`.canvas` + `.json`) is deleted only while an entry holds its page text: an entry of the same location and page with the same text and the same base, or with the same text and no base. A base-less entry with the exact text holds it whether or not a later entry exists, and whether or not it has landed.
   - A pair that a strictly later entry of the same location and page supersedes (compared by location, so a phone's re-keyed form counts) and that no entry holds is first published as an entry with no base, then deleted. Its replay is a conflict-copy merge: boxes it holds that the page lacks come back, differing boxes are recorded as version conflicts, a page deleted since is recreated. Any other pair is converted with its base, as before.
@@ -3178,6 +3178,40 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** a partial read of the original during the lookup let a copy of the open page become the page's merge base; the copy's own boxes then dropped from the live page and the copy kept no retry until a restart (Codex diagnose, 2026-12-05, R-1: iCloud seed 14).
 - **Alternatives considered:** changing the startup scan to hide such a copy (hides readable content, and live and reload would differ); classing an unparsable original as "original bad" (retried only when the original changes; a partial read needs the folder check).
 - **Limits:** a page whose own file never returns and is never saved again keeps its copy's row until the copy or the page is deleted. A damaged original keeps its copy listed and retried at every folder check.
+
+## 0233 — An AI merge proposal is used only while both versions it was made from are unchanged
+- **Date:** 2026-12-05
+- **Status:** Active (the build team (PM), run 2026-12-05-02, task 1, from the accepted Codex area-invariants 2026-12-05 R-1 and run-diff-3 2026-12-05 R-1 (its remainder in run-diff-4)); amends 0120 and 0122
+- **Decision:**
+  - A proposal records the identity of both versions it was built from: type, data version, revision, data and snapshot text of the box and of the recorded other version, as saved. *Use the AI's merge* commits only if, in the same step, the box and the recorded version still have exactly that identity, the module is on, the type is allowed on the page and the codec reads the box's data version. Otherwise nothing changes and the dialog says "This box changed on another device. Choose a version instead." (a module switched off or a type disallowed keeps the general message).
+  - A proposal on show is dropped as soon as the box or the recorded version no longer matches it; while that box's issue is still shown, the dialog gives that message.
+  - The proposal is built only after the open page's changes are saved: if the save before asking fails or leaves changes unsaved, the ask fails.
+  - The core's accept-merged step refuses a box saved at a newer data version than its codec reads.
+  - **Unreadable conflict (amends 0120):** also a conflict whose box, or whose recorded other version, is saved at a newer data version than this device reads. It is settled from snapshots, never decoded, and the page AI isn't offered (amends 0122). Its explanation says "this device can’t open this box" (was "this kind of box").
+- **Rationale:** a proposal stayed usable after sync replaced the box under the same conflict record: accepting it rewrote a newer data version through the older codec (invariant 2), or overwrote an edit synced since, kept only in memory for Undo (Codex area-invariants, 2026-12-05, R-1; Codex run-diff-3, 2026-12-05, R-1).
+- **Alternatives considered:** comparing data versions only (an ordinary same-version edit was still overwritten); comparing revision and data only (a snapshot-only or type change passed).
+
+## 0234 — A recovery delete stops if its transaction timed out during the legacy scan
+- **Date:** 2026-12-05
+- **Status:** Active (the build team (PM), run 2026-12-05-02, task 2, from the accepted Codex run-diff-2 2026-12-05 R-1); amends 0230
+- **Decision:** deleting a recovery entry checks again, after its scan for a legacy `.canvas` that holds the entry and before marking, retiring aliases or unlinking, whether its transaction was abandoned; an abandoned transaction changes nothing and the caller's timeout stands.
+- **Rationale:** the scan was awaited after the last check, so a delete reported as timed out could still remove the entry (Codex run-diff-2, 2026-12-05, R-1).
+- **Alternatives considered:** none; the transaction's documented cancellation already required it.
+- **Limits:** a timeout while one alias of a twin is read, after the twin's done mark was published, can still remove that alias (retirement was already decided).
+
+## 0235 — An AI write kept in recovery is authorized again when it is replayed
+- **Date:** 2026-12-05
+- **Status:** Active (approved by the maintainer, 2026-12-05: option (a) of the run 2026-12-05-01 report, item 3, including the recovery-format addition; built by the build team (PM), run 2026-12-05-02, task 3, from the reviewed note `2026-12-05-02-t3-ai-replay-check`, revision 2, and the pre-merge findings run-diff-5 and run-diff-6); amends 0070 (entry format), 0124 ("Replay"), 0156 and 0229 (removes its last limit)
+- **Decision:**
+  - **Format:** a recovery entry kept for an app-mediated AI write (a closed-page write whose folder was gone) carries an optional `ai` key, written with the entry: the code's id and stored hash, the box and the write mode. It isn't part of the entry's generation. The MCP server never reads recovery.
+  - **Kept apart:** such an entry has its own slot. Keeps never fold, replace or delete it, and it never makes the user's own keep refuse. Moves and re-keys copy it exactly, with its key and landed mark, or leave it waiting while the destination holds an entry. Two files count as the same entry only with the same `ai` value.
+  - **Checked at replay:** the code (same id and hash, not revoked, not expired, a Writer code for that box, the box's Writer permission allows the mode) before anything is read; the box (there, type allowed on the page, readable at its data version, not conflicted) on the file as read and on the merged page; both again in the publish guard, in the same step as the replace. A refusal publishes nothing and holds the entry; a codes file that can't be read is a transient problem.
+  - **Never recreates a page:** an AI entry whose page file is gone (folder there) is held, before or after it landed (amends 0156's exclusive recreation for these entries). Settling an AI entry that already landed (0156's version conflicts and its `-undo-` copy beside an unreadable file) runs without the code and box checks, since it publishes nothing new.
+  - **Held:** a held entry isn't a kept edit: the page opens editable and its other kept changes replay. It is listed under "Can't open" as `AI write held: "<page title>"`, with the tooltip "Held because <reason>." followed by what can be done, and a Delete action. **Add to the page**, offered only when the code is the reason, replays it on the user's authority (the box checks and the missing-page rule still apply), after the open page's changes are verifiably saved or kept. **Delete** asks, then removes that generation only. It is checked again at every replay pass that reaches its page (not while the page is open) and when the codes change, so a code whose expiry is extended lands it, on an open page once the page is left.
+  - **User discards:** deleting a page asks first while an AI entry of it exists. *Discard kept changes* on a preview also discards its pending AI entries; held ones keep their own row.
+- **Rationale:** a closed-page AI write kept in recovery replayed without a check, so a code revoked, expired or cut to Append meanwhile still landed (0229's limit). Folding, moves and the create path were further ways around a check at replay.
+- **Alternatives considered:** keeping 0229's limit (option (b) of the report); discarding a withdrawn AI write (could lose the only copy of content the user wanted).
+- **Limits:** an older app ignores the key and replays the entry unchecked. Add to the page is remembered only until the app ends: a restart before the write lands leaves it held. An entry published but not yet marked landed when the app ends is held again if its code was withdrawn, although its content is in the page. With a lock problem, an entry held for its box or a missing page isn't known as held after a restart until the lock returns, so its page opens as a preview meanwhile.
 
 
 ---
