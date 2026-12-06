@@ -247,4 +247,13 @@ void main() {
     expect((await call('list_binder')).text, stewardTwoBoxesText);
     expect((await call('steward_info')).isError, isFalse);
   });
+
+  test('an Organize code reads as a binder Reader: reachable pages only', () async {
+    install();
+    approve();
+    final t = toolbox();
+    expect((await t.readPage(Ids.binderPriv, code: token(_id))).text, contains('zebra binder privileged'));
+    expect((await t.readPage(Ids.binderGuarded, code: token(_id))).text, noSuchPage(Ids.binderGuarded));
+    expect((await t.readPage(Ids.privBinderPage, code: token(_id))).text, noSuchPage(Ids.privBinderPage), reason: 'another binder');
+  });
 }

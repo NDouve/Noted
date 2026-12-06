@@ -303,6 +303,22 @@ final class ClosedAccess {
   Future<AiLinkResponse> grant(String token, AiLinkAction action, {String? target}) async {
     final op = action.wire;
     final r = await _check(token, op);
+    // An Organize code reads as a binder Reader (0237): the binder's pages its
+    // steward reaches.
+    if (r.error != null && r.error!.code == AiLinkCode.badCode) {
+      final library = await NotedLibrary.load(dataDir);
+      final steward = await _stewardCheck(token, op, library);
+      if (steward is _StewardChecked) {
+        await _log(ClosedWriter(dataDir: dataDir, folders: const []), steward.ai, AiCodeTarget.binder(steward.binder), op, aiMcpResultOk);
+        return AiLinkGranted(
+          AiLinkPagesGrant(pages: [
+            for (final p in library.pages)
+              if (_reaches(library, p, steward.binder)) p.id,
+          ]),
+        );
+      }
+      if (steward is AiLinkError && steward.code != AiLinkCode.badCode) return steward;
+    }
     if (r.error != null) return r.error!;
     final code = r.code!;
     // A box code asked for another box: no such box, and not worth a log line.

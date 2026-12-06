@@ -399,6 +399,12 @@ class AiLinkAuthority {
     final open = clientOpen ?? () => true;
     if (request is AiLinkSteward) return _steward(request, deadline, open);
     final first = await _verify(request.code);
+    // An Organize code reads as a binder Reader (0237): the pages its steward
+    // reaches.
+    if (first.error == AiLinkCode.badCode && request is AiLinkAccess) {
+      final steward = await _verifySteward(request.code);
+      if (steward.error == null) return _stewardAccess(request, deadline, open);
+    }
     if (first.error != null) {
       final known = first.known;
       if (known != null) _log(request, known, first.error!.wire);
@@ -625,6 +631,40 @@ class AiLinkAuthority {
         confirmAutoCommit: (name) => _askAutoCommit(_appName(req), code, name, deadline),
       ),
     );
+  }
+
+  // A read with an Organize code: approved as a steward (asked once per code),
+  // then the binder's pages its steward reaches, as a binder Reader code would
+  // read them; the server renders the saved files.
+  Future<AiLinkResponse> _stewardAccess(AiLinkAccess req, DateTime deadline, bool Function() open) async {
+    var v = await _verifySteward(req.code);
+    if (v.error != null) return AiLinkResponse.error(v.error!);
+    var code = v.code!;
+    AiLinkResponse done(AiLinkResponse r) {
+      _log(req, code, r is AiLinkError ? r.wireCode : 'ok');
+      return r;
+    }
+
+    if (!code.isApproved) {
+      final hit = v.hit!;
+      final refusal = await _approveCode(_appName(req), code, deadline, stewardBinder: hit.binderTitle);
+      v = await _verifySteward(req.code);
+      if (v.error != null) return done(AiLinkResponse.error(v.error!));
+      code = v.code!;
+      if (refusal != null) return done(AiLinkResponse.error(refusal));
+      try {
+        service.store.approveSteward(code.id, binder: hit.binderId, box: hit.box.id, closedWrites: hit.data.closedWrites);
+        service.changed();
+      } on Object {
+        return done(AiLinkResponse.error(AiLinkCode.busy));
+      }
+    }
+    if (!await host.aiWaitLoaded(_remaining(deadline))) return done(AiLinkResponse.error(AiLinkCode.busy));
+    if (!open()) return done(AiLinkResponse.error(AiLinkCode.busy));
+    if (req.action == AiLinkAction.readBox || req.action == AiLinkAction.readPage || req.action == AiLinkAction.listPages || req.action == AiLinkAction.search) {
+      return done(AiLinkResponse.granted(AiLinkPagesGrant(pages: host.aiReadablePages(AiCodeTarget.binder(v.hit!.binderId)))));
+    }
+    return done(AiLinkResponse.error(AiLinkCode.wrongRole));
   }
 
   // Asks whether the steward of [code] may add to the note box named [name],
