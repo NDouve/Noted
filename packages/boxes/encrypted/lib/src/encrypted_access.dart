@@ -1,0 +1,136 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter/widgets.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'encrypted_codec.dart';
+
+/// The pages of one scope that can be read now: a loader for each (read-only),
+/// and whether some pages of the notebook couldn't be listed or read.
+final class ScopePages {
+  const ScopePages(this.loaders, {required this.skipped});
+
+  static const ScopePages none = ScopePages([], skipped: false);
+
+  final List<Future<NotedPage> Function()> loaders;
+  final bool skipped;
+}
+
+/// What an encrypted box needs from the app. The app implements it and hands
+/// it to `EncryptedModule`'s constructor; it is not part of the Box API.
+///
+/// It never sees plaintext or a data key. It sees a scope's KEK only to keep
+/// it in secure storage when the user chose "Remember on this device".
+abstract class EncryptedBoxAccess {
+  /// The scope of a box created on the open page: [appScope] on a standalone
+  /// page, [binderScope] in a binder.
+  String scopeOfOpenPage();
+
+  /// A short name for [scope] the user recognizes ("All standalone pages",
+  /// the binder's title).
+  String scopeLabel(String scope);
+
+  /// The readable pages of [scope] (design B1), for finding a box to join.
+  ScopePages pagesOfScope(String scope);
+
+  /// Whether a KEK can be remembered on this device (not on Linux or the
+  /// web, 0009).
+  bool get canRemember;
+
+  /// Whether copying from an encrypted box is available (not on the web).
+  bool get canCopy;
+
+  /// The remembered KEK stored under [name], or null.
+  Future<List<int>?> readKek(String name);
+
+  /// Remembers [kek] under [name].
+  Future<void> writeKek(String name, List<int> kek);
+
+  /// Forgets every remembered KEK on this device ("Forget on this device").
+  Future<void> forgetKeks();
+
+  /// Asks for the device's biometrics or PIN before a remembered KEK is used.
+  /// False when it fails, is cancelled or isn't available.
+  Future<bool> authenticate(String reason);
+
+  /// Puts [text] on the clipboard as a secure copy (0010): kept out of
+  /// clipboard history and cloud sync, cleared after the timeout, on lock and
+  /// on quit.
+  Future<void> secureCopy(String text);
+
+  /// Notifies when every box must lock: the timeout, the app going to the
+  /// background, quit, or [lockAllNow].
+  Listenable get lockAll;
+
+  /// Locks every box now (the `noted.encrypted.lockAll` command).
+  void lockAllNow();
+
+  /// Whether any encrypted box is unlocked, for screen capture and task
+  /// snapshot protection. The module calls it when that changes.
+  void setAnyUnlocked(bool any);
+
+  /// A context for the module's dialogs when a command has none (creating a
+  /// box), or null while there is no window.
+  BuildContext? get dialogContext;
+}
+
+/// A [Listenable] that notifies when [fire] is called: the "lock all"
+/// signal of an [EncryptedBoxAccess].
+class LockPulse extends ChangeNotifier {
+  void fire() => notifyListeners();
+}
+
+/// An [EncryptedBoxAccess] with no app behind it (tests, a host without
+/// one): no remembering, no biometrics, copy does nothing.
+class NoEncryptedBoxAccess implements EncryptedBoxAccess {
+  NoEncryptedBoxAccess({this.context});
+
+  /// Returns the dialog context, if any.
+  final BuildContext? Function()? context;
+
+  final LockPulse _lockAll = LockPulse();
+
+  @override
+  String scopeOfOpenPage() => appScope;
+
+  @override
+  String scopeLabel(String scope) => scope == appScope ? 'All standalone pages' : 'This binder';
+
+  @override
+  ScopePages pagesOfScope(String scope) => ScopePages.none;
+
+  @override
+  bool get canRemember => false;
+
+  @override
+  bool get canCopy => false;
+
+  @override
+  Future<List<int>?> readKek(String name) async => null;
+
+  @override
+  Future<void> writeKek(String name, List<int> kek) async {}
+
+  @override
+  Future<void> forgetKeks() async {}
+
+  @override
+  Future<bool> authenticate(String reason) async => false;
+
+  @override
+  Future<void> secureCopy(String text) async {}
+
+  @override
+  Listenable get lockAll => _lockAll;
+
+  @override
+  void lockAllNow() => _lockAll.fire();
+
+  @override
+  void setAnyUnlocked(bool any) {}
+
+  @override
+  BuildContext? get dialogContext => context?.call();
+}

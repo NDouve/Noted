@@ -1,0 +1,26 @@
+{
+  "passphrase": "fixture passphrase 7f3a",
+  "marker": "NOTED-PLAINTEXT-7f3a",
+  "data": {
+    "scope": "app",
+    "kdf": {
+      "alg": "argon2id",
+      "v": 19,
+      "m": 1024,
+      "t": 1,
+      "p": 1,
+      "salt": "kxic4pztNbobU-cPDI9hJg"
+    },
+    "kid": "Eu3R4f2j1Lt05HCetSqLNA",
+    "wrap": {
+      "alg": "xchacha20poly1305",
+      "n": "5lSKMZoTzWc-KbY98BRFwFXoHcOQOO6Q",
+      "c": "xsWKVUMW8T98Kr1PGdk4AXbT1TUCNvlYx4n68xYpLZwvTljhosoG3dmQUQQRK6vv"
+    },
+    "body": {
+      "alg": "xchacha20poly1305",
+      "n": "VunNCs32usQuSUz5hHW5UH0ExpQUEJKk",
+      "c": "8hdTqko5XWZWeYD092idcnIG-DChqGoOqlD0CKhF3Eja1X6ptH5QxGcMidRVabwq-q3l9r1fpRoOegMUlqHvcUDqmhXkuRudOxbLFPPKqgw8D6bNypHT8huJCSBV4_mO23jHNj54m1TtUy5qHrj_YtYoFMQzVGZb0jZYenCU1DET6p45VRuwdOee5_c8AzMmE8G8UwykECXRWcdpfF73GRWx1013RZ9UYVEryyBlQMF3uzuVGG2D7dmXeRM0RcaGNjr87r_WSI7n2SQk30t3SKdd0VsoHWkz0DnHsM8m4iqISH0LaujTg2m-sTMpvPCzcL18niN2d1h1sckODTUBtYzOmSa9n5RPl3byjYUoAW0"
+    }
+  }
+}

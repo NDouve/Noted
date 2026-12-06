@@ -1,0 +1,179 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:cryptography/dart.dart';
+import 'package:flutter/widgets.dart';
+import 'package:noted_box_encrypted/noted_box_encrypted.dart';
+import 'package:noted_box_encrypted/src/seal.dart';
+import 'package:noted_core/noted_core.dart';
+
+/// The marker the plaintext tests type and look for.
+const String marker = 'NOTED-PLAINTEXT-7f3a';
+
+/// A fast stand-in for Argon2id in widget tests: SHA-256 of the passphrase and
+/// the salt. Counted like the real one (the module counts, not this).
+Future<List<int>> fakeDerive(DeriveRequest r) async =>
+    const DartSha256().hashSync([...r.passphrase, 0, ...r.salt]).bytes;
+
+/// An in-memory [EncryptedBoxAccess] that records what the module asks.
+class FakeEncryptedAccess implements EncryptedBoxAccess {
+  FakeEncryptedAccess({this.context});
+
+  BuildContext? Function()? context;
+  String scope = appScope;
+  final Map<String, String> labels = {appScope: 'All standalone pages'};
+  final Map<String, List<NotedPage>> pages = {};
+  bool skipped = false;
+  bool remember = false;
+  bool copyAvailable = true;
+  bool authResult = true;
+  final Map<String, List<int>> stored = {};
+  final List<String> copies = [];
+  final List<bool> anyUnlocked = [];
+  int authentications = 0;
+  int forgets = 0;
+  final LockPulse pulse = LockPulse();
+
+  @override
+  String scopeOfOpenPage() => scope;
+
+  @override
+  String scopeLabel(String scope) => labels[scope] ?? scope;
+
+  @override
+  ScopePages pagesOfScope(String scope) => ScopePages([
+    for (final p in pages[scope] ?? const <NotedPage>[]) () async => p,
+  ], skipped: skipped);
+
+  @override
+  bool get canRemember => remember;
+
+  @override
+  bool get canCopy => copyAvailable;
+
+  @override
+  Future<List<int>?> readKek(String name) async => stored[name];
+
+  @override
+  Future<void> writeKek(String name, List<int> kek) async {
+    stored[name] = List<int>.of(kek);
+  }
+
+  @override
+  Future<void> forgetKeks() async {
+    forgets++;
+    stored.clear();
+  }
+
+  @override
+  Future<bool> authenticate(String reason) async {
+    authentications++;
+    return authResult;
+  }
+
+  @override
+  Future<void> secureCopy(String text) async => copies.add(text);
+
+  @override
+  Listenable get lockAll => pulse;
+
+  @override
+  void lockAllNow() => pulse.fire();
+
+  @override
+  void setAnyUnlocked(bool any) => anyUnlocked.add(any);
+
+  @override
+  BuildContext? get dialogContext => context?.call();
+}
+
+/// The checked-in sealed fixture shared with noted_mcp's tests:
+/// `{"passphrase", "marker", "data"}`.
+Map<String, Object?> readFixture() {
+  // Tests run with the package as the working directory.
+  final file = File('../../noted_mcp/test/fixtures/encrypted_box.json');
+  return (jsonDecode(file.readAsStringSync()) as Map).cast<String, Object?>();
+}
+
+/// A KEK made from [passphrase] and [kdf] with [fakeDerive].
+Future<SecretKeyData> fakeKek(String passphrase, KdfParams kdf) async =>
+    SecretKeyData(Uint8List.fromList(await fakeDerive(DeriveRequest.of(passphrase, kdf))));
+
+/// Encrypted box data of [scope] sealed with a KEK from [passphrase] (through
+/// [fakeDerive]), holding [inner] as its body plaintext (null: no body).
+/// Returns the data and its data key.
+Future<(EncryptedBoxData, SecretKeyData)> sealedData({
+  String passphrase = 'correct horse battery',
+  String scope = appScope,
+  KdfParams? kdf,
+  String? inner,
+}) async {
+  final k = kdf ?? KdfParams.create(salt: newSalt(), memory: 64, iterations: 1);
+  final kek = await fakeKek(passphrase, k);
+  final kid = newKid();
+  final dataKey = newDataKey();
+  final wrap = wrapDataKey(kek, dataKey.bytes, scope: scope, kid: kid, kdf: k);
+  var data = EncryptedBoxData.create(scope: scope, kdf: k, kid: kid, wrap: wrap);
+  if (inner != null) data = data.withBody(sealBody(dataKey, inner, kid));
+  return (data, dataKey);
+}
+
+/// A body for [data] holding a note with [text], sealed with [dataKey].
+SealedField sealBodyFor(SecretKeyData dataKey, EncryptedBoxData data, String text) =>
+    sealBody(dataKey, noteInner(text), data.kid);
+
+/// The body plaintext of a note holding [text].
+String noteInner(String text, {int dataVersion = 1, String type = 'noted.note'}) => bodyPlaintext(
+  type,
+  dataVersion,
+  jsonEncode(noteDoc(text)),
+);
+
+/// A note document with one paragraph of [text].
+Map<String, Object?> noteDoc(String text) => {
+  'document': {
+    'type': 'page',
+    'children': [
+      {
+        'type': 'paragraph',
+        'data': {
+          'delta': [
+            {'insert': text},
+          ],
+        },
+      },
+    ],
+  },
+};
+
+/// A record of [data] at [x], [y].
+BoxRecord encryptedRecord(String id, EncryptedBoxData data, {double x = 100, double y = 100}) {
+  const codec = EncryptedCodec();
+  return BoxRecord.create(
+    id: id,
+    typeId: codec.typeId,
+    dataVersion: codec.dataVersion,
+    bounds: Bounds(x, y, 360, 120),
+    data: RawJson.encode(codec.encode(data)),
+    snapshotText: codec.snapshotText(data),
+    rev: 'r-$id',
+  );
+}
+
+NotedPage pageOf(List<BoxRecord> boxes, {String id = 'p'}) {
+  var p = NotedPage.create(PageMeta.create(id: id, title: '', order: 0));
+  for (final b in boxes) {
+    p = p.insertNode(b);
+  }
+  return p;
+}
+
+/// The stored data of box [id] on [page].
+EncryptedBoxData storedData(NotedPage page, String id) =>
+    const EncryptedCodec().decode((page.node(id)! as BoxRecord).data!.decode(), 1);

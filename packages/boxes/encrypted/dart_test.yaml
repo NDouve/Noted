@@ -1,0 +1,2 @@
+# Per-test timeout, so a hung async test fails instead of waiting forever.
+timeout: 2m
