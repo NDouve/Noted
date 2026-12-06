@@ -34,23 +34,20 @@ const String rememberedKekPrefix = 'noted.enc.kek.';
 /// It never sees plaintext or a data key.
 class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBoxAccess {
   EncryptedAccessService({
-    required String? Function() currentPageId,
-    required String? Function(String pageId) binderIdOfPage,
-    required String? Function(String binderId) binderTitle,
-    required SearchScope Function() searchScope,
-    AppSettings? settings,
+    required this.currentPageId,
+    required this.binderIdOfPage,
+    required this.binderTitle,
+    required this.searchScope,
+    this.settings,
     FlutterSecureStorage? storage,
     Future<bool> Function(String reason)? authenticate,
     SecureClipboard? clipboard,
     Future<void> Function(bool excluded)? setCaptureExcluded,
     TargetPlatform? platform,
     bool? web,
-  }) : _currentPageId = currentPageId,
-       _binderIdOfPage = binderIdOfPage,
-       _binderTitle = binderTitle,
-       _searchScope = searchScope,
-       _settings = settings,
-       _storage = storage ?? _defaultStorage,
+    int? androidSdk,
+  }) : _storage = storage ?? _defaultStorage,
+       _androidSdk = androidSdk,
        _authenticate = authenticate ?? _localAuth,
        _setCaptureExcluded = setCaptureExcluded ?? setWindowCaptureExcluded,
        platform = platform ?? defaultTargetPlatform,
@@ -59,7 +56,7 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
         clipboard ??
         SecureClipboard(
           platform: clipboardPlatformOf(this.platform, web: this.web),
-          timeout: () => _settings?.secureClipboardClear ?? AppSettings.defaultSecureClipboardClear,
+          timeout: () => settings?.secureClipboardClear ?? AppSettings.defaultSecureClipboardClear,
         );
   }
 
@@ -74,11 +71,20 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   static Future<bool> _localAuth(String reason) =>
       LocalAuthentication().authenticate(localizedReason: reason, persistAcrossBackgrounding: false);
 
-  final String? Function() _currentPageId;
-  final String? Function(String pageId) _binderIdOfPage;
-  final String? Function(String binderId) _binderTitle;
-  final SearchScope Function() _searchScope;
-  final AppSettings? _settings;
+  /// The open page's id, or null.
+  final String? Function() currentPageId;
+
+  /// The id of the binder holding a page, or null for a standalone page.
+  final String? Function(String pageId) binderIdOfPage;
+
+  /// A binder's title by its id, or null when it isn't open.
+  final String? Function(String binderId) binderTitle;
+
+  /// What the notebook can read now (the pages of a scope come from it).
+  final SearchScope Function() searchScope;
+
+  /// The auto-lock and clipboard-clear settings; the defaults when null.
+  final AppSettings? settings;
   final FlutterSecureStorage _storage;
   final Future<bool> Function(String reason) _authenticate;
   final Future<void> Function(bool excluded) _setCaptureExcluded;
@@ -91,6 +97,9 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
 
   /// Returns the window's context for the module's dialogs; set by the app.
   BuildContext? Function()? dialogContextOf;
+
+  /// The Android API level, once known (null elsewhere and until read).
+  int? _androidSdk;
 
   final LockPulse _lockAll = LockPulse();
   Timer? _autoLock;
@@ -108,10 +117,14 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   @visibleForTesting
   bool get captureExcluded => _captureExcluded;
 
-  /// Starts watching the app's lifecycle and the user's activity.
+  /// Starts watching the app's lifecycle and the user's activity, and on
+  /// Android reads the API level ([canRemember]).
   void start() {
     if (_started) return;
     _started = true;
+    if (!web && platform == TargetPlatform.android && _androidSdk == null) {
+      unawaited(_readAndroidSdk());
+    }
     WidgetsBinding.instance.addObserver(this);
     GestureBinding.instance.pointerRouter.addGlobalRoute(_onPointer);
     HardwareKeyboard.instance.addHandler(_onKey);
@@ -130,13 +143,13 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   // Scopes -----------------------------------------------------------------
 
   String _scopeOfPage(String pageId) {
-    final binder = _binderIdOfPage(pageId);
+    final binder = binderIdOfPage(pageId);
     return binder == null ? appScope : binderScope(binder);
   }
 
   @override
   String scopeOfOpenPage() {
-    final id = _currentPageId();
+    final id = currentPageId();
     return id == null ? appScope : _scopeOfPage(id);
   }
 
@@ -144,12 +157,12 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   String scopeLabel(String scope) {
     if (scope == appScope) return 'All standalone pages';
     final id = scope.startsWith('binder:') ? scope.substring('binder:'.length) : scope;
-    return _binderTitle(id) ?? 'A binder that isn’t open';
+    return binderTitle(id) ?? 'A binder that isn’t open';
   }
 
   @override
   ScopePages pagesOfScope(String scope) {
-    final s = _searchScope();
+    final s = searchScope();
     return ScopePages([
       for (final p in s.pages)
         if (_scopeOfPage(p.id) == scope) p.load,
@@ -158,9 +171,24 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
 
   // Remembered KEKs ----------------------------------------------------------
 
-  /// Not on Linux (0009: the passphrase every time) or the web.
+  /// Not on Linux (0009: the passphrase every time) or the web, and on Android
+  /// only from Android 9 (API 28): below it the biometric prompt needs an
+  /// AppCompat theme Noted doesn't have, so the passphrase is always asked.
+  /// Unknown Android versions count as below.
   @override
-  bool get canRemember => !web && platform != TargetPlatform.linux && platform != TargetPlatform.fuchsia;
+  bool get canRemember {
+    if (web || platform == TargetPlatform.linux || platform == TargetPlatform.fuchsia) return false;
+    if (platform == TargetPlatform.android) return (_androidSdk ?? 0) >= 28;
+    return true;
+  }
+
+  Future<void> _readAndroidSdk() async {
+    try {
+      _androidSdk = await const MethodChannel('noted/window').invokeMethod<int>('androidSdk');
+    } on Object {
+      // Unknown: nothing is remembered.
+    }
+  }
 
   @override
   bool get canCopy => !web;
@@ -302,7 +330,7 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   void _armAutoLock() {
     _autoLock?.cancel();
     if (!_anyUnlocked) return;
-    final after = _settings?.encryptedAutoLock ?? AppSettings.defaultEncryptedAutoLock;
+    final after = settings?.encryptedAutoLock ?? AppSettings.defaultEncryptedAutoLock;
     _autoLock = Timer(after, lockAllNow);
   }
 

@@ -10,7 +10,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -106,9 +105,12 @@ void main() {
     final c = nb.current!;
     final box = c.page.nodes.whereType<BoxRecord>().single;
     expect(box.typeId, encryptedBoxTypeId);
-    final editor = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).editorState;
-    editor.selection = Selection.collapsed(Position(path: [0]));
-    await editor.insertTextAtCurrentSelection(_marker);
+    // The new box has the focus and the caret: type through the text input,
+    // as the keyboard would.
+    await t.pump(const Duration(milliseconds: 50));
+    expect(t.testTextInput.hasAnyClients, isTrue, reason: 'the box\'s editor takes the keyboard');
+    t.testTextInput.enterText(_marker);
+    await t.pump(const Duration(milliseconds: 50));
     await t.pump(const Duration(milliseconds: 50));
     expect(find.textContaining(_marker, findRichText: true), findsOneWidget, reason: 'on screen while unlocked');
 

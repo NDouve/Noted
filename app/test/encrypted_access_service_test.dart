@@ -35,6 +35,7 @@ void main() {
     bool skipped = false,
     AppSettings? settings,
     bool authResult = true,
+    int? androidSdk = 33,
   }) {
     final s = EncryptedAccessService(
       currentPageId: () => current,
@@ -53,6 +54,7 @@ void main() {
       clipboard: SecureClipboard(platform: clipboardPlatformOf(platform, web: web)),
       platform: platform,
       web: web,
+      androidSdk: androidSdk,
     );
     s.lockAll.addListener(() => locks++);
     return s;
@@ -90,6 +92,10 @@ void main() {
       expect(service(web: true).canRemember, isFalse);
       expect(service(platform: TargetPlatform.windows).canRemember, isTrue);
       expect(service(platform: TargetPlatform.android).canRemember, isTrue);
+      // Android 8 and an unknown version: the passphrase every time.
+      expect(service(platform: TargetPlatform.android, androidSdk: 27).canRemember, isFalse);
+      expect(service(platform: TargetPlatform.android, androidSdk: null).canRemember, isFalse);
+      expect(service(platform: TargetPlatform.android, androidSdk: 28).canRemember, isTrue);
       expect(service(web: true).canCopy, isFalse);
       expect(service(platform: TargetPlatform.linux).canCopy, isTrue);
     });

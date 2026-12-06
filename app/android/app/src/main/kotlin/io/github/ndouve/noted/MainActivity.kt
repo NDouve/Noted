@@ -66,6 +66,11 @@ class MainActivity : FlutterFragmentActivity() {
         // only while the app is in front, after a frame with no unlocked box.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "noted/window")
             .setMethodCallHandler { call, result ->
+                if (call.method == "androidSdk") {
+                    // Remembered encrypted-box keys need Android 9+ (biometric prompt).
+                    result.success(Build.VERSION.SDK_INT)
+                    return@setMethodCallHandler
+                }
                 if (call.method != "setCaptureExcluded") {
                     result.notImplemented()
                     return@setMethodCallHandler
