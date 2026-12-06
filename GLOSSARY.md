@@ -1,0 +1,47 @@
+# Glossary
+
+One entry per project term, with the decisions that define it. Use these terms in code names, design notes and reports. `docs/decisions.md` is the spec; where the two differ, the decision wins and this file is corrected.
+
+## Notebook structure
+
+- **Page:** the default unit: one freeform canvas of boxes, saved as one JSON Canvas file `<id>.canvas`. (0006, 0025)
+- **Divider:** a page that has subpages. Only a label, not a separate type: a page becomes a divider when it gets its first subpage. (0025)
+- **Page tree:** the nesting of pages and dividers, unlimited in depth. (0025)
+- **Binder:** an optional environment that holds a page tree, with its own storage location, defaults, colour, templates and settings. Pages outside a binder use app-wide defaults. (0026, 0049)
+- **Template:** a saved page or binder layout that new pages start from. (0026, 0034)
+
+## Boxes
+
+- **Box:** everything on a page is a box: a positioned node with a type and its own data. A box's type is permanent once created. (0005)
+- **Box module:** the code for one box type, reached only through the versioned Box API, and switchable on or off. Every box type is one, including the note box (invariant 1). (0034)
+- **Box API:** the versioned interface between the core and box modules; changes are logged in `packages/noted_core/BOX_API_CHANGELOG.md`.
+- **Snapshot:** the read-only text or image each box stores beside its data, shown on devices that can't run its module. (0035)
+- **Pass-through:** the core never parses, rewrites or drops the data of a box type it doesn't support, or one a page disallows; that data moves byte for byte (invariant 2). (0035, 0166)
+- **Box types allowed:** a page or binder setting that disallows box types; a disallowed type behaves like a switched-off module. (0111, 0166)
+- **AI box:** a box type (`noted.ai`) where one AI writes and the conversation with it happens. An AI writes only into its own AI boxes. (0008, 0104)
+- **Sharebox:** *planned, not built.* A box shared by several pages of one binder, without opening the rest of those pages; later across binders. No decision yet.
+
+## AI access
+
+- **Page AI access:** each page and binder is Open, Privileged or Guarded (the default). Pages inherit and can only tighten. (0109)
+- **AI code:** a per-box or per-page secret given to one chat: a Writer or Reader code, stored as a hash only, with approval, an activity log and an optional expiry. (0108, 0109, 0117)
+- **Writer permission:** what a Writer code may do in its AI box: append only, or full replace. (0117)
+- **AI link:** the local connection between the MCP server and the running app; `ai-link/3` checks the app with a challenge-response before any code is sent. (0110, 0225)
+- **Steward:** *planned, not built.* A binder's AI filing role: one per binder, working from a steward box. No decision yet.
+- **Inbox:** *planned, not built.* The steward's single inbox of tagged entries that it files into the binder. No decision yet.
+
+## Encryption
+
+- **Encrypted box:** a box type whose content is ciphertext everywhere except in its own unlocked editor; to any AI it is a placeholder, even while unlocked on screen (invariant 3). *Not built this phase.* (0005, 0009)
+- **Binder encryption:** a binder password set to *Encrypt*: the binder's files are encrypted at rest. Different from an encrypted box: an unlocked encrypted binder's pages follow page AI access, while encrypted boxes inside it keep their own keys and stay placeholders. A binder password set to *Lock* is an in-app lock only. *Not built this phase.* (0026)
+
+## Saving, sync and recovery
+
+- **Publish-if-unchanged:** the one way to replace a file: move the target aside under a unique name, compare it with the expected bytes, publish the new file exclusively; if the aside differs, put it back and report "changed". (0131, 0200)
+- **Delete-if-unchanged:** the one way to delete a file: only if it still holds the bytes, or the length and SHA-256, this operation published or verified; otherwise keep it and report. (0131)
+- **Set-aside:** the uniquely named file that publish-if-unchanged, a move or a deletion leaves while it works; never deleted unverified. (0131, 0186)
+- **Conflict copy:** a file `<stem>-<suffix>.canvas` beside `<stem>.canvas` with the same page id, made by a cloud client or by Noted; merged per box, never silently dropped. (0053, 0163, 0171, 0228)
+- **Recovery entry:** a machine-local file holding a page's edits that couldn't be saved; replayed and merged later, never deleted until its edits are held elsewhere. (0124, 0137)
+- **Generation:** one version of a recovery entry, identified by a hash of its content. (0124, 0142)
+- **Landed mark:** the optional `landed` key in a recovery entry recording that its edits are held elsewhere (`done`) or how it settled, so a restart neither merges it again nor brings back an old copy. (0226)
+- **Delete hold:** the state of a deleted page while its Undo is possible; nothing may publish over it or promote a duplicate in its place. (0216)

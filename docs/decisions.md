@@ -3214,6 +3214,16 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Limits:** an older app ignores the key and replays the entry unchecked. Add to the page is remembered only until the app ends: a restart before the write lands leaves it held. An entry published but not yet marked landed when the app ends is held again if its code was withdrawn, although its content is in the page. With a lock problem, an entry held for its box or a missing page isn't known as held after a restart until the lock returns, so its page opens as a preview meanwhile.
 
 
+## 0236 — A project glossary; build-process guardrails
+- **Date:** 2026-12-05
+- **Status:** Active (the build team: the maintainer's PM chat)
+- **Decision:**
+  - **Glossary:** `GLOSSARY.md` at the repository root defines each project term in a line or two, with the decisions that define it; planned terms are marked planned. The build team reads it before planning, design and review, and uses its terms in code names, design notes and reports. Where it and an active decision differ, the decision wins and the glossary is corrected in the same change. Like this file, it holds no personal information.
+  - **Build process (in the build repository, 0127):** a hook blocks git commands that discard work or rewrite shared history (force pushes, `reset --hard`, `clean -f`, discarding checkouts and restores, force-deleting `main`, `stash`); builders follow fixed debugging steps (a failing loop first, falsifiable hypotheses, tagged debug logs removed before commit) before a failure goes to a diagnose review; every run report ends with a retro of suggested improvements to the build environment, triaged outside the run.
+- **Rationale:** The spec is over 3,000 lines, and some concepts appear under several names in code and reports (the landed mark and the settle mark; the set-aside and the aside), which slows reading and review. Mechanical rules hold better as checks than as prose; unexplained failures cost runs when debugging starts from guesses.
+- **Alternatives considered:** definitions only inside this file (hard to find); a glossary section in this file (mixes the spec with an index); a glossary outside the repository (drifts from the code); prose rules without a hook.
+
+
 ---
 
 ## Open items
