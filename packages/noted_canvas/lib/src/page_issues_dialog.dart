@@ -429,9 +429,13 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     // (resolving the first settles every copy of it).
     final extra = box.conflicts.toSet().length - 1;
     final placeable = issue.otherPlaceable;
+    // Both versions are ciphertext: nothing here can show or merge them.
+    final encrypted =
+        !deleted && (isEncryptedBox(box) || (otherNode is BoxRecord && isEncryptedBox(otherNode)));
     final canAsk =
         issue.kind == PageIssueKind.conflict &&
         placeable &&
+        !encrypted &&
         widget.aiMerge?.available(_c.page.id, id) == true;
     final waiting = _ai == _AiPhase.waiting;
     final otherName = c?.device ?? (otherNode is BoxRecord ? otherNode.device : null);
@@ -445,6 +449,9 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
           deleted
               ? '${otherName ?? 'The other side'} deleted this box while it was '
                     'edited here. Keep it, or delete it too.'
+              : encrypted
+              ? 'Both versions are encrypted, so they can’t be shown or merged here. '
+                    'Place both to compare them unlocked, then delete the one you don’t want.'
               : unreadable
               ? 'This box was changed on both sides, and this device can’t open '
                     'this box. The versions below are the saved previews. '
@@ -556,7 +563,14 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
                   child: const Text('Discard the AI’s merge'),
                 ),
               // The other version isn't a Noted box: only keeping this one.
-              if (placeable)
+              // For an encrypted box, placing both is the way to compare.
+              if (placeable && encrypted)
+                FilledButton(
+                  key: const ValueKey('conflict-place-both'),
+                  onPressed: () => _resolve(() => _c.resolveKeepBoth(id, conflict: c)),
+                  child: const Text('Place both'),
+                )
+              else if (placeable)
                 OutlinedButton(
                   key: const ValueKey('conflict-place-both'),
                   onPressed: () => _resolve(() => _c.resolveKeepBoth(id, conflict: c)),
@@ -568,7 +582,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
                   onPressed: () => _resolve(() => _c.resolveKeepTheirs(id, conflict: c)),
                   child: const Text('Keep the other version'),
                 ),
-              if (showProposal)
+              if (showProposal || (placeable && encrypted))
                 OutlinedButton(
                   key: const ValueKey('conflict-keep-mine'),
                   onPressed: () => _resolve(() => _c.resolveKeepMine(id, conflict: c)),

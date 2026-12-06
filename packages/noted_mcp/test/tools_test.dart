@@ -256,9 +256,10 @@ E = mc^2
       expect(results(t, 'taxes').map((r) => r['id']), [Ids.privBinderPage]);
     });
 
-    test('placeholders are searched, never the data behind them', () {
+    test('placeholders are searched, never the data behind them; encrypted boxes not at all', () {
       expect(results(tools, secret), isEmpty);
-      expect(results(tools, 'encrypted').map((r) => r['id']), [Ids.public]);
+      expect(results(tools, 'unsupported').map((r) => r['id']), [Ids.public]);
+      expect(results(tools, 'encrypted'), isEmpty);
     });
 
     test('a blank query is an error', () {

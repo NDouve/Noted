@@ -395,6 +395,24 @@ void main() {
       expect(c.page.nodes, hasLength(2));
     });
 
+    testWidgets('an encrypted box: says why, Place both is the primary button, no AI merge', (t) async {
+      modules.register(const _Module('test.encrypted'));
+      final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+      final merge = _FakeMerge();
+      await pump(t, c, merge: merge);
+      expect(
+        t.widget<Text>(key('issue-explanation')).data,
+        'Both versions are encrypted, so they can’t be shown or merged here. '
+        'Place both to compare them unlocked, then delete the one you don’t want.',
+      );
+      expect(key('conflict-ask-ai'), findsNothing);
+      expect(t.widget(key('conflict-place-both')), isA<FilledButton>());
+      expect(t.widget(key('conflict-keep-mine')), isA<OutlinedButton>());
+      expect(key('conflict-keep-theirs'), findsOneWidget);
+      await choose(t, 'conflict-place-both');
+      expect(c.page.nodes, hasLength(2));
+    });
+
     testWidgets('deleted on the other side: keep the box, or delete it, both undoable', (t) async {
       final c = controllerOf([_box('a', 'mine').withConflict(BoxConflict.deleted(at: 5))]);
       await pump(t, c);

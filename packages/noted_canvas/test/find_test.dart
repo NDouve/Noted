@@ -142,6 +142,24 @@ void main() {
     expect(find.text('1 of 1'), findsOneWidget);
   });
 
+  testWidgets('an encrypted box never matches, not even its fixed snapshot', (t) async {
+    final enc = BoxRecord.create(
+      id: 'e',
+      typeId: 'noted.encrypted',
+      dataVersion: 1,
+      bounds: const Bounds(0, 300, 200, 60),
+      data: RawJson.encode({'scope': 'app'}),
+      snapshotText: 'Encrypted box',
+      rev: 'r',
+    );
+    final (_, key) = await pump(t, page([textBox('a', 'Alpha', 0, 0), enc]));
+    key.currentState!.find.open(text: 'encrypted');
+    await t.pump();
+    await t.pump();
+    expect(key.currentState!.find.matches, isEmpty);
+    expect(find.text('No matches'), findsOneWidget);
+  });
+
   testWidgets('modules are told the query and which match is current', (t) async {
     final (_, key) = await pump(t, page(threeBoxes));
     key.currentState!.find.open(text: 'beta');
