@@ -6,7 +6,9 @@
 
 #include <commctrl.h>
 
+#include <cstring>
 #include <optional>
+#include <string>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "utils.h"
@@ -18,6 +20,84 @@ using flutter::EncodableMap;
 using flutter::EncodableValue;
 
 constexpr UINT_PTR kViewSubclassId = 1;
+
+// Windows 10 2004 and later; older SDK headers don't name it.
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x00000011
+#endif
+
+// |text| (UTF-8) as UTF-16.
+std::wstring Utf16FromUtf8(const std::string& text) {
+  if (text.empty()) {
+    return std::wstring();
+  }
+  int length = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                                   static_cast<int>(text.size()), nullptr, 0);
+  if (length <= 0) {
+    return std::wstring();
+  }
+  std::wstring out(static_cast<size_t>(length), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                      out.data(), length);
+  return out;
+}
+
+// Puts |size| bytes from |data| on the open clipboard as |format|.
+bool SetClipboardBytes(UINT format, const void* data, size_t size) {
+  HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, size == 0 ? 1 : size);
+  if (memory == nullptr) {
+    return false;
+  }
+  void* target = GlobalLock(memory);
+  if (target == nullptr) {
+    GlobalFree(memory);
+    return false;
+  }
+  if (size > 0) {
+    memcpy(target, data, size);
+  }
+  GlobalUnlock(memory);
+  if (SetClipboardData(format, memory) == nullptr) {
+    GlobalFree(memory);
+    return false;
+  }
+  return true;
+}
+
+// Writes |text| as a secure copy: the text plus the formats that keep it out
+// of clipboard monitors, Win+V history and the cloud clipboard.
+bool WriteSecureClipboard(HWND owner, const std::string& text) {
+  if (!OpenClipboard(owner)) {
+    return false;
+  }
+  bool ok = EmptyClipboard() != 0;
+  if (ok) {
+    std::wstring wide = Utf16FromUtf8(text);
+    ok = SetClipboardBytes(CF_UNICODETEXT, wide.c_str(),
+                           (wide.size() + 1) * sizeof(wchar_t));
+  }
+  if (ok) {
+    const DWORD zero = 0;
+    UINT exclude = RegisterClipboardFormatW(
+        L"ExcludeClipboardContentFromMonitorProcessing");
+    UINT history = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
+    UINT cloud = RegisterClipboardFormatW(L"CanUploadToCloudClipboard");
+    if (exclude != 0) SetClipboardBytes(exclude, &zero, sizeof(zero));
+    if (history != 0) SetClipboardBytes(history, &zero, sizeof(zero));
+    if (cloud != 0) SetClipboardBytes(cloud, &zero, sizeof(zero));
+  }
+  CloseClipboard();
+  return ok;
+}
+
+bool ClearClipboard(HWND owner) {
+  if (!OpenClipboard(owner)) {
+    return false;
+  }
+  bool ok = EmptyClipboard() != 0;
+  CloseClipboard();
+  return ok;
+}
 
 // The Flutter view is a child covering the client area, so it would answer
 // every hit test itself. Where the frame (the parent) answers anything but
@@ -137,6 +217,16 @@ bool FlutterWindow::OnCreate() {
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) { HandleWindowCall(call, std::move(result)); });
+  secure_clipboard_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "noted/secure_clipboard",
+          &flutter::StandardMethodCodec::GetInstance());
+  secure_clipboard_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        HandleSecureClipboardCall(call, std::move(result));
+      });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   view_hwnd_ = flutter_controller_->view()->GetNativeWindow();
   SetWindowSubclass(view_hwnd_, ViewSubclassProc, kViewSubclassId,
@@ -222,6 +312,27 @@ void FlutterWindow::HandleWindowCall(
     // WM_CLOSE, so the exit checks run as for Alt+F4.
     PostMessage(hwnd, WM_CLOSE, 0, 0);
     result->Success();
+  } else if (method == "setCaptureExcluded") {
+    // {excluded: bool}: keeps the window out of screenshots, recordings and
+    // screen sharing while an encrypted box is unlocked (0009).
+    bool excluded = false;
+    if (const auto* args = std::get_if<EncodableMap>(call.arguments())) {
+      auto it = args->find(EncodableValue("excluded"));
+      if (it != args->end()) {
+        if (const auto* b = std::get_if<bool>(&it->second)) excluded = *b;
+      }
+    }
+    BOOL ok = SetWindowDisplayAffinity(
+        hwnd, excluded ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE);
+    if (!ok && excluded) {
+      // Before Windows 10 2004: captured as black instead.
+      ok = SetWindowDisplayAffinity(hwnd, WDA_MONITOR);
+    }
+    if (ok) {
+      result->Success();
+    } else {
+      result->Error("affinity_failed", "SetWindowDisplayAffinity failed.");
+    }
   } else if (method == "getState") {
     FrameState s = GetFrameState();
     EncodableMap map;
@@ -231,6 +342,38 @@ void FlutterWindow::HandleWindowCall(
     map[EncodableValue("pressed")] = EncodableValue(ButtonName(s.pressed));
     map[EncodableValue("dpi")] = EncodableValue(static_cast<int32_t>(s.dpi));
     result->Success(EncodableValue(map));
+  } else {
+    result->NotImplemented();
+  }
+}
+
+void FlutterWindow::HandleSecureClipboardCall(
+    const flutter::MethodCall<flutter::EncodableValue>& call,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  const std::string& method = call.method_name();
+  HWND hwnd = GetHandle();
+  if (method == "copy") {
+    const auto* args = std::get_if<EncodableMap>(call.arguments());
+    const std::string* text = nullptr;
+    if (args != nullptr) {
+      auto it = args->find(EncodableValue("text"));
+      if (it != args->end()) text = std::get_if<std::string>(&it->second);
+    }
+    if (text == nullptr) {
+      result->Error("bad_args", "Expected {text}.");
+      return;
+    }
+    if (WriteSecureClipboard(hwnd, *text)) {
+      result->Success();
+    } else {
+      result->Error("clipboard_busy", "The clipboard could not be opened.");
+    }
+  } else if (method == "clear") {
+    if (ClearClipboard(hwnd)) {
+      result->Success();
+    } else {
+      result->Error("clipboard_busy", "The clipboard could not be opened.");
+    }
   } else {
     result->NotImplemented();
   }
@@ -263,6 +406,7 @@ void FlutterWindow::OnDestroy() {
     view_hwnd_ = nullptr;
   }
   pdf_render_ = nullptr;
+  secure_clipboard_channel_ = nullptr;
   window_channel_ = nullptr;
   open_channel_ = nullptr;
   if (flutter_controller_) {

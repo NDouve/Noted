@@ -1,0 +1,166 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/secure_clipboard.dart';
+
+void main() {
+  const channel = MethodChannel('noted/secure_clipboard');
+  late List<MethodCall> native;
+  late List<MethodCall> platform;
+  // What the system clipboard holds (for the desktop hash check).
+  String? held;
+  // The Android clip's stamp and the iOS change count the fakes report.
+  late int stamp;
+  late int changeCount;
+
+  setUp(() {
+    native = [];
+    platform = [];
+    held = null;
+    stamp = 1700000000000;
+    changeCount = 7;
+  });
+
+  void install(WidgetTester t, {bool nativeSide = true}) {
+    final m = t.binding.defaultBinaryMessenger;
+    m.setMockMethodCallHandler(channel, !nativeSide ? null : (call) async {
+      native.add(call);
+      switch (call.method) {
+        case 'copy':
+          held = (call.arguments as Map)['text'] as String?;
+          changeCount++;
+          return switch ((call.arguments as Map)['label']) {
+            null => changeCount,
+            _ => stamp,
+          };
+        case 'isOurs':
+          return (call.arguments as Map)['stamp'] == stamp && (call.arguments as Map)['label'] == secureClipLabel;
+        case 'changeCount':
+          return changeCount;
+        case 'clear':
+          held = null;
+          return null;
+      }
+      return null;
+    });
+    m.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      platform.add(call);
+      if (call.method == 'Clipboard.getData') return held == null ? null : {'text': held};
+      if (call.method == 'Clipboard.setData') held = (call.arguments as Map)['text'] as String?;
+      return null;
+    });
+    addTearDown(() {
+      m.setMockMethodCallHandler(channel, null);
+      m.setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+  }
+
+  bool cleared() => native.any((c) => c.method == 'clear');
+
+  group('desktop (the hash)', () {
+    testWidgets('the copy goes through the runner and is cleared at the timeout while still ours', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 30));
+      await c.copy('secret');
+      expect(native.single.method, 'copy');
+      expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
+      expect(c.secondsLeft, 30);
+      await t.pump(const Duration(seconds: 10));
+      expect(c.secondsLeft, lessThanOrEqualTo(20));
+      await t.pump(const Duration(seconds: 21));
+      expect(cleared(), isTrue);
+      expect(c.live, isFalse);
+      c.dispose();
+    });
+
+    testWidgets('not cleared once something else was copied', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.macos, timeout: () => const Duration(seconds: 30));
+      await c.copy('secret');
+      held = 'something the user copied later';
+      await t.pump(const Duration(seconds: 31));
+      expect(cleared(), isFalse);
+      expect(held, 'something the user copied later');
+      expect(c.live, isFalse);
+      c.dispose();
+    });
+
+    testWidgets('cleared on lock (clearIfOurs) before the timeout', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      await c.copy('secret');
+      await c.clearIfOurs();
+      expect(cleared(), isTrue);
+      expect(c.secondsLeft, isNull);
+      c.dispose();
+    });
+
+    testWidgets('Linux (no runner side): a plain copy, the same timed clear', (t) async {
+      install(t, nativeSide: false);
+      final c = SecureClipboard(platform: ClipboardPlatform.linux, timeout: () => const Duration(seconds: 5));
+      await c.copy('secret');
+      expect(held, 'secret');
+      await t.pump(const Duration(seconds: 6));
+      expect(held, '');
+      c.dispose();
+    });
+  });
+
+  group('Android (label and timestamp)', () {
+    testWidgets('cleared while the clip is still ours', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.android);
+      await c.copy('secret');
+      expect((native.first.arguments as Map)['label'], secureClipLabel);
+      await c.clearIfOurs();
+      expect(native.map((m) => m.method), ['copy', 'isOurs', 'clear']);
+      c.dispose();
+    });
+
+    testWidgets('not cleared once another clip replaced it', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.android);
+      await c.copy('secret');
+      stamp++;
+      await c.clearIfOurs();
+      expect(cleared(), isFalse);
+      c.dispose();
+    });
+  });
+
+  group('iOS (the change count, never a read)', () {
+    testWidgets('cleared while the change count is the copy\'s', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.ios, timeout: () => const Duration(seconds: 20));
+      await c.copy('secret');
+      expect((native.first.arguments as Map)['seconds'], 20);
+      await c.clearIfOurs();
+      expect(cleared(), isTrue);
+      expect(platform.where((m) => m.method == 'Clipboard.getData'), isEmpty);
+      c.dispose();
+    });
+
+    testWidgets('not cleared after another copy', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.ios);
+      await c.copy('secret');
+      changeCount++;
+      await c.clearIfOurs();
+      expect(cleared(), isFalse);
+      c.dispose();
+    });
+  });
+
+  testWidgets('the web copies nothing', (t) async {
+    install(t);
+    final c = SecureClipboard(platform: ClipboardPlatform.web);
+    await c.copy('secret');
+    expect(native, isEmpty);
+    expect(platform, isEmpty);
+    expect(c.live, isFalse);
+    c.dispose();
+  });
+}

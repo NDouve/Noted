@@ -150,6 +150,33 @@ class AppSettings extends ChangeNotifier {
     _write();
   }
 
+  /// How long encrypted boxes stay unlocked without use
+  /// (`"encryptedAutoLockSeconds"`, default 5 minutes, at least 30 seconds).
+  Duration get encryptedAutoLock => _seconds('encryptedAutoLockSeconds', defaultEncryptedAutoLock, min: 30);
+
+  set encryptedAutoLock(Duration value) => _setSeconds('encryptedAutoLockSeconds', value);
+
+  /// How long a secure copy from an encrypted box stays on the clipboard
+  /// (`"secureClipboardClearSeconds"`, default 30 seconds, at least 5).
+  Duration get secureClipboardClear => _seconds('secureClipboardClearSeconds', defaultSecureClipboardClear, min: 5);
+
+  set secureClipboardClear(Duration value) => _setSeconds('secureClipboardClearSeconds', value);
+
+  static const Duration defaultEncryptedAutoLock = Duration(minutes: 5);
+  static const Duration defaultSecureClipboardClear = Duration(seconds: 30);
+
+  Duration _seconds(String key, Duration fallback, {required int min}) {
+    final v = _raw[key];
+    return v is int && v >= min ? Duration(seconds: v) : fallback;
+  }
+
+  void _setSeconds(String key, Duration value) {
+    if (_raw[key] == value.inSeconds) return;
+    _raw = {..._raw, key: value.inSeconds};
+    notifyListeners();
+    _write();
+  }
+
   /// Whether this install has deleted its own leftover keychain items (iOS keeps
   /// them when the app is deleted) (`"keychainCleaned"`). Absent in a file from
   /// an older version, which counts as not yet. Nothing sets it when the file

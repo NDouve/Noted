@@ -1,0 +1,197 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/encrypted_access_service.dart';
+import 'package:noted/src/search_scope.dart';
+import 'package:noted/src/secure_clipboard.dart';
+import 'package:noted_box_encrypted/noted_box_encrypted.dart';
+import 'package:noted_core/noted_core.dart';
+
+NotedPage _page(String id) => NotedPage.create(PageMeta.create(id: id, title: id, order: 0));
+
+void main() {
+  late List<bool> excluded;
+  late int locks;
+  late int auths;
+
+  setUp(() {
+    excluded = [];
+    locks = 0;
+    auths = 0;
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+
+  EncryptedAccessService service({
+    TargetPlatform platform = TargetPlatform.android,
+    bool web = false,
+    String? current = 'p1',
+    Map<String, String> binders = const {},
+    List<String> pages = const [],
+    bool skipped = false,
+    AppSettings? settings,
+    bool authResult = true,
+  }) {
+    final s = EncryptedAccessService(
+      currentPageId: () => current,
+      binderIdOfPage: (id) => binders[id],
+      binderTitle: (id) => id == 'b1' ? 'Work' : null,
+      searchScope: () => SearchScope(
+        [for (final p in pages) SearchablePage(p, 'loc', () async => _page(p))],
+        [if (skipped) const NotSearched('Away', 'Folder not available.')],
+      ),
+      settings: settings,
+      authenticate: (_) async {
+        auths++;
+        return authResult;
+      },
+      setCaptureExcluded: (e) async => excluded.add(e),
+      clipboard: SecureClipboard(platform: clipboardPlatformOf(platform, web: web)),
+      platform: platform,
+      web: web,
+    );
+    s.lockAll.addListener(() => locks++);
+    return s;
+  }
+
+  group('scopes', () {
+    test('a standalone page is the app scope; a binder page its binder\'s', () {
+      expect(service().scopeOfOpenPage(), appScope);
+      expect(service(binders: {'p1': 'b1'}).scopeOfOpenPage(), 'binder:b1');
+      expect(service(current: null).scopeOfOpenPage(), appScope);
+    });
+
+    test('labels', () {
+      final s = service();
+      expect(s.scopeLabel(appScope), 'All standalone pages');
+      expect(s.scopeLabel('binder:b1'), 'Work');
+      expect(s.scopeLabel('binder:gone'), 'A binder that isn’t open');
+    });
+
+    test('the pages of a scope, and whether some were skipped', () async {
+      final s = service(pages: ['p1', 'p2', 'p3'], binders: {'p2': 'b1'}, skipped: true);
+      final app = s.pagesOfScope(appScope);
+      expect(app.loaders, hasLength(2));
+      expect(app.skipped, isTrue);
+      final work = s.pagesOfScope('binder:b1');
+      expect(work.loaders, hasLength(1));
+      expect((await work.loaders.single()).id, 'p2');
+      expect(service(pages: ['p1']).pagesOfScope(appScope).skipped, isFalse);
+    });
+  });
+
+  group('remembering', () {
+    test('never on Linux or the web; copy is off on the web only', () {
+      expect(service(platform: TargetPlatform.linux).canRemember, isFalse);
+      expect(service(web: true).canRemember, isFalse);
+      expect(service(platform: TargetPlatform.windows).canRemember, isTrue);
+      expect(service(platform: TargetPlatform.android).canRemember, isTrue);
+      expect(service(web: true).canCopy, isFalse);
+      expect(service(platform: TargetPlatform.linux).canCopy, isTrue);
+    });
+
+    test('a KEK is written, read back and forgotten; nothing else in the store is touched', () async {
+      FlutterSecureStorage.setMockInitialValues({'ms.refresh': 'token'});
+      final s = service();
+      final name = rememberKeyName(appScope, KdfParams.create(salt: List<int>.filled(16, 1)));
+      await s.writeKek(name, List<int>.generate(32, (i) => i));
+      expect(await s.readKek(name), List<int>.generate(32, (i) => i));
+      await s.writeKek('not.ours', [1, 2, 3]);
+      expect(await const FlutterSecureStorage().read(key: 'not.ours'), isNull);
+      await s.forgetKeks();
+      expect(await s.readKek(name), isNull);
+      expect(await const FlutterSecureStorage().read(key: 'ms.refresh'), 'token');
+    });
+
+    test('Linux reads and writes nothing, and never asks for biometrics', () async {
+      final s = service(platform: TargetPlatform.linux);
+      final name = rememberKeyName(appScope, KdfParams.create(salt: List<int>.filled(16, 1)));
+      await s.writeKek(name, [1]);
+      expect(await const FlutterSecureStorage().read(key: name), isNull);
+      expect(await s.authenticate('x'), isFalse);
+      expect(auths, 0);
+    });
+
+    test('a failed or refused authentication is false', () async {
+      expect(await service(authResult: false).authenticate('x'), isFalse);
+      expect(await service().authenticate('x'), isTrue);
+    });
+  });
+
+  group('relock', () {
+    testWidgets('hidden and paused lock everything; inactive only on a phone or tablet', (t) async {
+      final desktop = service(platform: TargetPlatform.windows);
+      desktop.didChangeAppLifecycleState(AppLifecycleState.inactive);
+      expect(locks, 0);
+      desktop.didChangeAppLifecycleState(AppLifecycleState.hidden);
+      expect(locks, 1);
+      desktop.didChangeAppLifecycleState(AppLifecycleState.paused);
+      expect(locks, 2);
+      locks = 0;
+      final phone = service(platform: TargetPlatform.iOS);
+      phone.didChangeAppLifecycleState(AppLifecycleState.inactive);
+      expect(locks, 1);
+    });
+
+    testWidgets('the auto-lock fires after the setting without activity, and activity restarts it', (t) async {
+      final settings = AppSettings(null)..encryptedAutoLock = const Duration(minutes: 2);
+      final s = service(settings: settings);
+      s.setAnyUnlocked(true);
+      await t.pump(const Duration(seconds: 90));
+      s.noteActivity();
+      await t.pump(const Duration(seconds: 90));
+      expect(locks, 0);
+      await t.pump(const Duration(seconds: 31));
+      expect(locks, 1);
+      // Nothing unlocked: no timer.
+      s.setAnyUnlocked(false);
+      await t.pump(const Duration(minutes: 10));
+      expect(locks, 1);
+      s.dispose();
+    });
+
+    testWidgets('lock all at quit', (t) async {
+      final s = service();
+      await s.quit();
+      expect(locks, 1);
+    });
+  });
+
+  group('screen capture (B2)', () {
+    testWidgets('on as soon as a box unlocks; a lifecycle lock never turns it off; off after a frame once resumed', (
+      t,
+    ) async {
+      final s = service();
+      s.setAnyUnlocked(true);
+      await t.pump();
+      expect(excluded, [true]);
+      // The app leaves the screen: everything locks, protection stays on.
+      s.didChangeAppLifecycleState(AppLifecycleState.inactive);
+      s.didChangeAppLifecycleState(AppLifecycleState.paused);
+      s.setAnyUnlocked(false);
+      await t.pump();
+      await t.pump();
+      expect(excluded, [true]);
+      expect(s.captureExcluded, isTrue);
+      // Back in front: off after a frame with nothing unlocked.
+      s.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await t.pump();
+      expect(excluded, [true, false]);
+      expect(s.captureExcluded, isFalse);
+    });
+
+    testWidgets('a box unlocked again before the frame keeps it on', (t) async {
+      final s = service();
+      s.setAnyUnlocked(true);
+      s.setAnyUnlocked(false);
+      s.setAnyUnlocked(true);
+      await t.pump();
+      expect(excluded, [true]);
+      expect(s.captureExcluded, isTrue);
+    });
+  });
+}
