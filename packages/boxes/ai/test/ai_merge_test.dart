@@ -230,4 +230,56 @@ void main() {
       expect(codec.merge(base, user, replaced), isA<Conflicted<AiBoxData>>());
     });
   });
+
+  group('settings (0237)', () {
+    const a = '00000000000000a1';
+    Map<String, Object?> code(String id) => BoxSettingsCode.entry(
+      id: id,
+      role: AiCodeRole.writer,
+      label: 'w',
+      hash: aiKeyHash('k'),
+      created: DateTime.utc(2026, 12),
+      box: 'b',
+      page: 'p',
+    );
+    AiBoxData withSettings(List<Map<String, Object?>> blocks, Object? settings) =>
+        codec.withBoxSettings(boxOf(blocks), settings)!;
+    final live = {
+      'v': 1,
+      'access': {
+        'codes': [code(a)],
+      },
+    };
+
+    test('boxSettings and withBoxSettings keep every other key', () {
+      final d = withSettings([para('x')], live);
+      expect(codec.boxSettings(d), live);
+      expect(d.json['document'], boxOf([para('x')]).json['document']);
+      expect(codec.boxSettings(codec.withBoxSettings(d, null)!), isNull);
+    });
+
+    test('a revoke on one side and a document edit on the other merge without a conflict', () {
+      final base = withSettings([para('a')], live);
+      final mine = withSettings([para('a')], boxSettingsRevoke(live, [a]));
+      final theirs = withSettings([para('a'), para('b')], live);
+      final out = merged(codec.merge(base, mine, theirs));
+      expect(blocksOf(out).map(textOf), ['a', 'b']);
+      expect(BoxSettings.read(codec.boxSettings(out))!.access!.revoked, {a});
+    });
+
+    test('an AI write keeps the settings unchanged', () {
+      final d = withSettings([para('a')], live);
+      final w = codec.aiWrite(d, const AiWrite(connectionId: a, content: 'more', mode: AiWriteMode.append))!;
+      expect(codec.boxSettings(w), live);
+    });
+
+    test('a settings object of version 2 is passed through and grants nothing', () {
+      final v2 = {'v': 2, 'access': {'codes': [code(a)]}};
+      final base = withSettings([para('a')], v2);
+      final theirs = withSettings([para('a'), para('b')], v2);
+      final out = merged(codec.merge(base, base, theirs));
+      expect(codec.boxSettings(out), v2);
+      expect(BoxSettings.read(codec.boxSettings(out)), isNull);
+    });
+  });
 }

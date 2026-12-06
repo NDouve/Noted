@@ -204,6 +204,12 @@ class _AiBoxState extends State<_AiBox> {
     super.didUpdateWidget(oldWidget);
     final d = widget.box.data;
     if (!identical(d, oldWidget.box.data) && !identical(d, _current)) {
+      // Only the box's settings changed (a code issued or revoked): the
+      // editor keeps its document, its undo history and its focus.
+      if (jsonEncode(d.json['document']) == jsonEncode(_current.json['document'])) {
+        _current = d;
+        return;
+      }
       _current = d;
       _note = d.note;
       // A box that can't be edited commits nothing, so its editor can't

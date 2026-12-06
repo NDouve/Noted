@@ -57,7 +57,10 @@ class CanvasController extends ChangeNotifier {
   /// altered what the step would have put back. The app shows a notice.
   void Function(bool redo)? onHistoryRefused;
 
-  final PageHistory _history = PageHistory();
+  // Boxes' settings are never an undo step (0237): see BoxSettingsGraft.
+  late final PageHistory _history = PageHistory(
+    settings: CodecBoxSettingsGraft(modules.codecs, disallowed: () => _disallowed),
+  );
   // Marks for steps recorded after their "before" was captured: the open
   // gesture's, and the open tool session's (the earliest, if nested).
   int? _gestureMark;
@@ -500,6 +503,38 @@ class CanvasController extends ChangeNotifier {
     return before.length;
   }
 
+  /// Commits [settings] as the `settings` object of box [id] (0237: a code
+  /// issued or revoked, a Writer setting changed, a migration), outside the
+  /// undo history: settings are never an undo step, and undo or redo of any
+  /// other step on the box keeps the settings it has then. Recorded as an
+  /// outside change is ([applyExternal]), and saved. Returns the new record,
+  /// or null when nothing was committed: a read-only page, a box that is gone,
+  /// of a type the page disallows or whose module is off, saved at a newer data
+  /// version, or a type without settings.
+  BoxRecord? commitBoxSettings(String id, Object? settings) {
+    if (_readOnly || _disposed) return null;
+    final box = _page.node(id);
+    if (box is! BoxRecord || _disallowed.contains(box.typeId)) return null;
+    final live = modules.codecs.resolve(box);
+    if (live is! LiveBox) return null;
+    final data = live.codec.withBoxSettings(live.data, settings);
+    if (data == null) return null;
+    final next = commitBox(box, live.codec, data, device: deviceName, at: _stampTime);
+    final page = _page.replaceNode(next);
+    _history.changedElsewhere(_page, page);
+    _set(page);
+    return next;
+  }
+
+  /// The decoded settings of box [id] as stored (null: none), or null when the
+  /// box isn't decoded here (see [commitBoxSettings]).
+  Object? boxSettingsOf(String id) {
+    final box = _page.node(id);
+    if (box is! BoxRecord || _disallowed.contains(box.typeId)) return null;
+    final live = modules.codecs.resolve(box);
+    return live is LiveBox ? live.codec.boxSettings(live.data) : null;
+  }
+
   /// Records a change that has already been applied, for example several
   /// erasures made during one eraser drag, kept as one undo step.
   ///
@@ -684,12 +719,24 @@ class CanvasController extends ChangeNotifier {
     return box is BoxRecord ? box : null;
   }
 
+  // The codec a conflict choice merges settings through: only for a box this
+  // device decodes (its module is on and its type allowed on the page, 0166).
+  BoxCodec<Object?>? _settingsCodec(BoxRecord box) =>
+      _disallowed.contains(box.typeId) ? null : modules.codecs.codecFor(box.typeId);
+
   /// Keeps this device's version of the conflicted box [id]; for a box the
   /// other side deleted, keeps the box.
   void resolveKeepMine(String id, {BoxConflict? conflict}) {
     final box = _boxFor(id);
     if (_readOnly || box == null || !box.isConflicted) return;
-    final next = keepMine(_page, id, conflict: conflict);
+    final next = keepMine(
+      _page,
+      id,
+      conflict: conflict,
+      codec: _settingsCodec(box),
+      device: deviceName,
+      at: _stampTime,
+    );
     if (identical(next, _page)) return;
     _history.record(PageChange.replaced(box));
     _set(next);
@@ -699,7 +746,14 @@ class CanvasController extends ChangeNotifier {
   void resolveKeepTheirs(String id, {BoxConflict? conflict}) {
     final box = _boxFor(id);
     if (_readOnly || box == null) return;
-    final next = keepOther(_page, id, conflict: conflict);
+    final next = keepOther(
+      _page,
+      id,
+      conflict: conflict,
+      codec: _settingsCodec(box),
+      device: deviceName,
+      at: _stampTime,
+    );
     if (identical(next, _page)) return;
     _history.record(PageChange.replaced(box));
     _set(next);
@@ -710,7 +764,7 @@ class CanvasController extends ChangeNotifier {
   void resolveKeepBoth(String id, {BoxConflict? conflict}) {
     final box = _boxFor(id);
     if (_readOnly || box == null) return;
-    final next = placeBoth(_page, id, conflict: conflict);
+    final next = placeBoth(_page, id, conflict: conflict, codec: _settingsCodec(box));
     if (identical(next, _page)) return;
     final known = {for (final n in _page.nodes) n.id};
     _history.record(

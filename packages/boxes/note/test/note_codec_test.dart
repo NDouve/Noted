@@ -76,4 +76,28 @@ void main() {
     expect(imports, everyElement(isNot(contains('flutter'))));
     expect(imports, everyElement(isNot(contains('appflowy'))));
   });
+
+  group('settings (0237)', () {
+    final owned = {
+      'v': 1,
+      'owner': {'kind': 'steward', 'code': '00000000000000a1'},
+    };
+
+    test('boxSettings and withBoxSettings keep the document', () {
+      final d = codec.withBoxSettings(doc([para('x')]), owned)!;
+      expect(codec.boxSettings(d), owned);
+      expect(d.document['document'], doc([para('x')]).document['document']);
+    });
+
+    test('a settings change on one side and a text edit on the other merge', () {
+      final base = doc([para('a')]);
+      final mine = codec.withBoxSettings(base, owned)!;
+      final theirs = doc([para('a'), para('b')]);
+      final r = codec.merge(base, mine, theirs);
+      expect(r, isA<Merged<NoteData>>());
+      final out = (r as Merged<NoteData>).data;
+      expect(codec.boxSettings(out), owned);
+      expect(codec.snapshotText(out), 'a\nb');
+    });
+  });
 }
