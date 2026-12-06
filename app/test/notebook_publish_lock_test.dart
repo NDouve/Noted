@@ -49,18 +49,20 @@ class HookedStore extends PageStore {
     NotedPage page,
     String text, {
     Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at,
+    bool Function()? stillAllowed,
   }) async {
     if (failNewText) throw const FileSystemException('destination gone');
-    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
+    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
   }
 
   @override
   Future<bool> saveNew(
     NotedPage page, {
     Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at,
+    bool Function()? stillAllowed,
   }) async {
     if (onSaveNew?.call() ?? false) return false;
-    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
   }
 }
 

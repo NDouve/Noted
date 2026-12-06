@@ -201,6 +201,7 @@ class _Store extends PageStore {
     Future<void> Function()? beforePublish,
     void Function(FileStamp?)? onPublishStamp,
     String? at,
+    bool Function()? stillAllowed,
   }) {
     int? attempt;
     return super.saveNewText(
@@ -216,6 +217,7 @@ class _Store extends PageStore {
         onPublishStamp?.call(s);
       },
       at: at,
+      stillAllowed: stillAllowed,
     );
   }
 }
