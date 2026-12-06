@@ -3281,7 +3281,7 @@ void main() {
       final h = t.nb.heldAiWrites.single;
 
       expect(find.text('AI write held: "${h.title}"'), findsOneWidget);
-      expect(find.byTooltip('Held because its code was withdrawn. Add it to the page, or delete it.'), findsOneWidget);
+      expect(find.byTooltip('AI write to "${h.title}". Held because its code was withdrawn. Add it to the page, or delete it.'), findsOneWidget);
       expect(find.text('Add to the page'), findsOneWidget);
       expect(find.byKey(ValueKey('held-ai-write-add-${h.gen}')), findsOneWidget);
 
@@ -3309,7 +3309,7 @@ void main() {
       final h = t.nb.heldAiWrites.single;
 
       expect(h.reason, 'box deleted');
-      expect(find.byTooltip('Held because its box was deleted. Delete it.'), findsOneWidget);
+      expect(find.byTooltip('AI write to "${h.title}". Held because its box was deleted. Delete it.'), findsOneWidget);
       expect(find.byKey(ValueKey('held-ai-write-add-${h.gen}')), findsNothing);
       expect(find.byKey(ValueKey('held-ai-write-delete-${h.gen}')), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
@@ -3318,13 +3318,13 @@ void main() {
     test('16c. the sentence and the Add button follow the reason', () {
       HeldAiWrite of(String r) => HeldAiWrite(gen: 'g', pageId: 'p', title: 't', reason: r);
       const sentences = {
-        'withdrawn': ('Held because its code was withdrawn. Add it to the page, or delete it.', true),
-        'expired': ('Held because its code expired. Add it to the page, or delete it.', true),
-        'not permitted': ('Held because its box no longer allows this change. Add it to the page, or delete it.', true),
-        'box deleted': ('Held because its box was deleted. Delete it.', false),
-        'type not allowed': ("Held because its box can't be written on this page now. Delete it.", false),
-        'box changed': ('Held because its box has a sync conflict. Delete it.', false),
-        'the page was deleted or moved': ('Held because its page was deleted or moved. Delete it.', false),
+        'withdrawn': ('AI write to "t". Held because its code was withdrawn. Add it to the page, or delete it.', true),
+        'expired': ('AI write to "t". Held because its code expired. Add it to the page, or delete it.', true),
+        'not permitted': ('AI write to "t". Held because its box no longer allows this change. Add it to the page, or delete it.', true),
+        'box deleted': ('AI write to "t". Held because its box was deleted. Delete it.', false),
+        'type not allowed': ("AI write to \"t\". Held because its box can't be written on this page now. Delete it.", false),
+        'box changed': ('AI write to "t". Held because its box has a sync conflict. Delete it.', false),
+        'the page was deleted or moved': ('AI write to "t". Held because its page was deleted or moved. Delete it.', false),
       };
       sentences.forEach((reason, want) {
         expect(of(reason).tooltip, want.$1, reason: reason);
