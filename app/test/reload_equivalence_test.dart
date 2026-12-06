@@ -22,7 +22,14 @@
 //     no box is conflicted;
 //  3. the open page in the live notebook shows the same boxes as its file;
 //  4. no recovery entry or recovery problem is pending and no file is listed
-//     as unreadable (the live notebook finished everything it started);
+//     as unreadable (the live notebook finished everything it started). While
+//     a save cut off on leaving a page is still tracked as unfinished
+//     (`unsavedDescription`), verify first waits, bounded, for it and for the
+//     entries to clear (a trace line says so); once none is, it goes on
+//     waiting only while every pending entry is of a page for which any keep
+//     was announced since the last verify (`keptNotices`: a timed-out or
+//     failed leave-save, or a held-folder keep). Any other pending entry
+//     fails at once;
 //  5. a fresh notebook over the same folders lists the same pages in the same
 //     places and shows the same boxes for each one (end of the sequence).
 //
@@ -385,7 +392,7 @@ import '../../packages/noted_sync/test/fake_webdav.dart';
 import '../../packages/noted_sync/test/helpers.dart' show FakeClock;
 import 'support/android_publish.dart';
 import 'support/binder_seams.dart';
-import 'support/real_io.dart' show realIoUntil;
+import 'support/real_io.dart' show realIoScale, realIoUntil;
 import 'support/page_save.dart';
 import 'support/notebook_folder.dart';
 import 'support/page_reads.dart';
@@ -504,6 +511,23 @@ class _Chaos extends PageStore {
 
   /// Pages whose file can't be deleted (a source that went away).
   final Set<String> failDelete = {};
+
+  /// Runs once after the next read of [afterReadId]'s file by [readText], with
+  /// the text it read, before the read returns (the read of a save's
+  /// retirement check, held with its text captured).
+  Future<void> Function(String text)? afterReadOnce;
+  String? afterReadId;
+
+  @override
+  Future<String> readText(String pageId) async {
+    final text = await super.readText(pageId);
+    final h = afterReadOnce;
+    if (h != null && afterReadId == pageId) {
+      afterReadOnce = null;
+      await h(text);
+    }
+    return text;
+  }
 
   int saves = 0;
 
@@ -959,7 +983,14 @@ class _Run {
     await deleteTestFolder(root);
   }
 
-  Notebook _make() => Notebook(
+  /// The pages a notebook of this run announced a keep for since the last
+  /// [verify] (its `keptNotices`: a timed-out or failed leave-save, or a
+  /// held-folder keep). The recovery entry of such a page can outlive the save
+  /// that made it, until the notebook's backoff retires it.
+  final Set<String> _keptPages = {};
+
+  Notebook _make() {
+    final n = Notebook(
     storeOf('pages'),
     modules,
     saveDelay: const Duration(hours: 1),
@@ -974,7 +1005,10 @@ class _Run {
     copyRetireAfter: const Duration(hours: 1),
     coverRetryFirst: const Duration(milliseconds: 100),
     readOnlyRoots: pullOnly ? [root.path] : const [],
-  );
+    );
+    n.keptNotices.listen((k) => _keptPages.add(k.pageId));
+    return n;
+  }
 
   _Chaos storeOf(String loc) {
     final d = dirs[loc]!;
@@ -4960,12 +4994,54 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     await nb.flush(); // a merged-in change is saved once more, harmlessly
     String describe() => '\n--- trace of seed $seed ---\n${trace.join('\n')}\n';
     try {
+      await _awaitRecoverySettled(where);
       await _verifyDisk(where);
       await _verifyLive(where);
       await _verifyBinders(where, nb);
       if (fresh) await _verifyFresh(where);
     } on TestFailure catch (e) {
       throw TestFailure('${e.message}${describe()}');
+    }
+  }
+
+  /// Waits, up to a deadline, for a save the notebook cut off on leaving a page
+  /// (`unsavedDescription` keeps it until it ends; `flush` joins the save chain,
+  /// which lets go of a detached save) and for the recovery entries that save,
+  /// or a move's copy of its kept entry, leaves for the notebook's own backoff
+  /// to retire. It waits while such work is tracked as unsaved, and, once none
+  /// is, while every pending entry belongs to a page for which a keep was
+  /// announced since the last verify (`keptNotices`: a timed-out or failed
+  /// leave-save, or a held-folder keep): the entry can stay until the first
+  /// backoff tick after the save ends. A pending entry of any other page fails
+  /// at once, as the check does (a scheduled backoff is not proof of active
+  /// work). A wait adds a line to the trace; on the deadline it fails like that
+  /// check, naming the entries and the outstanding work.
+  Future<void> _awaitRecoverySettled(String where) async {
+    final kept = {..._keptPages};
+    _keptPages.clear();
+    final limit = const Duration(seconds: 20) * realIoScale;
+    final clock = Stopwatch()..start();
+    String? first;
+    while (true) {
+      final unsaved = nb.unsavedDescription;
+      final pending = (await nb.pendingRecovery()).entries;
+      if (pending.isEmpty && unsaved == null) {
+        if (first != null) {
+          trace.add('  ($where: waited ${clock.elapsedMilliseconds} ms for a detached save and its recovery entries; at first $first)');
+        }
+        return;
+      }
+      // Nothing tracked explains these entries: the check below reports them.
+      if (unsaved == null && (pending.isEmpty || pending.any((e) => !kept.contains(e.pageId)))) return;
+      final entries = [for (final e in pending) '${_short(e.pageId)}@${_xName(e.folder)} gen ${e.gen}'];
+      first ??= 'unsaved: $unsaved; entries $entries';
+      if (clock.elapsed > limit) {
+        fail(
+          '$where: recovery entries are pending after $limit: entries $entries; unsaved: ${unsaved ?? 'nothing'}; '
+          'in flight: ${nb.inFlightForTest ?? 'nothing'}; busy pages: ${[for (final p in model.keys) if (nb.isBusy(p)) _short(p)]}',
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
     }
   }
 
@@ -7988,6 +8064,172 @@ void main() {
         final other = run.model.keys.firstWhere((i) => i != id);
         expect(await run._reopenEntry(id, other, listFails: false, holdLeave: true), 'reopen:entryThenFailIo');
         await run.verify('after the step', fresh: true);
+      } finally {
+        await run.stop();
+      }
+    });
+
+    // Run 2026-12-05-02, seed 1 (CI, once): a move closes a page whose save is
+    // slow. The save on leaving outlasts leaveSaveLimit and is left running; the
+    // move copies the kept entry to the destination key and ends while the old
+    // save is still in its retirement read. The page is safely at the
+    // destination, with its destination entry still pending until that save ends
+    // and the notebook's own backoff replays it. Every wait here is a completion
+    // barrier.
+    //
+    // Leaves the move done, the old save held in its retirement read (released
+    // by `releaseRead`), the model updated, and returns the page, its added box
+    // U and the page's two stores.
+    Future<({String id, String u, Completer<void> releaseRead})> stageDetachedMove(_Run run) async {
+      final id = run.model.entries.firstWhere((e) => e.value.loc == 'a' && e.value.parent == null && run._subtree(e.key).length == 1).key;
+      final m = run.model[id]!;
+      final src = run.storeOf('a');
+      final here = _norm(run.dirs['a']!.path);
+      final there = _norm(run.dirs['pages']!.path);
+      Future<T> bounded<T>(Future<T> f, String what) => f.timeout(const Duration(seconds: 30), onTimeout: () => fail('timed out: $what'));
+      List<String> folders() => [for (final e in run.nb.recoveryStoreForTest!.indexEntries) if (e.pageId == id) _norm(e.folder)]..sort();
+
+      // 1. P holds B; a distinct box U is added: S.
+      await run.nb.open(id);
+      final before = m.boxes.keys.toSet();
+      run._addBox(m, run.nb.current!);
+      final u = m.boxes.keys.firstWhere((k) => !before.contains(k));
+
+      // 2. The source save is held; the move starts.
+      final stall = Completer<void>();
+      src
+        ..stall = stall
+        ..stallId = id;
+      final atRekeyed = Completer<void>();
+      final releaseMove = Completer<void>();
+      run.nb.syncHook = (point, _) async {
+        if (point != 'move-rekeyed' || atRekeyed.isCompleted) return;
+        atRekeyed.complete();
+        await releaseMove.future;
+      };
+      final moving = run._moveTo(id, 'pages');
+
+      // 3. At the hook the close-save has timed out and been kept, and the move
+      //    has copied the kept entry to the destination's key.
+      await bounded(atRekeyed.future, 'the move to reach move-rekeyed');
+      expect(folders(), [here, there]..sort(), reason: 'the entries of the source and of the destination');
+
+      // 4-5. The source save is released; its retirement read is done and held.
+      final readCaptured = Completer<String>();
+      final releaseRead = Completer<void>();
+      src
+        ..afterReadId = id
+        ..afterReadOnce = (text) async {
+          readCaptured.complete(text);
+          await releaseRead.future;
+        };
+      src.stall = null;
+      stall.complete();
+      final text = await bounded(readCaptured.future, 'the retirement read of the old save');
+      expect(text, contains(u), reason: 'the read saw the published text, with U');
+
+      // 6. The move goes on, the retirement read stays held.
+      releaseMove.complete();
+      expect(await bounded(moving, 'the move to end'), isTrue);
+      run.nb.syncHook = null;
+      m.loc = 'pages';
+
+      // 7. The harness's own settle, then its checks.
+      await run._settle();
+      await run.nb.discoveryIdle;
+      await run.nb.flush();
+      expect(File('${run.dirs['a']!.path}${run.sep}$id.canvas').existsSync(), isFalse, reason: 'the source page is gone');
+      expect(run._disk(id).nodes.map((n) => n.id), contains(u), reason: 'the destination page holds U');
+      expect(folders(), [there], reason: 'the source entry is gone and the destination entry is pending');
+      expect(run.nb.isBusy(id), isTrue, reason: 'the old save still holds the page');
+      await run._verifyDisk('after the move');
+      return (id: id, u: u, releaseRead: releaseRead);
+    }
+
+    test('move:pendingEdit with a slow save on leaving: pending until the old save ends, then the page settles and takes more edits', () async {
+      final run = _Run(916);
+      try {
+        await run.start();
+        final staged = await stageDetachedMove(run);
+        final id = staged.id;
+        final m = run.model[id]!;
+
+        // The pending-entry check on its own (what `verify` did before it waited).
+        await expectLater(
+          run._verifyLive('after the move'),
+          throwsA(isA<TestFailure>().having((e) => e.message, 'message', contains('recovery entries are pending'))),
+        );
+        expect(run.nb.currentId, id);
+        expect(run.nb.current!.readOnly, isTrue, reason: 'a preview while the entry is pending');
+
+        // `verify` waits for the old save and the backoff, and then agrees.
+        var verified = false;
+        final verifying = run.verify('after the move').then((_) => verified = true);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        expect(verified, isFalse, reason: 'verify waits while the old save is held');
+        staged.releaseRead.complete();
+        await verifying.timeout(Duration(seconds: 90) * realIoScale, onTimeout: () => fail('verify did not settle after the read was released'));
+        // The preview reopens as editable a moment after the entry is retired.
+        await realIoUntil(() => !run.nb.isBusy(id) && run.nb.trouble.kind != TroubleKind.preview && !run.nb.current!.readOnly, 'the page to be editable again');
+        expect(run.nb.isBusy(id), isFalse);
+        expect(run.nb.recoveryStoreForTest!.indexEntries.where((e) => e.pageId == id), isEmpty);
+        expect(run.nb.trouble.kind, isNot(TroubleKind.preview));
+        expect(run.nb.current!.readOnly, isFalse, reason: 'editable again');
+
+        // Another edit V is saved and survives a restart, with U.
+        run._addBox(m, run.nb.current!);
+        await run.nb.flush();
+        await run.verify('after V');
+        await run._opRestart();
+        await run.verify('after a restart', fresh: true);
+        expect(run._disk(id).nodes.map((n) => n.id), containsAll(m.boxes.keys), reason: 'U and V by content');
+      } finally {
+        await run.stop();
+      }
+    }, timeout: const Timeout(Duration(minutes: 5)));
+
+    test('move:pendingEdit with a slow save on leaving: a restart while the entry is pending keeps U', () async {
+      final run = _Run(916);
+      Completer<void>? held;
+      Notebook? old;
+      try {
+        await run.start();
+        final staged = await stageDetachedMove(run);
+        held = staged.releaseRead;
+        old = run.nb;
+        final id = staged.id;
+        // The notebook is closed with the old save still held, as a quit would,
+        // and a fresh one starts from the files and the pending entry.
+        run._drop();
+        run.nb = run._make();
+        run._spare.add(run.nb);
+        await run.nb.load();
+        await run.nb.open(id);
+        await run.verify('after a restart from the pending state', fresh: true);
+        expect(run._disk(id).nodes.map((n) => n.id), contains(staged.u));
+        expect(run.nb.current!.page.nodes.map((n) => n.id), contains(staged.u));
+      } finally {
+        if (held != null && !held.isCompleted) held.complete();
+        // The old notebook's save ends and its files close before the folder goes.
+        final end = DateTime.now().add(const Duration(seconds: 20) * realIoScale);
+        while (old?.inFlightForTest != null && DateTime.now().isBefore(end)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        await run.stop();
+      }
+    });
+
+    // The old save has ended, so nothing is tracked as unsaved, but the
+    // destination entry stays until the first backoff tick: verify still waits.
+    test('move:pendingEdit with a slow save on leaving: verify right after the old save ends passes', () async {
+      final run = _Run(916);
+      try {
+        await run.start();
+        final staged = await stageDetachedMove(run);
+        final id = staged.id;
+        staged.releaseRead.complete();
+        await realIoUntil(() => !run.nb.isBusy(id), 'the old save to end');
+        await run.verify('right after the old save ended');
       } finally {
         await run.stop();
       }
