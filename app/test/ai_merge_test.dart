@@ -49,6 +49,9 @@ class _FlakyStore extends PageStore {
 
   bool failWrites = false;
 
+  /// Runs as a write ends (an edit made just as the save completes).
+  void Function()? afterWrite;
+
   @override
   Future<ReplaceResult> saveIfUnchanged(
     NotedPage page,
@@ -76,7 +79,10 @@ class _FlakyStore extends PageStore {
       afterFinalRead: afterFinalRead,
       onPublishStamp: onPublishStamp,
       stillAllowed: stillAllowed,
-    );
+    ).then((r) {
+      afterWrite?.call();
+      return r;
+    });
   }
 }
 
@@ -409,6 +415,43 @@ void main() {
       Object? error;
       unawaited(nb.aiMerge!.ask(pageId, 'n1').then((_) {}, onError: (Object e) => error = e));
       await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(error, isA<AiMergeException>());
+      expect(await link(list(pageCode)), isA<AiLinkMerges>().having((m) => m.items, 'items', isEmpty));
+    });
+
+    test('a save that failed before the ask: the ask fails, and a retry that lands lets the next one through', () async {
+      await conflicted('n1');
+      store.failWrites = true;
+      nb.current!.insertBox(_box('extra', _doc([_para('unsaved')])).withBounds(const Bounds(400, 400, 100, 50)));
+      await nb.flush(); // the failure happens here, before any request
+      Object? error;
+      unawaited(nb.aiMerge!.ask(pageId, 'n1').then((_) {}, onError: (Object e) => error = e));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(error, isA<AiMergeException>());
+      expect(await link(list(pageCode)), isA<AiLinkMerges>().having((m) => m.items, 'items', isEmpty));
+      // The disk comes back: the retry saves the screen, and a request goes through.
+      store.failWrites = false;
+      final again = nb.aiMerge!.ask(pageId, 'n1');
+      unawaited(again.then((_) {}, onError: (_) {}));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect((await link(list(pageCode)) as AiLinkMerges).items, hasLength(1));
+      nb.aiMerge!.cancel(pageId, 'n1');
+    });
+
+    test('an edit still waiting to be saved when asked: the ask fails', () async {
+      await conflicted('n1');
+      var edited = false;
+      store.afterWrite = () {
+        // An edit lands as the save completes: it is pending after.
+        if (edited) return;
+        edited = true;
+        nb.current!.insertBox(_box('late', _doc([_para('late')])).withBounds(const Bounds(400, 400, 100, 50)));
+      };
+      nb.current!.insertBox(_box('extra', _doc([_para('first')])).withBounds(const Bounds(300, 300, 100, 50)));
+      Object? error;
+      unawaited(nb.aiMerge!.ask(pageId, 'n1').then((_) {}, onError: (Object e) => error = e));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(edited, isTrue);
       expect(error, isA<AiMergeException>());
       expect(await link(list(pageCode)), isA<AiLinkMerges>().having((m) => m.items, 'items', isEmpty));
     });
