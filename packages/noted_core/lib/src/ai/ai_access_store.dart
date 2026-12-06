@@ -8,6 +8,7 @@ import 'dart:io';
 import 'ai_access_read.dart';
 import 'ai_code.dart';
 import 'ai_token.dart';
+import '../steward/steward_rules.dart' show StewardApproval;
 import 'box_settings.dart';
 import 'locked_file.dart';
 
@@ -115,6 +116,9 @@ final class AiAccessDoc {
 
   /// This machine's row for the code [id] (see [AiLocalRow]), or null.
   AiLocalRow? localRow(String id) => _view.localRow(id);
+
+  /// This machine's approval of the Organize code [code] (0237), or null.
+  StewardApproval? stewardApproval(String code) => _view.stewardApproval(code);
 
   /// Changes this machine's row for the code [id]: an older build's entry in
   /// place (only its local fields should change), or a local-only row

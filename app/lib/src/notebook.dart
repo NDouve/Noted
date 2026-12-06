@@ -9716,6 +9716,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await _loadPage(_storeOf(loc), pageId),
       modules.codecs,
       skipTypes: disallowedBoxTypesFor(pageId),
+      dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
     );
     final title = page.meta.title.trim();
     final template = NotedTemplate.forPage(
@@ -9938,7 +9939,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A template carries no grants (0237).
     final pages = [
       for (final id in ordered)
-        withoutCopiedSettings(await _loadPage(st, id), modules.codecs, skipTypes: disallowedBoxTypesFor(id)),
+        withoutCopiedSettings(
+          await _loadPage(st, id),
+          modules.codecs,
+          skipTypes: disallowedBoxTypesFor(id),
+          dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
+        ),
     ];
     final template = NotedTemplate.forBinder(
       name: name.trim().isNotEmpty ? name.trim() : section.title,
@@ -11798,6 +11804,61 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     return null;
   }
+
+  // The steward (0237) ---------------------------------------------------------
+
+  @override
+  Future<StewardHit?> aiFindStewardCode(String codeId) async {
+    for (final e in _loc.entries.toList()) {
+      final section = _binders[e.value];
+      final binder = section?.binder;
+      if (binder == null || _isLocked(e.value)) continue;
+      final c = _current;
+      final NotedPage page;
+      if (c != null && c.page.id == e.key) {
+        page = c.page;
+      } else {
+        try {
+          page = await _loadPage(_storeOf(e.value), e.key);
+        } on Object {
+          continue; // not readable: not found there
+        }
+      }
+      for (final n in page.nodes) {
+        if (n is! BoxRecord || n.typeId != stewardBoxTypeId) continue;
+        // Only a steward box this build reads, of a type allowed there (0166).
+        if (disallowedBoxTypesFor(page.id).contains(n.typeId)) continue;
+        final r = modules.codecs.resolve(n);
+        if (r is! LiveBox || r.data is! StewardBoxData) continue;
+        final data = r.data! as StewardBoxData;
+        final code = data.code(codeId);
+        if (code == null || !code.boundTo(box: n.id, binder: binder.id)) continue;
+        return StewardHit(
+          binderId: binder.id,
+          binderTitle: section!.title,
+          pageId: page.id,
+          box: n,
+          data: data,
+          code: code,
+        );
+      }
+    }
+    return null;
+  }
+
+  /// Steward changes through the running app's own save path are not built
+  /// yet: every write is refused with a message, and nothing changes. With
+  /// Noted closed the MCP server writes them itself under its hold (0239).
+  @override
+  Future<AiLinkResponse> aiStewardWrite(
+    String op,
+    Map<String, Object?> args,
+    StewardHit hit, {
+    required AiLinkCode? Function() recheck,
+  }) async => AiLinkResponse.error(
+    AiLinkCode.notWritable,
+    "Noted can't make steward changes while it is open yet. Nothing was changed. Close Noted and try again.",
+  );
 
   // Codes in AI boxes' settings (0237) ----------------------------------------
 

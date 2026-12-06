@@ -23,7 +23,13 @@ class AiApprovalRequest {
     this.reach,
     this.reachName,
     this.settingsChanged = false,
+    this.stewardBinder,
   });
+
+  /// For an Organize code: the title of the binder its steward would organize
+  /// (0237). The question reads: An app that says it is "NAME" wants to
+  /// organize the binder "TITLE". Allow?
+  final String? stewardBinder;
 
   /// True when the code is approved here but its box's Writer settings were
   /// loosened on another computer since (0237, B8): the question asks about
@@ -74,6 +80,11 @@ class AiApprovalRequest {
   /// that carried one reads `An app that says it is "NAME" wants to ...`; one
   /// without reads `An AI app wants to ...`.
   String get message {
+    final binder = stewardBinder;
+    if (binder != null) {
+      final who = app == _unnamedApp ? app : 'An app that says it is "$app"';
+      return '$who wants to organize the binder "$binder". Allow?';
+    }
     if (settingsChanged) {
       final what = "$label's settings were changed on another computer.";
       return closedApp ? '$what It asked while Noted was closed. Allow?' : '$what Allow?';
@@ -163,6 +174,22 @@ abstract interface class AiLinkHost {
   /// now, else at saved pages.
   Future<DocCodeHit?> aiFindCode(String codeId);
 
+  /// The binder steward box whose codes list the Organize code [codeId],
+  /// bound to that box and binder (B5), with its page and binder title; null
+  /// if none (0237).
+  Future<StewardHit?> aiFindStewardCode(String codeId);
+
+  /// Carries out the steward write [op] with [args] for the code of [hit]
+  /// through the app's own save path, checking the code again right before
+  /// each change with [recheck] (null: still valid). Returns what changed, or
+  /// a refusal.
+  Future<AiLinkResponse> aiStewardWrite(
+    String op,
+    Map<String, Object?> args,
+    StewardHit hit, {
+    required AiLinkCode? Function() recheck,
+  });
+
   /// Applies a write (the 0106 rules without ownership and the page setting).
   /// [recheck] says whether the code still holds and the client is still
   /// there (null) or why not; call it right before the change. [confirm],
@@ -179,6 +206,25 @@ abstract interface class AiLinkHost {
     Future<AiLinkCode?> Function()? confirm,
     void Function(bool open)? onAsked,
   });
+}
+
+/// Where an Organize code lives: the binder's steward box (0237).
+class StewardHit {
+  const StewardHit({
+    required this.binderId,
+    required this.binderTitle,
+    required this.pageId,
+    required this.box,
+    required this.data,
+    required this.code,
+  });
+
+  final String binderId;
+  final String binderTitle;
+  final String pageId;
+  final BoxRecord box;
+  final StewardBoxData data;
+  final StewardCode code;
 }
 
 enum _Answer { allowed, denied, none, noTime }
@@ -335,6 +381,7 @@ class AiLinkAuthority {
     }
     final deadline = DateTime.now().add(timings.deadline);
     final open = clientOpen ?? () => true;
+    if (request is AiLinkSteward) return _steward(request, deadline, open);
     final first = await _verify(request.code);
     if (first.error != null) {
       final known = first.known;
@@ -440,6 +487,7 @@ class AiLinkAuthority {
           response = await _mergeRequests(request, code, deadline, open);
         case AiLinkProposeMerge():
           response = await _proposeMerge(request, code, deadline, open);
+        case AiLinkSteward():
         case AiLinkMalformed():
           response = AiLinkResponse.error(AiLinkCode.badRequest);
       }
@@ -487,6 +535,79 @@ class AiLinkAuthority {
       return true;
     }
     return (row?.grantedUnder ?? AiGrantedUnder.narrowest).loosenedBy(AiGrantedUnder.of(hit.access));
+  }
+
+  // The steward (0237) ---------------------------------------------------------
+
+  static const Set<String> _stewardReads = {'steward_info', 'list_binder', 'read_inbox'};
+
+  // An Organize code as its steward box holds it now, composed with this
+  // machine's approval; or the refusal.
+  Future<({StewardHit? hit, AiCode? code, AiLinkCode? error})> _verifySteward(String text) async {
+    final id = parseAiToken(text)?.id;
+    if (id == null) return (hit: null, code: null, error: AiLinkCode.badCode);
+    final hit = await host.aiFindStewardCode(id);
+    if (hit == null) return (hit: null, code: null, error: AiLinkCode.badCode);
+    final StewardApproval? approval;
+    try {
+      approval = service.store.read().stewardApproval(id);
+    } on Object {
+      return (hit: null, code: null, error: AiLinkCode.busy);
+    }
+    final code = hit.code.toAiCode(local: approval?.asLocalRow, revoked: hit.data.revoked.contains(id));
+    final v = verifyAiCode(text, [code], DateTime.now());
+    if (v.ok) return (hit: hit, code: code, error: null);
+    return (hit: null, code: code, error: v.failure == AiCodeFailure.expired ? AiLinkCode.expired : AiLinkCode.badCode);
+  }
+
+  // A steward tool: the Organize code, its approval on this machine (asked once
+  // per code, 0115), then a read is granted (the server renders the saved
+  // files) or a write is carried out by the notebook.
+  Future<AiLinkResponse> _steward(AiLinkSteward req, DateTime deadline, bool Function() open) async {
+    final first = await _verifySteward(req.code);
+    final known = first.code;
+    AiLinkResponse done(AiLinkResponse r) {
+      if (known != null) _log(req, known, r is AiLinkError ? r.wireCode : 'ok');
+      return r;
+    }
+
+    if (first.error != null) return first.error == AiLinkCode.badCode ? AiLinkResponse.error(first.error!) : done(AiLinkResponse.error(first.error!));
+    var hit = first.hit!;
+    var code = first.code!;
+    if (hit.box.isConflicted) return done(AiLinkResponse.error(AiLinkCode.conflict));
+    if (!code.isApproved) {
+      final refusal = await _approveCode(_appName(req), code, deadline, stewardBinder: hit.binderTitle);
+      final again = await _verifySteward(req.code);
+      if (again.error != null) return done(AiLinkResponse.error(again.error!));
+      hit = again.hit!;
+      code = again.code!;
+      if (refusal != null) return done(AiLinkResponse.error(refusal));
+      try {
+        service.store.approveSteward(code.id, binder: hit.binderId, box: hit.box.id, closedWrites: hit.data.closedWrites);
+        service.changed();
+      } on Object {
+        return done(AiLinkResponse.error(AiLinkCode.busy));
+      }
+    }
+    if (!open()) return done(AiLinkResponse.error(AiLinkCode.busy));
+    if (_stewardReads.contains(req.stewardOp)) return done(const AiLinkStewardDone({'granted': true}));
+    final h = hit;
+    return done(
+      await host.aiStewardWrite(
+        req.stewardOp,
+        req.args,
+        h,
+        recheck: () {
+          if (!open()) return AiLinkCode.busy;
+          try {
+            if (service.store.read().stewardApproval(h.code.id)?.isApproved != true) return AiLinkCode.notApproved;
+          } on Object {
+            return AiLinkCode.busy;
+          }
+          return null;
+        },
+      ),
+    );
   }
 
   // Checks an older build's code against the store as it is now.
@@ -578,6 +699,10 @@ class AiLinkAuthority {
           return AiLinkCode.wrongRole;
         }
         return null;
+      case AiLinkSteward():
+        // An Organize code is handled apart ([_steward]); a box, page or
+        // binder code is no steward code.
+        return AiLinkCode.wrongRole;
       case AiLinkDescribeCode():
       case AiLinkMalformed():
         return null;
@@ -596,6 +721,7 @@ class AiLinkAuthority {
     void Function(bool allowed)? onAnswer,
     _Waiting? waiting,
     bool settingsChanged = false,
+    String? stewardBinder,
   }) async {
     try {
       final cooling = _denied[code.id];
@@ -618,6 +744,7 @@ class AiLinkAuthority {
           closedApp: closedApp,
           deadline: deadline,
           settingsChanged: settingsChanged,
+          stewardBinder: stewardBinder,
         ).then((answer) {
           // Before any request that joined resumes: on Allow, the writes still
           // waiting get their places in the order they came; the list is
@@ -834,6 +961,7 @@ class AiLinkAuthority {
     String? preview,
     bool closedApp = false,
     bool settingsChanged = false,
+    String? stewardBinder,
   }) async {
     final ask = approver;
     if (ask == null) return _Answer.none;
@@ -878,6 +1006,7 @@ class AiLinkAuthority {
             reachName: reach.name,
             expired: expired.future,
             settingsChanged: settingsChanged,
+            stewardBinder: stewardBinder,
           ),
         ),
         expired.future.then((_) => null),
@@ -1012,7 +1141,7 @@ class AiLinkAuthority {
 
   // Logs the request; never throws (the log is a convenience).
   void _log(AiLinkRequest req, AiCode code, String result) {
-    final op = req is AiLinkAccess ? req.action.wire : req.op;
+    final op = req is AiLinkAccess ? req.action.wire : (req is AiLinkSteward ? 'steward_${req.stewardOp}' : req.op);
     try {
       service.log.append(
         AiActivityEntry(
