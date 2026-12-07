@@ -131,7 +131,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'Reads a page as markdown: its title, then each box top to bottom and '
         'left to right, each with its type and box id. Notes are markdown; '
         'drawings, images and files are [drawing], [image: alt text], [file: '
-        'name]. AI boxes are markdown too, and what an AI wrote is marked '
+        'name]. A flow box is an outline of its items, statuses and links, '
+        'then its data as JSON. AI boxes are markdown too, and what an AI wrote is marked '
         '<ai-written>. Pass the code the user gave you for a Privileged page '
         'or its binder. You see boxes only by their id.',
     inputSchema: Schema.object(

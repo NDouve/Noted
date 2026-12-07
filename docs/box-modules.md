@@ -143,7 +143,7 @@ module knows is shown from its snapshot and not rewritten.
   takes a default, and bad data must not crash the page.
 - **The snapshot is what everyone else sees.** `snapshotText` (0035) is shown on
   devices where your module is off or missing, and is what search indexes. The
-  MCP server renders notes, AI boxes, images, files and drawings itself and shows
+  MCP server renders notes, AI boxes, images, files, drawings and flow boxes itself and shows
   any other type as `[unsupported box]`. Keep it accurate after every change. It must not contain
   secrets or anything the user would not want visible without your module.
 - **AI exposure is explicit.** `aiExposure` has no default. Return `AiText` for

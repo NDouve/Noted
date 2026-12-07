@@ -121,7 +121,7 @@ The box's `noted` object:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `type` | string | Box type id, for example `noted.note`, `noted.drawing`, `noted.image`, `noted.file`. |
+| `type` | string | Box type id, for example `noted.note`, `noted.drawing`, `noted.image`, `noted.file`, `noted.ai`, `noted.flow`. |
 | `v` | integer | Version of the type's data schema this box was saved with. |
 | `rev` | string | The content revision (a fresh id on every content write). |
 | `baseRev` | string | The `rev` this content was edited from. Absent on a new box. |
@@ -152,6 +152,16 @@ later is appended.
 ```
 
 (Wrapped here for reading; the file holds each node on one line.)
+
+A flow box (`noted.flow`, `v` 1) holds
+`{"view", "zoom", "statuses", "groups", "items", "links"}`: statuses
+`{id, label, color?, done?, order}`, groups (lanes) `{id, name, order}`, items
+`{id, title, notes?, status, owner?, start?, end?, progress?, parent?, group?,
+color?, shape?, order, pos?}` and links `{id, from, to, kind, label?}`. Dates
+are `yyyy-mm-dd` with `end` inclusive; `order` is a fractional base-36 key;
+colours are `#AARRGGBB`. Unknown keys and values at every level are kept. The
+data is written in a canonical order, so a box written by this version reads
+back to the same bytes.
 
 ### 4.2 The snapshot
 
