@@ -2606,12 +2606,14 @@ void main() {
     // Replay passes until the entries are retired (a landed entry is retired by the pass after the one that published it).
     // A pass skips a page another pass (the folder check, the backoff) holds, so it keeps trying for a while instead
     // of counting passes: on a slow machine that other pass may still be running.
-    Future<void> replayAll(Notebook nb) async {
+    Future<void> replayAll(Notebook nb, {bool retires = true}) async {
       final end = DateTime.now().add(const Duration(seconds: 30));
       while (entryFiles().isNotEmpty && DateTime.now().isBefore(end)) {
         await nb.recoverNowForTest();
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
+      // Say so when replay didn't retire the entries, instead of failing later on the page text.
+      if (retires) expect(entryFiles(), isEmpty, reason: 'replay did not retire the entries within 30 s');
     }
 
     // Discard kept changes once no replay of [page] runs. A background pass makes it refuse as busy, which is
@@ -3422,7 +3424,7 @@ void main() {
       };
       await folderBack(t.nb, t.file, t.bytes);
 
-      await replayAll(t.nb);
+      await replayAll(t.nb, retires: false);
       await until(() => t.nb.heldAiWrites.isNotEmpty, what: 'the hold');
 
       expect(gone, isTrue);
