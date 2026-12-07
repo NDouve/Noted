@@ -321,6 +321,7 @@ void main() {
         'noted.file.insert',
         'app.import',
         'noted.ai.insert',
+        'noted.flow.insert',
         'noted.encrypted.insert',
       ]);
       expect(ids('draw'), [

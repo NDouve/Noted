@@ -1,0 +1,149 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter/material.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'timeline_painter.dart';
+
+/// The height of the header above the list and the timeline.
+const double flowHeaderHeight = 32;
+
+/// The header of a flow box: the status summary line, where tapping a count
+/// shows only items of that status, and the timeline zoom.
+class FlowHeader extends StatelessWidget {
+  const FlowHeader({
+    super.key,
+    required this.data,
+    required this.palette,
+    required this.filter,
+    required this.onFilter,
+    required this.onZoom,
+  });
+
+  final FlowData data;
+  final FlowPalette palette;
+
+  /// The status id shown alone, or null for all.
+  final String? filter;
+
+  /// Null where the box takes no input (the read view).
+  final ValueChanged<String?>? onFilter;
+  final ValueChanged<FlowZoom>? onZoom;
+
+  @override
+  Widget build(BuildContext context) {
+    final counts = flowStatusCounts(data);
+    final n = data.items.length;
+    final style = TextStyle(fontSize: 12, color: palette.text);
+    final ordered = [
+      for (final s in data.statuses)
+        if (s.done) s,
+      for (final s in data.statuses)
+        if (!s.done) s,
+    ];
+    final chips = <Widget>[
+      for (final s in ordered)
+        if (counts[s.id]! > 0)
+          _Count(
+            key: ValueKey('flow-count-${s.id}'),
+            label: '${counts[s.id]} ${s.label.toLowerCase()}',
+            color: palette.statusColor(data, s),
+            selected: filter == s.id,
+            style: style,
+            onTap: onFilter == null ? null : () => onFilter!(filter == s.id ? null : s.id),
+          ),
+    ];
+    return SizedBox(
+      height: flowHeaderHeight,
+      child: Row(
+        children: [
+          const SizedBox(width: 8),
+          Text('$n ${n == 1 ? 'item' : 'items'}${chips.isEmpty ? '' : ':'}', style: style.copyWith(fontWeight: FontWeight.w600)),
+          const SizedBox(width: 4),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(children: chips),
+            ),
+          ),
+          for (final z in FlowZoom.values)
+            _ZoomButton(
+              key: ValueKey('flow-zoom-${z.value}'),
+              label: switch (z) {
+                FlowZoom.day => 'Day',
+                FlowZoom.week => 'Week',
+                FlowZoom.month => 'Month',
+                FlowZoom.quarter => 'Quarter',
+              },
+              selected: data.zoom == z,
+              palette: palette,
+              onTap: onZoom == null ? null : () => onZoom!(z),
+            ),
+          const SizedBox(width: 4),
+        ],
+      ),
+    );
+  }
+}
+
+class _Count extends StatelessWidget {
+  const _Count({super.key, required this.label, required this.color, required this.selected, required this.style, this.onTap});
+
+  final String label;
+  final Color color;
+  final bool selected;
+  final TextStyle style;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 2),
+    child: GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: selected ? color : Colors.transparent),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+            const SizedBox(width: 4),
+            Text(label, style: style),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _ZoomButton extends StatelessWidget {
+  const _ZoomButton({super.key, required this.label, required this.selected, required this.palette, this.onTap});
+
+  final String label;
+  final bool selected;
+  final FlowPalette palette;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    onTap: onTap,
+    behavior: HitTestBehavior.opaque,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          color: selected ? palette.accent : palette.mutedText,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+        ),
+      ),
+    ),
+  );
+}

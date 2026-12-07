@@ -14,6 +14,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
+import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_template/noted_box_template.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -56,6 +57,7 @@ ModuleRegistry buildModules({AiBoxAccess? aiAccess}) =>
       ..register(const ImageModule())
       ..register(const FileModule())
       ..register(AiModule(access: aiAccess))
+      ..register(FlowModule())
       // The template box module (docs/box-modules.md): compiled in, off by
       // default. Set enabled: true to try it.
       ..register(const StickyLabelModule(), enabled: false);

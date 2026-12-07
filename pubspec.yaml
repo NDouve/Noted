@@ -11,6 +11,7 @@ workspace:
   - packages/boxes/note
   - packages/boxes/ai
   - packages/boxes/drawing
+  - packages/boxes/flow
   - packages/boxes/template
   - packages/boxes/attachments
   - packages/noted_mcp

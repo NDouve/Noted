@@ -18,6 +18,8 @@ dependencies:
     path: ../packages/noted_canvas
   noted_box_drawing:
     path: ../packages/boxes/drawing
+  noted_box_flow:
+    path: ../packages/boxes/flow
   noted_box_template:
     path: ../packages/boxes/template
   noted_box_note:

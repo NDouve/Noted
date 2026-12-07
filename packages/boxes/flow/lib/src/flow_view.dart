@@ -1,0 +1,822 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'flow_clock.dart';
+import 'flow_codec.dart';
+import 'flow_header.dart';
+import 'flow_list.dart';
+import 'flow_module.dart';
+import 'timeline_layout.dart';
+import 'timeline_painter.dart';
+
+/// What the module's commands act on: the flow box that has keyboard focus.
+abstract interface class FlowBoxTarget {
+  /// Items are selected, or a row has focus.
+  bool get hasSelection;
+
+  /// Opens the status menu for the selected items.
+  void showStatusMenu();
+
+  /// Sets the status at [index] (by `order`) on the selected items.
+  void setStatusAt(int index);
+}
+
+/// Commits [ops] to [box] as one undo step: through the page's controller
+/// with a [FlowEdit] when the box is on a page canvas, else through
+/// [BoxContext.commit]. Returns the new data, or the refusal.
+FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) {
+  final r = applyFlowOps(data, ops);
+  if (r is! FlowOpsApplied) return r;
+  final c = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+  if (c != null) {
+    if (c.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse)) == null) {
+      return const FlowOpError('This box can\'t be changed now.');
+    }
+  } else {
+    box.commit(r.data);
+  }
+  return r;
+}
+
+enum _DragKind { scroll, move, resizeStart, resizeEnd, link }
+
+/// A flow box on the canvas: the header, the list column and the timeline.
+/// With [editable] false (the read view) it takes no input.
+class FlowBoxView extends StatefulWidget {
+  const FlowBoxView({super.key, required this.module, required this.box, required this.editable});
+
+  final FlowModule module;
+  final BoxContext<FlowData> box;
+  final bool editable;
+
+  @override
+  State<FlowBoxView> createState() => FlowBoxViewState();
+}
+
+/// The state of a [FlowBoxView]: scroll, selection, the cell being edited and
+/// the layout cache, all dropped with the view.
+class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
+  late FlowData _data;
+  Offset? _scroll;
+  final Set<String> _selected = {};
+  FlowCell? _focusCell;
+  FlowCell? _editing;
+  final TextEditingController _editor = TextEditingController();
+  String? _filter;
+  late int _today;
+  Timer? _midnight;
+  final FocusNode _focus = FocusNode(debugLabel: 'flow box');
+
+  // The drag in progress on the timeline.
+  _DragKind? _drag;
+  String? _dragItem;
+  double _dragDx = 0;
+  BarPreview? _preview;
+  Offset? _linkFrom;
+  Offset? _linkTo;
+
+  // The last layout and the inputs it was made from.
+  TimelineLayout? _layout;
+  FlowData? _layoutData;
+  FlowZoom? _layoutZoom;
+  int? _layoutToday;
+  String? _layoutFilter;
+
+  // The view's size, from the last build.
+  double _timelineWidth = 0;
+  double _rowsHeight = 0;
+
+  /// The data shown (for tests).
+  FlowData get data => _data;
+
+  /// The selected item ids (for tests).
+  Set<String> get selected => Set.unmodifiable(_selected);
+
+  /// The view's scroll offset into the content (for tests).
+  Offset get scroll => _scroll ?? Offset.zero;
+
+  /// The current layout (for tests and export).
+  TimelineLayout get layout => _layoutFor(_data);
+
+  @override
+  void initState() {
+    super.initState();
+    _data = widget.box.data;
+    _today = flowToday(widget.module.clock);
+    _scheduleMidnight();
+    _focus.addListener(_focusChanged);
+  }
+
+  @override
+  void didUpdateWidget(FlowBoxView old) {
+    super.didUpdateWidget(old);
+    if (!identical(widget.box.data, old.box.data) && !identical(widget.box.data, _data)) {
+      _data = widget.box.data;
+      _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
+      if (_focusCell != null && !_data.itemsById.containsKey(_focusCell!.itemId)) _focusCell = null;
+      if (_editing != null && !_data.itemsById.containsKey(_editing!.itemId)) _editing = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _midnight?.cancel();
+    _focus.removeListener(_focusChanged);
+    if (identical(widget.module.focused.value, this)) widget.module.focused.value = null;
+    _focus.dispose();
+    _editor.dispose();
+    super.dispose();
+  }
+
+  void _focusChanged() {
+    final f = widget.module.focused;
+    if (_focus.hasFocus) {
+      f.value = this;
+    } else if (identical(f.value, this)) {
+      f.value = null;
+    }
+  }
+
+  void _scheduleMidnight() {
+    _midnight?.cancel();
+    _midnight = Timer(untilMidnight(widget.module.clock), () {
+      if (!mounted) return;
+      setState(() => _today = flowToday(widget.module.clock));
+      _scheduleMidnight();
+    });
+  }
+
+  TimelineLayout _layoutFor(FlowData d) {
+    final l = _layout;
+    if (l != null &&
+        identical(_layoutData, d) &&
+        _layoutZoom == d.zoom &&
+        _layoutToday == _today &&
+        _layoutFilter == _filter) {
+      return l;
+    }
+    _layoutData = d;
+    _layoutZoom = d.zoom;
+    _layoutToday = _today;
+    _layoutFilter = _filter;
+    return _layout = layoutTimeline(d, zoom: d.zoom, today: _today, statusFilter: _filter);
+  }
+
+  // Committing -----------------------------------------------------------
+
+  /// Applies [ops] as one undo step. False (with a notice) when refused.
+  bool apply(List<FlowOp> ops) {
+    if (!widget.editable || ops.isEmpty) return false;
+    final r = commitFlowOps(context, widget.box, _data, ops);
+    if (r is FlowOpError) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(r.message)));
+      return false;
+    }
+    setState(() {
+      _data = (r as FlowOpsApplied).data;
+      _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
+    });
+    return true;
+  }
+
+  /// Saves a view or zoom change: saved and synced, but not an undo step.
+  void _setTop(Map<String, Object?> changes) {
+    if (!widget.editable) return;
+    final next = _data.withTop(changes);
+    widget.box.commit(next);
+    setState(() => _data = next);
+  }
+
+  // FlowBoxTarget -----------------------------------------------------------
+
+  List<String> get _targets => _selected.isNotEmpty
+      ? [for (final i in _data.items) if (_selected.contains(i.id)) i.id]
+      : [if (_focusCell != null) _focusCell!.itemId];
+
+  @override
+  bool get hasSelection => _targets.isNotEmpty;
+
+  @override
+  void setStatusAt(int index) {
+    if (index < 0 || index >= _data.statuses.length || _targets.isEmpty) return;
+    apply([FlowWireOp.setStatus(_targets, _data.statuses[index].id)]);
+  }
+
+  @override
+  void showStatusMenu() {
+    final ids = _targets;
+    if (ids.isEmpty || !mounted) return;
+    final box = context.findRenderObject() as RenderBox?;
+    final at = box == null ? Offset.zero : box.localToGlobal(Offset(FlowColumn.title.width, flowHeaderHeight + flowAxisHeight));
+    _statusMenu(ids, at);
+  }
+
+  Future<void> _statusMenu(List<String> ids, Offset global) async {
+    final palette = FlowPalette.of(context);
+    final picked = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(global.dx, global.dy, global.dx, global.dy),
+      items: [
+        for (final (i, s) in _data.statuses.indexed)
+          PopupMenuItem<String>(
+            key: ValueKey('flow-status-item-${s.id}'),
+            value: s.id,
+            child: Row(
+              children: [
+                Container(
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(color: palette.statusColor(_data, s), shape: BoxShape.circle),
+                ),
+                const SizedBox(width: 8),
+                Expanded(child: Text(s.label)),
+                if (i < 9) Text('${_modifierLabel()}+${i + 1}', style: TextStyle(fontSize: 11, color: palette.mutedText)),
+              ],
+            ),
+          ),
+      ],
+    );
+    if (picked == null || !mounted) return;
+    apply([FlowWireOp.setStatus(ids, picked)]);
+  }
+
+  static String _modifierLabel() =>
+      defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS ? 'Cmd' : 'Ctrl';
+
+  // Scrolling ------------------------------------------------------------
+
+  Offset _clamp(Offset s) {
+    final l = layout;
+    final maxX = math.max(0.0, l.contentWidth - _timelineWidth);
+    final maxY = math.max(0.0, l.contentHeight + flowRowHeight - _rowsHeight);
+    return Offset(s.dx.clamp(0.0, maxX), s.dy.clamp(0.0, maxY));
+  }
+
+  bool _canScroll(Offset delta) => _clamp(scroll + delta) != scroll;
+
+  void _scrollBy(Offset delta) {
+    final next = _clamp(scroll + delta);
+    if (next != scroll) setState(() => _scroll = next);
+  }
+
+  void _onSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || HardwareKeyboard.instance.isControlPressed) return;
+    var delta = event.scrollDelta;
+    if (HardwareKeyboard.instance.isShiftPressed && delta.dx == 0) delta = Offset(delta.dy, 0);
+    // Only claim the wheel when the box actually scrolls; otherwise the
+    // canvas pans.
+    if (!_canScroll(delta)) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) => _scrollBy(delta));
+  }
+
+  void _onPanZoomStart(PointerPanZoomStartEvent e) {
+    if (_canScroll(const Offset(1, 1)) || _canScroll(const Offset(-1, -1))) TrackpadClaims.claim(e.pointer);
+  }
+
+  void _onPanZoomUpdate(PointerPanZoomUpdateEvent e) {
+    if (TrackpadClaims.isClaimed(e.pointer)) _scrollBy(-e.localPanDelta);
+  }
+
+  // Timeline gestures -------------------------------------------------------
+
+  Offset _toContent(Offset local) => Offset(local.dx + scroll.dx, local.dy - flowAxisHeight + scroll.dy);
+
+  void _select(String id, {required bool toggle}) {
+    setState(() {
+      if (toggle) {
+        if (!_selected.remove(id)) _selected.add(id);
+      } else {
+        _selected
+          ..clear()
+          ..add(id);
+      }
+      _focusCell = FlowCell(id, _focusCell?.column ?? FlowColumn.title);
+    });
+    _focus.requestFocus();
+  }
+
+  void _onTimelineTap(TapUpDetails d) {
+    final id = layout.itemAt(_toContent(d.localPosition));
+    if (id == null) {
+      setState(_selected.clear);
+      _focus.requestFocus();
+      return;
+    }
+    final k = HardwareKeyboard.instance;
+    _select(id, toggle: k.isControlPressed || k.isMetaPressed);
+  }
+
+  void _onPanStart(DragStartDetails d) {
+    final p = _toContent(d.localPosition);
+    final l = layout;
+    _dragDx = 0;
+    _drag = _DragKind.scroll;
+    _dragItem = null;
+    for (final id in _selected) {
+      final h = l.handleOf(id);
+      if (h != null && (h - p).distance <= flowLinkHandleRadius + 4) {
+        _drag = _DragKind.link;
+        _dragItem = id;
+        _linkFrom = l.endOf(id);
+        _linkTo = p;
+        return;
+      }
+    }
+    final id = l.itemAt(p);
+    if (id == null) return;
+    _dragItem = id;
+    final bar = l.bars[id];
+    if (bar == null) {
+      _drag = _DragKind.move;
+    } else if (p.dx - bar.left <= flowEdgeGrip) {
+      _drag = _DragKind.resizeStart;
+    } else if (bar.right - p.dx <= flowEdgeGrip) {
+      _drag = _DragKind.resizeEnd;
+    } else {
+      _drag = _DragKind.move;
+    }
+  }
+
+  void _onPanUpdate(DragUpdateDetails d) {
+    switch (_drag) {
+      case _DragKind.scroll:
+        _scrollBy(-d.delta);
+      case _DragKind.link:
+        setState(() => _linkTo = _toContent(d.localPosition));
+      case _DragKind.move || _DragKind.resizeStart || _DragKind.resizeEnd:
+        _dragDx += d.delta.dx;
+        final days = (_dragDx / layout.dayWidth).round();
+        final preview = switch (_drag!) {
+          _DragKind.resizeStart => BarPreview(_dragItem!, days, 0),
+          _DragKind.resizeEnd => BarPreview(_dragItem!, 0, days),
+          _ => BarPreview(_dragItem!, days, days),
+        };
+        setState(() => _preview = preview);
+      case null:
+        break;
+    }
+  }
+
+  void _onPanEnd(DragEndDetails _) {
+    final kind = _drag, id = _dragItem, preview = _preview, to = _linkTo;
+    _onPanCancel();
+    if (id == null) return;
+    if (kind == _DragKind.link && to != null) {
+      final target = layout.itemAt(to) ?? layout.rowAt(to.dy)?.item?.id;
+      if (target != null && target != id) {
+        apply([FlowWireOp.addLink({'from': id, 'to': target, 'kind': FlowLinkKind.depends})]);
+      }
+      return;
+    }
+    if (preview == null || (preview.startDelta == 0 && preview.endDelta == 0)) return;
+    final op = barDragOp(_data, id, kind!, preview);
+    if (op != null) apply([op]);
+  }
+
+  void _onPanCancel() {
+    setState(() {
+      _drag = null;
+      _dragItem = null;
+      _preview = null;
+      _linkFrom = null;
+      _linkTo = null;
+    });
+  }
+
+  /// The op for dragging item [id]'s bar or milestone by [p]'s whole days:
+  /// one commit on pointer-up. Null when nothing changes.
+  static FlowOp? barDragOp(FlowData data, String id, Object kind, BarPreview p) {
+    final item = data.itemsById[id];
+    if (item == null) return null;
+    final s = item.startDay, e = item.endDay;
+    if (s != null && e != null) {
+      var lo = math.min(s, e) + p.startDelta;
+      var hi = math.max(s, e) + p.endDelta;
+      if (lo > hi) {
+        if (kind == _DragKind.resizeStart) {
+          lo = hi;
+        } else {
+          hi = lo;
+        }
+      }
+      return FlowWireOp.setDates(id, start: formatFlowDate(lo), end: formatFlowDate(hi));
+    }
+    if (s != null) return FlowWireOp.setDates(id, start: formatFlowDate(s + p.startDelta), end: null);
+    if (e != null) return FlowWireOp.setDates(id, start: null, end: formatFlowDate(e + p.startDelta));
+    return null;
+  }
+
+  // The list -----------------------------------------------------------------
+
+  List<String> get _itemRows => [
+    for (final r in layout.rows)
+      if (r.item != null) r.item!.id,
+  ];
+
+  void _tapCell(FlowCell cell, {required bool toggle}) {
+    _select(cell.itemId, toggle: toggle);
+    setState(() => _focusCell = cell);
+  }
+
+  void _startEdit(FlowCell cell) {
+    if (!widget.editable) return;
+    final item = _data.itemsById[cell.itemId];
+    if (item == null) return;
+    if (cell.column == FlowColumn.status) {
+      setState(() => _focusCell = cell);
+      _statusMenu([cell.itemId], _cellGlobal(cell));
+      return;
+    }
+    setState(() {
+      _focusCell = cell;
+      _editing = cell;
+      _editor.text = flowCellEditText(item, cell.column);
+      _editor.selection = TextSelection(baseOffset: 0, extentOffset: _editor.text.length);
+    });
+  }
+
+  Offset _cellGlobal(FlowCell cell) {
+    final box = context.findRenderObject() as RenderBox?;
+    final row = layout.rowOf(cell.itemId);
+    var x = 0.0;
+    for (final c in FlowColumn.values) {
+      if (c == cell.column) break;
+      x += c.width;
+    }
+    final local = Offset(x, flowHeaderHeight + flowAxisHeight + (row + 1) * flowRowHeight - scroll.dy);
+    return box == null ? local : box.localToGlobal(local);
+  }
+
+  /// The op that saves [text] into [cell], or null when nothing changes.
+  /// Throws [FlowOpError] for a value the column can't take.
+  static FlowOp? cellEditOp(FlowData data, FlowCell cell, String text) {
+    final item = data.itemsById[cell.itemId];
+    final field = cell.column.field;
+    if (item == null || field == null) return null;
+    final t = cell.column == FlowColumn.title ? text : text.trim();
+    final Object? value;
+    switch (cell.column) {
+      case FlowColumn.title:
+        value = t;
+      case FlowColumn.progress:
+        if (t.isEmpty) {
+          value = null;
+        } else {
+          final n = int.tryParse(t.replaceAll('%', ''));
+          if (n == null) throw const FlowOpError('Progress is a whole number from 0 to 100.');
+          value = n;
+        }
+      default:
+        value = t.isEmpty ? null : t;
+    }
+    if (flowJsonEquals(item.fields[field], value)) return null;
+    return FlowWireOp.updateItem(item.id, {field: value});
+  }
+
+  void _editDone({required bool commit, required int move}) {
+    final cell = _editing;
+    if (cell == null) return;
+    if (commit) {
+      try {
+        final op = cellEditOp(_data, cell, _editor.text);
+        if (op != null) apply([op]);
+      } on FlowOpError catch (e) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    }
+    setState(() => _editing = null);
+    _focus.requestFocus();
+    if (move != 0) {
+      final next = _nextCell(cell, move);
+      if (next != null) {
+        setState(() => _focusCell = next);
+        if (next.column != FlowColumn.status) _startEdit(next);
+      }
+    }
+  }
+
+  FlowCell? _nextCell(FlowCell from, int move) {
+    final cols = FlowColumn.values;
+    final rows = _itemRows;
+    var r = rows.indexOf(from.itemId);
+    var c = cols.indexOf(from.column) + move;
+    if (c >= cols.length) {
+      c = 0;
+      r++;
+    } else if (c < 0) {
+      c = cols.length - 1;
+      r--;
+    }
+    if (r < 0 || r >= rows.length) return null;
+    return FlowCell(rows[r], cols[c]);
+  }
+
+  void _moveFocus(int rowDelta, int colDelta) {
+    final rows = _itemRows;
+    if (rows.isEmpty) return;
+    final cur = _focusCell;
+    var r = cur == null ? 0 : rows.indexOf(cur.itemId);
+    if (r < 0) r = 0;
+    r = (r + rowDelta).clamp(0, rows.length - 1);
+    final cols = FlowColumn.values;
+    final c = ((cur == null ? 0 : cols.indexOf(cur.column)) + colDelta).clamp(0, cols.length - 1);
+    setState(() {
+      _focusCell = FlowCell(rows[r], cols[c]);
+      _selected
+        ..clear()
+        ..add(rows[r]);
+    });
+    _reveal(rows[r]);
+  }
+
+  void _reveal(String id) {
+    final i = layout.rowOf(id);
+    if (i < 0) return;
+    final top = i * flowRowHeight;
+    var y = scroll.dy;
+    if (top < y) y = top;
+    if (top + flowRowHeight > y + _rowsHeight) y = top + flowRowHeight - _rowsHeight;
+    _scrollBy(Offset(0, y - scroll.dy));
+  }
+
+  /// Adds a row below the focused one (or at the end), focused and edited.
+  void addRowBelow() {
+    final at = _data.itemsById[_focusCell?.itemId];
+    final id = newId();
+    final parent = at == null ? null : _parentOf(at);
+    final fields = <String, Object?>{
+      'id': id,
+      'title': '',
+      if (parent != null) 'parent': parent,
+      if (at != null && parent == null && _data.groupsById.containsKey(at.group)) 'group': at.group,
+      if (at != null) 'after': at.id,
+    };
+    if (!apply([FlowWireOp.addItem(fields)])) return;
+    setState(() {
+      _selected
+        ..clear()
+        ..add(id);
+    });
+    _startEdit(FlowCell(id, FlowColumn.title));
+    _reveal(id);
+  }
+
+  String? _parentOf(FlowItem i) {
+    final p = i.parent;
+    return p != null && p != i.id && _data.itemsById.containsKey(p) ? p : null;
+  }
+
+  List<FlowItem> _siblings(String? parent) => [
+    for (final i in _data.items)
+      if (_parentOf(i) == parent) i,
+  ];
+
+  void _removeSelected() {
+    final ids = _targets;
+    if (ids.isEmpty) return;
+    final rows = _itemRows;
+    final after = rows.indexOf(ids.last);
+    if (apply([for (final id in ids) FlowWireOp.removeItem(id)])) {
+      final rest = [for (final r in _itemRows) r];
+      setState(() {
+        _focusCell = rest.isEmpty ? null : FlowCell(rest[(after - ids.length + 1).clamp(0, rest.length - 1)], FlowColumn.title);
+        _selected.clear();
+        if (_focusCell != null) _selected.add(_focusCell!.itemId);
+      });
+    }
+  }
+
+  void _indent(bool inward) {
+    final item = _data.itemsById[_focusCell?.itemId];
+    if (item == null) return;
+    final parent = _parentOf(item);
+    if (inward) {
+      final sibs = _siblings(parent);
+      final i = sibs.indexWhere((s) => s.id == item.id);
+      if (i <= 0) return;
+      final prev = sibs[i - 1];
+      final kids = _siblings(prev.id);
+      apply([
+        FlowWireOp.move(item.id, {'parent': prev.id, if (kids.isNotEmpty) 'after': kids.last.id}),
+      ]);
+    } else {
+      if (parent == null) return;
+      apply([
+        FlowWireOp.move(item.id, {'parent': _parentOf(_data.itemsById[parent]!), 'after': parent}),
+      ]);
+    }
+  }
+
+  void _reorder(int delta) {
+    final item = _data.itemsById[_focusCell?.itemId];
+    if (item == null) return;
+    final sibs = _siblings(_parentOf(item));
+    final i = sibs.indexWhere((s) => s.id == item.id);
+    if (delta < 0) {
+      if (i <= 0) return;
+      apply([FlowWireOp.move(item.id, {'after': i >= 2 ? sibs[i - 2].id : null})]);
+    } else {
+      if (i < 0 || i + 1 >= sibs.length) return;
+      apply([FlowWireOp.move(item.id, {'after': sibs[i + 1].id})]);
+    }
+  }
+
+  static final Map<LogicalKeyboardKey, int> _digits = {
+    LogicalKeyboardKey.digit1: 0,
+    LogicalKeyboardKey.digit2: 1,
+    LogicalKeyboardKey.digit3: 2,
+    LogicalKeyboardKey.digit4: 3,
+    LogicalKeyboardKey.digit5: 4,
+    LogicalKeyboardKey.digit6: 5,
+    LogicalKeyboardKey.digit7: 6,
+    LogicalKeyboardKey.digit8: 7,
+    LogicalKeyboardKey.digit9: 8,
+  };
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent e) {
+    if (_editing != null || !widget.editable) return KeyEventResult.ignored;
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final k = HardwareKeyboard.instance;
+    final mod = k.isControlPressed || k.isMetaPressed;
+    final key = e.logicalKey;
+    final digit = _digits[key];
+    if (mod && digit != null) {
+      setStatusAt(digit);
+      return KeyEventResult.handled;
+    }
+    if ((mod && (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter)) ||
+        (key == LogicalKeyboardKey.insert && defaultTargetPlatform != TargetPlatform.macOS)) {
+      addRowBelow();
+      return KeyEventResult.handled;
+    }
+    if (k.isAltPressed && (key == LogicalKeyboardKey.arrowRight || key == LogicalKeyboardKey.arrowLeft)) {
+      _indent(key == LogicalKeyboardKey.arrowRight);
+      return KeyEventResult.handled;
+    }
+    if (mod && (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown)) {
+      _reorder(key == LogicalKeyboardKey.arrowUp ? -1 : 1);
+      return KeyEventResult.handled;
+    }
+    switch (key) {
+      case LogicalKeyboardKey.arrowUp:
+        _moveFocus(-1, 0);
+      case LogicalKeyboardKey.arrowDown:
+        _moveFocus(1, 0);
+      case LogicalKeyboardKey.arrowLeft:
+        _moveFocus(0, -1);
+      case LogicalKeyboardKey.arrowRight:
+        _moveFocus(0, 1);
+      case LogicalKeyboardKey.tab:
+        final next = _focusCell == null ? null : _nextCell(_focusCell!, k.isShiftPressed ? -1 : 1);
+        if (next != null) setState(() => _focusCell = next);
+      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
+        if (_focusCell != null) _startEdit(_focusCell!);
+      case LogicalKeyboardKey.delete || LogicalKeyboardKey.backspace:
+        _removeSelected();
+      case LogicalKeyboardKey.escape:
+        if (_selected.isEmpty) return KeyEventResult.ignored;
+        setState(_selected.clear);
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  // Building -----------------------------------------------------------------
+
+  Set<String> _matches(BoxFind? find) {
+    if (find == null) return const {};
+    return {
+      for (final i in _data.items)
+        if (find.query.rangesIn('${flowItemLine(_data, i)} ${i.notes ?? ''}') != null) i.id,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = FlowPalette.of(context);
+    final editable = widget.editable;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth.isFinite ? constraints.maxWidth : widget.box.bounds.width;
+        final h = constraints.maxHeight.isFinite ? constraints.maxHeight : widget.box.bounds.height;
+        final listW = math.min(flowListWidth, w * 0.6);
+        _timelineWidth = math.max(0.0, w - listW);
+        _rowsHeight = math.max(0.0, h - flowHeaderHeight - flowAxisHeight);
+        final l = layout;
+        _scroll ??= _clamp(Offset(l.xOfDay(_today) - _timelineWidth / 3, 0));
+        _scroll = _clamp(_scroll!);
+        return ValueListenableBuilder<BoxFind?>(
+          valueListenable: widget.box.find,
+          builder: (context, find, _) {
+            final matches = _matches(find);
+            Widget timeline = CustomPaint(
+              size: Size.infinite,
+              painter: TimelinePainter(
+                layout: l,
+                data: _data,
+                palette: palette,
+                scroll: scroll,
+                today: _today,
+                weekStart: widget.module.weekStart,
+                zoom: _data.zoom,
+                selected: _selected,
+                matches: matches,
+                preview: _preview,
+                linkFrom: _linkFrom,
+                linkTo: _linkTo,
+                showHandles: editable,
+              ),
+            );
+            if (editable) {
+              timeline = GestureDetector(
+                key: const ValueKey('flow-timeline'),
+                behavior: HitTestBehavior.opaque,
+                supportedDevices: const {PointerDeviceKind.mouse, PointerDeviceKind.touch},
+                onTapUp: _onTimelineTap,
+                onPanStart: _onPanStart,
+                onPanUpdate: _onPanUpdate,
+                onPanEnd: _onPanEnd,
+                onPanCancel: _onPanCancel,
+                child: timeline,
+              );
+            } else {
+              timeline = KeyedSubtree(key: const ValueKey('flow-timeline'), child: timeline);
+            }
+            final list = FlowList(
+              data: _data,
+              layout: l,
+              palette: palette,
+              scrollY: scroll.dy,
+              height: _rowsHeight,
+              selected: _selected,
+              matches: matches,
+              editable: editable,
+              focus: editable ? _focusCell : null,
+              editing: editable ? _editing : null,
+              editor: _editor,
+              onTapCell: editable ? _tapCell : null,
+              onEditCell: editable ? _startEdit : null,
+              onStatusTap: editable ? (id, g) => _statusMenu(_selected.contains(id) ? _targets : [id], g) : null,
+              onEditDone: editable ? _editDone : null,
+              onAddRow: editable ? addRowBelow : null,
+            );
+            Widget listArea = list;
+            if (editable) {
+              listArea = GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                supportedDevices: const {PointerDeviceKind.touch},
+                onVerticalDragUpdate: (d) => _scrollBy(Offset(0, -d.delta.dy)),
+                child: list,
+              );
+            }
+            Widget body = Column(
+              children: [
+                FlowHeader(
+                  data: _data,
+                  palette: palette,
+                  filter: _filter,
+                  onFilter: editable ? (f) => setState(() => _filter = f) : null,
+                  onZoom: editable ? (z) => _setTop({'zoom': z.value}) : null,
+                ),
+                Expanded(
+                  child: Row(
+                    children: [
+                      SizedBox(width: listW, child: listArea),
+                      VerticalDivider(width: 1, thickness: 1, color: palette.grid),
+                      Expanded(child: timeline),
+                    ],
+                  ),
+                ),
+              ],
+            );
+            if (editable) {
+              body = Focus(
+                focusNode: _focus,
+                onKeyEvent: _onKey,
+                child: Listener(
+                  onPointerSignal: _onSignal,
+                  onPointerPanZoomStart: _onPanZoomStart,
+                  onPointerPanZoomUpdate: _onPanZoomUpdate,
+                  child: body,
+                ),
+              );
+            }
+            return ColoredBox(color: palette.background, child: body);
+          },
+        );
+      },
+    );
+  }
+}

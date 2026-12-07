@@ -263,6 +263,7 @@ const ToolbarLayout _insertTools = [
     'noted.file.insert',
     'app.import',
     'noted.ai.insert',
+    'noted.flow.insert',
     'noted.encrypted.insert',
   ],
 ];
