@@ -46,12 +46,12 @@ class OrgChartPainter extends CustomPainter {
     required this.scroll,
     required this.scale,
     required this.origin,
-    this.selected = const {},
+    Set<String> selected = const {},
     this.matches = const {},
     this.filter,
     this.drag,
     this.showToggles = false,
-  });
+  }) : selected = Set.unmodifiable(selected);
 
   final OrgLayout layout;
   final FlowData data;
@@ -59,6 +59,8 @@ class OrgChartPainter extends CustomPainter {
   final Offset scroll;
   final double scale;
   final Offset origin;
+  /// A snapshot: the view mutates its own set in place, so a painter that
+  /// kept it could not see a selection-only change in `shouldRepaint`.
   final Set<String> selected;
 
   /// Items whose snapshot lines match Find on page.

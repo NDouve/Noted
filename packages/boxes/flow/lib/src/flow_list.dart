@@ -245,6 +245,7 @@ class FlowList extends StatelessWidget {
           style: text,
           decoration: const InputDecoration(isDense: true, border: InputBorder.none, contentPadding: EdgeInsets.symmetric(vertical: 6)),
           onSubmitted: (_) => onEditDone?.call(commit: true, move: 0),
+          onTapOutside: (_) => onEditDone?.call(commit: true, move: 0),
         ),
       );
     } else if (c == FlowColumn.status) {

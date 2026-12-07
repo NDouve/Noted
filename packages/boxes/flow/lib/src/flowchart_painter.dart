@@ -19,18 +19,21 @@ class FlowchartPainter extends CustomPainter {
     required this.data,
     required this.palette,
     required this.scroll,
-    this.selected = const {},
+    Set<String> selected = const {},
     this.matches = const {},
     this.filter,
     this.linkFrom,
     this.linkTo,
     this.showHandles = false,
-  }) : violated = flowViolatedLinks(data);
+  }) : selected = Set.unmodifiable(selected),
+       violated = flowViolatedLinks(data);
 
   final FlowchartLayout layout;
   final FlowData data;
   final FlowPalette palette;
   final Offset scroll;
+  /// A snapshot: the view mutates its own set in place, so a painter that
+  /// kept it could not see a selection-only change in `shouldRepaint`.
   final Set<String> selected;
 
   /// Items whose snapshot lines match Find on page.

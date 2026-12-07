@@ -239,4 +239,45 @@ void main() {
     final title = t.widget<Text>(find.descendant(of: find.byKey(const ValueKey('flow-cell-c-title')), matching: find.byType(Text)).last);
     expect(title.style?.fontWeight, FontWeight.w600);
   });
+
+  group('an unsubmitted edit', () {
+    Future<void> dbl(WidgetTester t, String id) async {
+      final at = t.getCenter(find.byKey(ValueKey('flow-cell-$id-title')));
+      await t.tapAt(at);
+      await t.pump(const Duration(milliseconds: 50));
+      await t.tapAt(at);
+      await t.pump(const Duration(milliseconds: 400));
+    }
+
+    testWidgets('is committed, as one commit, when another cell starts editing', (t) async {
+      await pump(t);
+      await dbl(t, 'a');
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'Designed');
+      final before = box.commits.length;
+      await dbl(t, 'b');
+      expect(itemOf('a').title, 'Designed');
+      expect(box.commits.length, before + 1);
+      expect(t.widget<TextField>(find.byKey(const ValueKey('flow-cell-editor'))).controller!.text, 'Build');
+    });
+
+    testWidgets('is committed when focus leaves the editor', (t) async {
+      await pump(t);
+      await dbl(t, 'a');
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'Designed');
+      await t.tapAt(onTimeline(t, const Offset(40, 400)));
+      await t.pump(const Duration(milliseconds: 400));
+      expect(itemOf('a').title, 'Designed');
+      expect(find.byKey(const ValueKey('flow-cell-editor')), findsNothing);
+    });
+
+    testWidgets('Escape still cancels', (t) async {
+      await pump(t);
+      await dbl(t, 'a');
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'Designed');
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pump();
+      expect(itemOf('a').title, 'Design');
+      expect(box.commits, isEmpty);
+    });
+  });
 }
