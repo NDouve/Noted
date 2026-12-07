@@ -1120,7 +1120,7 @@ final class ClosedAccess {
 
   // One try of a steward tool. Null: look again (the page changed under it).
   Future<ClosedWriteResult?> _stewardOnce(int attempt, String token, String op, Map<String, Object?> args) async {
-    final library = await NotedLibrary.load(dataDir, keepSources: true);
+    final library = await NotedLibrary.load(dataDir);
     final checked = await _stewardCheck(token, op, library);
     if (checked is AiLinkError) return ClosedWriteResult.response(checked);
     final c = checked as _StewardChecked;
@@ -1177,7 +1177,7 @@ final class ClosedAccess {
       if (expired) return _error(AiLinkCode.busy);
       // Every check again, on the files as they are under the hold: the code,
       // its approval, the steward box, reach and the target.
-      final again = await NotedLibrary.load(dataDir, keepSources: true);
+      final again = await NotedLibrary.load(dataDir);
       if (expired) return _error(AiLinkCode.busy);
       final c2 = await _stewardCheck(token, op, again);
       if (c2 is AiLinkError) return c2;
@@ -1194,6 +1194,8 @@ final class ClosedAccess {
         if (beforeReplace != null) await beforeReplace!(attempt);
         final bytes = plan2.build(const []);
         if (bytes is! List<int>) return bytes;
+        final last = await _stewardLastCheck(token, op, args, plan2, null);
+        if (last != null) return last;
         return switch (await writer.createPage(plan2.folder, plan2.newId!, bytes, alive: () => !expired, mayCommit: mayCommit)) {
           PageCreate.done => AiLinkStewardDone(plan2.result),
           PageCreate.taken => attempt == 0 ? null : AiLinkError(AiLinkCode.busy),
@@ -1213,12 +1215,12 @@ final class ClosedAccess {
       if (expired) return _error(AiLinkCode.busy);
       final next = plan2.build(bytes);
       if (next is! List<int>) return next;
-      // The store once more, the last wait before the replace.
-      final last = await _store();
-      final lastApproval = last?.stewardApproval(checked2.code.id);
-      if (lastApproval == null || !lastApproval.isApproved || !lastApproval.grantedClosedWrites) {
-        return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
-      }
+      // The last check before the replace (B2, B3): the steward page, the
+      // store, the target's chain and (for a move) the destination, read once
+      // more; the code, its revocation, approval and the steward box's state
+      // again on them, and reach on the exact bytes about to be replaced.
+      final last = await _stewardLastCheck(token, op, args, plan2, bytes);
+      if (last != null) return last;
       if (beforeReplace != null) await beforeReplace!(attempt);
       return switch (await writer.replacePage(plan2.path, expected: bytes, text: next, alive: () => !expired, mayCommit: mayCommit)) {
         PageReplace.done => AiLinkStewardDone(plan2.result),
@@ -1238,6 +1240,39 @@ final class ClosedAccess {
     if (outcome == null) return null;
     if (outcome is ClosedWriteResult) return outcome;
     return done(outcome as AiLinkResponse);
+  }
+
+  // The steward write's last check, after the target's bytes were read and
+  // spliced: a fresh load (the steward page, every chain, the binders) and the
+  // store, every check of the code and the plan again, the same target, and
+  // the target page still reached by the access its exact [bytes] hold with
+  // the chain as it is now. Null: publish.
+  Future<AiLinkError?> _stewardLastCheck(
+    String token,
+    String op,
+    Map<String, Object?> args,
+    _StewardPlan plan,
+    List<int>? bytes,
+  ) async {
+    final library = await NotedLibrary.load(dataDir);
+    final c = await _stewardCheck(token, op, library);
+    if (c is AiLinkError) return c;
+    final checked = c as _StewardChecked;
+    if (!checked.data.closedWrites) return AiLinkError(AiLinkCode.notWritable, stewardClosedOffText);
+    if (!checked.approval.grantedClosedWrites) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
+    final again = _stewardPlan(library, checked, op, args, newId: plan.newId);
+    if (again is AiLinkError) return again;
+    if ((again as _StewardPlan).path != plan.path) return _error(AiLinkCode.busy);
+    if (bytes == null || !plan.checkReach) return null;
+    final text = _text(bytes);
+    final parsed = text == null ? null : _parse(text);
+    final entry = parsed == null ? null : _inBinder(library, parsed.id, checked.binder);
+    if (parsed == null || entry == null) return _error(AiLinkCode.noBox);
+    final chain = [parsed.meta, ..._chain(library, entry).metas.skip(1)];
+    if (!stewardReaches(effectiveAiAccess(chain, binder: entry.location.binder).value) || library.isAmbiguous(parsed.id)) {
+      return AiLinkError(AiLinkCode.noBox, stewardNotReachableText);
+    }
+    return null;
   }
 
   // The bytes of [text], keeping a leading byte order mark as it was.
@@ -1285,6 +1320,7 @@ final class ClosedAccess {
         path: page.path!,
         result: result,
         newId: id,
+        checkReach: false,
         build: (bytes) {
           final text = _text(bytes);
           final parsed = text == null ? null : _parse(text);
@@ -1384,6 +1420,11 @@ final class ClosedAccess {
         final title = str('title') ?? '';
         final parent = parentId == null ? null : reachable(parentId);
         if (parentId != null && parent == null) return notReachable;
+        // A top-level page inherits the binder's access: never in a Guarded
+        // binder (B6).
+        if (parentId == null && !stewardReaches(effectiveAiAccess(const [], binder: c.page.location.binder).value)) {
+          return notReachable;
+        }
         final folder = (parent ?? c.page).location.path;
         final id = newId ?? _newRev();
         final order = stewardNextOrder([
@@ -1587,7 +1628,15 @@ final class ClosedAccess {
     }
 
     final binder = page.location.binder;
-    final types = boxDataVersions.keys.toSet();
+    // Every type the chains or the binder name, not a fixed list (N3).
+    Set<String> typesOf(List<PageMeta> chain) => {
+      for (final m in chain) ...m.boxTypeChoices.keys,
+      ...?binder?.boxTypeChoices.keys,
+    };
+    final types = <String>{
+      for (final id in [page.id, ...descendants]) ...typesOf(chainOf(id, after: false)),
+      for (final id in [page.id, ...descendants]) ...typesOf(chainOf(id, after: true)),
+    };
     Set<String> off(List<PageMeta> chain) => {
       for (final t in types)
         if (!effectiveBoxTypeAllowed(t, chain, binder: binder).allowed) t,
@@ -1790,7 +1839,13 @@ class _StewardPlan {
     this.folder = '',
     this.create = false,
     this.newId,
+    this.checkReach = true,
   });
+
+  /// Whether the target page must still be reached on the bytes about to be
+  /// published (false for the inbox, reached through the code whatever its
+  /// page's access).
+  final bool checkReach;
 
   final String path;
   final String folder;

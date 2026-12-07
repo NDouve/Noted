@@ -34,12 +34,13 @@ void main() {
   });
   tearDown(() => root.deleteSync(recursive: true));
 
-  NotedToolbox toolbox() => NotedToolbox(
+  NotedToolbox toolbox({Future<void> Function(int attempt)? beforeRead}) => NotedToolbox(
     data,
     session: 's',
     app: 'Test App',
     greetingTimeout: const Duration(milliseconds: 500),
     responseTimeout: const Duration(seconds: 5),
+    beforeClosedRead: beforeRead,
   );
 
   String pagePath(String id) => '$trips/$id.canvas';
@@ -288,5 +289,75 @@ void main() {
     approve();
     final out = await call('add_inbox_entry', {'text': 'one more', 'type': 'finding'});
     expect(out.text, stewardInboxFullText);
+  });
+
+  group('races under the hold (B2, B3)', () {
+    // A change lands after the re-check and the read of the target, before the
+    // publish: the last check must refuse and leave the target as it was.
+    Future<void> raceWrite(String op, Map<String, Object?> args, String target, void Function() change) async {
+      install();
+      approve();
+      final before = File(pagePath(target)).readAsStringSync();
+      var changed = false;
+      final out = await toolbox(beforeRead: (_) async {
+        if (changed) return;
+        changed = true;
+        change();
+      }).steward(op, code: token(_id), args: args);
+      expect(out.isError, isTrue, reason: '$op: ${out.text}');
+      final after = File(pagePath(target)).readAsStringSync();
+      if (target != Ids.binderPage) expect(readPage(after).meta.title, readPage(before).meta.title);
+    }
+
+    void revokeInBox() {
+      final page = readPage(File(pagePath(Ids.binderPage)).readAsStringSync());
+      final b = page.node('stw')! as BoxRecord;
+      final d = StewardBoxData.decode(b.data!.decode()).withRevoked([_id]);
+      File(pagePath(Ids.binderPage)).writeAsStringSync(
+        writePage(page.replaceNode(b.withContent(data: RawJson.encode(d.json), dataVersion: 1, snapshotText: '', newRev: 'rv'))),
+      );
+    }
+
+    void guard(String id) {
+      final page = readPage(File(pagePath(id)).readAsStringSync());
+      File(pagePath(id)).writeAsStringSync(writePage(page.withMeta(page.meta.withAiAccess(AiAccess.guarded))));
+    }
+
+    for (final op in ['rename_page', 'create_box']) {
+      test('$op: a revocation in the steward box lands mid-write', () async {
+        await raceWrite(op, {'page_id': Ids.binderPriv, 'title': 'X', 'content': 'x'}, Ids.binderPriv, revokeInBox);
+      });
+
+      test('$op: the page turns Guarded mid-write', () async {
+        await raceWrite(op, {'page_id': Ids.binderPriv, 'title': 'X', 'content': 'x'}, Ids.binderPriv, () => guard(Ids.binderPriv));
+      });
+    }
+
+    test('move_page: the destination\'s chain changes mid-write so the move would loosen', () async {
+      // Y (no access of its own) sits under the Privileged page; Z is another
+      // Privileged page. Mid-write Z becomes Open, so Y under Z would loosen.
+      final y = PageMeta.create(id: 'd000000000000011', parentId: Ids.binderPriv, title: 'Y', order: 9);
+      final z = NotedPage.create(PageMeta.create(id: 'd000000000000012', title: 'Z', order: 9)).withMeta(
+        PageMeta.create(id: 'd000000000000012', title: 'Z', order: 9).withAiAccess(AiAccess.privileged),
+      );
+      File(pagePath(y.id)).writeAsStringSync(writePage(NotedPage.create(y)));
+      File(pagePath(z.id)).writeAsStringSync(writePage(z));
+      await raceWrite('move_page', {'page_id': y.id, 'parent_id': z.id}, y.id, () {
+        final p = readPage(File(pagePath(z.id)).readAsStringSync());
+        File(pagePath(z.id)).writeAsStringSync(writePage(p.withMeta(p.meta.withAiAccess(AiAccess.open))));
+      });
+      expect(readPage(File(pagePath(y.id)).readAsStringSync()).meta.parentId, Ids.binderPriv);
+    });
+  });
+
+  test('a top-level create_page in a Guarded binder is refused (B6)', () async {
+    install();
+    approve();
+    final b = Binder.parse(File('$trips/$binderFileName').readAsStringSync()).withAiAccess(AiAccess.guarded);
+    File('$trips/$binderFileName').writeAsStringSync(b.write());
+    final pages = Directory(trips).listSync().length;
+    final out = await call('create_page', {'title': 'Top'});
+    expect(out.isError, isTrue);
+    expect(Directory(trips).listSync().length, pages);
   });
 }
