@@ -64,6 +64,16 @@ void suite() {
   });
 
   group('replaceIfUnchanged', () {
+    test('a throwing debugAfterMoveAside puts the target back', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      debugAfterMoveAside = (_) async => throw StateError('hook');
+      addTearDown(() => debugAfterMoveAside = null);
+      await expectLater(replaceIfUnchanged(tmp, p('a.bin'), [1, 2, 3]), throwsStateError);
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+      expect(names().where((n) => n.contains('.cas-')), isEmpty);
+    });
+
     test('equal bytes: replaced, new bytes at the target, no leftovers', () async {
       File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
       final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);

@@ -19,6 +19,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart' show realIoScale;
 
 import 'support/trouble_world.dart' show FailStore, accessDenied, until;
 
@@ -2606,9 +2607,45 @@ void main() {
     // Replay passes until the entries are retired (a landed entry is retired by the pass after the one that published it).
     // A pass skips a page another pass (the folder check, the backoff) holds, so it keeps trying for a while instead
     // of counting passes: on a slow machine that other pass may still be running.
-    Future<void> replayAll(Notebook nb) async {
-      final end = DateTime.now().add(const Duration(seconds: 30));
-      while (entryFiles().isNotEmpty && DateTime.now().isBefore(end)) {
+    // Done only when the replay's pages are idle, no entry is set aside (writing a landed mark renames the `.entry`
+    // away for a moment, so a missing `.entry` alone does not mean retired) and no `.entry` is left, seen twice in a
+    // row. With [retires] false an entry is meant to stay (held), so only idle is waited for. At the deadline it fails
+    // and says what was still going on.
+    Future<void> replayAll(Notebook nb, {bool retires = true}) async {
+      final end = DateTime.now().add(const Duration(seconds: 30) * realIoScale);
+      List<String> pageIds() => [
+        for (final d in [pages, folder])
+          if (d.existsSync())
+            for (final f in d.listSync().whereType<File>())
+              if (f.path.endsWith('.canvas')) f.uri.pathSegments.last.replaceAll('.canvas', ''),
+      ];
+      List<String> asides() => [
+        for (final f in recDir().listSync().whereType<File>())
+          if (f.path.endsWith(asideSuffix) || f.path.endsWith(verifiedSuffix)) f.uri.pathSegments.last,
+      ];
+      String active() {
+        final busy = [
+          for (final id in pageIds())
+            if (nb.isBusy(id)) id,
+        ];
+        return [
+          if (busy.isNotEmpty) 'busy pages $busy',
+          if (nb.inFlightForTest != null) 'in flight: ${nb.inFlightForTest}',
+          if (asides().isNotEmpty) 'entries set aside: ${asides()}',
+        ].join('; ');
+      }
+
+      var quiet = 0;
+      while (true) {
+        if (active().isEmpty && (!retires || entryFiles().isEmpty)) {
+          if (++quiet >= 2) return;
+        } else {
+          quiet = 0;
+        }
+        if (!DateTime.now().isBefore(end)) {
+          final left = [for (final f in entryFiles()) f.uri.pathSegments.last];
+          fail('replay did not finish in time: entries $left; ${active().isEmpty ? 'idle' : active()}');
+        }
         await nb.recoverNowForTest();
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
@@ -3130,6 +3167,58 @@ void main() {
       expect(box.conflicts.single.node!.text, contains('new'));
     });
 
+    // Run 2026-12-07-01, task 1 (Codex R-1): writing the landed mark sets the entry aside, so for a moment no `.entry`
+    // exists while the replay is still running. The helper must not take that for "retired".
+    test('17b. replayAll waits while the landed mark is being written (no .entry exists, the page is busy)', () async {
+      final t = await kept();
+      var restored = false;
+      t.nb.syncHook = (point, path) async {
+        if (point == 'recover-published' && !restored) {
+          restored = true;
+          File(path).writeAsBytesSync(t.bytes);
+        }
+      };
+      final gate = Completer<void>();
+      final reached = Completer<String>();
+      addTearDown(() {
+        debugAfterMoveAside = null;
+        if (!gate.isCompleted) gate.complete();
+      });
+      debugAfterMoveAside = (target) async {
+        if (!target.endsWith('.entry') || reached.isCompleted) return;
+        reached.complete(target);
+        await gate.future;
+      };
+      await folderBack(t.nb, t.file, t.bytes);
+      final entry = await reached.future.timeout(const Duration(seconds: 30 * 4));
+
+      // The producer is blocked inside the mark's replacement.
+      expect(entryFiles(), isEmpty, reason: 'the entry is set aside');
+      expect(
+        recDir().listSync().whereType<File>().where((f) => f.path.endsWith(asideSuffix) || f.path.endsWith(verifiedSuffix)),
+        isNotEmpty,
+        reason: 'its bytes are under the aside name',
+      );
+      expect(t.nb.isBusy(t.a), isTrue);
+      expect(restored, isFalse);
+      expect(entry, endsWith('.entry'));
+      expect(textIn(t.file.readAsBytesSync()), 'new', reason: 'the AI write is already on the page');
+
+      var returned = false;
+      final waiting = replayAll(t.nb).then((_) => returned = true);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(returned, isFalse, reason: 'replayAll took the missing .entry for done while the producer is blocked');
+
+      gate.complete();
+      await waiting;
+      expect(restored, isTrue, reason: 'the recover-published hook ran');
+      expect(entryFiles(), isEmpty, reason: 'the entry is retired');
+      expect(t.nb.heldAiWrites, isEmpty);
+      final box = readPage(t.file.readAsStringSync()).node('ba')! as BoxRecord;
+      expect(box.conflicts, hasLength(1), reason: 'the landed version is kept as a conflict');
+      expect(box.conflicts.single.node!.text, contains('new'));
+    });
+
     test('12. a partial pass or the replay of another page keeps the held state', () async {
       final t = await kept();
       final theirs = utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba')));
@@ -3422,7 +3511,7 @@ void main() {
       };
       await folderBack(t.nb, t.file, t.bytes);
 
-      await replayAll(t.nb);
+      await replayAll(t.nb, retires: false);
       await until(() => t.nb.heldAiWrites.isNotEmpty, what: 'the hold');
 
       expect(gone, isTrue);

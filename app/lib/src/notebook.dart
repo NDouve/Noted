@@ -14668,15 +14668,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   /// Test seam: runs the re-check of every consumed conflict copy now, as if
-  /// it were due, and nothing else (no other entry is replayed).
+  /// it were due, and nothing else (no other entry is replayed). Only the marks
+  /// of [only] (generations) when given. Returns the generations it skipped
+  /// because their page was busy when its turn came; the caller repeats those.
   @visibleForTesting
-  Future<void> recheckConsumedCopiesForTest() async {
+  Future<List<String>> recheckConsumedCopiesForTest({Set<String>? only}) async {
+    final skipped = <String>[];
     final rec = _recovery;
-    if (rec == null) return;
+    if (rec == null) return skipped;
     for (final m in [..._consumedCopies.values]) {
+      if (only != null && !only.contains(m.gen)) continue;
       final e = rec.indexEntries.where((x) => x.gen == m.gen).firstOrNull;
       final loc = e == null ? null : _locOfFolder(e.folder);
-      if (e == null || loc == null || _isBusy(m.pageId)) continue;
+      if (e == null || loc == null) continue;
+      if (_isBusy(m.pageId)) {
+        skipped.add(m.gen);
+        continue;
+      }
       m.decideNow = true;
       _busy[m.pageId] = _busyReplaying;
       try {
@@ -14685,6 +14693,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _free(m.pageId, _busyReplaying);
       }
     }
+    return skipped;
   }
 
   // Arms [m]'s one-shot timer ([copyRetireAfter] unless [after] is given). Not
