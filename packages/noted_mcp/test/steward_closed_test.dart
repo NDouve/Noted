@@ -282,6 +282,84 @@ void main() {
     expect(File(pagePath(Ids.binderPage)).readAsStringSync(), before);
   });
 
+  test('two inboxes in one binder: steward_info answers without picking one, the other tools refuse', () async {
+    install();
+    approve();
+    final page = readPage(File(pagePath(Ids.binderPage)).readAsStringSync());
+    final copy = BoxRecord.create(
+      id: 'inb2',
+      typeId: stewardInboxTypeId,
+      dataVersion: 1,
+      bounds: const Bounds(640, 200, 300, 100),
+      data: RawJson.encode(StewardInboxData.empty().json),
+      snapshotText: '',
+      rev: 'r-inb2',
+    );
+    File(pagePath(Ids.binderPage)).writeAsStringSync(writePage(page.insertNode(copy)));
+    final info = await call('steward_info');
+    expect(info.isError, isFalse, reason: info.text);
+    final j = json(info);
+    expect(j['inbox'], isNull, reason: 'no arbitrary pick');
+    expect(j['problem'], stewardTwoBoxesText);
+    // The read the running app grants goes through the same check.
+    final granted = await ClosedAccess(data).stewardReadGranted(token(_id), 'steward_info', const {});
+    expect(granted, isA<AiLinkStewardDone>(), reason: '$granted');
+    expect((granted as AiLinkStewardDone).result['inbox'], isNull);
+    expect((await call('read_inbox')).text, stewardTwoBoxesText);
+    expect((await call('add_inbox_entry', {'text': 'x', 'type': 'finding'})).text, stewardTwoBoxesText);
+  });
+
+  Map<String, Object?> entry(String id, String status, {int size = 0, String text = 'x'}) => {
+    'id': id,
+    'text': size > 0 ? 'x' * size : text,
+    'type': 'finding',
+    'status': status,
+    'by': {'kind': 'steward', 'code': _id},
+  };
+
+  StewardInboxData inboxNow() {
+    final page = readPage(File(pagePath(Ids.binderPage)).readAsStringSync());
+    return StewardInboxData.decode((page.node('inb')! as BoxRecord).data!.decode());
+  }
+
+  test('the cap counts open entries only: filed and dismissed entries keep their history and free no space', () async {
+    install(entries: [
+      entry('done1', 'dismissed', size: stewardInboxMaxBytes ~/ 2),
+      entry('done2', 'filed', size: stewardInboxMaxBytes ~/ 2),
+      entry('done3', 'dismissed', size: stewardInboxMaxBytes ~/ 2),
+    ]);
+    approve();
+    final out = await call('add_inbox_entry', {'text': 'one more', 'type': 'finding'});
+    expect(out.isError, isFalse, reason: out.text);
+    expect(inboxNow().entries, hasLength(4), reason: 'the history is kept');
+  });
+
+  test('dismissing the open entries frees the inbox for a new one', () async {
+    install(entries: [entry('big', 'open', size: stewardInboxMaxBytes - 1000)]);
+    approve();
+    final refused = await call('add_inbox_entry', {'text': 'y' * 2000, 'type': 'finding'});
+    expect(refused.text, stewardInboxFullText);
+    final dismissed = await call('update_inbox_entry', {'entry_id': 'big', 'status': 'dismissed'});
+    expect(dismissed.isError, isFalse, reason: dismissed.text);
+    final added = await call('add_inbox_entry', {'text': 'y' * 2000, 'type': 'finding'});
+    expect(added.isError, isFalse, reason: added.text);
+    expect(inboxNow().entries.map((e) => e.status), ['dismissed', 'open']);
+  });
+
+  test('a merged inbox over the cap still takes status updates', () async {
+    install(entries: [
+      entry('a', 'open', size: stewardInboxMaxBytes - 100),
+      entry('b', 'open', size: stewardInboxMaxBytes - 100),
+    ]);
+    approve();
+    expect((await call('add_inbox_entry', {'text': 'z', 'type': 'finding'})).text, stewardInboxFullText);
+    final first = await call('update_inbox_entry', {'entry_id': 'a', 'status': 'dismissed'});
+    expect(first.isError, isFalse, reason: first.text);
+    final second = await call('update_inbox_entry', {'entry_id': 'b', 'status': 'dismissed'});
+    expect(second.isError, isFalse, reason: second.text);
+    expect((await call('add_inbox_entry', {'text': 'z', 'type': 'finding'})).isError, isFalse);
+  });
+
   test('a full inbox refuses a new entry', () async {
     install(entries: [
       {'id': 'big', 'text': 'x' * (stewardInboxMaxBytes + 10), 'type': 'finding', 'status': 'open', 'by': {'kind': 'steward', 'code': _id}},

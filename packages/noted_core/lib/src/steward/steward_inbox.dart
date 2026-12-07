@@ -18,7 +18,7 @@ import 'steward_rules.dart';
 /// The data version of the inbox box this build reads and writes.
 const int stewardInboxVersion = 1;
 
-/// The most an inbox record may hold, encoded (N13).
+/// The most the open entries of an inbox may hold, encoded (N13).
 const int stewardInboxMaxBytes = 2 * 1024 * 1024;
 
 /// The longest text of one entry.
@@ -165,8 +165,14 @@ final class StewardInboxData {
     return StewardInboxData({...json, 'entries': list});
   }
 
-  /// The encoded size, for the cap ([stewardInboxMaxBytes]).
+  /// The encoded size of the whole inbox.
   int get encodedBytes => utf8.encode(jsonEncode(json)).length;
+
+  /// The encoded size of the open entries: the steward's backlog, which the
+  /// cap ([stewardInboxMaxBytes]) limits when an entry is added. Filed and
+  /// dismissed entries keep their history and don't count (a known limit: that
+  /// history grows without bound). A status change is never refused for size.
+  int get openBytes => utf8.encode(jsonEncode([for (final e in entries) if (e.status == 'open') e.json])).length;
 }
 
 /// Merges three versions of an inbox (N2), the same on every machine:

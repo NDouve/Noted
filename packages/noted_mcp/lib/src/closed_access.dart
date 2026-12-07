@@ -1097,7 +1097,11 @@ final class ClosedAccess {
       }
     }
     final inboxes = _binderBoxes(library, binderId, stewardInboxTypeId);
-    final inbox = inboxes.isEmpty ? null : inboxes.single;
+    // Two inboxes (two computers inserted before syncing) pick none: only
+    // steward_info gets this far, and it says so.
+    // Two inboxes (two computers inserted before syncing) pick none: only
+    // steward_info gets this far with them, and it says so.
+    final inbox = inboxes.length == 1 ? inboxes.single : null;
     return _StewardChecked(
       code: hit.code,
       ai: ai,
@@ -1108,6 +1112,7 @@ final class ClosedAccess {
       binder: binderId,
       inboxPage: inbox?.page,
       inbox: inbox?.box,
+      twoBoxes: two,
       view: view,
     );
   }
@@ -1321,7 +1326,12 @@ final class ClosedAccess {
     final at = device == null ? null : _clock().millisecondsSinceEpoch;
 
     // The inbox record with [change] applied, as a plan.
-    Object inboxPlan(Object? Function(StewardInboxData inbox) change, Map<String, Object?> result, {String? id}) {
+    Object inboxPlan(
+      Object? Function(StewardInboxData inbox) change,
+      Map<String, Object?> result, {
+      String? id,
+      bool adds = false,
+    }) {
       final inbox = _inboxOf(c);
       if (inbox is AiLinkError) return inbox;
       final page = c.inboxPage!;
@@ -1342,7 +1352,8 @@ final class ClosedAccess {
           if (json == null) return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
           final now = change(StewardInboxData.decode(json));
           if (now is! StewardInboxData) return now ?? _error(AiLinkCode.notWritable);
-          if (now.encodedBytes > stewardInboxMaxBytes) return AiLinkError(AiLinkCode.notWritable, stewardInboxFullText);
+          // Only an added entry is held to the cap; a status change never is.
+          if (adds && now.openBytes > stewardInboxMaxBytes) return AiLinkError(AiLinkCode.notWritable, stewardInboxFullText);
           final out = spliceBoxContent(
             text,
             box.id,
@@ -1387,7 +1398,7 @@ final class ClosedAccess {
           source: source,
           created: _clock(),
         );
-        return inboxPlan((inbox) => inbox.withEntry(entry), {'entry': id}, id: id);
+        return inboxPlan((inbox) => inbox.withEntry(entry), {'entry': id}, id: id, adds: true);
       case 'update_inbox_entry':
         final id = str('entry_id');
         final status = str('status');
@@ -1742,6 +1753,7 @@ final class ClosedAccess {
           'closedWrites': c.data.closedWrites,
           'stewardBox': c.box.id,
           'inbox': c.inbox?.id,
+          if (c.twoBoxes) 'problem': stewardTwoBoxesText,
           'boxes': own,
         });
     }
@@ -1829,6 +1841,7 @@ class _StewardChecked {
     required this.binder,
     required this.inboxPage,
     required this.inbox,
+    required this.twoBoxes,
     required this.view,
   });
 
@@ -1841,6 +1854,9 @@ class _StewardChecked {
   final String binder;
   final LibraryPage? inboxPage;
   final BoxRecord? inbox;
+
+  /// The binder has two steward boxes or two inboxes (only steward_info answers).
+  final bool twoBoxes;
   final AiAccessView view;
 }
 

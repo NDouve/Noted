@@ -12232,7 +12232,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             if (live == null || live.data is! StewardInboxData) return AiLinkCode.notWritable;
             final next = change(live.data! as StewardInboxData);
             if (next == null) return AiLinkCode.noBox;
-            if (next.encodedBytes > stewardInboxMaxBytes) return AiLinkCode.notWritable;
+            // Only an added entry is held to the cap; a status change never is.
+            if (op != 'update_inbox_entry' && next.openBytes > stewardInboxMaxBytes) return AiLinkCode.notWritable;
             return c.replaceBoxData({inboxBox: next}) == 0 ? AiLinkCode.notWritable : null;
           },
           closed: (p) {
@@ -12240,7 +12241,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             if (live == null || live.data is! StewardInboxData) return refused = AiLinkCode.notWritable;
             final next = change(live.data! as StewardInboxData);
             if (next == null) return refused = AiLinkCode.noBox;
-            if (next.encodedBytes > stewardInboxMaxBytes) return refused = AiLinkCode.notWritable;
+            if (op != 'update_inbox_entry' && next.openBytes > stewardInboxMaxBytes) return refused = AiLinkCode.notWritable;
             return p.replaceNode(commitBox(live.box, live.codec, next, device: deviceName, at: now));
           },
         );
@@ -12698,7 +12699,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       'created': DateTime.now().toUtc().toIso8601String(),
       'status': 'open',
     });
-    if (next.encodedBytes > stewardInboxMaxBytes) throw const NotebookException(stewardInboxFullText);
+    if (next.openBytes > stewardInboxMaxBytes) throw const NotebookException(stewardInboxFullText);
     if (c.replaceBoxData({boxId: next}) == 0) throw const NotebookException("This inbox can't be changed here.");
     await flush();
   }
