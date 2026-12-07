@@ -47,7 +47,7 @@ Map<String, Object?>? _rulesMerge(Map<String, Object?> b, Map<String, Object?> m
 void main() {
   group('the steward box', () {
     test('a revocation from either side wins; closed writes false when both changed it', () {
-      final base = StewardBoxData.create().withCode(_code(_a)).withClosedWrites(false);
+      final base = StewardBoxData.empty().withCode(_code(_a)).withClosedWrites(false);
       final mine = base.withRevoked([_a]).withClosedWrites(true);
       final theirs = base.withCode(_code(_b)).withClosedWrites(true);
       final m = mergeStewardBox(base, mine, theirs, _rulesMerge)!;
@@ -59,7 +59,7 @@ void main() {
     });
 
     test('rules both changed are a conflict, and the steward is then refused', () {
-      final base = StewardBoxData.create();
+      final base = StewardBoxData.empty();
       final mine = base.withRules({'document': {'type': 'page', 'children': [_para('a')]}});
       final theirs = base.withRules({'document': {'type': 'page', 'children': [_para('b')]}});
       expect(mergeStewardBox(base, mine, theirs, _rulesMerge), isNull);
@@ -78,7 +78,7 @@ void main() {
     });
 
     test('a copy keeps tombstones and no codes', () {
-      final copy = StewardBoxData.create().withCode(_code(_a)).withRevoked([_b]).withClosedWrites(true).forCopy();
+      final copy = StewardBoxData.empty().withCode(_code(_a)).withRevoked([_b]).withClosedWrites(true).forCopy();
       expect(copy.codes, isEmpty);
       expect(copy.revoked, {_b});
       expect(copy.closedWrites, isFalse);
@@ -99,7 +99,7 @@ void main() {
     );
 
     test('status precedence: filed beats dismissed beats open', () {
-      final base = StewardInboxData.create().withEntry(entry('e1', 'x'));
+      final base = StewardInboxData.empty().withEntry(entry('e1', 'x'));
       final mine = base.withStatus('e1', 'dismissed');
       final theirs = base.withStatus('e1', 'filed', filed: (page: 'p', box: null));
       final m = mergeStewardInbox(base, mine, theirs);
@@ -109,7 +109,7 @@ void main() {
     });
 
     test('a text both sides changed is split, with the same ids on both machines', () {
-      final base = StewardInboxData.create().withEntry(entry('e1', 'x'));
+      final base = StewardInboxData.empty().withEntry(entry('e1', 'x'));
       final mine = base.withEntry(entry('e1', 'mine'));
       final theirs = base.withEntry(entry('e1', 'theirs'));
       final one = mergeStewardInbox(base, mine, theirs);
@@ -121,13 +121,13 @@ void main() {
     });
 
     test('entries are unioned by id and never deleted by a merge', () {
-      final base = StewardInboxData.create();
+      final base = StewardInboxData.empty();
       final m = mergeStewardInbox(base, base.withEntry(entry('e1', 'a')), base.withEntry(entry('e2', 'b')));
       expect(m.entries.map((e) => e.id).toSet(), {'e1', 'e2'});
     });
 
     test('a steward sees only its own entries and those addressed to it (B9)', () {
-      final d = StewardInboxData.create()
+      final d = StewardInboxData.empty()
           .withEntry(entry('e1', 'a'))
           .withEntry(entry('e2', 'b', code: _b))
           .withEntry({'id': 'e3', 'text': 'for b', 'by': {'kind': 'user', 'device': 'pc'}, 'to': _b, 'status': 'open'});
@@ -136,7 +136,7 @@ void main() {
     });
 
     test('status never moves back', () {
-      final d = StewardInboxData.create().withEntry(entry('e1', 'a')).withStatus('e1', 'filed', filed: (page: 'p', box: 'b'));
+      final d = StewardInboxData.empty().withEntry(entry('e1', 'a')).withStatus('e1', 'filed', filed: (page: 'p', box: 'b'));
       expect(d.withStatus('e1', 'dismissed').entry('e1')!.status, 'filed');
     });
   });

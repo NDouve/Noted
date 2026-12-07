@@ -108,7 +108,7 @@ int _rank(Object? status) => switch (status) {
 final class StewardInboxData {
   const StewardInboxData(this.json);
 
-  factory StewardInboxData.create() => const StewardInboxData({'entries': <Object?>[]});
+  factory StewardInboxData.empty() => const StewardInboxData({'entries': <Object?>[]});
 
   /// Reads stored data; throws a [FormatException] if it isn't an object
   /// with an entries list.

@@ -147,7 +147,7 @@ final class StewardBoxData {
   const StewardBoxData(this.json);
 
   /// A new steward box: empty rules, no codes, closed writes off (0239).
-  factory StewardBoxData.create() => const StewardBoxData({
+  factory StewardBoxData.empty() => const StewardBoxData({
     'rules': {
       'document': {
         'type': 'page',

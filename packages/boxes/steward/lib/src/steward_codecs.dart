@@ -28,7 +28,7 @@ final class StewardBoxCodec extends BoxCodec<StewardBoxData> {
   BoxSizing get sizing => BoxSizing.growsWithContent;
 
   @override
-  StewardBoxData create() => StewardBoxData.create();
+  StewardBoxData create() => StewardBoxData.empty();
 
   @override
   StewardBoxData decode(Object? json, int storedVersion) => StewardBoxData.decode(json);
@@ -106,7 +106,7 @@ final class StewardInboxCodec extends BoxCodec<StewardInboxData> {
   BoxSizing get sizing => BoxSizing.fixed;
 
   @override
-  StewardInboxData create() => StewardInboxData.create();
+  StewardInboxData create() => StewardInboxData.empty();
 
   @override
   StewardInboxData decode(Object? json, int storedVersion) => StewardInboxData.decode(json);

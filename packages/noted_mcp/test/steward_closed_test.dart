@@ -55,7 +55,7 @@ void main() {
 
   // The steward box and the inbox on the binder's Open page.
   void install({bool closedWrites = true, List<String> revoked = const [], List<Map<String, Object?>>? codes, int version = 1, List<Map<String, Object?>> entries = const []}) {
-    var data0 = StewardBoxData.create().withClosedWrites(closedWrites).withRevoked(revoked);
+    var data0 = StewardBoxData.empty().withClosedWrites(closedWrites).withRevoked(revoked);
     for (final c in codes ?? [code(_id)]) {
       data0 = data0.withCode(c);
     }
@@ -68,7 +68,7 @@ void main() {
       snapshotText: '',
       rev: 'r-stw',
     );
-    var inbox = StewardInboxData.create();
+    var inbox = StewardInboxData.empty();
     for (final e in entries) {
       inbox = inbox.withEntry(e);
     }
@@ -239,7 +239,7 @@ void main() {
       typeId: stewardBoxTypeId,
       dataVersion: 1,
       bounds: const Bounds(0, 400, 10, 10),
-      data: RawJson.encode(StewardBoxData.create().json),
+      data: RawJson.encode(StewardBoxData.empty().json),
       snapshotText: '',
       rev: 'r',
     );
