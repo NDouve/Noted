@@ -460,7 +460,7 @@ Future<T> _busyRetry<T>(Future<T> Function() op) async {
 /// The sleep blocks this isolate, so it covers only holders outside it (a real
 /// sync client); a read by the notebook itself cannot finish meanwhile.
 T _busySync<T>(T Function() op) {
-  final end = DateTime.now().add(const Duration(seconds: 10));
+  final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
   while (true) {
     try {
       return op();
@@ -2269,9 +2269,14 @@ class _Run {
   /// some earlier step's check spawned and nothing awaited): the pass does not
   /// decide the copy's mark, so the re-check never ran, and the step went on
   /// as if it had (run 2026-12-06-02, seed 35 `conflict:revertedSameRev`: the
-  /// put-back box never recorded the copy's version). The wait is for the
-  /// pages' own busy marks, so a later pass starting between this check and
-  /// the call is not possible (no await between them).
+  /// put-back box never recorded the copy's version).
+  ///
+  /// Waiting before the call is not enough: the wait resumes in a later
+  /// microtask, and the seam awaits one replay per mark, so another mark's page
+  /// can become busy meanwhile and be skipped. So the call is repeated, after a
+  /// new wait, while a page of a mark is busy when it returns (a page that was
+  /// skipped and freed again within the call is not seen; no accessor shows a
+  /// mark left undecided). [rechecksWaited] counts the calls that had to wait.
   Future<void> _recheckConsumed() async {
     bool held() {
       final rec = nb.recoveryStoreForTest;
@@ -2282,14 +2287,22 @@ class _Run {
       return false;
     }
 
-    await _until(() => !held(), 'the pages of merged copies to be free for their re-check');
-    await nb.recheckConsumedCopiesForTest();
+    String busyPages() => '${[for (final e in nb.recoveryStoreForTest?.indexEntries ?? const <RecoveryEntry>[]) if (nb.consumedCopiesForTest.containsKey(e.gen) && nb.isBusy(e.pageId)) _short(e.pageId)]}; in flight: ${nb.inFlightForTest ?? 'nothing'}';
+    for (var round = 0; round < 5; round++) {
+      if (held()) rechecksWaited++;
+      await _until(() => !held(), () => 'the pages of merged copies to be free for their re-check (busy: ${busyPages()})');
+      await nb.recheckConsumedCopiesForTest();
+      if (!held()) return;
+    }
   }
+
+  /// How many [_recheckConsumed] rounds found a page of a merged copy busy and waited.
+  int rechecksWaited = 0;
 
   /// Waits until [done]; [what] is the text of what it waits for, or a function
   /// that makes it when the wait fails (to say what the state was then).
   Future<void> _until(bool Function() done, Object what) async {
-    final end = DateTime.now().add(const Duration(seconds: 10));
+    final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
     while (!done()) {
       if (DateTime.now().isAfter(end)) {
         final left = nb.recoveryStoreForTest?.indexEntries.map((e) => '${_short(e.pageId)}@${_xName(e.folder)}').toList();
@@ -8082,7 +8095,7 @@ void main() {
     // in about 20 runs): a background replay pass holds the page when the
     // step's re-check runs, and `recheckConsumedCopiesForTest` skips a busy
     // page, so the put-back box never recorded the copy's version. The page is
-    // held here at that point, and freed a little later.
+    // held here at that point, and freed once the re-check is seen waiting.
     test('conflict:revertedSameRev with the page busy at the re-check: the re-check waits', () async {
       final run = _Run(916);
       try {
@@ -8098,10 +8111,21 @@ void main() {
         final path = '${run.dirs[m.loc]!.path}${run.sep}$id-DESKTOP-1.canvas';
         File(path).writeAsStringSync(writePage(disk.insertNode(z)));
         m.boxes[z.id] = _val(z);
+        // The page is freed by the harness's own wait: once the re-check has
+        // counted itself waiting (no clock decides the order). Without the wait
+        // it never does, the poll gives up, and the conflict is not recorded.
         await run._copyReverted(id, path, disk, z, restart: false, sameRev: true, beforeRecheck: () {
           run.nb.setBusyForTest(id, true);
-          Timer(const Duration(milliseconds: 200), () => run.nb.setBusyForTest(id, false));
+          unawaited(() async {
+            final end = DateTime.now().add(const Duration(seconds: 5) * realIoScale);
+            while (run.rechecksWaited == 0 && DateTime.now().isBefore(end)) {
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+            }
+            run.nb.setBusyForTest(id, false);
+          }());
         });
+        expect(run.rechecksWaited, greaterThan(0), reason: 'the re-check found the page busy and waited');
+        expect((run._disk(id).node(z.id)! as BoxRecord).isConflicted, isTrue, reason: 'the copy\'s version is recorded before any settling');
         await run._settle();
         await run.verify('after the step');
       } finally {
