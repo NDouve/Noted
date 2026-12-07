@@ -19,6 +19,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessPaths, debugMarkDataless, debugUnmarkDataless;
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart' show realIoScale;
 
 import 'support/trouble_world.dart' show FailStore, accessDenied, until;
 
@@ -2606,9 +2607,47 @@ void main() {
     // Replay passes until the entries are retired (a landed entry is retired by the pass after the one that published it).
     // A pass skips a page another pass (the folder check, the backoff) holds, so it keeps trying for a while instead
     // of counting passes: on a slow machine that other pass may still be running.
-    Future<void> replayAll(Notebook nb) async {
-      final end = DateTime.now().add(const Duration(seconds: 30));
-      while (entryFiles().isNotEmpty && DateTime.now().isBefore(end)) {
+    //
+    // Done only when the replay's pages are idle, no entry is set aside (writing a landed mark renames the `.entry`
+    // away for a moment, so a missing `.entry` alone does not mean retired) and no `.entry` is left, seen twice in a
+    // row. At the deadline it fails and says what was still going on, unless [retires] is false (an entry is meant to
+    // stay, held).
+    Future<void> replayAll(Notebook nb, {bool retires = true}) async {
+      final end = DateTime.now().add(const Duration(seconds: 30) * realIoScale);
+      List<String> pageIds() => [
+        for (final d in [pages, folder])
+          if (d.existsSync())
+            for (final f in d.listSync().whereType<File>())
+              if (f.path.endsWith('.canvas')) f.uri.pathSegments.last.replaceAll('.canvas', ''),
+      ];
+      List<String> asides() => [
+        for (final f in recDir().listSync().whereType<File>())
+          if (f.path.endsWith(asideSuffix) || f.path.endsWith(verifiedSuffix)) f.uri.pathSegments.last,
+      ];
+      String active() {
+        final busy = [
+          for (final id in pageIds())
+            if (nb.isBusy(id)) id,
+        ];
+        return [
+          if (busy.isNotEmpty) 'busy pages $busy',
+          if (nb.inFlightForTest != null) 'in flight: ${nb.inFlightForTest}',
+          if (asides().isNotEmpty) 'entries set aside: ${asides()}',
+        ].join('; ');
+      }
+
+      var quiet = 0;
+      while (true) {
+        if (active().isEmpty && entryFiles().isEmpty) {
+          if (++quiet >= 2) return;
+        } else {
+          quiet = 0;
+        }
+        if (!DateTime.now().isBefore(end)) {
+          if (!retires) return;
+          final left = [for (final f in entryFiles()) f.uri.pathSegments.last];
+          fail('replay did not finish in time: entries $left; ${active().isEmpty ? 'idle' : active()}');
+        }
         await nb.recoverNowForTest();
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
