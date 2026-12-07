@@ -1286,7 +1286,7 @@ class _Run {
   /// bytes are in the source or in the page folder after every landing; the next
   /// landing sets the damaged copy aside and puts the good one in its place.
   /// Null (not run) when the landing didn't get as far as the hook.
-  Future<String?> _keptReplaceTarget(String id, {bool extraPass = false}) async {
+  Future<String?> _keptReplaceTarget(String id, {bool extraPass = false, String? alsoKept}) async {
     _giveAssets(id);
     final m = model[id]!;
     final assets = Directory(_assetsPath(id));
@@ -1308,15 +1308,30 @@ class _Run {
     // is still there when the next landing sets the damaged target aside (the
     // first thing it does with it, before it repairs it). No pass of the
     // notebook's own can take that look from the probe.
+    // [alsoKept]: another page's kept folder (a good file of its own) that is
+    // landed in the same passes, and whose landing the fault must not touch.
+    Directory? otherKept;
+    if (alsoKept != null) {
+      final bytes = List<int>.generate(24, (i) => 200 - i);
+      otherKept = Directory('${rec.path}$sep${assetsFolderName(alsoKept)}')..createSync(recursive: true);
+      File('${otherKept.path}$sep${attachmentFileName(contentHash(bytes), 'bin')}').writeAsBytesSync(bytes);
+    }
     var fired = false;
+    final hookFolders = <String>[]; // every folder the hook was called for
+    final wroteFor = <String>[]; // the folders it wrote for
+    var setAsides = 0; // every set-aside of this page's copy
     final atSetAside = <({bool sourceThere, bool targetDamaged})>[];
     nb.keptLandedHook = (folder) async {
+      hookFolders.add(folder.split(RegExp(r'[\\/]')).last);
       if (fired || !isOurs(folder)) return;
       fired = true;
+      wroteFor.add(folder.split(RegExp(r'[\\/]')).last);
       target.writeAsBytesSync(damaged);
     };
     attachmentBeforeSetAsideHook = (aside) {
-      if (!fired || atSetAside.isNotEmpty || !isOurs(aside)) return;
+      if (!fired || !isOurs(aside)) return;
+      setAsides++;
+      if (atSetAside.isNotEmpty) return;
       atSetAside.add((
         sourceThere: source.existsSync() && contentHash(source.readAsBytesSync()) == contentHash(_goodBytes),
         targetDamaged: target.existsSync() && contentHash(target.readAsBytesSync()) == contentHash(damaged),
@@ -1331,6 +1346,8 @@ class _Run {
       if (fired) {
         // Until the kept file has gone or the passes are used up.
         for (var pass = 0; pass < 3 && source.existsSync(); pass++) {
+          // A landing skips a busy page: the pass must find it free.
+          await _until(() => !nb.isBusy(id), 'the page ${_short(id)} to be free for the next landing');
           await nb.recoverNowForTest();
         }
       }
@@ -1346,7 +1363,10 @@ class _Run {
 
     if (fired) {
       expectHeld('after the landing that was rewritten');
-      expect(atSetAside, hasLength(1), reason: 'the next landing set the damaged copy aside once');
+      expect(wroteFor, [keptName], reason: 'the fault wrote once, for this page\'s kept folder only (hook calls: $hookFolders)');
+      if (alsoKept != null) expect(hookFolders, contains(assetsFolderName(alsoKept)), reason: 'the other kept folder was landed too');
+      expect(setAsides, 1, reason: 'the damaged copy was set aside once');
+      expect(atSetAside, hasLength(1), reason: 'the first set-aside was observed');
       expect(atSetAside.single.targetDamaged, isTrue, reason: 'the damaged copy was still there');
       expect(atSetAside.single.sourceThere, isTrue, reason: 'the kept file stayed while its copy was damaged');
       expectHeld('after the next landing');
@@ -1361,6 +1381,11 @@ class _Run {
     // Back to what the model holds: nothing is left of the step.
     if (assets.existsSync()) await _busyRetry(() async => assets.deleteSync(recursive: true));
     if (kept.existsSync()) await _busyRetry(() async => kept.deleteSync(recursive: true));
+    if (alsoKept != null) {
+      final other = Directory(_assetsPath(alsoKept));
+      if (other.existsSync()) await _busyRetry(() async => other.deleteSync(recursive: true));
+      if (otherKept!.existsSync()) await _busyRetry(() async => otherKept!.deleteSync(recursive: true));
+    }
     m.assetText = null;
     return fired ? 'kept:replaceTarget' : null;
   }
@@ -8240,8 +8265,11 @@ void main() {
       final run = _Run(918);
       try {
         await run.start();
-        final id = run.model.keys.first;
-        expect(await run._keptReplaceTarget(id, extraPass: true), 'kept:replaceTarget');
+        // Another page's kept folder is listed ahead of this one's (ids sort the
+        // way the folder is listed); the fault must leave it alone.
+        final ids = run.model.keys.toList()..sort();
+        final id = ids.last;
+        expect(await run._keptReplaceTarget(id, extraPass: true, alsoKept: ids.first), 'kept:replaceTarget');
         await run._settle();
         await run.verify('after the step');
       } finally {
