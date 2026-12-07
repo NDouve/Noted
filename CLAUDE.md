@@ -84,7 +84,7 @@ When the maintainer says **curate**, update `docs/decisions.md` and nothing else
 - export: per box in the formats its module lists, and several boxes together through a print-preview layout
 - sharing and opening a binder as a plain `.zip` of its folder
 - the browser version (a static web build, no server)
-- the flow box (`noted.flow`): one model of items, statuses and links, shown as Timeline, Flowchart, Org chart and Roadmap, and written by the steward, with CSV and JSON import and PNG, CSV, JSON and text export (built on its own branch; merged after the steward and encrypted boxes, 0240)
+- the flow box (`noted.flow`): one model of items, statuses and links, shown as Timeline, Flowchart, Org chart and Roadmap, and written by the steward, with CSV and JSON import and PNG, CSV, JSON and text export (built on its own branch; merged after the steward and encrypted boxes, 0240, 0245)
 
 **Out of scope until the maintainer starts the next phase:**
 - binder passwords and binder encryption
