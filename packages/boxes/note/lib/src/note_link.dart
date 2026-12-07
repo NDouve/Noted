@@ -514,6 +514,10 @@ class _LinkDialogState extends State<_LinkDialog> {
       controller: _controller,
       autofocus: true,
       keyboardType: TextInputType.url,
+      // In an encrypted box the keyboard learns and suggests nothing from it.
+      enableIMEPersonalizedLearning: !secure,
+      enableSuggestions: !secure,
+      autocorrect: !secure,
       decoration: const InputDecoration(labelText: 'Address', hintText: 'https://example.com'),
       onSubmitted: (_) => _save(),
       contextMenuBuilder: secure

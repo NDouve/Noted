@@ -193,6 +193,11 @@ class _MathDialogState extends State<_MathDialog> {
               autofocus: true,
               minLines: 1,
               maxLines: widget.block ? 5 : 2,
+              // In an encrypted box the keyboard learns and suggests nothing
+              // from it.
+              enableIMEPersonalizedLearning: widget.copyHandler == null,
+              enableSuggestions: widget.copyHandler == null,
+              autocorrect: widget.copyHandler == null,
               contextMenuBuilder: SecureFieldScope.menuBuilder(
                 widget.copyHandler != null,
               ),
