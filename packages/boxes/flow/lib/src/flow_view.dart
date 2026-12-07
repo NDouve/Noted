@@ -119,9 +119,9 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
   }
 
   @override
-  void didUpdateWidget(FlowBoxView old) {
-    super.didUpdateWidget(old);
-    if (!identical(widget.box.data, old.box.data) && !identical(widget.box.data, _data)) {
+  void didUpdateWidget(FlowBoxView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.box.data, oldWidget.box.data) && !identical(widget.box.data, _data)) {
       _data = widget.box.data;
       _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
       if (_focusCell != null && !_data.itemsById.containsKey(_focusCell!.itemId)) _focusCell = null;
@@ -207,7 +207,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
 
   List<String> get _targets => _selected.isNotEmpty
       ? [for (final i in _data.items) if (_selected.contains(i.id)) i.id]
-      : [if (_focusCell != null) _focusCell!.itemId];
+      : [?_focusCell?.itemId];
 
   @override
   bool get hasSelection => _targets.isNotEmpty;
@@ -426,7 +426,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
 
   List<String> get _itemRows => [
     for (final r in layout.rows)
-      if (r.item != null) r.item!.id,
+      ?r.item?.id,
   ];
 
   void _tapCell(FlowCell cell, {required bool toggle}) {
@@ -563,9 +563,9 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     final fields = <String, Object?>{
       'id': id,
       'title': '',
-      if (parent != null) 'parent': parent,
+      'parent': ?parent,
       if (at != null && parent == null && _data.groupsById.containsKey(at.group)) 'group': at.group,
-      if (at != null) 'after': at.id,
+      'after': ?at?.id,
     };
     if (!apply([FlowWireOp.addItem(fields)])) return;
     setState(() {

@@ -34,7 +34,7 @@ double flowDayWidth(FlowZoom zoom) => switch (zoom) {
 
 /// One row of the list and the timeline: a lane heading or an item.
 final class TimelineRow {
-  const TimelineRow.lane(FlowGroup? this.lane, this.top) : item = null, depth = 0, loop = false;
+  const TimelineRow.lane(this.lane, this.top) : item = null, depth = 0, loop = false;
 
   const TimelineRow.item(FlowItem this.item, this.top, {required this.depth, required this.loop}) : lane = null;
 

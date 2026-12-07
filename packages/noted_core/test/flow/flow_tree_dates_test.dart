@@ -84,7 +84,7 @@ void main() {
 
   group('violation', () {
     FlowItem dated(String id, String? start, String? end) =>
-        item(id, more: {if (start != null) 'start': start, if (end != null) 'end': end});
+        item(id, more: {'start': ?start, 'end': ?end});
 
     test('bar to bar', () {
       final a = dated('a', '2026-12-01', '2026-12-05');

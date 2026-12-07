@@ -82,7 +82,7 @@ void main() {
     testWidgets('a drag from the link handle to another item adds a depends link', (t) async {
       await pump(t);
       final s = state(t);
-      await t.tap(onTimeline(t, s.layout.bars['b']!.center));
+      await t.tapAt(onTimeline(t, s.layout.bars['b']!.center));
       await t.pump();
       expect(s.selected, {'b'});
       final handle = s.layout.handleOf('b')!;
@@ -173,7 +173,7 @@ void main() {
       await t.pumpAndSettle();
       expect(itemOf('b').status, 'done');
 
-      await t.tap(onTimeline(t, state(t).layout.bars['a']!.center));
+      await t.tapAt(onTimeline(t, state(t).layout.bars['a']!.center));
       await t.pump();
       await ctrl(t, LogicalKeyboardKey.digit3);
       expect(itemOf('a').status, 'blocked');
@@ -181,7 +181,7 @@ void main() {
 
     testWidgets('quick status through the command target', (t) async {
       await pump(t);
-      await t.tap(onTimeline(t, state(t).layout.bars['a']!.center));
+      await t.tapAt(onTimeline(t, state(t).layout.bars['a']!.center));
       await t.pump();
       expect(module.focused.value, isNotNull);
       expect(module.focused.value!.hasSelection, isTrue);
