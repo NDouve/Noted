@@ -11979,7 +11979,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Map<String, Object?> args,
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
-    Future<bool> Function(String boxName)? confirmAutoCommit,
+    Future<bool> Function(String boxName, StewardLevel level)? confirmAutoCommit,
   }) async {
     if (!await aiWaitLoaded(const Duration(seconds: 30))) return AiLinkResponse.error(AiLinkCode.busy);
     String? str(String k) => args[k] is String ? args[k]! as String : null;
@@ -12034,7 +12034,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if ((op == 'edit_box' || op == 'edit_flow_box' || op == 'move_box') && confirmAutoCommit != null) {
       final b = await _unconfirmedLevel(pageArg!, str('box_id') ?? '', hit.code.id);
       if (b != null) {
-        if (!await confirmAutoCommit(b.name)) return AiLinkResponse.error(AiLinkCode.notApproved);
+        if (!await confirmAutoCommit(b.name, b.level)) return AiLinkResponse.error(AiLinkCode.notApproved);
         try {
           aiAccess?.store.confirmStewardLevel(hit.code.id, page: pageArg, box: str('box_id')!, level: b.level);
         } on Object {
