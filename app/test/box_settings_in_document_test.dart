@@ -486,20 +486,25 @@ void main() {
     await migrated(ref);
     await ref.nb.flush();
 
-    final (a, id, code, codeId) = await crashedAt('afterCommit');
+    final (crashed, id, code, codeId) = await crashedAt('afterCommit');
     // The commit is saved, the local entry is not marked yet.
-    final committed = BoxSettings.read(a.settings(id))!;
+    final committed = BoxSettings.read(crashed.settings(id))!;
     expect(committed.access!.code(codeId), isNotNull);
     expect(committed.access!.writerPermission, AiWriterPermission.full);
-    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    expect(isMovedToDocument(crashed.service.store.codes().single), isFalse);
     final pageAfterCrash = File('${pages.path}/$id.canvas').readAsStringSync();
     // The code works from either copy meanwhile.
-    expect((await a.write(code, mode: AiLinkMode.replace, content: 'x')).ok, isTrue);
-    await a.nb.flush();
+    expect((await crashed.write(code, mode: AiLinkMode.replace, content: 'x')).ok, isTrue);
+    await crashed.nb.flush();
     final written = File('${pages.path}/$id.canvas').readAsStringSync();
-    // A fresh notebook on the data folder: the next open finds nothing new to
-    // merge, marks the entry, and writes nothing else.
-    await a.nb.flush();
+    // A restart: a fresh notebook and service on the same data and pages
+    // folders. The next open finds nothing new to merge, marks the entry, and
+    // writes nothing else.
+    await crashed.stop();
+    machines.remove(crashed);
+    final a = _Machine(crashed.data, pages);
+    machines.add(a);
+    await a.start();
     await reopenSettled(a, id);
     await migrated(a);
     await a.nb.flush();
@@ -520,6 +525,39 @@ void main() {
     expect(freshS.access!.codes.map((c) => (c.label, c.role)), refS.access!.codes.map((c) => (c.label, c.role)));
     expect(freshS.access!.writerPermission, refS.access!.writerPermission);
     expect(freshS.access!.revoked, refS.access!.revoked);
+  });
+
+  // A restriction another computer made reaches the page after the crash
+  // (applied here as the merged page would carry it), before this one marked
+  // the entry: the box's settings govern the code, the entry can only restrict
+  // (R-1).
+  Future<void> syncedIn(_Machine a, void Function(Map<String, Object?> access) change) async {
+    final ok = await a.nb.aiCommitBoxSettings(
+      'aibox',
+      (cur) => boxSettingsWith(cur, (s) => change((s['access']! as Map).cast<String, Object?>())),
+    );
+    expect(ok, isTrue);
+  }
+
+  test('after a crash past the commit, a revoke synced in refuses the unmarked entry', () async {
+    final (a, id, code, codeId) = await crashedAt('afterCommit');
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    await syncedIn(a, (access) => access['revoked'] = [codeId]);
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    final before = File('${pages.path}/$id.canvas').readAsStringSync();
+    final r = await a.write(code, mode: AiLinkMode.replace, content: 'x');
+    expect(r.ok, isFalse);
+    expect(File('${pages.path}/$id.canvas').readAsStringSync(), before);
+  });
+
+  test('after a crash past the commit, a lower Writer permission synced in refuses the unmarked entry', () async {
+    final (a, id, code, _) = await crashedAt('afterCommit');
+    await syncedIn(a, (access) => access['writerPermission'] = AiWriterPermission.append.wire);
+    final before = File('${pages.path}/$id.canvas').readAsStringSync();
+    final r = await a.write(code, mode: AiLinkMode.replace, content: 'x');
+    expect(r.ok, isFalse);
+    expect(File('${pages.path}/$id.canvas').readAsStringSync(), before);
+    expect((await a.write(code, mode: AiLinkMode.append, content: 'y')).ok, isTrue);
   });
 
   test('a template saved from the page carries no codes', () async {

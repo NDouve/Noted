@@ -193,7 +193,15 @@ void main() {
   group('two server processes', () {
     test('a second process writes the same page while the first waits to publish: both boxes land, neither overwrites the other', () async {
       final process = await Process.start('dart', ['run', 'bin/noted_mcp.dart', '--data-dir', data.path], runInShell: true);
-      addTearDown(process.kill);
+      // Started through the shell: on Windows kill() would end only cmd.exe, so end
+      // the whole tree there.
+      addTearDown(() {
+        if (Platform.isWindows) {
+          Process.runSync('taskkill', ['/PID', '${process.pid}', '/T', '/F']);
+        } else {
+          process.kill();
+        }
+      });
       final client = MCPClient(Implementation(name: 'test client', version: '0.0.1'));
       final server = client.connectServer(stdioChannel(input: process.stdout, output: process.stdin));
       await server

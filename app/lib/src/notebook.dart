@@ -11775,6 +11775,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (readOnly) return AiLinkCode.locked;
       return null;
     }
+    // An older build's code the box's settings already hold, not yet marked
+    // moved here (a crash between the migration's commit and the mark): the
+    // record governs it as well, so a tombstone or a lower Writer permission
+    // that synced in refuses it. The entry can only restrict further.
+    if (findDocCode(page, code.id, (b) => _aiSettingsOn(page, b)).any((h) => h.box.id == req.box && h.bound)) {
+      final doc = _aiDocRefusal(page, code, req.box, req.mode);
+      if (doc != null) return doc;
+    }
     // The Writer permission may have changed while this waited.
     final permission = aiAccess?.store.writerPermission(req.box) ?? AiWriterPermission.append;
     if (!permission.allows(req.mode)) return AiLinkCode.notPermitted;
@@ -11808,13 +11816,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (hit.toAiCode(null).isExpired(DateTime.now())) return AiLinkCode.expired;
     if (!hit.access.writerPermission.allows(mode)) return AiLinkCode.notPermitted;
     final AiLocalRow? row;
+    final AiGrantedUnder granted;
     try {
-      row = aiAccess?.store.read().localRow(code.id);
+      final doc = aiAccess?.store.read();
+      row = doc?.localRow(code.id);
+      // An older build's entry not yet marked moved was granted under the
+      // store's settings for the box.
+      granted = doc?.grantedUnderOf(code.id, boxId) ?? AiGrantedUnder.narrowest;
     } on Object {
       return AiLinkCode.busy;
     }
     if (row == null || !row.isApproved) return AiLinkCode.notApproved;
-    if ((row.grantedUnder ?? AiGrantedUnder.narrowest).loosenedBy(AiGrantedUnder.of(hit.access))) {
+    if (granted.loosenedBy(AiGrantedUnder.of(hit.access))) {
       return AiLinkCode.notApproved;
     }
     return null;
@@ -12227,7 +12240,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             if (live == null || live.data is! StewardInboxData) return AiLinkCode.notWritable;
             final next = change(live.data! as StewardInboxData);
             if (next == null) return AiLinkCode.noBox;
-            if (next.encodedBytes > stewardInboxMaxBytes) return AiLinkCode.notWritable;
+            // Only an added entry is held to the cap; a status change never is.
+            if (op != 'update_inbox_entry' && next.openBytes > stewardInboxMaxBytes) return AiLinkCode.notWritable;
             return c.replaceBoxData({inboxBox: next}) == 0 ? AiLinkCode.notWritable : null;
           },
           closed: (p) {
@@ -12235,7 +12249,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             if (live == null || live.data is! StewardInboxData) return refused = AiLinkCode.notWritable;
             final next = change(live.data! as StewardInboxData);
             if (next == null) return refused = AiLinkCode.noBox;
-            if (next.encodedBytes > stewardInboxMaxBytes) return refused = AiLinkCode.notWritable;
+            if (op != 'update_inbox_entry' && next.openBytes > stewardInboxMaxBytes) return refused = AiLinkCode.notWritable;
             return p.replaceNode(commitBox(live.box, live.codec, next, device: deviceName, at: now));
           },
         );
@@ -12693,7 +12707,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       'created': DateTime.now().toUtc().toIso8601String(),
       'status': 'open',
     });
-    if (next.encodedBytes > stewardInboxMaxBytes) throw const NotebookException(stewardInboxFullText);
+    if (next.openBytes > stewardInboxMaxBytes) throw const NotebookException(stewardInboxFullText);
     if (c.replaceBoxData({boxId: next}) == 0) throw const NotebookException("This inbox can't be changed here.");
     await flush();
   }

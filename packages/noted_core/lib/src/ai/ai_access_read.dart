@@ -7,7 +7,7 @@ import 'dart:convert';
 import 'ai_code.dart';
 import 'ai_link.dart';
 import '../steward/steward_rules.dart' show StewardApproval, stewardApprovalsOf;
-import 'box_settings.dart' show AiLocalRow;
+import 'box_settings.dart' show AiGrantedUnder, AiLocalRow;
 
 /// The name of the codes file in the app's data folder (next to
 /// settings.json). It is local to the device: never synced, never in a page
@@ -171,6 +171,15 @@ final class AiAccessView {
   /// file says otherwise (a missing or unknown value is append).
   AiWriterPermission writerPermission(String boxId) =>
       AiWriterPermission.fromWire(_box(boxId)?['writerPermission']);
+
+  /// What an older build's entry for a code of [boxId] was granted under: the
+  /// box's settings in this file (the stored closed-writes switch, whatever
+  /// ask-before says). The grant a code has when its row has no record.
+  AiGrantedUnder legacyGrantedUnder(String boxId) => AiGrantedUnder(
+    writerPermission: writerPermission(boxId),
+    closedWrites: _box(boxId)?['closedWrites'] == true,
+    askBeforeWrite: askBeforeWrite(boxId),
+  );
 
   /// Whether [boxId] takes writes while Noted is closed, without approval.
   /// Off by default, and off whenever the box asks before each write

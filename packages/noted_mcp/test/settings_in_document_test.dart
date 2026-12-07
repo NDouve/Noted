@@ -216,4 +216,88 @@ void main() {
     expect(out.isError, isTrue);
     expect(out.text, closedWritesOffText);
   });
+
+  // A crash between the migration's commit and the move mark leaves the older
+  // build's entry unmarked while the box's settings already hold the code. The
+  // record governs it from then on: a legacy entry can only be more
+  // restrictive (R-1).
+  group('an unmarked older-build entry for a code the box record holds', () {
+    Map<String, Object?> legacyEntry() => {
+      'id': _id,
+      'target': {'kind': 'box', 'id': 'aiA', 'page': Ids.aiOpen},
+      'role': 'writer',
+      'label': 'Doc chat',
+      'hash': aiKeyHash('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'),
+      'created': '2026-01-01T00:00:00.000Z',
+      'approved': '2026-01-02T00:00:00.000Z',
+    };
+
+    void writeLegacy() {
+      File('${data.path}/ai-access.json').writeAsStringSync(
+        jsonEncode({
+          'format': 1,
+          'codes': [legacyEntry()],
+          'boxes': {
+            'aiA': {'closedWrites': true, 'writerPermission': 'full'},
+          },
+        }),
+      );
+    }
+
+    Future<ToolOutput> replace() => toolbox().writeBox(boxId: 'aiA', code: token(_id), mode: 'replace', content: 'x');
+
+    test('still writes while the record matches what it was granted under', () async {
+      setSettings(settingsWith(permission: 'full'));
+      writeLegacy();
+      final out = await replace();
+      expect(out.isError, isFalse, reason: out.text);
+    });
+
+    test('a tombstone synced into the record refuses it', () async {
+      setSettings(settingsWith(revoked: [_id], permission: 'full'));
+      writeLegacy();
+      final before = File(path()).readAsStringSync();
+      final out = await replace();
+      expect(out.isError, isTrue);
+      expect(out.text, startsWith('The code is not valid'));
+      expect(File(path()).readAsStringSync(), before);
+    });
+
+    test('closed writes turned off in the record refuse it', () async {
+      setSettings(settingsWith(closed: false, permission: 'full'));
+      writeLegacy();
+      final before = File(path()).readAsStringSync();
+      final out = await replace();
+      expect(out.isError, isTrue);
+      expect(out.text, closedWritesOffText);
+      expect(File(path()).readAsStringSync(), before);
+    });
+
+    test('a lower Writer permission in the record refuses it', () async {
+      setSettings(settingsWith());
+      writeLegacy();
+      final before = File(path()).readAsStringSync();
+      final out = await replace();
+      expect(out.isError, isTrue);
+      expect(readLog(data).last.result, AiLinkCode.notPermitted.wire);
+      expect(File(path()).readAsStringSync(), before);
+    });
+
+    test('a record looser than the entry asks for approval again', () async {
+      setSettings(settingsWith(permission: 'full'));
+      writeLegacy();
+      File('${data.path}/ai-access.json').writeAsStringSync(
+        jsonEncode({
+          'format': 1,
+          'codes': [legacyEntry()],
+          'boxes': {
+            'aiA': {'closedWrites': true},
+          },
+        }),
+      );
+      final out = await replace();
+      expect(out.isError, isTrue);
+      expect(out.text, _approve);
+    });
+  });
 }

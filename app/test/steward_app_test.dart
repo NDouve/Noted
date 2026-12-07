@@ -381,6 +381,59 @@ void main() {
     expect(Directory(binderPath).listSync().length, files);
   });
 
+  group('the inbox cap (R-3)', () {
+    // Fills the open page's inbox with [status] entries of about [size] bytes.
+    void fill(String code, Map<String, String> entries, int size) {
+      final inbox = boxOf(stewardInboxTypeId)!;
+      final c = nb.current!;
+      final live = nb.modules.codecs.resolve(c.page.node(inbox)! as BoxRecord) as LiveBox;
+      var d = live.data! as StewardInboxData;
+      for (final e in entries.entries) {
+        d = d.withEntry({
+          'id': e.key,
+          'text': 'x' * size,
+          'type': 'finding',
+          'by': {'kind': 'steward', 'code': parseAiToken(code)!.id},
+          'status': e.value,
+        });
+      }
+      c.replaceBoxData({inbox: d});
+    }
+
+    StewardInboxData inboxData() =>
+        (nb.modules.codecs.resolve(nb.current!.page.node(boxOf(stewardInboxTypeId)!)! as BoxRecord) as LiveBox).data! as StewardInboxData;
+
+    test('dismissed and filed entries do not count; an add succeeds beside them', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      fill(code, {'a': 'dismissed', 'b': 'filed', 'c': 'dismissed'}, stewardInboxMaxBytes ~/ 2);
+      final r = await tool(code, 'add_inbox_entry', {'text': 'one more', 'type': 'finding'});
+      expect(r.ok, isTrue, reason: '$r');
+      expect(inboxData().entries, hasLength(4));
+    });
+
+    test('a full inbox refuses an add; dismissing frees it; an oversized inbox takes status updates', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      fill(code, {'a': 'open', 'b': 'open'}, stewardInboxMaxBytes - 100);
+      expect((await tool(code, 'add_inbox_entry', {'text': 'z', 'type': 'finding'})).ok, isFalse);
+      final first = await tool(code, 'update_inbox_entry', {'entry_id': 'a', 'status': 'dismissed'});
+      expect(first.ok, isTrue, reason: '$first');
+      final second = await tool(code, 'update_inbox_entry', {'entry_id': 'b', 'status': 'dismissed'});
+      expect(second.ok, isTrue, reason: '$second');
+      expect((await tool(code, 'add_inbox_entry', {'text': 'z', 'type': 'finding'})).ok, isTrue);
+    });
+
+    test('the user can add an entry beside a long filed history', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      fill(code, {'a': 'filed', 'b': 'dismissed', 'c': 'filed'}, stewardInboxMaxBytes ~/ 2);
+      await nb.addInboxEntry(boxOf(stewardInboxTypeId)!, 'question', to: parseAiToken(code)!.id);
+      expect(inboxData().entries, hasLength(4));
+    });
+  });
+
+
   group('Delete… on a delete request (B4)', () {
     test('add_inbox_entry can\'t make a delete request; only request_delete can', () async {
       final code = await connected();

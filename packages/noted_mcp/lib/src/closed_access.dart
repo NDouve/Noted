@@ -208,13 +208,20 @@ final class ClosedAccess {
     }
     final legacy = view.verify(token, _clock());
     final writer = ClosedWriter(dataDir: dataDir, folders: const []);
-    // An older build's code, unless its box has moved it into its settings.
-    if (!(legacy.code != null && isMovedToDocument(legacy.code!)) && legacy.failure != AiCodeFailure.badCode) {
+    // An older build's code, unless its box has moved it into its settings or
+    // the box's settings already hold it (a crash between the migration's
+    // commit and the move mark): then the record governs it, the entry adding
+    // only its local fields and what it was granted under ([_docDenied]).
+    final unmoved = !(legacy.code != null && isMovedToDocument(legacy.code!)) && legacy.failure != AiCodeFailure.badCode;
+    final legacyCode = legacy.code ?? view.code(parsed.id);
+    if (unmoved && (legacyCode == null || legacyCode.target.kind != AiCodeTargetKind.box)) {
       return _legacyChecked(legacy, view, parsed.id, op, writer);
     }
     final lib = library ?? await NotedLibrary.load(dataDir);
-    final hit = _docHit(lib, parsed.id);
-    if (hit == null) return no(_error(AiLinkCode.badCode));
+    final hit = unmoved ? _docHitOfLegacy(lib, legacyCode!) : _docHit(lib, parsed.id);
+    if (hit == null) return unmoved ? _legacyChecked(legacy, view, parsed.id, op, writer) : no(_error(AiLinkCode.badCode));
+    // A code revoked here before it was migrated stays refused.
+    if (view.code(parsed.id)?.isRevoked == true) return no(_error(AiLinkCode.badCode));
     final composed = hit.toAiCode(view.localRow(parsed.id));
     final verdict = verifyAiCode(token, [composed], _clock());
     if (!verdict.ok) {
@@ -262,6 +269,24 @@ final class ClosedAccess {
     return json == null ? null : settingsOfData(json);
   }
 
+  // Where the box settings hold the older build's code [legacy]: looked for on
+  // the page of the box it targets only, and only when that page allows the AI
+  // box type, so a box the page disallows (or any other page's) is never
+  // decoded for a code the box record doesn't hold. Null if there is none.
+  DocCodeHit? _docHitOfLegacy(NotedLibrary library, AiCode legacy) {
+    if (legacy.target.kind != AiCodeTargetKind.box) return null;
+    final boxId = legacy.target.id;
+    final found = _pageOfBox(library, boxId, legacy.target.page);
+    final page = found.page;
+    if (found.ambiguous || page == null) return null;
+    final chain = _chain(library, page);
+    if (!effectiveBoxTypeAllowed(aiBoxTypeId, chain.metas, binder: page.location.binder).allowed) return null;
+    for (final h in findDocCode(page.page, legacy.id, _settingsOf)) {
+      if (h.box.id == boxId && h.bound) return h;
+    }
+    return null;
+  }
+
   // Where the code [id] grants: the AI box record, on a saved page, whose
   // settings list it and are its own box and page (B5). Null if there is none:
   // a code only in copies is inert. A tombstone over the box or any version in
@@ -293,7 +318,10 @@ final class ClosedAccess {
     }
     if (!hit.access.closedWrites) return const _Deny(AiLinkCode.notWritable, closedWritesOffText);
     if (!hit.access.writerPermission.allows(mode)) return const _Deny(AiLinkCode.notPermitted);
-    if ((row.grantedUnder ?? AiGrantedUnder.narrowest).loosenedBy(AiGrantedUnder.of(hit.access))) {
+    // An entry not yet marked moved was granted under this file's settings for
+    // the box.
+    final granted = row.grantedUnder ?? (view.code(codeId) != null ? view.legacyGrantedUnder(boxId) : AiGrantedUnder.narrowest);
+    if (granted.loosenedBy(AiGrantedUnder.of(hit.access))) {
       return const _Deny(AiLinkCode.notApproved, approveInNotedFirst, aiMcpResultPendingApproval);
     }
     return null;
@@ -1091,7 +1119,11 @@ final class ClosedAccess {
       }
     }
     final inboxes = _binderBoxes(library, binderId, stewardInboxTypeId);
-    final inbox = inboxes.isEmpty ? null : inboxes.single;
+    // Two inboxes (two computers inserted before syncing) pick none: only
+    // steward_info gets this far, and it says so.
+    // Two inboxes (two computers inserted before syncing) pick none: only
+    // steward_info gets this far with them, and it says so.
+    final inbox = inboxes.length == 1 ? inboxes.single : null;
     return _StewardChecked(
       code: hit.code,
       ai: ai,
@@ -1102,6 +1134,7 @@ final class ClosedAccess {
       binder: binderId,
       inboxPage: inbox?.page,
       inbox: inbox?.box,
+      twoBoxes: two,
       view: view,
     );
   }
@@ -1315,7 +1348,12 @@ final class ClosedAccess {
     final at = device == null ? null : _clock().millisecondsSinceEpoch;
 
     // The inbox record with [change] applied, as a plan.
-    Object inboxPlan(Object? Function(StewardInboxData inbox) change, Map<String, Object?> result, {String? id}) {
+    Object inboxPlan(
+      Object? Function(StewardInboxData inbox) change,
+      Map<String, Object?> result, {
+      String? id,
+      bool adds = false,
+    }) {
       final inbox = _inboxOf(c);
       if (inbox is AiLinkError) return inbox;
       final page = c.inboxPage!;
@@ -1336,7 +1374,8 @@ final class ClosedAccess {
           if (json == null) return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
           final now = change(StewardInboxData.decode(json));
           if (now is! StewardInboxData) return now ?? _error(AiLinkCode.notWritable);
-          if (now.encodedBytes > stewardInboxMaxBytes) return AiLinkError(AiLinkCode.notWritable, stewardInboxFullText);
+          // Only an added entry is held to the cap; a status change never is.
+          if (adds && now.openBytes > stewardInboxMaxBytes) return AiLinkError(AiLinkCode.notWritable, stewardInboxFullText);
           final out = spliceBoxContent(
             text,
             box.id,
@@ -1381,7 +1420,7 @@ final class ClosedAccess {
           source: source,
           created: _clock(),
         );
-        return inboxPlan((inbox) => inbox.withEntry(entry), {'entry': id}, id: id);
+        return inboxPlan((inbox) => inbox.withEntry(entry), {'entry': id}, id: id, adds: true);
       case 'update_inbox_entry':
         final id = str('entry_id');
         final status = str('status');
@@ -1736,6 +1775,7 @@ final class ClosedAccess {
           'closedWrites': c.data.closedWrites,
           'stewardBox': c.box.id,
           'inbox': c.inbox?.id,
+          if (c.twoBoxes) 'problem': stewardTwoBoxesText,
           'boxes': own,
         });
     }
@@ -1823,6 +1863,7 @@ class _StewardChecked {
     required this.binder,
     required this.inboxPage,
     required this.inbox,
+    required this.twoBoxes,
     required this.view,
   });
 
@@ -1835,6 +1876,9 @@ class _StewardChecked {
   final String binder;
   final LibraryPage? inboxPage;
   final BoxRecord? inbox;
+
+  /// The binder has two steward boxes or two inboxes (only steward_info answers).
+  final bool twoBoxes;
   final AiAccessView view;
 }
 
