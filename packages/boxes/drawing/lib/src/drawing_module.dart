@@ -15,7 +15,6 @@ import 'drawing_codec.dart';
 import 'drawing_commands.dart';
 import 'drawing_export.dart';
 import 'drawing_tools.dart';
-import 'ink_color.dart';
 import 'stroke_render.dart';
 
 /// The drawing box module (0016, 0034): ink anywhere on a page with the pen

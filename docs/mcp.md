@@ -32,7 +32,7 @@ Each of `list_pages`, `read_page`, `read_box` and `search` takes an optional `co
 | Tool | Arguments | Returns |
 | --- | --- | --- |
 | `list_pages` | `code?` | JSON: each visible page's `id`, `title`, `parent` (its nearest visible ancestor), `access` (`open` or `privileged`) and `location` (Pages or the binder's title). Open pages, plus the pages a page or binder code covers. |
-| `read_page` | `page_id`, `code?` | Markdown: the title, then each box from top to bottom and left to right with its type and box id. Notes come out as markdown (headings, styles, lists, check lists, links, equations, tables); drawings as `[drawing]`, images as `[image: alt text]`, files as `[file: name]`. |
+| `read_page` | `page_id`, `code?` | Markdown: the title, then each box from top to bottom and left to right with its type and box id. Notes come out as markdown (headings, styles, lists, check lists, links, equations, tables); drawings as `[drawing]`, images as `[image: alt text]`, files as `[file: name]`, flow boxes as their outline followed by their data in a fenced `json` block. |
 | `read_box` | `box_id`, `page_id?`, `code?` | One box, as `read_page` shows it. Without a code: a box on an Open page. With a page or binder code: also a box on a page it covers. With a box code: that AI box only, and nothing about its page (no title, page id or page list). |
 | `search` | `query`, `code?` | JSON: visible pages whose title or text holds every word, with a snippet of each match. Put a phrase in quotes. |
 | `write_box` | `box_id`, `code`, `content` (markdown), `mode` (`append`, `replace_ai` or `replace`) | Writes to an AI box with its Writer code: asks the running Noted app, or, while Noted is closed and the box allows it, writes the page file itself. The mode must be within the box's Writer permission (see below). The code is required. |
@@ -217,17 +217,23 @@ dart compile exe packages\noted_mcp\bin\noted_mcp.dart -o noted_mcp.exe
 - **`binder_identity_test.dart`** checks that a folder holding another binder than `binders.json` records is left out or Guarded and locked, and refuses closed writes.
 - **`no_noted_auth_test.dart`** and **`no_noted_sync_test.dart`** fail if sign-in or sync code is reachable from the server.
 
-## Steward tools (server 0.6.0)
+## Steward tools (server 0.7.0)
 
 A binder's steward (0239) uses its Organize code, issued from the binder's steward box. Every tool needs it as `code`.
 
+Each box gives each steward a level, set in the box's menu ("Steward: Read / Write / Organize"): Read by default, Organize in a box the steward made. Write adds and changes content; Organize also reorders and restructures inside the box and moves or resizes the box. No level deletes anything. A level loosened on another computer is asked about on this one before it is used (`pending_approval` while Noted is closed).
+
 | Tool | Does |
 |---|---|
-| `steward_info` | The rules, whether it writes while Noted is closed, its inbox and its own and auto-commit boxes |
+| `steward_info` | The rules, whether it writes while Noted is closed, its inbox, and the boxes it may write with their level (`confirmed: false` when not yet confirmed here) |
 | `list_binder` | The pages it reaches: Open or Privileged in effect, not locked |
 | `read_inbox(status?)` | Its own entries and those addressed to it |
 | `add_inbox_entry`, `update_inbox_entry`, `request_delete` | Inbox entries; a delete request is a button for the user, nothing is deleted |
 | `create_page`, `rename_page`, `move_page` | Pages it reaches; a move never loosens access or box types |
-| `create_box`, `edit_box`, `move_box` | Note boxes: `replace` only in a box it made that nobody changed since; `append` to its own boxes or boxes set to let it add |
+| `create_box(type?, content \| ops, view?, x?, y?, width?, height?)` | A note box from markdown, or a flow box (`type: "flow"`) from flow ops, shown as a roadmap by default (720 × 420) |
+| `edit_box(content, mode \| ops)` | A note box (Write): `append`, or `replace` only while its text is what the steward last wrote. A flow box: its ops, all or none; Write adds items, links, statuses and lanes and changes item fields, Organize also moves items and changes links, statuses and lanes; every change to an existing item carries `expect` with the values read; a removal is refused |
+| `move_box` | Moves or resizes a box (Organize) |
+
+Flow ops are at most 1 MiB. A malformed list, an id in use or an `expect` that no longer holds is `bad_request`; a level too low is `not_permitted`, naming the level needed. A retry that answers "id in use" means the earlier call landed. While Noted runs, flow writes go over the link as `create_flow_box` and `edit_flow_box`; an app without them answers that it doesn't know the op, and the server says Noted is older.
 
 While Noted runs, the app decides and saves. While Noted is closed, the server checks the code against the steward box and the local approval and writes only when the steward box allows closed writes and the code was approved under that setting; otherwise the answer is `pending_approval`.

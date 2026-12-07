@@ -41,6 +41,7 @@ String boxTypeName(String typeId) => switch (typeId) {
   'noted.image' => 'Image boxes',
   'noted.file' => 'File boxes',
   aiBoxTypeId => 'AI boxes',
+  'noted.flow' => 'Flow boxes',
   'noted.encrypted' => 'Encrypted boxes',
   stewardBoxTypeId => 'Steward boxes',
   stewardInboxTypeId => 'Steward inbox boxes',
@@ -55,6 +56,7 @@ String? boxTypeSingularName(String typeId) => switch (typeId) {
   'noted.image' => 'Image',
   'noted.file' => 'File',
   aiBoxTypeId => 'AI box',
+  'noted.flow' => 'Flow box',
   'noted.encrypted' => 'Encrypted box',
   _ => null,
 };

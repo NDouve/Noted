@@ -151,8 +151,8 @@ void main() {
 
     test('replace only in an owned box whose text is still the code\'s own', () {
       final d = stewardNewNoteData('one', code: _a);
-      expect(stewardEditRefusal(d, _a, StewardWriteMode.replace, autoCommitConfirmed: false), isNull);
-      expect(stewardEditRefusal(d, _b, StewardWriteMode.replace, autoCommitConfirmed: false), isNotNull);
+      expect(stewardEditRefusal(d, _a, StewardWriteMode.replace, confirmedHere: StewardLevel.read), isNull);
+      expect(stewardEditRefusal(d, _b, StewardWriteMode.replace, confirmedHere: StewardLevel.read), isNotNull);
       // The user typed into it: its document no longer matches steward.text.
       final edited = {
         ...d,
@@ -161,8 +161,8 @@ void main() {
           'children': [_para('typed by the user')],
         },
       };
-      expect(stewardEditRefusal(edited, _a, StewardWriteMode.replace, autoCommitConfirmed: false), isNotNull);
-      expect(stewardEditRefusal(edited, _a, StewardWriteMode.append, autoCommitConfirmed: false), isNull);
+      expect(stewardEditRefusal(edited, _a, StewardWriteMode.replace, confirmedHere: StewardLevel.read), isNotNull);
+      expect(stewardEditRefusal(edited, _a, StewardWriteMode.append, confirmedHere: StewardLevel.read), isNull);
     });
 
     test('append to a box auto-committing for the code only once confirmed here; never for another code', () {
@@ -170,9 +170,9 @@ void main() {
         'v': 1,
         'steward': {'autoCommit': [_a]},
       });
-      expect(stewardEditRefusal(d, _a, StewardWriteMode.append, autoCommitConfirmed: false), stewardAutoCommitUnconfirmed);
-      expect(stewardEditRefusal(d, _a, StewardWriteMode.append, autoCommitConfirmed: true), isNull);
-      expect(stewardEditRefusal(d, _b, StewardWriteMode.append, autoCommitConfirmed: true), isNotNull);
+      expect(stewardEditRefusal(d, _a, StewardWriteMode.append, confirmedHere: StewardLevel.read), stewardAutoCommitUnconfirmed);
+      expect(stewardEditRefusal(d, _a, StewardWriteMode.append, confirmedHere: StewardLevel.write), isNull);
+      expect(stewardEditRefusal(d, _b, StewardWriteMode.append, confirmedHere: StewardLevel.write), isNotNull);
     });
 
     test('a settings object of version 2 leaves the box readable only', () {
@@ -180,7 +180,7 @@ void main() {
         'v': 2,
         'owner': {'kind': 'steward', 'code': _a},
       });
-      expect(stewardEditRefusal(d, _a, StewardWriteMode.append, autoCommitConfirmed: true), isNotNull);
+      expect(stewardEditRefusal(d, _a, StewardWriteMode.append, confirmedHere: StewardLevel.write), isNotNull);
     });
 
     test('a write changes the document and steward.text together, and keeps every other key', () {
@@ -193,6 +193,51 @@ void main() {
       // An append by an auto-commit code leaves steward.text alone.
       final other = applyStewardNoteWrite(w, const StewardWrite(content: 'three', mode: StewardWriteMode.append, code: _b));
       expect(BoxSettings.read(settingsOfData(other))!.stewardText, BoxSettings.read(settingsOfData(w))!.stewardText);
+    });
+
+    test('an append after a user edit keeps the box the user\'s: a later replace is refused', () {
+      final d = stewardNewNoteData('one', code: _a);
+      // The user edits the steward's box.
+      final doc = Map<String, Object?>.from(d['document']! as Map);
+      doc['children'] = [
+        ...(doc['children']! as List),
+        {
+          'type': 'paragraph',
+          'data': {
+            'delta': [
+              {'insert': 'mine'},
+            ],
+          },
+        },
+      ];
+      final edited = {...d, 'document': doc};
+      expect(stewardEditRefusal(edited, _a, StewardWriteMode.replace, confirmedHere: StewardLevel.read), isNotNull);
+      // The steward appends; the user's edit must still block a replace.
+      final appended = applyStewardNoteWrite(edited, const StewardWrite(content: 'two', mode: StewardWriteMode.append, code: _a));
+      expect(BoxSettings.read(settingsOfData(appended))!.stewardText, BoxSettings.read(settingsOfData(d))!.stewardText);
+      expect(stewardEditRefusal(appended, _a, StewardWriteMode.replace, confirmedHere: StewardLevel.read), isNotNull);
+    });
+
+    test('a settlement that removed steward.text leaves the box untrusted: an append adopts nothing, a replace is refused, the user text stays (R-1)', () {
+      final d = stewardNewNoteData('one', code: _a);
+      expect(BoxSettings.read(settingsOfData(d))!.stewardText, isNotNull, reason: 'creation sets the hash explicitly');
+      // Two versions whose steward.text differ settle to a box without it.
+      final other = boxSettingsWith(settingsOfData(d), (s) {
+        s['steward'] = {...(s['steward']! as Map).cast<String, Object?>(), 'text': 'f' * 64};
+      });
+      final merged = mergeBoxSettingsTwoWay(settingsOfData(d), other).value;
+      final settled = dataWithSettings(d, merged);
+      expect(BoxSettings.read(settingsOfData(settled))!.ownerCode, _a);
+      expect(BoxSettings.read(settingsOfData(settled))!.stewardText, isNull);
+      // The user edits the retained note, then the steward appends.
+      final doc = Map<String, Object?>.from(settled['document']! as Map);
+      doc['children'] = [...(doc['children']! as List), _para('typed by the user')];
+      final edited = {...settled, 'document': doc};
+      final appended = applyStewardNoteWrite(edited, const StewardWrite(content: 'two', mode: StewardWriteMode.append, code: _a));
+      expect(BoxSettings.read(settingsOfData(appended))!.stewardText, isNull, reason: 'the whole document is not the steward\'s write');
+      expect(stewardEditRefusal(appended, _a, StewardWriteMode.replace, confirmedHere: StewardLevel.read), isNotNull);
+      expect('${appended['document']}', contains('typed by the user'));
+      expect(stewardEditRefusal(appended, _a, StewardWriteMode.append, confirmedHere: StewardLevel.read), isNull);
     });
 
     test('the note codec takes the same write', () {

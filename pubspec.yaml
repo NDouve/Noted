@@ -12,6 +12,7 @@ workspace:
   - packages/boxes/ai
   - packages/boxes/encrypted
   - packages/boxes/drawing
+  - packages/boxes/flow
   - packages/boxes/template
   - packages/boxes/attachments
   - packages/boxes/steward

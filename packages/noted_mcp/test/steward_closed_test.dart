@@ -86,7 +86,11 @@ void main() {
     File(pagePath(Ids.binderPage)).writeAsStringSync(writePage(page.insertNode(steward).insertNode(inboxBox)));
   }
 
-  void approve({bool grantedClosedWrites = true, List<(String, String)> autoCommit = const []}) {
+  void approve({
+    bool grantedClosedWrites = true,
+    List<(String, String)> autoCommit = const [],
+    List<(String, String, String)> levels = const [],
+  }) {
     File('${data.path}/ai-access.json').writeAsStringSync(
       jsonEncode({
         'format': 1,
@@ -100,6 +104,9 @@ void main() {
             'grantedUnder': {'closedWrites': grantedClosedWrites},
             'autoCommitConfirmed': [
               for (final (p, b) in autoCommit) {'page': p, 'box': b},
+            ],
+            'levelsConfirmed': [
+              for (final (p, b, l) in levels) {'page': p, 'box': b, 'level': l},
             ],
           },
         ],
@@ -166,6 +173,42 @@ void main() {
     final replaced = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'content': 'New', 'mode': 'replace'});
     expect(replaced.isError, isFalse, reason: replaced.text);
     expect(readLog(data).map((e) => e.op), containsAll(['steward_create_box', 'steward_edit_box']));
+  });
+
+  test('a settlement that removed steward.text: a closed append adopts nothing and a later replace is refused, the user\'s text kept (R-1)', () async {
+    install();
+    approve();
+    final boxId = json(await call('create_box', {'page_id': Ids.binderPriv, 'content': '# Plan'}))['box']! as String;
+    // Conflict settlement removed the hash; the user typed in the kept note.
+    final page = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+    final box = page.node(boxId)! as BoxRecord;
+    final d = (box.data!.decode()! as Map).cast<String, Object?>();
+    final settings = boxSettingsWith(settingsOfData(d), (s) {
+      final st = Map<String, Object?>.from(s['steward']! as Map)..remove('text');
+      s['steward'] = st;
+    });
+    final doc = Map<String, Object?>.from(d['document']! as Map);
+    doc['children'] = [
+      ...(doc['children']! as List),
+      {
+        'type': 'paragraph',
+        'data': {
+          'delta': [
+            {'insert': 'typed by the user'},
+          ],
+        },
+      },
+    ];
+    final edited = dataWithSettings({...d, 'document': doc}, settings);
+    File(pagePath(Ids.binderPriv)).writeAsStringSync(
+      writePage(page.replaceNode(box.withContent(data: RawJson.encode(edited), dataVersion: 1, snapshotText: box.snapshotText, newRev: 'r-settled'))),
+    );
+    expect((await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'content': 'more', 'mode': 'append'})).isError, isFalse);
+    final before = File(pagePath(Ids.binderPriv)).readAsStringSync();
+    final replaced = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'content': 'New', 'mode': 'replace'});
+    expect(replaced.isError, isTrue);
+    expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before);
+    expect(before, contains('typed by the user'));
   });
 
   test('edit_box can\'t replace or append to a box it doesn\'t own (B9), nor reach a Guarded page', () async {
@@ -422,9 +465,15 @@ void main() {
     // A change lands after the re-check and the read of the target, before the
     // publish: the last check must refuse and leave the target as it was.
     String? before0;
-    Future<void> raceWrite(String op, Map<String, Object?> args, String target, void Function() change) async {
+    Future<void> raceWrite(
+      String op,
+      Map<String, Object?> args,
+      String target,
+      void Function() change, {
+      List<(String, String, String)> levels = const [],
+    }) async {
       install();
-      approve();
+      approve(levels: levels);
       final before = File(pagePath(target)).readAsStringSync();
       var changed = false;
       final out = await toolbox(beforeRead: (_) async {
@@ -461,10 +510,33 @@ void main() {
       });
     }
 
+    // Note box n11 gives this steward Organize (0244), confirmed here, so only
+    // the header can refuse the box tools below.
+    void organizeN11() {
+      final p = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+      final b = p.node('n11')! as BoxRecord;
+      final d = (b.data!.decode()! as Map).cast<String, Object?>();
+      final next = dataWithSettings(d, boxSettingsWithStewardLevel(settingsOfData(d), _id, StewardLevel.organize));
+      File(pagePath(Ids.binderPriv)).writeAsStringSync(
+        writePage(p.replaceNode(b.withContent(data: RawJson.encode(next), dataVersion: 1, snapshotText: b.snapshotText, newRev: 'r-org'))),
+      );
+    }
+
+    const organized = [(Ids.binderPriv, 'n11', 'organize')];
+
+    test('control: with Organize in n11 and no header change, edit_box and move_box land', () async {
+      install();
+      organizeN11();
+      approve(levels: organized);
+      expect((await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'n11', 'content': 'x', 'mode': 'append'})).isError, isFalse);
+      expect((await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'n11', 'x': 10, 'y': 10})).isError, isFalse);
+    });
+
     // The page's header restricts the note type between the library load and
     // the read: the box tools check the header just read (3j).
     for (final op in ['create_box', 'edit_box', 'move_box']) {
       test('$op: the page header disallows note boxes mid-write', () async {
+        organizeN11();
         final before = File(pagePath(Ids.binderPriv)).readAsStringSync();
         await raceWrite(
           op,
@@ -475,11 +547,56 @@ void main() {
             File(pagePath(Ids.binderPriv)).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType('noted.note', false))));
             before0 = File(pagePath(Ids.binderPriv)).readAsStringSync();
           },
+          levels: organized,
         );
         expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before0, reason: 'the file is as the change left it');
         expect(before0, isNot(before));
       });
     }
+
+  test('a box with non-finite or non-positive bounds is refused as a bad request, the file untouched', () async {
+    install();
+    organizeN11();
+    approve(levels: organized);
+    final file = File(pagePath(Ids.binderPriv));
+    final before = file.readAsStringSync();
+    final bad = <Map<String, Object?>>[
+      {'width': 'NaN'},
+      {'width': 'Infinity'},
+      {'height': double.infinity},
+      {'width': -5},
+      {'height': 0},
+      {'x': 'NaN'},
+      {'y': double.negativeInfinity},
+    ];
+    for (final extra in bad) {
+      for (final (op, args) in [
+        ('create_box', <String, Object?>{'content': 'x'}),
+        ('create_flow_box', <String, Object?>{'ops': <Object?>[]}),
+        ('move_box', <String, Object?>{'box_id': 'n11', 'x': 10, 'y': 10}),
+      ]) {
+        final out = await call(op, {'page_id': Ids.binderPriv, ...args, ...extra});
+        expect(out.isError, isTrue, reason: '$op $extra: ${out.text}');
+        expect(out.text, contains('finite'), reason: '$op $extra');
+        expect(file.readAsStringSync(), before, reason: '$op $extra');
+      }
+    }
+    });
+
+    test('create_flow_box: the page header disallows flow boxes mid-write (R-6)', () async {
+      await raceWrite(
+        'create_flow_box',
+        {'page_id': Ids.binderPriv, 'ops': <Object?>[]},
+        Ids.binderPriv,
+        () {
+          final p = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+          File(pagePath(Ids.binderPriv)).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType('noted.flow', false))));
+          before0 = File(pagePath(Ids.binderPriv)).readAsStringSync();
+        },
+        levels: organized,
+      );
+      expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before0, reason: 'the file is as the change left it');
+    });
 
     test('move_page: the destination\'s chain changes mid-write so the move would loosen', () async {
       // Y (no access of its own) sits under the Privileged page; Z is another

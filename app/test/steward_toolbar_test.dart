@@ -19,7 +19,13 @@ import 'support/settle_saves.dart';
 // The steward and PM decision log commands (0239) are reachable from the
 // shipped toolbar, in both layouts, built from the real modules.
 void main() {
-  const ids = ['noted.steward.insert', 'noted.steward.autoCommit', 'noted.ai.insertDecisionLog'];
+  const ids = [
+    'noted.steward.insert',
+    'noted.steward.level.read',
+    'noted.steward.level.write',
+    'noted.steward.level.organize',
+    'noted.ai.insertDecisionLog',
+  ];
 
   Future<void> withApp(WidgetTester t, ToolbarStyle style, Future<void> Function(Notebook nb) body) async {
     t.view.physicalSize = const Size(2400, 900);
@@ -48,7 +54,7 @@ void main() {
     });
   }
 
-  testWidgets('Tabs: the Insert tab shows all three commands', (t) async {
+  testWidgets('Tabs: the Insert tab shows every steward and decision log command', (t) async {
     await withApp(t, ToolbarStyle.tabs, (nb) async {
       await t.tap(find.byKey(CommandToolbar.tabKey('insert')));
       await t.pump();
@@ -58,13 +64,15 @@ void main() {
     });
   });
 
-  testWidgets('the icon-only auto-commit toggle is named by its label', (t) async {
+  testWidgets('the icon-only steward level choices are named by their labels', (t) async {
     await withApp(t, ToolbarStyle.contextual, (nb) async {
-      expect(find.byTooltip('Let my steward add to this box'), findsOneWidget);
+      for (final label in ['Steward: Read', 'Steward: Write', 'Steward: Organize']) {
+        expect(find.byTooltip(label), findsOneWidget, reason: label);
+      }
     });
   });
 
-  testWidgets('Contextual: the insert section shows all three commands', (t) async {
+  testWidgets('Contextual: the insert section shows every steward and decision log command', (t) async {
     await withApp(t, ToolbarStyle.contextual, (nb) async {
       for (final id in ids) {
         expect(find.byKey(ValueKey(id)), findsOneWidget, reason: id);

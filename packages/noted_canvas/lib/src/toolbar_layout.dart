@@ -263,6 +263,7 @@ const ToolbarLayout _insertTools = [
     'noted.file.insert',
     'app.import',
     'noted.ai.insert',
+    'noted.flow.insert',
     'noted.ai.insertDecisionLog',
     'noted.steward.insert',
     'noted.encrypted.insert',
@@ -270,8 +271,11 @@ const ToolbarLayout _insertTools = [
     // the remembered passphrases. No settings menu holds module commands.
     'noted.encrypted.lockAll',
     'noted.encrypted.forget',
-    // Acts on the selected note: "Let my steward add to this box" (0239).
-    'noted.steward.autoCommit',
+    // Act on the selected note or flow box: "Steward: Read / Write /
+    // Organize" (0244).
+    'noted.steward.level.read',
+    'noted.steward.level.write',
+    'noted.steward.level.organize',
   ],
 ];
 

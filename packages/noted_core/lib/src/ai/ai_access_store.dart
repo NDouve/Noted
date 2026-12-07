@@ -447,6 +447,21 @@ final class AiAccessStore {
     }),
   );
 
+  /// Records that steward level [level] of box [box] on page [page] for the
+  /// Organize code [code] is confirmed on this machine: set in this app, or
+  /// allowed when asked after it was loosened elsewhere.
+  void confirmStewardLevel(String code, {required String page, required String box, required StewardLevel level}) => update(
+    (d) => _putSteward(d, code, (row) {
+      final list = [
+        if (row['levelsConfirmed'] is List)
+          for (final e in row['levelsConfirmed']! as List)
+            if (!(e is Map && e['page'] == page && e['box'] == box)) e,
+        {'page': page, 'box': box, 'level': level.wire},
+      ];
+      return {...row, 'levelsConfirmed': list};
+    }),
+  );
+
   /// Allows [session] to use the code [id]. Sessions no longer decide
   /// anything (approval is per code); kept for old callers.
   void addSession(String id, AiCodeSession session) => update((d) {

@@ -88,14 +88,29 @@ a comment and uses none. Without a command, a module's boxes can only be
 created in code.
 
 A module can also list the formats its box exports in (`exportFormats`, from
-`text`, `markdown`, `html`, `png`, `svg` and `original`; none turns Export off
-for the box) and make each file in `export`, from the box's saved data. A
+`text`, `markdown`, `html`, `png`, `svg`, `csv`, `json` and `original`; none
+turns Export off for the box) and make each file in `export`, from the box's
+saved data. A listed format may carry the module's own label and extension
+under one of these ids. A
 module that lists `png` gets JPEG and PDF from the host. For a picture of its
 read-only view it calls `ExportContext.renderView()`; the view is then built
 with `BoxContext.offscreen` true, so keep it out of anything that tracks the
 boxes the user works in. To tell the user why an export can't be made, throw a
 `ExportRefused` with the message from `export`; any other exception gets the
 host's generic "This box can't be exported."
+
+The flow box exports PNG, CSV, a `.noted-flow.json` file and text. CSV is
+lossy: it carries `id, name, status, owner, start, end, progress, group,
+parent, depends_on`, and not notes, colours, shapes, positions, leads, reports
+and label links, link labels, status colours and `done`, or unknown keys. The
+`.noted-flow.json` file carries everything, ids included; importing it gives
+the same data.
+
+A codec takes a steward's writes through `stewardWrite` (Box API 0.19): a
+`StewardWrite` with markdown `content` for a note box, or with `ops` (the flow
+wire ops, Box API 0.20) for a flow box. Return null for a write the type
+doesn't take. The host checks the box's steward level first
+(`stewardRefusalFor`).
 
 ## Testing a module
 
@@ -143,7 +158,7 @@ module knows is shown from its snapshot and not rewritten.
   takes a default, and bad data must not crash the page.
 - **The snapshot is what everyone else sees.** `snapshotText` (0035) is shown on
   devices where your module is off or missing, and is what search indexes. The
-  MCP server renders notes, AI boxes, images, files and drawings itself and shows
+  MCP server renders notes, AI boxes, images, files, drawings and flow boxes itself and shows
   any other type as `[unsupported box]`. Keep it accurate after every change. It must not contain
   secrets or anything the user would not want visible without your module.
 - **AI exposure is explicit.** `aiExposure` has no default. Return `AiText` for

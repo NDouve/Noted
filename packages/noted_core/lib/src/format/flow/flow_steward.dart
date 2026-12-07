@@ -1,0 +1,199 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+
+import '../../ai/box_settings.dart';
+import '../../steward/steward_write.dart';
+import 'flow_data.dart';
+import 'flow_ops.dart';
+
+// A steward's writes to a flow box (design 2026-12-07-flow-roadmap-and-
+// steward-writes, with the review's rulings and the maintainer's steward
+// levels of 2026-12-07): the box's level for the code decides (Read, Write,
+// Organize); every change to an existing item is compare-and-set (`expect`),
+// so a stale read never overwrites the user; nothing is ever removed. Pure
+// Dart, shared by the app and the MCP server.
+
+const Set<String> _addOps = {'addItem', 'addLink', 'addStatus', 'addGroup'};
+const Set<String> _removeOps = {'removeItem', 'removeLink', 'removeStatus', 'removeGroup'};
+
+/// The item fields that restructure a flow (Organize): its tree, lanes and
+/// layout.
+const Set<String> stewardFlowStructure = {'parent', 'group', 'pos'};
+
+String _opLabel(FlowWireOp o) {
+  final ids = o.args['ids'];
+  final id = o.args['id'] ?? (ids is List && ids.isNotEmpty ? ids.first : null);
+  if (id is! String) return '`${o.op}`';
+  return '`${o.op}` (${id.length > 8 ? '${id.substring(0, 8)}…' : id})';
+}
+
+/// The level a steward needs for [o]: null for an op no level allows (a
+/// removal).
+StewardLevel? stewardFlowLevelFor(FlowWireOp o) {
+  if (_removeOps.contains(o.op)) return null;
+  if (_addOps.contains(o.op) || o.op == 'setStatus' || o.op == 'setDates') return StewardLevel.write;
+  if (o.op == 'updateItem') {
+    final f = o.args['fields'];
+    final structural = f is Map && f.keys.any((k) => stewardFlowStructure.contains('$k'));
+    return structural ? StewardLevel.organize : StewardLevel.write;
+  }
+  // move, and changes to existing links, statuses and lanes.
+  return StewardLevel.organize;
+}
+
+/// The item fields [o] changes on an existing item, which its `expect` must
+/// name: every field of an `updateItem`, the status of a `setStatus`, the
+/// dates a `setDates` sets, and a `move`'s parent, group and order.
+Set<String> _changed(FlowWireOp o) {
+  final a = o.args;
+  switch (o.op) {
+    case 'updateItem':
+      final f = a['fields'];
+      return {if (f is Map) for (final k in f.keys) '$k'};
+    case 'setStatus':
+      return const {'status'};
+    case 'setDates':
+      return {for (final k in const ['start', 'end']) if (a.containsKey(k)) k};
+    case 'move':
+      return {
+        if (a.containsKey('parent')) 'parent',
+        if (a.containsKey('group')) 'group',
+        if (a.containsKey('after')) 'order',
+      };
+  }
+  return const {};
+}
+
+/// Whether [o] carries an `expect` for every field it changes.
+bool _expects(FlowWireOp o, Set<String> changed) {
+  if (changed.isEmpty) return true;
+  final e = o.args['expect'];
+  if (o.op == 'setStatus') {
+    if (e is String) return true;
+    final ids = o.args['ids'];
+    return e is Map && ids is List && ids.every(e.containsKey);
+  }
+  return e is Map && changed.every(e.containsKey);
+}
+
+/// Why a steward with the box's [stored] level, of which this machine
+/// confirmed [confirmed], may not do what needs [needed] ([what] names it),
+/// or null. [stewardAutoCommitUnconfirmed] when [stored] allows it but the
+/// level was loosened elsewhere and not confirmed here.
+String? stewardLevelRefusal(StewardLevel needed, StewardLevel stored, StewardLevel confirmed, String what) {
+  if (!stored.covers(needed)) {
+    return '$what needs ${needed.label}; this box gives this steward ${stored.label}. The user can change it in the box\'s menu.';
+  }
+  if (!confirmed.covers(needed)) return stewardAutoCommitUnconfirmed;
+  return null;
+}
+
+/// The level the steward of [code] has in the box whose settings are
+/// [settings] ([BoxSettings.stewardLevel]; read for none or an unknown
+/// version), and the level confirmed for it on this machine: a box the code
+/// made counts as confirmed at Organize while no level was stored for it (the
+/// owner implies Organize); once one is stored (the user set it, here or on
+/// another computer) and any other box, it is [confirmedHere].
+({StewardLevel stored, StewardLevel confirmed}) stewardLevelsFor(Object? settings, String code, StewardLevel confirmedHere) {
+  final s = BoxSettings.read(settings);
+  if (s == null) return (stored: StewardLevel.read, confirmed: confirmedHere);
+  final implied = s.ownerCode == code && !s.stewardAccess.containsKey(code);
+  return (stored: s.stewardLevel(code), confirmed: implied ? StewardLevel.organize : confirmedHere);
+}
+
+/// Why the steward of [code] may not apply [ops] to the flow box [data], or
+/// null if it may. The whole list is refused when any op is, and the reason
+/// names the first such op:
+/// - a settings object of an unknown version: the box is read-only;
+/// - a removal: a steward never deletes (it files a delete request);
+/// - a change to an existing item without an `expect` naming every field it
+///   changes;
+/// - an op above the box's level for [code] ([stewardFlowLevelFor]), or above
+///   what this machine confirmed ([confirmedHere]; then
+///   [stewardAutoCommitUnconfirmed]).
+String? stewardFlowRefusal(
+  FlowData data,
+  String code,
+  List<FlowWireOp> ops, {
+  required StewardLevel confirmedHere,
+}) {
+  final raw = data.top[flowSettingsKey];
+  if (raw != null && !isKnownBoxSettings(raw)) {
+    return 'This box was set up by a newer version of Noted, so it can only be read.';
+  }
+  if (ops.isEmpty) return 'There are no ops to apply.';
+  final levels = stewardLevelsFor(raw, code, confirmedHere);
+  String? pending;
+  for (final o in ops) {
+    final needed = stewardFlowLevelFor(o);
+    if (needed == null) {
+      return '${_opLabel(o)}: a steward never deletes. File a delete request (request_delete) instead.';
+    }
+    final changed = _changed(o);
+    if (!_expects(o, changed)) {
+      return '${_opLabel(o)}: a steward\'s change to an existing item needs "expect" with the value it read of ${changed.join(', ')}.';
+    }
+    final why = stewardLevelRefusal(needed, levels.stored, levels.confirmed, _opLabel(o));
+    if (why == stewardAutoCommitUnconfirmed) {
+      pending = why;
+    } else if (why != null) {
+      return why;
+    }
+  }
+  return pending;
+}
+
+/// [data] after the steward applied `write.ops`: parsed as wire ops only
+/// ([parseFlowOps], so no restore op comes from outside), then applied all or
+/// nothing ([applyFlowOps]). Settings are never touched. The caller checks
+/// the rights first ([stewardFlowRefusal]).
+FlowOpsResult applyStewardFlowWrite(FlowData data, StewardWrite write) {
+  final ops = write.ops;
+  if (ops == null) return const FlowOpError(stewardFlowNeedsOpsText);
+  final List<FlowWireOp> parsed;
+  try {
+    parsed = parseFlowOps(ops);
+  } on FlowOpError catch (e) {
+    return e;
+  }
+  return applyFlowOps(data, parsed);
+}
+
+/// The data of a flow box the steward of [code] creates: the empty flow
+/// (default statuses) shown as [view], owned by [code] at Organize, with
+/// [ops] applied. Ops may name ids supplied by earlier ops, so a roadmap's
+/// phases and steps go in one list. A [FlowOpError] when [view] is unknown,
+/// the ops are over 1 MiB, or an op is refused.
+FlowOpsResult stewardNewFlowData(List<Object?> ops, {required String code, String view = 'roadmap'}) {
+  if (!FlowView.values.any((v) => v.value == view)) return FlowOpError('unknown view "$view"');
+  if (utf8.encode(jsonEncode(ops)).length > FlowLimits.bytes) return const FlowOpError('The ops are larger than 1 MiB.');
+  final base = FlowData.empty().withTop({
+    'view': view,
+    flowSettingsKey: {
+      'v': boxSettingsVersion,
+      'owner': {'kind': 'steward', 'code': code},
+    },
+  });
+  final List<FlowWireOp> parsed;
+  try {
+    parsed = parseFlowOps(ops);
+  } on FlowOpError catch (e) {
+    return e;
+  }
+  final r = applyFlowOps(base, parsed);
+  if (r is! FlowOpsApplied) return r;
+  return FlowOpsApplied(r.data, const []);
+}
+
+/// Why [ops] can't be applied to [data] at all, or null: over 1 MiB as JSON,
+/// not a list of known wire ops, or refused by [applyFlowOps] (a bad value,
+/// an id in use, an `expect` that no longer holds). The callers answer it as
+/// a bad request, apart from a rights refusal ([stewardFlowRefusal]).
+String? stewardFlowOpsError(FlowData data, List<Object?> ops) {
+  if (utf8.encode(jsonEncode(ops)).length > FlowLimits.bytes) return 'The ops are larger than 1 MiB.';
+  final r = applyStewardFlowWrite(data, StewardWrite(content: '', mode: StewardWriteMode.append, code: '', ops: ops));
+  return r is FlowOpError ? r.message : null;
+}

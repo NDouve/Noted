@@ -7,7 +7,6 @@ import 'package:noted_canvas/noted_canvas.dart';
 
 import 'drawing_module.dart';
 import 'drawing_tools.dart';
-import 'ink_color.dart';
 
 /// Names of the pen colors, in the order of [PenSettings.colors].
 const List<String> _colorNames = [

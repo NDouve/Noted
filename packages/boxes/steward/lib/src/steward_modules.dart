@@ -12,8 +12,14 @@ import 'steward_codecs.dart';
 /// Command ids of the steward's modules.
 abstract final class StewardCommands {
   static const String insert = 'noted.steward.insert';
-  static const String autoCommit = 'noted.steward.autoCommit';
+
+  /// "Steward: Read", "Steward: Write" and "Steward: Organize" on the
+  /// selected box: `noted.steward.level.<wire>`.
+  static String level(StewardLevel l) => 'noted.steward.level.${l.wire}';
 }
+
+/// The box types whose steward level the box menu sets.
+const Set<String> _levelTypes = {'noted.note', 'noted.flow'};
 
 /// The steward box (0239): the rules the steward follows, its connected
 /// stewards and whether it may write while Noted is closed. Codes are issued
@@ -36,25 +42,21 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
   Widget buildView(BuildContext context, BoxContext<StewardBoxData> box) =>
       _StewardBox(box: box, editable: false, actions: actions);
 
-  /// Insert → Steward, and "Let my steward add to this box" for the selected
-  /// note box.
+  /// Insert → Steward, and "Steward: Read / Write / Organize" for the
+  /// selected note or flow box, for the one steward approved on this machine
+  /// (a picker per code for several is not built).
   @override
   List<Command> commands(CommandHost host) {
     final a = actions;
     if (a == null) return const [];
     final c = host.controller;
-    String? note() {
+    String? selected() {
       final id = c.selectedId;
       final n = id == null ? null : c.page.node(id);
-      return n is BoxRecord && n.typeId == 'noted.note' ? n.id : null;
+      return n is BoxRecord && _levelTypes.contains(n.typeId) ? n.id : null;
     }
 
-    bool autoOn() {
-      final id = note();
-      if (id == null) return false;
-      final s = BoxSettings.read(c.boxSettingsOf(id));
-      return s != null && a.approvedCodes.keys.any(s.autoCommit.contains);
-    }
+    String? code() => a.approvedCodes.length == 1 ? a.approvedCodes.keys.single : null;
 
     return [
       Command(
@@ -66,19 +68,27 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
         listenable: c,
         invoke: a.insert,
       ),
-      Command(
-        id: StewardCommands.autoCommit,
-        label: 'Let my steward add to this box',
-        icon: Icons.playlist_add_rounded,
-        enabled: () => !c.readOnly && note() != null && a.approvedCodes.length == 1,
-        checked: autoOn,
-        listenable: c,
-        invoke: () async {
-          final id = note();
-          if (id == null || a.approvedCodes.length != 1) return;
-          await a.setAutoCommit(id, a.approvedCodes.keys.single, !autoOn());
-        },
-      ),
+      for (final level in StewardLevel.values)
+        Command(
+          id: StewardCommands.level(level),
+          label: 'Steward: ${level.label}',
+          icon: switch (level) {
+            StewardLevel.read => Icons.visibility_outlined,
+            StewardLevel.write => Icons.edit_note_rounded,
+            StewardLevel.organize => Icons.account_tree_outlined,
+          },
+          enabled: () => !c.readOnly && selected() != null && code() != null,
+          checked: () {
+            final id = selected(), k = code();
+            return id != null && k != null && a.stewardLevelOf(id, k) == level;
+          },
+          listenable: c,
+          invoke: () async {
+            final id = selected(), k = code();
+            if (id == null || k == null) return;
+            await a.setStewardLevel(id, k, level);
+          },
+        ),
     ];
   }
 }

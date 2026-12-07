@@ -37,7 +37,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
          responseTimeout: responseTimeout,
        ),
        super.fromStreamChannel(
-         implementation: Implementation(name: 'noted', version: '0.6.0'),
+         implementation: Implementation(name: 'noted', version: '0.7.0'),
          instructions:
              'Access to the user\'s Noted pages. Without a code you see only '
              'pages the user set to Open, and boxes only by their id. If the '
@@ -134,7 +134,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'Reads a page as markdown: its title, then each box top to bottom and '
         'left to right, each with its type and box id. Notes are markdown; '
         'drawings, images and files are [drawing], [image: alt text], [file: '
-        'name]. AI boxes are markdown too, and what an AI wrote is marked '
+        'name]. A flow box is an outline of its items, statuses and links, '
+        'then its data as JSON. AI boxes are markdown too, and what an AI wrote is marked '
         '<ai-written>. Pass the code the user gave you for a Privileged page '
         'or its binder. You see boxes only by their id.',
     inputSchema: Schema.object(
@@ -263,6 +264,16 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
 
   static final Schema _stewardCode = Schema.string(description: 'The steward code the user gave you for this binder.');
 
+  static final Schema _ops = Schema.list(
+    description:
+        'Flow ops, applied in order, all or nothing (at most 1 MiB): addItem {id?, title, parent?, group?, status?, '
+        'start?, end?, owner?, notes?, progress?, after?}, updateItem {id, fields, expect?}, removeItem {id}, '
+        'setStatus {ids, status, expect}, setDates {id, start, end}, move {id, parent?, group?, after?}, '
+        'addLink {id?, from, to, kind}, updateLink, removeLink, addStatus, updateStatus, removeStatus, addGroup, '
+        'updateGroup, removeGroup. Each is an object with "op". Dates are yyyy-mm-dd.',
+    items: Schema.object(),
+  );
+
   static Tool _stewardTool(String name, String description, Map<String, Schema> props, List<String> required, {bool read = false}) =>
       Tool(
         name: name,
@@ -276,7 +287,9 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
   static final List<Tool> stewardTools = [
     _stewardTool(
       'steward_info',
-      'What this steward is: its rules (markdown), whether it writes while Noted is closed, its inbox and its own boxes.',
+      'What this steward is: its rules (markdown), whether it writes while Noted is closed, its inbox, and the boxes '
+          'it may write with their level ("write" or "organize"; every other box is "read"). A steward never deletes: '
+          'request_delete asks the user.',
       {},
       [],
       read: true,
@@ -316,21 +329,43 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       'page_id': _s('The page.'),
       'parent_id': _s('The new parent; none for the top of the binder.'),
     }, ['page_id']),
-    _stewardTool('create_box', 'Creates a note box on a page, owned by this steward.', {
-      'page_id': _s('The page.'),
-      'content': _s('Markdown.'),
-      'x': _s('Left edge, a number (optional).'),
-      'y': _s('Top edge, a number (optional; default below the lowest box).'),
-      'width': _s('Width, a number (optional).'),
-    }, ['page_id', 'content']),
+    _stewardTool(
+      'create_box',
+      'Creates a box on a page, owned by this steward at "organize": a note box from markdown (content), or a flow box from '
+          'flow ops (type "flow", ops), shown as a roadmap by default. One call can hold a whole roadmap: '
+          'supply ids, and later ops may name ids from earlier ones (phases are top-level items, steps their '
+          'children). A lost answer may mean the box was made: check with read_page before creating it again.',
+      {
+        'page_id': _s('The page.'),
+        'type': _s('"note" (the default) or "flow".'),
+        'content': _s('Markdown, for a note box.'),
+        'ops': _ops,
+        'view': _s('A flow box\'s view: "roadmap" (the default), "timeline", "flow" or "org".'),
+        'x': _s('Left edge, a number (optional).'),
+        'y': _s('Top edge, a number (optional; default below the lowest box).'),
+        'width': _s('Width, a number (optional).'),
+        'height': _s('Height, a number (optional; a flow box only).'),
+      },
+      ['page_id'],
+    ),
     _stewardTool(
       'edit_box',
-      'Writes to a note box: "replace" only in a box this steward made and nobody changed since; '
-          '"append" to its own boxes or boxes the user set to let it add.',
-      {'page_id': _s('The page.'), 'box_id': _s('The box.'), 'content': _s('Markdown.'), 'mode': _s('"append" or "replace".')},
-      ['page_id', 'box_id', 'content', 'mode'],
+      'Writes to a box the user gave this steward "write" or "organize" (steward_info lists them). A note box takes '
+          'markdown: "append", or "replace" only while its text is still what this steward last wrote. A flow box '
+          'takes ops: "write" adds items, links, statuses and lanes and changes item fields; "organize" also moves '
+          'items (parent, lane, order, position) and changes links, statuses and lanes. Every change to an existing '
+          'item needs "expect" with the values read. Nothing is ever removed. The whole list applies or none of it. '
+          '"id in use" on a retry means the earlier call went through.',
+      {
+        'page_id': _s('The page.'),
+        'box_id': _s('The box.'),
+        'content': _s('Markdown, for a note box.'),
+        'mode': _s('"append" or "replace" for a note box; none (or "ops") for a flow box.'),
+        'ops': _ops,
+      },
+      ['page_id', 'box_id'],
     ),
-    _stewardTool('move_box', 'Moves or resizes a box on its page.', {
+    _stewardTool('move_box', 'Moves or resizes a box on its page (needs "organize" in the box).', {
       'page_id': _s('The page.'),
       'box_id': _s('The box.'),
       'x': _s('Left edge, a number.'),

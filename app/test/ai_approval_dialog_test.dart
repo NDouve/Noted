@@ -11,6 +11,7 @@ import 'package:noted/src/ai/ai_access_service.dart' show cleanAiAppName;
 import 'package:noted/src/ai/ai_approval_dialog.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
 import 'package:noted/src/app_theme.dart';
+import 'package:noted_core/noted_core.dart' show StewardLevel;
 
 void main() {
   testWidgets('a question that times out closes only its own dialog, never the one on top', (t) async {
@@ -186,5 +187,20 @@ void main() {
     await t.pump(const Duration(milliseconds: 400));
     expect(await answer, isFalse);
     expired.complete();
+  });
+
+  test('a level loosened elsewhere is asked about with its real scope (R-4)', () {
+    AiApprovalRequest ask(StewardLevel level) => AiApprovalRequest(
+      app: 'A',
+      write: true,
+      label: 'Steward',
+      perWrite: false,
+      expired: Completer<void>().future,
+      autoCommitName: 'Plan',
+      autoCommitLevel: level,
+    );
+    expect(ask(StewardLevel.write).message, contains('may add to and update "Plan"'));
+    expect(ask(StewardLevel.write).message, isNot(contains('move')));
+    expect(ask(StewardLevel.organize).message, contains('may add to, update, restructure, move and resize "Plan"'));
   });
 }

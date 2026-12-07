@@ -9,7 +9,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
-import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
@@ -97,6 +96,38 @@ void main() {
     expect(asked, hasLength(1), reason: 'approved once per code on this machine');
   });
 
+  test('a settlement that removed steward.text: an append adopts nothing, a later replace is refused, the user\'s text stays (R-1)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final created = await tool(code, 'create_box', {'page_id': nb.currentId, 'content': '# Plan'});
+    final boxId = (created as AiLinkStewardDone).result['box']! as String;
+    final codec = nb.modules.codecs.codecFor('noted.note')!;
+    final c = nb.current!;
+    Map<String, Object?> dataOf() => ((c.page.node(boxId)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>();
+    final d = dataOf();
+    final doc = Map<String, Object?>.from(d['document']! as Map);
+    doc['children'] = [
+      ...(doc['children']! as List),
+      {
+        'type': 'paragraph',
+        'data': {
+          'delta': [
+            {'insert': 'typed by the user'},
+          ],
+        },
+      },
+    ];
+    final settings = boxSettingsWith(settingsOfData(d), (s) {
+      s['steward'] = Map<String, Object?>.from(s['steward']! as Map)..remove('text');
+    });
+    expect(c.replaceBoxData({boxId: codec.decode(dataWithSettings({...d, 'document': doc}, settings), 1)}), 1);
+    expect((await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': boxId, 'content': 'more', 'mode': 'append'})).ok, isTrue);
+    expect(BoxSettings.read(settingsOfData(dataOf()))!.stewardText, isNull);
+    final replaced = await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': boxId, 'content': 'New', 'mode': 'replace'});
+    expect(replaced.ok, isFalse);
+    expect('${dataOf()['document']}', contains('typed by the user'));
+  });
+
   test('a revoked code is refused and nothing changes', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);
@@ -146,17 +177,76 @@ void main() {
     final home = nb.currentId!;
     final target = await nb.createPage(binderPath: binderPath);
     await nb.open(target);
-    nb.current!.insertBox(createBox(const DrawingCodec(), const Bounds(10, 10, 100, 100)).withId('draw1'));
+    // A note box giving the steward Organize (0244), so only the header can
+    // refuse the move.
+    nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(10, 10, 100, 40)).withId('note1'));
+    await nb.setStewardLevel('note1', parseAiToken(code)!.id, StewardLevel.organize);
     await nb.flush();
     await nb.open(home);
     final file = File('$binderPath/$target.canvas');
-    // A header disallowing drawings synced in; the notebook's metadata has not
-    // caught up.
+    // A header disallowing note boxes synced in; the notebook's metadata has
+    // not caught up.
     final onDisk = readPage(file.readAsStringSync());
-    file.writeAsStringSync(writePage(onDisk.withMeta(onDisk.meta.withBoxType('noted.drawing', false))));
+    file.writeAsStringSync(writePage(onDisk.withMeta(onDisk.meta.withBoxType('noted.note', false))));
     final before = file.readAsBytesSync();
-    final r = await tool(code, 'move_box', {'page_id': target, 'box_id': 'draw1', 'x': 120.0, 'y': 80.0});
+    final r = await tool(code, 'move_box', {'page_id': target, 'box_id': 'note1', 'x': 120.0, 'y': 80.0});
     expect(r.ok, isFalse, reason: '$r');
+    expect(file.readAsBytesSync(), before);
+  });
+
+  for (final (op, args, type) in [
+    ('create_flow_box', <String, Object?>{'ops': <Object?>[]}, flowTypeId),
+    ('create_box', <String, Object?>{'content': 'x'}, 'noted.note'),
+  ]) {
+    test('$op on a closed page honours a box-type restriction in the file just read (R-6)', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final home = nb.currentId!;
+      final target = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      final file = File('$binderPath/$target.canvas');
+      // A header disallowing the type synced in; the notebook's metadata has
+      // not caught up.
+      final onDisk = readPage(file.readAsStringSync());
+      file.writeAsStringSync(writePage(onDisk.withMeta(onDisk.meta.withBoxType(type, false))));
+      final before = file.readAsBytesSync();
+      final r = await tool(code, op, {'page_id': target, ...args});
+      expect(r.ok, isFalse, reason: '$r');
+      expect(file.readAsBytesSync(), before);
+    });
+  }
+
+  test('a box with non-finite or non-positive bounds is refused as a bad request, nothing changes', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(10, 10, 100, 40)).withId('note1'));
+    await nb.setStewardLevel('note1', parseAiToken(code)!.id, StewardLevel.organize);
+    await nb.flush();
+    final nodes = nb.current!.page.nodes.length;
+    final file = File('$binderPath/$page.canvas');
+    final before = file.readAsBytesSync();
+    for (final extra in <Map<String, Object?>>[
+      {'width': 'NaN'},
+      {'height': double.infinity},
+      {'width': -5},
+      {'height': 0},
+      {'x': 'NaN'},
+      {'y': double.negativeInfinity},
+    ]) {
+      for (final (op, args) in [
+        ('create_box', <String, Object?>{'content': 'x'}),
+        ('create_flow_box', <String, Object?>{'ops': <Object?>[]}),
+        ('move_box', <String, Object?>{'box_id': 'note1', 'x': 10, 'y': 10}),
+      ]) {
+        final r = await tool(code, op, {'page_id': page, ...args, ...extra});
+        expect(r, isA<AiLinkError>(), reason: '$op $extra: $r');
+        expect((r as AiLinkError).code, AiLinkCode.badRequest, reason: '$op $extra');
+        expect(nb.current!.page.nodes.length, nodes, reason: '$op $extra');
+      }
+    }
+    await nb.flush();
     expect(file.readAsBytesSync(), before);
   });
 
@@ -255,7 +345,7 @@ void main() {
     await refused('closed');
   });
 
-  test('auto-commit: on here confirms it here; the steward may then append to the box', () async {
+  test('steward level: Write set here confirms it here; the steward may then append, not replace or move', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);
     final c = nb.current!;
@@ -264,10 +354,17 @@ void main() {
     await nb.flush();
     final id = parseAiToken(code)!.id;
     expect((await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': note.id, 'content': 'x', 'mode': 'append'})).ok, isFalse);
-    await nb.setStewardAutoCommit(note.id, id, true);
+    await nb.setStewardLevel(note.id, id, StewardLevel.write);
+    expect(nb.stewardLevelOf(note.id, id), StewardLevel.write);
     final r = await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': note.id, 'content': 'added', 'mode': 'append'});
     expect(r.ok, isTrue, reason: '$r');
     expect((await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': note.id, 'content': 'x', 'mode': 'replace'})).ok, isFalse);
+    final move = await tool(code, 'move_box', {'page_id': nb.currentId, 'box_id': note.id, 'x': 5, 'y': 5});
+    expect((move as AiLinkError).code, AiLinkCode.notPermitted);
+    await nb.setStewardLevel(note.id, id, StewardLevel.organize);
+    expect((await tool(code, 'move_box', {'page_id': nb.currentId, 'box_id': note.id, 'x': 5, 'y': 5})).ok, isTrue);
+    await nb.setStewardLevel(note.id, id, StewardLevel.read);
+    expect((await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': note.id, 'content': 'x', 'mode': 'append'})).ok, isFalse);
   });
 
   group('serialization (B1)', () {
@@ -343,6 +440,8 @@ void main() {
       target = await nb.createPage(binderPath: binderPath);
       final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 300, 40));
       nb.current!.insertBox(note);
+      // Organize, so move_box is refused only by the withdrawal.
+      await nb.setStewardLevel(note.id, parseAiToken(code)!.id, StewardLevel.organize);
       await nb.open(stewardPage); // the target is closed now
       await nb.flush();
     });

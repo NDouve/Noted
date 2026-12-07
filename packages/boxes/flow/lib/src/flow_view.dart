@@ -1,0 +1,1349 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart' show TargetPlatform, ValueListenable, defaultTargetPlatform;
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'flow_clock.dart';
+import 'flow_codec.dart';
+import 'flow_header.dart';
+import 'flow_list.dart';
+import 'flow_module.dart';
+import 'flowchart_layout.dart';
+import 'flowchart_painter.dart';
+import 'org_chart_view.dart';
+import 'roadmap_view.dart';
+import 'timeline_layout.dart';
+import 'timeline_painter.dart';
+
+/// What the module's commands act on: the flow box that has keyboard focus.
+abstract interface class FlowBoxTarget {
+  /// Items are selected, or a row has focus.
+  bool get hasSelection;
+
+  /// Opens the status menu for the selected items.
+  void showStatusMenu();
+
+  /// Sets the status at [index] (by `order`) on the selected items.
+  void setStatusAt(int index);
+}
+
+/// Commits [ops] to [box] as one undo step: through the page's controller
+/// with a [FlowEdit] when the box is on a page canvas, else through
+/// [BoxContext.commit]. Returns the new data, or the refusal.
+FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) {
+  final r = applyFlowOps(data, ops);
+  if (r is! FlowOpsApplied) return r;
+  final c = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+  if (c != null) {
+    if (c.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse)) == null) {
+      return const FlowOpError('This box can\'t be changed now.');
+    }
+  } else {
+    box.commit(r.data);
+  }
+  return r;
+}
+
+enum _DragKind { scroll, move, resizeStart, resizeEnd, link }
+
+/// A flow box on the canvas: the header with the view switch, then the
+/// stored view: the list column and the timeline, the flowchart, the org
+/// chart or the Roadmap. A drill-down from a Roadmap column shows one phase's
+/// subtree in another view (memory only, never stored). With
+/// [editable] false (the read view) it takes no input.
+class FlowBoxView extends StatefulWidget {
+  const FlowBoxView({super.key, required this.module, required this.box, required this.editable});
+
+  final FlowModule module;
+  final BoxContext<FlowData> box;
+  final bool editable;
+
+  @override
+  State<FlowBoxView> createState() => FlowBoxViewState();
+}
+
+/// The state of a [FlowBoxView]: scroll, selection, the cell being edited and
+/// the layout cache, all dropped with the view.
+class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
+  late FlowData _data;
+  Offset? _scroll;
+  final Set<String> _selected = {};
+  FlowCell? _focusCell;
+  FlowCell? _editing;
+  final TextEditingController _editor = TextEditingController();
+  String? _filter;
+  late int _today;
+  Timer? _midnight;
+  final FocusNode _focus = FocusNode(debugLabel: 'flow box');
+
+  // The drag in progress on the timeline.
+  _DragKind? _drag;
+  String? _dragItem;
+  double _dragDx = 0;
+  BarPreview? _preview;
+  Offset? _linkFrom;
+  Offset? _linkTo;
+
+  // The last layout and the inputs it was made from.
+  TimelineLayout? _layout;
+  FlowData? _layoutData;
+  FlowZoom? _layoutZoom;
+  int? _layoutToday;
+  String? _layoutFilter;
+  Set<String>? _layoutOnly;
+
+  // The drill-down: the phase whose subtree the other views show, in memory
+  // only (never stored, never an undo step), and its ids and data.
+  String? _scope;
+  FlowView? _drillView;
+  Set<String>? _scopeIds;
+  FlowData? _scopeData;
+  FlowData? _scopeFrom;
+  String? _scopeOf;
+
+  // The view's size, from the last build.
+  double _timelineWidth = 0;
+  double _rowsHeight = 0;
+
+  // The flowchart: its scroll (the world point at the view's top-left), the
+  // drag in progress, the title being edited and the layout cache.
+  Offset? _fcScroll;
+  _FcDrag? _fcDrag;
+  Set<String> _fcMoving = const {};
+  Offset _fcShift = Offset.zero;
+  String? _fcLinkItem;
+  String? _fcEditing;
+  final TextEditingController _fcEditor = TextEditingController();
+  Offset? _fcDoubleTapAt;
+  FlowchartLayout? _fcLayout;
+  FlowData? _fcLayoutData;
+  Set<String>? _fcLayoutOnly;
+  Size _fcSize = Size.zero;
+
+  /// The data shown (for tests).
+  FlowData get data => _data;
+
+  /// The phase a drill-down shows, or null (for tests).
+  String? get scope => _scope;
+
+  // The ids the drill-down shows, or null for all.
+  Set<String>? get _only {
+    _scopeFor();
+    return _scopeIds;
+  }
+
+  // The data drawn: only the drill-down's items and the links between them.
+  FlowData get _shown {
+    _scopeFor();
+    return _scopeData ?? _data;
+  }
+
+  void _scopeFor() {
+    if (identical(_scopeFrom, _data) && _scopeOf == _scope) return;
+    _scopeFrom = _data;
+    _scopeOf = _scope;
+    final s = _scope;
+    _scopeIds = s == null ? null : flowScopeOf(_data, s);
+    _scopeData = s == null ? null : flowOnly(_data, _scopeIds!);
+  }
+
+  /// The view shown: the drill-down's, else the saved one.
+  FlowView get _view => _drillView ?? _data.view;
+
+  /// Shows [phase]'s subtree in [view], for now: the view and the scope are
+  /// memory only, nothing is saved (0243). Leaving the drill-down returns to
+  /// the saved view.
+  void drill(String phase, FlowView view) {
+    if (!_data.itemsById.containsKey(phase)) return;
+    if (view == FlowView.roadmap) {
+      clearScope();
+      return;
+    }
+    setState(() {
+      _scope = phase;
+      _drillView = view;
+    });
+  }
+
+  /// Ends the drill-down: back to the saved view, every item shown.
+  void clearScope() => setState(() {
+    _scope = null;
+    _drillView = null;
+  });
+
+  // The drilled phase is gone: show everything again, in the saved view.
+  void _dropGoneScope() {
+    if (_scope != null && !_data.itemsById.containsKey(_scope)) {
+      _scope = null;
+      _drillView = null;
+    }
+  }
+
+  /// The selected item ids (for tests).
+  Set<String> get selected => Set.unmodifiable(_selected);
+
+  /// The view's scroll offset into the content (for tests).
+  Offset get scroll => _scroll ?? Offset.zero;
+
+  /// The current layout (for tests and export).
+  TimelineLayout get layout => _layoutFor(_data);
+
+  /// The flowchart's layout (for tests and export).
+  FlowchartLayout get flowchart => _flowchartFor(_data);
+
+  /// The world point at the flowchart's top-left corner (for tests).
+  Offset get flowchartScroll => _fcScroll ?? flowchart.bounds.topLeft;
+
+  @override
+  void initState() {
+    super.initState();
+    _data = widget.box.data;
+    _today = flowToday(widget.module.clock);
+    _scheduleMidnight();
+    _focus.addListener(_focusChanged);
+  }
+
+  @override
+  void didUpdateWidget(FlowBoxView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.box.data, oldWidget.box.data) && !identical(widget.box.data, _data)) {
+      _data = widget.box.data;
+      _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
+      if (_focusCell != null && !_data.itemsById.containsKey(_focusCell!.itemId)) _focusCell = null;
+      if (_editing != null && !_data.itemsById.containsKey(_editing!.itemId)) _editing = null;
+      if (_fcEditing != null && !_data.itemsById.containsKey(_fcEditing)) _fcEditing = null;
+      _dropGoneScope();
+    }
+  }
+
+  @override
+  void dispose() {
+    _midnight?.cancel();
+    _focus.removeListener(_focusChanged);
+    if (identical(widget.module.focused.value, this)) widget.module.focused.value = null;
+    _focus.dispose();
+    _editor.dispose();
+    _fcEditor.dispose();
+    super.dispose();
+  }
+
+  void _focusChanged() {
+    final f = widget.module.focused;
+    // In the org chart its own view is the target, with its own selection.
+    // In the org chart and the Roadmap their own view is the target.
+    if (_focus.hasFocus && _view != FlowView.orgChart && _view != FlowView.roadmap) {
+      f.value = this;
+    } else if (identical(f.value, this)) {
+      f.value = null;
+    }
+  }
+
+  void _scheduleMidnight() {
+    _midnight?.cancel();
+    _midnight = Timer(untilMidnight(widget.module.clock), () {
+      if (!mounted) return;
+      setState(() => _today = flowToday(widget.module.clock));
+      _scheduleMidnight();
+    });
+  }
+
+  TimelineLayout _layoutFor(FlowData d) {
+    final l = _layout;
+    if (l != null &&
+        identical(_layoutData, d) &&
+        _layoutZoom == d.zoom &&
+        _layoutToday == _today &&
+        _layoutFilter == _filter &&
+        identical(_layoutOnly, _only)) {
+      return l;
+    }
+    _layoutData = d;
+    _layoutZoom = d.zoom;
+    _layoutToday = _today;
+    _layoutFilter = _filter;
+    _layoutOnly = _only;
+    return _layout = layoutTimeline(d, zoom: d.zoom, today: _today, statusFilter: _filter, only: _layoutOnly);
+  }
+
+  // Committing -----------------------------------------------------------
+
+  /// Applies [ops] as one undo step. False (with a notice) when refused.
+  bool apply(List<FlowOp> ops) {
+    if (!widget.editable || ops.isEmpty) return false;
+    final r = commitFlowOps(context, widget.box, _data, ops);
+    if (r is FlowOpError) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(r.message)));
+      return false;
+    }
+    setState(() {
+      _data = (r as FlowOpsApplied).data;
+      _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
+      _dropGoneScope();
+    });
+    return true;
+  }
+
+  /// Shows [zoom]: saved and synced, but not an undo step.
+  void setZoom(FlowZoom zoom) => _setTop({'zoom': zoom.value});
+
+  /// Shows [view]: saved and synced, but not an undo step. A deliberate
+  /// switch ends a drill-down.
+  void setView(FlowView view) {
+    if (_scope != null || _drillView != null) {
+      setState(() {
+        _scope = null;
+        _drillView = null;
+      });
+    }
+    _setTop({'view': view.value});
+  }
+
+  void _setTop(Map<String, Object?> changes) {
+    if (!widget.editable) return;
+    final next = _data.withTop(changes);
+    widget.box.commit(next);
+    setState(() => _data = next);
+  }
+
+  // A child view saved [data] through its box context.
+  void _childCommitted(FlowData data) {
+    if (mounted) setState(() => _data = data);
+  }
+
+  // FlowBoxTarget -----------------------------------------------------------
+
+  List<String> get _targets => _selected.isNotEmpty
+      ? [for (final i in _data.items) if (_selected.contains(i.id)) i.id]
+      : [?_focusCell?.itemId];
+
+  @override
+  bool get hasSelection => _targets.isNotEmpty;
+
+  @override
+  void setStatusAt(int index) {
+    if (index < 0 || index >= _data.statuses.length || _targets.isEmpty) return;
+    apply([FlowWireOp.setStatus(_targets, _data.statuses[index].id)]);
+  }
+
+  @override
+  void showStatusMenu() {
+    final ids = _targets;
+    if (ids.isEmpty || !mounted) return;
+    final box = context.findRenderObject() as RenderBox?;
+    final at = box == null ? Offset.zero : box.localToGlobal(Offset(FlowColumn.title.width, flowHeaderHeight + flowAxisHeight));
+    _statusMenu(ids, at);
+  }
+
+  Future<void> _statusMenu(List<String> ids, Offset global) async {
+    final palette = FlowPalette.of(context);
+    final picked = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(global.dx, global.dy, global.dx, global.dy),
+      items: [
+        for (final (i, s) in _data.statuses.indexed)
+          NotedMenuItem<String>(
+            key: ValueKey('flow-status-item-${s.id}'),
+            value: s.id,
+            label: s.label,
+            leading: FlowStatusDot(palette.statusColor(_data, s)),
+            shortcut: i < 9 ? '${_modifierLabel()}+${i + 1}' : null,
+          ),
+      ],
+    );
+    if (picked == null || !mounted) return;
+    apply([FlowWireOp.setStatus(ids, picked)]);
+  }
+
+  static String _modifierLabel() =>
+      defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS ? 'Cmd' : 'Ctrl';
+
+  // Scrolling ------------------------------------------------------------
+
+  Offset _clamp(Offset s) {
+    final l = layout;
+    final maxX = math.max(0.0, l.contentWidth - _timelineWidth);
+    final maxY = math.max(0.0, l.contentHeight + flowRowHeight - _rowsHeight);
+    return Offset(s.dx.clamp(0.0, maxX), s.dy.clamp(0.0, maxY));
+  }
+
+  bool _canScroll(Offset delta) => switch (_view) {
+    FlowView.timeline => _clamp(scroll + delta) != scroll,
+    FlowView.flowchart => _fcClamp(flowchartScroll + delta) != flowchartScroll,
+    FlowView.orgChart || FlowView.roadmap => false,
+  };
+
+  void _scrollBy(Offset delta) {
+    switch (_view) {
+      case FlowView.timeline:
+        final next = _clamp(scroll + delta);
+        if (next != scroll) setState(() => _scroll = next);
+      case FlowView.flowchart:
+        final next = _fcClamp(flowchartScroll + delta);
+        if (next != flowchartScroll) setState(() => _fcScroll = next);
+      case FlowView.orgChart || FlowView.roadmap:
+        break;
+    }
+  }
+
+  void _onSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || HardwareKeyboard.instance.isControlPressed) return;
+    var delta = event.scrollDelta;
+    if (HardwareKeyboard.instance.isShiftPressed && delta.dx == 0) delta = Offset(delta.dy, 0);
+    // Only claim the wheel when the box actually scrolls; otherwise the
+    // canvas pans.
+    if (!_canScroll(delta)) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) => _scrollBy(delta));
+  }
+
+  void _onPanZoomStart(PointerPanZoomStartEvent e) {
+    if (_canScroll(const Offset(1, 1)) || _canScroll(const Offset(-1, -1))) TrackpadClaims.claim(e.pointer);
+  }
+
+  void _onPanZoomUpdate(PointerPanZoomUpdateEvent e) {
+    if (TrackpadClaims.isClaimed(e.pointer)) _scrollBy(-e.localPanDelta);
+  }
+
+  // Timeline gestures -------------------------------------------------------
+
+  Offset _toContent(Offset local) => Offset(local.dx + scroll.dx, local.dy - flowAxisHeight + scroll.dy);
+
+  void _select(String id, {required bool toggle}) {
+    setState(() {
+      if (toggle) {
+        if (!_selected.remove(id)) _selected.add(id);
+      } else {
+        _selected
+          ..clear()
+          ..add(id);
+      }
+      _focusCell = FlowCell(id, _focusCell?.column ?? FlowColumn.title);
+    });
+    _focus.requestFocus();
+  }
+
+  void _onTimelineTap(TapUpDetails d) {
+    final id = layout.itemAt(_toContent(d.localPosition));
+    if (id == null) {
+      setState(_selected.clear);
+      _focus.requestFocus();
+      return;
+    }
+    final k = HardwareKeyboard.instance;
+    _select(id, toggle: k.isControlPressed || k.isMetaPressed);
+  }
+
+  void _onPanStart(DragStartDetails d) {
+    final p = _toContent(d.localPosition);
+    final l = layout;
+    _dragDx = 0;
+    _drag = _DragKind.scroll;
+    _dragItem = null;
+    for (final id in _selected) {
+      final h = l.handleOf(id);
+      if (h != null && (h - p).distance <= flowLinkHandleRadius + 4) {
+        _drag = _DragKind.link;
+        _dragItem = id;
+        _linkFrom = l.endOf(id);
+        _linkTo = p;
+        return;
+      }
+    }
+    final id = l.itemAt(p);
+    if (id == null) return;
+    _dragItem = id;
+    final bar = l.bars[id];
+    if (bar == null) {
+      _drag = _DragKind.move;
+    } else if (p.dx - bar.left <= flowEdgeGrip) {
+      _drag = _DragKind.resizeStart;
+    } else if (bar.right - p.dx <= flowEdgeGrip) {
+      _drag = _DragKind.resizeEnd;
+    } else {
+      _drag = _DragKind.move;
+    }
+  }
+
+  void _onPanUpdate(DragUpdateDetails d) {
+    switch (_drag) {
+      case _DragKind.scroll:
+        _scrollBy(-d.delta);
+      case _DragKind.link:
+        setState(() => _linkTo = _toContent(d.localPosition));
+      case _DragKind.move || _DragKind.resizeStart || _DragKind.resizeEnd:
+        _dragDx += d.delta.dx;
+        final days = (_dragDx / layout.dayWidth).round();
+        final preview = switch (_drag!) {
+          _DragKind.resizeStart => BarPreview(_dragItem!, days, 0),
+          _DragKind.resizeEnd => BarPreview(_dragItem!, 0, days),
+          _ => BarPreview(_dragItem!, days, days),
+        };
+        setState(() => _preview = preview);
+      case null:
+        break;
+    }
+  }
+
+  void _onPanEnd(DragEndDetails _) {
+    final kind = _drag, id = _dragItem, preview = _preview, to = _linkTo;
+    _onPanCancel();
+    if (id == null) return;
+    if (kind == _DragKind.link && to != null) {
+      final target = layout.itemAt(to) ?? layout.rowAt(to.dy)?.item?.id;
+      if (target != null && target != id) {
+        apply([FlowWireOp.addLink({'from': id, 'to': target, 'kind': FlowLinkKind.depends})]);
+      }
+      return;
+    }
+    if (preview == null || (preview.startDelta == 0 && preview.endDelta == 0)) return;
+    final op = barDragOp(_data, id, kind!, preview);
+    if (op != null) apply([op]);
+  }
+
+  void _onPanCancel() {
+    setState(() {
+      _drag = null;
+      _dragItem = null;
+      _preview = null;
+      _linkFrom = null;
+      _linkTo = null;
+    });
+  }
+
+  /// The op for dragging item [id]'s bar or milestone by [p]'s whole days:
+  /// one commit on pointer-up. Null when nothing changes.
+  static FlowOp? barDragOp(FlowData data, String id, Object kind, BarPreview p) {
+    final item = data.itemsById[id];
+    if (item == null) return null;
+    final s = item.startDay, e = item.endDay;
+    if (s != null && e != null) {
+      var lo = math.min(s, e) + p.startDelta;
+      var hi = math.max(s, e) + p.endDelta;
+      if (lo > hi) {
+        if (kind == _DragKind.resizeStart) {
+          lo = hi;
+        } else {
+          hi = lo;
+        }
+      }
+      return FlowWireOp.setDates(id, start: formatFlowDate(lo), end: formatFlowDate(hi));
+    }
+    if (s != null) return FlowWireOp.setDates(id, start: formatFlowDate(s + p.startDelta), end: null);
+    if (e != null) return FlowWireOp.setDates(id, start: null, end: formatFlowDate(e + p.startDelta));
+    return null;
+  }
+
+  // The list -----------------------------------------------------------------
+
+  List<String> get _itemRows => [
+    for (final r in layout.rows)
+      ?r.item?.id,
+  ];
+
+  void _tapCell(FlowCell cell, {required bool toggle}) {
+    _select(cell.itemId, toggle: toggle);
+    setState(() => _focusCell = cell);
+  }
+
+  void _startEdit(FlowCell cell) {
+    if (!widget.editable) return;
+    // Another cell is being edited: its draft is saved first (Escape is the
+    // only way to drop a draft).
+    if (_editing != null && _editing != cell) _editDone(commit: true, move: 0);
+    final item = _data.itemsById[cell.itemId];
+    if (item == null) return;
+    if (cell.column == FlowColumn.status) {
+      setState(() => _focusCell = cell);
+      _statusMenu([cell.itemId], _cellGlobal(cell));
+      return;
+    }
+    setState(() {
+      _focusCell = cell;
+      _editing = cell;
+      _editor.text = flowCellEditText(item, cell.column);
+      _editor.selection = TextSelection(baseOffset: 0, extentOffset: _editor.text.length);
+    });
+  }
+
+  Offset _cellGlobal(FlowCell cell) {
+    final box = context.findRenderObject() as RenderBox?;
+    final row = layout.rowOf(cell.itemId);
+    var x = 0.0;
+    for (final c in FlowColumn.values) {
+      if (c == cell.column) break;
+      x += c.width;
+    }
+    final local = Offset(x, flowHeaderHeight + flowAxisHeight + (row + 1) * flowRowHeight - scroll.dy);
+    return box == null ? local : box.localToGlobal(local);
+  }
+
+  /// The op that saves [text] into [cell], or null when nothing changes.
+  /// Throws [FlowOpError] for a value the column can't take.
+  static FlowOp? cellEditOp(FlowData data, FlowCell cell, String text) {
+    final item = data.itemsById[cell.itemId];
+    final field = cell.column.field;
+    if (item == null || field == null) return null;
+    final t = cell.column == FlowColumn.title ? text : text.trim();
+    final Object? value;
+    switch (cell.column) {
+      case FlowColumn.title:
+        value = t;
+      case FlowColumn.progress:
+        if (t.isEmpty) {
+          value = null;
+        } else {
+          final n = int.tryParse(t.replaceAll('%', ''));
+          if (n == null) throw const FlowOpError('Progress is a whole number from 0 to 100.');
+          value = n;
+        }
+      default:
+        value = t.isEmpty ? null : t;
+    }
+    if (flowJsonEquals(item.fields[field], value)) return null;
+    return FlowWireOp.updateItem(item.id, {field: value});
+  }
+
+  // The editor lost focus without a tap or key (a shortcut, another box):
+  // the draft is saved, once, and focus is left where it went.
+  void _editBlur() {
+    if (_editing == null) return;
+    // Not while the tree is being built or torn down; and not when focus
+    // only moved to another cell's editor.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _editing == null) return;
+      final next = FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<TextField>();
+      if (next?.key == flowCellEditorKey) return;
+      _editDone(commit: true, move: 0, refocus: false);
+    });
+  }
+
+  @override
+  void deactivate() {
+    // Removed with a draft open (a page switch): save it before the box goes.
+    // The commit waits for the end of the frame: a box moved under a
+    // GlobalKey (a window resize) is deactivated and reactivated within one
+    // build, and keeps its editor. What the commit needs is read now.
+    final cell = _editing;
+    if (cell != null) {
+      final text = _editor.text;
+      final data = _data;
+      final box = widget.box;
+      final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) return; // reactivated
+        try {
+          final op = cellEditOp(data, cell, text);
+          if (op == null) return;
+          final r = applyFlowOps(data, [op]);
+          if (r is! FlowOpsApplied) return;
+          if (canvas != null) {
+            canvas.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse));
+          } else {
+            box.commit(r.data);
+          }
+        } on FlowOpError {
+          // A value the column can't take is dropped with the view.
+        }
+      });
+    }
+    super.deactivate();
+  }
+
+  void _editDone({required bool commit, required int move, bool refocus = true}) {
+    final cell = _editing;
+    if (cell == null) return;
+    if (commit) {
+      try {
+        final op = cellEditOp(_data, cell, _editor.text);
+        if (op != null) apply([op]);
+      } on FlowOpError catch (e) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    }
+    setState(() => _editing = null);
+    if (refocus) _focus.requestFocus();
+    if (move != 0) {
+      final next = _nextCell(cell, move);
+      if (next != null) {
+        setState(() => _focusCell = next);
+        if (next.column != FlowColumn.status) _startEdit(next);
+      }
+    }
+  }
+
+  FlowCell? _nextCell(FlowCell from, int move) {
+    final cols = FlowColumn.values;
+    final rows = _itemRows;
+    var r = rows.indexOf(from.itemId);
+    var c = cols.indexOf(from.column) + move;
+    if (c >= cols.length) {
+      c = 0;
+      r++;
+    } else if (c < 0) {
+      c = cols.length - 1;
+      r--;
+    }
+    if (r < 0 || r >= rows.length) return null;
+    return FlowCell(rows[r], cols[c]);
+  }
+
+  void _moveFocus(int rowDelta, int colDelta) {
+    final rows = _itemRows;
+    if (rows.isEmpty) return;
+    final cur = _focusCell;
+    var r = cur == null ? 0 : rows.indexOf(cur.itemId);
+    if (r < 0) r = 0;
+    r = (r + rowDelta).clamp(0, rows.length - 1);
+    final cols = FlowColumn.values;
+    final c = ((cur == null ? 0 : cols.indexOf(cur.column)) + colDelta).clamp(0, cols.length - 1);
+    setState(() {
+      _focusCell = FlowCell(rows[r], cols[c]);
+      _selected
+        ..clear()
+        ..add(rows[r]);
+    });
+    _reveal(rows[r]);
+  }
+
+  void _reveal(String id) {
+    final i = layout.rowOf(id);
+    if (i < 0) return;
+    final top = i * flowRowHeight;
+    var y = scroll.dy;
+    if (top < y) y = top;
+    if (top + flowRowHeight > y + _rowsHeight) y = top + flowRowHeight - _rowsHeight;
+    _scrollBy(Offset(0, y - scroll.dy));
+  }
+
+  /// Adds a row below the focused one (or at the end), focused and edited.
+  void addRowBelow() {
+    final at = _data.itemsById[_focusCell?.itemId];
+    final id = newId();
+    final parent = at == null ? null : _parentOf(at);
+    final fields = <String, Object?>{
+      'id': id,
+      'title': '',
+      'parent': ?parent,
+      if (at != null && parent == null && _data.groupsById.containsKey(at.group)) 'group': at.group,
+      'after': ?at?.id,
+    };
+    if (!apply([FlowWireOp.addItem(fields)])) return;
+    setState(() {
+      _selected
+        ..clear()
+        ..add(id);
+    });
+    _startEdit(FlowCell(id, FlowColumn.title));
+    _reveal(id);
+  }
+
+  String? _parentOf(FlowItem i) {
+    final p = i.parent;
+    return p != null && p != i.id && _data.itemsById.containsKey(p) ? p : null;
+  }
+
+  List<FlowItem> _siblings(String? parent) => [
+    for (final i in _data.items)
+      if (_parentOf(i) == parent) i,
+  ];
+
+  void _removeSelected() {
+    final ids = _targets;
+    if (ids.isEmpty) return;
+    final rows = _itemRows;
+    final after = rows.indexOf(ids.last);
+    if (apply([for (final id in ids) FlowWireOp.removeItem(id)])) {
+      final rest = [for (final r in _itemRows) r];
+      setState(() {
+        _focusCell = rest.isEmpty ? null : FlowCell(rest[(after - ids.length + 1).clamp(0, rest.length - 1)], FlowColumn.title);
+        _selected.clear();
+        if (_focusCell != null) _selected.add(_focusCell!.itemId);
+      });
+    }
+  }
+
+  void _indent(bool inward) {
+    final item = _data.itemsById[_focusCell?.itemId];
+    if (item == null) return;
+    final parent = _parentOf(item);
+    if (inward) {
+      final sibs = _siblings(parent);
+      final i = sibs.indexWhere((s) => s.id == item.id);
+      if (i <= 0) return;
+      final prev = sibs[i - 1];
+      final kids = _siblings(prev.id);
+      apply([
+        FlowWireOp.move(item.id, {'parent': prev.id, if (kids.isNotEmpty) 'after': kids.last.id}),
+      ]);
+    } else {
+      if (parent == null) return;
+      apply([
+        FlowWireOp.move(item.id, {'parent': _parentOf(_data.itemsById[parent]!), 'after': parent}),
+      ]);
+    }
+  }
+
+  void _reorder(int delta) {
+    final item = _data.itemsById[_focusCell?.itemId];
+    if (item == null) return;
+    final sibs = _siblings(_parentOf(item));
+    final i = sibs.indexWhere((s) => s.id == item.id);
+    if (delta < 0) {
+      if (i <= 0) return;
+      apply([FlowWireOp.move(item.id, {'after': i >= 2 ? sibs[i - 2].id : null})]);
+    } else {
+      if (i < 0 || i + 1 >= sibs.length) return;
+      apply([FlowWireOp.move(item.id, {'after': sibs[i + 1].id})]);
+    }
+  }
+
+  static final Map<LogicalKeyboardKey, int> _digits = {
+    LogicalKeyboardKey.digit1: 0,
+    LogicalKeyboardKey.digit2: 1,
+    LogicalKeyboardKey.digit3: 2,
+    LogicalKeyboardKey.digit4: 3,
+    LogicalKeyboardKey.digit5: 4,
+    LogicalKeyboardKey.digit6: 5,
+    LogicalKeyboardKey.digit7: 6,
+    LogicalKeyboardKey.digit8: 7,
+    LogicalKeyboardKey.digit9: 8,
+  };
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent e) {
+    if (_editing != null || _fcEditing != null || !widget.editable) return KeyEventResult.ignored;
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final k = HardwareKeyboard.instance;
+    final mod = k.isControlPressed || k.isMetaPressed;
+    final key = e.logicalKey;
+    final digit = _digits[key];
+    if (mod && digit != null) {
+      setStatusAt(digit);
+      return KeyEventResult.handled;
+    }
+    // The list's keys are the timeline's; the other views take Delete and
+    // Escape.
+    if (_view != FlowView.timeline) {
+      switch (key) {
+        case LogicalKeyboardKey.delete || LogicalKeyboardKey.backspace:
+          if (_selected.isEmpty) return KeyEventResult.ignored;
+          _removeSelected();
+        case LogicalKeyboardKey.escape:
+          if (_selected.isEmpty) return KeyEventResult.ignored;
+          setState(_selected.clear);
+        default:
+          return KeyEventResult.ignored;
+      }
+      return KeyEventResult.handled;
+    }
+    if ((mod && (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter)) ||
+        (key == LogicalKeyboardKey.insert && defaultTargetPlatform != TargetPlatform.macOS)) {
+      addRowBelow();
+      return KeyEventResult.handled;
+    }
+    if (k.isAltPressed && (key == LogicalKeyboardKey.arrowRight || key == LogicalKeyboardKey.arrowLeft)) {
+      _indent(key == LogicalKeyboardKey.arrowRight);
+      return KeyEventResult.handled;
+    }
+    if (mod && (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown)) {
+      _reorder(key == LogicalKeyboardKey.arrowUp ? -1 : 1);
+      return KeyEventResult.handled;
+    }
+    switch (key) {
+      case LogicalKeyboardKey.arrowUp:
+        _moveFocus(-1, 0);
+      case LogicalKeyboardKey.arrowDown:
+        _moveFocus(1, 0);
+      case LogicalKeyboardKey.arrowLeft:
+        _moveFocus(0, -1);
+      case LogicalKeyboardKey.arrowRight:
+        _moveFocus(0, 1);
+      case LogicalKeyboardKey.tab:
+        final next = _focusCell == null ? null : _nextCell(_focusCell!, k.isShiftPressed ? -1 : 1);
+        if (next != null) setState(() => _focusCell = next);
+      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
+        if (_focusCell != null) _startEdit(_focusCell!);
+      case LogicalKeyboardKey.delete || LogicalKeyboardKey.backspace:
+        _removeSelected();
+      case LogicalKeyboardKey.escape:
+        if (_selected.isEmpty) return KeyEventResult.ignored;
+        setState(_selected.clear);
+      default:
+        return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  // The flowchart -------------------------------------------------------------
+
+  FlowchartLayout _flowchartFor(FlowData d) {
+    final l = _fcLayout;
+    if (l != null && identical(_fcLayoutData, d) && identical(_fcLayoutOnly, _only)) return l;
+    _fcLayoutData = d;
+    _fcLayoutOnly = _only;
+    return _fcLayout = layoutFlowchart(d, only: _fcLayoutOnly);
+  }
+
+  // The layout drawn: with the items being dragged moved.
+  FlowchartLayout get _fcShown =>
+      _fcMoving.isEmpty || _fcShift == Offset.zero ? flowchart : layoutFlowchart(_data, shifted: _fcMoving, shift: _fcShift, only: _only);
+
+  Offset _fcClamp(Offset s) {
+    final b = flowchart.bounds;
+    final maxX = math.max(b.left, b.right - _fcSize.width);
+    final maxY = math.max(b.top, b.bottom - _fcSize.height);
+    return Offset(s.dx.clamp(b.left, maxX), s.dy.clamp(b.top, maxY));
+  }
+
+  Offset _fcWorld(Offset local) => local + flowchartScroll;
+
+  void _fcTapUp(TapUpDetails d) {
+    final p = _fcWorld(d.localPosition);
+    final l = flowchart;
+    final id = l.itemAt(p);
+    if (id == null) {
+      setState(_selected.clear);
+      _focus.requestFocus();
+      return;
+    }
+    final badge = l.badgeOf(id);
+    if (badge != null && badge.inflate(2).contains(p)) {
+      _focus.requestFocus();
+      _statusMenu(_selected.contains(id) ? _targets : [id], d.globalPosition);
+      return;
+    }
+    final k = HardwareKeyboard.instance;
+    _select(id, toggle: k.isControlPressed || k.isMetaPressed);
+  }
+
+  /// A double-click on an item edits its title; on empty space it adds an
+  /// item there and edits its title.
+  void _fcDoubleTap() {
+    final at = _fcDoubleTapAt;
+    if (at == null) return;
+    final p = _fcWorld(at);
+    final hit = flowchart.itemAt(p);
+    if (hit != null) {
+      _fcStartEdit(hit);
+      return;
+    }
+    final id = newId();
+    final pos = [(p.dx - flowNodeWidth / 2).round(), (p.dy - flowNodeHeight / 2).round()];
+    if (!apply([FlowWireOp.addItem({'id': id, 'title': '', 'pos': pos})])) return;
+    setState(() {
+      _selected
+        ..clear()
+        ..add(id);
+    });
+    _fcStartEdit(id);
+  }
+
+  void _fcStartEdit(String id) {
+    if (!widget.editable) return;
+    final item = _data.itemsById[id];
+    if (item == null) return;
+    setState(() {
+      _fcEditing = id;
+      _fcEditor.text = item.title;
+      _fcEditor.selection = TextSelection(baseOffset: 0, extentOffset: _fcEditor.text.length);
+    });
+  }
+
+  void _fcEditDone({required bool commit}) {
+    final id = _fcEditing;
+    if (id == null) return;
+    setState(() => _fcEditing = null);
+    final item = _data.itemsById[id];
+    if (commit && item != null && item.title != _fcEditor.text) {
+      apply([
+        FlowWireOp.updateItem(id, {'title': _fcEditor.text}),
+      ]);
+    }
+    _focus.requestFocus();
+  }
+
+  Future<void> _fcShapeMenu(TapUpDetails d) async {
+    final id = flowchart.itemAt(_fcWorld(d.localPosition));
+    if (id == null) return;
+    if (!_selected.contains(id)) _select(id, toggle: false);
+    final ids = _targets;
+    final g = d.globalPosition;
+    final picked = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(g.dx, g.dy, g.dx, g.dy),
+      items: [
+        for (final (shape, label) in const [('box', 'Box'), ('decision', 'Decision'), ('terminal', 'Start or end'), ('note', 'Note')])
+          NotedMenuItem<String>(key: ValueKey('flow-shape-$shape'), value: shape, label: label),
+      ],
+    );
+    if (picked == null || !mounted) return;
+    final value = picked == 'box' ? null : picked;
+    apply([
+      for (final i in ids)
+        if (!flowJsonEquals(_data.itemsById[i]?.fields['shape'], value)) FlowWireOp.updateItem(i, {'shape': value}),
+    ]);
+  }
+
+  void _fcPanStart(DragStartDetails d) {
+    final p = _fcWorld(d.localPosition);
+    final l = flowchart;
+    _fcDrag = _FcDrag.scroll;
+    _fcShift = Offset.zero;
+    for (final id in _selected) {
+      for (final h in l.handlesOf(id)) {
+        if ((h - p).distance <= flowNodeHandleRadius + 4) {
+          _fcDrag = _FcDrag.link;
+          _fcLinkItem = id;
+          setState(() {
+            _linkFrom = h;
+            _linkTo = p;
+          });
+          return;
+        }
+      }
+    }
+    final id = l.itemAt(p);
+    if (id == null) return;
+    _fcDrag = _FcDrag.move;
+    if (!_selected.contains(id)) _select(id, toggle: false);
+    _fcMoving = {..._selected};
+  }
+
+  void _fcPanUpdate(DragUpdateDetails d) {
+    switch (_fcDrag) {
+      case _FcDrag.scroll:
+        _scrollBy(-d.delta);
+      case _FcDrag.link:
+        setState(() => _linkTo = _fcWorld(d.localPosition));
+      case _FcDrag.move:
+        setState(() => _fcShift += d.delta);
+      case null:
+        break;
+    }
+  }
+
+  /// A move is one commit on pointer-up (one undo step for every item
+  /// moved); a link drag dropped on another item adds a leads link.
+  void _fcPanEnd(DragEndDetails _) {
+    final kind = _fcDrag, moving = _fcMoving, shift = _fcShift, from = _fcLinkItem, to = _linkTo;
+    _fcPanCancel();
+    if (kind == _FcDrag.link && from != null && to != null) {
+      final target = flowchart.itemAt(to);
+      if (target != null &&
+          target != from &&
+          !_data.links.any((k) => k.from == from && k.to == target && k.linkKind == FlowLinkKind.leads)) {
+        apply([
+          FlowWireOp.addLink({'from': from, 'to': target, 'kind': FlowLinkKind.leads}),
+        ]);
+      }
+      return;
+    }
+    if (kind != _FcDrag.move || moving.isEmpty) return;
+    final dx = shift.dx.round(), dy = shift.dy.round();
+    if (dx == 0 && dy == 0) return;
+    final l = flowchart;
+    apply([
+      for (final id in moving)
+        if (l.nodes[id] case final Rect r)
+          FlowWireOp.updateItem(id, {
+            'pos': [r.left.round() + dx, r.top.round() + dy],
+          }),
+    ]);
+  }
+
+  void _fcPanCancel() {
+    setState(() {
+      _fcDrag = null;
+      _fcMoving = const {};
+      _fcShift = Offset.zero;
+      _fcLinkItem = null;
+      _linkFrom = null;
+      _linkTo = null;
+    });
+  }
+
+  Widget _buildFlowchart(FlowPalette palette, Set<String> matches, Size size) {
+    _fcSize = size;
+    _fcScroll = _fcClamp(_fcScroll ?? flowchart.bounds.topLeft);
+    final l = _fcShown;
+    final editable = widget.editable;
+    Widget chart = CustomPaint(
+      size: Size.infinite,
+      painter: FlowchartPainter(
+        layout: l,
+        data: _shown,
+        palette: palette,
+        scroll: flowchartScroll,
+        selected: _selected,
+        matches: matches,
+        filter: _filter,
+        linkFrom: _linkFrom,
+        linkTo: _linkTo,
+        showHandles: editable,
+      ),
+    );
+    if (!editable) return KeyedSubtree(key: const ValueKey('flow-flowchart'), child: chart);
+    chart = GestureDetector(
+      key: const ValueKey('flow-flowchart'),
+      behavior: HitTestBehavior.opaque,
+      supportedDevices: const {PointerDeviceKind.mouse, PointerDeviceKind.touch},
+      dragStartBehavior: DragStartBehavior.down,
+      onTapUp: _fcTapUp,
+      onDoubleTapDown: (d) => _fcDoubleTapAt = d.localPosition,
+      onDoubleTap: _fcDoubleTap,
+      onSecondaryTapUp: _fcShapeMenu,
+      onPanStart: _fcPanStart,
+      onPanUpdate: _fcPanUpdate,
+      onPanEnd: _fcPanEnd,
+      onPanCancel: _fcPanCancel,
+      child: chart,
+    );
+    final editing = _fcEditing;
+    final r = editing == null ? null : l.nodes[editing];
+    if (r == null) return chart;
+    final at = r.shift(-flowchartScroll);
+    return Stack(
+      children: [
+        Positioned.fill(child: chart),
+        Positioned(
+          left: at.left + 6,
+          top: at.center.dy - 16,
+          width: math.max(40.0, at.width - 12),
+          height: 32,
+          child: Material(
+            color: palette.background,
+            child: CallbackShortcuts(
+              bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => _fcEditDone(commit: false)},
+              child: TextField(
+                key: const ValueKey('flow-node-editor'),
+                controller: _fcEditor,
+                autofocus: true,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, color: palette.text),
+                decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
+                onSubmitted: (_) => _fcEditDone(commit: true),
+                onTapOutside: (_) => _fcEditDone(commit: true),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // Building -----------------------------------------------------------------
+
+  Set<String> _matches(BoxFind? find) {
+    if (find == null) return const {};
+    return {
+      for (final i in _data.items)
+        if (find.query.rangesIn('${flowItemLine(_data, i)} ${i.notes ?? ''}') != null) i.id,
+    };
+  }
+
+  Widget _buildTimeline(FlowPalette palette, Set<String> matches, double w) {
+    final editable = widget.editable;
+    final listW = math.min(flowListWidth, w * 0.6);
+    final l = layout;
+    Widget timeline = CustomPaint(
+      size: Size.infinite,
+      painter: TimelinePainter(
+        layout: l,
+        data: _shown,
+        palette: palette,
+        scroll: scroll,
+        today: _today,
+        weekStart: widget.module.weekStart,
+        zoom: _data.zoom,
+        selected: _selected,
+        matches: matches,
+        preview: _preview,
+        linkFrom: _linkFrom,
+        linkTo: _linkTo,
+        showHandles: editable,
+      ),
+    );
+    if (editable) {
+      timeline = GestureDetector(
+        key: const ValueKey('flow-timeline'),
+        behavior: HitTestBehavior.opaque,
+        supportedDevices: const {PointerDeviceKind.mouse, PointerDeviceKind.touch},
+        // The drag starts where the pointer went down, so a press on a
+        // bar's edge resizes it, and no movement is lost to the slop.
+        dragStartBehavior: DragStartBehavior.down,
+        onTapUp: _onTimelineTap,
+        onPanStart: _onPanStart,
+        onPanUpdate: _onPanUpdate,
+        onPanEnd: _onPanEnd,
+        onPanCancel: _onPanCancel,
+        child: timeline,
+      );
+    } else {
+      timeline = KeyedSubtree(key: const ValueKey('flow-timeline'), child: timeline);
+    }
+    final list = FlowList(
+      data: _shown,
+      layout: l,
+      palette: palette,
+      scrollY: scroll.dy,
+      height: _rowsHeight,
+      selected: _selected,
+      matches: matches,
+      editable: editable,
+      focus: editable ? _focusCell : null,
+      editing: editable ? _editing : null,
+      editor: _editor,
+      onTapCell: editable ? _tapCell : null,
+      onEditCell: editable ? _startEdit : null,
+      onStatusTap: editable ? (id, g) => _statusMenu(_selected.contains(id) ? _targets : [id], g) : null,
+      onEditDone: editable ? _editDone : null,
+      onEditBlur: editable ? _editBlur : null,
+      onAddRow: editable ? addRowBelow : null,
+    );
+    Widget listArea = list;
+    if (editable) {
+      listArea = GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        supportedDevices: const {PointerDeviceKind.touch},
+        onVerticalDragUpdate: (d) => _scrollBy(Offset(0, -d.delta.dy)),
+        child: list,
+      );
+    }
+    return Row(
+      children: [
+        SizedBox(width: listW, child: listArea),
+        VerticalDivider(width: 1, thickness: 1, color: palette.grid),
+        Expanded(child: timeline),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = FlowPalette.of(context);
+    final editable = widget.editable;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth.isFinite ? constraints.maxWidth : widget.box.bounds.width;
+        final h = constraints.maxHeight.isFinite ? constraints.maxHeight : widget.box.bounds.height;
+        final view = _view;
+        if (view == FlowView.timeline) {
+          final listW = math.min(flowListWidth, w * 0.6);
+          _timelineWidth = math.max(0.0, w - listW);
+          _rowsHeight = math.max(0.0, h - flowHeaderHeight - flowAxisHeight);
+          _scroll ??= _clamp(Offset(layout.xOfDay(_today) - _timelineWidth / 3, 0));
+          _scroll = _clamp(_scroll!);
+        }
+        return ValueListenableBuilder<BoxFind?>(
+          valueListenable: widget.box.find,
+          builder: (context, find, _) {
+            final matches = _matches(find);
+            final Widget content = switch (view) {
+              FlowView.timeline => _buildTimeline(palette, matches, w),
+              FlowView.flowchart => _buildFlowchart(palette, matches, Size(w, math.max(0.0, h - flowHeaderHeight))),
+              FlowView.orgChart => OrgChartView(
+                module: widget.module,
+                box: _CurrentFlowBox(widget.box, _data, _childCommitted),
+                editable: editable,
+                showHeader: false,
+                filter: _filter,
+                only: _only,
+              ),
+              FlowView.roadmap => RoadmapView(
+                module: widget.module,
+                box: _CurrentFlowBox(widget.box, _data, _childCommitted),
+                editable: editable,
+                onDrill: editable ? drill : null,
+              ),
+            };
+            final scope = view == FlowView.roadmap ? null : _data.itemsById[_scope];
+            final only = _only;
+            Widget body = Column(
+              children: [
+                FlowHeader(
+                  // While drilled, the counts are the subtree's: what the view shows.
+                  data: _drillView == null
+                      ? (scope == null ? _data : _shown)
+                      : (scope == null ? _data : _shown).withTop({'view': _drillView!.value}),
+                  total: scope == null || only == null ? null : _data.items.length,
+                  palette: palette,
+                  filter: _filter,
+                  onFilter: editable ? (f) => setState(() => _filter = f) : null,
+                  onZoom: editable ? setZoom : null,
+                  onView: editable ? setView : null,
+                  scope: scope?.title,
+                  scopeLinks: scope == null || only == null ? 0 : flowLinksLeaving(_data, only),
+                  onClearScope: editable && scope != null ? clearScope : null,
+                ),
+                Expanded(child: content),
+              ],
+            );
+            if (editable) {
+              body = Focus(
+                focusNode: _focus,
+                onKeyEvent: _onKey,
+                child: Listener(
+                  onPointerSignal: _onSignal,
+                  onPointerPanZoomStart: _onPanZoomStart,
+                  onPointerPanZoomUpdate: _onPanZoomUpdate,
+                  child: body,
+                ),
+              );
+            }
+            return ColoredBox(color: palette.background, child: body);
+          },
+        );
+      },
+    );
+  }
+}
+
+enum _FcDrag { scroll, move, link }
+
+/// [inner] with [data] as the box's current data. The canvas's context keeps
+/// the data the box was built with (its commit doesn't rebuild), so a view
+/// the box switches to would start from stale data; the flow box hands it
+/// this instead. A commit through it also tells the flow box.
+final class _CurrentFlowBox implements BoxContext<FlowData> {
+  _CurrentFlowBox(this._inner, this.data, this._onCommit);
+
+  final BoxContext<FlowData> _inner;
+  final void Function(FlowData) _onCommit;
+
+  @override
+  final FlowData data;
+
+  @override
+  String get boxId => _inner.boxId;
+  @override
+  Rect get bounds => _inner.bounds;
+  @override
+  bool get readOnly => _inner.readOnly;
+  @override
+  bool get autoHeight => _inner.autoHeight;
+  @override
+  bool get autofocus => _inner.autofocus;
+  @override
+  void commit(FlowData data) {
+    _inner.commit(data);
+    _onCommit(data);
+  }
+
+  @override
+  ValueListenable<BoxFind?> get find => _inner.find;
+  @override
+  void requestBounds(Rect bounds) => _inner.requestBounds(bounds);
+  @override
+  AttachmentStore? get attachments => _inner.attachments;
+  @override
+  void insertFilesBeside(List<IncomingFile> files) => _inner.insertFilesBeside(files);
+  @override
+  bool get offscreen => _inner.offscreen;
+}

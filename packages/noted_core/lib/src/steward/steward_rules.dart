@@ -6,7 +6,7 @@ import 'dart:convert';
 
 import '../ai/ai_code.dart';
 import '../ai/ai_code_format.dart';
-import '../ai/box_settings.dart' show AiLocalRow;
+import '../ai/box_settings.dart' show AiLocalRow, StewardLevel;
 import '../format/note_markdown.dart' show noteToMarkdown;
 
 // The steward box (0239, 0241): a binder's one steward box holds the user's
@@ -336,6 +336,22 @@ final class StewardApproval {
       for (final e in json['autoCommitConfirmed']! as List)
         if (e is Map && e['page'] is String && e['box'] is String) (e['page']! as String, e['box']! as String),
   };
+
+  /// The steward level of box [box] on page [page] confirmed for this code on
+  /// this machine (`levelsConfirmed`; a legacy confirmed auto-commit is
+  /// write): a level the box's settings give above it was loosened elsewhere
+  /// and is asked about before it is used. Read when none.
+  StewardLevel confirmedLevel(String page, String box) {
+    final rows = json['levelsConfirmed'];
+    if (rows is List) {
+      for (final e in rows) {
+        if (e is Map && e['page'] == page && e['box'] == box) {
+          return StewardLevel.fromWire(e['level']) ?? StewardLevel.read;
+        }
+      }
+    }
+    return autoCommitConfirmed.contains((page, box)) ? StewardLevel.write : StewardLevel.read;
+  }
 
   /// As this machine knows it, as an [AiLocalRow] for [StewardCode.toAiCode].
   AiLocalRow get asLocalRow => AiLocalRow(id: code, approved: approved, answered: answered, lastUsed: lastUsed);

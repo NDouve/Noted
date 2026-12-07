@@ -384,7 +384,7 @@ sealed class AiLinkRequest {
         final stewardOp = json['stewardOp'];
         final args = json['args'];
         if (stewardOp is! String || !aiLinkStewardOps.contains(stewardOp) || (args != null && args is! Map)) {
-          return const AiLinkMalformed('steward needs a known stewardOp and args as an object.');
+          return const AiLinkMalformed(aiLinkStewardOpUnknownText);
         }
         return AiLinkSteward(
           code: code,
@@ -520,7 +520,16 @@ const List<String> aiLinkStewardOps = [
   'create_box',
   'edit_box',
   'move_box',
+  // A flow box's create and edit with ops: their own ops, so an app that
+  // doesn't know flow writes refuses them instead of making a note box.
+  'create_flow_box',
+  'edit_flow_box',
 ];
+
+/// What the app answers (`bad_request`) to a steward op it doesn't know: an
+/// app older than the server. The only `bad_request` the server reads as
+/// "Noted is older".
+const String aiLinkStewardOpUnknownText = 'steward needs a known stewardOp and args as an object.';
 
 /// A steward tool, sent with an Organize code (0239): `stewardOp` is one of
 /// [aiLinkStewardOps] and `args` its arguments as the AI gave them. The app

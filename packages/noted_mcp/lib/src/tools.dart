@@ -38,6 +38,7 @@ const Map<String, String> boxTypeNames = {
   'noted.image': 'image',
   'noted.file': 'file',
   aiBoxTypeId: 'ai',
+  'noted.flow': 'flow',
 };
 
 /// The data versions of each box type the server can render, by type id: a
@@ -51,6 +52,7 @@ const Map<String, Set<int>> boxDataVersions = {
   'noted.image': {1},
   'noted.file': {1},
   aiBoxTypeId: {1},
+  'noted.flow': {1},
 };
 
 /// Whether the server supports box [b]: its type is known and its data
@@ -251,7 +253,7 @@ final class NotedTools {
 
   String _boxBlock(CanvasNode n, [Set<String> off = const {}]) => '**${boxType(n, off)}** · box `${n.id}`\n\n${boxText(n, off)}';
 
-  /// The kind of box [n] is: note, drawing, image, file, ai, encrypted or
+  /// The kind of box [n] is: note, drawing, image, file, ai, flow, encrypted or
   /// unsupported (a type in [off], passed by merge requests only, is
   /// unsupported).
   String boxType(CanvasNode n, [Set<String> off = const {}]) {
@@ -262,8 +264,9 @@ final class NotedTools {
   }
 
   /// The content of box [n] as text for AI: a note as markdown, a drawing
-  /// as `[drawing]`, an image as `[image: alt]`, a file as `[file: name]`,
-  /// and any other box as a placeholder that holds none of its data.
+  /// as `[drawing]`, an image as `[image: alt]`, a file as `[file: name]`, a
+  /// flow as its snapshot and canonical data (`flowAiText`), and any other
+  /// box as a placeholder that holds none of its data.
   String boxText(CanvasNode n, [Set<String> off = const {}]) {
     switch (boxType(n, off)) {
       case 'encrypted':
@@ -287,9 +290,27 @@ final class NotedTools {
         final file = data is Map ? data['file'] : null;
         final name = file is Map && file['name'] is String ? file['name']! as String : '';
         return '[file: $name]';
+      case 'noted.flow':
+        return _flowText(data, ai: true);
     }
     return '[unsupported box]';
   }
+
+  // A flow box: for AI, the snapshot and the canonical data with links in
+  // notes filtered; for search, the snapshot only. Data that isn't a flow is
+  // a placeholder.
+  String _flowText(Object? data, {required bool ai}) {
+    try {
+      final flow = FlowData.fromJson(data);
+      return ai ? flowAiText(flow, linkTarget: _linkTarget) : flowSnapshot(flow);
+    } on Object {
+      return '[unreadable flow box]';
+    }
+  }
+
+  // What search matches in box [n]: a flow's snapshot, any other box's text.
+  String _searchText(CanvasNode n) =>
+      boxType(n) == 'flow' ? _flowText(_decodeSafe(n as BoxRecord), ai: false) : boxText(n);
 
   // Only reached for a box [boxType] found supported.
   Object? _decodeSafe(BoxRecord box) {
@@ -325,7 +346,7 @@ final class NotedTools {
       for (final n in readingOrder(p.page.nodes)) {
         // Neither the placeholder nor the ciphertext is searchable.
         if (n is BoxRecord && isEncrypted(n)) continue;
-        final text = boxText(n);
+        final text = _searchText(n);
         final ranges = q.rangesIn(text);
         if (ranges != null) matches.add('box ${n.id}: ${snippetOf(text, ranges).text}');
       }

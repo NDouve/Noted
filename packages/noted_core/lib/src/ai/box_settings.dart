@@ -21,7 +21,8 @@ import 'ai_code_format.dart';
 //            "revoked":["<id>"],
 //            "writerPermission":"append|edit|full",
 //            "askBeforeWrite":true, "closedWrites":true}?,
-//  "steward":{"autoCommit":["<code id>"], "text":"<sha256>"}?}
+//  "steward":{"access":{"<code id>":"read|write|organize"},
+//             "autoCommit":["<code id>"] (legacy: write), "text":"<sha256>"}?}
 // ```
 //
 // Pure Dart with no file access: the app, the box codecs and the MCP server
@@ -253,6 +254,35 @@ final class AiAccessSettings {
   bool get closedWrites => closedWritesSwitch && !askBeforeWrite;
 }
 
+/// What a steward may do in a box (the maintainer, 2026-12-07): read it;
+/// write (add and change content); or organize (write, plus reorder and
+/// restructure inside the box and move or resize it on its page). A steward
+/// never deletes at any level: deletes stay delete requests in the inbox.
+enum StewardLevel {
+  read('read', 'Read'),
+  write('write', 'Write'),
+  organize('organize', 'Organize');
+
+  const StewardLevel(this.wire, this.label);
+
+  final String wire;
+  final String label;
+
+  /// The level named [wire], or null.
+  static StewardLevel? fromWire(Object? wire) {
+    for (final l in values) {
+      if (l.wire == wire) return l;
+    }
+    return null;
+  }
+
+  /// Whether this level allows what [other] does.
+  bool covers(StewardLevel other) => index >= other.index;
+
+  /// The lower of [a] and [b].
+  static StewardLevel lower(StewardLevel a, StewardLevel b) => a.index <= b.index ? a : b;
+}
+
 /// A box's `settings` object, read only when its `v` is known.
 final class BoxSettings {
   const BoxSettings._(this.json);
@@ -278,8 +308,26 @@ final class BoxSettings {
 
   Map<String, Object?> get _steward => _map(json['steward']);
 
-  /// The codes whose steward may append to this box (`steward.autoCommit`).
+  /// The legacy auto-commit list (`steward.autoCommit`): each code in it has
+  /// [StewardLevel.write] unless `steward.access` names it.
   List<String> get autoCommit => _strings(_steward['autoCommit']);
+
+  /// The levels stored per Organize code (`steward.access`); a value this
+  /// build doesn't know reads as [StewardLevel.read].
+  Map<String, StewardLevel> get stewardAccess => {
+    for (final e in _map(_steward['access']).entries) e.key: StewardLevel.fromWire(e.value) ?? StewardLevel.read,
+  };
+
+  /// What the steward of [code] may do in this box: its `steward.access`
+  /// entry; else organize in a box it owns (made); else write when the legacy
+  /// auto-commit names it; else read.
+  StewardLevel stewardLevel(String code) {
+    final stored = stewardAccess[code];
+    if (stored != null) return stored;
+    if (ownerCode == code) return StewardLevel.organize;
+    if (autoCommit.contains(code)) return StewardLevel.write;
+    return StewardLevel.read;
+  }
 
   /// The SHA-256 of the box's document as its owning code last wrote it.
   String? get stewardText {
@@ -315,6 +363,42 @@ Map<String, Object?> _base(Object? settings) {
   }
   return {'v': boxSettingsVersion, ..._map(settings)};
 }
+
+/// [settings] (absent or of a known version) with the steward level of
+/// [code] set to [level] in `steward.access`; a legacy auto-commit entry for
+/// [code] is dropped (its level is now stored). Read in a box [code] doesn't
+/// own removes the entry (read is the default). Throws a [StateError] for an
+/// unknown version.
+Map<String, Object?> boxSettingsWithStewardLevel(Object? settings, String code, StewardLevel level) =>
+    boxSettingsWith(settings, (s) {
+      final owned = BoxSettings.read({...s, 'v': boxSettingsVersion})?.ownerCode == code;
+      final st = _map(s['steward']);
+      final auto = [
+        for (final c in _strings(st['autoCommit']))
+          if (c != code) c,
+      ];
+      if (auto.isEmpty) {
+        st.remove('autoCommit');
+      } else {
+        st['autoCommit'] = auto;
+      }
+      final access = _map(st['access']);
+      if (level == StewardLevel.read && !owned) {
+        access.remove(code);
+      } else {
+        access[code] = level.wire;
+      }
+      if (access.isEmpty) {
+        st.remove('access');
+      } else {
+        st['access'] = access;
+      }
+      if (st.isEmpty) {
+        s.remove('steward');
+      } else {
+        s['steward'] = st;
+      }
+    });
 
 /// [settings] with the code [entry] added (or replacing one with its id).
 Map<String, Object?> boxSettingsAddCode(Object? settings, Map<String, Object?> entry) =>
@@ -363,6 +447,7 @@ Object? boxSettingsForCopy(Object? settings) {
   if (s['steward'] is Map) {
     final st = _map(s['steward'])
       ..remove('autoCommit')
+      ..remove('access')
       ..remove('text');
     if (st.isEmpty) {
       s.remove('steward');
@@ -565,7 +650,13 @@ String _canon(Object? v) {
   return jsonEncode(sort(v));
 }
 
-Object? _lower(Object? a, Object? b) => _canon(a).compareTo(_canon(b)) <= 0 ? a : b;
+// The canonical lower of two values. An absent side loses to a present one (an
+// unknown key is data to keep, invariant 2), the same on every machine.
+Object? _lower(Object? a, Object? b) {
+  if (identical(a, _absent)) return b;
+  if (identical(b, _absent)) return a;
+  return _canon(a).compareTo(_canon(b)) <= 0 ? a : b;
+}
 
 /// Two versions of one code entry that both sides changed (N8): the more
 /// restrictive one. Entries that disagree on what the code is bound to or its
@@ -609,7 +700,7 @@ Object? _three(Object? b, Object? m, Object? t, Object? Function(Object? m, Obje
 
 // The other keys of an object: three-way, a tie broken canonically.
 void _others(Map<String, Object?> out, Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t, Set<String> handled) {
-  for (final k in {...m.keys, ...t.keys, ...b.keys}) {
+  for (final k in ({...m.keys, ...t.keys, ...b.keys}.toList()..sort())) {
     if (handled.contains(k)) continue;
     _put(out, k, _three(_get(b, k), _get(m, k), _get(t, k), _lower));
   }
@@ -643,7 +734,9 @@ typedef BoxSettingsMerge = ({bool ok, Object? value});
 /// - each scalar takes the side that changed it; both changed differently: the
 ///   more restrictive value (ask-before on, closed writes off, the lower Writer
 ///   permission);
-/// - `autoCommit` merges as a three-way set;
+/// - a code's level merges on its effective value (a legacy `autoCommit`
+///   entry reads as write, so it and `steward.access` are one setting): the
+///   side that changed it wins, the more restrictive when both did;
 /// - `steward.text` takes the side that changed it, and is removed when both
 ///   changed it (so a replace is refused);
 /// - other keys take the side that changed them; a tie is broken the same way
@@ -666,7 +759,8 @@ BoxSettingsMerge mergeBoxSettings(Object? base, Object? mine, Object? theirs) {
     out['access'] = _mergeAccess(_map(b['access']), _map(m['access']), _map(t['access']));
   }
   if (m['steward'] is Map || t['steward'] is Map || b['steward'] is Map) {
-    final st = _mergeSteward(_map(b['steward']), _map(m['steward']), _map(t['steward']));
+    final owners = (b: _ownerCodeOf(b['owner']), m: _ownerCodeOf(m['owner']), t: _ownerCodeOf(t['owner']), merged: _ownerCodeOf(out['owner']));
+    final st = _mergeSteward(_map(b['steward']), _map(m['steward']), _map(t['steward']), owners);
     if (st.isNotEmpty) out['steward'] = st;
   }
   _others(out, b, m, t, const {'v', 'owner', 'access', 'steward'});
@@ -710,15 +804,114 @@ Map<String, Object?> _mergeAccess(Map<String, Object?> b, Map<String, Object?> m
   return out;
 }
 
-Map<String, Object?> _mergeSteward(Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t) {
+// The owner code of a settings `owner` value (see [BoxSettings.ownerCode]).
+String? _ownerCodeOf(Object? owner) {
+  if (owner is! Map || owner['kind'] != 'steward') return null;
+  final c = owner['code'];
+  return c is String ? c : null;
+}
+
+// The owner codes of the base, the two sides and the merged result.
+typedef _Owners = ({String? b, String? m, String? t, String? merged});
+
+Map<String, Object?> _mergeSteward(Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t, _Owners owners) {
   final out = <String, Object?>{};
-  if (m.containsKey('autoCommit') || t.containsKey('autoCommit') || b.containsKey('autoCommit')) {
-    final auto = _set3(_strings(b['autoCommit']), _strings(m['autoCommit']), _strings(t['autoCommit']));
-    if (auto.isNotEmpty) out['autoCommit'] = auto;
-  }
+  _mergeLevels(out, b, m, t, true, owners);
   _put(out, 'text', _three(_get(b, 'text'), _get(m, 'text'), _get(t, 'text'), (_, _) => _absent));
-  _others(out, b, m, t, const {'autoCommit', 'text'});
+  _others(out, b, m, t, const {'autoCommit', 'access', 'text'});
   return out;
+}
+
+// What one version of a box gives the steward of [code] (the same rule as
+// [BoxSettings.stewardLevel]): its `access` entry; else organize when [owner]
+// is [code]; else write when the legacy `autoCommit` names it; else read.
+StewardLevel _effectiveLevel(Map<String, Object?> st, String code, String? owner) {
+  final access = _map(st['access']);
+  if (access.containsKey(code)) return StewardLevel.fromWire(access[code]) ?? StewardLevel.read;
+  if (owner == code) return StewardLevel.organize;
+  return _strings(st['autoCommit']).contains(code) ? StewardLevel.write : StewardLevel.read;
+}
+
+// A side's stored `access` value for [code] as JSON when it is a level string
+// this build doesn't know (from a newer build), else null.
+String? _unknownLevel(Map<String, Object?> st, String code) {
+  final access = _map(st['access']);
+  if (!access.containsKey(code) || StewardLevel.fromWire(access[code]) != null) return null;
+  return jsonEncode(access[code]);
+}
+
+StewardLevel _lowerLevel(StewardLevel x, StewardLevel y) => x.index <= y.index ? x : y;
+
+// Merges the level of every code on each version's effective level, with that
+// version's own ownership fallback (0244): a legacy `autoCommit` entry, an
+// `access` entry and the owner's implied organize are one setting. The side
+// that changed it wins; both changed it: the more restrictive. [threeWay]
+// false has no base (a differing level is the more restrictive). The result
+// stores only what the merged owner doesn't imply: an `access` entry when the
+// merged owner would otherwise imply more (a restriction survives a kept
+// owner), or any level above read; a write that neither side stores in
+// `access` stays in `autoCommit`.
+void _mergeLevels(
+  Map<String, Object?> out,
+  Map<String, Object?> b,
+  Map<String, Object?> m,
+  Map<String, Object?> t,
+  bool threeWay,
+  _Owners owners,
+) {
+  final codes = <String>{
+    ..._strings(b['autoCommit']),
+    ..._strings(m['autoCommit']),
+    ..._strings(t['autoCommit']),
+    ..._map(b['access']).keys,
+    ..._map(m['access']).keys,
+    ..._map(t['access']).keys,
+    ?owners.b,
+    ?owners.m,
+    ?owners.t,
+  }.toList()..sort();
+  final auto = <String>[];
+  final access = <String, Object?>{};
+  for (final k in codes) {
+    final lb = _effectiveLevel(b, k, owners.b), lm = _effectiveLevel(m, k, owners.m), lt = _effectiveLevel(t, k, owners.t);
+    // An unknown stored level compares by its raw value and is kept where it
+    // is the unchanged or the agreed one; only differing values are reduced to
+    // the enum (an unknown reads as read).
+    final ub = _unknownLevel(b, k), um = _unknownLevel(m, k), ut = _unknownLevel(t, k);
+    bool same(StewardLevel x, String? ux, StewardLevel y, String? uy) => ux != null || uy != null ? ux == uy : x == y;
+    final StewardLevel r;
+    String? raw;
+    if (same(lm, um, lt, ut)) {
+      r = lm;
+      raw = um;
+    } else if (threeWay && same(lb, ub, lm, um)) {
+      r = lt;
+      raw = ut;
+    } else if (threeWay && same(lb, ub, lt, ut)) {
+      r = lm;
+      raw = um;
+    } else {
+      // Both changed it: the lower level. An unknown value reads as read and is
+      // not kept, so it never wins over a known level (a newer build may rank
+      // it higher than this build can tell).
+      r = _lowerLevel(lm, lt);
+      raw = null;
+    }
+    final stored = _map(m['access']).containsKey(k) || _map(t['access']).containsKey(k);
+    if (raw != null) {
+      access[k] = jsonDecode(raw);
+    } else if (owners.merged == k) {
+      // The owner implies organize: anything lower is stored, and an organize
+      // only if a side stored it.
+      if (r != StewardLevel.organize || stored) access[k] = r.wire;
+    } else if (r == StewardLevel.write && !stored) {
+      auto.add(k);
+    } else if (r != StewardLevel.read) {
+      access[k] = r.wire;
+    }
+  }
+  if (auto.isNotEmpty) out['autoCommit'] = auto;
+  if (access.isNotEmpty) out['access'] = access;
 }
 
 /// Merges the settings of the two versions of a conflicted box when the user
@@ -764,7 +957,7 @@ BoxSettingsMerge mergeBoxSettingsTwoWay(Object? mine, Object? theirs) {
     );
     _put(a, 'askBeforeWrite', pick(_get(ma, 'askBeforeWrite'), _get(ta, 'askBeforeWrite'), (x, y) => x == true ? x : y));
     _put(a, 'closedWrites', pick(_get(ma, 'closedWrites'), _get(ta, 'closedWrites'), (x, y) => x == true ? y : x));
-    for (final k in {...ma.keys, ...ta.keys}) {
+    for (final k in ({...ma.keys, ...ta.keys}.toList()..sort())) {
       if (const {'codes', 'revoked', 'writerPermission', 'askBeforeWrite', 'closedWrites'}.contains(k)) continue;
       _put(a, k, pick(_get(ma, k), _get(ta, k), _lower));
     }
@@ -773,19 +966,15 @@ BoxSettingsMerge mergeBoxSettingsTwoWay(Object? mine, Object? theirs) {
   if (m['steward'] is Map || t['steward'] is Map) {
     final ms = _map(m['steward']), ts = _map(t['steward']);
     final s = <String, Object?>{};
-    final auto = [
-      for (final x in _strings(ms['autoCommit']))
-        if (_strings(ts['autoCommit']).contains(x)) x,
-    ];
-    if (auto.isNotEmpty) s['autoCommit'] = auto;
+    _mergeLevels(s, const {}, ms, ts, false, (b: null, m: _ownerCodeOf(m['owner']), t: _ownerCodeOf(t['owner']), merged: _ownerCodeOf(out['owner'])));
     _put(s, 'text', pick(_get(ms, 'text'), _get(ts, 'text'), (_, _) => _absent));
-    for (final k in {...ms.keys, ...ts.keys}) {
-      if (k == 'autoCommit' || k == 'text') continue;
+    for (final k in ({...ms.keys, ...ts.keys}.toList()..sort())) {
+      if (k == 'autoCommit' || k == 'access' || k == 'text') continue;
       _put(s, k, pick(_get(ms, k), _get(ts, k), _lower));
     }
     if (s.isNotEmpty) out['steward'] = s;
   }
-  for (final k in {...m.keys, ...t.keys}) {
+  for (final k in ({...m.keys, ...t.keys}.toList()..sort())) {
     if (const {'v', 'owner', 'access', 'steward'}.contains(k)) continue;
     _put(out, k, pick(_get(m, k), _get(t, k), _lower));
   }

@@ -6,11 +6,10 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart' show Brightness;
-import 'package:noted_canvas/noted_canvas.dart' show exportRasterSize;
+import 'package:noted_canvas/noted_canvas.dart' show defaultInkValue, exportRasterSize;
 
 import 'drawing_codec.dart';
 import 'drawing_module.dart' show StrokesPainter;
-import 'ink_color.dart';
 import 'stroke_render.dart';
 
 /// A drawing box's rectangle ([size], at scroll offset 0, where the box's

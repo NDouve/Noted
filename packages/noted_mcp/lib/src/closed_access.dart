@@ -1449,6 +1449,8 @@ final class ClosedAccess {
       case 'create_box':
       case 'edit_box':
       case 'move_box':
+      case 'create_flow_box':
+      case 'edit_flow_box':
         final page = reachable(str('page_id'));
         if (page == null) return notReachable;
         return _boxPlan(library, c, op, page, args, newId: newId, device: device, at: at);
@@ -1523,7 +1525,59 @@ final class ClosedAccess {
       final v = args[k];
       return v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null);
     }
+    if (op == 'create_box' || op == 'create_flow_box' || op == 'move_box') {
+      final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
+      if (bad != null) return AiLinkError(AiLinkCode.badRequest, bad);
+    }
     final chain = _chain(library, page);
+    final rawOps = args['ops'];
+    final ops = rawOps is List ? List<Object?>.of(rawOps) : null;
+    // A flow op list (checked to be one below for the flow ops).
+    final List<Object?> flowOps = ops ?? const [];
+    if (op == 'create_flow_box' || op == 'edit_flow_box') {
+      if (ops == null) return AiLinkError(AiLinkCode.badRequest, 'A flow box is written with ops, a list.');
+      if (args.containsKey('content')) return AiLinkError(AiLinkCode.badRequest, 'A flow box takes ops, not content.');
+      final mode = args['mode'];
+      if (mode != null && mode != 'ops') return AiLinkError(AiLinkCode.badRequest, 'A flow box takes no mode (or "ops").');
+    }
+    if (op == 'create_flow_box') {
+      if (!effectiveBoxTypeAllowed(flowTypeId, chain.metas, binder: page.location.binder).allowed) {
+        return _error(AiLinkCode.notWritable);
+      }
+      final view = str('view') ?? FlowView.roadmap.value;
+      final probe = stewardNewFlowData(flowOps, code: c.code.id, view: view);
+      if (probe is FlowOpError) return AiLinkError(AiLinkCode.badRequest, probe.message);
+      final id = newId ?? _newRev();
+      return _StewardPlan(
+        path: page.path!,
+        newId: id,
+        result: {'page': page.id, 'box': id},
+        build: (bytes) {
+          final text = _text(bytes);
+          final parsed = text == null ? null : _parse(text);
+          if (text == null || parsed == null || parsed.id != page.id) return _error(AiLinkCode.noBox);
+          // The header just read, not the library's: a restriction written since.
+          if (!effectiveBoxTypeAllowed(flowTypeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
+            return _error(AiLinkCode.notWritable);
+          }
+          final made = stewardNewFlowData(flowOps, code: c.code.id, view: view);
+          if (made is! FlowOpsApplied) return _error(AiLinkCode.saveFailed);
+          final record = BoxRecord.create(
+            id: id,
+            typeId: flowTypeId,
+            dataVersion: flowDataVersion,
+            bounds: _newBoxBounds(parsed, x: dbl('x'), y: dbl('y'), width: dbl('width') ?? 720, height: dbl('height') ?? 420),
+            data: RawJson.encode(made.data.toJson()),
+            snapshotText: flowSnapshot(made.data),
+            rev: _newRev(),
+            device: device,
+            at: at,
+          );
+          final out = spliceAppendNode(text, record);
+          return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+        },
+      );
+    }
     if (op == 'create_box') {
       final content = str('content') ?? '';
       if (!effectiveBoxTypeAllowed('noted.note', chain.metas, binder: page.location.binder).allowed) {
@@ -1542,24 +1596,12 @@ final class ClosedAccess {
           if (!effectiveBoxTypeAllowed('noted.note', [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
             return _error(AiLinkCode.notWritable);
           }
-          var bottom = 0.0;
-          var left = double.infinity;
-          for (final n in parsed.nodes) {
-            if (n is! BoxRecord) continue;
-            if (n.bounds.bottom > bottom) bottom = n.bounds.bottom;
-            if (n.bounds.x < left) left = n.bounds.x;
-          }
           final data = stewardNewNoteData(content, code: c.code.id);
           final record = BoxRecord.create(
             id: id,
             typeId: 'noted.note',
             dataVersion: 1,
-            bounds: Bounds(
-              dbl('x') ?? (left.isFinite ? left : 40),
-              dbl('y') ?? (parsed.nodes.whereType<BoxRecord>().isEmpty ? 40 : bottom + 24),
-              dbl('width') ?? 360,
-              40,
-            ),
+            bounds: _newBoxBounds(parsed, x: dbl('x'), y: dbl('y'), width: dbl('width') ?? 360, height: 40),
             data: RawJson.encode(data),
             snapshotText: noteSnapshotText(data),
             rev: _newRev(),
@@ -1580,7 +1622,10 @@ final class ClosedAccess {
       if (!effectiveBoxTypeAllowed(box.typeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
         return _error(AiLinkCode.notWritable);
       }
+      if (op == 'edit_box' && box.typeId == flowTypeId) return AiLinkError(AiLinkCode.badRequest, stewardFlowNeedsOpsText);
+      if (op == 'edit_flow_box' && box.typeId == 'noted.note') return AiLinkError(AiLinkCode.badRequest, stewardOpsOnNoteText);
       if (op == 'edit_box' && box.typeId != 'noted.note') return _error(AiLinkCode.notWritable);
+      if (op == 'edit_flow_box' && box.typeId != flowTypeId) return _error(AiLinkCode.notWritable);
       return null;
     }
 
@@ -1598,8 +1643,61 @@ final class ClosedAccess {
           if (text == null || parsed == null) return _error(AiLinkCode.noBox);
           final refused = boxRefusal(parsed);
           if (refused != null) return refused;
-          final old = (parsed.node(boxId)! as BoxRecord).bounds;
+          final moved = parsed.node(boxId)! as BoxRecord;
+          // Moving or resizing a box needs Organize in it.
+          final json = _boxJson(moved, moved.typeId, moved.dataVersion);
+          final why = stewardMoveRefusal(
+            json == null ? null : settingsOfData(json),
+            c.code.id,
+            confirmedHere: c.approval.confirmedLevel(page.id, boxId),
+          );
+          if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
+          if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
+          final old = moved.bounds;
           final out = spliceNodeBounds(text, boxId, Bounds(x, y, dbl('width') ?? old.width, dbl('height') ?? old.height));
+          return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+        },
+      );
+    }
+    if (op == 'edit_flow_box') {
+      return _StewardPlan(
+        path: page.path!,
+        result: {'page': page.id, 'box': boxId},
+        build: (bytes) {
+          final text = _text(bytes);
+          final parsed = text == null ? null : _parse(text);
+          if (text == null || parsed == null) return _error(AiLinkCode.noBox);
+          final refused = boxRefusal(parsed);
+          if (refused != null) return refused;
+          final box = parsed.node(boxId)! as BoxRecord;
+          final json = _boxJson(box, flowTypeId, flowDataVersion);
+          if (json == null) return _error(AiLinkCode.notWritable);
+          final FlowData data;
+          try {
+            data = FlowData.fromJson(json);
+          } on FormatException {
+            return _error(AiLinkCode.notWritable);
+          }
+          // The ops on these bytes: malformed, an id in use or an expect that
+          // no longer holds is a bad request; rights are checked after.
+          final bad = stewardFlowOpsError(data, flowOps);
+          if (bad != null) return AiLinkError(AiLinkCode.badRequest, bad);
+          final write = StewardWrite(content: '', mode: StewardWriteMode.append, code: c.code.id, ops: flowOps);
+          final why = stewardRefusalFor(flowTypeId, json, c.code.id, write, confirmedHere: c.approval.confirmedLevel(page.id, boxId));
+          if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
+          if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
+          final next = applyStewardFlowWrite(data, write);
+          if (next is! FlowOpsApplied) return AiLinkError(AiLinkCode.badRequest, (next as FlowOpError).message);
+          final out = spliceBoxContent(
+            text,
+            boxId,
+            data: RawJson.encode(next.data.toJson()),
+            dataVersion: flowDataVersion,
+            snapshotText: flowSnapshot(next.data),
+            newRev: _newRev(),
+            device: device,
+            at: at,
+          );
           return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
         },
       );
@@ -1619,8 +1717,7 @@ final class ClosedAccess {
         final box = parsed.node(boxId)! as BoxRecord;
         final json = _boxJson(box, 'noted.note', 1);
         if (json == null || json['document'] is! Map) return _error(AiLinkCode.notWritable);
-        final confirmed = c.approval.autoCommitConfirmed.contains((page.id, boxId));
-        final why = stewardEditRefusal(json, c.code.id, mode, autoCommitConfirmed: confirmed);
+        final why = stewardEditRefusal(json, c.code.id, mode, confirmedHere: c.approval.confirmedLevel(page.id, boxId));
         if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
         if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
         final next = applyStewardNoteWrite(json, StewardWrite(content: content, mode: mode, code: c.code.id));
@@ -1636,6 +1733,24 @@ final class ClosedAccess {
         );
         return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
       },
+    );
+  }
+
+  // Where a new box goes on [parsed]: at [x], [y] when given, else at the
+  // boxes' left edge below the lowest one (40, 40 on an empty page).
+  static Bounds _newBoxBounds(NotedPage parsed, {double? x, double? y, required double width, required double height}) {
+    var bottom = 0.0;
+    var left = double.infinity;
+    for (final n in parsed.nodes) {
+      if (n is! BoxRecord) continue;
+      if (n.bounds.bottom > bottom) bottom = n.bounds.bottom;
+      if (n.bounds.x < left) left = n.bounds.x;
+    }
+    return Bounds(
+      x ?? (left.isFinite ? left : 40),
+      y ?? (parsed.nodes.whereType<BoxRecord>().isEmpty ? 40 : bottom + 24),
+      width,
+      height,
     );
   }
 
@@ -1766,19 +1881,24 @@ final class ClosedAccess {
         final own = <Map<String, Object?>>[];
         for (final p in reach) {
           for (final n in p.page.nodes) {
-            if (n is! BoxRecord) continue;
-            final json = _boxJson(n, 'noted.note', 1);
+            // The types a steward writes (stewardWritableTypes), at the
+            // versions it writes; their settings are the data's `settings`.
+            if (n is! BoxRecord || !isStewardWritable(n.typeId, n.dataVersion)) continue;
+            final json = _boxJson(n, n.typeId, n.dataVersion);
             final s = json == null ? null : BoxSettings.read(settingsOfData(json));
             if (s == null) continue;
-            if (s.ownerCode == c.code.id) own.add({'page': p.id, 'box': n.id, 'owned': true});
-            if (s.autoCommit.contains(c.code.id)) {
-              own.add({
-                'page': p.id,
-                'box': n.id,
-                'autoCommit': true,
-                'confirmed': c.approval.autoCommitConfirmed.contains((p.id, n.id)),
-              });
-            }
+            final type = n.typeId == flowTypeId ? 'flow' : 'note';
+            final level = s.stewardLevel(c.code.id);
+            if (level == StewardLevel.read) continue;
+            final confirmed = stewardLevelsFor(settingsOfData(json!),c.code.id, c.approval.confirmedLevel(p.id, n.id)).confirmed;
+            own.add({
+              'page': p.id,
+              'box': n.id,
+              'type': type,
+              'level': level.wire,
+              if (s.ownerCode == c.code.id) 'owned': true,
+              if (!confirmed.covers(level)) 'confirmed': false,
+            });
           }
         }
         return AiLinkStewardDone({

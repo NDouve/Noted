@@ -2,9 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'package:noted_core/noted_core.dart' show StewardLevel;
+
 /// What the steward's boxes need from the app (0239): inserting them,
 /// issuing and revoking Organize codes and the closed-writes switch (box
-/// settings, kept out of undo), auto-commit on a note box, and the inbox
+/// settings, kept out of undo), a box's steward level, and the inbox
 /// actions. The app implements it and hands it to the modules' constructors;
 /// it is not part of the Box API. Every method throws an exception whose
 /// `toString()` is fit to show the user when nothing was changed.
@@ -25,11 +27,15 @@ abstract interface class StewardActions {
   Future<void> setClosedWrites(String boxId, bool value);
 
   /// The Organize codes of the open page's binder that are approved on this
-  /// machine, by id with their labels (for "Let my steward add to this box").
+  /// machine, by id with their labels (for "Steward: Read / Write /
+  /// Organize").
   Map<String, String> get approvedCodes;
 
-  /// Sets or clears auto-commit for the code [code] on the note box [boxId].
-  Future<void> setAutoCommit(String boxId, String code, bool on);
+  /// Sets what the steward of [code] may do in box [boxId] on the open page.
+  Future<void> setStewardLevel(String boxId, String code, StewardLevel level);
+
+  /// What the steward of [code] may do in box [boxId] on the open page.
+  StewardLevel stewardLevelOf(String boxId, String code);
 
   /// Files (on the open page) or dismisses the inbox entry [entryId].
   Future<void> setEntryStatus(String inboxId, String entryId, String status);

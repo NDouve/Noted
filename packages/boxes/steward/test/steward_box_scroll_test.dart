@@ -25,7 +25,9 @@ class _Actions implements StewardActions {
   @override
   Map<String, String> get approvedCodes => const {};
   @override
-  Future<void> setAutoCommit(String boxId, String code, bool on) async {}
+  Future<void> setStewardLevel(String boxId, String code, StewardLevel level) async {}
+  @override
+  StewardLevel stewardLevelOf(String boxId, String code) => StewardLevel.read;
   @override
   Future<void> setEntryStatus(String inboxId, String entryId, String status) async {}
   @override

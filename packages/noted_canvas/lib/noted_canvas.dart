@@ -38,6 +38,7 @@ export 'src/import_target.dart';
 export 'src/module_registry.dart';
 export 'src/open_confirm.dart';
 export 'src/design_tokens.g.dart';
+export 'src/display_color.dart';
 export 'src/editor_focus_hold.dart';
 export 'src/noted_colors.dart';
 export 'src/noted_menu.dart';

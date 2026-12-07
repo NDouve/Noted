@@ -11979,7 +11979,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Map<String, Object?> args,
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
-    Future<bool> Function(String boxName)? confirmAutoCommit,
+    Future<bool> Function(String boxName, StewardLevel level)? confirmAutoCommit,
   }) async {
     if (!await aiWaitLoaded(const Duration(seconds: 30))) return AiLinkResponse.error(AiLinkCode.busy);
     String? str(String k) => args[k] is String ? args[k]! as String : null;
@@ -12029,12 +12029,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (op == 'create_page' && parentArg == null && !topLevelReached()) return notReachable;
     // An append to a box whose auto-commit for this code was set on another
     // computer: asked here first, outside the job (B8).
-    if (op == 'edit_box' && str('mode') == 'append' && confirmAutoCommit != null) {
-      final b = await _unconfirmedAutoCommit(pageArg!, str('box_id') ?? '', hit.code.id);
+    // A write to a box whose steward level was loosened on another computer:
+    // asked here first, outside the job (B8).
+    if ((op == 'edit_box' || op == 'edit_flow_box' || op == 'move_box') && confirmAutoCommit != null) {
+      final b = await _unconfirmedLevel(pageArg!, str('box_id') ?? '', hit.code.id);
       if (b != null) {
-        if (!await confirmAutoCommit(b)) return AiLinkResponse.error(AiLinkCode.notApproved);
+        if (!await confirmAutoCommit(b.name, b.level)) return AiLinkResponse.error(AiLinkCode.notApproved);
         try {
-          aiAccess?.store.confirmAutoCommit(hit.code.id, page: pageArg, box: str('box_id')!);
+          aiAccess?.store.confirmStewardLevel(hit.code.id, page: pageArg, box: str('box_id')!, level: b.level);
         } on Object {
           return AiLinkResponse.error(AiLinkCode.busy);
         }
@@ -12124,9 +12126,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // The first line of note box [boxId] on page [pageId] when its auto-commit
-  // names [code], [code] doesn't own it, and it isn't confirmed here; else null.
-  Future<String?> _unconfirmedAutoCommit(String pageId, String boxId, String code) async {
+  // The steward level of box [boxId] on page [pageId] for [code] confirmed on
+  // this machine (read when none, or when the store can't be read).
+  StewardLevel _confirmedLevel(String code, String pageId, String boxId) {
+    try {
+      return aiAccess?.store.read().stewardApproval(code)?.confirmedLevel(pageId, boxId) ?? StewardLevel.read;
+    } on Object {
+      return StewardLevel.read;
+    }
+  }
+
+  // The first line of box [boxId] on page [pageId] and its steward level for
+  // [code], when that level is above what this machine confirmed and [code]
+  // didn't make the box (a loosening from another computer); else null.
+  Future<({String name, StewardLevel level})?> _unconfirmedLevel(String pageId, String boxId, String code) async {
     final loc = _loc[pageId];
     if (loc == null) return null;
     final c = _current;
@@ -12140,22 +12153,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return null;
       }
     }
-    final live = _stewardLive(page, boxId, 'noted.note');
-    if (live == null) return null;
-    final s = BoxSettings.read(live.codec.boxSettings(live.data));
-    if (s == null || s.ownerCode == code || !s.autoCommit.contains(code)) return null;
-    try {
-      if (aiAccess?.store.read().stewardApproval(code)?.autoCommitConfirmed.contains((pageId, boxId)) ?? false) return null;
-    } on Object {
-      return null;
-    }
+    final node = page.node(boxId);
+    if (node is! BoxRecord) return null;
+    final live = _stewardLive(page, boxId, node.typeId);
+    if (live == null || !live.codec.hasBoxSettings) return null;
+    final raw = live.codec.boxSettings(live.data);
+    final s = BoxSettings.read(raw);
+    if (s == null) return null;
+    final level = s.stewardLevel(code);
+    // A box the code made is confirmed only while no level is stored for it.
+    if (stewardLevelsFor(raw, code, _confirmedLevel(code, pageId, boxId)).confirmed.covers(level)) return null;
     final first = live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
-    return first.length > 60 ? '${first.substring(0, 60)}…' : first;
+    return (name: first.length > 60 ? '${first.substring(0, 60)}…' : first, level: level);
   }
 
   @override
-  Future<List<({String page, String box, String name})>> aiUnconfirmedAutoCommits(String code) async {
-    final out = <({String page, String box, String name})>[];
+  Future<List<({String page, String box, String name, StewardLevel level})>> aiUnconfirmedAutoCommits(String code) async {
+    final out = <({String page, String box, String name, StewardLevel level})>[];
     for (final id in _loc.keys.toList()) {
       final loc = _loc[id];
       if (loc == null || _isLocked(loc)) continue;
@@ -12171,9 +12185,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       }
       for (final n in page.nodes) {
-        if (n is! BoxRecord || n.typeId != 'noted.note') continue;
-        final name = await _unconfirmedAutoCommit(id, n.id, code);
-        if (name != null) out.add((page: id, box: n.id, name: name));
+        if (n is! BoxRecord) continue;
+        final b = await _unconfirmedLevel(id, n.id, code);
+        if (b != null) out.add((page: id, box: n.id, name: b.name, level: b.level));
       }
     }
     return out;
@@ -12182,6 +12196,141 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The page a steward job is writing through [_stewardEdit] while it writes
   // it (jobs run one at a time on the save chain); null otherwise.
   String? _stewardPublishing;
+
+  // A steward's flow box create or edit with ops, inside its job. The ops are
+  // applied to the box as the open page or the file holds it at the publish
+  // step, all or nothing; rights are checked there too ([stewardRefusalFor]).
+  Future<AiLinkResponse> _stewardFlow(
+    String op,
+    Map<String, Object?> args,
+    StewardHit hit,
+    AiLinkCode? Function() authorize,
+  ) async {
+    String? str(String k) => args[k] is String ? args[k]! as String : null;
+    double? dbl(String k) {
+      final v = args[k];
+      return v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null);
+    }
+
+    final code = hit.code.id;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final pageId = str('page_id')!;
+    if (op == 'create_flow_box') {
+      final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
+      if (bad != null) return AiLinkResponse.error(AiLinkCode.badRequest, bad);
+    }
+    final rawOps = args['ops'];
+    if (rawOps is! List) return AiLinkResponse.error(AiLinkCode.badRequest, 'A flow box is written with ops, a list.');
+    if (args.containsKey('content')) return AiLinkResponse.error(AiLinkCode.badRequest, 'A flow box takes ops, not content.');
+    final mode = args['mode'];
+    if (mode != null && mode != 'ops') return AiLinkResponse.error(AiLinkCode.badRequest, 'A flow box takes no mode (or "ops").');
+    final ops = List<Object?>.of(rawOps);
+    final flowCodec = modules.codecs.codecFor(flowTypeId);
+    if (flowCodec == null || disallowedBoxTypesFor(pageId).contains(flowTypeId)) return AiLinkResponse.error(AiLinkCode.notWritable);
+    Object? refused;
+    if (op == 'create_flow_box') {
+      final made = stewardNewFlowData(ops, code: code, view: str('view') ?? FlowView.roadmap.value);
+      if (made is FlowOpError) return AiLinkResponse.error(AiLinkCode.badRequest, made.message);
+      final data = (made as FlowOpsApplied).data;
+      final id = newId();
+      BoxRecord record(NotedPage p) {
+        var bottom = 0.0;
+        var left = double.infinity;
+        final boxes = p.nodes.whereType<BoxRecord>().toList();
+        for (final b in boxes) {
+          if (b.bounds.bottom > bottom) bottom = b.bounds.bottom;
+          if (b.bounds.x < left) left = b.bounds.x;
+        }
+        final decoded = flowCodec.decode(data.toJson(), flowCodec.dataVersion);
+        return BoxRecord.create(
+          id: id,
+          typeId: flowCodec.typeId,
+          dataVersion: flowCodec.dataVersion,
+          bounds: Bounds(
+            dbl('x') ?? (left.isFinite ? left : 40),
+            dbl('y') ?? (boxes.isEmpty ? 40 : bottom + 24),
+            dbl('width') ?? 720,
+            dbl('height') ?? 420,
+          ),
+          data: RawJson.encode(flowCodec.encode(decoded)),
+          snapshotText: flowCodec.snapshotText(decoded),
+          rev: newId(),
+          device: deviceName,
+          at: now,
+        );
+      }
+
+      // The page header as the write finds it, not the cached one: a restriction
+      // synced in since the check refuses (0111).
+      bool allowed(NotedPage p) => effectiveBoxTypeAllowed(flowTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed;
+
+      final r = await _stewardEdit(
+        pageId,
+        authorize,
+        open: (c) {
+          if (!allowed(c.page)) return AiLinkCode.notWritable;
+          c.insertBox(record(c.page));
+          return c.page.node(id) == null ? AiLinkCode.notWritable : null;
+        },
+        closed: (p) => allowed(p) ? p.insertNode(record(p)) : refused = AiLinkCode.notWritable,
+      );
+      if (refused is AiLinkCode) return AiLinkResponse.error(refused! as AiLinkCode);
+      return r ?? AiLinkStewardDone({'page': pageId, 'box': id});
+    }
+    final boxId = str('box_id') ?? '';
+    final write = StewardWrite(content: '', mode: StewardWriteMode.append, code: code, ops: ops);
+    // The new data of the flow box on [p] (as it is at the publish step), or
+    // the refusal: a box of another type, the ops' own error (a bad request),
+    // then the rights.
+    Object written(NotedPage p) {
+      final node = p.node(boxId);
+      if (node is BoxRecord && node.typeId == 'noted.note') return AiLinkResponse.error(AiLinkCode.badRequest, stewardOpsOnNoteText);
+      final live = _stewardLive(p, boxId, flowTypeId);
+      if (live == null || live.box.dataVersion != flowDataVersion) return AiLinkCode.notWritable;
+      final json = live.codec.encode(live.data);
+      if (json is! Map<String, Object?>) return AiLinkCode.notWritable;
+      final FlowData data;
+      try {
+        data = FlowData.fromJson(json);
+      } on FormatException {
+        return AiLinkCode.notWritable;
+      }
+      final bad = stewardFlowOpsError(data, ops);
+      if (bad != null) return AiLinkResponse.error(AiLinkCode.badRequest, bad);
+      // The box's level as it is now, and the level confirmed here now.
+      final why = stewardRefusalFor(flowTypeId, json, code, write, confirmedHere: _confirmedLevel(code, pageId, boxId));
+      if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
+      if (why != null) return AiLinkResponse.error(AiLinkCode.notPermitted, why);
+      final next = live.codec.stewardWrite(live.data, write);
+      return next == null ? AiLinkCode.notWritable : (live, next);
+    }
+
+    final r = await _stewardEdit(
+      pageId,
+      authorize,
+      open: (c) {
+        // An editor open in the box (a cell, a title, a drag): refused, as for
+        // every outside change while the user edits the box.
+        if (c.editingId == boxId) return AiLinkCode.busy;
+        final w = written(c.page);
+        if (w is AiLinkCode) return w;
+        if (w is AiLinkResponse) {
+          refused = w;
+          return AiLinkCode.notPermitted;
+        }
+        final (_, next) = w as (({BoxRecord box, BoxCodec<Object?> codec, Object? data}), Object?);
+        return c.replaceBoxData({boxId: next}) == 0 ? AiLinkCode.notWritable : null;
+      },
+      closed: (p) {
+        final w = written(p);
+        if (w is AiLinkCode || w is AiLinkResponse) return refused = w;
+        final (live, next) = w as (({BoxRecord box, BoxCodec<Object?> codec, Object? data}), Object?);
+        return p.replaceNode(commitBox(live.box, live.codec, next, device: deviceName, at: now));
+      },
+    );
+    if (refused is AiLinkResponse) return refused! as AiLinkResponse;
+    return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'page': pageId, 'box': boxId}));
+  }
 
   // One steward write, inside its job.
   Future<AiLinkResponse> _stewardDo(
@@ -12265,12 +12414,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           },
         );
         return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'entry': id}));
+      case 'create_flow_box':
+      case 'edit_flow_box':
+        return _stewardFlow(op, args, hit, authorize);
       case 'create_box':
       case 'edit_box':
       case 'move_box':
         final pageId = str('page_id')!;
+        if (op != 'edit_box') {
+          final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
+          if (bad != null) return AiLinkResponse.error(AiLinkCode.badRequest, bad);
+        }
         final noteCodec = modules.codecs.codecFor('noted.note');
         if (noteCodec == null) return AiLinkResponse.error(AiLinkCode.notWritable);
+        Object? refused;
         if (op == 'create_box') {
           final id = newId();
           BoxRecord record(NotedPage p) {
@@ -12295,19 +12452,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             );
           }
 
+          // The page header as the write finds it (0111), as for a flow box.
+          bool allowed(NotedPage p) =>
+              effectiveBoxTypeAllowed(noteCodec.typeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed;
+
           final r = await _stewardEdit(
             pageId,
             authorize,
             open: (c) {
+              if (!allowed(c.page)) return AiLinkCode.notWritable;
               c.insertBox(record(c.page));
               return c.page.node(id) == null ? AiLinkCode.notWritable : null;
             },
-            closed: (p) => p.insertNode(record(p)),
+            closed: (p) => allowed(p) ? p.insertNode(record(p)) : refused = AiLinkCode.notWritable,
           );
+          if (refused is AiLinkCode) return AiLinkResponse.error(refused! as AiLinkCode);
           return r ?? AiLinkStewardDone({'page': pageId, 'box': id});
         }
         final boxId = str('box_id') ?? '';
-        Object? refused;
         if (op == 'move_box') {
           final x = dbl('x'), y = dbl('y');
           if (x == null || y == null) return AiLinkResponse.error(AiLinkCode.badRequest, 'move_box needs x and y.');
@@ -12320,11 +12482,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                 && modules.codecs.resolve(b) is LiveBox;
           }
 
+          // Moving or resizing needs Organize in the box, as it is now.
+          Object? level(NotedPage p) {
+            final b = p.node(boxId)! as BoxRecord;
+            final live = _stewardLive(p, boxId, b.typeId);
+            final settings = live == null || !live.codec.hasBoxSettings ? null : live.codec.boxSettings(live.data);
+            final why = stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(code, pageId, boxId));
+            if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
+            return why == null ? null : AiLinkResponse.error(AiLinkCode.notPermitted, why);
+          }
+
           final r = await _stewardEdit(
             pageId,
             authorize,
             open: (c) {
               if (!movable(c.page) || c.editingId == boxId) return AiLinkCode.busy;
+              final denied = level(c.page);
+              if (denied is AiLinkCode) return denied;
+              if (denied is AiLinkResponse) {
+                refused = denied;
+                return AiLinkCode.notPermitted;
+              }
               final b = c.page.node(boxId)! as BoxRecord;
               c.beginGesture(boxId);
               c.updateGesture(boxId, to(b), setsHeight: dbl('height') != null);
@@ -12333,28 +12511,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             },
             closed: (p) {
               if (!movable(p)) return refused = AiLinkCode.notWritable;
+              final denied = level(p);
+              if (denied != null) return refused = denied;
               final b = p.node(boxId)! as BoxRecord;
               return p.replaceNode(b.withBounds(to(b)));
             },
           );
+          if (refused is AiLinkResponse) return refused! as AiLinkResponse;
           return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'page': pageId, 'box': boxId}));
         }
         final mode = StewardWriteMode.fromWire(str('mode'));
         if (mode == null) return AiLinkResponse.error(AiLinkCode.badRequest, 'mode must be "append" or "replace".');
-        final confirmed = () {
-          try {
-            return aiAccess?.store.read().stewardApproval(code)?.autoCommitConfirmed.contains((pageId, boxId)) ?? false;
-          } on Object {
-            return false;
-          }
-        }();
         // The new data of the note box on [p], or the refusal.
         Object written(NotedPage p) {
           final live = _stewardLive(p, boxId, noteCodec.typeId);
           if (live == null) return AiLinkCode.notWritable;
           final json = live.codec.encode(live.data);
           if (json is! Map<String, Object?>) return AiLinkCode.notWritable;
-          final why = stewardEditRefusal(json, code, mode, autoCommitConfirmed: confirmed);
+          final why = stewardEditRefusal(json, code, mode, confirmedHere: _confirmedLevel(code, pageId, boxId));
           if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
           if (why != null) return AiLinkResponse.error(AiLinkCode.notPermitted, why);
           final next = live.codec.stewardWrite(live.data, StewardWrite(content: str('content') ?? '', mode: mode, code: code));
@@ -12658,40 +12832,30 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  /// Let my steward add to this box: sets or clears the Organize code [code]
-  /// in the note box [boxId]'s auto-commit on the open page, outside undo.
-  /// Turning it on here confirms it on this machine at the same time (B8).
-  Future<void> setStewardAutoCommit(String boxId, String code, bool on) async {
+  /// Steward: Read / Write / Organize: sets what the steward of the Organize
+  /// code [code] may do in box [boxId] on the open page (the box's settings,
+  /// outside undo). Setting it here confirms it on this machine at the same
+  /// time (B8).
+  Future<void> setStewardLevel(String boxId, String code, StewardLevel level) async {
     final c = _current;
     final box = c?.page.node(boxId);
-    if (c == null || box is! BoxRecord || box.typeId != 'noted.note' || c.readOnly) {
+    final codec = box is BoxRecord ? modules.codecs.codecFor(box.typeId) : null;
+    if (c == null || box is! BoxRecord || codec == null || !codec.hasBoxSettings || !isStewardWritable(box.typeId, box.dataVersion) || c.readOnly) {
       throw const NotebookException('Open the page with that box first.');
     }
     final current = c.boxSettingsOf(boxId);
     if (current != null && !isKnownBoxSettings(current)) {
       throw const NotebookException('This box was set up by a newer version of Noted.');
     }
-    final next = boxSettingsWith(current, (s) {
-      final st = s['steward'] is Map ? Map<String, Object?>.from(s['steward']! as Map) : <String, Object?>{};
-      final list = [
-        if (st['autoCommit'] is List)
-          for (final e in st['autoCommit']! as List)
-            if (e is String && e != code) e,
-        if (on) code,
-      ];
-      if (list.isEmpty) {
-        st.remove('autoCommit');
-      } else {
-        st['autoCommit'] = list;
-      }
-      if (st.isEmpty) {
-        s.remove('steward');
-      } else {
-        s['steward'] = st;
-      }
-    });
-    await _commitStewardSettings(c, boxId, next);
-    if (on) aiAccess?.store.confirmAutoCommit(code, page: c.page.id, box: boxId);
+    await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevel(current, code, level));
+    aiAccess?.store.confirmStewardLevel(code, page: c.page.id, box: boxId, level: level);
+  }
+
+  /// The steward level of the Organize code [code] in box [boxId] on the open
+  /// page (read when there is none).
+  StewardLevel stewardLevelOf(String boxId, String code) {
+    final c = _current;
+    return BoxSettings.read(c?.boxSettingsOf(boxId))?.stewardLevel(code) ?? StewardLevel.read;
   }
 
   /// The user's inbox actions on the open page (one undo step each): file or

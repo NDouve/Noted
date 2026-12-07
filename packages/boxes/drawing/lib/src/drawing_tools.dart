@@ -12,7 +12,6 @@ import 'package:noted_core/noted_core.dart';
 
 import 'drawing_codec.dart';
 import 'drawing_module.dart';
-import 'ink_color.dart';
 import 'stroke_render.dart';
 
 /// A stroke that starts this close to a drawing box (page pixels) is added
