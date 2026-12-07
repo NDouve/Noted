@@ -13,7 +13,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
 
-// The steward through the running app (0237; design 2026-12-06-lane-steward,
+// The steward through the running app (0239; design 2026-12-06-lane-steward,
 // revision 2, phase 1): Insert → Steward, connecting a steward, approval per
 // machine, writes through the app's own path with the authority checked at
 // publish, the delete hold and templates.

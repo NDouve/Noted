@@ -100,7 +100,7 @@ String? spliceBoxContent(
 /// Adds [node] as the last node of the page file [pageText] and returns the
 /// new file text, or null if the file can't be read, has no `nodes` array, or
 /// already holds a node with [node]'s id. Every other byte is kept (a steward's
-/// new box, 0237).
+/// new box, 0239).
 String? spliceAppendNode(String pageText, CanvasNode node) {
   final o = _open(pageText);
   final nodes = o?.nodes;
@@ -153,7 +153,7 @@ String? spliceNodeBounds(String pageText, String boxId, Bounds bounds) {
 /// Changes the page header of the page file [pageText] with [change] and
 /// returns the new file text, or null if the file can't be read or has no
 /// header object. Only the header's text changes (a steward's rename or move,
-/// 0237); the nodes and every other byte are kept.
+/// 0239); the nodes and every other byte are kept.
 String? spliceMetaFields(String pageText, PageMeta Function(PageMeta meta) change) {
   final o = _open(pageText);
   if (o == null) return null;

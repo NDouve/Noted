@@ -168,7 +168,7 @@ const List<Site> deleteSites = [
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
     'if (await tmp.exists()) await tmp.delete();',
-    // The replacement's temporary file and the steward's new page's (0239).
+    // The replacement's temporary file and the steward's new page's (0241).
     2,
     _unique,
   ),
@@ -556,7 +556,7 @@ const List<Site> writeSites = [
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
     'await made.create(exclusive: true);',
-    // The replacement's temporary file and the steward's new page's (0239).
+    // The replacement's temporary file and the steward's new page's (0241).
     2,
     '$_outsideMark: the server registers no coordinator (invariant 4), so its writes are direct',
   ),

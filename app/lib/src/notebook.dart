@@ -1113,7 +1113,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     icloud?.onIssuesChanged = _notifyLoad;
     // Held AI writes are checked again whenever the codes file changes.
     aiAccess?.addListener(_aiCodesChanged);
-    // AI boxes keep their codes and Writer settings in their own records (0237).
+    // AI boxes keep their codes and Writer settings in their own records (0239).
     aiAccess?.boxSettingsHost = this;
   }
 
@@ -1979,7 +1979,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [fresh] the codes file is read now, whatever the cache holds (the publish
   // guard).
   //
-  // A code that lives in a box's settings (0237) is judged from the box's
+  // A code that lives in a box's settings (0239) is judged from the box's
   // record: on [on] (the page about to be written) when given, else on the
   // page the entry kept.
   _AiCodeAnswer _aiCodeAllows(RecoveryEntry e, {bool fresh = false, NotedPage? on}) {
@@ -9716,7 +9716,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final dir = _templatesDirFor(binder);
     await flush();
     // A template carries no grants: codes, owners and auto-commit are left out
-    // of every box's settings (0237).
+    // of every box's settings (0239).
     final page = withoutCopiedSettings(
       await _loadPage(_storeOf(loc), pageId),
       modules.codecs,
@@ -9941,7 +9941,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final id in ids) {
       if (!ordered.contains(id)) ordered.add(id);
     }
-    // A template carries no grants (0237).
+    // A template carries no grants (0239).
     final pages = [
       for (final id in ordered)
         withoutCopiedSettings(
@@ -11766,7 +11766,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final gone = recheck();
     if (gone != null) return gone;
     if (isDocumentCode(code)) {
-      // A code in the box's settings (0237): decided by the record as [page]
+      // A code in the box's settings (0239): decided by the record as [page]
       // holds it, right before the change.
       final target = _aiTargetRefusal(page, loc, req.box);
       if (target != null) return target;
@@ -11820,7 +11820,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return null;
   }
 
-  // The steward (0237) ---------------------------------------------------------
+  // The steward (0239) ---------------------------------------------------------
 
   @override
   Future<StewardHit?> aiFindStewardCode(String codeId) async {
@@ -11873,7 +11873,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   static const String _stewardBusyText = 'Noted is still saving or deleting that page. Try again in a moment.';
 
   // Whether an Organize code of [binderId] reaches page [id]: in that binder,
-  // Open or Privileged in effect, not locked (0237, 0109).
+  // Open or Privileged in effect, not locked (0239, 0109).
   bool _stewardReaches(String id, String binderId) {
     final loc = _loc[id];
     return loc != null &&
@@ -11942,7 +11942,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return null;
   }
 
-  /// Carries out a steward write through the app's own path (0237): a job on
+  /// Carries out a steward write through the app's own path (0239): a job on
   /// the save chain that declares every page it touches (B1), refuses when one
   /// is busy or held for a delete, and checks the code, its approval, reach and
   /// the delete holds again right before each change (B2). On the open page a
@@ -12514,7 +12514,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return null;
   }
 
-  // The steward, as the user sets it up (0237) --------------------------------
+  // The steward, as the user sets it up (0239) --------------------------------
 
   // The open page's box [boxId] of [typeId] and the open page's binder id;
   // throws when there is none.
@@ -12610,7 +12610,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  /// Turns the steward box's writes while Noted is closed on or off (0239),
+  /// Turns the steward box's writes while Noted is closed on or off (0241),
   /// outside undo. This machine's approved codes count as approved under the
   /// new value (only a change from another computer asks again, B8).
   Future<void> setStewardClosedWrites(String boxId, bool value) async {
@@ -12731,7 +12731,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// The page list's delete flow (confirmation naming the page and its
   /// subpages, then the Undo bar), set by the page tree while it is shown; the
-  /// steward's Delete… goes through it (0237).
+  /// steward's Delete… goes through it (0239).
   Future<void> Function(String pageId)? uiDeletePage;
 
   /// What the delete request [entryId] in the inbox [inboxId] on the open page
@@ -12785,7 +12785,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_current?.page.node(inboxId) != null) await setInboxEntryStatus(inboxId, entryId, 'dismissed');
   }
 
-  // Codes in AI boxes' settings (0237) ----------------------------------------
+  // Codes in AI boxes' settings (0239) ----------------------------------------
 
   // The page a code was last found on, to look there first.
   final Map<String, String> _aiCodePages = {};
@@ -12880,7 +12880,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Moves the codes and Writer settings an older build kept for the AI boxes of
-  // the open page [id] (in `ai-access.json`) into each box's settings (0237):
+  // the open page [id] (in `ai-access.json`) into each box's settings (0239):
   // merged with what the box already holds, committed once per box outside
   // the undo history, and saved; only then is each local entry marked as
   // moved, keeping its approval, answer and last use (B7). A box that is
@@ -16398,7 +16398,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (authorize == null) {
         if (!await _writeIfUnchanged(loc, next, text)) continue;
       } else {
-        // A steward's change (0237): its authority is asked again inside the
+        // A steward's change (0239): its authority is asked again inside the
         // lock job and right before the replace (B2), and a delete hold that
         // began meanwhile writes nothing.
         final w = await _writeIfUnchangedFull(loc, next, text, authorize: authorize, holdFor: id);
@@ -22770,7 +22770,7 @@ class _UserAction {
   int counted = 0; // waits under this marker the note is counting
 }
 
-// A steward change refused at publish time (0237): its authority no longer held.
+// A steward change refused at publish time (0239): its authority no longer held.
 class _StewardDenied implements Exception {
   const _StewardDenied(this.code);
 

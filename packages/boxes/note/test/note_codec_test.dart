@@ -77,7 +77,7 @@ void main() {
     expect(imports, everyElement(isNot(contains('appflowy'))));
   });
 
-  group('settings (0237)', () {
+  group('settings (0239)', () {
     final owned = {
       'v': 1,
       'owner': {'kind': 'steward', 'code': '00000000000000a1'},

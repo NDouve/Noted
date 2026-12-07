@@ -3241,9 +3241,9 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Alternatives considered:** keeping only the tick and the start number (other attributes the editor adds later would still be lost); leaving blocks of the target type untouched (a heading given another level must change).
 
 
-## 0237 — The steward
+## 0239 — The steward
 - **Date:** 2026-11-09 (recorded 2026-12-06)
-- **Status:** Active (the maintainer, 2026-11-09; in scope since 0238). The build design is pending; each prerequisite below needs its own decision.
+- **Status:** Active (the maintainer, 2026-11-09; in scope since 0240). The build design is pending; each prerequisite below needs its own decision.
 - **Decision:**
   - **What it is:** the outside-the-box AI module (the "AI module" of earlier notes, renamed). An AI chosen and run by the user that organizes a binder: creates pages and boxes, moves and arranges them, summarizes and edits, works in any box it is allowed to, and writes in boxes it creates. Filing only into AI boxes is an interim starting point, not the intended design.
   - **Scope:** binder-only. One steward per binder, set up by a steward box in the binder that holds all its rules. A standalone page that wants one goes in a binder, even a one-page binder. Page-level and multi-binder stewards are later modules.
@@ -3258,21 +3258,21 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Alternatives considered:** one steward per box (can't route); a steward per page with inheritance (nesting rules not needed while binders don't nest); steward-to-steward suggestions (a leak path in shared binders); proposals in the binder inbox (visible to other members); writes only while Noted is running (the steward is triggered from outside, often while Noted is closed).
 - **Open:** how a user is identified without accounts (invariant 5); that in a shared folder these settings bind only people who use Noted.
 
-## 0238 — The steward and encrypted boxes join this phase
+## 0240 — The steward and encrypted boxes join this phase
 - **Date:** 2026-12-06
 - **Status:** Active (approved by the maintainer, 2026-12-06)
-- **Decision:** after the stability line, the steward (0237) and encrypted boxes (0009, 0010, 0029) are in this phase's scope, designed and built together, ahead of other modules. The structural cleanup goes on alongside them. Where they meet (the AI read path shows an encrypted box as a placeholder, invariant 3) is designed first, so neither waits on the other. Amends the order in which encrypted boxes came before stewards: they are now built together.
+- **Decision:** after the stability line, the steward (0239) and encrypted boxes (0009, 0010, 0029) are in this phase's scope, designed and built together, ahead of other modules. The structural cleanup goes on alongside them. Where they meet (the AI read path shows an encrypted box as a placeholder, invariant 3) is designed first, so neither waits on the other. Amends the order in which encrypted boxes came before stewards: they are now built together.
 - **Rationale:** the steward is what lets a binder, including this project's own, be organized inside Noted; encrypted boxes are needed alongside it. Their only shared point is already fixed by invariant 3.
 - **Alternatives considered:** encrypted boxes first, then the steward (delays the steward with no technical need); the steward alone first (delays encrypted boxes).
 
-## 0239 — Invariant 4: the steward writes while Noted is closed
+## 0241 — Invariant 4: the steward writes while Noted is closed
 - **Date:** 2026-12-06
 - **Status:** Active (the maintainer: the steward writes beyond its own AI box, including while Noted is closed, 2026-11-09, confirmed 2026-12-06; wording by the PM chat)
 - **Decision:** invariant 4 (in `CLAUDE.md`) now allows a third write: a steward's changes in its binder (creating, moving and editing pages and boxes), within the Organize permission the binder's steward box grants, only while Noted isn't running and the binder allows writes while Noted is closed. Keyless and decryption-free stays absolute; closed-app writes stay opt-in per box and per binder; every write keeps publish-if-unchanged and conflict copies.
-- **Rationale:** the steward is triggered from outside Noted (a chat or a schedule), often while Noted is closed (0237).
+- **Rationale:** the steward is triggered from outside Noted (a chat or a schedule), often while Noted is closed (0239).
 - **Alternatives considered:** steward writes only through the running app (fails the external trigger); a second executable for the steward (two keyless writers instead of one, no gain).
 
-## 0240 — The encryption library
+## 0242 — The encryption library
 - **Date:** 2026-12-06
 - **Status:** Active (the maintainer approved the dependency, 2026-12-06; library chosen by the PM chat)
 - **Decision:** `cryptography` 2.9.0 (Apache-2.0, publisher dint.dev), pinned exactly, for 0029's AES-256-GCM or XChaCha20-Poly1305 and Argon2id. Key storage per device uses `flutter_secure_storage`, already a dependency (BSD-3-Clause). Used only by the app and the encrypted box module, never by `noted_mcp` (invariant 4).

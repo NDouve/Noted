@@ -58,7 +58,7 @@ ModuleRegistry buildModules({AiBoxAccess? aiAccess, StewardActions? steward}) =>
       ..register(const ImageModule())
       ..register(const FileModule())
       ..register(AiModule(access: aiAccess))
-      // The steward's box and inbox (0237); its rules merge as a note does.
+      // The steward's box and inbox (0239); its rules merge as a note does.
       ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson), actions: steward))
       ..register(StewardInboxModule(actions: steward))
       // The template box module (docs/box-modules.md): compiled in, off by

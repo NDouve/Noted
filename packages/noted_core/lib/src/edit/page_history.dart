@@ -353,7 +353,7 @@ class _Entry {
       members.any((m) => m.change.expects.any(keys.contains));
 }
 
-/// How page undo keeps boxes' settings (0237; host only, not the Box API).
+/// How page undo keeps boxes' settings (0239; host only, not the Box API).
 ///
 /// A box's settings (its codes, tombstones, owner and the like) are never an
 /// undo step: they are committed outside the history, as an outside change is.

@@ -144,7 +144,7 @@ final class AiAccessView {
   List<StewardApproval> get stewardApprovals => stewardApprovalsOf(_json);
 
   /// This machine's approval of the Organize code [code] (`stewardApprovals`,
-  /// 0237), or null. The MCP server reads it and never writes it.
+  /// 0239), or null. The MCP server reads it and never writes it.
   StewardApproval? stewardApproval(String code) {
     for (final a in stewardApprovalsOf(_json)) {
       if (a.code == code) return a;

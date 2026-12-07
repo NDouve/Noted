@@ -219,7 +219,7 @@ dart compile exe packages\noted_mcp\bin\noted_mcp.dart -o noted_mcp.exe
 
 ## Steward tools (server 0.6.0)
 
-A binder's steward (0237) uses its Organize code, issued from the binder's steward box. Every tool needs it as `code`.
+A binder's steward (0239) uses its Organize code, issued from the binder's steward box. Every tool needs it as `code`.
 
 | Tool | Does |
 |---|---|

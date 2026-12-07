@@ -32,7 +32,7 @@ class AiAccessException implements Exception {
 }
 
 /// What the service needs from the notebook to keep an AI box's codes and
-/// Writer settings in the box's own record (0237): the box on the open page,
+/// Writer settings in the box's own record (0239): the box on the open page,
 /// where the connections panel works.
 abstract interface class AiBoxSettingsHost {
   /// The open page's id and the settings of box [boxId] there as stored; null
@@ -94,7 +94,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   /// Null: not recorded.
   final Future<String?> Function(String boxId)? pageOfBox;
 
-  /// Where AI boxes keep their codes and Writer settings (0237); the notebook
+  /// Where AI boxes keep their codes and Writer settings (0239); the notebook
   /// sets it. Null: everything stays in the local store, as before.
   AiBoxSettingsHost? boxSettingsHost;
 
@@ -517,7 +517,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       if (!isMovedToDocument(c)) c,
   ];
 
-  /// The box's codes: those in its record (0237), with this machine's approval
+  /// The box's codes: those in its record (0239), with this machine's approval
   /// and last use, and an older build's codes not merged into it yet. A code
   /// whose record is a copy (another box or page id) is marked
   /// [aiCodeCopiedKey]: it is inert there.
@@ -555,7 +555,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   );
 
   /// Issues a code for [boxId]: the code, with the key's hash only, goes into
-  /// the box's settings (0237) through an outside-undo commit, and the code is
+  /// the box's settings (0239) through an outside-undo commit, and the code is
   /// returned only once that is saved. A new Writer retires the box's other
   /// live Writers (tombstones). Without a host the code goes to the local
   /// store, as before.

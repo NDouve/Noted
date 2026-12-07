@@ -12,7 +12,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 import 'closed_test.dart' show readLog, token;
 import 'fixture.dart';
 
-// The steward's tools while Noted is closed (0237, 0239): the server checks an
+// The steward's tools while Noted is closed (0239, 0241): the server checks an
 // Organize code against the binder's steward box and the local approval, reads
 // only what the code reaches, and writes under its hold of the running lock
 // only when the steward box allows closed writes.

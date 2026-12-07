@@ -87,12 +87,12 @@ final class NoteCodec extends BoxCodec<NoteData> {
   @override
   AiExposure aiExposure(NoteData data) => AiText(snapshotText(data));
 
-  /// A steward's write (0237): [applyStewardNoteWrite], shared with the MCP
+  /// A steward's write (0239): [applyStewardNoteWrite], shared with the MCP
   /// server, so both give the same blocks and the same `steward.text`.
   @override
   NoteData? stewardWrite(NoteData data, StewardWrite write) => NoteData(applyStewardNoteWrite(data.document, write));
 
-  /// The box's `settings` (owner and steward settings, 0237), as stored.
+  /// The box's `settings` (owner and steward settings, 0239), as stored.
   @override
   bool get hasBoxSettings => true;
 

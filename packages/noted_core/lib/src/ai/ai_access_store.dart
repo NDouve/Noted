@@ -117,7 +117,7 @@ final class AiAccessDoc {
   /// This machine's row for the code [id] (see [AiLocalRow]), or null.
   AiLocalRow? localRow(String id) => _view.localRow(id);
 
-  /// This machine's approval of the Organize code [code] (0237), or null.
+  /// This machine's approval of the Organize code [code] (0239), or null.
   StewardApproval? stewardApproval(String code) => _view.stewardApproval(code);
 
   /// Every Organize code approval on this machine.
@@ -260,7 +260,7 @@ final class AiAccessStore {
   /// The codes this build can read.
   List<AiCode> codes() => read().codes;
 
-  /// This machine's approval of the Organize code [code] (0237), or null.
+  /// This machine's approval of the Organize code [code] (0239), or null.
   StewardApproval? stewardApproval(String code) => read().stewardApproval(code);
 
   /// Issues a code. See [AiAccessDoc.issue].

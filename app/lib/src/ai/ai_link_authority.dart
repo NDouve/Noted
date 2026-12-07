@@ -33,12 +33,12 @@ class AiApprovalRequest {
   final String? autoCommitName;
 
   /// For an Organize code: the title of the binder its steward would organize
-  /// (0237). The question reads: An app that says it is "NAME" wants to
+  /// (0239). The question reads: An app that says it is "NAME" wants to
   /// organize the binder "TITLE". Allow?
   final String? stewardBinder;
 
   /// True when the code is approved here but its box's Writer settings were
-  /// loosened on another computer since (0237, B8): the question asks about
+  /// loosened on another computer since (0239, B8): the question asks about
   /// the new settings.
   final bool settingsChanged;
 
@@ -179,7 +179,7 @@ abstract interface class AiLinkHost {
   List<String> aiReadablePages(AiCodeTarget target);
 
   /// Where the code [codeId] grants when it lives in an AI box's settings
-  /// (0237): the record, on its own page, whose settings list it (B5), with
+  /// (0239): the record, on its own page, whose settings list it (B5), with
   /// the tombstones of that box and its conflict versions. Null if no such
   /// record is found (a copy grants nothing). Looks at the open page as it is
   /// now, else at saved pages.
@@ -187,7 +187,7 @@ abstract interface class AiLinkHost {
 
   /// The binder steward box whose codes list the Organize code [codeId],
   /// bound to that box and binder (B5), with its page and binder title; null
-  /// if none (0237).
+  /// if none (0239).
   Future<StewardHit?> aiFindStewardCode(String codeId);
 
   /// Why the steward of [hit] may do nothing now, for every tool, reads
@@ -230,7 +230,7 @@ abstract interface class AiLinkHost {
   });
 }
 
-/// Where an Organize code lives: the binder's steward box (0237).
+/// Where an Organize code lives: the binder's steward box (0239).
 class StewardHit {
   const StewardHit({
     required this.binderId,
@@ -405,7 +405,7 @@ class AiLinkAuthority {
     final open = clientOpen ?? () => true;
     if (request is AiLinkSteward) return _steward(request, deadline, open);
     final first = await _verify(request.code);
-    // An Organize code reads as a binder Reader (0237): the pages its steward
+    // An Organize code reads as a binder Reader (0239): the pages its steward
     // reaches.
     if (first.error == AiLinkCode.badCode && request is AiLinkAccess) {
       final steward = await _verifySteward(request.code);
@@ -527,7 +527,7 @@ class AiLinkAuthority {
   }
 
   // Checks the code as it is now: an older build's code against the store,
-  // else a code that lives in an AI box's settings (0237), found by the host
+  // else a code that lives in an AI box's settings (0239), found by the host
   // and composed with this machine's local row. [hit] is set for the latter.
   Future<({AiCode? code, AiCode? known, AiLinkCode? error, DocCodeHit? hit})> _verify(String text) async {
     final legacy = _verifyLegacy(text);
@@ -565,7 +565,7 @@ class AiLinkAuthority {
     return (row?.grantedUnder ?? AiGrantedUnder.narrowest).loosenedBy(AiGrantedUnder.of(hit.access));
   }
 
-  // The steward (0237) ---------------------------------------------------------
+  // The steward (0239) ---------------------------------------------------------
 
   static const Set<String> _stewardReads = {'steward_info', 'list_binder', 'read_inbox'};
 
@@ -703,7 +703,7 @@ class AiLinkAuthority {
     }
   }
 
-  // The steward codes an AI app tried to use while Noted was closed (0237):
+  // The steward codes an AI app tried to use while Noted was closed (0239):
   // one not approved here is asked about ("wants to organize the binder"); one
   // approved while the steward box's closed writes were off, now on, is asked
   // about again (B8); and each note box whose auto-commit for it was set on
@@ -1019,7 +1019,7 @@ class AiLinkAuthority {
     await _askPendingStewardCodes(entries);
   }
 
-  // The same for codes that live in an AI box's settings (0237): one not yet
+  // The same for codes that live in an AI box's settings (0239): one not yet
   // approved on this machine, or approved under settings that were loosened on
   // another computer since (B8), with a `pending_approval` entry newer than the
   // code's creation and the user's last answer.

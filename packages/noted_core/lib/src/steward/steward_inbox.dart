@@ -7,7 +7,7 @@ import 'dart:convert';
 import '../ai/ai_code_format.dart' show aiKeyHash;
 import 'steward_rules.dart';
 
-// The steward's inbox box (0237): tagged entries, each made by one code or by
+// The steward's inbox box (0239): tagged entries, each made by one code or by
 // the user for one code.
 //
 // ```

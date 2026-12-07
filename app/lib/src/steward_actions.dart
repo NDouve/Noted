@@ -6,7 +6,7 @@ import 'package:noted_box_steward/noted_box_steward.dart';
 
 import 'notebook.dart';
 
-/// The app's side of the steward's boxes (0237), over the notebook: given
+/// The app's side of the steward's boxes (0239), over the notebook: given
 /// lazily because the modules are built before the notebook.
 class NotebookStewardActions implements StewardActions {
   NotebookStewardActions(this._notebook);

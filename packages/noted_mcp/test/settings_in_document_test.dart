@@ -12,7 +12,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 import 'closed_test.dart' show readLog, token;
 import 'fixture.dart';
 
-// Box codes and Writer settings in the box's own record (0237): the server
+// Box codes and Writer settings in the box's own record (0239): the server
 // finds a code in the saved page, composes it with this machine's local row
 // (approval and what it was approved under), and checks the record again on
 // the exact bytes it is about to publish.

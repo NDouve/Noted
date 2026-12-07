@@ -8,7 +8,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
-// A steward's new page (invariant 4 (3), 0239): created exclusively in a
+// A steward's new page (invariant 4 (3), 0241): created exclusively in a
 // listed folder, never over a file, and only while the hold stands.
 
 void main() {

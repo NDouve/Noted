@@ -15,7 +15,7 @@ abstract final class StewardCommands {
   static const String autoCommit = 'noted.steward.autoCommit';
 }
 
-/// The steward box (0237): the rules the steward follows, its connected
+/// The steward box (0239): the rules the steward follows, its connected
 /// stewards and whether it may write while Noted is closed. Codes are issued
 /// and revoked by the app (they are box settings, never an undo step); this
 /// view shows them and edits the rules.
@@ -83,7 +83,7 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
   }
 }
 
-/// The steward's inbox (0237): entries the steward and the user made. Filing,
+/// The steward's inbox (0239): entries the steward and the user made. Filing,
 /// dismissing and the delete button of a delete request are the app's.
 final class StewardInboxModule extends BoxModule<StewardInboxData> {
   const StewardInboxModule({this.actions});

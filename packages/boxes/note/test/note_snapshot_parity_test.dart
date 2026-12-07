@@ -7,7 +7,7 @@ import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_core/noted_core.dart';
 
 // The MCP server writes a steward's note box with the core's snapshot; it
-// must be the note codec's, so both write paths give the same `text` (0237).
+// must be the note codec's, so both write paths give the same `text` (0239).
 
 Map<String, Object?> _p(String text, {Map<String, Object?>? attrs, String? value}) => {
   'type': 'paragraph',

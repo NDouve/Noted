@@ -57,7 +57,7 @@ class CanvasController extends ChangeNotifier {
   /// altered what the step would have put back. The app shows a notice.
   void Function(bool redo)? onHistoryRefused;
 
-  // Boxes' settings are never an undo step (0237): see BoxSettingsGraft.
+  // Boxes' settings are never an undo step (0239): see BoxSettingsGraft.
   late final PageHistory _history = PageHistory(
     settings: CodecBoxSettingsGraft(modules.codecs, disallowed: () => _disallowed),
   );
@@ -424,7 +424,7 @@ class CanvasController extends ChangeNotifier {
   }
 
   /// Inserts [boxes] as one undo step (Insert → Steward adds the steward box
-  /// and its inbox together, 0237). Nothing is inserted when the page is
+  /// and its inbox together, 0239). Nothing is inserted when the page is
   /// read-only or any of them is of a type the page disallows.
   void insertBoxes(List<BoxRecord> boxes) {
     if (_readOnly || boxes.isEmpty || boxes.any((b) => _disallowed.contains(b.typeId))) return;
@@ -516,7 +516,7 @@ class CanvasController extends ChangeNotifier {
     return before.length;
   }
 
-  /// Commits [settings] as the `settings` object of box [id] (0237: a code
+  /// Commits [settings] as the `settings` object of box [id] (0239: a code
   /// issued or revoked, a Writer setting changed, a migration), outside the
   /// undo history: settings are never an undo step, and undo or redo of any
   /// other step on the box keeps the settings it has then. Recorded as an

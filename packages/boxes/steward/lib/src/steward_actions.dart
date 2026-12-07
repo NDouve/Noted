@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-/// What the steward's boxes need from the app (0237): inserting them,
+/// What the steward's boxes need from the app (0239): inserting them,
 /// issuing and revoking Organize codes and the closed-writes switch (box
 /// settings, kept out of undo), auto-commit on a note box, and the inbox
 /// actions. The app implements it and hands it to the modules' constructors;

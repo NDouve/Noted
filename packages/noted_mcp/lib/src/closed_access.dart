@@ -183,7 +183,7 @@ final class ClosedAccess {
 
   // Checks [token] up to approval. Returns the code and the store, or the
   // error to answer with (logged when the code is known). A code that lives in
-  // an AI box's settings (0237) is found in the saved pages ([library], loaded
+  // an AI box's settings (0239) is found in the saved pages ([library], loaded
   // when not given) and composed with this machine's local row; [hit] is where
   // it was found.
   Future<_Checked> _check(String token, String op, {NotedLibrary? library}) async {
@@ -303,7 +303,7 @@ final class ClosedAccess {
   Future<AiLinkResponse> grant(String token, AiLinkAction action, {String? target}) async {
     final op = action.wire;
     final r = await _check(token, op);
-    // An Organize code reads as a binder Reader (0237): the binder's pages its
+    // An Organize code reads as a binder Reader (0239): the binder's pages its
     // steward reaches.
     if (r.error != null && r.error!.code == AiLinkCode.badCode) {
       final library = await NotedLibrary.load(dataDir);
@@ -947,7 +947,7 @@ final class ClosedAccess {
   }
 
   // ---------------------------------------------------------------------------
-  // the steward (0237, 0239)
+  // the steward (0239, 0241)
 
   // A steward box found in the library, with its decoded data when this build
   // reads its version.
@@ -993,7 +993,7 @@ final class ClosedAccess {
       !library.isAmbiguous(page.id);
 
   /// Answers a steward tool [op] with the Organize code [token] while Noted is
-  /// closed (0237). Reads are built from the saved files; writes go into the
+  /// closed (0239). Reads are built from the saved files; writes go into the
   /// page files under one hold of the running lock, only when the steward box
   /// allows writes while Noted is closed and the code was approved here under
   /// that setting (B8). [ClosedWriteResult.runningNow]: Noted turned out to be

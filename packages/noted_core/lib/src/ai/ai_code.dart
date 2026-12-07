@@ -31,7 +31,7 @@ enum AiCodeRole {
   /// Read the target.
   reader('reader'),
 
-  /// A binder's steward (0237): organize the binder within the Organize
+  /// A binder's steward (0239): organize the binder within the Organize
   /// permission its steward box grants. Organize codes live in the steward
   /// box, never in `ai-access.json`; as an entry there it grants nothing
   /// ([AiCode.canRead] and [AiCode.canWriteBox] stay false).

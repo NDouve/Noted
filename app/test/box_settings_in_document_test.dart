@@ -13,7 +13,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
 
-// Box codes and Writer settings in the AI box's own record (0237; design
+// Box codes and Writer settings in the AI box's own record (0239; design
 // 2026-11-09-settings-in-document, revision 2): issuing, revoking and changing
 // a setting commit to the box outside undo; approval stays per machine; codes
 // an older build kept locally move into the box on open.
