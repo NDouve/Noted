@@ -124,7 +124,7 @@ final class StewardInboxData {
       if (e is Map && e['id'] != null) StewardEntry(_map(e)),
   ];
 
-  StewardEntry? entry(String id) {
+  StewardEntry? entryById(String id) {
     for (final e in entries) {
       if (e.id == id) return e;
     }

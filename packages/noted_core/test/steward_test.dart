@@ -103,9 +103,9 @@ void main() {
       final mine = base.withStatus('e1', 'dismissed');
       final theirs = base.withStatus('e1', 'filed', filed: (page: 'p', box: null));
       final m = mergeStewardInbox(base, mine, theirs);
-      expect(m.entry('e1')!.status, 'filed');
-      expect(m.entry('e1')!.filed!.page, 'p');
-      expect(mergeStewardInbox(base, theirs, mine).entry('e1')!.status, 'filed');
+      expect(m.entryById('e1')!.status, 'filed');
+      expect(m.entryById('e1')!.filed!.page, 'p');
+      expect(mergeStewardInbox(base, theirs, mine).entryById('e1')!.status, 'filed');
     });
 
     test('a text both sides changed is split, with the same ids on both machines', () {
@@ -137,7 +137,7 @@ void main() {
 
     test('status never moves back', () {
       final d = StewardInboxData.empty().withEntry(entry('e1', 'a')).withStatus('e1', 'filed', filed: (page: 'p', box: 'b'));
-      expect(d.withStatus('e1', 'dismissed').entry('e1')!.status, 'filed');
+      expect(d.withStatus('e1', 'dismissed').entryById('e1')!.status, 'filed');
     });
   });
 
