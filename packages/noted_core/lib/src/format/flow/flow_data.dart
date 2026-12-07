@@ -43,12 +43,11 @@ enum FlowKind {
   final String key;
 }
 
-/// The view a flow box shows. Only [timeline] is built so far; a stored
-/// `flow` or `org` is kept and shown as the timeline.
+/// The view a flow box shows, stored as `timeline`, `flow` or `org`.
 enum FlowView {
   timeline('timeline'),
-  flow('flow'),
-  org('org');
+  flowchart('flow'),
+  orgChart('org');
 
   const FlowView(this.value);
 
