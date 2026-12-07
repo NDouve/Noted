@@ -260,6 +260,9 @@ final class AiAccessStore {
   /// The codes this build can read.
   List<AiCode> codes() => read().codes;
 
+  /// This machine's approval of the Organize code [code] (0237), or null.
+  StewardApproval? stewardApproval(String code) => read().stewardApproval(code);
+
   /// Issues a code. See [AiAccessDoc.issue].
   AiIssuedCode issue({
     required AiCodeTarget target,

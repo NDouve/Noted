@@ -12718,7 +12718,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (c == null || binder == null || live is! StewardInboxData) {
       throw const NotebookException('Open the page with the inbox first.');
     }
-    final e = live.entryById(entryId);
+    final e = live.findEntry(entryId);
     if (e == null || e.type != 'delete_request' || e.byCode == null) {
       throw const NotebookException('That entry is not a delete request.');
     }
