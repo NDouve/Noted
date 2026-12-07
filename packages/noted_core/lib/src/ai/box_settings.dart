@@ -700,7 +700,7 @@ Object? _three(Object? b, Object? m, Object? t, Object? Function(Object? m, Obje
 
 // The other keys of an object: three-way, a tie broken canonically.
 void _others(Map<String, Object?> out, Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t, Set<String> handled) {
-  for (final k in {...m.keys, ...t.keys, ...b.keys}) {
+  for (final k in ({...m.keys, ...t.keys, ...b.keys}.toList()..sort())) {
     if (handled.contains(k)) continue;
     _put(out, k, _three(_get(b, k), _get(m, k), _get(t, k), _lower));
   }
@@ -891,14 +891,11 @@ void _mergeLevels(
       r = lm;
       raw = um;
     } else {
+      // Both changed it: the lower level. An unknown value reads as read and is
+      // not kept, so it never wins over a known level (a newer build may rank
+      // it higher than this build can tell).
       r = _lowerLevel(lm, lt);
-      if (lm != lt) {
-        raw = lm.index < lt.index ? um : ut;
-      } else {
-        // Equal rank: the canonical lower raw value, the same on both sides.
-        final x = um ?? jsonEncode(lm.wire), y = ut ?? jsonEncode(lt.wire);
-        raw = x.compareTo(y) <= 0 ? um : ut;
-      }
+      raw = null;
     }
     final stored = _map(m['access']).containsKey(k) || _map(t['access']).containsKey(k);
     if (raw != null) {
@@ -960,7 +957,7 @@ BoxSettingsMerge mergeBoxSettingsTwoWay(Object? mine, Object? theirs) {
     );
     _put(a, 'askBeforeWrite', pick(_get(ma, 'askBeforeWrite'), _get(ta, 'askBeforeWrite'), (x, y) => x == true ? x : y));
     _put(a, 'closedWrites', pick(_get(ma, 'closedWrites'), _get(ta, 'closedWrites'), (x, y) => x == true ? y : x));
-    for (final k in {...ma.keys, ...ta.keys}) {
+    for (final k in ({...ma.keys, ...ta.keys}.toList()..sort())) {
       if (const {'codes', 'revoked', 'writerPermission', 'askBeforeWrite', 'closedWrites'}.contains(k)) continue;
       _put(a, k, pick(_get(ma, k), _get(ta, k), _lower));
     }
@@ -971,13 +968,13 @@ BoxSettingsMerge mergeBoxSettingsTwoWay(Object? mine, Object? theirs) {
     final s = <String, Object?>{};
     _mergeLevels(s, const {}, ms, ts, false, (b: null, m: _ownerCodeOf(m['owner']), t: _ownerCodeOf(t['owner']), merged: _ownerCodeOf(out['owner'])));
     _put(s, 'text', pick(_get(ms, 'text'), _get(ts, 'text'), (_, _) => _absent));
-    for (final k in {...ms.keys, ...ts.keys}) {
+    for (final k in ({...ms.keys, ...ts.keys}.toList()..sort())) {
       if (k == 'autoCommit' || k == 'access' || k == 'text') continue;
       _put(s, k, pick(_get(ms, k), _get(ts, k), _lower));
     }
     if (s.isNotEmpty) out['steward'] = s;
   }
-  for (final k in {...m.keys, ...t.keys}) {
+  for (final k in ({...m.keys, ...t.keys}.toList()..sort())) {
     if (const {'v', 'owner', 'access', 'steward'}.contains(k)) continue;
     _put(out, k, pick(_get(m, k), _get(t, k), _lower));
   }

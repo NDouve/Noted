@@ -247,6 +247,32 @@ void main() {
       }
     });
 
+    test('an unknown level both sides changed never wins over a known one: it reads as read (task 5 review)', () {
+      Map<String, Object?> v(Object level) => {'v': 1, 'steward': {'access': {_a: level}}};
+      String? stored(Object? merged) => (((merged! as Map)['steward'] as Map?)?['access'] as Map?)?[_a] as String?;
+      for (final (b, x, y) in [('read', 'zzz', 'write'), ('write', 'admin', 'read'), ('read', 'zzz', 'organize')]) {
+        for (final (m, t) in [(v(x), v(y)), (v(y), v(x))]) {
+          final three = mergeBoxSettings(v(b), m, t).value;
+          expect(stored(three), isNot(anyOf('zzz', 'admin')), reason: '$b $x $y three-way');
+          expect(BoxSettings.read(three)!.stewardLevel(_a), StewardLevel.read, reason: '$b $x $y three-way');
+        }
+      }
+      for (final (m, t) in [(v('zzz'), v('organize')), (v('organize'), v('zzz')), (v('admin'), v('read'))]) {
+        final two = mergeBoxSettingsTwoWay(m, t).value;
+        expect(stored(two), isNot(anyOf('zzz', 'admin')), reason: 'two-way');
+        expect(BoxSettings.read(two)!.stewardLevel(_a), StewardLevel.read, reason: 'two-way');
+      }
+    });
+
+    test('a different unknown key on each side merges to the same bytes in either order (task 5 review)', () {
+      final p = {'v': 1, 'p': 1, 'steward': {'text': 'h', 'sp': 1}, 'access': {'codes': <Object?>[], 'ap': 1}};
+      final q = {'v': 1, 'q': 1, 'steward': {'text': 'h', 'sq': 1}, 'access': {'codes': <Object?>[], 'aq': 1}};
+      String enc(Object? o) => RawJson.encode(o).text;
+      expect(enc(mergeBoxSettingsTwoWay(p, q).value), enc(mergeBoxSettingsTwoWay(q, p).value));
+      final base = {'v': 1};
+      expect(enc(mergeBoxSettings(base, p, q).value), enc(mergeBoxSettings(base, q, p).value));
+    });
+
     test('two-way: the lower level of each code', () {
       final s = BoxSettings.read(mergeBoxSettingsTwoWay(lv({_a: 'organize', _b: 'write'}), lv({_a: 'write'})).value)!;
       expect(s.stewardLevel(_a), StewardLevel.write);
