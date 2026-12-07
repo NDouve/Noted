@@ -214,6 +214,11 @@ class AiWriterCodePlan {
   /// the older build's Writers to retire in the store, and the Writer settings
   /// as saved.
   String? issuedId;
+
+  /// On an open page: the box's settings before the commit and as committed, so
+  /// a save that fails puts the old ones back.
+  Object? settingsBefore;
+  Object? settingsCommitted;
   List<String> legacyRetired = const [];
   AiGrantedUnder? savedUnder;
 }

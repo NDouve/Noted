@@ -3,9 +3,16 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/widgets.dart';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_ai/noted_box_ai.dart';
+import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_steward/noted_box_steward.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
@@ -13,6 +20,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
+import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
 
 // The steward creates AI boxes and asks for their Writer codes (run
@@ -29,23 +37,30 @@ void main() {
   late String p1; // the open page: the steward box and inbox, and AI boxes
   late String p2; // a closed page
   var booted = false;
+  final gates = <GateStore>[];
   final asked = <AiApprovalRequest>[];
   Future<bool> Function(AiApprovalRequest r) decide = (_) async => true;
 
-  Future<void> boot({AiLinkTimings timings = const AiLinkTimings()}) async {
+  Future<void> boot({AiLinkTimings timings = const AiLinkTimings(), ModuleRegistry Function()? modules}) async {
     root = await Directory.systemTemp.createTemp('noted_steward_codes');
     data = await Directory('${root.path}/data').create();
     service = AiAccessService(dataFolder: data);
     final store = PageStore(await Directory('${data.path}/pages').create());
     nb = Notebook(
       store,
-      buildModules(aiAccess: service),
+      modules?.call() ?? buildModules(aiAccess: service),
       saveDelay: Duration.zero,
+      storeFactory: (d) {
+        final g = GateStore(d);
+        gates.add(g);
+        return g;
+      },
       bindersFile: File('${data.path}/binders.json'),
       aiAccess: service,
       aiTimings: timings,
     );
     asked.clear();
+    gates.clear();
     decide = (_) async => true;
     nb.aiApprover = (r) {
       asked.add(r);
@@ -290,6 +305,32 @@ void main() {
       expect(file.readAsBytesSync(), before);
     });
 
+
+    test('a page that disallows AI boxes refuses before the box is decoded', () async {
+      final spy = _SpyCodec();
+      await boot(
+        modules: () => ModuleRegistry()
+          ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+          ..register(_SpyAiModule(spy))
+          ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson)))
+          ..register(const StewardInboxModule()),
+      );
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final file = File('$binderPath/$p2.canvas');
+      final p = readPage(file.readAsStringSync());
+      file.writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType(aiBoxTypeId, false))));
+      spy.decodes = 0;
+      await refused(code, one(p2, box), AiLinkCode.notWritable);
+      expect(spy.decodes, 0, reason: 'a disallowed type is never decoded');
+      // The same box on a page that allows it is decoded.
+      final ok = await makeAi(code);
+      await refused(code, {...one(p1, ok), 'closed_writes': 'maybe'}, AiLinkCode.badRequest);
+      spy.decodes = 0;
+      expect(codesOf(await ask(code, one(p1, ok))), hasLength(1));
+      expect(spy.decodes, greaterThan(0));
+    });
+
     test('a conflicted box: conflict', () async {
       await boot();
       final code = await connected();
@@ -361,7 +402,7 @@ void main() {
       expect(old, isNotEmpty);
       final r = await ask(code, {
         'boxes': [
-          one(p1, a, label: 'Eval\nbot‮', permission: 'full', closed: true),
+          one(p1, a, label: 'Eval\nbot\u202E', permission: 'full', closed: true),
           one(p2, b, label: 'x' * 200),
         ],
       });
@@ -521,6 +562,19 @@ void main() {
       expect(await write(token, box, AiLinkMode.append), isA<AiLinkWritten>());
     });
 
+
+    test('an older build\'s Writer is tombstoned in the box too, as well as retired in the store', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      final legacy = await service.issue(AiCodeTarget.box(box, page: p1), role: AiCodeRole.writer, label: 'legacy');
+      final legacyId = parseAiToken(legacy)!.id;
+      await ask(code, one(p1, box, closed: true));
+      await nb.flush();
+      expect((await settingsOf(p1, box)).access!.revoked, contains(legacyId), reason: 'tombstoned in the box');
+      expect(service.store.read().code(legacyId)!.isRevoked, isTrue, reason: 'and retired in the store');
+    });
+
     test('a panel change after the issue narrows the app write and the closed write at once', () async {
       await boot();
       final code = await connected();
@@ -579,7 +633,7 @@ void main() {
   group('request_writer_code: what changes while the user is asked', () {
     // [change] runs while the question is open: the box goes from one eligible
     // state to another.
-    Future<void> changed(String why, Future<void> Function(String box, String earlier) change) async {
+    Future<void> changed(String why, Future<void> Function(String box, String earlier) change, {bool earlierLives = true}) async {
       await boot();
       final code = await connected();
       final box = await makeAi(code);
@@ -598,9 +652,11 @@ void main() {
       // No Writer retired by the request: the earlier code (or the one just
       // issued) still writes.
       final live = why == 'a Writer issued' ? now.codes.last.id : parseAiToken(earlier)!.id;
-      expect(now.revoked, isNot(contains(parseAiToken(earlier)!.id)), reason: why);
-      expect(live, isNotEmpty);
-      expect(await write(earlier, box, AiLinkMode.append), isA<AiLinkWritten>());
+      if (earlierLives) {
+        expect(now.revoked, isNot(contains(parseAiToken(earlier)!.id)), reason: why);
+        expect(live, isNotEmpty);
+        expect(await write(earlier, box, AiLinkMode.append), isA<AiLinkWritten>());
+      }
     }
 
     test('text typed in the box', () async {
@@ -626,7 +682,13 @@ void main() {
 
     test('a Writer issued', () async {
       await changed('a Writer issued', (box, _) async {
-        await service.connect(box, role: AiCodeRole.reader, label: 'reader');
+        await service.connect(box, role: AiCodeRole.writer, label: 'second writer');
+      }, earlierLives: false);
+    });
+
+    test('a Writer an older build issued (in the store)', () async {
+      await changed('a legacy Writer issued', (box, _) async {
+        await service.issue(AiCodeTarget.box(box, page: p1), role: AiCodeRole.writer, label: 'legacy');
       });
     });
 
@@ -634,6 +696,39 @@ void main() {
       await changed('the permission', (box, _) async {
         await service.setWriterPermission(box, AiWriterPermission.edit);
       });
+    });
+
+
+    test('an open page that can not be saved: the old settings are put back, no new code entry, the old Writer stays live', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
+      await nb.flush();
+      final before = _canon(nb.current!.boxSettingsOf(box));
+      nb.stewardJobQueuedHook = (op) async {
+        if (op != 'request_writer_code') return;
+        for (final g in gates) {
+          g.failReplace = const FileSystemException('disk full'); // the next saves fail
+        }
+      };
+      final r = await ask(code, one(p1, box, permission: 'full'));
+      final entry = codesOf(r).single;
+      expect(entry['refused'], 'save_failed');
+      expect(entry.containsKey('code'), isFalse);
+      expect(_canon(nb.current!.boxSettingsOf(box)), before, reason: 'the page model holds the old grant');
+      // A later save publishes the old grant.
+      for (final g in gates) {
+        g.failReplace = null;
+      }
+      await nb.retrySave();
+      await nb.flush();
+      final w = await write(earlier, box, AiLinkMode.append);
+      expect(w, isA<AiLinkWritten>(), reason: 'the old Writer is live: ${w is AiLinkError ? '${w.code} ${w.message}' : ''}');
+      expect(_canon(nb.current!.boxSettingsOf(box)), before);
+      final s = (await settingsOf(p1, box)).access!;
+      expect(s.codes, hasLength(1), reason: 'no new code entry');
+      expect(s.revoked, isEmpty);
     });
 
     test('in a batch only the changed box is refused', () async {
@@ -700,4 +795,63 @@ void main() {
       expect((await settingsOf(p2, b)).access, isNull);
     });
   });
+}
+
+String _canon(Object? v) => jsonEncode(v);
+
+// The AI codec with a count of its decodes.
+class _SpyCodec extends BoxCodec<AiBoxData> {
+  static const _real = AiCodec();
+  var decodes = 0;
+
+  @override
+  String get typeId => _real.typeId;
+  @override
+  int get dataVersion => _real.dataVersion;
+  @override
+  BoxApiVersion get apiVersion => _real.apiVersion;
+  @override
+  BoxSizing get sizing => _real.sizing;
+  @override
+  AiBoxData create() => _real.create();
+  @override
+  AiBoxData decode(Object? json, int storedVersion) {
+    decodes++;
+    return _real.decode(json, storedVersion);
+  }
+
+  @override
+  Object? encode(AiBoxData data) => _real.encode(data);
+  @override
+  String snapshotText(AiBoxData data) => _real.snapshotText(data);
+  @override
+  bool isEmpty(AiBoxData data) => _real.isEmpty(data);
+  @override
+  AiExposure aiExposure(AiBoxData data) => _real.aiExposure(data);
+  @override
+  String? aiOwner(AiBoxData data) => _real.aiOwner(data);
+  @override
+  AiBoxData? aiWrite(AiBoxData data, AiWrite write) => _real.aiWrite(data, write);
+  @override
+  Object? boxSettings(AiBoxData data) => _real.boxSettings(data);
+  @override
+  bool get hasBoxSettings => _real.hasBoxSettings;
+  @override
+  AiBoxData? withBoxSettings(AiBoxData data, Object? settings) => _real.withBoxSettings(data, settings);
+  @override
+  MergeResult<AiBoxData> merge(AiBoxData base, AiBoxData mine, AiBoxData theirs) => _real.merge(base, mine, theirs);
+  @override
+  Set<BoxPermission> get permissions => _real.permissions;
+}
+
+class _SpyAiModule extends BoxModule<AiBoxData> {
+  const _SpyAiModule(this.spy);
+  final _SpyCodec spy;
+
+  @override
+  BoxCodec<AiBoxData> get codec => spy;
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<AiBoxData> box) => const SizedBox();
+  @override
+  Widget buildView(BuildContext context, BoxContext<AiBoxData> box) => const SizedBox();
 }

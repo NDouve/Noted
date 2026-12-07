@@ -12117,6 +12117,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         await flush();
         for (final e in failures.entries) {
           if ((_saveFailures[e.key] ?? 0) != e.value) {
+            if (writerCode != null) await _undoIssuedWriterCode(writerCode);
             return AiLinkResponse.error(AiLinkCode.saveFailed, "Noted kept the change on screen but couldn't save it.");
           }
         }
@@ -12439,6 +12440,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Object _writerCodeBox(NotedPage p, AiWriterCodeAsk ask, String code) {
     final b = p.node(ask.box);
     if (b is! BoxRecord || b.typeId != aiBoxTypeId) return AiLinkError(AiLinkCode.noBox, 'No such box, or this steward does not reach it.');
+    // Before the box is decoded: a type the page or binder disallows is never read (0111, 0166).
+    if (disallowedBoxTypesFor(p.id).contains(aiBoxTypeId) ||
+        !effectiveBoxTypeAllowed(aiBoxTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed) {
+      return AiLinkError(AiLinkCode.notWritable);
+    }
     final r = modules.codecs.resolve(b);
     if (isEncryptedBox(b) || r is! LiveBox || !r.codec.hasBoxSettings) return AiLinkError(AiLinkCode.notWritable);
     final settings = r.codec.boxSettings(r.data);
@@ -12450,10 +12456,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return AiLinkError(AiLinkCode.notPermitted, stewardCodesNotOrganizeText);
     }
     if (b.isConflicted) return AiLinkError(AiLinkCode.conflict);
-    if (disallowedBoxTypesFor(p.id).contains(aiBoxTypeId) ||
-        !effectiveBoxTypeAllowed(aiBoxTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed) {
-      return AiLinkError(AiLinkCode.notWritable);
-    }
     final access = BoxSettings.read(settings)?.access;
     if (ask.closedWrites && access?.askBeforeWrite == true) {
       return AiLinkError(AiLinkCode.notWritable, "This box asks before each write, so a code for it can't write while Noted is closed.");
@@ -12538,11 +12540,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         page: p.id,
       );
       var s = boxSettingsAddCode(live.settings, entry);
-      if (writers.document.isNotEmpty) s = boxSettingsRevoke(s, writers.document);
+      final retire = [...writers.document, ...writers.legacy];
+      if (retire.isNotEmpty) s = boxSettingsRevoke(s, retire);
       s = boxSettingsSetAccess(s, 'writerPermission', ask.permission.wire);
       s = boxSettingsSetAccess(s, 'closedWrites', ask.closedWrites);
       final data = live.codec.withBoxSettings(live.data, s);
       if (data == null) return AiLinkError(AiLinkCode.notWritable);
+      plan.settingsBefore = live.settings;
       plan.issuedId = token.id;
       plan.legacyRetired = writers.legacy;
       plan.savedUnder = AiGrantedUnder.of(BoxSettings.read(s)?.access);
@@ -12562,7 +12566,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           return n.code;
         }
         final w = n as ({BoxRecord box, BoxCodec<Object?> codec, Object? data, Object? settings});
-        return c.commitBoxSettings(ask.box, w.settings) == null ? AiLinkCode.notWritable : null;
+        if (c.commitBoxSettings(ask.box, w.settings) == null) return AiLinkCode.notWritable;
+        plan.settingsCommitted = w.settings;
+        return null;
       },
       closed: (p) {
         final n = next(p);
@@ -12574,6 +12580,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (refused is AiLinkError) return refused! as AiLinkError;
     if (r != null) return r;
     return AiLinkStewardDone({'page': ask.page, 'box': ask.box, 'code': token.token});
+  }
+
+  // A save of the open page failed after the settings commit: the box's
+  // settings go back to what they were, outside undo, so the page model, the
+  // next autosave and recovery hold the old grant, not the new code and its
+  // tombstones. Left alone if the box has changed since.
+  Future<void> _undoIssuedWriterCode(AiWriterCodePlan plan) async {
+    final c = _current;
+    final before = plan.settingsBefore;
+    final committed = plan.settingsCommitted;
+    if (c == null || c.page.id != plan.ask.page || before == null || committed == null) return;
+    final now = c.boxSettingsOf(plan.ask.box);
+    if (_canonJson(now) != _canonJson(committed)) return;
+    c.commitBoxSettings(plan.ask.box, before);
+    plan.issuedId = null;
+    try {
+      await flush();
+    } on Object {
+      // Still unsaved: the page model and recovery hold the old settings.
+    }
   }
 
   // Once the page holding a new Writer code is saved: an older build's Writers
@@ -12590,7 +12616,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       try {
         service.store.revoke(old);
       } on Object {
-        // Its tombstone in the box refuses it already where it is read.
+        // Its tombstone in the box (set in the same commit) refuses it where
+        // the box is read; the store row is only brought in line.
       }
     }
     try {
