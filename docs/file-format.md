@@ -163,6 +163,11 @@ colours are `#AARRGGBB`. Unknown keys and values at every level are kept. The
 data is written in a canonical order, so a box written by this version reads
 back to the same bytes.
 
+A flow box exports to a `.noted-flow.json` file,
+`{"format": "noted-flow", "v": 1, "data": <the box's data>}`. Importing one
+makes a flow box with the same data; a newer `v`, invalid data or data over a
+flow's limits is refused.
+
 ### 4.2 The snapshot
 
 `text` holds a read-only text rendering of the box's content, written by the

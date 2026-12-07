@@ -18,7 +18,7 @@ One entry per project term, with the decisions that define it. Use these terms i
 - **Snapshot:** the read-only text or image each box stores beside its data, shown on devices that can't run its module. (0035)
 - **Pass-through:** the core never parses, rewrites or drops the data of a box type it doesn't support, or one a page disallows; that data moves byte for byte (invariant 2). (0035, 0166)
 - **Box types allowed:** a page or binder setting that disallows box types; a disallowed type behaves like a switched-off module. (0111, 0166)
-- **Flow box:** a box type (`noted.flow`) holding items, statuses, lanes and links in one model, shown as a timeline with a list column. Its model, merge and text are in `noted_core`, so the MCP server reads it without the module.
+- **Flow box:** a box type (`noted.flow`) holding items, statuses, lanes and links in one model, shown as Timeline (with a list column) or Flowchart, switched in its header; Org chart is not built yet. Exports CSV (lossy) and a `.noted-flow.json` file (faithful), and imports both. Its model, merge and text are in `noted_core`, so the MCP server reads it without the module.
 - **AI box:** a box type (`noted.ai`) where one AI writes and the conversation with it happens. An AI writes only into its own AI boxes. (0008, 0104)
 - **Sharebox:** *planned, not built.* A box shared by several pages of one binder, without opening the rest of those pages; later across binders. No decision yet.
 
