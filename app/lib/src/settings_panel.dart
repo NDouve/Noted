@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:noted_box_ai/noted_box_ai.dart' show AiCodeDialog;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -912,7 +912,6 @@ class _ConnectDialogState extends State<_ConnectDialog> {
   _Stage _stage = _Stage.details;
   int _days = 0;
   bool _busy = false;
-  bool _copied = false;
   String? _error;
 
   // The code, only while it is on screen; Noted keeps just its hash.
@@ -955,13 +954,6 @@ class _ConnectDialogState extends State<_ConnectDialog> {
         });
       }
     }
-  }
-
-  Future<void> _copy() async {
-    final code = _code;
-    if (code == null) return;
-    await Clipboard.setData(ClipboardData(text: code));
-    if (mounted) setState(() => _copied = true);
   }
 
   @override
@@ -1038,57 +1030,16 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                 ),
               ],
             )
-          : AlertDialog(
-              title: Text('Code for $_codeLabel', key: const ValueKey('settings-code-title')),
-              content: SizedBox(
-                width: 440,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Container(
-                      padding: EdgeInsets.all(m.space3),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerLow,
-                        border: Border.all(color: scheme.outlineVariant),
-                        borderRadius: BorderRadius.circular(m.radiusMd),
-                      ),
-                      child: SelectableText(
-                        _code ?? '',
-                        key: const ValueKey('settings-code'),
-                        style: text.bodyMedium?.copyWith(fontFamily: 'monospace'),
-                      ),
-                    ),
-                    SizedBox(height: m.space2),
-                    Text(
-                      'Copy it now: Noted shows it only once. It works only on this computer.',
-                      key: const ValueKey('settings-code-note'),
-                      style: text.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton.icon(
-                  key: const ValueKey('settings-code-copy'),
-                  onPressed: _copy,
-                  icon: Icon(
-                    _copied ? Icons.check_rounded : Icons.copy_rounded,
-                    size: m.icon,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  label: Text(_copied ? 'Copied' : 'Copy'),
-                ),
-                FilledButton(
-                  key: const ValueKey('settings-code-done'),
-                  onPressed: () {
-                    // Drop the code with the dialog.
-                    _code = null;
-                    Navigator.pop(context);
-                  },
-                  child: const Text('Done'),
-                ),
-              ],
+          : AiCodeDialog(
+              label: _codeLabel,
+              code: _code ?? '',
+              keyPrefix: 'settings-code',
+              copyKey: 'settings-code-copy',
+              onDone: () {
+                // Drop the code with the dialog.
+                _code = null;
+                Navigator.pop(context);
+              },
             ),
     );
   }
