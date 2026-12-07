@@ -39,8 +39,7 @@ const String secureClipLabel = 'noted-secure';
 /// - iOS: the pasteboard's change count right after the copy (no read, so no
 ///   paste prompt).
 ///
-/// Linux has no runner side here: the copy is plain text on the clipboard, with
-/// the same timed clear.
+/// Linux has no runner side here, so copying is off there, as on the web.
 class SecureClipboard extends ChangeNotifier {
   SecureClipboard({
     required this.platform,
@@ -70,14 +69,11 @@ class SecureClipboard extends ChangeNotifier {
   /// Whole seconds until the copy is cleared, or null when none is live.
   int? get secondsLeft => _left;
 
-  bool get _desktop =>
-      platform == ClipboardPlatform.windows ||
-      platform == ClipboardPlatform.macos ||
-      platform == ClipboardPlatform.linux;
-
-  /// Copies [text]. Does nothing on the web, where copying is off.
+  /// Copies [text]. Does nothing on the web or Linux, where copying is off,
+  /// or where the runner has no secure side: there is never a plain copy
+  /// (review B2).
   Future<void> copy(String text) async {
-    if (platform == ClipboardPlatform.web) return;
+    if (platform == ClipboardPlatform.web || platform == ClipboardPlatform.linux) return;
     _forget();
     final timeout = _timeout();
     try {
@@ -90,14 +86,11 @@ class SecureClipboard extends ChangeNotifier {
           await _channel.invokeMethod<void>('copy', {'text': text});
           _digest = textDigest(text);
         case ClipboardPlatform.linux || ClipboardPlatform.web:
-          await Clipboard.setData(ClipboardData(text: text));
-          _digest = textDigest(text);
+          return;
       }
     } on MissingPluginException {
-      // No runner side (tests, a runner without it): a plain copy, cleared
-      // the same way.
-      await Clipboard.setData(ClipboardData(text: text));
-      _digest = textDigest(text);
+      // No runner side: nothing copied.
+      return;
     }
     _left = (timeout.inMilliseconds / 1000).ceil();
     _clearTimer = Timer(timeout, () => unawaited(clearIfOurs()));
@@ -139,10 +132,6 @@ class SecureClipboard extends ChangeNotifier {
   }
 
   Future<void> _clear() async {
-    if (_digest != null && (platform == ClipboardPlatform.linux || !_desktop)) {
-      await Clipboard.setData(const ClipboardData(text: ''));
-      return;
-    }
     try {
       await _channel.invokeMethod<void>('clear');
     } on MissingPluginException {

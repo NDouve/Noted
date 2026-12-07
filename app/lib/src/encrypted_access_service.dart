@@ -190,8 +190,15 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
     }
   }
 
+  /// Not on the web, and not on Linux: no runner side there keeps the copy out
+  /// of clipboard history (Klipper and others save it), so copy is off (0010,
+  /// review B2).
   @override
-  bool get canCopy => !web;
+  bool get canCopy => !web && platform != TargetPlatform.linux && platform != TargetPlatform.fuchsia;
+
+  /// Not on the web until its Argon2id is checked in CI (review B3).
+  @override
+  bool get canOpen => !web;
 
   @override
   Future<List<int>?> readKek(String name) async {
@@ -226,13 +233,20 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
     }
   }
 
+  /// Biometric or device-credential prompts in progress. The system's prompt
+  /// makes the app inactive; that must not lock every box (review N2).
+  int _authenticating = 0;
+
   @override
   Future<bool> authenticate(String reason) async {
     if (!canRemember) return false;
+    _authenticating++;
     try {
       return await _authenticate(reason);
     } on Object {
       return false;
+    } finally {
+      _authenticating--;
     }
   }
 
@@ -316,8 +330,10 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
         lockAllNow();
       case AppLifecycleState.inactive:
         // On a phone or tablet the app is about to leave the screen; on a
-        // desktop it only lost the focus.
-        if (_mobile) lockAllNow();
+        // desktop it only lost the focus. The system's own biometric prompt
+        // makes the app inactive too: that isn't leaving (the iOS cover still
+        // shows; paused and hidden still lock).
+        if (_mobile && _authenticating == 0) lockAllNow();
       case AppLifecycleState.resumed:
         _maybeEndCaptureExclusion();
       case AppLifecycleState.detached:

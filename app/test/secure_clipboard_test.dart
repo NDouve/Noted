@@ -98,13 +98,23 @@ void main() {
       c.dispose();
     });
 
-    testWidgets('Linux (no runner side): a plain copy, the same timed clear', (t) async {
+    testWidgets('Linux (no runner side): copies nothing, never a plain copy (B2)', (t) async {
       install(t, nativeSide: false);
       final c = SecureClipboard(platform: ClipboardPlatform.linux, timeout: () => const Duration(seconds: 5));
       await c.copy('secret');
-      expect(held, 'secret');
-      await t.pump(const Duration(seconds: 6));
-      expect(held, '');
+      expect(held, isNull);
+      expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
+      expect(c.live, isFalse);
+      c.dispose();
+    });
+
+    testWidgets('a runner without the secure side: nothing copied (no plain fallback)', (t) async {
+      install(t, nativeSide: false);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      await c.copy('secret');
+      expect(held, isNull);
+      expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
+      expect(c.live, isFalse);
       c.dispose();
     });
   });

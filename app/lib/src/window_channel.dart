@@ -133,9 +133,6 @@ class WindowChannel {
     });
   }
 
-  /// See [setWindowCaptureExcluded].
-  Future<void> setCaptureExcluded(bool excluded) => _invoke('setCaptureExcluded', {'excluded': excluded});
-
   Future<void> minimize() => _invoke('minimize');
 
   Future<void> toggleMaximize() => _invoke('toggleMaximize');

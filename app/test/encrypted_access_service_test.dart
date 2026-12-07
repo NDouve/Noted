@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,6 +38,7 @@ void main() {
     AppSettings? settings,
     bool authResult = true,
     int? androidSdk = 33,
+    Future<bool> Function(String reason)? auth,
   }) {
     final s = EncryptedAccessService(
       currentPageId: () => current,
@@ -46,10 +49,12 @@ void main() {
         [if (skipped) const NotSearched('Away', 'Folder not available.')],
       ),
       settings: settings,
-      authenticate: (_) async {
-        auths++;
-        return authResult;
-      },
+      authenticate:
+          auth ??
+          (_) async {
+            auths++;
+            return authResult;
+          },
       setCaptureExcluded: (e) async => excluded.add(e),
       clipboard: SecureClipboard(platform: clipboardPlatformOf(platform, web: web)),
       platform: platform,
@@ -97,7 +102,15 @@ void main() {
       expect(service(platform: TargetPlatform.android, androidSdk: null).canRemember, isFalse);
       expect(service(platform: TargetPlatform.android, androidSdk: 28).canRemember, isTrue);
       expect(service(web: true).canCopy, isFalse);
-      expect(service(platform: TargetPlatform.linux).canCopy, isTrue);
+      // No runner side keeps a Linux copy out of clipboard history (B2).
+      expect(service(platform: TargetPlatform.linux).canCopy, isFalse);
+      expect(service(platform: TargetPlatform.windows).canCopy, isTrue);
+    });
+
+    test('the web opens no encrypted box until its Argon2id is checked (B3)', () {
+      expect(service(web: true).canOpen, isFalse);
+      expect(service(platform: TargetPlatform.linux).canOpen, isTrue);
+      expect(service(platform: TargetPlatform.iOS).canOpen, isTrue);
     });
 
     test('a KEK is written, read back and forgotten; nothing else in the store is touched', () async {
@@ -141,6 +154,29 @@ void main() {
       final phone = service(platform: TargetPlatform.iOS);
       phone.didChangeAppLifecycleState(AppLifecycleState.inactive);
       expect(locks, 1);
+    });
+
+    testWidgets('a biometric prompt (inactive) locks nothing; paused still locks (N2)', (t) async {
+      final prompt = Completer<bool>();
+      final s = service(platform: TargetPlatform.iOS, auth: (_) => prompt.future);
+      final asked = s.authenticate('x');
+      s.didChangeAppLifecycleState(AppLifecycleState.inactive);
+      expect(locks, 0);
+      s.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      prompt.complete(true);
+      expect(await asked, isTrue);
+      s.didChangeAppLifecycleState(AppLifecycleState.inactive);
+      expect(locks, 1, reason: 'no prompt any more');
+      // During a prompt, going to the background still locks.
+      final again = Completer<bool>();
+      final s2 = service(platform: TargetPlatform.android, auth: (_) => again.future);
+      locks = 0;
+      final asked2 = s2.authenticate('x');
+      s2.didChangeAppLifecycleState(AppLifecycleState.inactive);
+      s2.didChangeAppLifecycleState(AppLifecycleState.paused);
+      expect(locks, 1);
+      again.complete(false);
+      expect(await asked2, isFalse);
     });
 
     testWidgets('the auto-lock fires after the setting without activity, and activity restarts it', (t) async {
