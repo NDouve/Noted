@@ -252,6 +252,12 @@ void main() {
       await s.quit();
       expect(locks, 1);
     });
+
+    test('a clipboard clear that never answers does not hold the quit', () async {
+      final s = service(clipboard: _HungClipboard());
+      await s.quit(limit: const Duration(milliseconds: 50));
+      expect(locks, 1, reason: 'the boxes locked before the clear');
+    });
   });
 
   group('screen capture (B2)', () {
@@ -298,4 +304,12 @@ class _CountingClipboard extends SecureClipboard {
 
   @override
   Future<void> retryPending() async => retries++;
+}
+
+/// A secure clipboard whose clear never answers.
+class _HungClipboard extends SecureClipboard {
+  _HungClipboard() : super(platform: ClipboardPlatform.windows);
+
+  @override
+  Future<void> clearIfOurs() => Completer<void>().future;
 }

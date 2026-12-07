@@ -283,10 +283,13 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   }
 
   /// At quit: locks every box and clears the secure copy. Nothing is written.
-  Future<void> quit() async {
+  /// The clear has a time limit, like the save at quit (a clipboard that never
+  /// answers must not hold the window open); the boxes are locked first, and
+  /// on a timeout quitting carries on.
+  Future<void> quit({Duration limit = const Duration(seconds: 5)}) async {
     _autoLock?.cancel();
     _lockAll.fire();
-    await clipboard.clearIfOurs();
+    await clipboard.clearIfOurs().timeout(limit, onTimeout: () {});
   }
 
   @override
