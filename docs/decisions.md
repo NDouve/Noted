@@ -3233,6 +3233,13 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** the ask compared only failures during its own save, so after an earlier failed autosave it built the proposal from the older file (Codex run-diff, 2026-12-06, R-1). A long page title is cut off on the held row.
 - **Alternatives considered:** retrying the save from the ask (a new write started by an AI request); checking only for failures since the last success (misses a preview, whose changes were never saved).
 
+## 0238 — A block type applied to a block that already has it keeps the block's attributes
+- **Date:** 2026-12-06
+- **Status:** Active (the build team (PM), run 2026-12-06-02, task 4, from the maintainer's PM chat's answer of 2026-12-06)
+- **Decision:** when a block type command (body text, a heading level, a bulleted, numbered or to-do list) turns a selection into a type, a selected block that already has that type keeps every attribute: a to-do stays ticked, a numbered item keeps its start number, and the AI-written mark (0104), alignment, colour and text direction stay. Only a heading's level changes. A block of another type is rebuilt as before: a new to-do starts unticked and the AI mark ends.
+- **Rationale:** a selection over a ticked to-do and a paragraph, made a to-do list, unticked the to-do, and a numbered list lost its start number: the command rebuilt the attributes of blocks whose type didn't change.
+- **Alternatives considered:** keeping only the tick and the start number (other attributes the editor adds later would still be lost); leaving blocks of the target type untouched (a heading given another level must change).
+
 
 ---
 
