@@ -18,7 +18,8 @@ One entry per project term, with the decisions that define it. Use these terms i
 - **Snapshot:** the read-only text or image each box stores beside its data, shown on devices that can't run its module. (0035)
 - **Pass-through:** the core never parses, rewrites or drops the data of a box type it doesn't support, or one a page disallows; that data moves byte for byte (invariant 2). (0035, 0166)
 - **Box types allowed:** a page or binder setting that disallows box types; a disallowed type behaves like a switched-off module. (0111, 0166)
-- **Flow box:** a box type (`noted.flow`) holding items, statuses, lanes and links in one model, shown as Timeline (with a list column) or Flowchart, switched in its header; Org chart is not built yet. Exports CSV (lossy) and a `.noted-flow.json` file (faithful), and imports both. Its model, merge and text are in `noted_core`, so the MCP server reads it without the module.
+- **Flow box:** a box type (`noted.flow`) holding items, statuses, lanes and links in one model, shown as Timeline (with a list column), Flowchart, Org chart or Roadmap, switched in its header. Exports CSV (lossy) and a `.noted-flow.json` file (faithful), and imports both. Its model, merge, ops and text are in `noted_core`, so the MCP server reads and writes it without the module. (0241)
+- **Roadmap:** the flow box view with one column per top-level item (a phase) and its subtree as rows; each header rolls up the column's leaves. (0241)
 - **AI box:** a box type (`noted.ai`) where one AI writes and the conversation with it happens. An AI writes only into its own AI boxes. (0008, 0104)
 - **Sharebox:** *decided, not built.* An inert container shared between pages: nothing writes to it, the boxes inside keep their home page's permissions, membership is an explicit list, and adding or removing a box asks first. Within one binder first, then across binders.
 
@@ -30,6 +31,7 @@ One entry per project term, with the decisions that define it. Use these terms i
 - **Organize permission:** what a binder's steward box lets its steward do in that binder: create, move and edit pages and boxes. *Being built.* (0237, 0239)
 - **AI link:** the local connection between the MCP server and the running app; `ai-link/3` checks the app with a challenge-response before any code is sent. (0110, 0225)
 - **Steward:** an AI the user runs from outside Noted that organizes one binder: creates, moves and edits pages and boxes within the Organize permission its steward box grants, including while Noted is closed. One per binder; personal to each user. *Being built.* (0237, 0239)
+- **Steward level:** what a steward may do in one box: Read, Write or Organize; never delete. Stored per Organize code in the box's settings; confirmed per machine when loosened elsewhere. (0242)
 - **Inbox:** a binder's one inbox of tagged entries (type, commitment level, who made it, reason, source) that its steward files. *Being built.* (0237)
 
 ## Encryption
