@@ -58,6 +58,12 @@ void main() {
     });
   });
 
+  testWidgets('the icon-only auto-commit toggle is named by its label', (t) async {
+    await withApp(t, ToolbarStyle.contextual, (nb) async {
+      expect(find.byTooltip('Let my steward add to this box'), findsOneWidget);
+    });
+  });
+
   testWidgets('Contextual: the insert section shows all three commands', (t) async {
     await withApp(t, ToolbarStyle.contextual, (nb) async {
       for (final id in ids) {

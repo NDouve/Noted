@@ -41,6 +41,8 @@ String boxTypeName(String typeId) => switch (typeId) {
   'noted.image' => 'Image boxes',
   'noted.file' => 'File boxes',
   aiBoxTypeId => 'AI boxes',
+  stewardBoxTypeId => 'Steward boxes',
+  stewardInboxTypeId => 'Steward inbox boxes',
   _ => typeId,
 };
 

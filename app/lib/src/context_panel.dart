@@ -192,7 +192,7 @@ class _ContextPanelState extends State<ContextPanel> {
       return ('Box', _disallowedBox(context));
     }
     final name = typeId == null ? null : boxTypeSingularName(typeId);
-    return (name == null ? 'Box' : '$name box', _box(context));
+    return (name == null ? 'Box' : (name.endsWith(' box') ? name : '$name box'), _box(context));
   }
 
   // A section label (12/16, 600, uppercase).

@@ -347,6 +347,25 @@ void main() {
       await w.close(t);
     });
 
+    testWidgets('an AI box says AI box, not AI box box', (t) async {
+      final w = await ShellWorld.open(t, size: const Size(1400, 800));
+      final c = w.nb.current!;
+      c.insertBox(
+        BoxRecord.create(
+          id: 'a',
+          typeId: aiBoxTypeId,
+          dataVersion: 1,
+          bounds: const Bounds(100, 100, 200, 100),
+          data: RawJson.parse('{}'),
+          snapshotText: '',
+          rev: 'r',
+        ),
+      );
+      c.select('a');
+      await t.pump();
+      expect(t.widget<Text>(find.byKey(const ValueKey('panel-header-title'))).data, 'AI box');
+      await w.close(t);
+    });
     testWidgets('a Drawing says Drawing box and has the same Arrange grid', (t) async {
       final w = await ShellWorld.open(t, size: const Size(1400, 800));
       final c = w.nb.current!;
