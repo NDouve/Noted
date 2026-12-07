@@ -343,6 +343,71 @@ void main() {
       expect(find.textContaining('Stranger'), findsNothing);
     });
 
+    testWidgets('an expired code shows Expired and still its approval', (t) async {
+      await io(
+        t,
+        () => service.issue(
+          AiCodeTarget.page(a),
+          role: AiCodeRole.reader,
+          label: 'Old chat',
+          expires: DateTime.now().subtract(const Duration(days: 1)),
+        ),
+      );
+      final issued = service.codesFor(AiCodeTargetKind.page, a).single;
+      await pumpPanel(t, SettingsPanel.page(notebook: nb, pageId: a));
+      expect(find.byKey(ValueKey('settings-expired-${issued.id}')), findsOneWidget);
+      expect(find.byKey(ValueKey('settings-approval-${issued.id}')), findsOneWidget);
+      expect(t.widget<Text>(find.byKey(ValueKey('settings-approval-${issued.id}'))).data, 'Not approved yet');
+    });
+
+    testWidgets('an activity row shows when, what and the result', (t) async {
+      await io(t, () => service.issue(AiCodeTarget.page(a), role: AiCodeRole.reader, label: 'Chat'));
+      final id = service.codesFor(AiCodeTargetKind.page, a).single.id;
+      final time = DateTime.utc(2026, 11, 1, 10, 5);
+      service.log.append(
+        AiActivityEntry(
+          time: time,
+          code: id,
+          target: AiCodeTarget.page(a),
+          op: 'read_page',
+          app: 'Claude Code',
+          label: 'Chat',
+          result: 'not_allowed',
+        ),
+      );
+      service.log.append(
+        AiActivityEntry(
+          time: time,
+          code: id,
+          target: AiCodeTarget.page(a),
+          op: 'search',
+          app: '',
+          label: '',
+          result: 'ok',
+        ),
+      );
+      await pumpPanel(t, SettingsPanel.page(notebook: nb, pageId: a));
+      String two(int n) => n.toString().padLeft(2, '0');
+      final l = time.toLocal();
+      final when = '${l.year}-${two(l.month)}-${two(l.day)} ${two(l.hour)}:${two(l.minute)}';
+      // Newest first: the entries share a time, so look the rows up by text.
+      for (final (what, result) in [
+        ('Read page · Claude Code · Chat', 'Not allowed'),
+        ('Search', 'OK'),
+      ]) {
+        final row = find.ancestor(of: find.text(what), matching: find.byWidgetPredicate(
+          (w) => w is Row && w.key is ValueKey<String> && (w.key! as ValueKey<String>).value.startsWith('settings-activity-'),
+        ));
+        expect(row, findsOneWidget, reason: what);
+        final texts = t
+            .widgetList<Text>(find.descendant(of: row, matching: find.byType(Text)))
+            .map((x) => x.data)
+            .toList();
+        expect(texts, [when, what, result]);
+      }
+      expect(find.byKey(const ValueKey('settings-activity-0')), findsOneWidget);
+    });
+
     testWidgets('a binder has its own codes; each shows its approval; activity shows, closed-app entries too', (t) async {
       final b = await binder(t, 'Work');
       await io(t, () => nb.setBinderAiAccess(b.path, AiAccess.privileged));
