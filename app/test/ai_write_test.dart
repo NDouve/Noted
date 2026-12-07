@@ -1342,8 +1342,8 @@ void main() {
       await nb.createPage();
       // The folder disappears after the write has read the page (the lookup
       // loads it once, the write once; naming the box for the approval question
-      // takes one more).
-      store.vanishOnLoad = store.loads + 3;
+      // takes one more; a local code's two asks look for a listing in the box's settings, one each).
+      store.vanishOnLoad = store.loads + 5;
 
       final r = await nb.handleAiLink(req('ba', code, content: 'new'));
       expect((r as AiLinkError).code, AiLinkCode.saveFailed);
@@ -1412,7 +1412,7 @@ void main() {
       await nb.flush();
       final code = await issue('ba');
       await nb.createPage();
-      store.vanishOnLoad = store.loads + 3;
+      store.vanishOnLoad = store.loads + 5;
 
       final r = await nb.handleAiLink(req('ba', code, content: 'new'));
       expect((r as AiLinkError).code, AiLinkCode.saveFailed);
@@ -2587,7 +2587,7 @@ void main() {
       final file = File('${pages.path}/$a.canvas');
       final bytes = file.readAsBytesSync();
       await beforeAi?.call(nb, a, file);
-      store.vanishOnLoad = store.loads + 3;
+      store.vanishOnLoad = store.loads + 5;
       final r = await nb.handleAiLink(req('ba', code, content: 'new', mode: mode));
       expect((r as AiLinkError).code, AiLinkCode.saveFailed);
       expect(r.message, contains("don't retry an append"));
