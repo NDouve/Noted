@@ -4,6 +4,8 @@
 
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kDebugMode, visibleForTesting;
+
 import 'package:noted_core/noted_core.dart';
 
 /// The type id of the encrypted box (0009).
@@ -35,7 +37,8 @@ String b64(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
 List<int> unb64(String text) => base64Url.decode(base64Url.normalize(text));
 
 /// Tests only: accepts parameters below the floor (fast fixtures). The
-/// ceiling still applies.
+/// ceiling still applies. Ignored in release and profile builds.
+@visibleForTesting
 bool debugAllowWeakKdf = false;
 
 /// The key derivation of a scope: Argon2id with its parameters and salt
@@ -109,7 +112,7 @@ final class KdfParams {
   /// that it can't be opened on this device.
   bool get withinBounds {
     if (memory > maxMemory || iterations > maxIterations || parallelism > maxParallelism) return false;
-    if (debugAllowWeakKdf) return true;
+    if (kDebugMode && debugAllowWeakKdf) return true;
     return (memory >= 47104 && iterations >= 1) || (memory >= 19456 && iterations >= 2);
   }
 
