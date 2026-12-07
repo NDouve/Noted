@@ -12024,8 +12024,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final live = _stewardLive(c.page, hit.box.id, stewardBoxTypeId);
         final d = live?.data;
         if (d is! StewardBoxData || d.code(hit.code.id) == null || d.revoked.contains(hit.code.id)) return AiLinkCode.badCode;
-      } else if (stewardPath == null || fileStamp(stewardPath) != stewardStamp) {
+      } else if (stewardPath == null) {
         return AiLinkCode.busy;
+      } else {
+        final now = fileStamp(stewardPath);
+        // A write to the steward page itself: right before its publish the
+        // replace has moved the file aside, and the publish is over the bytes
+        // read (checked when they were moved aside), so a missing file there
+        // is this write's own.
+        final ownPublish = now == null && _stewardPublishing == hit.pageId;
+        if (now != stewardStamp && !ownPublish) return AiLinkCode.busy;
       }
       if (op == 'create_page' && parentArg == null && !topLevelReached()) return AiLinkCode.noBox;
       for (final id in writes) {
@@ -12136,6 +12144,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     return out;
   }
+
+  // The page a steward job is writing through [_stewardEdit] while it writes
+  // it (jobs run one at a time on the save chain); null otherwise.
+  String? _stewardPublishing;
 
   // One steward write, inside its job.
   Future<AiLinkResponse> _stewardDo(
@@ -12464,19 +12476,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     var refusedClosed = false;
     var unreached = false;
-    final saved = await _updateClosedPage(loc, pageId, (p) {
-      // Reach on the page as its file holds it now (B3): its own header with
-      // the chain above it.
-      if (checkReach &&
-          !stewardReaches(effectiveAiAccess([p.meta, ..._metaChain(p.id).skip(1)], binder: _aiBinderOf(p.id)).value)) {
-        unreached = true;
+    _stewardPublishing = pageId;
+    NotedPage? saved;
+    try {
+      saved = await _updateClosedPage(loc, pageId, (p) {
+        // Reach on the page as its file holds it now (B3): its own header with
+        // the chain above it.
+        if (checkReach &&
+            !stewardReaches(effectiveAiAccess([p.meta, ..._metaChain(p.id).skip(1)], binder: _aiBinderOf(p.id)).value)) {
+          unreached = true;
+          return null;
+        }
+        final next = closed(p);
+        if (next is NotedPage) return next;
+        refusedClosed = true;
         return null;
-      }
-      final next = closed(p);
-      if (next is NotedPage) return next;
-      refusedClosed = true;
-      return null;
-    }, authorize: authorize);
+      }, authorize: authorize);
+    } finally {
+      _stewardPublishing = null;
+    }
     if (unreached) return AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
     if (refusedClosed || saved == null) return refusedClosed ? null : AiLinkResponse.error(AiLinkCode.noBox);
     final metaChanged = _metas[pageId] != saved.meta;
