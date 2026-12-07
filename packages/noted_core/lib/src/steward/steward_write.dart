@@ -6,6 +6,9 @@ import 'dart:convert';
 
 import '../ai/ai_code_format.dart' show aiKeyHash;
 import '../ai/box_settings.dart';
+import '../format/flow/flow_data.dart';
+import '../format/flow/flow_ops.dart';
+import '../format/flow/flow_steward.dart';
 import '../format/note_markdown_import.dart';
 
 /// How a steward writes a note box.
@@ -29,17 +32,76 @@ enum StewardWriteMode {
   }
 }
 
-/// A steward's write to a note box (Box API 0.19): [content] is markdown,
-/// written by the steward of the Organize code [code].
+/// A steward's write to a box (Box API 0.19): [content] is markdown for a
+/// note box, written by the steward of the Organize code [code]. A write to a
+/// flow box carries [ops] instead (Box API 0.20).
 final class StewardWrite {
-  const StewardWrite({required this.content, required this.mode, required this.code});
+  const StewardWrite({required this.content, required this.mode, required this.code, this.ops});
 
   final String content;
   final StewardWriteMode mode;
 
   /// The id of the Organize code the write is made under (never a key).
   final String code;
+
+  /// The flow wire op list as decoded JSON (`[{"op": ...}, ...]`), or null
+  /// for a note write. A note codec takes no write with ops; a flow codec
+  /// takes only writes with ops ([mode] is then ignored).
+  final List<Object?>? ops;
 }
+
+/// The box types (with the data versions) a steward may write, the version
+/// gate the app and the MCP server both use.
+const Map<String, Set<int>> stewardWritableTypes = {
+  'noted.note': {1},
+  flowTypeId: {flowDataVersion},
+};
+
+/// Whether a steward may write a box of [typeId] at [dataVersion].
+bool isStewardWritable(String typeId, int dataVersion) => stewardWritableTypes[typeId]?.contains(dataVersion) ?? false;
+
+/// Why the steward of [code] may not make [write] to the box of [typeId]
+/// whose data is [json], or null if it may: the note rule
+/// ([stewardEditRefusal]) or the flow rule ([stewardFlowRefusal]). A write
+/// with ops to a note box, or without ops to a flow box, is refused, as is a
+/// type outside [stewardWritableTypes]. [stewardAutoCommitUnconfirmed] when
+/// the auto-commit was not confirmed on this machine.
+String? stewardRefusalFor(
+  String typeId,
+  Map<String, Object?> json,
+  String code,
+  StewardWrite write, {
+  required bool autoCommitConfirmed,
+}) {
+  switch (typeId) {
+    case 'noted.note':
+      if (write.ops != null) return stewardOpsOnNoteText;
+      return stewardEditRefusal(json, code, write.mode, autoCommitConfirmed: autoCommitConfirmed);
+    case flowTypeId:
+      final ops = write.ops;
+      if (ops == null) return stewardFlowNeedsOpsText;
+      final FlowData data;
+      try {
+        data = FlowData.fromJson(json);
+      } on FormatException {
+        return 'This box can\'t be read.';
+      }
+      final List<FlowWireOp> parsed;
+      try {
+        parsed = parseFlowOps(ops);
+      } on FlowOpError catch (e) {
+        return e.message;
+      }
+      return stewardFlowRefusal(data, code, parsed, autoCommitConfirmed: autoCommitConfirmed);
+  }
+  return 'A steward can\'t write this kind of box.';
+}
+
+/// The refusal of a write with ops to a note box.
+const String stewardOpsOnNoteText = 'Only flow boxes take ops.';
+
+/// The refusal of a write without ops to a flow box.
+const String stewardFlowNeedsOpsText = 'A flow box is written with ops.';
 
 /// The SHA-256 (lowercase hex) of a note box's document as stored
 /// (`settings.steward.text`, N3): the canonical JSON of the `document` value,

@@ -46,9 +46,32 @@ final class FlowCodec extends BoxCodec<FlowData> {
   @override
   AiExposure aiExposure(FlowData data) => AiText(flowAiText(data));
 
+  /// Merges by object and field; `settings` merges by rule ([flowMerge]).
   @override
   MergeResult<FlowData> merge(FlowData base, FlowData mine, FlowData theirs) =>
       flowMerge(base, mine, theirs);
+
+  /// The box's `settings` (owner and steward settings, 0237), as stored at
+  /// the top level of its data.
+  @override
+  bool get hasBoxSettings => true;
+
+  @override
+  Object? boxSettings(FlowData data) => data.top[flowSettingsKey];
+
+  @override
+  FlowData? withBoxSettings(FlowData data, Object? settings) => data.withTop({flowSettingsKey: settings});
+
+  /// A steward's write with ops ([applyStewardFlowWrite], shared with the
+  /// MCP server); a write without ops (markdown) is not writable here. Null
+  /// too when the ops are refused: the caller checks [stewardRefusalFor]
+  /// first and reports the reason.
+  @override
+  FlowData? stewardWrite(FlowData data, StewardWrite write) {
+    if (write.ops == null) return null;
+    final r = applyStewardFlowWrite(data, write);
+    return r is FlowOpsApplied ? r.data : null;
+  }
 }
 
 /// A flow box's undoable change, kept in page history as ops and their

@@ -31,6 +31,8 @@ export 'src/format/flow/flow_dates.dart';
 export 'src/format/flow/flow_file.dart';
 export 'src/format/flow/flow_merge.dart';
 export 'src/format/flow/flow_ops.dart';
+export 'src/format/flow/flow_rollup.dart';
+export 'src/format/flow/flow_steward.dart';
 export 'src/format/flow/flow_text.dart';
 export 'src/format/flow/flow_tree.dart';
 export 'src/format/export_links.dart';
