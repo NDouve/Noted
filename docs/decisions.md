@@ -3332,6 +3332,16 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Alternatives considered:** clearing the clipboard unconditionally at lock (wipes the user's own later copies); dropping tracking after a failed clear (leaves the secret pasteable).
 - **Known limit:** on Android, the keyboard's own Copy and Cut buttons write to the clipboard directly, bypassing secure copy.
 
+## 0248 — The steward creates AI boxes and asks for their Writer codes
+- **Date:** 2026-12-07
+- **Status:** Active (the maintainer: scope and MCP boundary, 2026-12-07). Not built yet: the build (branch `run/t1-steward-ai`) was parked after its reviews; design `2026-12-07-02-steward-ai-boxes` revision 2, by the build team. Amends 0108, 0115 and 0110/0225 once built.
+- **Decision:**
+  - A steward can create an empty AI box (`create_box` with `type: "ai"`) on a page it reaches, owned by it, under the reach, box-type and closed-write rules of note boxes (0239, 0241, 0244). It gets no write level in AI boxes: `noted.ai` stays out of the types a steward writes.
+  - A steward can ask the running app for Writer codes for AI boxes it may organize (`request_writer_code`). Noted asks the user once per request. On Allow, the app issues each code through its normal path, approved, and returns it to the caller once. With Noted closed the request is refused.
+  - Unchanged: the MCP server mints no codes and writes no `ai-access.json` (invariant 4); revoking is the user's; one Writer code per box; a code appears in no log, error, report or file.
+- **Rationale:** the build team writes project notes into AI boxes in the binder. The steward provisions those boxes, but it can't give the agents codes without the user.
+- **Alternatives considered:** the server issuing codes (breaks invariant 4); the user issuing each code by hand from each box (one dialog per box, every time a box is added).
+
 
 ---
 
