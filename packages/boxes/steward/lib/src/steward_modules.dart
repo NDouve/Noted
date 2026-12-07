@@ -273,9 +273,13 @@ class _StewardBoxState extends State<_StewardBox> {
     final d = widget.box.data;
     final live = [for (final c in d.codes) if (!d.revoked.contains(c.id)) c];
     final actions = widget.editable && !widget.box.readOnly ? widget.actions : null;
-    return Padding(
-      padding: const EdgeInsets.all(8),
-      child: Column(
+    // The box keeps its height and its body scrolls, so with several codes the
+    // switch and Connect stay reachable. The wheel scrolls it; Ctrl+wheel still
+    // zooms the canvas.
+    return BoxScrollScope(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(8),
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -343,6 +347,7 @@ class _StewardBoxState extends State<_StewardBox> {
             ),
         ],
       ),
+      ),
     );
   }
 }
@@ -358,9 +363,11 @@ class _Inbox extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final open = [for (final e in data.entries) if (e.status == 'open') e];
-    return Padding(
-      padding: const EdgeInsets.all(8),
+    // An explicit padding: a ListView otherwise adds the window's top inset,
+    // which left a gap above the heading.
+    return BoxScrollScope(
       child: ListView(
+        padding: const EdgeInsets.all(8),
         shrinkWrap: true,
         children: [
           Text('Inbox', style: text.titleSmall),
