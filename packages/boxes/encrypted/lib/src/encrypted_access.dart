@@ -66,6 +66,10 @@ abstract class EncryptedBoxAccess {
   /// on quit.
   Future<void> secureCopy(String text);
 
+  /// Clears the clipboard if it still holds the live secure copy (a box's own
+  /// Lock, 0010). Does nothing when there is none.
+  void clearSecureCopy();
+
   /// Notifies when every box must lock: the timeout, the app going to the
   /// background, quit, or [lockAllNow].
   Listenable get lockAll;
@@ -135,6 +139,9 @@ class NoEncryptedBoxAccess implements EncryptedBoxAccess {
 
   @override
   Future<void> secureCopy(String text) async {}
+
+  @override
+  void clearSecureCopy() {}
 
   @override
   Listenable get lockAll => _lockAll;

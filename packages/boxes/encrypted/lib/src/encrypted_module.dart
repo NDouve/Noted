@@ -638,6 +638,13 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     if (mounted) setState(() {});
   }
 
+  // The box's own Lock button: the box locks and a live secure copy is cleared
+  // with it (0010; review R-4).
+  void _lockByUser() {
+    _lock();
+    _access.clearSecureCopy();
+  }
+
   // [_lock] without asking for a build, for didUpdateWidget (a build follows).
   void _lockQuietly({String? error}) {
     _drop();
@@ -924,7 +931,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints.tightFor(width: 24, height: 24),
-              onPressed: _lock,
+              onPressed: _lockByUser,
               icon: Icon(Icons.lock_rounded, color: muted),
             ),
           ),

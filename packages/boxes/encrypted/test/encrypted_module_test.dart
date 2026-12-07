@@ -649,6 +649,25 @@ void main() {
       expect(pageJson(c), isNot(contains('secret')));
     });
 
+    testWidgets('a box\'s own Lock clears a live secure copy (0010, R-4)', (t) async {
+      final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('secret words'));
+      await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: _p1);
+      final editor = await edit(t);
+      editor.selection = Selection(start: Position(path: [0]), end: Position(path: [0], offset: 6));
+      await t.pump();
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await frames(t, 2);
+      expect(access.copies, ['secret']);
+      expect(access.secureCopyClears, 0);
+      await t.tap(k('enc-lock'));
+      await t.pumpAndSettle();
+      expect(encryptedBoxDebugState('e')!.dataKey, isFalse);
+      expect(access.secureCopyClears, 1);
+    });
+
     testWidgets('where copy is off, it says so and copies nothing', (t) async {
       access.copyAvailable = false;
       final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('secret words'));

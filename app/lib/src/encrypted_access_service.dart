@@ -263,6 +263,9 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
     }
   }
 
+  @override
+  void clearSecureCopy() => unawaited(clipboard.clearIfOurs());
+
   // Locking ----------------------------------------------------------------
 
   @override

@@ -36,6 +36,7 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   bool authResult = true;
   final Map<String, List<int>> stored = {};
   final List<String> copies = [];
+  int secureCopyClears = 0;
   final List<bool> anyUnlocked = [];
   final List<bool> keysHeld = [];
   int authentications = 0;
@@ -84,6 +85,9 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
 
   @override
   Future<void> secureCopy(String text) async => copies.add(text);
+
+  @override
+  void clearSecureCopy() => secureCopyClears++;
 
   @override
   Listenable get lockAll => pulse;
