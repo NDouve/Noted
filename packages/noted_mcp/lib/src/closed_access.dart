@@ -538,7 +538,7 @@ final class ClosedAccess {
     // [_pageOfBox] gives the standalone entry when the file has both (the
     // library lists those first, and the fallback orders them first): its tree
     // reaches every folder the parents may be in.
-    final deniedOnPage = doc ? _docDenied(page.page, code.id, boxId, mode, view) : (_denied(code, view, boxId, mode, page) ?? _legacyDenied(page.page, code.id, boxId));
+    final deniedOnPage = doc ? _docDenied(page.page, code.id, boxId, mode, view) : _denied(code, view, boxId, mode, page);
     if (deniedOnPage != null) return done(deniedOnPage.code, page, deniedOnPage.message, deniedOnPage.result);
     final chain = _chain(library, page);
     // A folder listed as standalone and as a binder has an entry in each tree
