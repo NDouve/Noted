@@ -223,6 +223,27 @@ void main() {
     expect(a.asked, isEmpty, reason: 'approved before migration: no new question');
   });
 
+  test('migration honours the legacy page hint: a code issued for a box of the same id on another page stays local (N11)', () async {
+    final a = await machine('a');
+    final idA = await withBox(a);
+    await a.nb.createPage();
+    final idB = a.nb.currentId!;
+    a.nb.current!.insertBox(_aiBox()); // a box of the same id, 'aibox', on another page
+    await a.nb.flush();
+    final issued = a.service.store.issue(target: AiCodeTarget.box('aibox', page: idA), role: AiCodeRole.writer, label: 'Old');
+    // Page B has a box of that id, but the code was issued for page A's.
+    await reopen(a, idB);
+    await a.nb.flush();
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    expect(BoxSettings.read(a.settings(idB))?.access?.code(issued.record.id), isNull, reason: 'not copied into the other page\'s box');
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse, reason: 'still the local entry');
+    // Page A's own box takes it.
+    await reopen(a, idA);
+    await until(() => isMovedToDocument(a.service.store.codes().single));
+    expect(BoxSettings.read(a.settings(idA))!.access!.code(issued.record.id), isNotNull);
+    expect(BoxSettings.read(a.settings(idB))?.access?.code(issued.record.id), isNull);
+  });
+
   test('migration skips a conflicted box, which keeps working from its local entries', () async {
     final a = await machine('a');
     final id = await withBox(a);
