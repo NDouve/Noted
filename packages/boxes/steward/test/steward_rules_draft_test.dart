@@ -69,6 +69,7 @@ void main() {
     expect(t.widget<TextField>(field).controller!.text, 'Keep notes short');
     expect(box.commits, isNotEmpty);
     expect(stewardRulesText(box.commits.last), 'Keep notes short');
+    expect(box.commits.last.closedWrites, isTrue, reason: 'the last commit is the settings-only branch post-frame one');
   });
 
   testWidgets('an incoming rules change while a draft exists takes the incoming data, which holds the draft', (t) async {
