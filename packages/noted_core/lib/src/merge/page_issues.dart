@@ -297,8 +297,9 @@ NotedPage keepOther(
 /// id, just above this one in the z-order. It goes to the right of this box
 /// with a [placeBothGap] gap, or below it if that would pass
 /// [placeBothMaxRight]. Its own conflicts and `landed` marker are cleared.
-/// With [codec] the copy's settings lose their codes, owner and auto-commit and
-/// keep their tombstones ([boxSettingsForCopy]); without it the copy's codes
+/// With [codec] the kept box's settings become the merge of both versions'
+/// settings (see [keepMine]), and the copy's lose their codes, owner and
+/// auto-commit and keep their tombstones ([boxSettingsForCopy]); without it the copy's codes
 /// are inert all the same, since a code grants only in its own box's record.
 /// Returns [page] if the record is a deletion or the other node is not a
 /// Noted box.
@@ -308,6 +309,8 @@ NotedPage placeBoth(
   BoxConflict? conflict,
   double maxRight = placeBothMaxRight,
   BoxCodec<Object?>? codec,
+  String? device,
+  int? at,
 }) {
   final box = _box(page, boxId);
   if (box == null) return page;
@@ -318,15 +321,15 @@ NotedPage placeBoth(
   if (other is! BoxRecord) return page;
   final size = other.bounds;
   final mine = box.bounds;
-  var at = Bounds(mine.right + placeBothGap, mine.y, size.width, size.height);
-  if (at.right > maxRight) {
-    at = Bounds(mine.x, mine.bottom + placeBothGap, size.width, size.height);
+  var place = Bounds(mine.right + placeBothGap, mine.y, size.width, size.height);
+  if (place.right > maxRight) {
+    place = Bounds(mine.x, mine.bottom + placeBothGap, size.width, size.height);
   }
   var added = other
       .withId(newId())
       .withoutConflicts()
       .withoutLanded()
-      .withBounds(at);
+      .withBounds(place);
   if (codec != null && codec.hasBoxSettings) {
     final d = _decoded(added, codec);
     final settings = d == null ? null : codec.boxSettings(d);
@@ -335,9 +338,12 @@ NotedPage placeBoth(
       if (stripped != null) added = commitBox(added, codec, stripped);
     }
   }
+  // The kept box's settings become the merge of both versions' settings, as
+  // in [keepMine], so a revocation on the copied side still holds.
+  final kept = _withSettled(box, other, codec, device: device, at: at);
   final i = page.indexOf(boxId);
   return page
-      .replaceNode(box.withConflicts(_without(box, c)))
+      .replaceNode(kept.withConflicts(_without(box, c)))
       .insertNode(added, i + 1);
 }
 
