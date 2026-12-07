@@ -189,8 +189,30 @@ void main() {
       expect(locks, 0);
       await t.pump(const Duration(seconds: 31));
       expect(locks, 1);
-      // Nothing unlocked: no timer.
+      // Nothing unlocked and no KEK held (see R-3 below): no timer.
       s.setAnyUnlocked(false);
+      await t.pump(const Duration(minutes: 10));
+      expect(locks, 1);
+      s.dispose();
+    });
+
+    testWidgets('the auto-lock runs while the module holds a KEK, with no box mounted, and empties the session (R-3)', (
+      t,
+    ) async {
+      final settings = AppSettings(null)..encryptedAutoLock = const Duration(minutes: 2);
+      final s = service(settings: settings);
+      final m = EncryptedModule(access: s, derive: (r) async => List<int>.filled(32, 7));
+      final kdf = KdfParams.create(salt: List<int>.filled(16, 1), memory: 64, iterations: 1);
+      // A box was unlocked (its scope's KEK kept), then left with the page.
+      m.session.put(appScope, kdf, await m.deriveKek('passphrase one', kdf));
+      s.setAnyUnlocked(true);
+      s.setAnyUnlocked(false);
+      await t.pump(const Duration(minutes: 1));
+      expect(m.session.isEmpty, isFalse);
+      await t.pump(const Duration(minutes: 1, seconds: 1));
+      expect(locks, 1);
+      expect(m.session.isEmpty, isTrue, reason: 'the next mount asks for the passphrase');
+      // No key, no box: no timer.
       await t.pump(const Duration(minutes: 10));
       expect(locks, 1);
       s.dispose();

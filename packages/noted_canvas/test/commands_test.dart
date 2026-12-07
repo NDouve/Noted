@@ -324,6 +324,8 @@ void main() {
         'noted.ai.insertDecisionLog',
         'noted.steward.insert',
         'noted.encrypted.insert',
+        'noted.encrypted.lockAll',
+        'noted.encrypted.forget',
         'noted.steward.autoCommit',
       ]);
       expect(ids('draw'), [

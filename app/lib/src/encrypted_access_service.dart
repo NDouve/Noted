@@ -104,6 +104,7 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   final LockPulse _lockAll = LockPulse();
   Timer? _autoLock;
   bool _anyUnlocked = false;
+  bool _keysHeld = false;
   bool _captureExcluded = false;
   bool _started = false;
   AppLifecycleState _lifecycle = AppLifecycleState.resumed;
@@ -262,6 +263,9 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
     }
   }
 
+  @override
+  void clearSecureCopy() => unawaited(clipboard.clearIfOurs());
+
   // Locking ----------------------------------------------------------------
 
   @override
@@ -296,9 +300,25 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
       }
       return;
     }
-    _autoLock?.cancel();
-    _autoLock = null;
+    if (!_keysHeld) {
+      _autoLock?.cancel();
+      _autoLock = null;
+    }
     _maybeEndCaptureExclusion();
+  }
+
+  @override
+  void setKeysHeld(bool held) {
+    _keysHeld = held;
+    if (held) {
+      // Armed once: keys put during use don't restart the countdown.
+      if (_autoLock == null) _armAutoLock();
+      return;
+    }
+    if (!_anyUnlocked) {
+      _autoLock?.cancel();
+      _autoLock = null;
+    }
   }
 
   // Protection ends only while the app is in front, after a frame with no
@@ -345,7 +365,7 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
 
   void _armAutoLock() {
     _autoLock?.cancel();
-    if (!_anyUnlocked) return;
+    if (!_anyUnlocked && !_keysHeld) return;
     final after = settings?.encryptedAutoLock ?? AppSettings.defaultEncryptedAutoLock;
     _autoLock = Timer(after, lockAllNow);
   }
@@ -353,7 +373,7 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   /// Any use of the app restarts the auto-lock countdown.
   @visibleForTesting
   void noteActivity() {
-    if (_anyUnlocked) _armAutoLock();
+    if (_anyUnlocked || _keysHeld) _armAutoLock();
   }
 
   void _onPointer(PointerEvent event) {

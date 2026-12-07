@@ -54,6 +54,9 @@ class SecureClipboard extends ChangeNotifier {
 
   Timer? _clearTimer;
   Timer? _tick;
+  bool _clearing = false;
+  int _failures = 0;
+  static const int _maxFailures = 30;
 
   /// Seconds left of the live copy (counted by [_tick]), or null.
   int? _left;
@@ -74,29 +77,37 @@ class SecureClipboard extends ChangeNotifier {
   /// (review B2).
   Future<void> copy(String text) async {
     if (platform == ClipboardPlatform.web || platform == ClipboardPlatform.linux) return;
-    _forget();
     final timeout = _timeout();
+    String? digest;
+    int? stamp;
+    int? changeCount;
     try {
       switch (platform) {
         case ClipboardPlatform.android:
-          _stamp = await _channel.invokeMethod<int>('copy', {'text': text, 'label': secureClipLabel});
+          stamp = await _channel.invokeMethod<int>('copy', {'text': text, 'label': secureClipLabel});
         case ClipboardPlatform.ios:
-          _changeCount = await _channel.invokeMethod<int>('copy', {'text': text, 'seconds': timeout.inSeconds});
+          changeCount = await _channel.invokeMethod<int>('copy', {'text': text, 'seconds': timeout.inSeconds});
         case ClipboardPlatform.windows || ClipboardPlatform.macos:
           await _channel.invokeMethod<void>('copy', {'text': text});
-          _digest = textDigest(text);
+          digest = textDigest(text);
         case ClipboardPlatform.linux || ClipboardPlatform.web:
           return;
       }
     } on MissingPluginException {
-      // No runner side: nothing copied.
+      // No runner side: nothing copied, and a live copy stays tracked.
       return;
     }
+    // Only now is the first copy replaced (a failed copy keeps tracking it).
+    _forget();
+    _digest = digest;
+    _stamp = stamp;
+    _changeCount = changeCount;
     _left = (timeout.inMilliseconds / 1000).ceil();
     _clearTimer = Timer(timeout, () => unawaited(clearIfOurs()));
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       final left = _left;
       if (left != null && left > 0) _left = left - 1;
+      if (_failures > 0) unawaited(clearIfOurs());
       notifyListeners();
     });
     notifyListeners();
@@ -119,13 +130,24 @@ class SecureClipboard extends ChangeNotifier {
   }
 
   /// Clears the clipboard if it still holds the live copy, and ends the
-  /// countdown either way.
+  /// countdown either way. A clear that fails (a busy clipboard) keeps the copy
+  /// tracked and is retried on every tick, up to [_maxFailures] times, and
+  /// again at lock and quit; then the copy is left to the OS.
   Future<void> clearIfOurs() async {
-    if (!live) return;
+    if (!live || _clearing) return;
+    _clearing = true;
+    var failed = false;
     try {
       if (await _isOurs()) await _clear();
     } on Object {
-      // Not readable now (an app in the background): left to the OS.
+      failed = true;
+    } finally {
+      _clearing = false;
+    }
+    if (failed && ++_failures < _maxFailures) {
+      _clearTimer?.cancel();
+      _clearTimer = null;
+      return;
     }
     _forget();
     notifyListeners();
@@ -148,6 +170,7 @@ class SecureClipboard extends ChangeNotifier {
     _digest = null;
     _stamp = null;
     _changeCount = null;
+    _failures = 0;
   }
 
   @override

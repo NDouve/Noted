@@ -13,6 +13,10 @@ import 'encrypted_codec.dart';
 final class KeySession {
   final Map<String, SecretKeyData> _keks = {};
 
+  /// Called after the set of KEKs held changes (a put, a remove, a clear), so
+  /// the module can tell the app whether any KEK is held (R-3).
+  void Function()? onChange;
+
   /// Bumped by every [clear] (lock all). An unlock or create that awaited
   /// something compares it with the value it started with and gives up, its
   /// keys destroyed, when a lock all happened meanwhile (review B1).
@@ -34,10 +38,16 @@ final class KeySession {
     if (identical(old, kek)) return;
     old?.destroy();
     _keks[key] = kek;
+    onChange?.call();
   }
 
   /// Drops the KEK of [scope] with [kdf] (it no longer opens its boxes).
-  void remove(String scope, KdfParams kdf) => _keks.remove(_key(scope, kdf))?.destroy();
+  void remove(String scope, KdfParams kdf) {
+    final old = _keks.remove(_key(scope, kdf));
+    if (old == null) return;
+    old.destroy();
+    onChange?.call();
+  }
 
   bool get isEmpty => _keks.isEmpty;
 
@@ -50,5 +60,6 @@ final class KeySession {
       k.destroy();
     }
     _keks.clear();
+    onChange?.call();
   }
 }
