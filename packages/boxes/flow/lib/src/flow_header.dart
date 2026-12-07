@@ -275,3 +275,14 @@ class _ViewButton extends StatelessWidget {
     return button;
   }
 }
+
+/// The status colour as a dot, before a status's label in a menu.
+class FlowStatusDot extends StatelessWidget {
+  const FlowStatusDot(this.color, {super.key});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) =>
+      Container(width: 10, height: 10, decoration: BoxDecoration(color: color, shape: BoxShape.circle));
+}

@@ -23,6 +23,18 @@ String roadmapStatusText(FlowData data, FlowPhase phase) {
   ].join(' · ');
 }
 
+/// What a column header says about [phase] under its title: the "4 of 7
+/// done" line (with the phase's own status when it has rows) and the state
+/// label ("Done" or "Current"), left out when the line already says it, so
+/// the status is shown once.
+({String line, String? state}) roadmapHeaderText(FlowData data, FlowPhase phase) {
+  final status = data.statusOf(phase.item)?.label ?? '';
+  final line = '${phase.doneText}${phase.rows.isEmpty ? '' : ' · $status'}';
+  final label = phase.state == FlowPhaseState.done ? 'Done' : (phase.current ? 'Current' : null);
+  final repeated = label != null && phase.rows.isNotEmpty && status.toLowerCase() == label.toLowerCase();
+  return (line: line, state: repeated ? null : label);
+}
+
 /// A step being dragged to another place, or a column header to another
 /// slot.
 @immutable
@@ -155,10 +167,10 @@ class RoadmapPainter extends CustomPainter {
         maxWidth: c.title.width,
       );
     }
-    final status = data.statusOf(phase.item);
+    final header = roadmapHeaderText(data, phase);
     _text(
       canvas,
-      '${phase.doneText}${phase.rows.isEmpty ? '' : ' · ${status?.label ?? ''}'}',
+      header.line,
       Offset(c.rect.left + 8, c.rect.top + 38),
       color: palette.mutedText,
       size: 11,
@@ -178,7 +190,7 @@ class RoadmapPainter extends CustomPainter {
         x += w;
       }
     }
-    final label = phase.state == FlowPhaseState.done ? 'Done' : (current ? 'Current' : null);
+    final label = header.state;
     if (label != null) {
       _text(
         canvas,

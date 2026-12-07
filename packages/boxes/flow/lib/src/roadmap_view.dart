@@ -70,6 +70,7 @@ class RoadmapViewState extends State<RoadmapView> implements FlowBoxTarget {
   Offset _scroll = Offset.zero;
   Size _view = Size.zero;
   final FocusNode _focus = FocusNode(debugLabel: 'flow roadmap');
+  final FocusNode _editorFocus = FocusNode(debugLabel: 'flow roadmap editor');
   _Edit? _edit;
   final TextEditingController _editor = TextEditingController();
   Offset? _doubleTapAt;
@@ -133,6 +134,7 @@ class RoadmapViewState extends State<RoadmapView> implements FlowBoxTarget {
     _focus.removeListener(_focusChanged);
     if (identical(widget.module.focused.value, this)) widget.module.focused.value = null;
     _focus.dispose();
+    _editorFocus.dispose();
     _editor.dispose();
     super.dispose();
   }
@@ -262,21 +264,12 @@ class RoadmapViewState extends State<RoadmapView> implements FlowBoxTarget {
       position: RelativeRect.fromLTRB(global.dx, global.dy, global.dx, global.dy),
       items: [
         for (final (i, s) in _data.statuses.indexed)
-          PopupMenuItem<String>(
+          NotedMenuItem<String>(
             key: ValueKey('flow-status-item-${s.id}'),
             value: s.id,
-            child: Row(
-              children: [
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: BoxDecoration(color: palette.statusColor(_data, s), shape: BoxShape.circle),
-                ),
-                const SizedBox(width: 8),
-                Expanded(child: Text(s.label)),
-                if (i < 9) Text('${_modifierLabel()}+${i + 1}', style: TextStyle(fontSize: 11, color: palette.mutedText)),
-              ],
-            ),
+            label: s.label,
+            leading: FlowStatusDot(palette.statusColor(_data, s)),
+            shortcut: i < 9 ? '${_modifierLabel()}+${i + 1}' : null,
           ),
       ],
     );
@@ -292,10 +285,10 @@ class RoadmapViewState extends State<RoadmapView> implements FlowBoxTarget {
       position: RelativeRect.fromLTRB(global.dx, global.dy, global.dx, global.dy),
       items: [
         for (final v in roadmapDrillViews)
-          PopupMenuItem<FlowView>(
+          NotedMenuItem<FlowView>(
             key: ValueKey('flow-drill-${v.value}'),
             value: v,
-            child: Text('Show in ${FlowHeader.viewLabel(v)}'),
+            label: 'Show in ${FlowHeader.viewLabel(v)}',
           ),
       ],
     );
@@ -501,6 +494,11 @@ class RoadmapViewState extends State<RoadmapView> implements FlowBoxTarget {
       _edit = e;
       _editor.text = text;
       _editor.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
+    });
+    // `autofocus` doesn't take focus from the view's own node, which a tap
+    // has just claimed: the field asks for it once it is built.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _edit == e) _editorFocus.requestFocus();
     });
   }
 
@@ -788,6 +786,7 @@ class RoadmapViewState extends State<RoadmapView> implements FlowBoxTarget {
                       child: TextField(
                         key: const ValueKey('flow-roadmap-editor'),
                         controller: _editor,
+                        focusNode: _editorFocus,
                         autofocus: true,
                         style: TextStyle(fontSize: 12, color: palette.text),
                         decoration: InputDecoration(

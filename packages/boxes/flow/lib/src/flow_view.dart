@@ -350,21 +350,12 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       position: RelativeRect.fromLTRB(global.dx, global.dy, global.dx, global.dy),
       items: [
         for (final (i, s) in _data.statuses.indexed)
-          PopupMenuItem<String>(
+          NotedMenuItem<String>(
             key: ValueKey('flow-status-item-${s.id}'),
             value: s.id,
-            child: Row(
-              children: [
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: BoxDecoration(color: palette.statusColor(_data, s), shape: BoxShape.circle),
-                ),
-                const SizedBox(width: 8),
-                Expanded(child: Text(s.label)),
-                if (i < 9) Text('${_modifierLabel()}+${i + 1}', style: TextStyle(fontSize: 11, color: palette.mutedText)),
-              ],
-            ),
+            label: s.label,
+            leading: FlowStatusDot(palette.statusColor(_data, s)),
+            shortcut: i < 9 ? '${_modifierLabel()}+${i + 1}' : null,
           ),
       ],
     );
@@ -989,7 +980,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       position: RelativeRect.fromLTRB(g.dx, g.dy, g.dx, g.dy),
       items: [
         for (final (shape, label) in const [('box', 'Box'), ('decision', 'Decision'), ('terminal', 'Start or end'), ('note', 'Note')])
-          PopupMenuItem<String>(key: ValueKey('flow-shape-$shape'), value: shape, child: Text(label)),
+          NotedMenuItem<String>(key: ValueKey('flow-shape-$shape'), value: shape, label: label),
       ],
     );
     if (picked == null || !mounted) return;
