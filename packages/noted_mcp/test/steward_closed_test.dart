@@ -322,6 +322,32 @@ void main() {
     return StewardInboxData.decode((page.node('inb')! as BoxRecord).data!.decode());
   }
 
+  test('an inbox on another page honours that page\'s box-type restriction, not the steward page\'s (R-3)', () async {
+    install(entries: [entry('e1', 'open')]);
+    approve();
+    final stewardFile = File(pagePath(Ids.binderPage));
+    final home = readPage(stewardFile.readAsStringSync());
+    final inbox = home.node('inb')! as BoxRecord;
+    stewardFile.writeAsStringSync(writePage(home.removeNode('inb')));
+    // The inbox lives on another page, which disallows the inbox type; the
+    // steward's page still allows it.
+    final away = File(pagePath(Ids.binderPriv));
+    final other = readPage(away.readAsStringSync());
+    away.writeAsStringSync(writePage(other.insertNode(inbox).withMeta(other.meta.withBoxType(stewardInboxTypeId, false))));
+    final stewardBefore = stewardFile.readAsBytesSync();
+    final awayBefore = away.readAsBytesSync();
+    for (final (op, args) in [
+      ('add_inbox_entry', {'text': 'x', 'type': 'finding'}),
+      ('update_inbox_entry', {'entry_id': 'e1', 'status': 'dismissed'}),
+      ('read_inbox', <String, Object?>{}),
+    ]) {
+      final out = await call(op, args);
+      expect(out.isError, isTrue, reason: '$op: ${out.text}');
+    }
+    expect(stewardFile.readAsBytesSync(), stewardBefore);
+    expect(away.readAsBytesSync(), awayBefore);
+  });
+
   test('the cap counts open entries only: filed and dismissed entries keep their history and free no space', () async {
     install(entries: [
       entry('done1', 'dismissed', size: stewardInboxMaxBytes ~/ 2),
