@@ -628,7 +628,8 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     // only moved to another cell's editor.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _editing == null) return;
-      if (FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null) return;
+      final next = FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<TextField>();
+      if (next?.key == flowCellEditorKey) return;
       _editDone(commit: true, move: 0, refocus: false);
     });
   }
@@ -636,18 +637,31 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
   @override
   void deactivate() {
     // Removed with a draft open (a page switch): save it before the box goes.
+    // The commit waits for the end of the frame: a box moved under a
+    // GlobalKey (a window resize) is deactivated and reactivated within one
+    // build, and keeps its editor. What the commit needs is read now.
     final cell = _editing;
     if (cell != null) {
-      _editing = null;
-      try {
-        final op = cellEditOp(_data, cell, _editor.text);
-        if (op != null) {
-          final r = commitFlowOps(context, widget.box, _data, [op]);
-          if (r is FlowOpsApplied) _data = r.data;
+      final text = _editor.text;
+      final data = _data;
+      final box = widget.box;
+      final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) return; // reactivated
+        try {
+          final op = cellEditOp(data, cell, text);
+          if (op == null) return;
+          final r = applyFlowOps(data, [op]);
+          if (r is! FlowOpsApplied) return;
+          if (canvas != null) {
+            canvas.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse));
+          } else {
+            box.commit(r.data);
+          }
+        } on FlowOpError {
+          // A value the column can't take is dropped with the view.
         }
-      } on FlowOpError {
-        // A value the column can't take is dropped with the view.
-      }
+      });
     }
     super.deactivate();
   }
