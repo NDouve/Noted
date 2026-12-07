@@ -2000,13 +2000,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final code = doc.code(ai.code);
     final mode = AiLinkMode.values.where((m) => m.name == ai.mode).firstOrNull;
-    if (code == null || isMovedToDocument(code)) {
+    // The box's settings govern a code they list (0239). An older build's code
+    // not yet marked moved (a crash between the migration's commit and the
+    // mark) is held to the record too: it can only be more restrictive, so a
+    // tombstone or lower permission that synced in refuses it.
+    final unmarked = code != null && !isMovedToDocument(code);
+    var listed = false;
+    {
       final page = on ?? e.page;
       DocCodeHit? hit;
       for (final h in findDocCode(page, ai.code, (b) => _aiSettingsOn(page, b))) {
         if (h.box.id == ai.box && h.bound) hit = h;
       }
       if (hit != null) {
+        listed = true;
         final c = hit.toAiCode(null);
         if (hit.isRevoked || ai.hash.isEmpty || hit.code.hash != ai.hash) {
           return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
@@ -2015,10 +2022,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (!c.canWriteBox || mode == null || !hit.access.writerPermission.allows(mode)) {
           return const _AiCodeAnswer.refused('not permitted', AiLinkCode.notPermitted);
         }
-        return const _AiCodeAnswer.allowed();
+        if (!unmarked) return const _AiCodeAnswer.allowed();
+      } else if (!unmarked && code != null) {
+        // An older build's entry moved into a box that no longer lists it.
+        return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
       }
-      // An older build's entry moved into a box that no longer lists it.
-      if (code != null) return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
     }
     final _AiCodeAnswer answer;
     DateTime? until;
@@ -2032,7 +2040,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       answer = const _AiCodeAnswer.allowed();
       until = code.expires;
     }
-    if (stamp != null) _aiCodeCache[e.gen] = (stamp: stamp, answer: answer, until: until);
+    if (stamp != null && !listed) _aiCodeCache[e.gen] = (stamp: stamp, answer: answer, until: until);
     return answer;
   }
 
@@ -12809,6 +12817,31 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The page a code was last found on, to look there first.
   final Map<String, String> _aiCodePages = {};
+
+  @override
+  Future<AiLinkCode?> aiLegacyCodeRefusal(AiCode code, String pageId) async {
+    final c = _current;
+    final NotedPage page;
+    if (c != null && c.page.id == pageId) {
+      page = c.page;
+    } else {
+      final loc = _loc[pageId];
+      if (loc == null) return null;
+      try {
+        page = await _loadPage(_storeOf(loc), pageId);
+      } on Object {
+        return null;
+      }
+    }
+    DocCodeHit? hit;
+    for (final h in findDocCode(page, code.id, (b) => _aiSettingsOn(page, b))) {
+      if (h.box.id == code.target.id && h.bound) hit = h;
+    }
+    if (hit == null) return null;
+    if (hit.isRevoked || hit.code.hash != code.hash) return AiLinkCode.badCode;
+    if (hit.toAiCode(null).isExpired(DateTime.now())) return AiLinkCode.expired;
+    return null;
+  }
 
   @override
   Future<DocCodeHit?> aiFindCode(String codeId) async {

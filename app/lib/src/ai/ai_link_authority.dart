@@ -185,6 +185,13 @@ abstract interface class AiLinkHost {
   /// now, else at saved pages.
   Future<DocCodeHit?> aiFindCode(String codeId);
 
+  /// Why the record refuses [code], an older build's code for a box that its
+  /// settings on [pageId] may already list (a crash between the migration's
+  /// commit and the mark), as it is now: tombstoned, another key or expired.
+  /// Null if the settings don't list it or it still holds. The record governs;
+  /// a legacy row can only be more restrictive.
+  Future<AiLinkCode?> aiLegacyCodeRefusal(AiCode code, String pageId);
+
   /// The binder steward box whose codes list the Organize code [codeId],
   /// bound to that box and binder (B5), with its page and binder title; null
   /// if none (0239).
@@ -1274,6 +1281,13 @@ class AiLinkAuthority {
       if (page == null) return AiLinkResponse.error(AiLinkCode.noBox);
       // A code in the document grants only on its own page (B5).
       if (isDocumentCode(code) && page != code.target.page) return AiLinkResponse.error(AiLinkCode.noBox);
+      // An older build's code the box's settings already list (a crash before
+      // it was marked moved): the record governs, so a revocation that synced
+      // in refuses the read.
+      if (!isDocumentCode(code)) {
+        final doc = await host.aiLegacyCodeRefusal(code, page);
+        if (doc != null) return AiLinkResponse.error(doc);
+      }
       final refusal = await _recheckAsync(req.code, code, open);
       if (refusal != null) return AiLinkResponse.error(refusal);
       return AiLinkResponse.granted(AiLinkBoxGrant(box: code.target.id, page: page));
