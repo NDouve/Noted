@@ -728,9 +728,9 @@ typedef BoxSettingsMerge = ({bool ok, Object? value});
 /// - each scalar takes the side that changed it; both changed differently: the
 ///   more restrictive value (ask-before on, closed writes off, the lower Writer
 ///   permission);
-/// - `autoCommit` merges as a three-way set;
-/// - each code's `steward.access` level takes the side that changed it, and
-///   the more restrictive level (an absent entry is read) when both did;
+/// - a code's level merges on its effective value (a legacy `autoCommit`
+///   entry reads as write, so it and `steward.access` are one setting): the
+///   side that changed it wins, the more restrictive when both did;
 /// - `steward.text` takes the side that changed it, and is removed when both
 ///   changed it (so a replace is refused);
 /// - other keys take the side that changed them; a tie is broken the same way
@@ -799,21 +799,51 @@ Map<String, Object?> _mergeAccess(Map<String, Object?> b, Map<String, Object?> m
 
 Map<String, Object?> _mergeSteward(Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t) {
   final out = <String, Object?>{};
-  if (m.containsKey('autoCommit') || t.containsKey('autoCommit') || b.containsKey('autoCommit')) {
-    final auto = _set3(_strings(b['autoCommit']), _strings(m['autoCommit']), _strings(t['autoCommit']));
-    if (auto.isNotEmpty) out['autoCommit'] = auto;
-  }
-  if (m.containsKey('access') || t.containsKey('access') || b.containsKey('access')) {
-    final ba = _map(b['access']), ma = _map(m['access']), ta = _map(t['access']);
-    final access = <String, Object?>{};
-    for (final k in {...ba.keys, ...ma.keys, ...ta.keys}.toList()..sort()) {
-      _put(access, k, _three(_get(ba, k), _get(ma, k), _get(ta, k), _restrictiveLevel));
-    }
-    if (access.isNotEmpty) out['access'] = access;
-  }
+  _mergeLevels(out, b, m, t, true);
   _put(out, 'text', _three(_get(b, 'text'), _get(m, 'text'), _get(t, 'text'), (_, _) => _absent));
   _others(out, b, m, t, const {'autoCommit', 'access', 'text'});
   return out;
+}
+
+// The level a steward-settings object stores for [code]: its `access` entry,
+// else write when the legacy `autoCommit` names it; else absent (read, or the
+// owner's organize, which `owner` decides).
+Object? _storedLevel(Map<String, Object?> st, String code) {
+  final access = _map(st['access']);
+  if (access.containsKey(code)) return access[code];
+  return _strings(st['autoCommit']).contains(code) ? StewardLevel.write.wire : _absent;
+}
+
+// Merges the level of every code over both representations (0244): the
+// effective levels are compared, so a legacy `autoCommit` entry and an
+// `access` entry are one setting. The side that changed it wins; both changed
+// it: the more restrictive. [threeWay] false has no base (a differing level is
+// the more restrictive). The result is written as `access`, except a write
+// that neither side stores in `access`, which stays in `autoCommit`.
+void _mergeLevels(Map<String, Object?> out, Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t, bool threeWay) {
+  final codes = <String>{
+    ..._strings(b['autoCommit']),
+    ..._strings(m['autoCommit']),
+    ..._strings(t['autoCommit']),
+    ..._map(b['access']).keys,
+    ..._map(m['access']).keys,
+    ..._map(t['access']).keys,
+  }.toList()..sort();
+  final auto = <String>[];
+  final access = <String, Object?>{};
+  for (final k in codes) {
+    final lb = _storedLevel(b, k), lm = _storedLevel(m, k), lt = _storedLevel(t, k);
+    final r = threeWay ? _three(lb, lm, lt, _restrictiveLevel) : (_eq(lm, lt) ? lm : _restrictiveLevel(lm, lt));
+    if (identical(r, _absent)) continue;
+    final legacy = r == StewardLevel.write.wire && !_map(m['access']).containsKey(k) && !_map(t['access']).containsKey(k);
+    if (legacy) {
+      auto.add(k);
+    } else {
+      access[k] = r;
+    }
+  }
+  if (auto.isNotEmpty) out['autoCommit'] = auto;
+  if (access.isNotEmpty) out['access'] = access;
 }
 
 // The rank of a stored steward level; absent or unknown is read.
@@ -878,17 +908,7 @@ BoxSettingsMerge mergeBoxSettingsTwoWay(Object? mine, Object? theirs) {
   if (m['steward'] is Map || t['steward'] is Map) {
     final ms = _map(m['steward']), ts = _map(t['steward']);
     final s = <String, Object?>{};
-    final auto = [
-      for (final x in _strings(ms['autoCommit']))
-        if (_strings(ts['autoCommit']).contains(x)) x,
-    ];
-    if (auto.isNotEmpty) s['autoCommit'] = auto;
-    final ma = _map(ms['access']), ta = _map(ts['access']);
-    final access = <String, Object?>{};
-    for (final k in {...ma.keys, ...ta.keys}.toList()..sort()) {
-      _put(access, k, pick(_get(ma, k), _get(ta, k), _restrictiveLevel));
-    }
-    if (access.isNotEmpty) s['access'] = access;
+    _mergeLevels(s, const {}, ms, ts, false);
     _put(s, 'text', pick(_get(ms, 'text'), _get(ts, 'text'), (_, _) => _absent));
     for (final k in {...ms.keys, ...ts.keys}) {
       if (k == 'autoCommit' || k == 'access' || k == 'text') continue;

@@ -111,6 +111,34 @@ void main() {
       expect(swapped.stewardLevel(_b), StewardLevel.read);
     });
 
+    test('a legacy auto-commit and an access entry are one setting: both changed, the more restrictive (R-2)', () {
+      final base = {
+        'v': 1,
+        'steward': {
+          'autoCommit': [_a],
+        },
+      };
+      final organize = lv({_a: 'organize'});
+      const read = {'v': 1};
+      for (final (mine, theirs) in [(read, organize), (organize, read)]) {
+        final s = BoxSettings.read(mergeBoxSettings(base, mine, theirs).value)!;
+        expect(s.stewardLevel(_a), StewardLevel.read);
+      }
+      // One side changed it: that side wins; an untouched legacy grant stays.
+      expect(BoxSettings.read(mergeBoxSettings(base, base, organize).value)!.stewardLevel(_a), StewardLevel.organize);
+      expect(BoxSettings.read(mergeBoxSettings(base, read, base).value)!.stewardLevel(_a), StewardLevel.read);
+      final other = {
+        'v': 1,
+        'owner': {'kind': 'steward', 'code': _b},
+        'steward': {
+          'autoCommit': [_a],
+        },
+      };
+      expect(BoxSettings.read(mergeBoxSettings(base, base, other).value)!.stewardLevel(_a), StewardLevel.write);
+      // Two-way: write (legacy) against organize is write.
+      expect(BoxSettings.read(mergeBoxSettingsTwoWay(base, organize).value)!.stewardLevel(_a), StewardLevel.write);
+    });
+
     test('two-way: the lower level of each code', () {
       final s = BoxSettings.read(mergeBoxSettingsTwoWay(lv({_a: 'organize', _b: 'write'}), lv({_a: 'write'})).value)!;
       expect(s.stewardLevel(_a), StewardLevel.write);
