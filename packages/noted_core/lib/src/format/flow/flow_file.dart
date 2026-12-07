@@ -9,6 +9,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../../ai/box_settings.dart' show boxSettingsForCopy;
 import 'flow_data.dart';
 
 /// The name ending of a flow file.
@@ -20,10 +21,15 @@ const String flowFileFormat = 'noted-flow';
 /// Whether [name] is a flow file's name (any case).
 bool isFlowFileName(String name) => name.toLowerCase().endsWith(flowFileSuffix);
 
-/// The flow file of [data]: its canonical data, indented.
+/// [data] as a copy of it keeps its box settings ([boxSettingsForCopy]): no
+/// owner, no steward levels, no codes. A flow file never carries a grant.
+FlowData flowDataForCopy(FlowData data) => data.withTop({flowSettingsKey: boxSettingsForCopy(data.top[flowSettingsKey])});
+
+/// The flow file of [data]: its canonical data, indented, without the box
+/// settings' grants ([flowDataForCopy]).
 Uint8List encodeFlowFile(FlowData data) => Uint8List.fromList(
   utf8.encode(
-    const JsonEncoder.withIndent('  ').convert({'format': flowFileFormat, 'v': flowDataVersion, 'data': data.toJson()}),
+    const JsonEncoder.withIndent('  ').convert({'format': flowFileFormat, 'v': flowDataVersion, 'data': flowDataForCopy(data).toJson()}),
   ),
 );
 

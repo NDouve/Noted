@@ -65,4 +65,36 @@ void main() {
     expect(made, isNull);
     expect(store.notices.single, contains('newer version'));
   });
+
+  group('steward settings never travel in a flow file', () {
+    FlowData owned() {
+      final made = stewardNewFlowData([
+        {'op': 'addItem', 'id': 'p1', 'title': 'Core'},
+      ], code: 'CODE1');
+      return (made as FlowOpsApplied).data;
+    }
+
+    void expectNoGrant(FlowData d) {
+      final s = BoxSettings.read(d.top[flowSettingsKey]);
+      expect(s?.ownerCode, isNull);
+      expect(s?.stewardAccess, isEmpty);
+      expect(s?.stewardLevel('CODE1'), StewardLevel.read);
+      expect(jsonEncode(d.toJson()), isNot(contains('CODE1')));
+    }
+
+    test('the export carries no owner and no steward levels', () async {
+      final d = owned();
+      expect(BoxSettings.read(d.top[flowSettingsKey])!.ownerCode, 'CODE1', reason: 'the source is owned');
+      final json = (await module.export(d, flowJsonExportFormat, ctx))!.bytes;
+      expect(utf8.decode(json), isNot(contains('CODE1')));
+      expect(decodeFlowFile(json), isA<FlowFileOk>());
+    });
+
+    test('an import of a file that carries them (a file from an older build) strips them', () async {
+      final d = owned();
+      final bytes = Uint8List.fromList(utf8.encode(jsonEncode({'format': 'noted-flow', 'v': 1, 'data': d.toJson()})));
+      final made = await module.createFromFile(IncomingFile('a.noted-flow.json', bytes), _NoticeStore());
+      expectNoGrant(made!.$1);
+    });
+  });
 }
