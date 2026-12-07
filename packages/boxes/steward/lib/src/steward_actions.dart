@@ -34,8 +34,14 @@ abstract interface class StewardActions {
   /// Files (on the open page) or dismisses the inbox entry [entryId].
   Future<void> setEntryStatus(String inboxId, String entryId, String status);
 
-  /// Delete… on a delete request: runs Noted's own delete of what [source]
-  /// names (`page:<id>` or `page:<id> box:<id>`), with its confirmation and
-  /// Undo, then dismisses the entry.
+  /// What the delete request [entryId] names, checked (in the binder,
+  /// reached by the steward that asked): [what] in words for a confirmation,
+  /// and whether it is a page (the page list confirms and offers Undo itself).
+  /// Throws when it can't be deleted.
+  ({String what, bool isPage}) describeDeleteRequest(String inboxId, String entryId);
+
+  /// Delete… on a delete request: runs Noted's own delete of what it names
+  /// (a page through the page list's confirmation and Undo; a box, confirmed
+  /// by the caller, as one undo step), then dismisses the entry.
   Future<void> deleteRequested(String inboxId, String entryId, String source);
 }

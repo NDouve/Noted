@@ -360,4 +360,11 @@ void main() {
     expect(out.isError, isTrue);
     expect(Directory(trips).listSync().length, pages);
   });
+
+  test('add_inbox_entry can\'t make a delete request (B4)', () async {
+    install();
+    approve();
+    final out = await call('add_inbox_entry', {'text': 'remove', 'type': 'delete_request'});
+    expect(out.isError, isTrue);
+  });
 }

@@ -111,6 +111,31 @@ Future<void> _run(BuildContext context, Future<void> Function() action) async {
   }
 }
 
+// Delete… on a delete request: what it names is checked first; a box is
+// confirmed here, a page by the page list's own confirmation.
+Future<void> _confirmDelete(BuildContext context, StewardActions actions, String inboxId, StewardEntry e) async {
+  final target = actions.describeDeleteRequest(inboxId, e.id);
+  if (!target.isPage) {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete box?'),
+        content: Text('The steward asks to delete ${target.what}.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          OutlinedButton(
+            key: const ValueKey('steward-delete-confirm'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (!(ok ?? false)) return;
+  }
+  await actions.deleteRequested(inboxId, e.id, '${e.json['source'] ?? ''}');
+}
+
 /// Connect a steward: asks for a label, issues the code and shows it once.
 Future<void> connectStewardDialog(BuildContext context, StewardActions actions, String boxId) async {
   final label = TextEditingController();
@@ -328,7 +353,7 @@ class _Inbox extends StatelessWidget {
                     if (e.type == 'delete_request')
                       TextButton(
                         key: ValueKey('steward-delete-${e.id}'),
-                        onPressed: () => _run(context, () => actions!.deleteRequested(boxId, e.id, '${e.json['source'] ?? ''}')),
+                        onPressed: () => _run(context, () => _confirmDelete(context, actions!, boxId, e)),
                         child: const Text('Delete…'),
                       )
                     else

@@ -49,6 +49,12 @@ class NotebookStewardActions implements StewardActions {
   );
 
   @override
+  ({String what, bool isPage}) describeDeleteRequest(String inboxId, String entryId) {
+    final t = _nb.stewardDeleteTarget(inboxId, entryId);
+    return (what: t.what, isPage: t.box == null);
+  }
+
+  @override
   Future<void> deleteRequested(String inboxId, String entryId, String source) =>
       _nb.deleteRequestedBySteward(inboxId, entryId, source);
 }

@@ -380,4 +380,50 @@ void main() {
     expect(r.ok, isFalse);
     expect(Directory(binderPath).listSync().length, files);
   });
+
+  group('Delete… on a delete request (B4)', () {
+    test('add_inbox_entry can\'t make a delete request; only request_delete can', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final r = await tool(code, 'add_inbox_entry', {'text': 'remove it', 'type': 'delete_request', 'source': 'page:x'});
+      expect((r as AiLinkError).code, AiLinkCode.badRequest);
+    });
+
+    test('a request naming a Guarded page deletes nothing; a reachable one goes through the page list\'s delete', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final stewardPage = nb.currentId!;
+      final guarded = await nb.createPage(binderPath: binderPath);
+      final open = await nb.createPage(binderPath: binderPath);
+      await nb.setAiAccess(guarded, AiAccess.guarded);
+      await nb.open(stewardPage);
+      final inbox = boxOf(stewardInboxTypeId)!;
+      final id = parseAiToken(code)!.id;
+      // A forged entry naming the Guarded page, as add_inbox_entry used to allow.
+      final c = nb.current!;
+      final live = nb.modules.codecs.resolve(c.page.node(inbox)! as BoxRecord) as LiveBox;
+      c.replaceBoxData({
+        inbox: (live.data! as StewardInboxData).withEntry({
+          'id': 'forged',
+          'text': 'remove',
+          'type': 'delete_request',
+          'by': {'kind': 'steward', 'code': id},
+          'source': 'page:$guarded',
+          'status': 'open',
+        }),
+      });
+      final asked = <String>[];
+      nb.uiDeletePage = (p) async => asked.add(p);
+      await expectLater(nb.deleteRequestedBySteward(inbox, 'forged', ''), throwsA(isA<NotebookException>()));
+      expect(asked, isEmpty);
+      expect(nb.pageTitleOf(guarded), isNotNull);
+      // A real request for a reachable page: the page list's flow is asked.
+      expect((await tool(code, 'request_delete', {'page_id': open, 'reason': 'empty'})).ok, isTrue);
+      final entry = (nb.modules.codecs.resolve(nb.current!.page.node(inbox)! as BoxRecord) as LiveBox).data! as StewardInboxData;
+      final request = entry.entries.firstWhere((e) => e.type == 'delete_request' && e.id != 'forged');
+      expect(nb.stewardDeleteTarget(inbox, request.id).box, isNull);
+      await nb.deleteRequestedBySteward(inbox, request.id, '');
+      expect(asked, [open]);
+    });
+  });
 }

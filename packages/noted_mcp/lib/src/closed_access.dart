@@ -1350,6 +1350,9 @@ final class ClosedAccess {
     switch (op) {
       case 'add_inbox_entry':
       case 'request_delete':
+        if (op == 'add_inbox_entry' && str('type') == 'delete_request') {
+          return AiLinkError(AiLinkCode.badRequest, 'Use request_delete to ask for a delete.');
+        }
         final text = op == 'request_delete' ? (str('reason') ?? '') : (str('text') ?? '');
         if (text.isEmpty) return AiLinkError(AiLinkCode.badRequest, 'The entry needs text.');
         if (text.length > stewardEntryMaxChars) return AiLinkError(AiLinkCode.badRequest, 'The entry is longer than 20,000 characters.');

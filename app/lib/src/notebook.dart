@@ -12149,6 +12149,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           };
         } else {
           id = newId();
+          if (op == 'add_inbox_entry' && str('type') == 'delete_request') {
+            return AiLinkResponse.error(AiLinkCode.badRequest, 'Use request_delete to ask for a delete.');
+          }
           final text = op == 'request_delete' ? (str('reason') ?? '') : (str('text') ?? '');
           if (text.isEmpty || text.length > stewardEntryMaxChars) {
             return AiLinkResponse.error(AiLinkCode.badRequest, 'The entry needs text of at most 20,000 characters.');
@@ -12667,23 +12670,58 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     };
   }
 
-  /// Delete… on a delete request in the inbox [inboxId]: deletes what
-  /// [source] names (`page:<id>`, or `page:<id> box:<id>` for a box on the open
-  /// page) through Noted's own delete, then dismisses the entry.
-  Future<void> deleteRequestedBySteward(String inboxId, String entryId, String source) async {
+  /// The page list's delete flow (confirmation naming the page and its
+  /// subpages, then the Undo bar), set by the page tree while it is shown; the
+  /// steward's Delete… goes through it (0237).
+  Future<void> Function(String pageId)? uiDeletePage;
+
+  /// What the delete request [entryId] in the inbox [inboxId] on the open page
+  /// names, after checking it (B4): a delete request made by a steward code,
+  /// naming a page in the inbox's binder that the steward reaches (and, for a
+  /// box, a box on the open page). Throws a [NotebookException] otherwise.
+  ({String page, String? box, String what}) stewardDeleteTarget(String inboxId, String entryId) {
+    final c = _current;
+    final loc = c == null ? null : _loc[c.page.id];
+    final binder = loc == null ? null : _binders[loc]?.binder;
+    final live = c == null ? null : _stewardLive(c.page, inboxId, stewardInboxTypeId)?.data;
+    if (c == null || binder == null || live is! StewardInboxData) {
+      throw const NotebookException('Open the page with the inbox first.');
+    }
+    final e = live.entryById(entryId);
+    if (e == null || e.type != 'delete_request' || e.byCode == null) {
+      throw const NotebookException('That entry is not a delete request.');
+    }
+    final source = '${e.json['source'] ?? ''}';
     final page = RegExp(r'page:([0-9a-zA-Z]+)').firstMatch(source)?.group(1);
     final box = RegExp(r'box:([0-9a-zA-Z]+)').firstMatch(source)?.group(1);
-    if (page == null) throw const NotebookException("The request doesn't name a page.");
-    final c = _current;
-    if (box != null) {
-      if (c == null || c.page.id != page) {
-        throw const NotebookException('Open the page with that box first.');
-      }
-      if (!c.canDelete(box)) throw const NotebookException("That box can't be deleted here.");
-      c.delete(box);
-      await flush();
+    if (page == null || !_stewardReaches(page, binder.id)) {
+      throw const NotebookException('The request names a page this steward does not reach, so nothing was deleted.');
+    }
+    final title = _titleOrUntitled(_metas[page]?.title ?? '');
+    if (box == null) return (page: page, box: null, what: 'the page "$title"');
+    final b = c.page.id == page ? c.page.node(box) : null;
+    if (b is! BoxRecord || !c.canDelete(box)) {
+      throw const NotebookException('Open the page with that box first.');
+    }
+    final first = b.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
+    return (page: page, box: box, what: first.isEmpty ? 'a box on "$title"' : 'the box "$first"');
+  }
+
+  /// Delete… on a delete request: checks it again ([stewardDeleteTarget]),
+  /// then runs Noted's own delete. A page goes through the page list's flow
+  /// (its confirmation and Undo); a box, which the caller has confirmed, is one
+  /// undo step of its page. The entry is dismissed once the target is gone.
+  Future<void> deleteRequestedBySteward(String inboxId, String entryId, String source) async {
+    final t = stewardDeleteTarget(inboxId, entryId);
+    if (t.box == null) {
+      final ui = uiDeletePage;
+      if (ui == null) throw const NotebookException('Show the page list to delete a page.');
+      await ui(t.page);
+      if (_loc[t.page] != null) return; // cancelled or refused: the entry stays
     } else {
-      await delete(page);
+      final c = _current!;
+      c.delete(t.box!);
+      await flush();
     }
     if (_current?.page.node(inboxId) != null) await setInboxEntryStatus(inboxId, entryId, 'dismissed');
   }
