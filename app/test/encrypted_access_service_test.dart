@@ -39,6 +39,7 @@ void main() {
     bool authResult = true,
     int? androidSdk = 33,
     Future<bool> Function(String reason)? auth,
+    SecureClipboard? clipboard,
   }) {
     final s = EncryptedAccessService(
       currentPageId: () => current,
@@ -56,7 +57,7 @@ void main() {
             return authResult;
           },
       setCaptureExcluded: (e) async => excluded.add(e),
-      clipboard: SecureClipboard(platform: clipboardPlatformOf(platform, web: web)),
+      clipboard: clipboard ?? SecureClipboard(platform: clipboardPlatformOf(platform, web: web)),
       platform: platform,
       web: web,
       androidSdk: androidSdk,
@@ -154,6 +155,15 @@ void main() {
       final phone = service(platform: TargetPlatform.iOS);
       phone.didChangeAppLifecycleState(AppLifecycleState.inactive);
       expect(locks, 1);
+    });
+
+    testWidgets('coming back to the front retries a clear left pending (R-2)', (t) async {
+      final clip = _CountingClipboard();
+      final s = service(clipboard: clip);
+      s.didChangeAppLifecycleState(AppLifecycleState.paused);
+      expect(clip.retries, 0);
+      s.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      expect(clip.retries, 1);
     });
 
     testWidgets('a biometric prompt (inactive) locks nothing; paused still locks (N2)', (t) async {
@@ -260,4 +270,13 @@ void main() {
       s.dispose();
     });
   });
+}
+
+class _CountingClipboard extends SecureClipboard {
+  _CountingClipboard() : super(platform: ClipboardPlatform.android);
+
+  int retries = 0;
+
+  @override
+  Future<void> retryPending() async => retries++;
 }
