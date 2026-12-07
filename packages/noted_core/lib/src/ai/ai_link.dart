@@ -524,9 +524,8 @@ const List<String> aiLinkStewardOps = [
 
 /// A steward tool, sent with an Organize code (0237): `stewardOp` is one of
 /// [aiLinkStewardOps] and `args` its arguments as the AI gave them. The app
-/// answers a read with what the code may see (ids only; the server renders the
-/// saved files), and a write with what it changed ([AiLinkStewardDone]). An
-/// older app answers `bad_request`.
+/// grants a read (the server renders the saved files) and answers a write with
+/// what it changed ([AiLinkStewardDone]). An older app answers `bad_request`.
 final class AiLinkSteward extends AiLinkRequest {
   const AiLinkSteward({
     required super.code,
@@ -772,9 +771,10 @@ final class AiLinkWritten extends AiLinkResponse {
   String encode() => jsonEncode({'ok': true, 'box': box});
 }
 
-/// A steward tool's answer (0237): for a read, the ids the code may see
-/// (`binder`, `stewardBox`, `stewardPage`, `inbox`, `inboxPage`, `pages`); for a
-/// write, what changed (`page`, `box`, `entry`). Never content.
+/// A steward tool's answer (0237). From the app: for a read, `{"granted":
+/// true}` (the server builds the answer from the saved files); for a write,
+/// what changed (`page`, `box`, `entry`). From the server's closed path, the
+/// read's answer itself, built from the saved files.
 final class AiLinkStewardDone extends AiLinkResponse {
   const AiLinkStewardDone(this.result);
 

@@ -399,6 +399,27 @@ final class AiAccessStore {
         }),
       );
 
+  /// Notes that the user answered a question asked at startup about the
+  /// Organize code [code] at [at] (any answer), so old log entries aren't asked
+  /// about again.
+  void markStewardAnswered(String code, DateTime at) => update(
+    (d) => _putSteward(d, code, (row) => {...row, 'answered': at.toUtc().toIso8601String()}),
+  );
+
+  /// Drops this machine's approval row of the Organize code [code], once its
+  /// tombstone is saved in the steward box. Returns whether there was one.
+  bool dropStewardApproval(String code) => update((d) {
+    final rows = d._json['stewardApprovals'];
+    if (rows is! List) return false;
+    final kept = [
+      for (final e in rows)
+        if (!(e is Map && e['code'] == code)) e,
+    ];
+    if (kept.length == rows.length) return false;
+    d._json['stewardApprovals'] = kept;
+    return true;
+  });
+
   /// Records that the auto-commit of note box [box] on page [page] for the
   /// Organize code [code] is confirmed on this machine (B8): turning it on in
   /// this app, or allowing it when asked.

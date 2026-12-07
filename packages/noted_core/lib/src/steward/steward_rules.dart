@@ -235,6 +235,20 @@ Object? _three(Object? b, Object? m, Object? t, Object? Function(Object? m, Obje
 
 Object? _lower(Object? a, Object? b) => stewardCanonicalJson(a).compareTo(stewardCanonicalJson(b)) <= 0 ? a : b;
 
+// A code entry both sides changed (N8): a removal wins; entries that disagree
+// on their binding or key are dropped; else the earlier expiry.
+Object? _restrictive(Object? a, Object? b) {
+  if (identical(a, _absent) || identical(b, _absent) || a is! Map || b is! Map) return _absent;
+  for (final k in const ['box', 'binder', 'hash']) {
+    if (a[k] != b[k]) return _absent;
+  }
+  DateTime? exp(Map<Object?, Object?> m) => m['expires'] is String ? DateTime.tryParse(m['expires']! as String) : null;
+  final ea = exp(a), eb = exp(b);
+  if (ea != null && (eb == null || ea.isBefore(eb))) return a;
+  if (eb != null && (ea == null || eb.isBefore(ea))) return b;
+  return _lower(a, b);
+}
+
 /// A three-way set of strings: an addition from either side is kept, a
 /// removal from either side wins.
 List<String> stewardSet3(List<String> b, List<String> m, List<String> t) {
@@ -270,7 +284,7 @@ StewardBoxData? mergeStewardBox(
   final bc = byId(b), mc = byId(m), tc = byId(t);
   out['codes'] = [
     for (final id in stewardSet3(bc.keys.toList(), mc.keys.toList(), tc.keys.toList()))
-      _three(bc[id] ?? _absent, mc[id] ?? _absent, tc[id] ?? _absent, _lower),
+      _three(bc[id] ?? _absent, mc[id] ?? _absent, tc[id] ?? _absent, _restrictive),
   ].where((e) => !identical(e, _absent)).toList();
   final revoked = <String>[];
   for (final x in [..._strings(m['revoked']), ..._strings(t['revoked']), ..._strings(b['revoked'])]) {

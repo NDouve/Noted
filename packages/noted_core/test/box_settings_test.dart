@@ -470,4 +470,16 @@ void main() {
       expect(store.read().localRow(c.id)!.movedToDocument, isTrue);
     });
   });
+
+  group('a code entry both sides changed (N8)', () {
+    test('the earlier expiry wins; a changed binding drops the code', () {
+      final base = _code(_a);
+      final early = {...base, 'expires': '2026-12-10T00:00:00.000Z'};
+      final late = {...base, 'expires': '2027-01-10T00:00:00.000Z'};
+      expect(restrictiveCodeEntry(late, early), early);
+      expect(restrictiveCodeEntry(early, {...base, 'label': 'x'}), early, reason: 'no expiry counts as latest');
+      final s = mergeBoxSettings(_settingsWith([base]), _settingsWith([early]), _settingsWith([{...base, 'page': 'elsewhere'}]));
+      expect(_access(s.value).codes, isEmpty);
+    });
+  });
 }

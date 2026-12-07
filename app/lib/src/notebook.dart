@@ -12574,6 +12574,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> revokeSteward(String boxId, String codeId) async {
     final o = _openStewardBox(boxId, stewardBoxTypeId);
     await _commitStewardSettings(o.c, boxId, boxSettingsRevoke(o.c.boxSettingsOf(boxId), [codeId]));
+    // The tombstone is saved: this machine's approval goes too (N5).
+    try {
+      aiAccess?.store.dropStewardApproval(codeId);
+    } on Object {
+      // The tombstone refuses the code already.
+    }
   }
 
   /// Turns the steward box's writes while Noted is closed on or off (0239),
@@ -12868,6 +12874,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final pending = <String, List<AiCode>>{};
     for (final code in codes) {
       if (isMovedToDocument(code) || code.target.kind != AiCodeTargetKind.box) continue;
+      // A code issued for a box of the same id on another page stays local
+      // (box ids are unique per page only, N11).
+      final hint = code.target.page;
+      if (hint != null && hint != id) continue;
       (pending[code.target.id] ??= []).add(code);
     }
     if (pending.isEmpty) return;

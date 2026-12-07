@@ -734,6 +734,7 @@ class AiLinkAuthority {
       final deadline = DateTime.now().add(timings.deadline);
       final loosened = approval != null && approval.isApproved && hit.data.closedWrites && !approval.grantedClosedWrites;
       if (approval == null || !approval.isApproved || loosened) {
+        var answered = false;
         final refusal = await _approveCode(
           app,
           code,
@@ -741,7 +742,15 @@ class AiLinkAuthority {
           closedApp: true,
           settingsChanged: loosened,
           stewardBinder: loosened ? null : hit.binderTitle,
+          onAnswer: (_) => answered = true,
         );
+        if (answered) {
+          try {
+            service.store.markStewardAnswered(id, DateTime.now());
+          } on Object {
+            // Asked again next start.
+          }
+        }
         if (refusal != null) continue;
         try {
           service.store.approveSteward(id, binder: hit.binderId, box: hit.box.id, closedWrites: hit.data.closedWrites);

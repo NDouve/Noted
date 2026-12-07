@@ -567,6 +567,25 @@ String _canon(Object? v) {
 
 Object? _lower(Object? a, Object? b) => _canon(a).compareTo(_canon(b)) <= 0 ? a : b;
 
+/// Two versions of one code entry that both sides changed (N8): the more
+/// restrictive one. Entries that disagree on what the code is bound to or its
+/// key (`box`, `page`, `binder`, `hash`) are dropped (the code grants nothing);
+/// otherwise the earlier expiry wins (none counts as latest), and a remaining
+/// tie is broken the same way on every machine. An absent side (a removal)
+/// wins.
+Object? restrictiveCodeEntry(Object? a, Object? b) {
+  if (identical(a, _absent) || identical(b, _absent)) return _absent;
+  if (a is! Map || b is! Map) return _lower(a, b);
+  for (final k in const ['box', 'page', 'binder', 'hash']) {
+    if (a[k] != b[k]) return _absent;
+  }
+  DateTime? exp(Map<Object?, Object?> m) => m['expires'] is String ? DateTime.tryParse(m['expires']! as String) : null;
+  final ea = exp(a), eb = exp(b);
+  if (ea != null && (eb == null || ea.isBefore(eb))) return a;
+  if (eb != null && (ea == null || eb.isBefore(ea))) return b;
+  return _lower(a, b);
+}
+
 const Object _absent = Object();
 
 Object? _get(Map<String, Object?> m, String k) => m.containsKey(k) ? m[k] : _absent;
@@ -665,7 +684,7 @@ Map<String, Object?> _mergeAccess(Map<String, Object?> b, Map<String, Object?> m
   final ids = _set3(bc.keys.toList(), mc.keys.toList(), tc.keys.toList());
   out['codes'] = [
     for (final id in ids)
-      _three(bc[id] ?? _absent, mc[id] ?? _absent, tc[id] ?? _absent, _lower),
+      _three(bc[id] ?? _absent, mc[id] ?? _absent, tc[id] ?? _absent, restrictiveCodeEntry),
   ].where((e) => !identical(e, _absent)).toList();
   final revoked = <String>[];
   for (final x in [..._strings(m['revoked']), ..._strings(t['revoked']), ..._strings(b['revoked'])]) {
@@ -729,10 +748,10 @@ BoxSettingsMerge mergeBoxSettingsTwoWay(Object? mine, Object? theirs) {
       for (final e in list) {
         if (e is! Map || e['id'] is! String) continue;
         final id = e['id']! as String;
-        codes[id] = codes.containsKey(id) ? pick(codes[id], _map(e), _lower) : _map(e);
+        codes[id] = codes.containsKey(id) ? pick(codes[id], _map(e), restrictiveCodeEntry) : _map(e);
       }
     }
-    a['codes'] = codes.values.toList();
+    a['codes'] = codes.values.where((e) => !identical(e, _absent)).toList();
     final revoked = <String>[];
     for (final x in [..._strings(ma['revoked']), ..._strings(ta['revoked'])]) {
       if (!revoked.contains(x)) revoked.add(x);
