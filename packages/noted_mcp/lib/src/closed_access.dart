@@ -1538,7 +1538,7 @@ final class ClosedAccess {
           final text = _text(bytes);
           final parsed = text == null ? null : _parse(text);
           if (text == null || parsed == null || parsed.id != page.id) return _error(AiLinkCode.noBox);
-          // The header just read, not the library's: a restriction that landed since.
+          // The header just read, not the library's: a restriction written since.
           if (!effectiveBoxTypeAllowed('noted.note', [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
             return _error(AiLinkCode.notWritable);
           }
