@@ -10,8 +10,6 @@ import 'package:dart_mcp/client.dart';
 import 'package:dart_mcp/stdio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
-// ignore: implementation_imports
-import 'package:noted_core/src/storage/exclusive_publish.dart' show publishExclusive;
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'closed_test.dart' show readLog, token;
@@ -20,8 +18,9 @@ import 'running_lock.dart';
 
 // The steward's closed writes against the other actors on the same files
 // (design 2026-12-06-lane-steward, "Every actor on the same files" and
-// "Races"; 0239, 0241): a sync client that creates the new page's name between
-// the check and the publish, Noted starting during a hold, and a second server
+// "Races"; 0239, 0241): a sync client's file at the new page's name (the file
+// arriving between the check and the publish is in closed_writer_create_test),
+// Noted starting during a hold, and a second server
 // process writing the same page.
 
 const _id = '3200000000000001';
@@ -116,54 +115,34 @@ void main() {
   ];
 
   group('create collision', () {
-    ClosedAccess access(Future<bool> Function(File tmp, String target) publish) =>
-        ClosedAccess(data, app: 'Test App', publishForTest: publish);
+    const taken = 'c0c0c0c0c0c0c0c0';
+    const free = 'd0d0d0d0d0d0d0d0';
 
-    Future<AiLinkResponse> createPage(ClosedAccess a) async {
-      final r = await a.steward(token(_id), 'create_page', {'title': 'Fresh'});
-      return r.response!;
+    // create_page, whose new ids come from [ids] (the last one repeats).
+    Future<AiLinkResponse> createPage(List<String> ids) async {
+      var next = 0;
+      final a = ClosedAccess(data, app: 'Test App', newPageIdForTest: () => ids[next < ids.length - 1 ? next++ : next]);
+      return (await a.steward(token(_id), 'create_page', {'title': 'Fresh'})).response!;
     }
 
-    test('a file takes the new page\'s name between the check and the publish: it stays as it was, the page is made under another id', () async {
-      final theirs = <String, String>{};
-      final r = await createPage(
-        access((tmp, target) async {
-          // A sync client's file arrives, once, at the name about to be published.
-          if (theirs.isEmpty && target.endsWith('.canvas')) {
-            theirs[target] = 'theirs, written by a sync client';
-            File(target).writeAsStringSync(theirs[target]!);
-          }
-          return publishExclusive(tmp, target);
-        }),
-      );
+    test('a file already at the new page\'s name stays as it was; the page is made under another id', () async {
+      File('$trips/$taken.canvas').writeAsStringSync('theirs, written by a sync client');
+      final r = await createPage([taken, free]);
       expect(r, isA<AiLinkStewardDone>(), reason: '$r');
-      final made = (r as AiLinkStewardDone).result['page']! as String;
-      expect(theirs, hasLength(1));
-      final taken = theirs.keys.single;
-      expect(taken.endsWith('/$made.canvas') || taken.endsWith('\\$made.canvas'), isFalse, reason: 'a new id after the collision');
-      expect(File(taken).readAsStringSync(), theirs[taken], reason: 'the other file is byte for byte as it was');
-      expect(readPage(File(pagePath(made)).readAsStringSync()).meta.title, 'Fresh');
+      expect((r as AiLinkStewardDone).result['page'], free);
+      expect(File('$trips/$taken.canvas').readAsStringSync(), 'theirs, written by a sync client');
+      expect(readPage(File(pagePath(free)).readAsStringSync()).meta.title, 'Fresh');
       expect(strays(), isEmpty);
     });
 
-    test('a name taken at every try is refused busy: nothing is overwritten and no file is left over', () async {
-      final theirs = <String, String>{};
-      final r = await createPage(
-        access((tmp, target) async {
-          if (target.endsWith('.canvas') && !theirs.containsKey(target)) {
-            theirs[target] = 'theirs ${theirs.length}';
-            File(target).writeAsStringSync(theirs[target]!);
-          }
-          return publishExclusive(tmp, target);
-        }),
-      );
+    test('a name taken at the retry too is refused busy: nothing is overwritten and no file is left over', () async {
+      File('$trips/$taken.canvas').writeAsStringSync('theirs, written by a sync client');
+      final before = Directory(trips).listSync().length;
+      final r = await createPage([taken]);
       expect(r, isA<AiLinkError>());
       expect((r as AiLinkError).code, AiLinkCode.busy);
-      expect(theirs, isNotEmpty);
-      for (final e in theirs.entries) {
-        expect(File(e.key).readAsStringSync(), e.value);
-      }
-      expect(strays(), isEmpty);
+      expect(File('$trips/$taken.canvas').readAsStringSync(), 'theirs, written by a sync client');
+      expect(Directory(trips).listSync().length, before);
     });
   });
 
