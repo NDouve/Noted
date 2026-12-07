@@ -26,6 +26,17 @@ void main() {
     expect(importOptions(ImportFormat.image, none), isEmpty);
   });
 
+  test('a CSV whose header fits is offered As a flow; a flow file asks As a flow or As a file', () {
+    expect(
+      [for (final o in importOptions(ImportFormat.csv, none, flowHeader: true)) o.choice.label],
+      ['As a table', 'As a flow', 'As an image', 'As a file'],
+    );
+    expect(labels(ImportFormat.flow), ['As a flow', 'As a file']);
+    expect(ImportFormat.of('Plan.noted-flow.JSON'), ImportFormat.flow);
+    expect(ImportFormat.of('data.json'), isNull, reason: 'another .json is no import format');
+    expect(importAsks(ImportFormat.flow, none, const {}, {'noted.flow'}), isFalse, reason: 'switched off: a file box');
+  });
+
   test('off choices say why; the image choices are off until a renderer is there', () {
     String? off(ImportFormat f, ImportChoice c, [ImportCapabilities caps = none]) =>
         importOptions(f, caps).firstWhere((o) => o.choice == c).off;
