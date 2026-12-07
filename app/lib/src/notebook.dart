@@ -12888,6 +12888,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // read-only or locked page is skipped: its local entries stay in use. A crash
   // before the commit leaves the local entries in use; one after it leaves both,
   // and the next open finds nothing new to merge and marks them.
+  // Test seam, null in production: called with 'beforeCommit' and
+  // 'afterCommit' (committed and saved, no local entry marked yet); a test
+  // throws from it to simulate a crash at that point, or holds it to interleave.
+  @visibleForTesting
+  Future<void> Function(String step)? migrationStepForTest;
+
   Future<void> _migrateAiCodes(String id, CanvasController controller) async {
     final service = aiAccess;
     if (service == null || service.boxSettingsHost != this) return;
@@ -12962,9 +12968,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (!m.ok) continue;
         merged = m.value;
       }
+      await migrationStepForTest?.call('beforeCommit');
       if (RawJson.encode(merged).text != RawJson.encode(current).text) {
         if (!await aiCommitBoxSettings(boxId, (_) => merged)) continue;
       }
+      await migrationStepForTest?.call('afterCommit');
       try {
         service.store.markMoved(
           [for (final c in e.value) c.id],

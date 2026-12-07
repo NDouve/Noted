@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -278,6 +279,210 @@ void main() {
     expect((r as AiLinkError).code, AiLinkCode.badCode);
     expect(a.settings(id), before);
     expect(a.service.connections('aibox'), isEmpty);
+  });
+
+  // Two computers (own data folders, one synced pages folder in [sub]) each
+  // hold older-build entries for the same box: a shared code the first revoked,
+  // a code of its own each, and a different Writer permission. Returns the
+  // machines, the page id and the shared code's id.
+  Future<(_Machine, _Machine, String, String)> twoWithLocalEntries(String sub) async {
+    final pg = await Directory('${root.path}/$sub').create();
+    final a = _Machine(await Directory('${root.path}/${sub}_a').create(), pg);
+    final b = _Machine(await Directory('${root.path}/${sub}_b').create(), pg);
+    machines.addAll([a, b]);
+    await a.start();
+    final id = await withBox(a);
+    await b.start(); // opens the page before any older entry exists, so it migrates nothing yet
+    await b.nb.flush();
+    final target = AiCodeTarget.box('aibox', page: id);
+    final shared = a.service.store.issue(target: target, role: AiCodeRole.writer, label: 'Shared');
+    // The second computer holds the same entry (the data folders sync too).
+    File('${a.data.path}/$aiAccessFileName').copySync('${b.data.path}/$aiAccessFileName');
+    a.service.store.revoke(shared.record.id);
+    a.service.store.issue(target: target, role: AiCodeRole.reader, label: 'A only');
+    a.service.store.update((d) => d.setWriterPermission('aibox', AiWriterPermission.full));
+    b.service.store.issue(target: target, role: AiCodeRole.writer, label: 'B only');
+    b.service.store.update((d) => d.setClosedWrites('aibox', true));
+    return (a, b, id, shared.record.id);
+  }
+
+  // [reopen] again when the page file is read in the instant the other computer's save replaces it.
+  Future<void> reopenSettled(_Machine m, String id) async {
+    for (var i = 0;; i++) {
+      try {
+        return await reopen(m, id);
+      } on PathNotFoundException {
+        if (i == 5) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
+  }
+
+  Future<void> migrated(_Machine m) => until(() => m.service.store.codes().every(isMovedToDocument));
+
+  void expectUnion(Object? settings, String sharedId, {required bool scalars}) {
+    final s = BoxSettings.read(settings)!;
+    expect(s.access!.codes.map((c) => c.label).toSet(), {'A only', 'B only'}, reason: 'no code lost, and the revoked one is gone');
+    expect(s.access!.revoked, contains(sharedId), reason: 'the tombstone wins');
+    expect(s.access!.code(sharedId), isNull);
+    // Where both start from a box without settings, the page merge keeps the one-sided
+    // scalar changes instead (reported: the concurrent case differs from the sequential).
+    if (!scalars) return;
+    expect(s.access!.writerPermission, AiWriterPermission.append, reason: "the restrictive value where they differ");
+    expect(s.access!.closedWritesSwitch, isFalse);
+  }
+
+  for (final order in ['concurrent', 'a then b', 'b then a']) {
+    test('migration: two computers migrating ($order) end with the same union', () async {
+      final (a, b, id, sharedId) = await twoWithLocalEntries(order.replaceAll(' ', '_'));
+      Future<void> mig(_Machine m) async {
+        await reopenSettled(m, id);
+        await migrated(m);
+        await m.nb.flush();
+      }
+
+      switch (order) {
+        case 'concurrent':
+          // Both have read the box without settings and merged their entries
+          // before either commits; then A commits and saves, then B does.
+          final atA = Completer<void>(), atB = Completer<void>(), releaseB = Completer<void>();
+          a.nb.migrationStepForTest = (s) async {
+            if (s != 'beforeCommit') return;
+            if (!atA.isCompleted) atA.complete();
+            await atB.future;
+          };
+          b.nb.migrationStepForTest = (s) async {
+            if (s != 'beforeCommit') return;
+            if (!atB.isCompleted) atB.complete();
+            await releaseB.future;
+          };
+          await reopenSettled(a, id);
+          await reopenSettled(b, id);
+          // A computer whose page was replaced under it skips (later opens migrate): open again.
+          for (final (m, at) in [(a, atA), (b, atB)]) {
+            for (var i = 0; !at.isCompleted; i++) {
+              if (i == 5) fail('a migration never reached its commit');
+              await Future.any([at.future, Future<void>.delayed(const Duration(seconds: 2))]);
+              if (!at.isCompleted) await reopenSettled(m, id);
+            }
+          }
+          await migrated(a);
+          await a.nb.flush();
+          releaseB.complete();
+          await migrated(b);
+          await b.nb.flush();
+        case 'a then b':
+          await mig(a);
+          await mig(b);
+        default:
+          await mig(b);
+          await mig(a);
+      }
+      // Another round: each reads what the other saved and merges nothing new.
+      await reopenSettled(a, id);
+      await a.nb.flush();
+      await reopenSettled(b, id);
+      await b.nb.flush();
+      final onA = a.nb.aiOpenBoxSettings('aibox')!.settings;
+      final onB = b.nb.aiOpenBoxSettings('aibox')!.settings;
+      expect(BoxSettings.read(onA)!.json, BoxSettings.read(onB)!.json);
+      expectUnion(onA, sharedId, scalars: order != "concurrent");
+      expectUnion(a.settings(id), sharedId, scalars: order != "concurrent");
+      // A fresh notebook with no local entries reads the same.
+      final c = _Machine(await Directory('${root.path}/${order.replaceAll(' ', '_')}_c').create(), a.pages);
+      machines.add(c);
+      await c.start();
+      await c.nb.open(id);
+      expect(BoxSettings.read(c.nb.aiOpenBoxSettings('aibox')!.settings)!.json, BoxSettings.read(onA)!.json);
+    });
+  }
+
+  // One machine with an approved older entry, the Full permission, and a
+  // migration cut at [step] by a thrown error.
+  late String lastPageBefore;
+  Future<(_Machine, String, String, String)> crashedAt(String step) async {
+    final a = await machine('crash_$step');
+    final id = await withBox(a);
+    await a.nb.flush();
+    final issued = a.service.store.issue(target: AiCodeTarget.box('aibox', page: id), role: AiCodeRole.writer, label: 'Old');
+    a.service.store.approveCode(issued.record.id);
+    a.service.store.update((d) => d.setWriterPermission('aibox', AiWriterPermission.full));
+    lastPageBefore = File('${pages.path}/$id.canvas').readAsStringSync();
+    var hit = false;
+    a.nb.migrationStepForTest = (s) async {
+      if (s != step) return;
+      hit = true;
+      throw StateError('crash at $s');
+    };
+    await reopenSettled(a, id);
+    await until(() => hit);
+    await a.nb.flush();
+    a.nb.migrationStepForTest = null;
+    return (a, id, issued.code, issued.record.id);
+  }
+
+  test('migration: a crash before the commit leaves the local entries in use and the page untouched', () async {
+    final (b, bid, code, codeId) = await crashedAt('beforeCommit');
+    expect(File('${pages.path}/$bid.canvas').readAsStringSync(), lastPageBefore);
+    // Nothing half-written: no settings in the box, the entry not marked.
+    expect(BoxSettings.read(b.settings(bid))?.access, isNull);
+    expect(isMovedToDocument(b.service.store.codes().single), isFalse);
+    expect(b.service.store.codes().single.id, codeId);
+    // The old entry still grants, from the local store, with its approval.
+    expect((await b.write(code, mode: AiLinkMode.replace, content: 'x')).ok, isTrue);
+    expect(b.asked, isEmpty);
+  });
+
+  test('migration: a crash after the commit re-runs to the state an uninterrupted migration reaches', () async {
+    // The reference: no crash.
+    final ref = await machine('ref');
+    final refId = await withBox(ref);
+    await ref.nb.flush();
+    final refIssued = ref.service.store.issue(
+      target: AiCodeTarget.box('aibox', page: refId),
+      role: AiCodeRole.writer,
+      label: 'Old',
+    );
+    ref.service.store.approveCode(refIssued.record.id);
+    ref.service.store.update((d) => d.setWriterPermission('aibox', AiWriterPermission.full));
+    await reopen(ref, refId);
+    await migrated(ref);
+    await ref.nb.flush();
+
+    final (a, id, code, codeId) = await crashedAt('afterCommit');
+    // The commit is saved, the local entry is not marked yet.
+    final committed = BoxSettings.read(a.settings(id))!;
+    expect(committed.access!.code(codeId), isNotNull);
+    expect(committed.access!.writerPermission, AiWriterPermission.full);
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    final pageAfterCrash = File('${pages.path}/$id.canvas').readAsStringSync();
+    // The code works from either copy meanwhile.
+    expect((await a.write(code, mode: AiLinkMode.replace, content: 'x')).ok, isTrue);
+    await a.nb.flush();
+    final written = File('${pages.path}/$id.canvas').readAsStringSync();
+    // A fresh notebook on the data folder: the next open finds nothing new to
+    // merge, marks the entry, and writes nothing else.
+    await a.nb.flush();
+    await reopenSettled(a, id);
+    await migrated(a);
+    await a.nb.flush();
+    expect(File('${pages.path}/$id.canvas').readAsStringSync(), written);
+    expect(pageAfterCrash, isNot(isEmpty));
+    final row = a.service.store.codes().single;
+    final refRow = ref.service.store.codes().single;
+    expect(isMovedToDocument(row), isTrue);
+    expect(row.isApproved, refRow.isApproved);
+    expect(AiGrantedUnder.of(BoxSettings.read(a.settings(id))?.access).toJson(), AiGrantedUnder.of(BoxSettings.read(ref.settings(refId))?.access).toJson());
+    // Reload equivalence: both folders read back the same settings.
+    final fresh = _Machine(await Directory('${root.path}/fresh').create(), pages);
+    machines.add(fresh);
+    await fresh.start();
+    await fresh.nb.open(id);
+    final freshS = BoxSettings.read(fresh.nb.aiOpenBoxSettings('aibox')!.settings)!;
+    final refS = BoxSettings.read(ref.settings(refId))!;
+    expect(freshS.access!.codes.map((c) => (c.label, c.role)), refS.access!.codes.map((c) => (c.label, c.role)));
+    expect(freshS.access!.writerPermission, refS.access!.writerPermission);
+    expect(freshS.access!.revoked, refS.access!.revoked);
   });
 
   test('a template saved from the page carries no codes', () async {
