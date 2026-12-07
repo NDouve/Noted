@@ -24,10 +24,13 @@ void main() {
   // gate that delays the desktop clipboard read.
   late bool cantTell;
   Completer<void>? readGate;
+  // Holds the native copy call open.
+  Completer<void>? copyGate;
 
   setUp(() {
     cantTell = false;
     readGate = null;
+    copyGate = null;
     native = [];
     platform = [];
     held = null;
@@ -45,6 +48,7 @@ void main() {
       native.add(call);
       switch (call.method) {
         case 'copy':
+          await copyGate?.future;
           if (failCopy) throw PlatformException(code: 'clipboard_busy');
           held = (call.arguments as Map)['text'] as String?;
           changeCount++;
@@ -321,6 +325,25 @@ void main() {
       expect(await second, isTrue);
       expect(c.live, isTrue);
       expect(held, 'second');
+      await c.clearIfOurs();
+      expect(held, isNull);
+      c.dispose();
+    });
+
+    testWidgets('an older timeout that queued behind a newer copy does not clear it ahead of its countdown', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 5));
+      await c.copy('A');
+      copyGate = Completer<void>();
+      final second = c.copy('B'); // the native call is held open
+      await t.pump();
+      await t.pump(const Duration(seconds: 5)); // A's timeout fires and waits its turn
+      copyGate!.complete();
+      expect(await second, isTrue);
+      await t.pump();
+      expect(c.live, isTrue, reason: 'B is still tracked');
+      expect(held, 'B', reason: 'B was not cleared ahead of its own countdown');
+      expect(cleared(), isFalse);
       await c.clearIfOurs();
       expect(held, isNull);
       c.dispose();
