@@ -323,6 +323,8 @@ final class NotedTools {
       final matches = <String>[];
       if (q.rangesIn(p.title) != null) matches.add('title: ${p.title}');
       for (final n in readingOrder(p.page.nodes)) {
+        // Neither the placeholder nor the ciphertext is searchable.
+        if (n is BoxRecord && isEncrypted(n)) continue;
         final text = boxText(n);
         final ranges = q.rangesIn(text);
         if (ranges != null) matches.add('box ${n.id}: ${snippetOf(text, ranges).text}');

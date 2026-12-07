@@ -14,6 +14,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
+import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_box_template/noted_box_template.dart';
@@ -29,6 +30,7 @@ import 'src/app_theme.dart';
 import 'src/attachment_platform.dart';
 import 'src/cloud_sync.dart' show CloudSync;
 import 'src/device_storage.dart';
+import 'src/encrypted_access_service.dart';
 import 'src/home.dart';
 import 'src/icloud_folders.dart';
 import 'src/link_log.dart';
@@ -40,6 +42,7 @@ import 'src/recovery_lock.dart';
 import 'src/recovery_notice.dart';
 import 'src/recovery_store.dart';
 import 'src/save_trouble_bar.dart';
+import 'src/secure_clipboard.dart';
 import 'src/steward_actions.dart';
 import 'src/title_bar.dart';
 import 'src/webdav_sync.dart';
@@ -48,8 +51,18 @@ import 'src/window_channel.dart';
 /// The box modules compiled into this build (0034, stage 1).
 ///
 /// [aiAccess] is what an AI box uses to manage its codes (per-box codes, the
-/// activity log); none when null.
-ModuleRegistry buildModules({AiBoxAccess? aiAccess, StewardActions? steward}) =>
+/// activity log); none when null. [encryptedAccess] is the encrypted box's side
+/// of the app (scopes, secure storage, secure copy, lock all); without it the
+/// box asks for passphrases only and can't be created (no window for dialogs).
+/// [steward] is what the steward box and inbox act through.
+///
+/// [encryptedDerive] replaces the encrypted box's Argon2id in tests.
+ModuleRegistry buildModules({
+  AiBoxAccess? aiAccess,
+  StewardActions? steward,
+  EncryptedBoxAccess? encryptedAccess,
+  KekDeriver? encryptedDerive,
+}) =>
     ModuleRegistry()
       ..register(const NoteModule(), alwaysOn: true, isDefault: true)
       ..register(DrawingModule())
@@ -58,6 +71,7 @@ ModuleRegistry buildModules({AiBoxAccess? aiAccess, StewardActions? steward}) =>
       ..register(const ImageModule())
       ..register(const FileModule())
       ..register(AiModule(access: aiAccess))
+      ..register(EncryptedModule(access: encryptedAccess, derive: encryptedDerive))
       // The steward's box and inbox (0239); its rules merge as a note does.
       ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson), actions: steward))
       ..register(StewardInboxModule(actions: steward))
@@ -282,9 +296,30 @@ Notebook buildAppNotebook({
           // Polling (which trims the log and prunes codes) starts in
           // openWhenOwned, once the running lock is held.
         );
+  // The encrypted box's side of the app; its lifecycle watch starts with the
+  // app widget.
+  final encrypted = appEncryptedAccess = EncryptedAccessService(
+    currentPageId: () => notebook.currentId,
+    binderIdOfPage: (id) {
+      final folder = notebook.binderOfPage(id);
+      if (folder == null) return null;
+      for (final b in notebook.binders) {
+        if (b.path == folder) return b.binder?.id;
+      }
+      return null;
+    },
+    binderTitle: (binderId) {
+      for (final b in notebook.binders) {
+        if (b.binder?.id == binderId) return b.title;
+      }
+      return null;
+    },
+    searchScope: () => notebook.searchScope(),
+    settings: settings,
+  );
   return notebook = Notebook(
     PageStore(pagesDirectory ?? defaultPagesDirectory()),
-    buildModules(aiAccess: aiAccess, steward: NotebookStewardActions(() => notebook)),
+    buildModules(aiAccess: aiAccess, steward: NotebookStewardActions(() => notebook), encryptedAccess: encrypted),
     bindersFile: binders,
     recoveryDirectory: defaultRecoveryDirectory(binders),
     pickFolder: pickFolderFor(icloud),
@@ -539,6 +574,13 @@ class _NotedAppState extends State<NotedApp> {
     widget.notebook.aiApprover = (request) => showAiApprovalDialog(_navigatorKey, request);
     // Questions about changes that couldn't be saved (R-1 v5) are asked here too.
     widget.notebook.questioner = (q, title) => showTroubleQuestion(_navigatorKey, q, title);
+    // Encrypted boxes: their dialogs are asked in this window; relock on
+    // timeout and when the app leaves the screen.
+    final encrypted = appEncryptedAccess;
+    if (encrypted != null) {
+      encrypted.dialogContextOf = () => _navigatorKey.currentContext;
+      encrypted.start();
+    }
     widget.openFiles?.notify = (message) {
       final context = _navigatorKey.currentContext;
       if (context != null) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
@@ -564,6 +606,8 @@ class _NotedAppState extends State<NotedApp> {
           debugPrint('The attachments exit notice failed: $e');
         }
         // --- end ---------------------------------------------------------------
+        // Encrypted boxes lock and the secure copy is cleared (0010).
+        await appEncryptedAccess?.quit();
         await widget.aiLink?.dispose();
         widget.runningLock?.release();
         return AppExitResponse.exit;
@@ -608,9 +652,27 @@ class _NotedAppState extends State<NotedApp> {
       darkTheme: buildNotedTheme(Brightness.dark, touch: touch),
       themeMode: _settings.themeMode,
       builder: (context, child) {
+        final copy = appEncryptedAccess?.clipboard;
+        final screen = InputModeScope(child: child!);
         final app = OneDriveScope(
           sync: widget.sync,
-          child: WebDavScope(sync: widget.webdav, child: InputModeScope(child: child!)),
+          child: WebDavScope(
+            sync: widget.webdav,
+            child: copy == null
+                ? screen
+                : Stack(
+                    children: [
+                      Positioned.fill(child: screen),
+                      // The countdown of a secure copy from an encrypted box.
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 24,
+                        child: Center(child: SecureCopyChip(clipboard: copy)),
+                      ),
+                    ],
+                  ),
+          ),
         );
         final window = widget.window;
         if (window == null) return app;

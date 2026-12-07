@@ -200,6 +200,61 @@ void main() {
     expect(t.page.nodes.whereType<BoxRecord>().where((b) => b.typeId == stewardBoxTypeId || b.typeId == stewardInboxTypeId), isEmpty);
   });
 
+  test('a sealed encrypted box is refused by edit_box and move_box, open or closed, its page file byte for byte (0240)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    // A note the steward owns, whose header says encrypted: the ownership
+    // check passes (append to an own box is allowed), so only the encrypted
+    // check refuses it; the encrypted-typed box is refused by the type too.
+    final stewardId = parseAiToken(code)!.id;
+    final plain = BoxRecord.create(
+      id: 'headed1',
+      typeId: 'noted.note',
+      dataVersion: 1,
+      bounds: const Bounds(40, 900, 300, 40),
+      data: RawJson.encode(stewardNewNoteData('x', code: stewardId)),
+      snapshotText: 'x',
+      rev: 'r-headed',
+    );
+    final headed = readNode(
+      RawJson.trusted(plain.toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,')),
+      fallbackId: plain.id,
+    ) as BoxRecord;
+    expect(isEncryptedBox(headed), isTrue);
+    final sealed = BoxRecord.create(
+      id: 'sealed1',
+      typeId: 'noted.encrypted',
+      dataVersion: 1,
+      bounds: const Bounds(40, 700, 360, 120),
+      data: RawJson.encode({'scope': 'app', 'body': {'alg': 'xchacha20poly1305', 'n': 'AAAA', 'c': 'BBBB'}}),
+      snapshotText: 'Encrypted box',
+      rev: 'r-enc',
+    );
+    final page = nb.currentId!;
+    final file = File('$binderPath/$page.canvas');
+    final c = nb.current!;
+    c.insertBox(sealed);
+    c.insertBox(headed);
+    await nb.flush();
+    Future<void> refused(String label) async {
+      final before = file.readAsBytesSync();
+      for (final id in [sealed.id, headed.id]) {
+        final e = await tool(code, 'edit_box', {'page_id': page, 'box_id': id, 'content': 'x', 'mode': 'append'});
+        final m = await tool(code, 'move_box', {'page_id': page, 'box_id': id, 'x': 5.0, 'y': 5.0});
+        expect(e.ok, isFalse, reason: '$label edit_box $id: $e');
+        expect(m.ok, isFalse, reason: '$label move_box $id: $m');
+      }
+      await nb.flush();
+      expect(file.readAsBytesSync(), before, reason: label);
+    }
+
+    await refused('open');
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(other);
+    await nb.flush();
+    await refused('closed');
+  });
+
   test('auto-commit: on here confirms it here; the steward may then append to the box', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);

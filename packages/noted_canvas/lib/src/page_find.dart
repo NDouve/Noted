@@ -162,7 +162,8 @@ class PageFind extends ChangeNotifier {
   }) {
     final boxes = <BoxRecord>[
       for (final n in _page().nodes)
-        if (n is BoxRecord && n.snapshotText.isNotEmpty) n,
+        // An encrypted box's snapshot is a fixed label, not its content.
+        if (n is BoxRecord && n.snapshotText.isNotEmpty && !isEncryptedBox(n)) n,
     ];
     boxes.sort((a, b) {
       final ab = a.bounds, bb = b.bounds;

@@ -256,13 +256,60 @@ E = mc^2
       expect(results(t, 'taxes').map((r) => r['id']), [Ids.privBinderPage]);
     });
 
-    test('placeholders are searched, never the data behind them', () {
+    test('placeholders are searched, never the data behind them; encrypted boxes not at all', () {
       expect(results(tools, secret), isEmpty);
-      expect(results(tools, 'encrypted').map((r) => r['id']), [Ids.public]);
+      expect(results(tools, 'unsupported').map((r) => r['id']), [Ids.public]);
+      expect(results(tools, 'encrypted'), isEmpty);
     });
 
     test('a blank query is an error', () {
       expect(tools.search('  ').isError, isTrue);
+    });
+  });
+
+  // A box sealed by the encrypted box module's format (design N10). The
+  // server holds no key: whatever it outputs can't hold the plaintext, and
+  // must hold neither the ciphertext nor anything searchable.
+  group('a sealed encrypted box on an Open page', () {
+    late Directory sealedRoot;
+    late NotedTools sealedTools;
+    late Map<String, Object?> fixture;
+    const pageId = 'a0000000000000ef';
+
+    setUpAll(() async {
+      fixture = (jsonDecode(File('test/fixtures/encrypted_box.json').readAsStringSync()) as Map).cast<String, Object?>();
+      sealedRoot = Directory.systemTemp.createTempSync('noted_mcp_sealed');
+      final data = writeFixture(sealedRoot);
+      final sealed = box('sealed', 'noted.encrypted', fixture['data'], const Bounds(40, 40, 360, 120), snapshot: 'Encrypted box');
+      File('${data.path}/pages/$pageId.canvas').writeAsStringSync(
+        writePage(page(pageId, 'Sealed page', ai: 'open', nodes: [sealed, box('beside', 'noted.note', simpleNote('zebra beside'), const Bounds(40, 300, 200, 40))])),
+      );
+      sealedTools = NotedTools(await NotedLibrary.load(data));
+    });
+    tearDownAll(() => sealedRoot.deleteSync(recursive: true));
+
+    test('read_page, read_box and search show a placeholder and nothing of the box', () {
+      final body = ((fixture['data']! as Map)['body']! as Map)['c']! as String;
+      final wrap = ((fixture['data']! as Map)['wrap']! as Map)['c']! as String;
+      final marker = fixture['marker']! as String;
+      List<Object?> results(String q) => jsonDecode(sealedTools.search(q).text)['results'] as List;
+      // A search output repeats its query, so only its results are checked.
+      final outputs = <String>[
+        sealedTools.readPage(pageId).text,
+        sealedTools.readBox('sealed').text,
+        for (final q in [marker, 'encrypted', body.substring(10, 30), wrap.substring(10, 30), 'zebra'])
+          jsonEncode(results(q)),
+      ];
+      expect(sealedTools.readBox('sealed').text, '**encrypted** · box `sealed`\n\n[encrypted box]');
+      for (final o in outputs) {
+        expect(o, isNot(contains(marker)));
+        expect(o, isNot(contains(body.substring(10, 30))));
+        expect(o, isNot(contains(wrap.substring(10, 30))));
+      }
+      expect(results('encrypted'), isEmpty);
+      expect(results(body.substring(10, 30)), isEmpty);
+      final zebra = results('zebra').cast<Map<String, Object?>>().where((r) => r['id'] == pageId).single;
+      expect((zebra['matches']! as List).single, contains('beside'));
     });
   });
 

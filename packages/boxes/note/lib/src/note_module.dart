@@ -398,7 +398,13 @@ class _NoteEditorState extends State<_NoteEditor>
     }
     final boxId = widget.box.boxId;
     final canvas = _canvasOf(this);
-    await editLinkIn(context, editor, editorNow: () => _liveEditorOf(boxId, canvas));
+    await editLinkIn(
+      context,
+      editor,
+      editorNow: () => _liveEditorOf(boxId, canvas),
+      copyHandler: widget.options.copyHandler,
+      lockSignal: widget.options.lockSignal,
+    );
   }
 
   @override
@@ -455,7 +461,10 @@ class _NoteEditorState extends State<_NoteEditor>
     // Give the editor its own deep copy: it mutates its document in place.
     final json =
         jsonDecode(jsonEncode(_shown.document)) as Map<String, dynamic>;
-    final editor = NoteEditorState(document: Document.fromJson(json));
+    final editor = NoteEditorState(
+      document: Document.fromJson(json),
+      options: widget.options,
+    );
     _editor = editor;
     _lightDoc = null;
     _scroll = EditorScrollController(editorState: editor, shrinkWrap: true);
@@ -1000,7 +1009,12 @@ class _NoteEditorState extends State<_NoteEditor>
         blockComponentBuilders: _builders,
         blockWrapper: _blockWrapper(),
         characterShortcutEvents: _shortcuts,
-        commandShortcutEvents: _formulas.commandShortcuts(noteCommandShortcuts),
+        commandShortcutEvents: _formulas.commandShortcuts(
+          switch (widget.options.copyHandler) {
+            final handler? => _withCopyHandler(noteCommandShortcuts, handler),
+            null => noteCommandShortcuts,
+          },
+        ),
         focusNode: _focus,
         autoFocus: widget.editable && widget.box.autofocus,
         header: SizedBox(key: _headerKey, height: _verticalPadding),
@@ -1058,6 +1072,56 @@ Map<String, BlockComponentBuilder> _blockBuilders(
   ),
   ...mathBlockBuilders(editor),
 };
+
+/// [base] with copy and cut sending the selection's plain text to [handler]
+/// instead of the clipboard (`NoteEditorOptions.copyHandler`).
+List<CommandShortcutEvent> _withCopyHandler(
+  List<CommandShortcutEvent> base,
+  FutureOr<bool> Function(String text) handler,
+) => [
+  for (final e in base)
+    if (e.key == copyCommand.key)
+      e.copyWith(handler: (s) => _copyTo(s, handler, cut: false))
+    else if (e.key == cutCommand.key)
+      e.copyWith(handler: (s) => _copyTo(s, handler, cut: true))
+    else
+      e,
+];
+
+KeyEventResult _copyTo(
+  EditorState editor,
+  FutureOr<bool> Function(String text) handler, {
+  required bool cut,
+}) {
+  final selection = editor.selection?.normalized;
+  if (selection == null || selection.isCollapsed) return KeyEventResult.ignored;
+  final text = editor.getTextInSelection(selection).join('\n');
+  unawaited(_copyThenCut(editor, selection, text, handler, cut: cut));
+  return KeyEventResult.handled;
+}
+
+// Cut deletes only once the handler reports that the text was copied: a
+// refused or failed copy must not lose the text.
+Future<void> _copyThenCut(
+  EditorState editor,
+  Selection selection,
+  String text,
+  FutureOr<bool> Function(String text) handler, {
+  required bool cut,
+}) async {
+  var copied = true;
+  if (text.isNotEmpty) {
+    try {
+      copied = await handler(text);
+    } on Object {
+      copied = false;
+    }
+  }
+  if (!cut || !copied || editor.isDisposed) return;
+  // The text may have changed while the copy was going.
+  if (editor.getTextInSelection(selection).join('\n') != text) return;
+  await editor.deleteSelection(selection);
+}
 
 bool _hasTable(Node root) =>
     root.children.any((n) => n.type == TableBlockKeys.type);

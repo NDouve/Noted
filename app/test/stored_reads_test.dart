@@ -138,6 +138,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/attachment_copy.dart::_createExclusive::open': (count: 1, reason: _writeOnly),
 
   // Not a file.
+  'app/lib/src/encrypted_access_service.dart::EncryptedAccessService.secureCopy::copy': (count: 1, reason: _notFile),
   'app/lib/src/menu_bar.dart::AppMenuBarState._openAt::open': (count: 1, reason: _notFile),
   'app/lib/src/menu_bar.dart::AppMenuBarState._topMenu::open': (count: 2, reason: _notFile),
   'packages/noted_canvas/lib/src/page_canvas.dart::PageCanvasState._takeFindRequest::open': (count: 1, reason: _notFile),

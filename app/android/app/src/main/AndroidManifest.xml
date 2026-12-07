@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Microsoft sign-in and the OneDrive pull talk to Microsoft over HTTPS. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Biometrics before a remembered encrypted-box key is used (local_auth). -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <application
         android:label="Noted"
         android:name="${applicationName}"

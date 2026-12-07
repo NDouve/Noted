@@ -4,6 +4,7 @@ import FlutterMacOS
 class MainFlutterWindow: NSWindow {
   private var cloudFolder: CloudFolder?
   private var documentRender: DocumentRender?
+  private var secureClipboardChannel: FlutterMethodChannel?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -14,7 +15,42 @@ class MainFlutterWindow: NSWindow {
     RegisterGeneratedPlugins(registry: flutterViewController)
     cloudFolder = CloudFolder(messenger: flutterViewController.engine.binaryMessenger)
     documentRender = DocumentRender(messenger: flutterViewController.engine.binaryMessenger)
+    secureClipboardChannel = MainFlutterWindow.makeSecureClipboardChannel(
+      flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
+  }
+
+  /// `noted/secure_clipboard` (0010): a copy from an encrypted box is marked
+  /// concealed and transient (nspasteboard.org), so clipboard managers and
+  /// history leave it out. Dart recognizes its own copy by a hash.
+  private static func makeSecureClipboardChannel(_ messenger: FlutterBinaryMessenger)
+    -> FlutterMethodChannel
+  {
+    let channel = FlutterMethodChannel(name: "noted/secure_clipboard", binaryMessenger: messenger)
+    channel.setMethodCallHandler { call, result in
+      let board = NSPasteboard.general
+      switch call.method {
+      case "copy":
+        guard let args = call.arguments as? [String: Any], let text = args["text"] as? String else {
+          result(FlutterError(code: "bad_args", message: "Expected {text}.", details: nil))
+          return
+        }
+        let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
+        let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+        board.clearContents()
+        board.declareTypes([.string, concealed, transient], owner: nil)
+        board.setString(text, forType: .string)
+        board.setString("", forType: concealed)
+        board.setString("", forType: transient)
+        result(nil)
+      case "clear":
+        board.clearContents()
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    return channel
   }
 }

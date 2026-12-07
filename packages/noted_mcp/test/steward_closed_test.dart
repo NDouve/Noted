@@ -179,6 +179,29 @@ void main() {
     expect(File(pagePath(Ids.binderGuarded)).readAsStringSync(), before);
   });
 
+  test('a sealed encrypted box is refused by edit_box and move_box, the page file byte for byte (0240)', () async {
+    install();
+    approve();
+    final fixture = (jsonDecode(File('test/fixtures/encrypted_box.json').readAsStringSync()) as Map).cast<String, Object?>();
+    final sealed = box('sealed', 'noted.encrypted', fixture['data'], const Bounds(40, 700, 360, 120), snapshot: 'Encrypted box');
+    // A note-typed box the steward owns whose header says it is encrypted:
+    // the ownership check passes (append to an own box is allowed), so only
+    // the encrypted check refuses it.
+    final plain = box('headed', 'noted.note', stewardNewNoteData('x', code: _id), const Bounds(40, 900, 200, 40));
+    final headed = readNode(RawJson.trusted(plain.toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,')), fallbackId: 'headed');
+    expect((headed as BoxRecord).noted.containsKey('encrypted'), isTrue);
+    final file = File(pagePath(Ids.binderPage));
+    file.writeAsStringSync(writePage(readPage(file.readAsStringSync()).insertNode(sealed).insertNode(headed)));
+    final before = file.readAsBytesSync();
+    for (final id in ['sealed', 'headed']) {
+      final edit = await call('edit_box', {'page_id': Ids.binderPage, 'box_id': id, 'content': 'x', 'mode': 'append'});
+      final move = await call('move_box', {'page_id': Ids.binderPage, 'box_id': id, 'x': 5, 'y': 5});
+      expect(edit.isError, isTrue, reason: '$id: ${edit.text}');
+      expect(move.isError, isTrue, reason: '$id: ${move.text}');
+    }
+    expect(file.readAsBytesSync(), before);
+  });
+
   test('closed writes off in the steward box refuse every write; reads still work', () async {
     install(closedWrites: false);
     approve();

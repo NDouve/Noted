@@ -26,6 +26,8 @@ dependencies:
     path: ../packages/boxes/attachments
   noted_box_ai:
     path: ../packages/boxes/ai
+  noted_box_encrypted:
+    path: ../packages/boxes/encrypted
   noted_box_steward:
     path: ../packages/boxes/steward
   file_selector: ^1.1.0
@@ -48,6 +50,10 @@ dependencies:
   # flutter_secure_storage keeps the refresh token in the keychain or keystore.
   flutter_appauth: 13.0.0
   flutter_secure_storage: 11.0.0
+  # Biometrics or the device PIN before a remembered encrypted-box key is used
+  # (BSD-3-Clause, Flutter team), pinned; decided by the PM under delegated
+  # authority (design 2026-12-06-lane-encrypted-box).
+  local_auth: 3.0.2
 
 dev_dependencies:
   flutter_test:

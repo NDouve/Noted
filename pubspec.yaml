@@ -10,6 +10,7 @@ workspace:
   - packages/noted_canvas
   - packages/boxes/note
   - packages/boxes/ai
+  - packages/boxes/encrypted
   - packages/boxes/drawing
   - packages/boxes/template
   - packages/boxes/attachments
