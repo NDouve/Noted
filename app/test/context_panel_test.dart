@@ -366,6 +366,26 @@ void main() {
       expect(t.widget<Text>(find.byKey(const ValueKey('panel-header-title'))).data, 'AI box');
       await w.close(t);
     });
+    testWidgets('an encrypted box says Encrypted box, not Encrypted box box', (t) async {
+      final w = await ShellWorld.open(t, size: const Size(1400, 800));
+      final c = w.nb.current!;
+      c.insertBox(
+        BoxRecord.create(
+          id: 'e',
+          typeId: 'noted.encrypted',
+          dataVersion: 1,
+          bounds: const Bounds(100, 100, 200, 100),
+          data: RawJson.parse('{}'),
+          snapshotText: '',
+          rev: 'r',
+        ),
+      );
+      c.select('e');
+      await t.pump();
+      expect(t.widget<Text>(find.byKey(const ValueKey('panel-header-title'))).data, 'Encrypted box');
+      await w.close(t);
+    });
+
     testWidgets('a Drawing says Drawing box and has the same Arrange grid', (t) async {
       final w = await ShellWorld.open(t, size: const Size(1400, 800));
       final c = w.nb.current!;
