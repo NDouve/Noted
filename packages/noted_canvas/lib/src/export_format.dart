@@ -17,8 +17,8 @@ import 'attachment_store.dart';
 final class ExportFormat {
   const ExportFormat(this.id, this.label, this.extension);
 
-  /// One of [text], [markdown], [html], [png], [svg], [original] (the ids a
-  /// module may list), or [jpeg] and [pdf] (made by the host from a module's
+  /// One of [text], [markdown], [html], [png], [svg], [csv], [json],
+  /// [original] (the ids a module may list), or [jpeg] and [pdf] (made by the host from a module's
   /// PNG; never passed to a module, and dropped from a module's list).
   final String id;
 
@@ -35,6 +35,13 @@ final class ExportFormat {
   static const ExportFormat png = ExportFormat('png', 'Image (.png)', 'png');
   static const ExportFormat svg = ExportFormat('svg', 'Vector image (.svg)', 'svg');
   static const ExportFormat original = ExportFormat('original', 'Original file', '');
+
+  /// Box API 0.19.
+  static const ExportFormat csv = ExportFormat('csv', 'Spreadsheet (.csv)', 'csv');
+
+  /// Box API 0.19. A module may give its own [extension] with the same id
+  /// (the flow box writes `noted-flow.json`).
+  static const ExportFormat json = ExportFormat('json', 'JSON (.json)', 'json');
 
   /// Host-derived from the PNG (see the class comment).
   static const ExportFormat jpeg = ExportFormat('jpeg', 'Image (.jpg)', 'jpg');

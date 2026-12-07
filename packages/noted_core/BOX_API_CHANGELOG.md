@@ -8,6 +8,10 @@ version.
 
 Versions are listed newest first.
 
+## 0.19 — 2026-12-07
+- `ExportFormat.csv` (`csv`, "Spreadsheet (.csv)") and `ExportFormat.json` (`json`, "JSON (.json)") in noted_canvas: two more ids a module may list. A module may list an `ExportFormat` with one of these ids and its own extension (the flow box lists `json` with `noted-flow.json`); the host names the file with the listed format's extension.
+- Additive, and no module has to use them. Under 0.x `canHost` matches the exact version, so every 0.18 module must be rebuilt for 0.19. `BoxCodec` is unchanged, so the MCP server is unaffected. Decided by the PM under delegated authority (flow box design, run 2; the minor number is the next free one at merge).
+
 ## 0.18 — 2026-11-26
 - Box export (noted_canvas, `export_format.dart`): `ExportFormat(id, label, extension)` with the ids `text`, `markdown`, `html`, `png`, `svg` and `original`; `jpeg` and `pdf` are host-reserved ids (the host derives them from a module's `png` and drops them from a module's list; they are never passed to a module's `export`). `ExportedFile(name, bytes)`. `ExportContext` with `attachments`, `size`, `pixelRatio` and `renderView()` (the host's raster of the box's read-only view, light theme, or null).
 - On `BoxModule`: `exportFormats(D data)` (default none, which turns Export off for the box), `export(D data, ExportFormat format, ExportContext context)` (default null), and the untyped `hostExportFormats` and `hostExport`.
