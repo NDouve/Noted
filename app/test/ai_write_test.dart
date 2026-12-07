@@ -2607,11 +2607,10 @@ void main() {
     // Replay passes until the entries are retired (a landed entry is retired by the pass after the one that published it).
     // A pass skips a page another pass (the folder check, the backoff) holds, so it keeps trying for a while instead
     // of counting passes: on a slow machine that other pass may still be running.
-    //
     // Done only when the replay's pages are idle, no entry is set aside (writing a landed mark renames the `.entry`
     // away for a moment, so a missing `.entry` alone does not mean retired) and no `.entry` is left, seen twice in a
-    // row. At the deadline it fails and says what was still going on, unless [retires] is false (an entry is meant to
-    // stay, held).
+    // row. With [retires] false an entry is meant to stay (held), so only idle is waited for. At the deadline it fails
+    // and says what was still going on.
     Future<void> replayAll(Notebook nb, {bool retires = true}) async {
       final end = DateTime.now().add(const Duration(seconds: 30) * realIoScale);
       List<String> pageIds() => [
@@ -2638,13 +2637,12 @@ void main() {
 
       var quiet = 0;
       while (true) {
-        if (active().isEmpty && entryFiles().isEmpty) {
+        if (active().isEmpty && (!retires || entryFiles().isEmpty)) {
           if (++quiet >= 2) return;
         } else {
           quiet = 0;
         }
         if (!DateTime.now().isBefore(end)) {
-          if (!retires) return;
           final left = [for (final f in entryFiles()) f.uri.pathSegments.last];
           fail('replay did not finish in time: entries $left; ${active().isEmpty ? 'idle' : active()}');
         }
@@ -3513,7 +3511,7 @@ void main() {
       };
       await folderBack(t.nb, t.file, t.bytes);
 
-      await replayAll(t.nb);
+      await replayAll(t.nb, retires: false);
       await until(() => t.nb.heldAiWrites.isNotEmpty, what: 'the hold');
 
       expect(gone, isTrue);
