@@ -3130,6 +3130,58 @@ void main() {
       expect(box.conflicts.single.node!.text, contains('new'));
     });
 
+    // Run 2026-12-07-01, task 1 (Codex R-1): writing the landed mark sets the entry aside, so for a moment no `.entry`
+    // exists while the replay is still running. The helper must not take that for "retired".
+    test('17b. replayAll waits while the landed mark is being written (no .entry exists, the page is busy)', () async {
+      final t = await kept();
+      var restored = false;
+      t.nb.syncHook = (point, path) async {
+        if (point == 'recover-published' && !restored) {
+          restored = true;
+          File(path).writeAsBytesSync(t.bytes);
+        }
+      };
+      final gate = Completer<void>();
+      final reached = Completer<String>();
+      addTearDown(() {
+        debugAfterMoveAside = null;
+        if (!gate.isCompleted) gate.complete();
+      });
+      debugAfterMoveAside = (target) async {
+        if (!target.endsWith('.entry') || reached.isCompleted) return;
+        reached.complete(target);
+        await gate.future;
+      };
+      await folderBack(t.nb, t.file, t.bytes);
+      final entry = await reached.future.timeout(const Duration(seconds: 30 * 4));
+
+      // The producer is blocked inside the mark's replacement.
+      expect(entryFiles(), isEmpty, reason: 'the entry is set aside');
+      expect(
+        recDir().listSync().whereType<File>().where((f) => f.path.endsWith(asideSuffix) || f.path.endsWith(verifiedSuffix)),
+        isNotEmpty,
+        reason: 'its bytes are under the aside name',
+      );
+      expect(t.nb.isBusy(t.a), isTrue);
+      expect(restored, isFalse);
+      expect(entry, endsWith('.entry'));
+      expect(textIn(t.file.readAsBytesSync()), 'new', reason: 'the AI write is already on the page');
+
+      var returned = false;
+      final waiting = replayAll(t.nb).then((_) => returned = true);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(returned, isFalse, reason: 'replayAll took the missing .entry for done while the producer is blocked');
+
+      gate.complete();
+      await waiting;
+      expect(restored, isTrue, reason: 'the recover-published hook ran');
+      expect(entryFiles(), isEmpty, reason: 'the entry is retired');
+      expect(t.nb.heldAiWrites, isEmpty);
+      final box = readPage(t.file.readAsStringSync()).node('ba')! as BoxRecord;
+      expect(box.conflicts, hasLength(1), reason: 'the landed version is kept as a conflict');
+      expect(box.conflicts.single.node!.text, contains('new'));
+    });
+
     test('12. a partial pass or the replay of another page keeps the held state', () async {
       final t = await kept();
       final theirs = utf8.encode(writePage(readPage(utf8.decode(t.bytes)).removeNode('ba')));
