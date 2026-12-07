@@ -620,7 +620,39 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     return FlowWireOp.updateItem(item.id, {field: value});
   }
 
-  void _editDone({required bool commit, required int move}) {
+  // The editor lost focus without a tap or key (a shortcut, another box):
+  // the draft is saved, once, and focus is left where it went.
+  void _editBlur() {
+    if (_editing == null) return;
+    // Not while the tree is being built or torn down; and not when focus
+    // only moved to another cell's editor.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _editing == null) return;
+      if (FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null) return;
+      _editDone(commit: true, move: 0, refocus: false);
+    });
+  }
+
+  @override
+  void deactivate() {
+    // Removed with a draft open (a page switch): save it before the box goes.
+    final cell = _editing;
+    if (cell != null) {
+      _editing = null;
+      try {
+        final op = cellEditOp(_data, cell, _editor.text);
+        if (op != null) {
+          final r = commitFlowOps(context, widget.box, _data, [op]);
+          if (r is FlowOpsApplied) _data = r.data;
+        }
+      } on FlowOpError {
+        // A value the column can't take is dropped with the view.
+      }
+    }
+    super.deactivate();
+  }
+
+  void _editDone({required bool commit, required int move, bool refocus = true}) {
     final cell = _editing;
     if (cell == null) return;
     if (commit) {
@@ -632,7 +664,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       }
     }
     setState(() => _editing = null);
-    _focus.requestFocus();
+    if (refocus) _focus.requestFocus();
     if (move != 0) {
       final next = _nextCell(cell, move);
       if (next != null) {
@@ -1167,6 +1199,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       onEditCell: editable ? _startEdit : null,
       onStatusTap: editable ? (id, g) => _statusMenu(_selected.contains(id) ? _targets : [id], g) : null,
       onEditDone: editable ? _editDone : null,
+      onEditBlur: editable ? _editBlur : null,
       onAddRow: editable ? addRowBelow : null,
     );
     Widget listArea = list;

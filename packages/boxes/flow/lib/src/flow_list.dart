@@ -102,6 +102,7 @@ class FlowList extends StatelessWidget {
     this.onEditCell,
     this.onStatusTap,
     this.onEditDone,
+    this.onEditBlur,
     this.onAddRow,
   });
 
@@ -127,6 +128,9 @@ class FlowList extends StatelessWidget {
   /// The editor closed: [commit] false for Escape; [move] 1 or -1 for Tab and
   /// Shift+Tab, 0 for Enter.
   final void Function({required bool commit, required int move})? onEditDone;
+
+  /// The editor lost focus without a tap or key: the draft is saved.
+  final VoidCallback? onEditBlur;
 
   /// The touch "+" row at the end.
   final VoidCallback? onAddRow;
@@ -226,6 +230,9 @@ class FlowList extends StatelessWidget {
     Widget content;
     if (editing == cell && editor != null) {
       content = Focus(
+        onFocusChange: (has) {
+          if (!has) onEditBlur?.call();
+        },
         onKeyEvent: (node, e) {
           if (e is! KeyDownEvent) return KeyEventResult.ignored;
           if (e.logicalKey == LogicalKeyboardKey.tab) {

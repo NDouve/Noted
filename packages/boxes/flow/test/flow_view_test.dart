@@ -270,6 +270,30 @@ void main() {
       expect(find.byKey(const ValueKey('flow-cell-editor')), findsNothing);
     });
 
+    testWidgets('is committed once when focus moves away without a tap', (t) async {
+      await pump(t);
+      await dbl(t, 'a');
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'Designed');
+      final before = box.commits.length;
+      FocusManager.instance.primaryFocus!.unfocus();
+      await t.pump();
+      await t.pump();
+      expect(itemOf('a').title, 'Designed');
+      expect(box.commits.length, before + 1);
+      expect(find.byKey(const ValueKey('flow-cell-editor')), findsNothing);
+    });
+
+    testWidgets('is committed once when the box is removed', (t) async {
+      await pump(t);
+      await dbl(t, 'a');
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'Designed');
+      final before = box.commits.length;
+      await t.pumpWidget(const MaterialApp(home: SizedBox()));
+      await t.pump();
+      expect(itemOf('a').title, 'Designed');
+      expect(box.commits.length, before + 1);
+    });
+
     testWidgets('Escape still cancels', (t) async {
       await pump(t);
       await dbl(t, 'a');
@@ -278,6 +302,8 @@ void main() {
       await t.pump();
       expect(itemOf('a').title, 'Design');
       expect(box.commits, isEmpty);
+      await t.pumpWidget(const MaterialApp(home: SizedBox()));
+      expect(box.commits, isEmpty, reason: 'the cancelled draft is not saved on removal either');
     });
   });
 }
