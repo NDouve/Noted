@@ -61,6 +61,9 @@ final class StewardBoxCodec extends BoxCodec<StewardBoxData> {
   /// tombstones, closed writes off where they differ) and strips the codes
   /// from copies, as for an AI box's codes (B4).
   @override
+  bool get hasBoxSettings => true;
+
+  @override
   Object? boxSettings(StewardBoxData data) => {
     'v': boxSettingsVersion,
     'access': {

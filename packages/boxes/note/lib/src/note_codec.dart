@@ -94,6 +94,9 @@ final class NoteCodec extends BoxCodec<NoteData> {
 
   /// The box's `settings` (owner and steward settings, 0237), as stored.
   @override
+  bool get hasBoxSettings => true;
+
+  @override
   Object? boxSettings(NoteData data) => settingsOfData(data.document);
 
   @override

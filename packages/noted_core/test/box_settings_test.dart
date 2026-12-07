@@ -33,6 +33,8 @@ class _SettingsCodec extends BoxCodec<Map<String, Object?>> {
   @override
   AiExposure aiExposure(Map<String, Object?> data) => AiText(snapshotText(data));
   @override
+  bool get hasBoxSettings => true;
+  @override
   Object? boxSettings(Map<String, Object?> data) => settingsOfData(data);
   @override
   Map<String, Object?>? withBoxSettings(Map<String, Object?> data, Object? settings) =>

@@ -210,9 +210,8 @@ Object? _decoded(BoxRecord? box, BoxCodec<Object?> codec) {
 // a version not decoded here, or a settings object this build can't read).
 ({Object? value})? _settledSettings(BoxRecord kept, BoxRecord? other, BoxCodec<Object?>? codec) {
   if (codec == null || other == null) return null;
-  // Neither version holds a settings object: nothing to merge, and nothing is
-  // decoded.
-  if (!mayHoldBoxSettings(kept) && !mayHoldBoxSettings(other)) return null;
+  // A type without settings is never decoded for them.
+  if (!codec.hasBoxSettings) return null;
   final k = _decoded(kept, codec), o = _decoded(other, codec);
   if (k == null || o == null) return null;
   final mine = codec.boxSettings(k);
@@ -328,7 +327,7 @@ NotedPage placeBoth(
       .withoutConflicts()
       .withoutLanded()
       .withBounds(at);
-  if (codec != null && mayHoldBoxSettings(added)) {
+  if (codec != null && codec.hasBoxSettings) {
     final d = _decoded(added, codec);
     final settings = d == null ? null : codec.boxSettings(d);
     if (d != null && settings != null) {
@@ -377,7 +376,7 @@ NotedPage acceptMerged(
   // carried (0237).
   var kept = data;
   final otherBox = _otherOf(c, boxId);
-  final hasSettings = mayHoldBoxSettings(box) || (otherBox != null && mayHoldBoxSettings(otherBox));
+  final hasSettings = codec.hasBoxSettings;
   final mine = hasSettings ? _decoded(box, codec) : null;
   final theirs = hasSettings ? _decoded(otherBox, codec) : null;
   if (mine != null && theirs != null) {

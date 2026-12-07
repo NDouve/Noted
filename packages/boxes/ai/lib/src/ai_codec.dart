@@ -111,6 +111,9 @@ final class AiCodec extends BoxCodec<AiBoxData> {
 
   /// The box's `settings` (codes, tombstones, Writer settings), as stored.
   @override
+  bool get hasBoxSettings => true;
+
+  @override
   Object? boxSettings(AiBoxData data) => settingsOfData(data.json);
 
   @override

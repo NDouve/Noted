@@ -47,7 +47,7 @@ final class BoxApiVersion {
 /// frame style; 0.6 added Find on page (`BoxFind`); 0.7 added images and files;
 /// 0.8 added `aspectRatioExtraHeight`; 0.9 added AI writes (`AiWrite`,
 /// `BoxCodec.aiOwner` and `BoxCodec.aiWrite`); 0.10 added
-/// `AiWriteMode.replaceAiText`; 0.11 added `CanvasTool.stylusRole`; 0.12 added `VerifyingAttachmentStore`; 0.13 added `PageFolderAttachmentStore`; 0.14 added `BoxCodec.folderFiles`; 0.15 added `BoxModule.linkAt`; 0.17 added `DownloadingAttachmentStore`; 0.18 added box export (`ExportFormat`, `BoxModule.exportFormats` and `export`, `BoxContext.offscreen`); 0.19 added box settings (`BoxCodec.boxSettings` and `withBoxSettings`) and steward writes (`StewardWrite`, `BoxCodec.stewardWrite`). See `BOX_API_CHANGELOG.md` in this package.
+/// `AiWriteMode.replaceAiText`; 0.11 added `CanvasTool.stylusRole`; 0.12 added `VerifyingAttachmentStore`; 0.13 added `PageFolderAttachmentStore`; 0.14 added `BoxCodec.folderFiles`; 0.15 added `BoxModule.linkAt`; 0.17 added `DownloadingAttachmentStore`; 0.18 added box export (`ExportFormat`, `BoxModule.exportFormats` and `export`, `BoxContext.offscreen`); 0.19 added box settings (`BoxCodec.boxSettings`, `withBoxSettings` and `hasBoxSettings`) and steward writes (`StewardWrite`, `BoxCodec.stewardWrite`). See `BOX_API_CHANGELOG.md` in this package.
 const BoxApiVersion boxApiVersion = BoxApiVersion(0, 19);
 
 /// How a box's size relates to its content.
@@ -189,6 +189,12 @@ abstract class BoxCodec<D> {
   /// The value is passed on as stored: the host gates on its `v`
   /// (`isKnownBoxSettings`) before reading anything inside it.
   Object? boxSettings(D data) => null;
+
+  /// Whether this type keeps settings at all ([boxSettings] can be non-null).
+  /// The host asks it before decoding a box only to merge, strip or graft its
+  /// settings, so a type without settings is never decoded for that. Default
+  /// false.
+  bool get hasBoxSettings => false;
 
   /// [data] with [settings] as its `settings` object (null removes it), every
   /// other part kept; or null if this type has no settings (the default).

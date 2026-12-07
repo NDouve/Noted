@@ -2,7 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import '../ai/box_settings.dart' show mayHoldBoxSettings;
 import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
 import '../json/raw_json.dart';
@@ -399,7 +398,7 @@ final class CodecBoxSettingsGraft implements BoxSettingsGraft {
   @override
   bool onlySettingsDiffer(BoxRecord before, BoxRecord after) {
     if (before.typeId != after.typeId || _rest(before) != _rest(after)) return false;
-    if (!mayHoldBoxSettings(before) && !mayHoldBoxSettings(after)) return false;
+    if (codecs.codecFor(before.typeId)?.hasBoxSettings != true) return false;
     final a = _live(before), b = _live(after);
     if (a == null || b == null) return false;
     final c = a.codec;
@@ -411,8 +410,8 @@ final class CodecBoxSettingsGraft implements BoxSettingsGraft {
   @override
   BoxRecord? graft(BoxRecord restored, BoxRecord current) {
     if (restored.typeId != current.typeId) return null;
-    // Neither holds settings: nothing to graft, nothing decoded.
-    if (!mayHoldBoxSettings(restored) && !mayHoldBoxSettings(current)) return null;
+    // A type without settings: nothing to graft, nothing decoded.
+    if (codecs.codecFor(restored.typeId)?.hasBoxSettings != true) return null;
     final r = _live(restored), c = _live(current);
     if (r == null || c == null) return null;
     final now = c.codec.boxSettings(c.data);
