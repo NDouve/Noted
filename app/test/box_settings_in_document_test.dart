@@ -328,7 +328,7 @@ void main() {
     // Where both start from a box without settings, the page merge keeps the one-sided
     // scalar changes instead (reported: the concurrent case differs from the sequential).
     if (!scalars) return;
-    expect(s.access!.writerPermission, AiWriterPermission.append, reason: "the restrictive value where they differ");
+    expect(s.access!.writerPermission, AiWriterPermission.append, reason: 'the restrictive value where they differ');
     expect(s.access!.closedWritesSwitch, isFalse);
   }
 
@@ -386,8 +386,8 @@ void main() {
       final onA = a.nb.aiOpenBoxSettings('aibox')!.settings;
       final onB = b.nb.aiOpenBoxSettings('aibox')!.settings;
       expect(BoxSettings.read(onA)!.json, BoxSettings.read(onB)!.json);
-      expectUnion(onA, sharedId, scalars: order != "concurrent");
-      expectUnion(a.settings(id), sharedId, scalars: order != "concurrent");
+      expectUnion(onA, sharedId, scalars: order != 'concurrent');
+      expectUnion(a.settings(id), sharedId, scalars: order != 'concurrent');
       // A fresh notebook with no local entries reads the same.
       final c = _Machine(await Directory('${root.path}/${order.replaceAll(' ', '_')}_c').create(), a.pages);
       machines.add(c);
