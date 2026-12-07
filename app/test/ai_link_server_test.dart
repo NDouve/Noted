@@ -615,9 +615,9 @@ class _Conn {
 /// (after [gate], when given) and records what the client sends in [received].
 void serveSquatter(ServerSocket squat, List<String> collected, List<String> received, {Future<void>? gate}) {
   squat.listen((c) async {
-    if (gate != null) await gate;
     // A client that already aborted makes the write fail; the squatter ignores that.
     unawaited(c.done.catchError((Object _) {}));
+    if (gate != null) await gate;
     // Replays every line it collected, as soon as anyone connects.
     try {
       for (final l in collected) {
@@ -625,7 +625,7 @@ void serveSquatter(ServerSocket squat, List<String> collected, List<String> rece
       }
       await c.flush();
     } on SocketException {
-      return;
+      // Still reads what the client sent before it went.
     }
     c.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).listen(
       received.add,
