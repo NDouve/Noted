@@ -126,13 +126,14 @@ class TimelinePainter extends CustomPainter {
     required this.today,
     required this.weekStart,
     required this.zoom,
-    this.selected = const {},
+    Set<String> selected = const {},
     this.matches = const {},
     this.preview,
     this.linkFrom,
     this.linkTo,
     this.showHandles = false,
-  }) : violated = flowViolatedLinks(data);
+  }) : selected = Set.unmodifiable(selected),
+       violated = flowViolatedLinks(data);
 
   final TimelineLayout layout;
   final FlowData data;
@@ -143,6 +144,8 @@ class TimelinePainter extends CustomPainter {
   /// 1 (Monday) to 7 (Sunday).
   final int weekStart;
   final FlowZoom zoom;
+  /// A snapshot: the view mutates its own set in place, so a painter that
+  /// kept it could not see a selection-only change in `shouldRepaint`.
   final Set<String> selected;
 
   /// Items whose snapshot lines match Find on page.
