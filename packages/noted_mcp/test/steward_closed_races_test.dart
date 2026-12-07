@@ -169,6 +169,8 @@ void main() {
 
   group('Noted starting during a hold', () {
     test('the app waits for the lock until the write has landed: one write, and the file is what the app then sees', () async {
+      // The lock helper compiled and tried once, so each try below is quick.
+      await (await RunningLock.hold(data)).release();
       Future<RunningLock>? starting;
       bool? appGotLockDuringHold;
       final toolbox = NotedToolbox(
@@ -192,7 +194,7 @@ void main() {
           }();
           var got = false;
           unawaited(starting!.then((_) => got = true));
-          await Future<void>.delayed(const Duration(milliseconds: 1500));
+          await Future<void>.delayed(const Duration(milliseconds: 3000));
           appGotLockDuringHold = got;
         },
       );
