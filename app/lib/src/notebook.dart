@@ -12830,7 +12830,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       try {
         page = await _loadPage(_storeOf(loc), pageId);
       } on Object {
-        return null;
+        return AiLinkCode.busy; // can't tell: not a no-objection
       }
     }
     DocCodeHit? hit;
