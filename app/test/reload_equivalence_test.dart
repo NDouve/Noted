@@ -460,7 +460,7 @@ Future<T> _busyRetry<T>(Future<T> Function() op) async {
 /// The sleep blocks this isolate, so it covers only holders outside it (a real
 /// sync client); a read by the notebook itself cannot finish meanwhile.
 T _busySync<T>(T Function() op) {
-  final end = DateTime.now().add(const Duration(seconds: 10));
+  final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
   while (true) {
     try {
       return op();
@@ -1749,7 +1749,7 @@ class _Run {
     // A merged copy stays in recovery until its re-check (run 2026-11-16-01),
     // which the notebook times with `copyRetireAfter` (an hour here, so no
     // timer fires in a run): the re-check runs now, as it would later.
-    await nb.recheckConsumedCopiesForTest();
+    await _recheckConsumed();
   }
 
   /// How many standalone pages (default folder, second folder) the model has
@@ -2255,7 +2255,7 @@ class _Run {
   /// step opens again, and no clock runs here. The re-checks are run first, as
   /// `_settle` does, for the pages that have been left; only the open page's is excused.
   Future<void> _untilNoEntries(Object what) async {
-    await nb.recheckConsumedCopiesForTest();
+    await _recheckConsumed();
     final rec = nb.recoveryStoreForTest!;
     await _until(
       () => rec.indexEntries.every((e) => e.pageId == nb.currentId && nb.consumedCopiesForTest.containsKey(e.gen)),
@@ -2263,10 +2263,47 @@ class _Run {
     );
   }
 
+  /// Runs the re-checks of the merged conflict copies ([nb.recheckConsumedCopiesForTest])
+  /// once no page that has one is busy. That seam skips a busy page without a
+  /// word, and a page is busy while a background replay pass holds it (a pass
+  /// some earlier step's check spawned and nothing awaited): the pass does not
+  /// decide the copy's mark, so the re-check never ran, and the step went on
+  /// as if it had (run 2026-12-06-02, seed 35 `conflict:revertedSameRev`: the
+  /// put-back box never recorded the copy's version).
+  ///
+  /// Waiting before the call is not enough: the wait resumes in a later
+  /// microtask, and the seam awaits one replay per mark, so another mark's page
+  /// can become busy meanwhile and be skipped. So the call is repeated, after a
+  /// new wait, while a page of a mark is busy when it returns (a page that was
+  /// skipped and freed again within the call is not seen; no accessor shows a
+  /// mark left undecided). [rechecksWaited] counts the calls that had to wait.
+  Future<void> _recheckConsumed() async {
+    bool held() {
+      final rec = nb.recoveryStoreForTest;
+      if (rec == null) return false;
+      for (final e in rec.indexEntries) {
+        if (nb.consumedCopiesForTest.containsKey(e.gen) && nb.isBusy(e.pageId)) return true;
+      }
+      return false;
+    }
+
+    String busyPages() => '${[for (final e in nb.recoveryStoreForTest?.indexEntries ?? const <RecoveryEntry>[]) if (nb.consumedCopiesForTest.containsKey(e.gen) && nb.isBusy(e.pageId)) _short(e.pageId)]}; in flight: ${nb.inFlightForTest ?? 'nothing'}';
+    for (var round = 0; round < 5; round++) {
+      if (held()) rechecksWaited++;
+      await _until(() => !held(), () => 'the pages of merged copies to be free for their re-check (busy: ${busyPages()})');
+      await nb.recheckConsumedCopiesForTest();
+      if (!held()) return;
+    }
+    fail('seed $seed: a page of a merged copy was still busy after 5 re-checks (busy: ${busyPages()})');
+  }
+
+  /// How many [_recheckConsumed] rounds found a page of a merged copy busy and waited.
+  int rechecksWaited = 0;
+
   /// Waits until [done]; [what] is the text of what it waits for, or a function
   /// that makes it when the wait fails (to say what the state was then).
   Future<void> _until(bool Function() done, Object what) async {
-    final end = DateTime.now().add(const Duration(seconds: 10));
+    final end = DateTime.now().add(const Duration(seconds: 10) * realIoScale);
     while (!done()) {
       if (DateTime.now().isAfter(end)) {
         final left = nb.recoveryStoreForTest?.indexEntries.map((e) => '${_short(e.pageId)}@${_xName(e.folder)}').toList();
@@ -2957,7 +2994,7 @@ class _Run {
     String path,
     NotedPage disk,
     BoxRecord z,
-    {required bool restart, bool sameRev = false}
+    {required bool restart, bool sameRev = false, void Function()? beforeRecheck}
   ) async {
     // [sameRev]: what is put back holds [z] at its rev with other content (a sync
     // client, or another JSON Canvas editor, changed it), built from raw fields:
@@ -2981,7 +3018,8 @@ class _Run {
       await _opRestart();
       _kind = kind;
     } else {
-      await nb.recheckConsumedCopiesForTest();
+      beforeRecheck?.call();
+      await _recheckConsumed();
       expect(_disk(id).node(z.id), isNotNull, reason: 'the re-check merged the kept copy again');
     }
     if (back != null) {
@@ -8054,6 +8092,48 @@ void main() {
   });
 
   group('probes of the faults on their own', () {
+    // Run 2026-12-06-02, the flake of seed 35 (`conflict:revertedSameRev`, once
+    // in about 20 runs): a background replay pass holds the page when the
+    // step's re-check runs, and `recheckConsumedCopiesForTest` skips a busy
+    // page, so the put-back box never recorded the copy's version. The page is
+    // held here at that point, and freed once the re-check is seen waiting.
+    test('conflict:revertedSameRev with the page busy at the re-check: the re-check waits', () async {
+      final run = _Run(916);
+      try {
+        await run.start();
+        final id = run.model.keys.first;
+        final other = run.model.keys.firstWhere((i) => i != id);
+        final m = run.model[id]!;
+        run._kind = 'conflict:revertedSameRev';
+        run.trace.add('conflict:revertedSameRev on ${run._short(id)} in ${m.loc}');
+        await run.nb.open(other);
+        final disk = run._disk(id);
+        final z = run._newBox(run._text('copy'));
+        final path = '${run.dirs[m.loc]!.path}${run.sep}$id-DESKTOP-1.canvas';
+        File(path).writeAsStringSync(writePage(disk.insertNode(z)));
+        m.boxes[z.id] = _val(z);
+        // The page is freed by the harness's own wait: once the re-check has
+        // counted itself waiting (no clock decides the order). Without the wait
+        // it never does, the poll gives up, and the conflict is not recorded.
+        await run._copyReverted(id, path, disk, z, restart: false, sameRev: true, beforeRecheck: () {
+          run.nb.setBusyForTest(id, true);
+          unawaited(() async {
+            final end = DateTime.now().add(const Duration(seconds: 5) * realIoScale);
+            while (run.rechecksWaited == 0 && DateTime.now().isBefore(end)) {
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+            }
+            run.nb.setBusyForTest(id, false);
+          }());
+        });
+        expect(run.rechecksWaited, greaterThan(0), reason: 'the re-check found the page busy and waited');
+        expect((run._disk(id).node(z.id)! as BoxRecord).isConflicted, isTrue, reason: 'the copy\'s version is recorded before any settling');
+        await run._settle();
+        await run.verify('after the step');
+      } finally {
+        await run.stop();
+      }
+    });
+
     // The CI flake of run 2026-11-09-02: the save on leaving is held past
     // leaveSaveLimit, so it is left running, and the quit must come after it.
     test('reopen:entryThenFailIo with the save on leaving left running: nothing is lost', () async {
