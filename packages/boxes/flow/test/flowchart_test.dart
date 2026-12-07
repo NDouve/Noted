@@ -178,6 +178,8 @@ void main() {
       final added = box.data.items.firstWhere((i) => i.title == 'Ship');
       expect(added.pos, isNotNull);
       expect(state(t).flowchart.nodes[added.id]!.contains(empty), isTrue);
+      // The double-tap recognizer's countdown (kDoubleTapMinTime) runs out.
+      await t.pump(const Duration(milliseconds: 500));
     });
 
     testWidgets('quick status from the badge, and Delete removes the selection', (t) async {

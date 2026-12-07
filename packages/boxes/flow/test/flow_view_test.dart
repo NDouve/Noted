@@ -196,6 +196,9 @@ void main() {
       await pump(t);
       expect(find.text('3 items:'), findsOneWidget);
       expect(find.text('2 not started'), findsOneWidget);
+      // The counts scroll beside the view switch: bring the chip into view.
+      await t.ensureVisible(find.byKey(const ValueKey('flow-count-doing')));
+      await t.pump();
       await t.tap(find.byKey(const ValueKey('flow-count-doing')));
       await t.pump();
       expect(state(t).layout.rows.where((r) => !r.isLane).map((r) => r.item!.id), ['a']);
