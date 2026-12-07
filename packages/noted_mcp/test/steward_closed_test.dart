@@ -175,6 +175,42 @@ void main() {
     expect(readLog(data).map((e) => e.op), containsAll(['steward_create_box', 'steward_edit_box']));
   });
 
+  test('a settlement that removed steward.text: a closed append adopts nothing and a later replace is refused, the user\'s text kept (R-1)', () async {
+    install();
+    approve();
+    final boxId = json(await call('create_box', {'page_id': Ids.binderPriv, 'content': '# Plan'}))['box']! as String;
+    // Conflict settlement removed the hash; the user typed in the kept note.
+    final page = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+    final box = page.node(boxId)! as BoxRecord;
+    final d = (box.data!.decode()! as Map).cast<String, Object?>();
+    final settings = boxSettingsWith(settingsOfData(d), (s) {
+      final st = Map<String, Object?>.from(s['steward']! as Map)..remove('text');
+      s['steward'] = st;
+    });
+    final doc = Map<String, Object?>.from(d['document']! as Map);
+    doc['children'] = [
+      ...(doc['children']! as List),
+      {
+        'type': 'paragraph',
+        'data': {
+          'delta': [
+            {'insert': 'typed by the user'},
+          ],
+        },
+      },
+    ];
+    final edited = dataWithSettings({...d, 'document': doc}, settings);
+    File(pagePath(Ids.binderPriv)).writeAsStringSync(
+      writePage(page.replaceNode(box.withContent(data: RawJson.encode(edited), dataVersion: 1, snapshotText: box.snapshotText, newRev: 'r-settled'))),
+    );
+    expect((await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'content': 'more', 'mode': 'append'})).isError, isFalse);
+    final before = File(pagePath(Ids.binderPriv)).readAsStringSync();
+    final replaced = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'content': 'New', 'mode': 'replace'});
+    expect(replaced.isError, isTrue);
+    expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before);
+    expect(before, contains('typed by the user'));
+  });
+
   test('edit_box can\'t replace or append to a box it doesn\'t own (B9), nor reach a Guarded page', () async {
     install();
     approve();

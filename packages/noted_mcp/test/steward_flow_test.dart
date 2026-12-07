@@ -259,6 +259,31 @@ void main() {
     expect((await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'ops': [tick]})).isError, isFalse, reason: 'write was confirmed');
   });
 
+  test('an owned box lowered to Read here and raised on another computer is pending_approval, not implied by ownership (R-3)', () async {
+    install();
+    approve();
+    final id = await created();
+    final page = pageOf(Ids.binderPriv);
+    final box = page.node(id)! as BoxRecord;
+    final d = FlowData.fromJson(box.data!.decode());
+    // Lowered here (confirmed Read), then raised elsewhere: the box now stores Organize.
+    final lowered = boxSettingsWithStewardLevel(d.top['settings'], _id, StewardLevel.read);
+    final raised = d.withTop({'settings': boxSettingsWithStewardLevel(lowered, _id, StewardLevel.organize)});
+    File(pagePath(Ids.binderPriv)).writeAsStringSync(
+      writePage(page.replaceNode(box.withContent(data: RawJson.encode(raised.toJson()), dataVersion: 1, snapshotText: flowSnapshot(raised), newRev: 'rr'))),
+    );
+    approve(levels: [(Ids.binderPriv, id, 'read')]);
+    final before = text(Ids.binderPriv);
+    final out = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'ops': [reparent]});
+    expect(out.isError, isTrue);
+    expect(out.text, isNot(contains('needs Organize')), reason: 'the box allows it; it is not confirmed here');
+    expect(text(Ids.binderPriv), before, reason: 'a refusal changes no byte');
+    final info = json(await call('steward_info', {}))['boxes']! as List;
+    expect(info, contains(equals({'page': Ids.binderPriv, 'box': id, 'type': 'flow', 'level': 'organize', 'owned': true, 'confirmed': false})));
+    approve(levels: [(Ids.binderPriv, id, 'organize')]);
+    expect((await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'ops': [reparent]})).isError, isFalse, reason: 'confirmed here');
+  });
+
   test('a level lowered while the write waits to publish is refused', () async {
     install();
     final id = usersBox('write');

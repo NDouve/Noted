@@ -753,7 +753,8 @@ BoxSettingsMerge mergeBoxSettings(Object? base, Object? mine, Object? theirs) {
     out['access'] = _mergeAccess(_map(b['access']), _map(m['access']), _map(t['access']));
   }
   if (m['steward'] is Map || t['steward'] is Map || b['steward'] is Map) {
-    final st = _mergeSteward(_map(b['steward']), _map(m['steward']), _map(t['steward']));
+    final owners = (b: _ownerCodeOf(b['owner']), m: _ownerCodeOf(m['owner']), t: _ownerCodeOf(t['owner']), merged: _ownerCodeOf(out['owner']));
+    final st = _mergeSteward(_map(b['steward']), _map(m['steward']), _map(t['steward']), owners);
     if (st.isNotEmpty) out['steward'] = st;
   }
   _others(out, b, m, t, const {'v', 'owner', 'access', 'steward'});
@@ -797,30 +798,53 @@ Map<String, Object?> _mergeAccess(Map<String, Object?> b, Map<String, Object?> m
   return out;
 }
 
-Map<String, Object?> _mergeSteward(Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t) {
+// The owner code of a settings `owner` value (see [BoxSettings.ownerCode]).
+String? _ownerCodeOf(Object? owner) {
+  if (owner is! Map || owner['kind'] != 'steward') return null;
+  final c = owner['code'];
+  return c is String ? c : null;
+}
+
+// The owner codes of the base, the two sides and the merged result.
+typedef _Owners = ({String? b, String? m, String? t, String? merged});
+
+Map<String, Object?> _mergeSteward(Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t, _Owners owners) {
   final out = <String, Object?>{};
-  _mergeLevels(out, b, m, t, true);
+  _mergeLevels(out, b, m, t, true, owners);
   _put(out, 'text', _three(_get(b, 'text'), _get(m, 'text'), _get(t, 'text'), (_, _) => _absent));
   _others(out, b, m, t, const {'autoCommit', 'access', 'text'});
   return out;
 }
 
-// The level a steward-settings object stores for [code]: its `access` entry,
-// else write when the legacy `autoCommit` names it; else absent (read, or the
-// owner's organize, which `owner` decides).
-Object? _storedLevel(Map<String, Object?> st, String code) {
+// What one version of a box gives the steward of [code] (the same rule as
+// [BoxSettings.stewardLevel]): its `access` entry; else organize when [owner]
+// is [code]; else write when the legacy `autoCommit` names it; else read.
+StewardLevel _effectiveLevel(Map<String, Object?> st, String code, String? owner) {
   final access = _map(st['access']);
-  if (access.containsKey(code)) return access[code];
-  return _strings(st['autoCommit']).contains(code) ? StewardLevel.write.wire : _absent;
+  if (access.containsKey(code)) return StewardLevel.fromWire(access[code]) ?? StewardLevel.read;
+  if (owner == code) return StewardLevel.organize;
+  return _strings(st['autoCommit']).contains(code) ? StewardLevel.write : StewardLevel.read;
 }
 
-// Merges the level of every code over both representations (0244): the
-// effective levels are compared, so a legacy `autoCommit` entry and an
-// `access` entry are one setting. The side that changed it wins; both changed
-// it: the more restrictive. [threeWay] false has no base (a differing level is
-// the more restrictive). The result is written as `access`, except a write
-// that neither side stores in `access`, which stays in `autoCommit`.
-void _mergeLevels(Map<String, Object?> out, Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t, bool threeWay) {
+StewardLevel _lowerLevel(StewardLevel x, StewardLevel y) => x.index <= y.index ? x : y;
+
+// Merges the level of every code on each version's effective level, with that
+// version's own ownership fallback (0244): a legacy `autoCommit` entry, an
+// `access` entry and the owner's implied organize are one setting. The side
+// that changed it wins; both changed it: the more restrictive. [threeWay]
+// false has no base (a differing level is the more restrictive). The result
+// stores only what the merged owner doesn't imply: an `access` entry when the
+// merged owner would otherwise imply more (a restriction survives a kept
+// owner), or any level above read; a write that neither side stores in
+// `access` stays in `autoCommit`.
+void _mergeLevels(
+  Map<String, Object?> out,
+  Map<String, Object?> b,
+  Map<String, Object?> m,
+  Map<String, Object?> t,
+  bool threeWay,
+  _Owners owners,
+) {
   final codes = <String>{
     ..._strings(b['autoCommit']),
     ..._strings(m['autoCommit']),
@@ -828,32 +852,37 @@ void _mergeLevels(Map<String, Object?> out, Map<String, Object?> b, Map<String, 
     ..._map(b['access']).keys,
     ..._map(m['access']).keys,
     ..._map(t['access']).keys,
+    ?owners.b,
+    ?owners.m,
+    ?owners.t,
   }.toList()..sort();
   final auto = <String>[];
   final access = <String, Object?>{};
   for (final k in codes) {
-    final lb = _storedLevel(b, k), lm = _storedLevel(m, k), lt = _storedLevel(t, k);
-    final r = threeWay ? _three(lb, lm, lt, _restrictiveLevel) : (_eq(lm, lt) ? lm : _restrictiveLevel(lm, lt));
-    if (identical(r, _absent)) continue;
-    final legacy = r == StewardLevel.write.wire && !_map(m['access']).containsKey(k) && !_map(t['access']).containsKey(k);
-    if (legacy) {
-      auto.add(k);
+    final lb = _effectiveLevel(b, k, owners.b), lm = _effectiveLevel(m, k, owners.m), lt = _effectiveLevel(t, k, owners.t);
+    final StewardLevel r;
+    if (lm == lt) {
+      r = lm;
+    } else if (threeWay && lb == lm) {
+      r = lt;
+    } else if (threeWay && lb == lt) {
+      r = lm;
     } else {
-      access[k] = r;
+      r = _lowerLevel(lm, lt);
+    }
+    final stored = _map(m['access']).containsKey(k) || _map(t['access']).containsKey(k);
+    if (owners.merged == k) {
+      // The owner implies organize: anything lower is stored, and an organize
+      // only if a side stored it.
+      if (r != StewardLevel.organize || stored) access[k] = r.wire;
+    } else if (r == StewardLevel.write && !stored) {
+      auto.add(k);
+    } else if (r != StewardLevel.read) {
+      access[k] = r.wire;
     }
   }
   if (auto.isNotEmpty) out['autoCommit'] = auto;
   if (access.isNotEmpty) out['access'] = access;
-}
-
-// The rank of a stored steward level; absent or unknown is read.
-int _levelRank(Object? v) => identical(v, _absent) ? 0 : (StewardLevel.fromWire(v)?.index ?? 0);
-
-// The more restrictive of two stored steward levels (absent wins a tie).
-Object? _restrictiveLevel(Object? x, Object? y) {
-  final rx = _levelRank(x), ry = _levelRank(y);
-  if (rx != ry) return rx < ry ? x : y;
-  return identical(x, _absent) || identical(y, _absent) ? _absent : x;
 }
 
 /// Merges the settings of the two versions of a conflicted box when the user
@@ -908,7 +937,7 @@ BoxSettingsMerge mergeBoxSettingsTwoWay(Object? mine, Object? theirs) {
   if (m['steward'] is Map || t['steward'] is Map) {
     final ms = _map(m['steward']), ts = _map(t['steward']);
     final s = <String, Object?>{};
-    _mergeLevels(s, const {}, ms, ts, false);
+    _mergeLevels(s, const {}, ms, ts, false, (b: null, m: _ownerCodeOf(m['owner']), t: _ownerCodeOf(t['owner']), merged: _ownerCodeOf(out['owner'])));
     _put(s, 'text', pick(_get(ms, 'text'), _get(ts, 'text'), (_, _) => _absent));
     for (final k in {...ms.keys, ...ts.keys}) {
       if (k == 'autoCommit' || k == 'access' || k == 'text') continue;

@@ -158,13 +158,15 @@ Map<String, Object?> applyStewardNoteWrite(Map<String, Object?> data, StewardWri
   final settings = settingsOfData(data);
   if (BoxSettings.read(settings)?.ownerCode == code) {
     // The text stays the steward's own only if nobody edited it since its last
-    // write: refresh the mark when the document before this write was the one
-    // the code last wrote (or the box is new). Otherwise an append would make a
-    // user's edit look like the steward's, and a later replace would erase it.
+    // write: refresh the mark only when the document before this write was the
+    // one the code last wrote. A missing mark is untrusted (a settlement
+    // removes it; a new box has it set at creation), as is a different one:
+    // otherwise an append would make a user's edit look like the steward's, and
+    // a later replace would erase it.
     final raw = settings is Map ? settings['steward'] : null;
     final last = raw is Map ? raw['text'] : null;
     final before = doc is Map ? stewardDocumentHash(root) : null;
-    if (last != null && last != before) return next;
+    if (last == null || last != before) return next;
     return dataWithSettings(
       next,
       boxSettingsWith(settings, (s) {
@@ -178,19 +180,20 @@ Map<String, Object?> applyStewardNoteWrite(Map<String, Object?> data, StewardWri
 }
 
 /// The data of a note box the steward of [code] creates with [content]: its
-/// document, owned by [code] at Organize, with `steward.text` set.
+/// document, owned by [code] (so Organize for it, with no stored level: a
+/// stored level means the user set one), with `steward.text` set to the hash
+/// of the empty document the write starts from.
 Map<String, Object?> stewardNewNoteData(String content, {required String code}) {
+  final empty = <String, Object?>{
+    'type': 'page',
+    'children': <Object?>[],
+  };
   final base = <String, Object?>{
-    'document': {
-      'type': 'page',
-      'children': <Object?>[],
-    },
+    'document': empty,
     boxSettingsKey: {
       'v': boxSettingsVersion,
       'owner': {'kind': 'steward', 'code': code},
-      'steward': {
-        'access': {code: StewardLevel.organize.wire},
-      },
+      'steward': {'text': stewardDocumentHash(empty)},
     },
   };
   return applyStewardNoteWrite(base, StewardWrite(content: content, mode: StewardWriteMode.replace, code: code));

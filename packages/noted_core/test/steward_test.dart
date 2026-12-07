@@ -218,6 +218,28 @@ void main() {
       expect(stewardEditRefusal(appended, _a, StewardWriteMode.replace, confirmedHere: StewardLevel.read), isNotNull);
     });
 
+    test('a settlement that removed steward.text leaves the box untrusted: an append adopts nothing, a replace is refused, the user text stays (R-1)', () {
+      final d = stewardNewNoteData('one', code: _a);
+      expect(BoxSettings.read(settingsOfData(d))!.stewardText, isNotNull, reason: 'creation sets the hash explicitly');
+      // Two versions whose steward.text differ settle to a box without it.
+      final other = boxSettingsWith(settingsOfData(d), (s) {
+        s['steward'] = {...(s['steward']! as Map).cast<String, Object?>(), 'text': 'f' * 64};
+      });
+      final merged = mergeBoxSettingsTwoWay(settingsOfData(d), other).value;
+      final settled = dataWithSettings(d, merged);
+      expect(BoxSettings.read(settingsOfData(settled))!.ownerCode, _a);
+      expect(BoxSettings.read(settingsOfData(settled))!.stewardText, isNull);
+      // The user edits the retained note, then the steward appends.
+      final doc = Map<String, Object?>.from(settled['document']! as Map);
+      doc['children'] = [...(doc['children']! as List), _para('typed by the user')];
+      final edited = {...settled, 'document': doc};
+      final appended = applyStewardNoteWrite(edited, const StewardWrite(content: 'two', mode: StewardWriteMode.append, code: _a));
+      expect(BoxSettings.read(settingsOfData(appended))!.stewardText, isNull, reason: 'the whole document is not the steward\'s write');
+      expect(stewardEditRefusal(appended, _a, StewardWriteMode.replace, confirmedHere: StewardLevel.read), isNotNull);
+      expect('${appended['document']}', contains('typed by the user'));
+      expect(stewardEditRefusal(appended, _a, StewardWriteMode.append, confirmedHere: StewardLevel.read), isNull);
+    });
+
     test('the note codec takes the same write', () {
       final codec = _NoteLike();
       expect(codec.stewardWrite(const {}, const StewardWrite(content: 'x', mode: StewardWriteMode.append, code: _a)), isNull);

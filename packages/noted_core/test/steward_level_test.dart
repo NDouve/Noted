@@ -139,6 +139,71 @@ void main() {
       expect(BoxSettings.read(mergeBoxSettingsTwoWay(base, organize).value)!.stewardLevel(_a), StewardLevel.write);
     });
 
+    test('an owner\'s implicit Organize against an explicit Read settles to Read, in every merge (R-2)', () {
+      Map<String, Object?> owned([String? level, String? text]) => {
+        'v': 1,
+        'owner': {'kind': 'steward', 'code': _a},
+        'steward': {
+          'access': ?(level == null ? null : {_a: level}),
+          'text': ?text,
+        },
+      };
+      final implicit = owned(null, 'h1');
+      final read = owned('read', 'h2');
+      for (final (m, t) in [(implicit, read), (read, implicit)]) {
+        final two = BoxSettings.read(mergeBoxSettingsTwoWay(m, t).value)!;
+        expect(two.ownerCode, _a);
+        expect(two.stewardLevel(_a), StewardLevel.read, reason: 'two-way');
+        final three = BoxSettings.read(mergeBoxSettings(owned(null, 'h0'), m, t).value)!;
+        expect(three.stewardLevel(_a), StewardLevel.read, reason: 'three-way');
+      }
+      // Write explicit against implicit Organize: Write, kept explicit.
+      final write = BoxSettings.read(mergeBoxSettingsTwoWay(owned('write'), owned()).value)!;
+      expect(write.stewardLevel(_a), StewardLevel.write);
+      // Both implicit: still implicit Organize, nothing stored.
+      final same = BoxSettings.read(mergeBoxSettings(owned(null, 'a'), owned(null, 'b'), owned(null, 'c')).value)!;
+      expect(same.stewardLevel(_a), StewardLevel.organize);
+      expect(same.stewardAccess, isEmpty);
+    });
+
+    test('a box one side owns and the other doesn\'t keeps the owner\'s explicit restriction when the owner stays (R-2)', () {
+      final base = {
+        'v': 1,
+        'owner': {'kind': 'steward', 'code': _a},
+      };
+      final lowered = {
+        'v': 1,
+        'owner': {'kind': 'steward', 'code': _a},
+        'steward': {'access': {_a: 'read'}},
+      };
+      final changed = {...base, 'other': 1};
+      final s = BoxSettings.read(mergeBoxSettings(base, lowered, changed).value)!;
+      expect(s.ownerCode, _a);
+      expect(s.stewardLevel(_a), StewardLevel.read);
+    });
+
+    test('two-way: an owner\'s implicit Organize against an explicit Write is Write (review a)', () {
+      final owned = {'v': 1, 'owner': {'kind': 'steward', 'code': _a}};
+      final write = {...owned, 'steward': {'access': {_a: 'write'}}};
+      for (final (m, t) in [(owned, write), (write, owned)]) {
+        expect(BoxSettings.read(mergeBoxSettingsTwoWay(m, t).value)!.stewardLevel(_a), StewardLevel.write);
+      }
+    });
+
+    test('levels of equal rank (read against an unknown string, two unknown strings) merge to the same bytes on both sides (review b)', () {
+      for (final (x, y) in [('read', 'zzz'), ('aaa', 'zzz'), ('zzz', 'aaa'), ('read', 'bogus')]) {
+        final a = {'v': 1, 'steward': {'access': {_a: x}}};
+        final b = {'v': 1, 'steward': {'access': {_a: y}}};
+        expect(RawJson.encode(mergeBoxSettingsTwoWay(a, b).value).text, RawJson.encode(mergeBoxSettingsTwoWay(b, a).value).text, reason: '$x $y two-way');
+        final base = {'v': 1, 'steward': {'access': {_a: 'organize'}}};
+        expect(
+          RawJson.encode(mergeBoxSettings(base, a, b).value).text,
+          RawJson.encode(mergeBoxSettings(base, b, a).value).text,
+          reason: '$x $y three-way',
+        );
+      }
+    });
+
     test('two-way: the lower level of each code', () {
       final s = BoxSettings.read(mergeBoxSettingsTwoWay(lv({_a: 'organize', _b: 'write'}), lv({_a: 'write'})).value)!;
       expect(s.stewardLevel(_a), StewardLevel.write);
@@ -158,6 +223,20 @@ void main() {
       expect(stewardEditRefusal(at('organize'), _a, StewardWriteMode.append, confirmedHere: StewardLevel.write), isNull);
       final own = stewardNewNoteData('mine', code: _a);
       expect(stewardEditRefusal(own, _a, StewardWriteMode.replace, confirmedHere: StewardLevel.read), isNull, reason: 'its own box is confirmed');
+    });
+
+    test('ownership confirms Organize only while the owner has no explicit level; after one, the confirmed level is the local one (R-3)', () {
+      final own = stewardNewNoteData('mine', code: _a);
+      expect(BoxSettings.read(settingsOfData(own))!.stewardAccess, isEmpty, reason: 'creation stores no level: the owner implies Organize');
+      expect(stewardLevelsFor(settingsOfData(own), _a, StewardLevel.read).confirmed, StewardLevel.organize);
+      // Lowered here to Read (confirmed Read), then raised on another computer.
+      final raised = boxSettingsWithStewardLevel(boxSettingsWithStewardLevel(settingsOfData(own), _a, StewardLevel.read), _a, StewardLevel.organize);
+      expect(BoxSettings.read(raised)!.ownerCode, _a);
+      expect(stewardLevelsFor(raised, _a, StewardLevel.read).confirmed, StewardLevel.read);
+      final data = {...own, 'settings': raised};
+      expect(stewardEditRefusal(data, _a, StewardWriteMode.append, confirmedHere: StewardLevel.read), stewardAutoCommitUnconfirmed);
+      expect(stewardMoveRefusal(raised, _a, confirmedHere: StewardLevel.read), stewardAutoCommitUnconfirmed);
+      expect(stewardEditRefusal(data, _a, StewardWriteMode.append, confirmedHere: StewardLevel.organize), isNull);
     });
 
     test('a level loosened elsewhere is pending until confirmed here', () {
