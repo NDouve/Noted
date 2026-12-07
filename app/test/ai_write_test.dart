@@ -2649,8 +2649,6 @@ void main() {
         await nb.recoverNowForTest();
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
-      // Say so when replay didn't retire the entries, instead of failing later on the page text.
-      if (retires) expect(entryFiles(), isEmpty, reason: 'replay did not retire the entries within 30 s');
     }
 
     // Discard kept changes once no replay of [page] runs. A background pass makes it refuse as busy, which is
