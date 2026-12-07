@@ -17,6 +17,8 @@ import 'flow_codec.dart';
 import 'flow_header.dart';
 import 'flow_list.dart';
 import 'flow_module.dart';
+import 'flowchart_layout.dart';
+import 'flowchart_painter.dart';
 import 'timeline_layout.dart';
 import 'timeline_painter.dart';
 
@@ -51,8 +53,9 @@ FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, Flow
 
 enum _DragKind { scroll, move, resizeStart, resizeEnd, link }
 
-/// A flow box on the canvas: the header, the list column and the timeline.
-/// With [editable] false (the read view) it takes no input.
+/// A flow box on the canvas: the header with the view switch, then the
+/// stored view: the list column and the timeline, or the flowchart. With
+/// [editable] false (the read view) it takes no input.
 class FlowBoxView extends StatefulWidget {
   const FlowBoxView({super.key, required this.module, required this.box, required this.editable});
 
@@ -97,6 +100,20 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
   double _timelineWidth = 0;
   double _rowsHeight = 0;
 
+  // The flowchart: its scroll (the world point at the view's top-left), the
+  // drag in progress, the title being edited and the layout cache.
+  Offset? _fcScroll;
+  _FcDrag? _fcDrag;
+  Set<String> _fcMoving = const {};
+  Offset _fcShift = Offset.zero;
+  String? _fcLinkItem;
+  String? _fcEditing;
+  final TextEditingController _fcEditor = TextEditingController();
+  Offset? _fcDoubleTapAt;
+  FlowchartLayout? _fcLayout;
+  FlowData? _fcLayoutData;
+  Size _fcSize = Size.zero;
+
   /// The data shown (for tests).
   FlowData get data => _data;
 
@@ -108,6 +125,12 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
 
   /// The current layout (for tests and export).
   TimelineLayout get layout => _layoutFor(_data);
+
+  /// The flowchart's layout (for tests and export).
+  FlowchartLayout get flowchart => _flowchartFor(_data);
+
+  /// The world point at the flowchart's top-left corner (for tests).
+  Offset get flowchartScroll => _fcScroll ?? flowchart.bounds.topLeft;
 
   @override
   void initState() {
@@ -126,6 +149,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
       if (_focusCell != null && !_data.itemsById.containsKey(_focusCell!.itemId)) _focusCell = null;
       if (_editing != null && !_data.itemsById.containsKey(_editing!.itemId)) _editing = null;
+      if (_fcEditing != null && !_data.itemsById.containsKey(_fcEditing)) _fcEditing = null;
     }
   }
 
@@ -136,6 +160,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     if (identical(widget.module.focused.value, this)) widget.module.focused.value = null;
     _focus.dispose();
     _editor.dispose();
+    _fcEditor.dispose();
     super.dispose();
   }
 
@@ -268,11 +293,23 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     return Offset(s.dx.clamp(0.0, maxX), s.dy.clamp(0.0, maxY));
   }
 
-  bool _canScroll(Offset delta) => _clamp(scroll + delta) != scroll;
+  bool _canScroll(Offset delta) => switch (_data.view) {
+    FlowView.timeline => _clamp(scroll + delta) != scroll,
+    FlowView.flowchart => _fcClamp(flowchartScroll + delta) != flowchartScroll,
+    FlowView.orgChart => false,
+  };
 
   void _scrollBy(Offset delta) {
-    final next = _clamp(scroll + delta);
-    if (next != scroll) setState(() => _scroll = next);
+    switch (_data.view) {
+      case FlowView.timeline:
+        final next = _clamp(scroll + delta);
+        if (next != scroll) setState(() => _scroll = next);
+      case FlowView.flowchart:
+        final next = _fcClamp(flowchartScroll + delta);
+        if (next != flowchartScroll) setState(() => _fcScroll = next);
+      case FlowView.orgChart:
+        break;
+    }
   }
 
   void _onSignal(PointerSignalEvent event) {
@@ -650,7 +687,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
   };
 
   KeyEventResult _onKey(FocusNode node, KeyEvent e) {
-    if (_editing != null || !widget.editable) return KeyEventResult.ignored;
+    if (_editing != null || _fcEditing != null || !widget.editable) return KeyEventResult.ignored;
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
     final k = HardwareKeyboard.instance;
     final mod = k.isControlPressed || k.isMetaPressed;
@@ -658,6 +695,21 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     final digit = _digits[key];
     if (mod && digit != null) {
       setStatusAt(digit);
+      return KeyEventResult.handled;
+    }
+    // The list's keys are the timeline's; the other views take Delete and
+    // Escape.
+    if (_data.view != FlowView.timeline) {
+      switch (key) {
+        case LogicalKeyboardKey.delete || LogicalKeyboardKey.backspace:
+          if (_selected.isEmpty) return KeyEventResult.ignored;
+          _removeSelected();
+        case LogicalKeyboardKey.escape:
+          if (_selected.isEmpty) return KeyEventResult.ignored;
+          setState(_selected.clear);
+        default:
+          return KeyEventResult.ignored;
+      }
       return KeyEventResult.handled;
     }
     if ((mod && (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter)) ||
@@ -698,6 +750,262 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     return KeyEventResult.handled;
   }
 
+  // The flowchart -------------------------------------------------------------
+
+  FlowchartLayout _flowchartFor(FlowData d) {
+    final l = _fcLayout;
+    if (l != null && identical(_fcLayoutData, d)) return l;
+    _fcLayoutData = d;
+    return _fcLayout = layoutFlowchart(d);
+  }
+
+  // The layout drawn: with the items being dragged moved.
+  FlowchartLayout get _fcShown =>
+      _fcMoving.isEmpty || _fcShift == Offset.zero ? flowchart : layoutFlowchart(_data, shifted: _fcMoving, shift: _fcShift);
+
+  Offset _fcClamp(Offset s) {
+    final b = flowchart.bounds;
+    final maxX = math.max(b.left, b.right - _fcSize.width);
+    final maxY = math.max(b.top, b.bottom - _fcSize.height);
+    return Offset(s.dx.clamp(b.left, maxX), s.dy.clamp(b.top, maxY));
+  }
+
+  Offset _fcWorld(Offset local) => local + flowchartScroll;
+
+  void _fcTapUp(TapUpDetails d) {
+    final p = _fcWorld(d.localPosition);
+    final l = flowchart;
+    final id = l.itemAt(p);
+    if (id == null) {
+      setState(_selected.clear);
+      _focus.requestFocus();
+      return;
+    }
+    final badge = l.badgeOf(id);
+    if (badge != null && badge.inflate(2).contains(p)) {
+      _focus.requestFocus();
+      _statusMenu(_selected.contains(id) ? _targets : [id], d.globalPosition);
+      return;
+    }
+    final k = HardwareKeyboard.instance;
+    _select(id, toggle: k.isControlPressed || k.isMetaPressed);
+  }
+
+  /// A double-click on an item edits its title; on empty space it adds an
+  /// item there and edits its title.
+  void _fcDoubleTap() {
+    final at = _fcDoubleTapAt;
+    if (at == null) return;
+    final p = _fcWorld(at);
+    final hit = flowchart.itemAt(p);
+    if (hit != null) {
+      _fcStartEdit(hit);
+      return;
+    }
+    final id = newId();
+    final pos = [(p.dx - flowNodeWidth / 2).round(), (p.dy - flowNodeHeight / 2).round()];
+    if (!apply([FlowWireOp.addItem({'id': id, 'title': '', 'pos': pos})])) return;
+    setState(() {
+      _selected
+        ..clear()
+        ..add(id);
+    });
+    _fcStartEdit(id);
+  }
+
+  void _fcStartEdit(String id) {
+    if (!widget.editable) return;
+    final item = _data.itemsById[id];
+    if (item == null) return;
+    setState(() {
+      _fcEditing = id;
+      _fcEditor.text = item.title;
+      _fcEditor.selection = TextSelection(baseOffset: 0, extentOffset: _fcEditor.text.length);
+    });
+  }
+
+  void _fcEditDone({required bool commit}) {
+    final id = _fcEditing;
+    if (id == null) return;
+    setState(() => _fcEditing = null);
+    final item = _data.itemsById[id];
+    if (commit && item != null && item.title != _fcEditor.text) {
+      apply([
+        FlowWireOp.updateItem(id, {'title': _fcEditor.text}),
+      ]);
+    }
+    _focus.requestFocus();
+  }
+
+  Future<void> _fcShapeMenu(TapUpDetails d) async {
+    final id = flowchart.itemAt(_fcWorld(d.localPosition));
+    if (id == null) return;
+    if (!_selected.contains(id)) _select(id, toggle: false);
+    final ids = _targets;
+    final g = d.globalPosition;
+    final picked = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(g.dx, g.dy, g.dx, g.dy),
+      items: [
+        for (final (shape, label) in const [('box', 'Box'), ('decision', 'Decision'), ('terminal', 'Start or end'), ('note', 'Note')])
+          PopupMenuItem<String>(key: ValueKey('flow-shape-$shape'), value: shape, child: Text(label)),
+      ],
+    );
+    if (picked == null || !mounted) return;
+    final value = picked == 'box' ? null : picked;
+    apply([
+      for (final i in ids)
+        if (!flowJsonEquals(_data.itemsById[i]?.fields['shape'], value)) FlowWireOp.updateItem(i, {'shape': value}),
+    ]);
+  }
+
+  void _fcPanStart(DragStartDetails d) {
+    final p = _fcWorld(d.localPosition);
+    final l = flowchart;
+    _fcDrag = _FcDrag.scroll;
+    _fcShift = Offset.zero;
+    for (final id in _selected) {
+      for (final h in l.handlesOf(id)) {
+        if ((h - p).distance <= flowNodeHandleRadius + 4) {
+          _fcDrag = _FcDrag.link;
+          _fcLinkItem = id;
+          setState(() {
+            _linkFrom = h;
+            _linkTo = p;
+          });
+          return;
+        }
+      }
+    }
+    final id = l.itemAt(p);
+    if (id == null) return;
+    _fcDrag = _FcDrag.move;
+    if (!_selected.contains(id)) _select(id, toggle: false);
+    _fcMoving = {..._selected};
+  }
+
+  void _fcPanUpdate(DragUpdateDetails d) {
+    switch (_fcDrag) {
+      case _FcDrag.scroll:
+        _scrollBy(-d.delta);
+      case _FcDrag.link:
+        setState(() => _linkTo = _fcWorld(d.localPosition));
+      case _FcDrag.move:
+        setState(() => _fcShift += d.delta);
+      case null:
+        break;
+    }
+  }
+
+  /// A move is one commit on pointer-up (one undo step for every item
+  /// moved); a link drag dropped on another item adds a leads link.
+  void _fcPanEnd(DragEndDetails _) {
+    final kind = _fcDrag, moving = _fcMoving, shift = _fcShift, from = _fcLinkItem, to = _linkTo;
+    _fcPanCancel();
+    if (kind == _FcDrag.link && from != null && to != null) {
+      final target = flowchart.itemAt(to);
+      if (target != null &&
+          target != from &&
+          !_data.links.any((k) => k.from == from && k.to == target && k.linkKind == FlowLinkKind.leads)) {
+        apply([
+          FlowWireOp.addLink({'from': from, 'to': target, 'kind': FlowLinkKind.leads}),
+        ]);
+      }
+      return;
+    }
+    if (kind != _FcDrag.move || moving.isEmpty) return;
+    final dx = shift.dx.round(), dy = shift.dy.round();
+    if (dx == 0 && dy == 0) return;
+    final l = flowchart;
+    apply([
+      for (final id in moving)
+        if (l.nodes[id] case final Rect r)
+          FlowWireOp.updateItem(id, {
+            'pos': [r.left.round() + dx, r.top.round() + dy],
+          }),
+    ]);
+  }
+
+  void _fcPanCancel() {
+    setState(() {
+      _fcDrag = null;
+      _fcMoving = const {};
+      _fcShift = Offset.zero;
+      _fcLinkItem = null;
+      _linkFrom = null;
+      _linkTo = null;
+    });
+  }
+
+  Widget _buildFlowchart(FlowPalette palette, Set<String> matches, Size size) {
+    _fcSize = size;
+    _fcScroll = _fcClamp(_fcScroll ?? flowchart.bounds.topLeft);
+    final l = _fcShown;
+    final editable = widget.editable;
+    Widget chart = CustomPaint(
+      size: Size.infinite,
+      painter: FlowchartPainter(
+        layout: l,
+        data: _data,
+        palette: palette,
+        scroll: flowchartScroll,
+        selected: _selected,
+        matches: matches,
+        filter: _filter,
+        linkFrom: _linkFrom,
+        linkTo: _linkTo,
+        showHandles: editable,
+      ),
+    );
+    if (!editable) return KeyedSubtree(key: const ValueKey('flow-flowchart'), child: chart);
+    chart = GestureDetector(
+      key: const ValueKey('flow-flowchart'),
+      behavior: HitTestBehavior.opaque,
+      supportedDevices: const {PointerDeviceKind.mouse, PointerDeviceKind.touch},
+      dragStartBehavior: DragStartBehavior.down,
+      onTapUp: _fcTapUp,
+      onDoubleTapDown: (d) => _fcDoubleTapAt = d.localPosition,
+      onDoubleTap: _fcDoubleTap,
+      onSecondaryTapUp: _fcShapeMenu,
+      onPanStart: _fcPanStart,
+      onPanUpdate: _fcPanUpdate,
+      onPanEnd: _fcPanEnd,
+      onPanCancel: _fcPanCancel,
+      child: chart,
+    );
+    final editing = _fcEditing;
+    final r = editing == null ? null : l.nodes[editing];
+    if (r == null) return chart;
+    final at = r.shift(-flowchartScroll);
+    return Stack(
+      children: [
+        Positioned.fill(child: chart),
+        Positioned(
+          left: at.left + 6,
+          top: at.center.dy - 16,
+          width: math.max(40.0, at.width - 12),
+          height: 32,
+          child: Material(
+            color: palette.background,
+            child: CallbackShortcuts(
+              bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => _fcEditDone(commit: false)},
+              child: TextField(
+                key: const ValueKey('flow-node-editor'),
+                controller: _fcEditor,
+                autofocus: true,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, color: palette.text),
+                decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
+                onSubmitted: (_) => _fcEditDone(commit: true),
+                onTapOutside: (_) => _fcEditDone(commit: true),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   // Building -----------------------------------------------------------------
 
   Set<String> _matches(BoxFind? find) {
@@ -708,6 +1016,82 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     };
   }
 
+  Widget _buildTimeline(FlowPalette palette, Set<String> matches, double w) {
+    final editable = widget.editable;
+    final listW = math.min(flowListWidth, w * 0.6);
+    final l = layout;
+    Widget timeline = CustomPaint(
+      size: Size.infinite,
+      painter: TimelinePainter(
+        layout: l,
+        data: _data,
+        palette: palette,
+        scroll: scroll,
+        today: _today,
+        weekStart: widget.module.weekStart,
+        zoom: _data.zoom,
+        selected: _selected,
+        matches: matches,
+        preview: _preview,
+        linkFrom: _linkFrom,
+        linkTo: _linkTo,
+        showHandles: editable,
+      ),
+    );
+    if (editable) {
+      timeline = GestureDetector(
+        key: const ValueKey('flow-timeline'),
+        behavior: HitTestBehavior.opaque,
+        supportedDevices: const {PointerDeviceKind.mouse, PointerDeviceKind.touch},
+        // The drag starts where the pointer went down, so a press on a
+        // bar's edge resizes it, and no movement is lost to the slop.
+        dragStartBehavior: DragStartBehavior.down,
+        onTapUp: _onTimelineTap,
+        onPanStart: _onPanStart,
+        onPanUpdate: _onPanUpdate,
+        onPanEnd: _onPanEnd,
+        onPanCancel: _onPanCancel,
+        child: timeline,
+      );
+    } else {
+      timeline = KeyedSubtree(key: const ValueKey('flow-timeline'), child: timeline);
+    }
+    final list = FlowList(
+      data: _data,
+      layout: l,
+      palette: palette,
+      scrollY: scroll.dy,
+      height: _rowsHeight,
+      selected: _selected,
+      matches: matches,
+      editable: editable,
+      focus: editable ? _focusCell : null,
+      editing: editable ? _editing : null,
+      editor: _editor,
+      onTapCell: editable ? _tapCell : null,
+      onEditCell: editable ? _startEdit : null,
+      onStatusTap: editable ? (id, g) => _statusMenu(_selected.contains(id) ? _targets : [id], g) : null,
+      onEditDone: editable ? _editDone : null,
+      onAddRow: editable ? addRowBelow : null,
+    );
+    Widget listArea = list;
+    if (editable) {
+      listArea = GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        supportedDevices: const {PointerDeviceKind.touch},
+        onVerticalDragUpdate: (d) => _scrollBy(Offset(0, -d.delta.dy)),
+        child: list,
+      );
+    }
+    return Row(
+      children: [
+        SizedBox(width: listW, child: listArea),
+        VerticalDivider(width: 1, thickness: 1, color: palette.grid),
+        Expanded(child: timeline),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = FlowPalette.of(context);
@@ -716,79 +1100,26 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       builder: (context, constraints) {
         final w = constraints.maxWidth.isFinite ? constraints.maxWidth : widget.box.bounds.width;
         final h = constraints.maxHeight.isFinite ? constraints.maxHeight : widget.box.bounds.height;
-        final listW = math.min(flowListWidth, w * 0.6);
-        _timelineWidth = math.max(0.0, w - listW);
-        _rowsHeight = math.max(0.0, h - flowHeaderHeight - flowAxisHeight);
-        final l = layout;
-        _scroll ??= _clamp(Offset(l.xOfDay(_today) - _timelineWidth / 3, 0));
-        _scroll = _clamp(_scroll!);
+        final view = _data.view;
+        if (view == FlowView.timeline) {
+          final listW = math.min(flowListWidth, w * 0.6);
+          _timelineWidth = math.max(0.0, w - listW);
+          _rowsHeight = math.max(0.0, h - flowHeaderHeight - flowAxisHeight);
+          _scroll ??= _clamp(Offset(layout.xOfDay(_today) - _timelineWidth / 3, 0));
+          _scroll = _clamp(_scroll!);
+        }
         return ValueListenableBuilder<BoxFind?>(
           valueListenable: widget.box.find,
           builder: (context, find, _) {
             final matches = _matches(find);
-            Widget timeline = CustomPaint(
-              size: Size.infinite,
-              painter: TimelinePainter(
-                layout: l,
-                data: _data,
-                palette: palette,
-                scroll: scroll,
-                today: _today,
-                weekStart: widget.module.weekStart,
-                zoom: _data.zoom,
-                selected: _selected,
-                matches: matches,
-                preview: _preview,
-                linkFrom: _linkFrom,
-                linkTo: _linkTo,
-                showHandles: editable,
+            final Widget content = switch (view) {
+              FlowView.timeline => _buildTimeline(palette, matches, w),
+              FlowView.flowchart => _buildFlowchart(palette, matches, Size(w, math.max(0.0, h - flowHeaderHeight))),
+              FlowView.orgChart => Center(
+                key: const ValueKey('flow-org-placeholder'),
+                child: Text('Org chart view coming', style: TextStyle(color: palette.mutedText, fontSize: 12)),
               ),
-            );
-            if (editable) {
-              timeline = GestureDetector(
-                key: const ValueKey('flow-timeline'),
-                behavior: HitTestBehavior.opaque,
-                supportedDevices: const {PointerDeviceKind.mouse, PointerDeviceKind.touch},
-                // The drag starts where the pointer went down, so a press on a
-                // bar's edge resizes it, and no movement is lost to the slop.
-                dragStartBehavior: DragStartBehavior.down,
-                onTapUp: _onTimelineTap,
-                onPanStart: _onPanStart,
-                onPanUpdate: _onPanUpdate,
-                onPanEnd: _onPanEnd,
-                onPanCancel: _onPanCancel,
-                child: timeline,
-              );
-            } else {
-              timeline = KeyedSubtree(key: const ValueKey('flow-timeline'), child: timeline);
-            }
-            final list = FlowList(
-              data: _data,
-              layout: l,
-              palette: palette,
-              scrollY: scroll.dy,
-              height: _rowsHeight,
-              selected: _selected,
-              matches: matches,
-              editable: editable,
-              focus: editable ? _focusCell : null,
-              editing: editable ? _editing : null,
-              editor: _editor,
-              onTapCell: editable ? _tapCell : null,
-              onEditCell: editable ? _startEdit : null,
-              onStatusTap: editable ? (id, g) => _statusMenu(_selected.contains(id) ? _targets : [id], g) : null,
-              onEditDone: editable ? _editDone : null,
-              onAddRow: editable ? addRowBelow : null,
-            );
-            Widget listArea = list;
-            if (editable) {
-              listArea = GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                supportedDevices: const {PointerDeviceKind.touch},
-                onVerticalDragUpdate: (d) => _scrollBy(Offset(0, -d.delta.dy)),
-                child: list,
-              );
-            }
+            };
             Widget body = Column(
               children: [
                 FlowHeader(
@@ -797,16 +1128,9 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
                   filter: _filter,
                   onFilter: editable ? (f) => setState(() => _filter = f) : null,
                   onZoom: editable ? setZoom : null,
+                  onView: editable ? setView : null,
                 ),
-                Expanded(
-                  child: Row(
-                    children: [
-                      SizedBox(width: listW, child: listArea),
-                      VerticalDivider(width: 1, thickness: 1, color: palette.grid),
-                      Expanded(child: timeline),
-                    ],
-                  ),
-                ),
+                Expanded(child: content),
               ],
             );
             if (editable) {
@@ -828,3 +1152,5 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     );
   }
 }
+
+enum _FcDrag { scroll, move, link }

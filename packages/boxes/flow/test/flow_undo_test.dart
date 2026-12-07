@@ -37,9 +37,10 @@ void main() {
     expect(c.canUndo, isTrue);
 
     s.setZoom(FlowZoom.month);
-    s.setView(FlowView.timeline);
+    s.setView(FlowView.flowchart);
     await t.pump();
     expect(saved().zoom, FlowZoom.month);
+    expect(saved().view, FlowView.flowchart);
 
     c.undo();
     await t.pump();
@@ -47,6 +48,7 @@ void main() {
     expect(back.itemsById['a']!.status, 'doing');
     expect(back.itemsById['c']!.parent, 'b', reason: 'the removed item comes back as it was');
     expect(back.zoom, FlowZoom.month, reason: 'the zoom change was no undo step');
+    expect(back.view, FlowView.flowchart, reason: 'the view switch was no undo step');
     expect(c.canUndo, isFalse);
   });
 }

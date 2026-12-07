@@ -57,7 +57,7 @@ ConvertedNotes convertToNotesNow(ImportFormat format, String name, Uint8List byt
       case ImportFormat.csv:
         final tab = name.toLowerCase().endsWith('.tsv');
         result = csvToBlocks(bytes, limits, name, delimiter: tab ? '\t' : ',');
-      case ImportFormat.pdf || ImportFormat.slides || ImportFormat.image:
+      case ImportFormat.pdf || ImportFormat.slides || ImportFormat.image || ImportFormat.flow:
         throw const ImportException('can’t be imported as text');
     }
     if (result.blocks.isEmpty) throw const ImportException('has no text to import');

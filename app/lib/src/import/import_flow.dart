@@ -8,10 +8,11 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:noted_canvas/noted_canvas.dart';
-import 'package:noted_core/noted_core.dart' show AttachmentStorage, embedLimitBytes;
+import 'package:noted_core/noted_core.dart' show AttachmentStorage, FlowFileRefused, decodeFlowFile, embedLimitBytes;
 
 import '../device_storage.dart' show isMobilePlatform;
 import 'convert.dart';
+import 'csv_to_flow.dart';
 import 'folder_store.dart';
 import 'import_dialog.dart';
 import 'import_format.dart';
@@ -57,6 +58,7 @@ Future<List<ImportSource>> pickImportSources() async {
           'net.daringfireball.markdown',
           'public.comma-separated-values-text',
           'public.tab-separated-values-text',
+          'public.json',
           'com.adobe.pdf',
           'org.openxmlformats.wordprocessingml.document',
           'org.openxmlformats.spreadsheetml.sheet',
@@ -100,19 +102,36 @@ Future<void> _runImport(
   final limits = importLimits();
   final off = target.disallowed;
   final switchedOff = {
-    for (final t in [ImportChoice.asImage.typeId, ImportChoice.asFile.typeId, ImportChoice.asText.typeId])
+    for (final t in [
+      ImportChoice.asImage.typeId,
+      ImportChoice.asFile.typeId,
+      ImportChoice.asText.typeId,
+      ImportChoice.asFlow.typeId,
+    ])
       if (canvas.controller.modules.moduleFor(t) == null) t,
   };
 
-  // The choice for each file that asks; the others take the usual path.
+  // The choice for each file that asks; the others take the usual path. A
+  // CSV's header is read first: "As a flow" is offered only when it fits.
   final formats = [for (final s in sources) ImportFormat.of(s.name)];
+  final early = <int, Uint8List>{};
+  final fits = <int, bool>{};
+  for (var i = 0; i < sources.length; i++) {
+    if (formats[i] != ImportFormat.csv) continue;
+    final bytes = await _readWithin(sources[i], limits);
+    if (bytes == null) continue;
+    early[i] = bytes;
+    fits[i] = csvFitsFlow(sources[i].name, bytes, limits);
+  }
   final choice = <int, ImportChoice>{};
   final sticky = <ImportFormat, ImportChoice>{};
   for (var i = 0; i < sources.length; i++) {
     final f = formats[i];
-    if (f == null || !importAsks(f, caps, off, switchedOff)) continue;
+    final flowHeader = fits[i] ?? false;
+    if (f == null || !importAsks(f, caps, off, switchedOff, flowHeader)) continue;
     final decided = sticky[f];
-    if (decided != null) {
+    // A sticky "As a flow" meeting a CSV without the columns asks again.
+    if (decided != null && !(decided == ImportChoice.asFlow && f == ImportFormat.csv && !flowHeader)) {
       choice[i] = decided;
       continue;
     }
@@ -121,7 +140,7 @@ Future<void> _runImport(
     final d = await showImportDialog(
       context,
       fileName: sources[i].name,
-      options: importOptions(f, caps, disallowed: off, switchedOff: switchedOff),
+      options: importOptions(f, caps, disallowed: off, switchedOff: switchedOff, flowHeader: flowHeader),
       more: more,
     );
     if (d == null) return;
@@ -154,6 +173,10 @@ Future<void> _runImport(
         stopped = await _importImages(context, canvas, target, s, formats[i]!, choice[i]!, limits, notices, stopText);
       case ImportChoice.asImage when formats[i] == ImportFormat.sheet || formats[i] == ImportFormat.csv:
         stopped = await _importImages(context, canvas, target, s, formats[i]!, choice[i]!, limits, notices, stopText);
+      case ImportChoice.asFlow when formats[i] == ImportFormat.flow:
+        stopped = await _importFlowFile(canvas, target, s, limits, notices, stopText);
+      case ImportChoice.asFlow:
+        stopped = await _importCsvFlow(canvas, target, s, early[i], limits, notices, stopText);
       case ImportChoice.asImage || ImportChoice.slidesAsImages:
         // Word pages and slides as images stay off: no layout engine (design §4).
         throw StateError('${choice[i]} is not available for ${formats[i]}');
@@ -289,5 +312,89 @@ Future<bool> _importNotes(
   if (r.failed.isNotEmpty || r.unwritable.isNotEmpty) {
     notices.add('"${s.name}" could not be imported.');
   }
+  return false;
+}
+
+/// The bytes of [s], or null when it is over the source limit or can't be
+/// read (the import then goes on without them).
+Future<Uint8List?> _readWithin(ImportSource s, ImportLimits limits) async {
+  try {
+    if (await s.length() > limits.sourceBytes) return null;
+    return await s.read();
+  } on FileSystemException catch (e) {
+    debugPrint('Reading ${s.name} failed: $e');
+    return null;
+  }
+}
+
+/// Adds a flow box from a `.noted-flow.json` file. A newer `v`, invalid data
+/// or a file over a limit is refused with a notice. True if the import
+/// stopped.
+Future<bool> _importFlowFile(
+  PageCanvasState canvas,
+  ImportTarget target,
+  ImportSource s,
+  ImportLimits limits,
+  List<String> notices,
+  String Function() stopText,
+) async {
+  final bytes = await _readWithin(s, limits);
+  if (bytes == null) {
+    notices.add('"${s.name}" could not be read.');
+    return false;
+  }
+  if (decodeFlowFile(bytes) case FlowFileRefused(:final reason)) {
+    notices.add('"${s.name}" $reason.');
+    return false;
+  }
+  return _insertFlow(canvas, target, IncomingFile(s.name, bytes), s.name, notices, stopText);
+}
+
+/// Maps a CSV to a flow and adds its box. [early] holds the bytes read for
+/// the header, if any. True if the import stopped.
+Future<bool> _importCsvFlow(
+  PageCanvasState canvas,
+  ImportTarget target,
+  ImportSource s,
+  Uint8List? early,
+  ImportLimits limits,
+  List<String> notices,
+  String Function() stopText,
+) async {
+  final bytes = early ?? await _readWithin(s, limits);
+  if (bytes == null) {
+    notices.add('"${s.name}" is too large to import or could not be read.');
+    return false;
+  }
+  if (!target.holds) {
+    target.store.notify(stopText());
+    return true;
+  }
+  final name = s.name;
+  final made = await importRunner(() => csvToFlowFile(name, bytes, limits));
+  if (!target.holds) {
+    target.store.notify(stopText());
+    return true;
+  }
+  final file = made.file;
+  if (file == null) {
+    notices.add('"$name" ${made.error}.');
+    return false;
+  }
+  if (made.notice != null) notices.add(made.notice!);
+  return _insertFlow(canvas, target, file, name, notices, stopText);
+}
+
+Future<bool> _insertFlow(
+  PageCanvasState canvas,
+  ImportTarget target,
+  IncomingFile file,
+  String name,
+  List<String> notices,
+  String Function() stopText,
+) async {
+  final r = await canvas.insertImportInto(target, [file], module: ImportChoice.asFlow.typeId, stopNotice: stopText());
+  if (r.stopped) return true;
+  _noteFailures(r, name, notices);
   return false;
 }

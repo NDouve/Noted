@@ -11,7 +11,10 @@ enum ImportFormat {
   csv('Table', {'csv', 'tsv'}),
   pdf('PDF', {'pdf'}),
   slides('PowerPoint', {'pptx'}),
-  image('Image', {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'});
+  image('Image', {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'}),
+
+  /// A flow file (`.noted-flow.json`); another `.json` is no import format.
+  flow('Flow', {'json'});
 
   const ImportFormat(this.label, this.extensions);
 
@@ -20,14 +23,18 @@ enum ImportFormat {
 
   /// The format of a file called [name], or null if it isn't one.
   static ImportFormat? of(String name) {
+    if (name.toLowerCase().endsWith(flowFileEnding)) return flow;
     final dot = name.lastIndexOf('.');
     if (dot < 0) return null;
     final ext = name.substring(dot + 1).toLowerCase();
     for (final f in values) {
-      if (f.extensions.contains(ext)) return f;
+      if (f != flow && f.extensions.contains(ext)) return f;
     }
     return null;
   }
+
+  /// The name ending of a flow file (noted_core's `flowFileSuffix`).
+  static const String flowFileEnding = '.noted-flow.json';
 }
 
 /// The extensions the open dialog offers.
@@ -42,6 +49,7 @@ enum ImportChoice {
   asImage('As an image', _image),
   pagesAsImages('Pages as images', _image),
   slidesAsImages('Slides as images', _image),
+  asFlow('As a flow', _flow),
   asFile('As a file', _file);
 
   const ImportChoice(this.label, this.typeId);
@@ -55,6 +63,7 @@ enum ImportChoice {
 const String _note = 'noted.note';
 const String _image = 'noted.image';
 const String _file = 'noted.file';
+const String _flow = 'noted.flow';
 
 /// What this device can render as images.
 final class ImportCapabilities {
@@ -90,12 +99,15 @@ final class ImportOption {
 }
 
 /// The choices of [format], the first enabled one the default. A choice whose
-/// box type the page disallows is off with "Not allowed on this page".
+/// box type the page disallows is off with "Not allowed on this page". A CSV
+/// is offered "As a flow" only when [flowHeader] says its header, read before
+/// the dialog, has a name or title and a start or end column.
 List<ImportOption> importOptions(
   ImportFormat format,
   ImportCapabilities caps, {
   Set<String> disallowed = const {},
   Set<String> switchedOff = const {},
+  bool flowHeader = false,
 }) {
   ImportOption opt(ImportChoice c, [String? unavailable]) {
     if (unavailable != null) return ImportOption(c, off: unavailable);
@@ -113,11 +125,18 @@ List<ImportOption> importOptions(
       opt(ImportChoice.asImage, caps.wordPageImages ? null : cant('Word pages')),
       opt(ImportChoice.asFile),
     ],
-    ImportFormat.sheet || ImportFormat.csv => [
+    ImportFormat.sheet => [
       opt(ImportChoice.asTable),
       opt(ImportChoice.asImage, caps.sheetImages ? null : cant('sheets')),
       opt(ImportChoice.asFile),
     ],
+    ImportFormat.csv => [
+      opt(ImportChoice.asTable),
+      if (flowHeader) opt(ImportChoice.asFlow),
+      opt(ImportChoice.asImage, caps.sheetImages ? null : cant('sheets')),
+      opt(ImportChoice.asFile),
+    ],
+    ImportFormat.flow => [opt(ImportChoice.asFlow), opt(ImportChoice.asFile)],
     ImportFormat.pdf => [
       opt(ImportChoice.pagesAsImages, caps.pdfPages ? null : cant('PDF pages')),
       opt(ImportChoice.asFile),
@@ -132,5 +151,11 @@ List<ImportOption> importOptions(
 
 /// Whether [format] has a choice besides a file box on this device and page,
 /// so that dropping it asks. One that doesn't is added as a file, as before.
-bool importAsks(ImportFormat format, ImportCapabilities caps, Set<String> disallowed, [Set<String> switchedOff = const {}]) =>
-    importOptions(format, caps, disallowed: disallowed, switchedOff: switchedOff).any((o) => o.enabled && o.choice != ImportChoice.asFile);
+bool importAsks(
+  ImportFormat format,
+  ImportCapabilities caps,
+  Set<String> disallowed, [
+  Set<String> switchedOff = const {},
+  bool flowHeader = false,
+]) => importOptions(format, caps, disallowed: disallowed, switchedOff: switchedOff, flowHeader: flowHeader)
+    .any((o) => o.enabled && o.choice != ImportChoice.asFile);

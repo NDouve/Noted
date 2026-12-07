@@ -8,6 +8,10 @@ version.
 
 Versions are listed newest first.
 
+## 0.20 — 2026-12-07
+- `ExportFormat.csv` (`csv`, "Spreadsheet (.csv)") and `ExportFormat.json` (`json`, "JSON (.json)") in noted_canvas: two more ids a module may list. A module may list an `ExportFormat` with one of these ids and its own extension (the flow box lists `json` with `noted-flow.json`); the host names the file with the listed format's extension.
+- Additive, and no module has to use them. Under 0.x `canHost` matches the exact version, so every 0.19 module must be rebuilt for 0.20. `BoxCodec` is unchanged, so the MCP server is unaffected. Decided by the PM under delegated authority (flow box design, run 2; renumbered from 0.19 at merge with lane/stw, which took 0.19).
+
 ## 0.19 — 2026-12-06
 - Box settings in the document (0237; design `2026-11-09-settings-in-document`, revision 2): on `BoxCodec`, `boxSettings(D data)` (the box's `settings` object as stored, or null; default null: the type has no settings) and `withBoxSettings(D data, Object? settings)` (the data with those settings, null removing them; default null: the type has none). The host reads and writes a box's settings only through these and gates on the object's `v` (`isKnownBoxSettings`) before reading inside it. The note and AI codecs implement both, and their `merge` merges `settings` by rule (`mergeDataWithSettings`), never conflicting over it.
 - Steward writes (0237; design `2026-12-06-lane-steward`, revision 2): `StewardWrite {content, mode, code}` with `StewardWriteMode.append|replace` (declared in `steward/steward_write.dart`, exported with the codec), and `BoxCodec.stewardWrite(D data, StewardWrite write)`, default null (the type takes no steward writes). The note codec implements it through `applyStewardNoteWrite`, which the MCP server uses too; it updates `settings.steward.text` in the same data when the box is owned by the writing code. `code` (the Organize code's id) is added to the design's `{content, mode}` so the codec can tell an owned box from an auto-commit one.
