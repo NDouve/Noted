@@ -85,6 +85,36 @@ void main() {
       expect(dataOf(both, copy.id).codes, isEmpty, reason: 'the copy carries no codes');
     });
 
+    // A recovery replay with no base (0230) that carries an older record of the
+    // steward box: the file holds the newer record. No base to tell who changed
+    // what, so the box lands as a version conflict, and settling it either way
+    // keeps every tombstone (the union).
+    group('a base-less replay of an older steward box record (0230)', () {
+      final codecs = CodecRegistry()..register(codec);
+      final older = record(live, rev: 'r-old');
+      final newer = record(live.withRevoked([_a]), rev: 'r-new');
+
+      PageMerge replay(NotedPage file, NotedPage entry) =>
+          mergeConflictCopy(file, entry, codecs, copyTime: 7, topOfChain: true, forRecovery: true);
+
+      test('the file\'s newer record (a revocation) and the entry\'s older one: a version conflict, K stays revoked either way', () {
+        final m = replay(page(newer), page(older));
+        final box = m.page.node('stw')! as BoxRecord;
+        expect(box.isConflicted, isTrue, reason: 'no base: the versions are kept side by side');
+        expect(dataOf(m.page, 'stw').revoked, {_a}, reason: 'the file\'s record stays the box');
+        expect(dataOf(keepMine(m.page, 'stw', codec: codec), 'stw').revoked, {_a});
+        final theirs = dataOf(keepOther(m.page, 'stw', codec: codec), 'stw');
+        expect(theirs.revoked, {_a}, reason: 'keeping the older record never revives K');
+      });
+
+      test('the file\'s older record and the entry\'s revocation: the entry\'s tombstone survives keeping the file\'s side', () {
+        final m = replay(page(older), page(newer));
+        expect((m.page.node('stw')! as BoxRecord).isConflicted, isTrue);
+        expect(dataOf(keepMine(m.page, 'stw', codec: codec), 'stw').revoked, {_a});
+        expect(dataOf(keepOther(m.page, 'stw', codec: codec), 'stw').revoked, {_a});
+      });
+    });
+
     test('undo of a rules edit after a revoke keeps K revoked, and the step is not stale', () {
       final codecs = CodecRegistry()..register(codec);
       final h = PageHistory(settings: CodecBoxSettingsGraft(codecs));

@@ -104,6 +104,7 @@ final class ClosedAccess {
     this.beforeRead,
     this.beforeHold,
     this.beforeRecheck,
+    this.newPageIdForTest,
     this.holdLimit = defaultClosedHoldLimit,
     this.greets,
     this.decode = decodeBoxData,
@@ -118,6 +119,10 @@ final class ClosedAccess {
 
   /// Called at the start of the re-check under the hold (a test seam).
   final Future<void> Function(int attempt)? beforeRecheck;
+
+  /// A test seam, null in production: the id of the next page `create_page`
+  /// makes, so a test can put a file at that name beforehand.
+  final String Function()? newPageIdForTest;
 
   /// The limit on a hold, from `take()` to the first change of the page.
   final Duration holdLimit;
@@ -1429,7 +1434,7 @@ final class ClosedAccess {
           return notReachable;
         }
         final folder = (parent ?? c.page).location.path;
-        final id = newId ?? _newRev();
+        final id = newId ?? newPageIdForTest?.call() ?? _newRev();
         final order = stewardNextOrder([
           for (final p in library.pages)
             if (p.location.binder?.id == c.binder && p.page.meta.parentId == parentId) p.page.meta.order,
