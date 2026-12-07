@@ -389,10 +389,12 @@ final class CodecBoxSettingsGraft implements BoxSettingsGraft {
     return r is LiveBox ? r : null;
   }
 
-  // The record without what an edit restamps (revision, stamps) and without
-  // its data, which is compared apart.
+  // The record without what an edit restamps (revision, stamps), without its
+  // data, which is compared apart, and without its snapshot text, which the
+  // codec derives from the data and may show settings in (the steward box
+  // lists its unrevoked codes).
   static String _rest(BoxRecord x) =>
-      '${x.fields.remove('noted').toRaw().text}\u0000'
+      '${x.fields.remove('noted').remove('text').toRaw().text}\u0000'
       '${x.noted.remove('rev').remove('baseRev').remove('device').remove('at').remove('data').toRaw().text}';
 
   @override
