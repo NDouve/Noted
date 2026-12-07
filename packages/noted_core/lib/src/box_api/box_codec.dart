@@ -175,14 +175,14 @@ abstract class BoxCodec<D> {
   /// it.
   D? aiWrite(D data, AiWrite write) => null;
 
-  /// The box's data after a steward's [write] (0237), or null if this type
+  /// The box's data after a steward's [write] (0239), or null if this type
   /// doesn't take steward writes (the default). The host checks the code, its
   /// reach and the box's owner and auto-commit settings first; a type that
   /// owns settings updates its `steward.text` in the same data when the box is
   /// owned by the writing code.
   D? stewardWrite(D data, StewardWrite write) => null;
 
-  /// The box's `settings` object as stored in its data (0237: settings,
+  /// The box's `settings` object as stored in its data (0239: settings,
   /// configuration and permissions live in the document), or null: the box
   /// has none, or this type has no settings (the default). The host reads
   /// settings only through this; it never parses a module's data itself.

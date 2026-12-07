@@ -438,7 +438,7 @@ class PageStore {
   /// when the publish landed.
   ///
   /// [stillAllowed], when given, is asked synchronously right before the
-  /// exclusive publish (an authority withdrawn meanwhile, 0229, 0237): false
+  /// exclusive publish (an authority withdrawn meanwhile, 0229, 0239): false
   /// publishes nothing and returns false, as a taken name does; the caller asks
   /// it again to tell the two apart.
   Future<bool> saveNew(

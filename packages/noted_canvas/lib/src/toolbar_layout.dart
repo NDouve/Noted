@@ -264,7 +264,18 @@ const ToolbarLayout _insertTools = [
     'app.import',
     'noted.ai.insert',
     'noted.flow.insert',
+    'noted.ai.insertDecisionLog',
+    'noted.steward.insert',
     'noted.encrypted.insert',
+    // Device-level encrypted-box actions (0009): lock every box now, and drop
+    // the remembered passphrases. No settings menu holds module commands.
+    'noted.encrypted.lockAll',
+    'noted.encrypted.forget',
+    // Act on the selected note or flow box: "Steward: Read / Write /
+    // Organize" (0244).
+    'noted.steward.level.read',
+    'noted.steward.level.write',
+    'noted.steward.level.organize',
   ],
 ];
 

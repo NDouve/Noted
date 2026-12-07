@@ -257,7 +257,9 @@ void main() {
       expect(swapped, isTrue);
       expect(out.isError, isTrue);
       expect(out.text, startsWith('This box does not take writes from an AI right now'));
-      expect(decoded, isEmpty);
+      // The v1 box is read before the swap, for settings that already hold an
+      // older build's code; the v2 data it became is never decoded.
+      expect(decoded.where((d) => d.contains(_bigSecret)), isEmpty);
       expect(File(pagePath()).readAsBytesSync(), replacement);
     });
 

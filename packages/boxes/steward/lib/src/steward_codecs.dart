@@ -4,7 +4,7 @@
 
 import 'package:noted_core/noted_core.dart';
 
-/// The data side of the steward box (0237): the user's rules for the steward,
+/// The data side of the steward box (0239): the user's rules for the steward,
 /// its Organize codes and the closed-writes switch. Merges by rule
 /// ([mergeStewardBox]); the rules merge as a note document, through [mergeRules].
 final class StewardBoxCodec extends BoxCodec<StewardBoxData> {
@@ -91,7 +91,7 @@ Map<String, Object?>? _oneSided(Map<String, Object?> b, Map<String, Object?> m, 
   return null;
 }
 
-/// The data side of the steward's inbox box (0237): tagged entries. Merges
+/// The data side of the steward's inbox box (0239): tagged entries. Merges
 /// never conflict ([mergeStewardInbox]).
 final class StewardInboxCodec extends BoxCodec<StewardInboxData> {
   const StewardInboxCodec();

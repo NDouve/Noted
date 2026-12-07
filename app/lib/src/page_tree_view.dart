@@ -66,7 +66,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   Notebook get _nb => widget.notebook;
 
   // The steward's Delete… runs this tree's delete: the same confirmation, naming
-  // the page and its subpages from the tree, and the same Undo bar (0237).
+  // the page and its subpages from the tree, and the same Undo bar (0239).
   Future<void> _deleteForSteward(String id) async {
     final meta = _nb.treeOfPage(id)[id];
     if (meta != null && mounted) await _delete(context, meta);

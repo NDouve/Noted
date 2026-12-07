@@ -322,7 +322,14 @@ void main() {
         'app.import',
         'noted.ai.insert',
         'noted.flow.insert',
+        'noted.ai.insertDecisionLog',
+        'noted.steward.insert',
         'noted.encrypted.insert',
+        'noted.encrypted.lockAll',
+        'noted.encrypted.forget',
+        'noted.steward.level.read',
+        'noted.steward.level.write',
+        'noted.steward.level.organize',
       ]);
       expect(ids('draw'), [
         'canvas.select',

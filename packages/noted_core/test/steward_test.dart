@@ -5,7 +5,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
-// The steward's pure parts (0237; design 2026-12-06-lane-steward, revision 2,
+// The steward's pure parts (0239; design 2026-12-06-lane-steward, revision 2,
 // phase 1): its box and inbox records and their merges, its note writes and
 // their rights, its reach helpers and the page splices it publishes with.
 

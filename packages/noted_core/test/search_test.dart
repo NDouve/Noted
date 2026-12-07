@@ -181,6 +181,20 @@ void main() {
   });
 
   group('index', () {
+    test('an encrypted box is never indexed, not even its fixed snapshot', () {
+      final index = SearchIndex()
+        ..setPage(
+          page('p1', [
+            box('a', 'Encrypted box', type: 'noted.encrypted'),
+            box('b', 'Encrypted note'),
+          ]),
+          'l',
+        );
+      expect(index.boxCount, 1);
+      final hits = index.search(SearchQuery.parse('encrypted'));
+      expect(hits.single.boxes.map((b) => b.boxId), ['b']);
+    });
+
     test('finds boxes by their snapshot and reports page and box', () {
       final index = SearchIndex()
         ..setPage(page('p1', [box('a', 'Hello world'), box('b', 'nothing')]), 'loc1')

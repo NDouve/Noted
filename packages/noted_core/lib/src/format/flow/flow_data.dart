@@ -11,7 +11,7 @@ import 'flow_dates.dart';
 const String flowTypeId = 'noted.flow';
 
 /// The top-level key of a flow box's settings object (the host's box
-/// settings, 0237): kept, merged by rule and never shown.
+/// settings, 0239): kept, merged by rule and never shown.
 const String flowSettingsKey = 'settings';
 
 /// The flow box's data version.

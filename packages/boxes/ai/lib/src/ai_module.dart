@@ -18,7 +18,7 @@ import 'ai_connections_dialog.dart';
 
 /// Command ids of the AI box module.
 abstract final class AiCommands {
-  /// Insert → PM decision log (0237).
+  /// Insert → PM decision log (0239).
   static const String insertDecisionLog = 'noted.ai.insertDecisionLog';
 
   /// Insert an AI box. The built-in toolbars already name it; they show a
@@ -94,13 +94,13 @@ final class AiModule extends BoxModule<AiBoxData> {
   ];
 }
 
-/// The first, user-written block of a PM decision log (0237).
+/// The first, user-written block of a PM decision log (0239).
 const String decisionLogFormat =
     'PM decision log. One entry per line: decision · cost to undo: low|medium|high · date. '
     'Scope changes are never logged here. Only the owner promotes entries.';
 
 /// Insert → PM decision log: an AI box whose first block, written by the user,
-/// gives the entry format (0237). An AI writes to it with a Writer code,
+/// gives the entry format (0239). An AI writes to it with a Writer code,
 /// Append only (the default permission); the steward never writes it.
 @visibleForTesting
 void insertDecisionLog(CanvasController c) {

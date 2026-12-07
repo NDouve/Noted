@@ -62,6 +62,14 @@ class FlutterWindow : public Win32Window {
 
   // The "noted/document_render" channel: PDF pages as images.
   std::unique_ptr<PdfRender> pdf_render_;
+
+  // The "noted/secure_clipboard" channel: copies from an encrypted box, kept
+  // out of clipboard history and cloud clipboard, and their clear (0010).
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      secure_clipboard_channel_;
+  void HandleSecureClipboardCall(
+      const flutter::MethodCall<flutter::EncodableValue>& call,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

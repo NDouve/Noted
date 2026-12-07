@@ -7,7 +7,7 @@ import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
-// Insert → PM decision log (0237): an AI box whose first block, written by
+// Insert → PM decision log (0239): an AI box whose first block, written by
 // the user, gives the entry format.
 
 void main() {

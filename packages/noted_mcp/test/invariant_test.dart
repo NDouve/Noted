@@ -67,7 +67,7 @@ void main() {
   });
 
   test('no encryption, key, FFI or Flutter library is reachable (package:crypto is allowed, SHA-256 only: see below)', () {
-    final forbiddenPackages = RegExp(r'^package:(flutter|flutter_\w+|cryptography\w*|pointycastle|encrypt\w*|\w*sodium\w*|\w*secure_storage\w*)/');
+    final forbiddenPackages = RegExp(r'^package:(flutter|flutter_\w+|cryptography\w*|local_auth\w*|pointycastle|encrypt\w*|\w*sodium\w*|\w*secure_storage\w*)/');
     final forbiddenWords = RegExp(r'crypt|cipher|keystore|key_store|keychain|secret|password', caseSensitive: false);
     final bad = [
       for (final lib in graph)

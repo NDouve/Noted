@@ -33,12 +33,12 @@ class AiApprovalRequest {
   final String? autoCommitName;
 
   /// For an Organize code: the title of the binder its steward would organize
-  /// (0237). The question reads: An app that says it is "NAME" wants to
+  /// (0239). The question reads: An app that says it is "NAME" wants to
   /// organize the binder "TITLE". Allow?
   final String? stewardBinder;
 
   /// True when the code is approved here but its box's Writer settings were
-  /// loosened on another computer since (0237, B8): the question asks about
+  /// loosened on another computer since (0239, B8): the question asks about
   /// the new settings.
   final bool settingsChanged;
 
@@ -179,15 +179,27 @@ abstract interface class AiLinkHost {
   List<String> aiReadablePages(AiCodeTarget target);
 
   /// Where the code [codeId] grants when it lives in an AI box's settings
-  /// (0237): the record, on its own page, whose settings list it (B5), with
+  /// (0239): the record, on its own page, whose settings list it (B5), with
   /// the tombstones of that box and its conflict versions. Null if no such
   /// record is found (a copy grants nothing). Looks at the open page as it is
   /// now, else at saved pages.
   Future<DocCodeHit?> aiFindCode(String codeId);
 
+  /// Why the record refuses [code], an older build's code for a box that its
+  /// settings on [pageId] may already list (a crash between the migration's
+  /// commit and the mark), as it is now: tombstoned, another key or expired.
+  /// Null if the settings don't list it or it still holds. The record governs;
+  /// a legacy row can only be more restrictive.
+  Future<AiLinkCode?> aiLegacyCodeRefusal(AiCode code, String pageId);
+
+  /// Whether the settings of [code]'s box on [pageId], the one page (the open
+  /// page if it is), list [code] bound and ask before each write. False if
+  /// they don't, or the page can't be read. Never looks at another page.
+  Future<bool> aiLegacyCodeAsks(AiCode code, String pageId);
+
   /// The binder steward box whose codes list the Organize code [codeId],
   /// bound to that box and binder (B5), with its page and binder title; null
-  /// if none (0237).
+  /// if none (0239).
   Future<StewardHit?> aiFindStewardCode(String codeId);
 
   /// Why the steward of [hit] may do nothing now, for every tool, reads
@@ -231,7 +243,7 @@ abstract interface class AiLinkHost {
   });
 }
 
-/// Where an Organize code lives: the binder's steward box (0237).
+/// Where an Organize code lives: the binder's steward box (0239).
 class StewardHit {
   const StewardHit({
     required this.binderId,
@@ -406,7 +418,7 @@ class AiLinkAuthority {
     final open = clientOpen ?? () => true;
     if (request is AiLinkSteward) return _steward(request, deadline, open);
     final first = await _verify(request.code);
-    // An Organize code reads as a binder Reader (0237): the pages its steward
+    // An Organize code reads as a binder Reader (0239): the pages its steward
     // reaches.
     if (first.error == AiLinkCode.badCode && request is AiLinkAccess) {
       final steward = await _verifySteward(request.code);
@@ -528,21 +540,27 @@ class AiLinkAuthority {
   }
 
   // Checks the code as it is now: an older build's code against the store,
-  // else a code that lives in an AI box's settings (0237), found by the host
+  // else a code that lives in an AI box's settings (0239), found by the host
   // and composed with this machine's local row. [hit] is set for the latter.
   Future<({AiCode? code, AiCode? known, AiLinkCode? error, DocCodeHit? hit})> _verify(String text) async {
     final legacy = _verifyLegacy(text);
     final moved = legacy.code != null && isMovedToDocument(legacy.code!);
+    // An older build's code, unless its box has moved it into its settings. One
+    // the box's settings already hold but not yet marked moved (a crash between
+    // the migration's commit and the mark) is held to the record where the page
+    // is read ([Notebook._aiGate]).
     if (!moved && legacy.error != AiLinkCode.badCode) {
       return (code: legacy.code, known: legacy.known, error: legacy.error, hit: null);
     }
     final id = parseAiToken(text)?.id;
-    if (id == null) return (code: null, known: null, error: AiLinkCode.badCode, hit: null);
-    final hit = await host.aiFindCode(id);
+    final hit = id == null ? null : await host.aiFindCode(id);
     if (hit == null) return (code: null, known: null, error: AiLinkCode.badCode, hit: null);
     final AiLocalRow? row;
     try {
-      row = service.store.read().localRow(id);
+      final doc = service.store.read();
+      // Revoked here before it was migrated: stays refused.
+      if (doc.code(id!)?.isRevoked == true) return (code: null, known: null, error: AiLinkCode.badCode, hit: null);
+      row = doc.localRow(id);
     } on Object {
       return (code: null, known: null, error: AiLinkCode.busy, hit: null);
     }
@@ -557,16 +575,14 @@ class AiLinkAuthority {
   // approved under on this machine (B8). A row without a record counts as
   // approved under the narrowest settings.
   bool _loosened(AiCode code, DocCodeHit hit) {
-    final AiLocalRow? row;
     try {
-      row = service.store.read().localRow(code.id);
+      return service.store.read().grantedUnderOf(code.id, hit.box.id).loosenedBy(AiGrantedUnder.of(hit.access));
     } on Object {
       return true;
     }
-    return (row?.grantedUnder ?? AiGrantedUnder.narrowest).loosenedBy(AiGrantedUnder.of(hit.access));
   }
 
-  // The steward (0237) ---------------------------------------------------------
+  // The steward (0239) ---------------------------------------------------------
 
   static const Set<String> _stewardReads = {'steward_info', 'list_binder', 'read_inbox'};
 
@@ -704,7 +720,7 @@ class AiLinkAuthority {
     }
   }
 
-  // The steward codes an AI app tried to use while Noted was closed (0237):
+  // The steward codes an AI app tried to use while Noted was closed (0239):
   // one not approved here is asked about ("wants to organize the binder"); one
   // approved while the steward box's closed writes were off, now on, is asked
   // about again (B8); and each note box whose auto-commit for it was set on
@@ -830,7 +846,13 @@ class AiLinkAuthority {
 
   // Whether every write to [box] asks first, as it is now (0108).
   Future<bool> _askBefore(AiCode code, String box) async {
-    if (!isDocumentCode(code)) return service.store.askBeforeWrite(box);
+    if (!isDocumentCode(code)) {
+      if (service.store.askBeforeWrite(box)) return true;
+      // An unmarked migrated code (a crash before the mark): the box's
+      // settings list it, so they may ask too; either one asking asks.
+      final page = code.target.page;
+      return page != null && await host.aiLegacyCodeAsks(code, page);
+    }
     final hit = await host.aiFindCode(code.id);
     return hit?.access.askBeforeWrite ?? true;
   }
@@ -1020,7 +1042,7 @@ class AiLinkAuthority {
     await _askPendingStewardCodes(entries);
   }
 
-  // The same for codes that live in an AI box's settings (0237): one not yet
+  // The same for codes that live in an AI box's settings (0239): one not yet
   // approved on this machine, or approved under settings that were loosened on
   // another computer since (B8), with a `pending_approval` entry newer than the
   // code's creation and the user's last answer.
@@ -1030,14 +1052,17 @@ class AiLinkAuthority {
       final hit = await host.aiFindCode(id);
       if (hit == null) continue;
       final AiLocalRow? row;
+      final AiGrantedUnder granted;
       try {
-        row = service.store.read().localRow(id);
+        final doc = service.store.read();
+        row = doc.localRow(id);
+        granted = doc.grantedUnderOf(id, hit.box.id);
       } on Object {
         return;
       }
       final code = hit.toAiCode(row);
       if (code.isRevoked || code.isExpired(DateTime.now())) continue;
-      final loosened = code.isApproved && (row?.grantedUnder ?? AiGrantedUnder.narrowest).loosenedBy(AiGrantedUnder.of(hit.access));
+      final loosened = code.isApproved && granted.loosenedBy(AiGrantedUnder.of(hit.access));
       if (code.isApproved && !loosened) continue;
       final since = row?.answered;
       AiMcpLogEntry? latest;
@@ -1268,6 +1293,13 @@ class AiLinkAuthority {
       if (page == null) return AiLinkResponse.error(AiLinkCode.noBox);
       // A code in the document grants only on its own page (B5).
       if (isDocumentCode(code) && page != code.target.page) return AiLinkResponse.error(AiLinkCode.noBox);
+      // An older build's code the box's settings already list (a crash before
+      // it was marked moved): the record governs, so a revocation that synced
+      // in refuses the read.
+      if (!isDocumentCode(code)) {
+        final doc = await host.aiLegacyCodeRefusal(code, page);
+        if (doc != null) return AiLinkResponse.error(doc);
+      }
       final refusal = await _recheckAsync(req.code, code, open);
       if (refusal != null) return AiLinkResponse.error(refusal);
       return AiLinkResponse.granted(AiLinkBoxGrant(box: code.target.id, page: page));

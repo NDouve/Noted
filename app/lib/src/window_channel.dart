@@ -50,6 +50,24 @@ class WindowFrameState {
   int get hashCode => Object.hash(maximized, active, hovered, pressed, dpi);
 }
 
+/// Asks the runner to keep the window out of screen capture and task-switcher
+/// snapshots while an encrypted box is unlocked (0009, design B2), over
+/// `noted/window`: display affinity on Windows (`WDA_EXCLUDEFROMCAPTURE`),
+/// `FLAG_SECURE` on Android, a cover view on iOS while the app resigns active.
+/// A no-op where the runner has no such side.
+Future<void> setWindowCaptureExcluded(bool excluded, {MethodChannel? channel}) async {
+  try {
+    await (channel ?? const MethodChannel('noted/window')).invokeMethod<Object?>(
+      'setCaptureExcluded',
+      {'excluded': excluded},
+    );
+  } on MissingPluginException {
+    // No native side.
+  } on PlatformException {
+    // The OS refused (an older Windows build): nothing more to do.
+  }
+}
+
 /// The Windows runner's custom title bar, over the `noted/window` channel.
 ///
 /// The frame is off until [enable] is called: before that the window is a

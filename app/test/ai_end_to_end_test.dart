@@ -234,7 +234,7 @@ void main() {
     // A new Writer, approved in Noted beforehand; the box doesn't allow
     // writes while Noted is closed yet, so the write is refused.
     final writer2 = await service.connect('aibox', role: AiCodeRole.writer, label: 'Feedback chat 2');
-    // The code lives in the box's settings (0237); its approval is this
+    // The code lives in the box's settings (0239); its approval is this
     // machine's row, under the box's Writer settings as they are now.
     service.store.approveLocal(
       parseAiToken(writer2)!.id,

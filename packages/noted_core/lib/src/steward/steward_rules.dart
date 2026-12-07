@@ -9,7 +9,7 @@ import '../ai/ai_code_format.dart';
 import '../ai/box_settings.dart' show AiLocalRow, StewardLevel;
 import '../format/note_markdown.dart' show noteToMarkdown;
 
-// The steward box (0237, 0239): a binder's one steward box holds the user's
+// The steward box (0239, 0241): a binder's one steward box holds the user's
 // rules for the steward, its Organize codes (the key's hash only) and the
 // closed-writes switch. Pure Dart: the app, the steward box module and the
 // MCP server share it.
@@ -146,7 +146,7 @@ final class StewardCode {
 final class StewardBoxData {
   const StewardBoxData(this.json);
 
-  /// A new steward box: empty rules, no codes, closed writes off (0239).
+  /// A new steward box: empty rules, no codes, closed writes off (0241).
   factory StewardBoxData.empty() => const StewardBoxData({
     'rules': {
       'document': {

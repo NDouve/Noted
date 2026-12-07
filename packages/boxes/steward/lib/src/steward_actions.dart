@@ -4,7 +4,7 @@
 
 import 'package:noted_core/noted_core.dart' show StewardLevel;
 
-/// What the steward's boxes need from the app (0237): inserting them,
+/// What the steward's boxes need from the app (0239): inserting them,
 /// issuing and revoking Organize codes and the closed-writes switch (box
 /// settings, kept out of undo), a box's steward level, and the inbox
 /// actions. The app implements it and hands it to the modules' constructors;

@@ -4,7 +4,7 @@
 
 import '../ai/ai_access.dart' show AiAccess;
 
-// What a steward reaches and how its page moves stay within reach (0237,
+// What a steward reaches and how its page moves stay within reach (0239,
 // 0109): helpers over the tree each caller already has (the app's page tree,
 // the MCP server's library), so both decide the same way.
 

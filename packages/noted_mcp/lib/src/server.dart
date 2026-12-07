@@ -282,7 +282,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         annotations: ToolAnnotations(readOnlyHint: read, destructiveHint: false),
       );
 
-  /// The steward's tools (0237). Each needs the binder's steward code. A
+  /// The steward's tools (0239). Each needs the binder's steward code. A
   /// steward never deletes: request_delete asks the user.
   static final List<Tool> stewardTools = [
     _stewardTool(

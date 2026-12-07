@@ -104,6 +104,7 @@ final class ClosedAccess {
     this.beforeRead,
     this.beforeHold,
     this.beforeRecheck,
+    this.newPageIdForTest,
     this.holdLimit = defaultClosedHoldLimit,
     this.greets,
     this.decode = decodeBoxData,
@@ -118,6 +119,10 @@ final class ClosedAccess {
 
   /// Called at the start of the re-check under the hold (a test seam).
   final Future<void> Function(int attempt)? beforeRecheck;
+
+  /// A test seam, null in production: the id of the next page `create_page`
+  /// makes, so a test can put a file at that name beforehand.
+  final String Function()? newPageIdForTest;
 
   /// The limit on a hold, from `take()` to the first change of the page.
   final Duration holdLimit;
@@ -183,7 +188,7 @@ final class ClosedAccess {
 
   // Checks [token] up to approval. Returns the code and the store, or the
   // error to answer with (logged when the code is known). A code that lives in
-  // an AI box's settings (0237) is found in the saved pages ([library], loaded
+  // an AI box's settings (0239) is found in the saved pages ([library], loaded
   // when not given) and composed with this machine's local row; [hit] is where
   // it was found.
   Future<_Checked> _check(String token, String op, {NotedLibrary? library}) async {
@@ -203,13 +208,20 @@ final class ClosedAccess {
     }
     final legacy = view.verify(token, _clock());
     final writer = ClosedWriter(dataDir: dataDir, folders: const []);
-    // An older build's code, unless its box has moved it into its settings.
-    if (!(legacy.code != null && isMovedToDocument(legacy.code!)) && legacy.failure != AiCodeFailure.badCode) {
+    // An older build's code, unless its box has moved it into its settings or
+    // the box's settings already hold it (a crash between the migration's
+    // commit and the move mark): then the record governs it, the entry adding
+    // only its local fields and what it was granted under ([_docDenied]).
+    final unmoved = !(legacy.code != null && isMovedToDocument(legacy.code!)) && legacy.failure != AiCodeFailure.badCode;
+    final legacyCode = legacy.code ?? view.code(parsed.id);
+    if (unmoved && (legacyCode == null || legacyCode.target.kind != AiCodeTargetKind.box)) {
       return _legacyChecked(legacy, view, parsed.id, op, writer);
     }
     final lib = library ?? await NotedLibrary.load(dataDir);
-    final hit = _docHit(lib, parsed.id);
-    if (hit == null) return no(_error(AiLinkCode.badCode));
+    final hit = unmoved ? _docHitOfLegacy(lib, legacyCode!) : _docHit(lib, parsed.id);
+    if (hit == null) return unmoved ? _legacyChecked(legacy, view, parsed.id, op, writer) : no(_error(AiLinkCode.badCode));
+    // A code revoked here before it was migrated stays refused.
+    if (view.code(parsed.id)?.isRevoked == true) return no(_error(AiLinkCode.badCode));
     final composed = hit.toAiCode(view.localRow(parsed.id));
     final verdict = verifyAiCode(token, [composed], _clock());
     if (!verdict.ok) {
@@ -257,6 +269,24 @@ final class ClosedAccess {
     return json == null ? null : settingsOfData(json);
   }
 
+  // Where the box settings hold the older build's code [legacy]: looked for on
+  // the page of the box it targets only, and only when that page allows the AI
+  // box type, so a box the page disallows (or any other page's) is never
+  // decoded for a code the box record doesn't hold. Null if there is none.
+  DocCodeHit? _docHitOfLegacy(NotedLibrary library, AiCode legacy) {
+    if (legacy.target.kind != AiCodeTargetKind.box) return null;
+    final boxId = legacy.target.id;
+    final found = _pageOfBox(library, boxId, legacy.target.page);
+    final page = found.page;
+    if (found.ambiguous || page == null) return null;
+    final chain = _chain(library, page);
+    if (!effectiveBoxTypeAllowed(aiBoxTypeId, chain.metas, binder: page.location.binder).allowed) return null;
+    for (final h in findDocCode(page.page, legacy.id, _settingsOf)) {
+      if (h.box.id == boxId && h.bound) return h;
+    }
+    return null;
+  }
+
   // Where the code [id] grants: the AI box record, on a saved page, whose
   // settings list it and are its own box and page (B5). Null if there is none:
   // a code only in copies is inert. A tombstone over the box or any version in
@@ -288,7 +318,10 @@ final class ClosedAccess {
     }
     if (!hit.access.closedWrites) return const _Deny(AiLinkCode.notWritable, closedWritesOffText);
     if (!hit.access.writerPermission.allows(mode)) return const _Deny(AiLinkCode.notPermitted);
-    if ((row.grantedUnder ?? AiGrantedUnder.narrowest).loosenedBy(AiGrantedUnder.of(hit.access))) {
+    // An entry not yet marked moved was granted under this file's settings for
+    // the box.
+    final granted = row.grantedUnder ?? (view.code(codeId) != null ? view.legacyGrantedUnder(boxId) : AiGrantedUnder.narrowest);
+    if (granted.loosenedBy(AiGrantedUnder.of(hit.access))) {
       return const _Deny(AiLinkCode.notApproved, approveInNotedFirst, aiMcpResultPendingApproval);
     }
     return null;
@@ -303,7 +336,7 @@ final class ClosedAccess {
   Future<AiLinkResponse> grant(String token, AiLinkAction action, {String? target}) async {
     final op = action.wire;
     final r = await _check(token, op);
-    // An Organize code reads as a binder Reader (0237): the binder's pages its
+    // An Organize code reads as a binder Reader (0239): the binder's pages its
     // steward reaches.
     if (r.error != null && r.error!.code == AiLinkCode.badCode) {
       final library = await NotedLibrary.load(dataDir);
@@ -947,7 +980,7 @@ final class ClosedAccess {
   }
 
   // ---------------------------------------------------------------------------
-  // the steward (0237, 0239)
+  // the steward (0239, 0241)
 
   // A steward box found in the library, with its decoded data when this build
   // reads its version.
@@ -993,7 +1026,7 @@ final class ClosedAccess {
       !library.isAmbiguous(page.id);
 
   /// Answers a steward tool [op] with the Organize code [token] while Noted is
-  /// closed (0237). Reads are built from the saved files; writes go into the
+  /// closed (0239). Reads are built from the saved files; writes go into the
   /// page files under one hold of the running lock, only when the steward box
   /// allows writes while Noted is closed and the code was approved here under
   /// that setting (B8). [ClosedWriteResult.runningNow]: Noted turned out to be
@@ -1086,7 +1119,11 @@ final class ClosedAccess {
       }
     }
     final inboxes = _binderBoxes(library, binderId, stewardInboxTypeId);
-    final inbox = inboxes.isEmpty ? null : inboxes.single;
+    // Two inboxes (two computers inserted before syncing) pick none: only
+    // steward_info gets this far, and it says so.
+    // Two inboxes (two computers inserted before syncing) pick none: only
+    // steward_info gets this far with them, and it says so.
+    final inbox = inboxes.length == 1 ? inboxes.single : null;
     return _StewardChecked(
       code: hit.code,
       ai: ai,
@@ -1097,16 +1134,24 @@ final class ClosedAccess {
       binder: binderId,
       inboxPage: inbox?.page,
       inbox: inbox?.box,
+      twoBoxes: two,
       view: view,
     );
   }
 
+  // Whether the inbox type is allowed on [page] with [header] as its own
+  // header: the header, then the chain above the page (the inbox's own page,
+  // which can differ from the steward's).
+  bool _inboxTypeAllowed(NotedLibrary library, LibraryPage page, PageMeta header) =>
+      effectiveBoxTypeAllowed(stewardInboxTypeId, [header, ..._chain(library, page).metas.skip(1)], binder: page.location.binder).allowed;
+
   // The inbox's data, when the inbox resolves at a version this build reads,
   // isn't conflicted and its type is allowed (N8); else the refusal.
-  Object _inboxOf(_StewardChecked c) {
+  Object _inboxOf(NotedLibrary library, _StewardChecked c) {
     final box = c.inbox;
     final page = c.inboxPage;
     if (box == null || page == null) return AiLinkError(AiLinkCode.noBox, stewardNoInboxText);
+    if (!_inboxTypeAllowed(library, page, page.page.meta)) return AiLinkError(AiLinkCode.notWritable, stewardTypeOffText);
     if (box.dataVersion != stewardInboxVersion) return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
     if (box.isConflicted) return _error(AiLinkCode.conflict);
     final json = _boxJson(box, stewardInboxTypeId, stewardInboxVersion);
@@ -1310,8 +1355,13 @@ final class ClosedAccess {
     final at = device == null ? null : _clock().millisecondsSinceEpoch;
 
     // The inbox record with [change] applied, as a plan.
-    Object inboxPlan(Object? Function(StewardInboxData inbox) change, Map<String, Object?> result, {String? id}) {
-      final inbox = _inboxOf(c);
+    Object inboxPlan(
+      Object? Function(StewardInboxData inbox) change,
+      Map<String, Object?> result, {
+      String? id,
+      bool adds = false,
+    }) {
+      final inbox = _inboxOf(library, c);
       if (inbox is AiLinkError) return inbox;
       final page = c.inboxPage!;
       final probe = change(inbox as StewardInboxData);
@@ -1326,12 +1376,14 @@ final class ClosedAccess {
           final parsed = text == null ? null : _parse(text);
           final box = parsed?.node(c.inbox!.id);
           if (text == null || parsed == null || box is! BoxRecord) return _error(AiLinkCode.noBox);
+          if (!_inboxTypeAllowed(library, page, parsed.meta)) return AiLinkError(AiLinkCode.notWritable, stewardTypeOffText);
           if (box.isConflicted) return _error(AiLinkCode.conflict);
           final json = _boxJson(box, stewardInboxTypeId, stewardInboxVersion);
           if (json == null) return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
           final now = change(StewardInboxData.decode(json));
           if (now is! StewardInboxData) return now ?? _error(AiLinkCode.notWritable);
-          if (now.encodedBytes > stewardInboxMaxBytes) return AiLinkError(AiLinkCode.notWritable, stewardInboxFullText);
+          // Only an added entry is held to the cap; a status change never is.
+          if (adds && now.openBytes > stewardInboxMaxBytes) return AiLinkError(AiLinkCode.notWritable, stewardInboxFullText);
           final out = spliceBoxContent(
             text,
             box.id,
@@ -1376,7 +1428,7 @@ final class ClosedAccess {
           source: source,
           created: _clock(),
         );
-        return inboxPlan((inbox) => inbox.withEntry(entry), {'entry': id}, id: id);
+        return inboxPlan((inbox) => inbox.withEntry(entry), {'entry': id}, id: id, adds: true);
       case 'update_inbox_entry':
         final id = str('entry_id');
         final status = str('status');
@@ -1431,7 +1483,7 @@ final class ClosedAccess {
           return notReachable;
         }
         final folder = (parent ?? c.page).location.path;
-        final id = newId ?? _newRev();
+        final id = newId ?? newPageIdForTest?.call() ?? _newRev();
         final order = stewardNextOrder([
           for (final p in library.pages)
             if (p.location.binder?.id == c.binder && p.page.meta.parentId == parentId) p.page.meta.order,
@@ -1500,6 +1552,10 @@ final class ClosedAccess {
           final text = _text(bytes);
           final parsed = text == null ? null : _parse(text);
           if (text == null || parsed == null || parsed.id != page.id) return _error(AiLinkCode.noBox);
+          // The header just read, not the library's: a restriction written since.
+          if (!effectiveBoxTypeAllowed(flowTypeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
+            return _error(AiLinkCode.notWritable);
+          }
           final made = stewardNewFlowData(flowOps, code: c.code.id, view: view);
           if (made is! FlowOpsApplied) return _error(AiLinkCode.saveFailed);
           final record = BoxRecord.create(
@@ -1532,6 +1588,10 @@ final class ClosedAccess {
           final text = _text(bytes);
           final parsed = text == null ? null : _parse(text);
           if (text == null || parsed == null || parsed.id != page.id) return _error(AiLinkCode.noBox);
+          // The header just read, not the library's: a restriction written since.
+          if (!effectiveBoxTypeAllowed('noted.note', [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
+            return _error(AiLinkCode.notWritable);
+          }
           final data = stewardNewNoteData(content, code: c.code.id);
           final record = BoxRecord.create(
             id: id,
@@ -1801,7 +1861,7 @@ final class ClosedAccess {
           ],
         });
       case 'read_inbox':
-        final inbox = _inboxOf(c);
+        final inbox = _inboxOf(library, c);
         if (inbox is AiLinkError) return inbox;
         final status = args['status'] is String ? args['status']! as String : null;
         return AiLinkStewardDone({
@@ -1843,6 +1903,7 @@ final class ClosedAccess {
           'closedWrites': c.data.closedWrites,
           'stewardBox': c.box.id,
           'inbox': c.inbox?.id,
+          if (c.twoBoxes) 'problem': stewardTwoBoxesText,
           'boxes': own,
         });
     }
@@ -1930,6 +1991,7 @@ class _StewardChecked {
     required this.binder,
     required this.inboxPage,
     required this.inbox,
+    required this.twoBoxes,
     required this.view,
   });
 
@@ -1942,6 +2004,9 @@ class _StewardChecked {
   final String binder;
   final LibraryPage? inboxPage;
   final BoxRecord? inbox;
+
+  /// The binder has two steward boxes or two inboxes (only steward_info answers).
+  final bool twoBoxes;
   final AiAccessView view;
 }
 

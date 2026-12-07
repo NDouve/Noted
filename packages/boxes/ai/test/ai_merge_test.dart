@@ -232,7 +232,7 @@ void main() {
     });
   });
 
-  group('settings (0237)', () {
+  group('settings (0239)', () {
     const a = '00000000000000a1';
     Map<String, Object?> code(String id) => BoxSettingsCode.entry(
       id: id,
@@ -284,7 +284,7 @@ void main() {
     });
   });
 
-  group('an older build (0237: v1 codec without settings support)', () {
+  group('an older build (0239: v1 codec without settings support)', () {
     // An older build merges the whole data map, `settings` included, with
     // the note merge: a key both sides changed is a conflict, one side's
     // change is kept. It never revives a code.

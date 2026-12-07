@@ -7,6 +7,7 @@ import 'dart:convert';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -182,6 +183,8 @@ Future<void> editLinkIn(
   BuildContext context,
   EditorState editor, {
   EditorState? Function()? editorNow,
+  FutureOr<bool> Function(String text)? copyHandler,
+  Listenable? lockSignal,
 }) async {
   linkLog('insert link: started');
   var selection = editor.selection?.normalized;
@@ -203,7 +206,13 @@ Future<void> editLinkIn(
   // The messenger outlives the note if its widgets are replaced meanwhile.
   final messenger = ScaffoldMessenger.maybeOf(context);
   linkLog('insert link: dialog opened (collapsed: ${selection.isCollapsed}, has link: ${current != null})');
-  final choice = await showLinkDialog(context, initial: current ?? '', canRemove: current != null);
+  final choice = await showLinkDialog(
+    context,
+    initial: current ?? '',
+    canRemove: current != null,
+    copyHandler: copyHandler,
+    lockSignal: lockSignal,
+  );
   linkLog('insert link: dialog closed (${switch (choice) { null => 'cancelled', SetLink() => 'address', RemoveLink() => 'remove' }})');
   if (editor.isDisposed) linkLog('insert link: editor disposed while the dialog was open');
   if (choice == null) {
@@ -394,21 +403,50 @@ void _notice(ScaffoldMessengerState? messenger) {
 }
 
 /// Asks for a link address. Returns null if cancelled.
+///
+/// With [copyHandler], copy and cut in the address field go to it instead of
+/// the clipboard (an encrypted box's secure copy; where it refuses, nothing
+/// is copied and the address stays). [lockSignal] closes the dialog, with the
+/// address cleared, when it fires.
 Future<LinkChoice?> showLinkDialog(
   BuildContext context, {
   required String initial,
   required bool canRemove,
+  FutureOr<bool> Function(String text)? copyHandler,
+  Listenable? lockSignal,
 }) => showDialog<LinkChoice>(
   context: context,
   useRootNavigator: true,
-  builder: (_) => _LinkDialog(initial: initial, canRemove: canRemove),
+  builder: (_) => _LinkDialog(
+    initial: initial,
+    canRemove: canRemove,
+    copyHandler: copyHandler,
+    lockSignal: lockSignal,
+  ),
 );
 
+class _SecureCopyIntent extends Intent {
+  const _SecureCopyIntent({required this.cut});
+
+  final bool cut;
+}
+
+const Map<ShortcutActivator, Intent> _secureCopyShortcuts = {
+  SingleActivator(LogicalKeyboardKey.keyC, control: true): _SecureCopyIntent(cut: false),
+  SingleActivator(LogicalKeyboardKey.keyC, meta: true): _SecureCopyIntent(cut: false),
+  SingleActivator(LogicalKeyboardKey.insert, control: true): _SecureCopyIntent(cut: false),
+  SingleActivator(LogicalKeyboardKey.keyX, control: true): _SecureCopyIntent(cut: true),
+  SingleActivator(LogicalKeyboardKey.keyX, meta: true): _SecureCopyIntent(cut: true),
+  SingleActivator(LogicalKeyboardKey.delete, shift: true): _SecureCopyIntent(cut: true),
+};
+
 class _LinkDialog extends StatefulWidget {
-  const _LinkDialog({required this.initial, required this.canRemove});
+  const _LinkDialog({required this.initial, required this.canRemove, this.copyHandler, this.lockSignal});
 
   final String initial;
   final bool canRemove;
+  final FutureOr<bool> Function(String text)? copyHandler;
+  final Listenable? lockSignal;
 
   @override
   State<_LinkDialog> createState() => _LinkDialogState();
@@ -419,9 +457,47 @@ class _LinkDialogState extends State<_LinkDialog> {
     ..selection = TextSelection(baseOffset: 0, extentOffset: widget.initial.length);
 
   @override
+  void initState() {
+    super.initState();
+    widget.lockSignal?.addListener(_locked);
+  }
+
+  @override
   void dispose() {
+    widget.lockSignal?.removeListener(_locked);
+    _controller.clear();
     _controller.dispose();
     super.dispose();
+  }
+
+  // The host locked: drop the address and go, without an answer.
+  void _locked() {
+    // Not now: the host may be locking from its build or unmounting.
+    scheduleMicrotask(() {
+      if (!mounted) return;
+      _controller.clear();
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+    });
+  }
+
+  Future<void> _handOver(bool cut) async {
+    final handler = widget.copyHandler;
+    final value = _controller.value;
+    final selection = value.selection;
+    if (handler == null || !selection.isValid || selection.isCollapsed) return;
+    final text = selection.textInside(value.text);
+    var copied = false;
+    try {
+      copied = await handler(text);
+    } on Object {
+      copied = false;
+    }
+    if (!cut || !copied || !mounted || _controller.text != value.text) return;
+    _controller.value = TextEditingValue(
+      text: selection.textBefore(value.text) + selection.textAfter(value.text),
+      selection: TextSelection.collapsed(offset: selection.start),
+    );
   }
 
   void _save() {
@@ -432,18 +508,50 @@ class _LinkDialogState extends State<_LinkDialog> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final secure = widget.copyHandler != null;
+    final field = TextField(
+      key: const ValueKey('link-address'),
+      controller: _controller,
+      autofocus: true,
+      keyboardType: TextInputType.url,
+      // In an encrypted box the keyboard learns and suggests nothing from it.
+      enableIMEPersonalizedLearning: !secure,
+      enableSuggestions: !secure,
+      autocorrect: !secure,
+      decoration: const InputDecoration(labelText: 'Address', hintText: 'https://example.com'),
+      onSubmitted: (_) => _save(),
+      contextMenuBuilder: secure
+          ? (context, state) => AdaptiveTextSelectionToolbar.buttonItems(
+              anchors: state.contextMenuAnchors,
+              // Only what keeps the text in the field: the clipboard menu items
+              // (and share, look up) would send it elsewhere; the keys go to the handler.
+              buttonItems: [
+                for (final item in state.contextMenuButtonItems)
+                  if (_fieldMenuItems.contains(item.type)) item,
+              ],
+            )
+          : (context, state) => AdaptiveTextSelectionToolbar.editableText(editableTextState: state),
+    );
     return AlertDialog(
       title: Text(widget.canRemove ? 'Edit link' : 'Insert link'),
       content: SizedBox(
         width: 360,
-        child: TextField(
-          key: const ValueKey('link-address'),
-          controller: _controller,
-          autofocus: true,
-          keyboardType: TextInputType.url,
-          decoration: const InputDecoration(labelText: 'Address', hintText: 'https://example.com'),
-          onSubmitted: (_) => _save(),
-        ),
+        child: secure
+            ? Shortcuts(
+                shortcuts: _secureCopyShortcuts,
+                child: Actions(
+                  actions: {
+                    _SecureCopyIntent: CallbackAction<_SecureCopyIntent>(
+                      onInvoke: (intent) {
+                        unawaited(_handOver(intent.cut));
+                        return null;
+                      },
+                    ),
+                  },
+                  child: field,
+                ),
+              )
+            : field,
       ),
       actions: [
         if (widget.canRemove)
@@ -456,6 +564,103 @@ class _LinkDialogState extends State<_LinkDialog> {
         TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
         FilledButton(key: const ValueKey('link-save'), onPressed: _save, child: const Text('Save')),
       ],
+    );
+  }
+}
+
+/// Wraps a dialog's text field [controller] for a host that locks (an
+/// encrypted box): when [lockSignal] fires the text is cleared and the dialog's
+/// route closes without an answer, and with [copyHandler] copy and cut in the
+/// field go to it (the field's own menu is cut down to [secureFieldMenuBuilder]).
+/// Without both it only passes [child] through.
+class SecureFieldScope extends StatefulWidget {
+  const SecureFieldScope({
+    super.key,
+    required this.controller,
+    required this.copyHandler,
+    required this.lockSignal,
+    required this.child,
+  });
+
+  final TextEditingController controller;
+  final FutureOr<bool> Function(String text)? copyHandler;
+  final Listenable? lockSignal;
+  final Widget child;
+
+  /// The context menu for the field inside: the plain one, or with
+  /// [copyHandler] one without the items that would send the text elsewhere.
+  static EditableTextContextMenuBuilder menuBuilder(bool secure) => secure
+      ? (context, state) => AdaptiveTextSelectionToolbar.buttonItems(
+          anchors: state.contextMenuAnchors,
+          buttonItems: [
+            for (final item in state.contextMenuButtonItems)
+              if (_fieldMenuItems.contains(item.type)) item,
+          ],
+        )
+      : (context, state) => AdaptiveTextSelectionToolbar.editableText(editableTextState: state);
+
+  @override
+  State<SecureFieldScope> createState() => _SecureFieldScopeState();
+}
+
+class _SecureFieldScopeState extends State<SecureFieldScope> {
+  @override
+  void initState() {
+    super.initState();
+    widget.lockSignal?.addListener(_locked);
+  }
+
+  @override
+  void dispose() {
+    widget.lockSignal?.removeListener(_locked);
+    super.dispose();
+  }
+
+  void _locked() {
+    // Not now: the host may be locking from its build or unmounting.
+    scheduleMicrotask(() {
+      if (!mounted) return;
+      widget.controller.clear();
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+    });
+  }
+
+  Future<void> _handOver(bool cut) async {
+    final handler = widget.copyHandler;
+    final controller = widget.controller;
+    final value = controller.value;
+    final selection = value.selection;
+    if (handler == null || !selection.isValid || selection.isCollapsed) return;
+    var copied = false;
+    try {
+      copied = await handler(selection.textInside(value.text));
+    } on Object {
+      copied = false;
+    }
+    if (!cut || !copied || !mounted || controller.text != value.text) return;
+    controller.value = TextEditingValue(
+      text: selection.textBefore(value.text) + selection.textAfter(value.text),
+      selection: TextSelection.collapsed(offset: selection.start),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.copyHandler == null) return widget.child;
+    return Shortcuts(
+      shortcuts: _secureCopyShortcuts,
+      child: Actions(
+        actions: {
+          _SecureCopyIntent: CallbackAction<_SecureCopyIntent>(
+            onInvoke: (intent) {
+              unawaited(_handOver(intent.cut));
+              return null;
+            },
+          ),
+        },
+        child: widget.child,
+      ),
     );
   }
 }
@@ -506,3 +711,10 @@ BuildContext? _navigatorContext() {
   WidgetsBinding.instance.rootElement?.visitChildren(visit);
   return found;
 }
+
+// What an address field's menu keeps when copy and cut are the handler's.
+const Set<ContextMenuButtonType> _fieldMenuItems = {
+  ContextMenuButtonType.paste,
+  ContextMenuButtonType.selectAll,
+  ContextMenuButtonType.delete,
+};

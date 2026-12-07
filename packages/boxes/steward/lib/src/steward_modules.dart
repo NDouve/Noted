@@ -21,7 +21,7 @@ abstract final class StewardCommands {
 /// The box types whose steward level the box menu sets.
 const Set<String> _levelTypes = {'noted.note', 'noted.flow'};
 
-/// The steward box (0237): the rules the steward follows, its connected
+/// The steward box (0239): the rules the steward follows, its connected
 /// stewards and whether it may write while Noted is closed. Codes are issued
 /// and revoked by the app (they are box settings, never an undo step); this
 /// view shows them and edits the rules.
@@ -93,7 +93,7 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
   }
 }
 
-/// The steward's inbox (0237): entries the steward and the user made. Filing,
+/// The steward's inbox (0239): entries the steward and the user made. Filing,
 /// dismissing and the delete button of a delete request are the app's.
 final class StewardInboxModule extends BoxModule<StewardInboxData> {
   const StewardInboxModule({this.actions});
@@ -224,11 +224,16 @@ class _StewardBoxState extends State<_StewardBox> {
   late final TextEditingController _rules;
   late StewardBoxData _shown;
 
+  /// The rules text of the last record that arrived (not our own edits): an
+  /// update that carries it again changed only the settings.
+  late String _arrived;
+
   @override
   void initState() {
     super.initState();
     _shown = widget.box.data;
-    _rules = TextEditingController(text: stewardRulesText(_shown));
+    _arrived = stewardRulesText(_shown);
+    _rules = TextEditingController(text: _arrived);
   }
 
   @override
@@ -237,6 +242,19 @@ class _StewardBoxState extends State<_StewardBox> {
     final d = widget.box.data;
     if (identical(d, _shown)) return;
     final text = stewardRulesText(d);
+    if (text == _arrived && _rules.text.trimRight() != text) {
+      // Only the settings changed (codes, closed writes) while a draft is
+      // being typed: the draft stays, and goes into the record that arrived.
+      final next = d.withRules(stewardRulesFromText(_rules.text));
+      _shown = next;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && identical(_shown, next)) widget.box.commit(next);
+      });
+      return;
+    }
+    // The record carries every edit committed so far (the per-box merge has
+    // joined a concurrent change to the rules with ours), so it is shown.
+    _arrived = text;
     _shown = d;
     if (_rules.text.trimRight() != text) _rules.text = text;
   }
@@ -247,6 +265,9 @@ class _StewardBoxState extends State<_StewardBox> {
     super.dispose();
   }
 
+  /// Commits the rules as they are typed, as the AI box and the sticky label
+  /// do: one commit per edit, so the page model, autosave and recovery hold
+  /// the text. Losing focus commits too (a no-op once committed).
   void _commitRules() {
     if (!widget.editable || widget.box.readOnly) return;
     if (_rules.text.trimRight() == stewardRulesText(_shown)) return;
@@ -262,9 +283,13 @@ class _StewardBoxState extends State<_StewardBox> {
     final d = widget.box.data;
     final live = [for (final c in d.codes) if (!d.revoked.contains(c.id)) c];
     final actions = widget.editable && !widget.box.readOnly ? widget.actions : null;
-    return Padding(
-      padding: const EdgeInsets.all(8),
-      child: Column(
+    // The box keeps its height and its body scrolls, so with several codes the
+    // switch and Connect stay reachable. The wheel scrolls it; Ctrl+wheel still
+    // zooms the canvas.
+    return BoxScrollScope(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(8),
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -279,6 +304,7 @@ class _StewardBoxState extends State<_StewardBox> {
                 key: const ValueKey('steward-rules'),
                 controller: _rules,
                 maxLines: null,
+                onChanged: (_) => _commitRules(),
                 decoration: const InputDecoration(hintText: 'Rules for the steward', isDense: true),
               ),
             )
@@ -331,6 +357,7 @@ class _StewardBoxState extends State<_StewardBox> {
             ),
         ],
       ),
+      ),
     );
   }
 }
@@ -346,9 +373,11 @@ class _Inbox extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final open = [for (final e in data.entries) if (e.status == 'open') e];
-    return Padding(
-      padding: const EdgeInsets.all(8),
+    // An explicit padding: a ListView otherwise adds the window's top inset,
+    // which left a gap above the heading.
+    return BoxScrollScope(
       child: ListView(
+        padding: const EdgeInsets.all(8),
         shrinkWrap: true,
         children: [
           Text('Inbox', style: text.titleSmall),

@@ -45,6 +45,12 @@ const List<Site> deleteSites = [
     _call,
   ),
   (
+    'app/lib/src/encrypted_access_service.dart',
+    'if (k.startsWith(rememberedKekPrefix)) await _storage.delete(key: k);',
+    1,
+    'not a file: a remembered encrypted-box key in the keychain or keystore (Forget on this device)',
+  ),
+  (
     'app/lib/src/attachment_copy.dart',
     'if (await tmp.exists()) await tmp.delete();',
     2,
@@ -168,7 +174,7 @@ const List<Site> deleteSites = [
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
     'if (await tmp.exists()) await tmp.delete();',
-    // The replacement's temporary file and the steward's new page's (0239).
+    // The replacement's temporary file and the steward's new page's (0241).
     2,
     _unique,
   ),
@@ -191,12 +197,6 @@ const List<Site> deleteSites = [
     'if (part.existsSync()) await part.delete();',
     1,
     'its own blob copy: .part-<random> file in the app-private base folder, after a failed copy',
-  ),
-  (
-    'packages/noted_sync/lib/src/journal.dart',
-    'await fileFor(sha).delete();',
-    1,
-    _private,
   ),
   (
     'packages/noted_sync/lib/src/journal.dart',
@@ -411,6 +411,12 @@ const String _zipStaging =
     "$_tempMark: an open's private staging folder (.NAME.noted-open-RANDOM from createTemp), created exclusively, renamed by moveExclusive or emptied by deleteFileIfMatches";
 
 const List<Site> writeSites = [
+  (
+    'app/lib/src/encrypted_access_service.dart',
+    'final copied = await clipboard.copy(text);',
+    1,
+    '$_outsideMark: not a file, the system clipboard (a secure copy from an encrypted box)',
+  ),
   ('app/lib/src/binder_zip/binder_share.dart', 'File(dst).createSync(exclusive: true);', 1, _zipLocal),
   ('app/lib/src/binder_zip/binder_share.dart', 'final raf = File(dst).openSync(mode: FileMode.append);', 1, _zipLocal),
   ('app/lib/src/binder_zip/binder_share.dart', 'File(_zip).createSync(exclusive: true);', 1, _zipLocal),
@@ -562,7 +568,7 @@ const List<Site> writeSites = [
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
     'await made.create(exclusive: true);',
-    // The replacement's temporary file and the steward's new page's (0239).
+    // The replacement's temporary file and the steward's new page's (0241).
     2,
     '$_outsideMark: the server registers no coordinator (invariant 4), so its writes are direct',
   ),

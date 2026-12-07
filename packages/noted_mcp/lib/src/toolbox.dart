@@ -338,13 +338,13 @@ final class NotedToolbox {
   }
 
   // ---------------------------------------------------------------------------
-  // the steward (0237)
+  // the steward (0239)
 
   /// A steward tool [op] (one of [aiLinkStewardOps]) with the Organize code
   /// [code]. While Noted runs it decides and writes through its normal path; a
   /// read it grants is built here from the saved files. While Noted is closed
   /// the server checks the code itself and, for a write, writes under its hold
-  /// of the running lock (0239).
+  /// of the running lock (0241).
   Future<ToolOutput> steward(String op, {required String? code, Map<String, Object?> args = const {}}) async {
     final c = _clean(code);
     if (c == null) return _error('The steward tools need the steward code the user gave you. Ask the user for it.');

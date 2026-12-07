@@ -2,13 +2,17 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async' show FutureOr;
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart' show DesignType, NotedMetrics;
 import 'package:flutter_math_fork/flutter_math.dart';
 
 import 'note_codec.dart';
+import 'note_editor_state.dart';
 import 'note_find.dart';
+import 'note_link.dart' show SecureFieldScope;
 
 /// LaTeX equations in a note, as blocks and inside text.
 ///
@@ -111,21 +115,41 @@ class MathErrorPlaceholder extends StatelessWidget {
 ///
 /// Opens on the root navigator, so [context] only has to be mounted now, and
 /// the dialog is not scaled with a zoomed canvas.
+///
+/// With [copyHandler] and [lockSignal] (an encrypted box's), copy and cut in
+/// the field go to the handler, and the dialog closes with the formula
+/// cleared when the signal fires. [editor]'s options give both.
 Future<String?> showMathDialog(
   BuildContext context, {
   required String initial,
   required bool block,
-}) => showDialog<String>(
-  context: context,
-  useRootNavigator: true,
-  builder: (_) => _MathDialog(initial: initial, block: block),
-);
+  EditorState? editor,
+}) {
+  final options = editor is NoteEditorState ? editor.options : null;
+  return showDialog<String>(
+    context: context,
+    useRootNavigator: true,
+    builder: (_) => _MathDialog(
+      initial: initial,
+      block: block,
+      copyHandler: options?.copyHandler,
+      lockSignal: options?.lockSignal,
+    ),
+  );
+}
 
 class _MathDialog extends StatefulWidget {
-  const _MathDialog({required this.initial, required this.block});
+  const _MathDialog({
+    required this.initial,
+    required this.block,
+    this.copyHandler,
+    this.lockSignal,
+  });
 
   final String initial;
   final bool block;
+  final FutureOr<bool> Function(String text)? copyHandler;
+  final Listenable? lockSignal;
 
   @override
   State<_MathDialog> createState() => _MathDialogState();
@@ -138,6 +162,7 @@ class _MathDialogState extends State<_MathDialog> {
 
   @override
   void dispose() {
+    _controller.clear();
     _controller.dispose();
     super.dispose();
   }
@@ -145,6 +170,15 @@ class _MathDialogState extends State<_MathDialog> {
   @override
   Widget build(BuildContext context) {
     final style = Theme.of(context).textTheme.titleMedium ?? const TextStyle();
+    return SecureFieldScope(
+      controller: _controller,
+      copyHandler: widget.copyHandler,
+      lockSignal: widget.lockSignal,
+      child: _dialog(context, style),
+    );
+  }
+
+  Widget _dialog(BuildContext context, TextStyle style) {
     return AlertDialog(
       title: Text(widget.block ? 'Equation' : 'Inline equation'),
       content: SizedBox(
@@ -159,6 +193,14 @@ class _MathDialogState extends State<_MathDialog> {
               autofocus: true,
               minLines: 1,
               maxLines: widget.block ? 5 : 2,
+              // In an encrypted box the keyboard learns and suggests nothing
+              // from it.
+              enableIMEPersonalizedLearning: widget.copyHandler == null,
+              enableSuggestions: widget.copyHandler == null,
+              autocorrect: widget.copyHandler == null,
+              contextMenuBuilder: SecureFieldScope.menuBuilder(
+                widget.copyHandler != null,
+              ),
               decoration: const InputDecoration(
                 labelText: 'LaTeX',
                 hintText: r'x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}',
@@ -204,9 +246,11 @@ Future<void> editMathBlock(
     context,
     initial: current is String ? current : '',
     block: true,
+    editor: editor,
   );
-  // The block may have been deleted while the dialog was open.
-  if (node.parent == null) return;
+  // The block may have been deleted, or the editor dropped (the box locked),
+  // while the dialog was open.
+  if (node.parent == null || editor.isDisposed) return;
   // A table cell shows only its first block, so an equation there stands in
   // for the cell's text. Left empty (cancelled when new, or emptied), it
   // goes back to being a line of text.
@@ -247,9 +291,14 @@ Future<void> editMathInline(
 
   final current = formulaAt();
   if (current == null) return;
-  final formula = await showMathDialog(context, initial: current, block: false);
+  final formula = await showMathDialog(
+    context,
+    initial: current,
+    block: false,
+    editor: editor,
+  );
   // Edits made while the dialog was open may have moved or removed the run.
-  if (formula == null || formulaAt() != current) return;
+  if (formula == null || editor.isDisposed || formulaAt() != current) return;
   final tx = editor.transaction;
   if (formula.isEmpty) {
     tx.deleteText(node, index, 1);

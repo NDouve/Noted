@@ -51,7 +51,7 @@ final class FlowCodec extends BoxCodec<FlowData> {
   MergeResult<FlowData> merge(FlowData base, FlowData mine, FlowData theirs) =>
       flowMerge(base, mine, theirs);
 
-  /// The box's `settings` (owner and steward settings, 0237), as stored at
+  /// The box's `settings` (owner and steward settings, 0239), as stored at
   /// the top level of its data.
   @override
   bool get hasBoxSettings => true;

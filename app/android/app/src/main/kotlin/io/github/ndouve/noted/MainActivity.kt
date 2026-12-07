@@ -5,17 +5,24 @@
 package io.github.ndouve.noted
 
 import android.app.ActivityManager
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.provider.OpenableColumns
 import android.util.Log
-import io.flutter.embedding.android.FlutterActivity
+import android.view.WindowManager
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 
-class MainActivity : FlutterActivity() {
+// A FlutterFragmentActivity: local_auth's biometric prompt needs a FragmentActivity.
+class MainActivity : FlutterFragmentActivity() {
     private val reader = Executors.newSingleThreadExecutor()
     private var documentRender: DocumentRender? = null
 
@@ -26,9 +33,9 @@ class MainActivity : FlutterActivity() {
         // Android, which is safe only while one isolate writes: a second
         // MainActivity (the launcher's icon, `singleTop` or not, can start one)
         // would start a second engine on the same files. It is finished here,
-        // before FlutterActivity's onStart runs the Dart entrypoint, and the
+        // before the activity's onStart runs the Dart entrypoint, and the
         // first one's task is brought forward. `super.onCreate` runs first, as
-        // FlutterActivity needs it.
+        // FlutterFragmentActivity needs it.
         val first = live
         // A first activity that is already finishing (Back, then the launcher
         // icon) is going away: this one starts and owns the engine.
@@ -54,6 +61,29 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         documentRender = DocumentRender(flutterEngine.dartExecutor.binaryMessenger, cacheDir)
+        // While an encrypted box is unlocked: FLAG_SECURE keeps the window out of
+        // screenshots, recordings and the recents snapshot. Dart turns it off
+        // only while the app is in front, after a frame with no unlocked box.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "noted/window")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "androidSdk") {
+                    // Remembered encrypted-box keys need Android 9+ (biometric prompt).
+                    result.success(Build.VERSION.SDK_INT)
+                    return@setMethodCallHandler
+                }
+                if (call.method != "setCaptureExcluded") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                if (call.argument<Boolean>("excluded") == true) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+                result.success(null)
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "noted/secure_clipboard")
+            .setMethodCallHandler { call, result -> secureClipboard(call.method, call, result) }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "noted/content")
             .setMethodCallHandler { call, result ->
                 if (call.method != "read") {
@@ -77,6 +107,67 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+    }
+
+    /**
+     * A copy from an encrypted box (0010), marked sensitive so the system's
+     * clipboard preview hides it, and recognized later by its label and
+     * timestamp (read only in the foreground).
+     */
+    private fun secureClipboard(
+        method: String,
+        call: io.flutter.plugin.common.MethodCall,
+        result: MethodChannel.Result,
+    ) {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        if (clipboard == null) {
+            result.error("no_clipboard", "No clipboard service.", null)
+            return
+        }
+        when (method) {
+            "copy" -> {
+                val text = call.argument<String>("text")
+                val label = call.argument<String>("label") ?: "noted-secure"
+                if (text == null) {
+                    result.error("bad_args", "Expected {text}.", null)
+                    return
+                }
+                val clip = ClipData.newPlainText(label, text)
+                val extras = PersistableBundle()
+                if (Build.VERSION.SDK_INT >= 33) {
+                    extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                } else {
+                    extras.putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+                clip.description.extras = extras
+                clipboard.setPrimaryClip(clip)
+                result.success(clipboard.primaryClipDescription?.timestamp ?: 0L)
+            }
+            "isOurs" -> {
+                val label = call.argument<String>("label")
+                val stamp = call.argument<Number>("stamp")?.toLong()
+                val description = clipboard.primaryClipDescription
+                if (description == null) {
+                    // No access (the app isn't focused) or nothing there: the
+                    // caller can't tell, and keeps the copy as its own.
+                    result.success(null)
+                    return
+                }
+                result.success(
+                    label != null && stamp != null &&
+                        description.label?.toString() == label && description.timestamp == stamp
+                )
+            }
+            "clear" -> {
+                if (Build.VERSION.SDK_INT >= 28) {
+                    clipboard.clearPrimaryClip()
+                } else {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+                result.success(null)
+            }
+            else -> result.notImplemented()
+        }
     }
 
     /** The display name and bytes of [uri], or null when over [MAX_BYTES]. */

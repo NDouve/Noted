@@ -506,7 +506,7 @@ final class AiLinkProposeMerge extends AiLinkRequest {
   Map<String, Object?> _fields() => {'request': request, 'content': content};
 }
 
-/// The steward tools that go to the running app (0237).
+/// The steward tools that go to the running app (0239).
 const List<String> aiLinkStewardOps = [
   'steward_info',
   'list_binder',
@@ -531,7 +531,7 @@ const List<String> aiLinkStewardOps = [
 /// "Noted is older".
 const String aiLinkStewardOpUnknownText = 'steward needs a known stewardOp and args as an object.';
 
-/// A steward tool, sent with an Organize code (0237): `stewardOp` is one of
+/// A steward tool, sent with an Organize code (0239): `stewardOp` is one of
 /// [aiLinkStewardOps] and `args` its arguments as the AI gave them. The app
 /// grants a read (the server renders the saved files) and answers a write with
 /// what it changed ([AiLinkStewardDone]). An older app answers `bad_request`.
@@ -780,7 +780,7 @@ final class AiLinkWritten extends AiLinkResponse {
   String encode() => jsonEncode({'ok': true, 'box': box});
 }
 
-/// A steward tool's answer (0237). From the app: for a read, `{"granted":
+/// A steward tool's answer (0239). From the app: for a read, `{"granted":
 /// true}` (the server builds the answer from the saved files); for a write,
 /// what changed (`page`, `box`, `entry`). From the server's closed path, the
 /// read's answer itself, built from the saved files.

@@ -600,7 +600,7 @@ final class TemplateStore {
   }
 }
 
-/// [page] as a template or another copy keeps it (0237): every box whose
+/// [page] as a template or another copy keeps it (0239): every box whose
 /// settings this device reads loses its codes, owner and auto-commit, and
 /// keeps its tombstones ([boxSettingsForCopy]); boxes of the types in
 /// [dropTypes] are left out (chosen by type id, never decoded); boxes of the

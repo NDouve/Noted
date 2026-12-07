@@ -3233,10 +3233,17 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** the ask compared only failures during its own save, so after an earlier failed autosave it built the proposal from the older file (Codex run-diff, 2026-12-06, R-1). A long page title is cut off on the held row.
 - **Alternatives considered:** retrying the save from the ask (a new write started by an AI request); checking only for failures since the last success (misses a preview, whose changes were never saved).
 
+## 0238 — A block type applied to a block that already has it keeps the block's attributes
+- **Date:** 2026-12-06
+- **Status:** Active (the build team (PM), run 2026-12-06-02, task 4, from the maintainer's PM chat's answer of 2026-12-06)
+- **Decision:** when a block type command (body text, a heading level, a bulleted, numbered or to-do list) turns a selection into a type, a selected block that already has that type keeps every attribute: a to-do stays ticked, a numbered item keeps its start number, and the AI-written mark (0104), alignment, colour and text direction stay. Only a heading's level changes. A block of another type is rebuilt as before: a new to-do starts unticked and the AI mark ends.
+- **Rationale:** a selection over a ticked to-do and a paragraph, made a to-do list, unticked the to-do, and a numbered list lost its start number: the command rebuilt the attributes of blocks whose type didn't change.
+- **Alternatives considered:** keeping only the tick and the start number (other attributes the editor adds later would still be lost); leaving blocks of the target type untouched (a heading given another level must change).
 
-## 0237 — The steward
+
+## 0239 — The steward
 - **Date:** 2026-11-09 (recorded 2026-12-06)
-- **Status:** Active (the maintainer, 2026-11-09; in scope since 0238). The build design is pending; each prerequisite below needs its own decision.
+- **Status:** Active (the maintainer, 2026-11-09; in scope since 0240). The build design is pending; each prerequisite below needs its own decision.
 - **Decision:**
   - **What it is:** the outside-the-box AI module (the "AI module" of earlier notes, renamed). An AI chosen and run by the user that organizes a binder: creates pages and boxes, moves and arranges them, summarizes and edits, works in any box it is allowed to, and writes in boxes it creates. Filing only into AI boxes is an interim starting point, not the intended design.
   - **Scope:** binder-only. One steward per binder, set up by a steward box in the binder that holds all its rules. A standalone page that wants one goes in a binder, even a one-page binder. Page-level and multi-binder stewards are later modules.
@@ -3251,37 +3258,37 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Alternatives considered:** one steward per box (can't route); a steward per page with inheritance (nesting rules not needed while binders don't nest); steward-to-steward suggestions (a leak path in shared binders); proposals in the binder inbox (visible to other members); writes only while Noted is running (the steward is triggered from outside, often while Noted is closed).
 - **Open:** how a user is identified without accounts (invariant 5); that in a shared folder these settings bind only people who use Noted.
 
-## 0238 — The steward and encrypted boxes join this phase
+## 0240 — The steward and encrypted boxes join this phase
 - **Date:** 2026-12-06
 - **Status:** Active (approved by the maintainer, 2026-12-06)
-- **Decision:** after the stability line, the steward (0237) and encrypted boxes (0009, 0010, 0029) are in this phase's scope, designed and built together, ahead of other modules. The structural cleanup goes on alongside them. Where they meet (the AI read path shows an encrypted box as a placeholder, invariant 3) is designed first, so neither waits on the other. Amends the order in which encrypted boxes came before stewards: they are now built together.
+- **Decision:** after the stability line, the steward (0239) and encrypted boxes (0009, 0010, 0029) are in this phase's scope, designed and built together, ahead of other modules. The structural cleanup goes on alongside them. Where they meet (the AI read path shows an encrypted box as a placeholder, invariant 3) is designed first, so neither waits on the other. Amends the order in which encrypted boxes came before stewards: they are now built together.
 - **Rationale:** the steward is what lets a binder, including this project's own, be organized inside Noted; encrypted boxes are needed alongside it. Their only shared point is already fixed by invariant 3.
 - **Alternatives considered:** encrypted boxes first, then the steward (delays the steward with no technical need); the steward alone first (delays encrypted boxes).
 
-## 0239 — Invariant 4: the steward writes while Noted is closed
+## 0241 — Invariant 4: the steward writes while Noted is closed
 - **Date:** 2026-12-06
 - **Status:** Active (the maintainer: the steward writes beyond its own AI box, including while Noted is closed, 2026-11-09, confirmed 2026-12-06; wording by the PM chat)
 - **Decision:** invariant 4 (in `CLAUDE.md`) now allows a third write: a steward's changes in its binder (creating, moving and editing pages and boxes), within the Organize permission the binder's steward box grants, only while Noted isn't running and the binder allows writes while Noted is closed. Keyless and decryption-free stays absolute; closed-app writes stay opt-in per box and per binder; every write keeps publish-if-unchanged and conflict copies.
-- **Rationale:** the steward is triggered from outside Noted (a chat or a schedule), often while Noted is closed (0237).
+- **Rationale:** the steward is triggered from outside Noted (a chat or a schedule), often while Noted is closed (0239).
 - **Alternatives considered:** steward writes only through the running app (fails the external trigger); a second executable for the steward (two keyless writers instead of one, no gain).
 
-## 0240 — The encryption library
+## 0242 — The encryption library
 - **Date:** 2026-12-06
 - **Status:** Active (the maintainer approved the dependency, 2026-12-06; library chosen by the PM chat)
 - **Decision:** `cryptography` 2.9.0 (Apache-2.0, publisher dint.dev), pinned exactly, for 0029's AES-256-GCM or XChaCha20-Poly1305 and Argon2id. Key storage per device uses `flutter_secure_storage`, already a dependency (BSD-3-Clause). Used only by the app and the encrypted box module, never by `noted_mcp` (invariant 4).
 - **Rationale:** Dart-team packages only hash; this covers every algorithm 0029 names, on all six platforms, in Dart.
 - **Alternatives considered:** `pointycastle` (MIT; older API, slower Argon2); platform-native crypto per OS (six code paths).
 
-## 0241 — The flow box's Roadmap view and steward writes to flow boxes
+## 0243 — The flow box's Roadmap view and steward writes to flow boxes
 - **Date:** 2026-12-07
-- **Status:** Active (the maintainer asked for both, 2026-12-06; design `2026-12-07-flow-roadmap-and-steward-writes` with its review's rulings, by the build team; rights by 0242)
+- **Status:** Active (the maintainer asked for both, 2026-12-06; design `2026-12-07-flow-roadmap-and-steward-writes` with its review's rulings, by the build team; rights by 0244)
 - **Decision:** A fourth view, `FlowView.roadmap` (`view: "roadmap"`): one column per top-level item (a phase), its subtree as rows indented by depth, and a header rolling up the column's leaves ("4 of 7 done", a bar split by status, Done or Current). The roll-up is computed, never stored; the first open column is current. Collapse and the drill-down from a column into Timeline, Flowchart or Org chart are memory only. The snapshot adds `Roadmap:` lines when a top-level item has children. A steward writes flow boxes with the wire ops: `create_box` with `type: "flow"` and `edit_box` with `ops` (server 0.7.0; link ops `create_flow_box` and `edit_flow_box`), all or nothing, checked again on the bytes being replaced. Every change to an existing item is compare-and-set (`expect`). A flow box's `settings` sit at the top level of its data, merge by rule and never take part in undo. `StewardWrite.ops` (Box API 0.20).
 - **Rationale:** One box holds the build order (phases left to right, each with its steps) that the steward sets up and keeps current; compare-and-set keeps a stale read from overwriting the user. An old build reads `roadmap` as Timeline and keeps the value, so the data version stays 1.
-- **Alternatives considered:** a separate roadmap box type (two models of the same plan); a stored roll-up (drifts); an ownership hash of the plan deciding full rights (superseded by 0242 before it shipped); per-item ownership markers (a format change).
+- **Alternatives considered:** a separate roadmap box type (two models of the same plan); a stored roll-up (drifts); an ownership hash of the plan deciding full rights (superseded by 0244 before it shipped); per-item ownership markers (a format change).
 
-## 0242 — What the steward can do in a box: Read, Write, Organize
+## 0244 — What the steward can do in a box: Read, Write, Organize
 - **Date:** 2026-12-07
-- **Status:** Active (the maintainer, 2026-12-07; storage and rules ruled by the PM chat). Replaces the per-box auto-commit of 0237's design.
+- **Status:** Active (the maintainer, 2026-12-07; storage and rules ruled by the PM chat). Replaces the per-box auto-commit of 0239's design.
 - **Decision:** Every box has a setting per Organize code, "Steward: Read / Write / Organize", stored in the box's settings as `steward.access` (`{"<code id>": "read"|"write"|"organize"}`). Boxes a steward creates are Organize for it; every other box is Read. Read only reads. Write adds and changes content: a note box's append, and replace only while its text is the steward's last write; a flow box's adds and item field changes. Organize also reorders and restructures inside the box (a flow's parent, lane, order and position; its links, statuses and lanes) and moves or resizes the box. No level deletes; deletes stay delete requests in the inbox. An existing auto-commit entry reads as Write. Merges take one side's change, and the more restrictive level when both changed it. A level loosened on another computer is confirmed on each machine before it is used (asked while Noted runs, `pending_approval` while it is closed).
 - **Rationale:** One setting the user understands replaces two mechanisms (auto-commit and an edit-check hash); with compare-and-set on every change to an existing item, the level alone decides.
 - **Alternatives considered:** keeping auto-commit and the ownership hash; a level per binder instead of per box.

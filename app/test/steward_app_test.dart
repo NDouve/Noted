@@ -13,7 +13,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
 
-// The steward through the running app (0237; design 2026-12-06-lane-steward,
+// The steward through the running app (0239; design 2026-12-06-lane-steward,
 // revision 2, phase 1): Insert → Steward, connecting a steward, approval per
 // machine, writes through the app's own path with the authority checked at
 // publish, the delete hold and templates.
@@ -139,6 +139,54 @@ void main() {
     expect(siblingFile.readAsBytesSync(), before);
   });
 
+  test('move_box on a closed page honours a box-type restriction in the file just read (R-2)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final home = nb.currentId!;
+    final target = await nb.createPage(binderPath: binderPath);
+    await nb.open(target);
+    // A note box giving the steward Organize (0244), so only the header can
+    // refuse the move.
+    nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(10, 10, 100, 40)).withId('note1'));
+    await nb.setStewardLevel('note1', parseAiToken(code)!.id, StewardLevel.organize);
+    await nb.flush();
+    await nb.open(home);
+    final file = File('$binderPath/$target.canvas');
+    // A header disallowing note boxes synced in; the notebook's metadata has
+    // not caught up.
+    final onDisk = readPage(file.readAsStringSync());
+    file.writeAsStringSync(writePage(onDisk.withMeta(onDisk.meta.withBoxType('noted.note', false))));
+    final before = file.readAsBytesSync();
+    final r = await tool(code, 'move_box', {'page_id': target, 'box_id': 'note1', 'x': 120.0, 'y': 80.0});
+    expect(r.ok, isFalse, reason: '$r');
+    expect(file.readAsBytesSync(), before);
+  });
+
+  test('inbox tools honour a restriction on the inbox\'s own page, read from the file (R-3)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final home = nb.currentId!;
+    final away = await nb.createPage(binderPath: binderPath);
+    await nb.open(await nb.createPage(binderPath: binderPath));
+    await nb.flush();
+    final homeFile = File('$binderPath/$home.canvas');
+    final awayFile = File('$binderPath/$away.canvas');
+    final homePage = readPage(homeFile.readAsStringSync());
+    final inbox = homePage.nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardInboxTypeId);
+    // The inbox sits on another page, whose header (synced in; the notebook's
+    // metadata has not caught up) disallows the inbox type. The steward's page
+    // allows it.
+    homeFile.writeAsStringSync(writePage(homePage.removeNode(inbox.id)));
+    final awayPage = readPage(awayFile.readAsStringSync());
+    awayFile.writeAsStringSync(writePage(awayPage.insertNode(inbox).withMeta(awayPage.meta.withBoxType(stewardInboxTypeId, false))));
+    final homeBefore = homeFile.readAsBytesSync();
+    final awayBefore = awayFile.readAsBytesSync();
+    final r = await tool(code, 'add_inbox_entry', {'text': 'x', 'type': 'finding'});
+    expect(r.ok, isFalse, reason: '$r');
+    expect(homeFile.readAsBytesSync(), homeBefore);
+    expect(awayFile.readAsBytesSync(), awayBefore);
+  });
+
   test('a page tightened to Guarded is not reachable', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);
@@ -152,6 +200,61 @@ void main() {
     await connected();
     final t = await nb.savePageAsTemplate(nb.currentId!, name: 'T');
     expect(t.page.nodes.whereType<BoxRecord>().where((b) => b.typeId == stewardBoxTypeId || b.typeId == stewardInboxTypeId), isEmpty);
+  });
+
+  test('a sealed encrypted box is refused by edit_box and move_box, open or closed, its page file byte for byte (0240)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    // A note the steward owns, whose header says encrypted: the ownership
+    // check passes (append to an own box is allowed), so only the encrypted
+    // check refuses it; the encrypted-typed box is refused by the type too.
+    final stewardId = parseAiToken(code)!.id;
+    final plain = BoxRecord.create(
+      id: 'headed1',
+      typeId: 'noted.note',
+      dataVersion: 1,
+      bounds: const Bounds(40, 900, 300, 40),
+      data: RawJson.encode(stewardNewNoteData('x', code: stewardId)),
+      snapshotText: 'x',
+      rev: 'r-headed',
+    );
+    final headed = readNode(
+      RawJson.trusted(plain.toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,')),
+      fallbackId: plain.id,
+    ) as BoxRecord;
+    expect(isEncryptedBox(headed), isTrue);
+    final sealed = BoxRecord.create(
+      id: 'sealed1',
+      typeId: 'noted.encrypted',
+      dataVersion: 1,
+      bounds: const Bounds(40, 700, 360, 120),
+      data: RawJson.encode({'scope': 'app', 'body': {'alg': 'xchacha20poly1305', 'n': 'AAAA', 'c': 'BBBB'}}),
+      snapshotText: 'Encrypted box',
+      rev: 'r-enc',
+    );
+    final page = nb.currentId!;
+    final file = File('$binderPath/$page.canvas');
+    final c = nb.current!;
+    c.insertBox(sealed);
+    c.insertBox(headed);
+    await nb.flush();
+    Future<void> refused(String label) async {
+      final before = file.readAsBytesSync();
+      for (final id in [sealed.id, headed.id]) {
+        final e = await tool(code, 'edit_box', {'page_id': page, 'box_id': id, 'content': 'x', 'mode': 'append'});
+        final m = await tool(code, 'move_box', {'page_id': page, 'box_id': id, 'x': 5.0, 'y': 5.0});
+        expect(e.ok, isFalse, reason: '$label edit_box $id: $e');
+        expect(m.ok, isFalse, reason: '$label move_box $id: $m');
+      }
+      await nb.flush();
+      expect(file.readAsBytesSync(), before, reason: label);
+    }
+
+    await refused('open');
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(other);
+    await nb.flush();
+    await refused('closed');
   });
 
   test('steward level: Write set here confirms it here; the steward may then append, not replace or move', () async {
@@ -389,6 +492,59 @@ void main() {
     expect(r.ok, isFalse);
     expect(Directory(binderPath).listSync().length, files);
   });
+
+  group('the inbox cap (R-3)', () {
+    // Fills the open page's inbox with [status] entries of about [size] bytes.
+    void fill(String code, Map<String, String> entries, int size) {
+      final inbox = boxOf(stewardInboxTypeId)!;
+      final c = nb.current!;
+      final live = nb.modules.codecs.resolve(c.page.node(inbox)! as BoxRecord) as LiveBox;
+      var d = live.data! as StewardInboxData;
+      for (final e in entries.entries) {
+        d = d.withEntry({
+          'id': e.key,
+          'text': 'x' * size,
+          'type': 'finding',
+          'by': {'kind': 'steward', 'code': parseAiToken(code)!.id},
+          'status': e.value,
+        });
+      }
+      c.replaceBoxData({inbox: d});
+    }
+
+    StewardInboxData inboxData() =>
+        (nb.modules.codecs.resolve(nb.current!.page.node(boxOf(stewardInboxTypeId)!)! as BoxRecord) as LiveBox).data! as StewardInboxData;
+
+    test('dismissed and filed entries do not count; an add succeeds beside them', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      fill(code, {'a': 'dismissed', 'b': 'filed', 'c': 'dismissed'}, stewardInboxMaxBytes ~/ 2);
+      final r = await tool(code, 'add_inbox_entry', {'text': 'one more', 'type': 'finding'});
+      expect(r.ok, isTrue, reason: '$r');
+      expect(inboxData().entries, hasLength(4));
+    });
+
+    test('a full inbox refuses an add; dismissing frees it; an oversized inbox takes status updates', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      fill(code, {'a': 'open', 'b': 'open'}, stewardInboxMaxBytes - 100);
+      expect((await tool(code, 'add_inbox_entry', {'text': 'z', 'type': 'finding'})).ok, isFalse);
+      final first = await tool(code, 'update_inbox_entry', {'entry_id': 'a', 'status': 'dismissed'});
+      expect(first.ok, isTrue, reason: '$first');
+      final second = await tool(code, 'update_inbox_entry', {'entry_id': 'b', 'status': 'dismissed'});
+      expect(second.ok, isTrue, reason: '$second');
+      expect((await tool(code, 'add_inbox_entry', {'text': 'z', 'type': 'finding'})).ok, isTrue);
+    });
+
+    test('the user can add an entry beside a long filed history', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      fill(code, {'a': 'filed', 'b': 'dismissed', 'c': 'filed'}, stewardInboxMaxBytes ~/ 2);
+      await nb.addInboxEntry(boxOf(stewardInboxTypeId)!, 'question', to: parseAiToken(code)!.id);
+      expect(inboxData().entries, hasLength(4));
+    });
+  });
+
 
   group('Delete… on a delete request (B4)', () {
     test('add_inbox_entry can\'t make a delete request; only request_delete can', () async {

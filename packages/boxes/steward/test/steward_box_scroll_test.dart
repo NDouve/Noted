@@ -1,0 +1,169 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_steward/noted_box_steward.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+class _Actions implements StewardActions {
+  bool closedWrites = false;
+
+  @override
+  bool get canInsert => false;
+  @override
+  Future<void> insert() async {}
+  @override
+  Future<String> connect(String boxId, String label) async => 'noted_code';
+  @override
+  Future<void> revoke(String boxId, String codeId) async {}
+  @override
+  Future<void> setClosedWrites(String boxId, bool value) async => closedWrites = value;
+  @override
+  Map<String, String> get approvedCodes => const {};
+  @override
+  Future<void> setStewardLevel(String boxId, String code, StewardLevel level) async {}
+  @override
+  StewardLevel stewardLevelOf(String boxId, String code) => StewardLevel.read;
+  @override
+  Future<void> setEntryStatus(String inboxId, String entryId, String status) async {}
+  @override
+  ({String what, bool isPage}) describeDeleteRequest(String inboxId, String entryId) => (what: '', isPage: false);
+  @override
+  Future<void> deleteRequested(String inboxId, String entryId, String source) async {}
+}
+
+class _FakeBox implements BoxContext<StewardBoxData> {
+  _FakeBox(this.data);
+
+  @override
+  final String boxId = 'stw';
+  @override
+  StewardBoxData data;
+  @override
+  Rect bounds = const Rect.fromLTWH(0, 0, 360, 200);
+  @override
+  final bool readOnly = false;
+  @override
+  final bool autoHeight = false;
+  @override
+  final bool autofocus = false;
+  @override
+  final bool offscreen = false;
+  @override
+  final ValueNotifier<BoxFind?> find = ValueNotifier<BoxFind?>(null);
+
+  @override
+  void commit(StewardBoxData data) {}
+  @override
+  void requestBounds(Rect bounds) {}
+  @override
+  AttachmentStore? get attachments => null;
+  @override
+  void insertFilesBeside(List<IncomingFile> files) {}
+}
+
+class _InboxBox implements BoxContext<StewardInboxData> {
+  _InboxBox(this.data);
+
+  @override
+  final String boxId = 'inb';
+  @override
+  StewardInboxData data;
+  @override
+  Rect bounds = const Rect.fromLTWH(0, 0, 360, 200);
+  @override
+  final bool readOnly = false;
+  @override
+  final bool autoHeight = false;
+  @override
+  final bool autofocus = false;
+  @override
+  final bool offscreen = false;
+  @override
+  final ValueNotifier<BoxFind?> find = ValueNotifier<BoxFind?>(null);
+
+  @override
+  void commit(StewardInboxData data) {}
+  @override
+  void requestBounds(Rect bounds) {}
+  @override
+  AttachmentStore? get attachments => null;
+  @override
+  void insertFilesBeside(List<IncomingFile> files) {}
+}
+void main() {
+  // The default inserted size (360 x 200) with three live codes: the action
+  // row is below the box edge unless the box scrolls.
+  Future<_Actions> show(WidgetTester t) async {
+    var data = const StewardBoxCodec().create();
+    for (var i = 1; i <= 3; i++) {
+      data = data.withCode(
+        StewardCode.entry(
+          id: '00000000000000a$i',
+          label: 'Steward $i',
+          hash: aiKeyHash('k$i'),
+          created: DateTime.utc(2026, 12, 6),
+          binder: 'bdr',
+          box: 'stw',
+        ),
+      );
+    }
+    final actions = _Actions();
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 360,
+              height: 200,
+              child: Builder(builder: (c) => StewardBoxModule(actions: actions).buildEditor(c, _FakeBox(data))),
+            ),
+          ),
+        ),
+      ),
+    );
+    return actions;
+  }
+
+  testWidgets('with three codes Connect a steward and the toggle are reachable by the wheel', (t) async {
+    final actions = await show(t);
+    final connect = find.byKey(const ValueKey('steward-connect'));
+    final toggle = find.byKey(const ValueKey('steward-closed-switch'));
+    // Scroll the box with the wheel.
+    await t.sendEventToBinding(PointerScrollEvent(position: const Offset(100, 100), scrollDelta: const Offset(0, 400)));
+    await t.pump();
+    await t.tap(toggle);
+    await t.pump();
+    expect(actions.closedWrites, isTrue);
+    await t.tap(connect);
+    await t.pumpAndSettle();
+    expect(find.text('Label'), findsOneWidget);
+  });
+
+  testWidgets('the inbox heading sits at the steward heading padding, whatever the window inset', (t) async {
+    await t.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(padding: EdgeInsets.only(top: 50)),
+          child: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 360,
+                height: 200,
+                child: Builder(
+                  builder: (c) => const StewardInboxModule().buildView(c, _InboxBox(StewardInboxData.empty())),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(t.getTopLeft(find.text('Inbox')).dy, 8);
+  });}

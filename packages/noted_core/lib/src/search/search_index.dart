@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import '../model/box_types.dart' show isEncryptedBox;
 import '../model/page.dart';
 import 'search_query.dart';
 import 'text_folding.dart';
@@ -125,6 +126,8 @@ final class SearchIndex {
     final boxes = <_IndexedBox>[];
     for (final node in page.nodes) {
       if (node is! BoxRecord) continue;
+      // An encrypted box's snapshot is a fixed label, not its content.
+      if (isEncryptedBox(node)) continue;
       final text = node.snapshotText;
       if (text.trim().isEmpty) continue;
       boxes.add(_IndexedBox(node.id, node.typeId, text));

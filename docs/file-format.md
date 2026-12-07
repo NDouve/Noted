@@ -177,7 +177,7 @@ Note boxes (`noted.note`) and AI boxes (`noted.ai`) may hold a `settings`
 object in their `data`, beside `document`; flow boxes (`noted.flow`) at the
 top level of their data. It carries the box's settings,
 configuration and permissions, so they reach every machine with the page
-(0237). Its own `v` is read before anything inside it; a `v` other than 1
+(0239). Its own `v` is read before anything inside it; a `v` other than 1
 grants nothing and the object is kept byte for byte. The box's data version
 stays 1: an older build ignores `settings`, and its note editor drops it on
 edit, which removes grants.

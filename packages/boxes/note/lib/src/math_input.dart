@@ -98,9 +98,15 @@ Future<void> _insertMathInline(
     dialogContext,
     initial: '',
     block: false,
+    editor: editor,
   );
   final delta = node.delta;
-  if (formula == null || formula.isEmpty || node.parent == null) return;
+  if (formula == null ||
+      formula.isEmpty ||
+      node.parent == null ||
+      editor.isDisposed) {
+    return;
+  }
   if (delta == null) return;
   final at = math.min(offset, delta.length);
   await editor.apply(

@@ -47,7 +47,7 @@ enum PageReplace {
 ///    beside it and the temporary file is published exclusively at the page's
 ///    path ([replacePage]). If another writer got there first, the aside is
 ///    kept as a conflict copy, never deleted; and
-/// 3. create a new page file for a steward (invariant 4 (3), 0239)
+/// 3. create a new page file for a steward (invariant 4 (3), 0241)
 ///    ([createPage]): published exclusively, never over a file.
 ///
 /// It never creates a folder, never deletes or renames anything but its own
@@ -307,7 +307,7 @@ final class ClosedWriter {
 
   /// Creates the page file `<id>.canvas` holding [text] directly inside
   /// [folder], which must be one of the listed folders (by real path), for a
-  /// steward's new page (0237). The text goes to a temporary file created
+  /// steward's new page (0239). The text goes to a temporary file created
   /// exclusively in that folder and is published with [publishExclusive],
   /// which never replaces: a file already at the name is left untouched
   /// ([PageCreate.taken]). [mayCommit] is asked right before the publish

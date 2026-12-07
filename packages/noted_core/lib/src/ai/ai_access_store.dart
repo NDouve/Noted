@@ -117,7 +117,13 @@ final class AiAccessDoc {
   /// This machine's row for the code [id] (see [AiLocalRow]), or null.
   AiLocalRow? localRow(String id) => _view.localRow(id);
 
-  /// This machine's approval of the Organize code [code] (0237), or null.
+  /// What the code [id] was approved under here for [boxId]: its row's record;
+  /// for an older build's entry without one (not yet marked moved), this file's
+  /// settings for the box; else the narrowest.
+  AiGrantedUnder grantedUnderOf(String id, String boxId) =>
+      localRow(id)?.grantedUnder ?? (code(id) != null ? legacyGrantedUnder(boxId) : AiGrantedUnder.narrowest);
+
+  /// This machine's approval of the Organize code [code] (0239), or null.
   StewardApproval? stewardApproval(String code) => _view.stewardApproval(code);
 
   /// Every Organize code approval on this machine.
@@ -166,6 +172,9 @@ final class AiAccessDoc {
 
   /// The Writer permission of [boxId] (append unless set).
   AiWriterPermission writerPermission(String boxId) => _view.writerPermission(boxId);
+
+  /// [AiAccessView.legacyGrantedUnder].
+  AiGrantedUnder legacyGrantedUnder(String boxId) => _view.legacyGrantedUnder(boxId);
 
   /// Whether [boxId] takes writes while Noted is closed (see
   /// [AiAccessView.closedWrites]: false whenever it asks before each write).
@@ -260,7 +269,7 @@ final class AiAccessStore {
   /// The codes this build can read.
   List<AiCode> codes() => read().codes;
 
-  /// This machine's approval of the Organize code [code] (0237), or null.
+  /// This machine's approval of the Organize code [code] (0239), or null.
   StewardApproval? stewardApproval(String code) => read().stewardApproval(code);
 
   /// Issues a code. See [AiAccessDoc.issue].

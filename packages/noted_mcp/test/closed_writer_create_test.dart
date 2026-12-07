@@ -6,9 +6,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+// ignore: implementation_imports
+import 'package:noted_core/src/storage/exclusive_publish.dart' show publishExclusive;
 import 'package:noted_mcp/noted_mcp.dart';
 
-// A steward's new page (invariant 4 (3), 0239): created exclusively in a
+// A steward's new page (invariant 4 (3), 0241): created exclusively in a
 // listed folder, never over a file, and only while the hold stands.
 
 void main() {
@@ -38,6 +40,21 @@ void main() {
     expect(await writer.createPage(pages.path, id, bytes('mine')), PageCreate.taken);
     expect(File('${pages.path}/$id.canvas').readAsStringSync(), 'theirs');
     expect(names(), ['$id.canvas']);
+  });
+
+  test('a file that takes the name between the check and the publish is left untouched, and nothing of ours stays', () async {
+    final racing = ClosedWriter(
+      dataDir: root,
+      folders: [pages.path],
+      publish: (tmp, target) async {
+        // A sync client's file arrives after the name was found free.
+        File(target).writeAsStringSync('theirs');
+        return publishExclusive(tmp, target);
+      },
+    );
+    expect(await racing.createPage(pages.path, id, bytes('mine')), PageCreate.taken);
+    expect(File('${pages.path}/$id.canvas').readAsStringSync(), 'theirs');
+    expect(names(), ['$id.canvas'], reason: 'no temporary file is left');
   });
 
   test('an unlisted folder or a bad id is refused', () async {

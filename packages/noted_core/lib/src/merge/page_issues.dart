@@ -205,7 +205,7 @@ Object? _decoded(BoxRecord? box, BoxCodec<Object?> codec) {
 }
 
 // The settings both versions of a conflicted box merge to when the conflict is
-// settled (0237): a union of codes and tombstones, the restrictive value where
+// settled (0239): a union of codes and tombstones, the restrictive value where
 // they differ. Null: leave the kept version's settings as they are (no codec,
 // a version not decoded here, or a settings object this build can't read).
 ({Object? value})? _settledSettings(BoxRecord kept, BoxRecord? other, BoxCodec<Object?>? codec) {
@@ -379,7 +379,7 @@ NotedPage acceptMerged(
   final c = _pick(box, conflict);
   if (c == null) return page;
   // The settings are those of both versions merged, whatever the merged data
-  // carried (0237).
+  // carried (0239).
   var kept = data;
   final otherBox = _otherOf(c, boxId);
   final hasSettings = codec.hasBoxSettings;

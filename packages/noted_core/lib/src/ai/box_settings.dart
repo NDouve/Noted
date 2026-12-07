@@ -11,7 +11,7 @@ import 'ai_code.dart';
 import 'ai_code_format.dart';
 
 // A box's settings, configuration and permissions, stored in its own data
-// record so they reach every machine (0237): the `settings` object beside
+// record so they reach every machine (0239): the `settings` object beside
 // `document` in note and AI box records.
 //
 // ```
