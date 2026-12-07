@@ -305,4 +305,79 @@ void main() {
     await fresh.flush();
     fresh.dispose();
   });
+
+  group('races at publish (B2, B3)', () {
+    late String code;
+    late String stewardPage;
+    setUp(() async {
+      code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      stewardPage = nb.currentId!;
+    });
+
+    test('a revocation lands in the closed steward box mid-write: refused, the target unchanged', () async {
+      final target = await nb.createPage(binderPath: binderPath);
+      await nb.createPage(binderPath: binderPath); // the steward page and the target are closed
+      await nb.flush();
+      final file = File('$binderPath/$target.canvas');
+      final before = file.readAsStringSync();
+      final id = parseAiToken(code)!.id;
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.endsWith('$target.canvas')) return;
+        final f = File('$binderPath/$stewardPage.canvas');
+        final page = readPage(f.readAsStringSync());
+        final b = page.nodes.whereType<BoxRecord>().firstWhere((n) => n.typeId == stewardBoxTypeId);
+        final d = StewardBoxData.decode(b.data!.decode()).withRevoked([id]);
+        f.writeAsStringSync(writePage(page.replaceNode(b.withContent(data: RawJson.encode(d.json), dataVersion: 1, snapshotText: '', newRev: 'rv'))));
+      };
+      final r = await tool(code, 'rename_page', {'page_id': target, 'title': 'X'});
+      expect(r.ok, isFalse);
+      expect(file.readAsStringSync(), before);
+    });
+
+    test('the page turns Guarded mid-write: refused, the file is the one sync left', () async {
+      final target = await nb.createPage(binderPath: binderPath);
+      await nb.open(stewardPage);
+      await nb.flush();
+      final file = File('$binderPath/$target.canvas');
+      var guarded = '';
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.endsWith('$target.canvas') || guarded.isNotEmpty) return;
+        final page = readPage(file.readAsStringSync());
+        guarded = writePage(page.withMeta(page.meta.withAiAccess(AiAccess.guarded)));
+        file.writeAsStringSync(guarded);
+      };
+      final r = await tool(code, 'rename_page', {'page_id': target, 'title': 'X'});
+      expect(r.ok, isFalse);
+      expect(file.readAsStringSync(), guarded);
+    });
+
+    test('the destination\'s chain loosens mid-write: the move is refused', () async {
+      final priv = await nb.createPage(binderPath: binderPath);
+      await nb.setAiAccess(priv, AiAccess.privileged);
+      final y = await nb.createPage(binderPath: binderPath, parentId: priv);
+      final dest = await nb.createPage(binderPath: binderPath);
+      await nb.setAiAccess(dest, AiAccess.privileged);
+      await nb.open(dest); // the destination is the open page; y is closed
+      await nb.flush();
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.endsWith('$y.canvas')) return;
+        final c = nb.current!;
+        c.updateMeta(c.page.meta.withAiAccess(AiAccess.open));
+      };
+      final r = await tool(code, 'move_page', {'page_id': y, 'parent_id': dest});
+      expect(r.ok, isFalse, reason: '$r');
+      expect(readPage(File('$binderPath/$y.canvas').readAsStringSync()).meta.parentId, priv);
+    });
+  });
+
+  test('a top-level create_page in a Guarded binder is refused (B6)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    await nb.setBinderAiAccess(binderPath, AiAccess.guarded);
+    final files = Directory(binderPath).listSync().length;
+    final r = await tool(code, 'create_page', {'title': 'Top'});
+    expect(r.ok, isFalse);
+    expect(Directory(binderPath).listSync().length, files);
+  });
 }

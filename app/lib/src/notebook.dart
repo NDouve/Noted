@@ -11964,6 +11964,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final id in targets) {
       if (!_stewardReaches(id, binder)) return notReachable;
     }
+    // A top-level page inherits the binder's access: never in a Guarded binder
+    // (B6).
+    bool topLevelReached() => stewardReaches(effectiveAiAccess(const [], binder: _aiBinderOf(hit.pageId)).value);
+    if (op == 'create_page' && parentArg == null && !topLevelReached()) return notReachable;
     // An append to a box whose auto-commit for this code was set on another
     // computer: asked here first, outside the job (B8).
     if (op == 'edit_box' && str('mode') == 'append' && confirmAutoCommit != null) {
@@ -11981,6 +11985,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The authority right before a change: the code and its approval, the
     // steward box as the open page holds it now, its expiry, reach and no delete
     // hold on any page of the job.
+    // The steward page's file as the job found it (B2): a closed steward page
+    // that changed since (a synced revocation, a conflict, closed writes) refuses.
+    final stewardLoc = _loc[hit.pageId];
+    final stewardPath = stewardLoc == null ? null : _storeOf(stewardLoc).pathFor(hit.pageId);
+    FileStamp? stewardStamp;
     AiLinkCode? authorize() {
       final r = recheck();
       if (r != null) return r;
@@ -11990,7 +11999,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final live = _stewardLive(c.page, hit.box.id, stewardBoxTypeId);
         final d = live?.data;
         if (d is! StewardBoxData || d.code(hit.code.id) == null || d.revoked.contains(hit.code.id)) return AiLinkCode.badCode;
+      } else if (stewardPath == null || fileStamp(stewardPath) != stewardStamp) {
+        return AiLinkCode.busy;
       }
+      if (op == 'create_page' && parentArg == null && !topLevelReached()) return AiLinkCode.noBox;
       for (final id in writes) {
         if (_deleteHolds(id)) return AiLinkCode.noBox;
       }
@@ -12009,9 +12021,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           for (final id in writes) {
             if (_isBusy(id) || _deleteHolds(id)) return AiLinkResponse.error(AiLinkCode.noBox, _stewardBusyText);
           }
+          if (stewardPath != null) stewardStamp = fileStamp(stewardPath);
           final again = await aiFindStewardCode(hit.code.id);
           if (again == null || again.data.revoked.contains(hit.code.id) || again.box.isConflicted) {
             return AiLinkResponse.error(AiLinkCode.badCode);
+          }
+          // The saved steward box may have changed while it was read.
+          if (stewardPath != null && _current?.page.id != hit.pageId && fileStamp(stewardPath) != stewardStamp) {
+            return AiLinkResponse.error(AiLinkCode.busy);
           }
           try {
             return await _stewardDo(op, args, again, inbox, authorize);
@@ -12154,6 +12171,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final r = await _stewardEdit(
           inboxPage,
           authorize,
+          checkReach: false,
           open: (c) {
             final live = _stewardLive(c.page, inboxBox, stewardInboxTypeId);
             if (live == null || live.data is! StewardInboxData) return AiLinkCode.notWritable;
@@ -12335,20 +12353,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           for (final t in switchableBoxTypes)
             if (!effectiveBoxTypeAllowed(t, chain, binder: b).allowed) t,
         };
-        if (stewardMoveLoosens(
+        bool loosens() => stewardMoveLoosens(
           pages: [pageId, ...under],
           accessBefore: (id) => aiAccessFor(id).value,
           accessAfter: (id) => effectiveAiAccess(after(id), binder: b).value,
           disallowedBefore: disallowedBoxTypesFor,
           disallowedAfter: (id) => offOf(after(id)),
-        )) {
+        );
+        if (loosens()) {
           return AiLinkResponse.error(AiLinkCode.notPermitted, 'That move would open pages to more access, so it was refused.');
         }
         final order = tree.nextOrder(to);
-        // Only the moved page's own header: no sibling is renumbered (B3).
+        // Only the moved page's own header: no sibling is renumbered (B3). The
+        // never-loosens check runs again with the chains as they are at publish.
         final r = await _stewardEdit(
           pageId,
-          authorize,
+          () => authorize() ?? (loosens() ? AiLinkCode.notPermitted : null),
           open: (c) {
             c.updateMeta(c.page.meta.withPlacement(parentId: to, order: order));
             return null;
@@ -12393,6 +12413,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     AiLinkCode? Function() authorize, {
     required AiLinkCode? Function(CanvasController c) open,
     required Object? Function(NotedPage page) closed,
+    bool checkReach = true,
   }) async {
     final loc = _loc[pageId];
     if (loc == null) return AiLinkResponse.error(AiLinkCode.noBox);
@@ -12414,12 +12435,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return null;
     }
     var refusedClosed = false;
+    var unreached = false;
     final saved = await _updateClosedPage(loc, pageId, (p) {
+      // Reach on the page as its file holds it now (B3): its own header with
+      // the chain above it.
+      if (checkReach &&
+          !stewardReaches(effectiveAiAccess([p.meta, ..._metaChain(p.id).skip(1)], binder: _aiBinderOf(p.id)).value)) {
+        unreached = true;
+        return null;
+      }
       final next = closed(p);
       if (next is NotedPage) return next;
       refusedClosed = true;
       return null;
     }, authorize: authorize);
+    if (unreached) return AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
     if (refusedClosed || saved == null) return refusedClosed ? null : AiLinkResponse.error(AiLinkCode.noBox);
     final metaChanged = _metas[pageId] != saved.meta;
     _metas[pageId] = saved.meta;
