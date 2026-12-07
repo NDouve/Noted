@@ -376,7 +376,15 @@ Future<ReplaceResult> _replaceIfUnchanged(
     rethrow;
   }
 
-  await debugAfterMoveAside?.call(target);
+  final afterMoveAside = debugAfterMoveAside;
+  if (afterMoveAside != null) {
+    try {
+      await afterMoveAside(target);
+    } catch (_) {
+      await _putBack(aside, target, beforeRestore);
+      rethrow;
+    }
+  }
 
   // The aside file is exactly what was at the target. Compare it, unless it
   // is not downloaded: then put it back and refuse.
