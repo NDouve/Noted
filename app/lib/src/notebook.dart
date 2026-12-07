@@ -11808,13 +11808,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (hit.toAiCode(null).isExpired(DateTime.now())) return AiLinkCode.expired;
     if (!hit.access.writerPermission.allows(mode)) return AiLinkCode.notPermitted;
     final AiLocalRow? row;
+    final AiGrantedUnder granted;
     try {
-      row = aiAccess?.store.read().localRow(code.id);
+      final doc = aiAccess?.store.read();
+      row = doc?.localRow(code.id);
+      // An older build's entry not yet marked moved was granted under the
+      // store's settings for the box.
+      granted = doc?.grantedUnderOf(code.id, boxId) ?? AiGrantedUnder.narrowest;
     } on Object {
       return AiLinkCode.busy;
     }
     if (row == null || !row.isApproved) return AiLinkCode.notApproved;
-    if ((row.grantedUnder ?? AiGrantedUnder.narrowest).loosenedBy(AiGrantedUnder.of(hit.access))) {
+    if (granted.loosenedBy(AiGrantedUnder.of(hit.access))) {
       return AiLinkCode.notApproved;
     }
     return null;

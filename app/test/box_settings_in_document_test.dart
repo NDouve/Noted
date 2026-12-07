@@ -522,6 +522,39 @@ void main() {
     expect(freshS.access!.revoked, refS.access!.revoked);
   });
 
+  // A restriction another computer made reaches the page after the crash
+  // (applied here as the merged page would carry it), before this one marked
+  // the entry: the box's settings govern the code, the entry can only restrict
+  // (R-1).
+  Future<void> syncedIn(_Machine a, void Function(Map<String, Object?> access) change) async {
+    final ok = await a.nb.aiCommitBoxSettings(
+      'aibox',
+      (cur) => boxSettingsWith(cur, (s) => change((s['access']! as Map).cast<String, Object?>())),
+    );
+    expect(ok, isTrue);
+  }
+
+  test('after a crash past the commit, a revoke synced in refuses the unmarked entry', () async {
+    final (a, id, code, codeId) = await crashedAt('afterCommit');
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    await syncedIn(a, (access) => access['revoked'] = [codeId]);
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    final before = File('${pages.path}/$id.canvas').readAsStringSync();
+    final r = await a.write(code, mode: AiLinkMode.replace, content: 'x');
+    expect(r.ok, isFalse);
+    expect(File('${pages.path}/$id.canvas').readAsStringSync(), before);
+  });
+
+  test('after a crash past the commit, a lower Writer permission synced in refuses the unmarked entry', () async {
+    final (a, id, code, _) = await crashedAt('afterCommit');
+    await syncedIn(a, (access) => access['writerPermission'] = AiWriterPermission.append.wire);
+    final before = File('${pages.path}/$id.canvas').readAsStringSync();
+    final r = await a.write(code, mode: AiLinkMode.replace, content: 'x');
+    expect(r.ok, isFalse);
+    expect(File('${pages.path}/$id.canvas').readAsStringSync(), before);
+    expect((await a.write(code, mode: AiLinkMode.append, content: 'y')).ok, isTrue);
+  });
+
   test('a template saved from the page carries no codes', () async {
     final a = await machine('a');
     final id = await withBox(a);

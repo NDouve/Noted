@@ -208,13 +208,16 @@ final class ClosedAccess {
     }
     final legacy = view.verify(token, _clock());
     final writer = ClosedWriter(dataDir: dataDir, folders: const []);
-    // An older build's code, unless its box has moved it into its settings.
-    if (!(legacy.code != null && isMovedToDocument(legacy.code!)) && legacy.failure != AiCodeFailure.badCode) {
-      return _legacyChecked(legacy, view, parsed.id, op, writer);
-    }
+    // An older build's code, unless its box has moved it into its settings or
+    // the box's settings already hold it (a crash between the migration's
+    // commit and the move mark): then the record governs it, the entry adding
+    // only its local fields and what it was granted under ([_docDenied]).
+    final unmoved = !(legacy.code != null && isMovedToDocument(legacy.code!)) && legacy.failure != AiCodeFailure.badCode;
     final lib = library ?? await NotedLibrary.load(dataDir);
     final hit = _docHit(lib, parsed.id);
-    if (hit == null) return no(_error(AiLinkCode.badCode));
+    if (hit == null) return unmoved ? _legacyChecked(legacy, view, parsed.id, op, writer) : no(_error(AiLinkCode.badCode));
+    // A code revoked here before it was migrated stays refused.
+    if (view.code(parsed.id)?.isRevoked == true) return no(_error(AiLinkCode.badCode));
     final composed = hit.toAiCode(view.localRow(parsed.id));
     final verdict = verifyAiCode(token, [composed], _clock());
     if (!verdict.ok) {
@@ -293,7 +296,10 @@ final class ClosedAccess {
     }
     if (!hit.access.closedWrites) return const _Deny(AiLinkCode.notWritable, closedWritesOffText);
     if (!hit.access.writerPermission.allows(mode)) return const _Deny(AiLinkCode.notPermitted);
-    if ((row.grantedUnder ?? AiGrantedUnder.narrowest).loosenedBy(AiGrantedUnder.of(hit.access))) {
+    // An entry not yet marked moved was granted under this file's settings for
+    // the box.
+    final granted = row.grantedUnder ?? (view.code(codeId) != null ? view.legacyGrantedUnder(boxId) : AiGrantedUnder.narrowest);
+    if (granted.loosenedBy(AiGrantedUnder.of(hit.access))) {
       return const _Deny(AiLinkCode.notApproved, approveInNotedFirst, aiMcpResultPendingApproval);
     }
     return null;

@@ -532,16 +532,22 @@ class AiLinkAuthority {
   Future<({AiCode? code, AiCode? known, AiLinkCode? error, DocCodeHit? hit})> _verify(String text) async {
     final legacy = _verifyLegacy(text);
     final moved = legacy.code != null && isMovedToDocument(legacy.code!);
-    if (!moved && legacy.error != AiLinkCode.badCode) {
-      return (code: legacy.code, known: legacy.known, error: legacy.error, hit: null);
-    }
+    final unmoved = !moved && legacy.error != AiLinkCode.badCode;
     final id = parseAiToken(text)?.id;
-    if (id == null) return (code: null, known: null, error: AiLinkCode.badCode, hit: null);
-    final hit = await host.aiFindCode(id);
-    if (hit == null) return (code: null, known: null, error: AiLinkCode.badCode, hit: null);
+    // An entry not yet marked moved is still governed by the box's settings
+    // when they already hold its code (a crash between the migration's commit
+    // and the mark): the entry can only add restrictions.
+    final hit = id == null ? null : await host.aiFindCode(id);
+    if (hit == null) {
+      if (unmoved) return (code: legacy.code, known: legacy.known, error: legacy.error, hit: null);
+      return (code: null, known: null, error: AiLinkCode.badCode, hit: null);
+    }
     final AiLocalRow? row;
     try {
-      row = service.store.read().localRow(id);
+      final doc = service.store.read();
+      // Revoked here before it was migrated: stays refused.
+      if (doc.code(id!)?.isRevoked == true) return (code: null, known: null, error: AiLinkCode.badCode, hit: null);
+      row = doc.localRow(id);
     } on Object {
       return (code: null, known: null, error: AiLinkCode.busy, hit: null);
     }
@@ -556,13 +562,11 @@ class AiLinkAuthority {
   // approved under on this machine (B8). A row without a record counts as
   // approved under the narrowest settings.
   bool _loosened(AiCode code, DocCodeHit hit) {
-    final AiLocalRow? row;
     try {
-      row = service.store.read().localRow(code.id);
+      return service.store.read().grantedUnderOf(code.id, hit.box.id).loosenedBy(AiGrantedUnder.of(hit.access));
     } on Object {
       return true;
     }
-    return (row?.grantedUnder ?? AiGrantedUnder.narrowest).loosenedBy(AiGrantedUnder.of(hit.access));
   }
 
   // The steward (0239) ---------------------------------------------------------
@@ -1029,14 +1033,17 @@ class AiLinkAuthority {
       final hit = await host.aiFindCode(id);
       if (hit == null) continue;
       final AiLocalRow? row;
+      final AiGrantedUnder granted;
       try {
-        row = service.store.read().localRow(id);
+        final doc = service.store.read();
+        row = doc.localRow(id);
+        granted = doc.grantedUnderOf(id, hit.box.id);
       } on Object {
         return;
       }
       final code = hit.toAiCode(row);
       if (code.isRevoked || code.isExpired(DateTime.now())) continue;
-      final loosened = code.isApproved && (row?.grantedUnder ?? AiGrantedUnder.narrowest).loosenedBy(AiGrantedUnder.of(hit.access));
+      final loosened = code.isApproved && granted.loosenedBy(AiGrantedUnder.of(hit.access));
       if (code.isApproved && !loosened) continue;
       final since = row?.answered;
       AiMcpLogEntry? latest;
