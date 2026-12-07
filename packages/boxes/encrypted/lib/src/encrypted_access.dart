@@ -39,8 +39,14 @@ abstract class EncryptedBoxAccess {
   /// web, 0009).
   bool get canRemember;
 
-  /// Whether copying from an encrypted box is available (not on the web).
+  /// Whether copying from an encrypted box is available: where the copy can
+  /// be kept out of clipboard history (not on the web or Linux, 0010).
   bool get canCopy;
+
+  /// Whether this build may create, unlock or derive keys for encrypted boxes.
+  /// False on the web until its Argon2id is checked against the RFC 9106
+  /// known answer in CI (design N12): boxes show locked, with why.
+  bool get canOpen;
 
   /// The remembered KEK stored under [name], or null.
   Future<List<int>?> readKek(String name);
@@ -106,6 +112,9 @@ class NoEncryptedBoxAccess implements EncryptedBoxAccess {
 
   @override
   bool get canCopy => false;
+
+  @override
+  bool get canOpen => true;
 
   @override
   Future<List<int>?> readKek(String name) async => null;

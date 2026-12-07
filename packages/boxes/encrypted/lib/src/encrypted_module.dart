@@ -99,7 +99,7 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
       label: 'Encrypted box',
       icon: Icons.lock_rounded,
       text: () => 'Encrypted box',
-      enabled: () => !host.controller.readOnly,
+      enabled: () => !host.controller.readOnly && access.canOpen,
       listenable: host.controller,
       invoke: () => insertEncryptedBox(this, host),
     ),
@@ -147,105 +147,153 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
 /// box yet), then adds a body-less encrypted box at the view's centre (or
 /// below the selection) and focuses it (design: Create, N1, N6). Nothing is
 /// written before the box is inserted; the first edit seals its body.
+///
+/// A lock all during any of its waits (pages, biometrics, secure storage, the
+/// dialog, the derivation) ends it: the keys it holds are destroyed and nothing
+/// is inserted (review B1).
 @visibleForTesting
 Future<void> insertEncryptedBox(EncryptedModule m, CommandHost host) async {
   final c = host.controller;
-  if (c.readOnly) return;
-  final centre = host.invocation?.anchor ?? host.viewCentre;
   final access = m.access;
-  final scope = access.scopeOfOpenPage();
-  final found = await m.references.resolve(scope, access);
-  final context = access.dialogContext;
-  if (context == null || !context.mounted) return;
-  final ref = found.reference;
-  final label = access.scopeLabel(scope);
+  if (c.readOnly || !access.canOpen) return;
+  final centre = host.invocation?.anchor ?? host.viewCentre;
+  final generation = m.session.generation;
+  bool locked() => m.session.generation != generation;
+  final held = <SecretKeyData>[];
+  try {
+    final scope = access.scopeOfOpenPage();
+    final found = await m.references.resolve(scope, access);
+    if (locked()) return;
+    final context = access.dialogContext;
+    if (context == null || !context.mounted) return;
+    final label = access.scopeLabel(scope);
 
-  KdfParams kdf;
-  SecretKeyData? kek;
-  var remember = false;
-  if (ref != null) {
-    kdf = ref.kdf;
-    kek = m.session.kek(scope, kdf);
-    if (kek != null && !kekOpens(kek, ref)) {
-      m.session.remove(scope, kdf);
-      kek = null;
-    }
-    if (kek == null && access.canRemember) {
-      final stored = await access.readKek(rememberKeyName(scope, kdf));
-      if (stored != null && await access.authenticate('Add an encrypted box')) {
-        final k = SecretKeyData(Uint8List.fromList(stored), overwriteWhenDestroyed: true);
-        if (kekOpens(k, ref)) {
+    SecretKeyData? kek;
+    KdfParams? kdfOfKek;
+    var remember = false;
+    final candidates = found.candidates;
+    if (candidates.isNotEmpty) {
+      // The KEK of this run, if it opens one of them.
+      for (final r in candidates) {
+        final k = m.session.kek(scope, r.kdf);
+        if (k != null && kekOpens(k, r)) {
+          kdfOfKek = r.kdf;
           kek = k;
-        } else {
-          k.destroy();
+          break;
         }
       }
-    }
-    String? error;
-    while (kek == null) {
-      if (!context.mounted) return;
-      final r = await showPassphraseDialog(
-        context,
-        title: 'Add an encrypted box',
-        message: 'Enter the passphrase of $label.',
-        canRemember: access.canRemember,
-        error: error,
-      );
-      if (r == null) return;
-      final k = await m.deriveKek(r.passphrase, kdf);
-      if (kekOpens(k, ref)) {
-        kek = k;
-        remember = r.remember;
-      } else {
-        k.destroy();
+      // A remembered KEK, after biometrics.
+      if (kek == null && access.canRemember) {
+        for (final r in candidates) {
+          final stored = await access.readKek(rememberKeyName(scope, r.kdf));
+          if (locked()) return;
+          if (stored == null) continue;
+          final ok = await access.authenticate('Add an encrypted box');
+          if (locked()) return;
+          if (!ok) break;
+          final k = SecretKeyData(Uint8List.fromList(stored), overwriteWhenDestroyed: true);
+          held.add(k);
+          if (kekOpens(k, r)) {
+            kdfOfKek = r.kdf;
+            kek = k;
+            break;
+          }
+        }
+      }
+      // The passphrase: one derivation per distinct key setting.
+      String? error;
+      while (kek == null) {
+        if (!context.mounted) return;
+        final answer = await showPassphraseDialog(
+          context,
+          title: 'Add an encrypted box',
+          message: 'Enter the passphrase of $label.',
+          canRemember: access.canRemember,
+          error: error,
+        );
+        if (answer == null || locked()) return;
+        final tried = <String>{};
+        for (final r in candidates) {
+          if (!tried.add(r.kdf.aadString)) continue;
+          final k = await m.deriveKek(answer.passphrase, r.kdf);
+          held.add(k);
+          if (locked()) return;
+          final opens = [for (final x in candidates) if (x.kdf == r.kdf && kekOpens(k, x)) x];
+          if (opens.isNotEmpty) {
+            kdfOfKek = r.kdf;
+            kek = k;
+            remember = answer.remember;
+            break;
+          }
+        }
         error = 'Wrong passphrase';
       }
+    } else {
+      if (!context.mounted) return;
+      final answer = await showPassphraseDialog(
+        context,
+        title: 'Set a passphrase',
+        message:
+            'Encrypted boxes of $label use this passphrase. '
+            'A lost passphrase can’t be recovered.',
+        note: found.skipped
+            ? 'Some pages couldn’t be read. If they hold encrypted boxes, use the same passphrase.'
+            : null,
+        confirm: true,
+        canRemember: access.canRemember,
+      );
+      if (answer == null || locked()) return;
+      final kdf = KdfParams.create(salt: newSalt());
+      final k = await m.deriveKek(answer.passphrase, kdf);
+      held.add(k);
+      if (locked()) return;
+      kdfOfKek = kdf;
+      kek = k;
+      remember = answer.remember;
     }
-  } else {
-    if (!context.mounted) return;
-    final r = await showPassphraseDialog(
-      context,
-      title: 'Set a passphrase',
-      message:
-          'Encrypted boxes of $label use this passphrase. '
-          'A lost passphrase can’t be recovered.',
-      note: found.skipped
-          ? 'Some pages couldn’t be read. If they hold encrypted boxes, use the same passphrase.'
-          : null,
-      confirm: true,
-      canRemember: access.canRemember,
-    );
-    if (r == null) return;
-    kdf = KdfParams.create(salt: newSalt());
-    kek = await m.deriveKek(r.passphrase, kdf);
-    remember = r.remember;
-  }
-  m.session.put(scope, kdf, kek);
-  if (remember && access.canRemember) await access.writeKek(rememberKeyName(scope, kdf), kek.bytes);
+    final kdf = kdfOfKek!;
+    final kekBytes = List<int>.of(kek.bytes);
 
-  final kid = newKid();
-  final dataKey = newDataKey();
-  final SealedField wrap;
-  try {
-    wrap = wrapDataKey(kek, dataKey.bytes, scope: scope, kid: kid, kdf: kdf);
+    final kid = newKid();
+    final dataKey = newDataKey();
+    final SealedField wrap;
+    try {
+      wrap = wrapDataKey(kek, dataKey.bytes, scope: scope, kid: kid, kdf: kdf);
+    } finally {
+      dataKey.destroy();
+    }
+    final data = EncryptedBoxData.create(scope: scope, kdf: kdf, kid: kid, wrap: wrap);
+    if (c.isDisposed || c.readOnly || !identical(host.controller, c)) return;
+    // The KEK opens this box: it is the scope's verified reference, and the
+    // session keeps the key (no longer one this call destroys).
+    held.remove(kek);
+    m.session.put(scope, kdf, kek);
+    m.references.verify(data);
+    const codec = EncryptedCodec();
+    final box = BoxRecord.create(
+      id: newId(),
+      typeId: codec.typeId,
+      dataVersion: codec.dataVersion,
+      bounds: _placement(c, centre),
+      data: RawJson.encode(codec.encode(data)),
+      snapshotText: codec.snapshotText(data),
+      rev: newId(),
+      device: c.deviceName,
+    );
+    c.insertBox(box, autofocus: true);
+    if (remember && access.canRemember) {
+      await access.writeKek(rememberKeyName(scope, kdf), kekBytes);
+    }
+    kekBytes.fillRange(0, kekBytes.length, 0);
+  } on SealException {
+    // A key stopped being usable (a lock all): nothing inserted.
+  } on StateError {
+    // A destroyed key (a lock all): nothing inserted.
   } finally {
-    dataKey.destroy();
+    for (final k in held) {
+      k.destroy();
+    }
   }
-  final data = EncryptedBoxData.create(scope: scope, kdf: kdf, kid: kid, wrap: wrap);
-  m.references.feed(data);
-  if (c.isDisposed || c.readOnly || !identical(host.controller, c)) return;
-  const codec = EncryptedCodec();
-  final box = BoxRecord.create(
-    id: newId(),
-    typeId: codec.typeId,
-    dataVersion: codec.dataVersion,
-    bounds: _placement(c, centre),
-    data: RawJson.encode(codec.encode(data)),
-    snapshotText: codec.snapshotText(data),
-    rev: newId(),
-    device: c.deviceName,
-  );
-  c.insertBox(box, autofocus: true);
 }
 
 Bounds _placement(CanvasController c, Offset? centre) {
@@ -492,7 +540,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     // A box on an editable canvas opens by itself with the scope's KEK of
     // this run (the next page doesn't ask again); never in a view or an
     // export.
-    if (widget.editable && !widget.box.offscreen) {
+    if (widget.editable && !widget.box.offscreen && _openable) {
       final kek = _m.session.kek(_current.scope, _current.kdf);
       if (kek != null) _openWith(kek);
     }
@@ -522,7 +570,8 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     } on SealException {
       return false;
     }
-    _m.references.feed(_current);
+    // The scope's real key opened it: a reference new boxes may join (N3).
+    _m.references.verify(_current);
     final body = _current.body;
     if (body == null) {
       const codec = NoteCodec();
@@ -603,7 +652,11 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final before = _current;
     _current = d;
     _m.references.feed(d);
-    if (!_unlocked) return;
+    if (!_unlocked) {
+      // A damage message was about the data it replaced (review N6).
+      _error = null;
+      return;
+    }
     final key = _dataKey!;
     if (d.kid != _kid) {
       // Another box under this id (a reload): its data key isn't this one.
@@ -654,25 +707,38 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     widget.box.commit(_current);
   }
 
+  /// Whether this build may derive or open this box: not on a build that
+  /// can't open encrypted boxes (the web, review B3), and not with key
+  /// parameters outside the safe range (review N3).
+  bool get _openable => _access.canOpen && _current.kdf.withinBounds;
+
+  /// Unlocks with the scope KEK of this run, a remembered KEK after
+  /// biometrics, or the passphrase. A lock all during any of its waits ends
+  /// it, with every key it holds destroyed (review B1).
   Future<void> _unlockPressed() async {
-    if (_unlocking || _unlocked) return;
+    if (_unlocking || _unlocked || !_openable) return;
     final d = _current;
-    var kek = _m.session.kek(d.scope, d.kdf);
+    final generation = _m.session.generation;
+    bool stop() => !mounted || _m.session.generation != generation || _current.kid != d.kid;
+    final kek = _m.session.kek(d.scope, d.kdf);
     if (kek != null) {
       if (_tryOpen(kek)) return;
       _m.session.remove(d.scope, d.kdf);
     }
     if (_access.canRemember) {
       final stored = await _access.readKek(rememberKeyName(d.scope, d.kdf));
-      if (!mounted) return;
-      if (stored != null && await _access.authenticate('Unlock the encrypted box')) {
-        if (!mounted) return;
-        kek = SecretKeyData(Uint8List.fromList(stored), overwriteWhenDestroyed: true);
-        if (_tryOpen(kek)) {
-          _m.session.put(d.scope, d.kdf, kek);
-          return;
+      if (stop()) return;
+      if (stored != null) {
+        final ok = await _access.authenticate('Unlock the encrypted box');
+        if (stop()) return;
+        if (ok) {
+          final k = SecretKeyData(Uint8List.fromList(stored), overwriteWhenDestroyed: true);
+          if (_tryOpen(k)) {
+            _m.session.put(d.scope, d.kdf, k);
+            return;
+          }
+          k.destroy();
         }
-        kek.destroy();
       }
     }
     String? error;
@@ -685,24 +751,27 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
         canRemember: _access.canRemember,
         error: error,
       );
-      if (r == null || !mounted) return;
+      if (r == null || stop()) return;
       setState(() => _unlocking = true);
       // The text is drawn before a derivation that may block (the web).
       await WidgetsBinding.instance.endOfFrame;
-      final SecretKeyData k;
+      SecretKeyData? k;
       try {
-        k = await _m.deriveKek(r.passphrase, d.kdf);
+        if (!stop()) k = await _m.deriveKek(r.passphrase, d.kdf);
       } finally {
         if (mounted) setState(() => _unlocking = false);
       }
-      if (!mounted || _current.kid != d.kid) {
+      if (k == null) return;
+      if (stop()) {
         k.destroy();
         return;
       }
       if (_tryOpen(k)) {
         _m.session.put(d.scope, d.kdf, k);
         if (r.remember && _access.canRemember) {
-          await _access.writeKek(rememberKeyName(d.scope, d.kdf), k.bytes);
+          final bytes = List<int>.of(k.bytes);
+          await _access.writeKek(rememberKeyName(d.scope, d.kdf), bytes);
+          bytes.fillRange(0, bytes.length, 0);
         }
         return;
       }
@@ -741,6 +810,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final wrap = wrapDataKey(kek, key.bytes, scope: ref.scope, kid: kid, kdf: ref.kdf);
     setState(() => _current = _current.withWrap(scope: ref.scope, kdf: ref.kdf, wrap: wrap));
     widget.box.commit(_current);
+    _m.references.replace(_current);
   }
 
   void _say(String message) =>
@@ -748,7 +818,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
 
   void _copy(String text) {
     if (!_access.canCopy) {
-      _say('Copying from an encrypted box isn’t available in the browser version');
+      _say('Copying from an encrypted box isn’t available on this device');
       return;
     }
     unawaited(_access.secureCopy(text));
@@ -870,7 +940,13 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final here = widget.box.offscreen ? _current.scope : _access.scopeOfOpenPage();
     final label = _access.scopeLabel(_current.scope);
     final scopeText = here == _current.scope ? label : 'Passphrase of $label';
-    final error = _error;
+    // Why this build won't open it, if it won't (B3, N3).
+    final notHere = !_access.canOpen
+        ? 'Open this box in the desktop or mobile app'
+        : !_current.kdf.withinBounds
+        ? 'This box can’t be opened on this device: its key settings are outside the safe range'
+        : null;
+    final error = notHere ?? _error;
     return Padding(
       key: const ValueKey('enc-locked'),
       padding: EdgeInsets.symmetric(horizontal: m.space2),
@@ -886,7 +962,13 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
                 Text(encryptedSnapshot, style: type.body, overflow: TextOverflow.ellipsis),
                 Text(
                   _unlocking ? 'Unlocking…' : (error ?? scopeText),
-                  key: ValueKey(_unlocking ? 'enc-unlocking' : (error != null ? 'enc-damaged' : 'enc-face-scope')),
+                  key: ValueKey(
+                    _unlocking
+                        ? 'enc-unlocking'
+                        : notHere != null
+                        ? 'enc-not-here'
+                        : (error != null ? 'enc-damaged' : 'enc-face-scope'),
+                  ),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: type.small.copyWith(color: error != null ? scheme.error : muted),
@@ -894,7 +976,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
               ],
             ),
           ),
-          if (!widget.box.offscreen && !_unlocking)
+          if (!widget.box.offscreen && !_unlocking && notHere == null)
             TextButton(
               key: const ValueKey('enc-unlock'),
               onPressed: _unlockPressed,

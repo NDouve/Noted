@@ -170,7 +170,9 @@ void main() {
   });
 
   group('the checked-in fixture (shared with noted_mcp)', () {
-    test('opens with its passphrase through the real Argon2id: the format matches another implementation', () async {
+    // The fixture was written by a separate Python implementation of the
+    // format (not checked in); this test shows only that this module opens it.
+    test('the checked-in fixture opens with its passphrase through the real Argon2id', () async {
       final f = readFixture();
       final data = codec.decode(f['data'], 1);
       final kek = SecretKeyData(await deriveKekBytes(DeriveRequest.of(f['passphrase']! as String, data.kdf)));

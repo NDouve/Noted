@@ -31,6 +31,8 @@ void main() {
 
   setUp(() {
     debugSealCounters.reset();
+    // The fixtures derive with a tiny cost; one test checks the floor itself.
+    debugAllowWeakKdf = true;
     key = GlobalKey<PageCanvasState>();
     access = FakeEncryptedAccess(context: () => key.currentContext);
     module = EncryptedModule(access: access, derive: fakeDerive);
@@ -474,6 +476,140 @@ void main() {
     });
   });
 
+  group('lock all during an unlock or create (review B1)', () {
+    // The module of this test, with a derivation that waits for [gate].
+    Completer<void> gated() {
+      final gate = Completer<void>();
+      module = EncryptedModule(
+        access: access,
+        derive: (r) async {
+          await gate.future;
+          return fakeDerive(r);
+        },
+      );
+      modules = ModuleRegistry()
+        ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+        ..register(module);
+      return gate;
+    }
+
+    testWidgets('an unlock whose derivation ends after a lock all stays locked and keeps no key', (t) async {
+      final gate = gated();
+      final (data, _) = await sealedData(passphrase: _p1, inner: noteInner(marker));
+      await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: _p1);
+      expect(k('enc-unlocking'), findsOneWidget, reason: 'the derivation is still running');
+      access.lockAllNow();
+      gate.complete();
+      await t.pumpAndSettle();
+      expect(k('enc-locked'), findsOneWidget);
+      expect(encryptedBoxDebugState('e'), (plain: false, lastJson: false, dataKey: false));
+      expect(module.session.isEmpty, isTrue);
+      expect(access.anyUnlocked, isNot(contains(true)));
+      expect(find.textContaining(marker, findRichText: true), findsNothing);
+    });
+
+    testWidgets('a create whose derivation ends after a lock all inserts nothing and keeps no key', (t) async {
+      final gate = gated();
+      final c = await pump(t, pageOf([]));
+      await runInsert(t);
+      await answer(t, _p1, twice: true);
+      access.lockAllNow();
+      gate.complete();
+      await t.pumpAndSettle();
+      expect(c.page.nodes, isEmpty);
+      expect(module.session.isEmpty, isTrue);
+      expect(access.anyUnlocked, isNot(contains(true)));
+    });
+
+    testWidgets('a lock all while the passphrase dialog is open ends the unlock', (t) async {
+      final (data, _) = await sealedData(passphrase: _p1, inner: noteInner(marker));
+      await pump(t, pageOf([encryptedRecord('e', data)]));
+      await t.tap(k('enc-unlock'));
+      await t.pumpAndSettle();
+      access.lockAllNow();
+      await answer(t, _p1);
+      expect(k('enc-locked'), findsOneWidget);
+      expect(module.session.isEmpty, isTrue);
+      expect(debugSealCounters.derivations, 0);
+    });
+  });
+
+  group('where this build won\'t open a box', () {
+    testWidgets('the web (no checked Argon2id): locked, no unlock, no create, why is shown (B3)', (t) async {
+      access.openAvailable = false;
+      final (data, _) = await sealedData(passphrase: _p1, inner: noteInner(marker));
+      module.session.put(data.scope, data.kdf, await fakeKek(_p1, data.kdf));
+      final c = await pump(t, pageOf([encryptedRecord('e', data)]));
+      expect(find.text('Open this box in the desktop or mobile app'), findsOneWidget);
+      expect(k('enc-unlock'), findsNothing);
+      expect(encryptedBoxDebugState('e')!.dataKey, isFalse, reason: 'never opened, even with the KEK at hand');
+      final insert = key.currentState!.commands[EncryptedCommands.insert]!;
+      expect(insert.enabled, isFalse);
+      await insert.run();
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('enc-passphrase-dialog')), findsNothing);
+      expect(c.page.nodes, hasLength(1));
+      expect(debugSealCounters.derivations, 0);
+    });
+
+    testWidgets('key settings below the floor: can\'t be opened here, nothing derived (N3)', (t) async {
+      debugAllowWeakKdf = false;
+      final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('x'));
+      expect(data.kdf.memory, lessThan(19456));
+      await pump(t, pageOf([encryptedRecord('e', data)]));
+      expect(k('enc-not-here'), findsOneWidget);
+      expect(k('enc-unlock'), findsNothing);
+      expect(debugSealCounters.derivations, 0);
+    });
+
+    testWidgets('key settings above the ceiling: can\'t be opened here (N3)', (t) async {
+      final huge = KdfParams.read({
+        'alg': 'argon2id',
+        'v': 19,
+        'm': KdfParams.maxMemory * 4,
+        't': 3,
+        'p': 1,
+        'salt': b64(newSalt()),
+      });
+      expect(huge.withinBounds, isFalse);
+      final (data, _) = await sealedData(passphrase: _p1, kdf: huge, inner: noteInner('x'));
+      await pump(t, pageOf([encryptedRecord('e', data)]));
+      expect(k('enc-not-here'), findsOneWidget);
+      expect(k('enc-unlock'), findsNothing);
+    });
+
+    testWidgets('a foreign box seen first doesn\'t block the scope: a new box joins the one the passphrase opens (N3)', (t) async {
+      final (foreign, _) = await sealedData(passphrase: 'someone else entirely');
+      final (own, _) = await sealedData(passphrase: _p1);
+      access.pages[appScope] = [
+        pageOf([encryptedRecord('f', foreign)], id: 'p1'),
+        pageOf([encryptedRecord('o', own)], id: 'p2'),
+      ];
+      final c = await pump(t, pageOf([], id: 'p3'));
+      await runInsert(t);
+      expect(find.text('Add an encrypted box'), findsOneWidget);
+      await answer(t, _p1);
+      await frames(t);
+      expect(storedData(c.page, c.page.nodes.single.id).kdf, own.kdf);
+    });
+
+    testWidgets('a damage message goes when a good version arrives (N6)', (t) async {
+      final (data, dataKey) = await sealedData(passphrase: _p1, inner: noteInner('mine'));
+      final good = sealBodyFor(dataKey, data, 'good');
+      final bytes = unb64(good.cipherText);
+      bytes[0] ^= 1;
+      final damaged = data.withBody(SealedField.read({...good.json, 'c': b64(bytes)}));
+      final c = await pump(t, pageOf([encryptedRecord('e', damaged)]));
+      await unlock(t, passphrase: _p1);
+      expect(k('enc-damaged'), findsOneWidget);
+      c.applyExternal(c.page.replaceNode(encryptedRecord('e', data.withBody(good))), save: false);
+      await t.pumpAndSettle();
+      expect(k('enc-damaged'), findsNothing);
+      expect(k('enc-face-scope'), findsOneWidget);
+    });
+  });
+
   group('copy, files and links', () {
     testWidgets('copy and cut go to the secure copy, never to the clipboard', (t) async {
       final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('secret words'));
@@ -512,7 +648,7 @@ void main() {
       await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       await t.pump();
       expect(access.copies, isEmpty);
-      expect(find.text('Copying from an encrypted box isn’t available in the browser version'), findsOneWidget);
+      expect(find.text('Copying from an encrypted box isn’t available on this device'), findsOneWidget);
       expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
     });
 

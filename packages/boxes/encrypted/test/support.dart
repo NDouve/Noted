@@ -32,6 +32,7 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   bool skipped = false;
   bool remember = false;
   bool copyAvailable = true;
+  bool openAvailable = true;
   bool authResult = true;
   final Map<String, List<int>> stored = {};
   final List<String> copies = [];
@@ -56,6 +57,9 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
 
   @override
   bool get canCopy => copyAvailable;
+
+  @override
+  bool get canOpen => openAvailable;
 
   @override
   Future<List<int>?> readKek(String name) async => stored[name];

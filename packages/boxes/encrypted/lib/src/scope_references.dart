@@ -7,33 +7,66 @@ import 'package:noted_core/noted_core.dart';
 import 'encrypted_access.dart';
 import 'encrypted_codec.dart';
 
-/// One box's `kdf`, `kid` and `wrap` per scope, in memory only (design B1).
-/// A new box of a scope that has one reuses its salt and cost and must be
-/// made with a passphrase that unwraps its `wrap`, so a scope keeps one
-/// passphrase.
+/// The boxes per scope that a new box can join, in memory only (design B1).
+/// A new box of a scope reuses the salt and cost of a box that opens with the
+/// scope's passphrase, so a scope keeps one passphrase.
+///
+/// A reference is *verified* once its box has been unlocked with the real key
+/// (review N3); until then boxes are only *candidates*, so a foreign or
+/// tampered box seen first never blocks the scope: a new box adopts the
+/// candidate that the passphrase opens.
 final class ScopeReferences {
-  final Map<String, ScopeReference> _byScope = {};
+  final Map<String, ScopeReference> _verified = {};
+  final Map<String, List<ScopeReference>> _candidates = {};
 
-  /// The reference of [scope] this run has seen, or null.
-  ScopeReference? operator [](String scope) => _byScope[scope];
+  /// The most candidates kept per scope.
+  static const int maxCandidates = 8;
 
-  /// Remembers [data]'s reference unless its scope has one. Called for every
-  /// encrypted box the module mounts, creates or unlocks, on any canvas.
-  void feed(EncryptedBoxData data) => _byScope.putIfAbsent(data.scope, () => data.reference);
+  /// The verified reference of [scope], or null.
+  ScopeReference? operator [](String scope) => _verified[scope];
 
-  /// Replaces the reference of [data]'s scope (after a rewrap into it).
-  void replace(EncryptedBoxData data) => _byScope[data.scope] = data.reference;
+  /// Keeps [data]'s reference as a candidate of its scope (every encrypted box
+  /// the module mounts, creates or unlocks, on any canvas). Boxes whose key
+  /// parameters this build won't derive with are left out.
+  void feed(EncryptedBoxData data) {
+    if (!data.kdf.withinBounds) return;
+    final list = _candidates.putIfAbsent(data.scope, () => []);
+    if (list.any((r) => r.kid == data.kid && r.kdf == data.kdf) || list.length >= maxCandidates) return;
+    list.add(data.reference);
+  }
 
-  /// The reference of [scope]: the one already seen, or else the first
-  /// encrypted box found on the scope's pages (loaded once, read-only,
-  /// through the module's own codec). [skipped] tells whether some pages
-  /// couldn't be read, so a missing reference may only be unseen.
-  Future<({ScopeReference? reference, bool skipped})> resolve(String scope, EncryptedBoxAccess access) async {
-    final known = _byScope[scope];
-    if (known != null) return (reference: known, skipped: false);
+  /// [data]'s box opened with the real key of its scope: its reference is the
+  /// scope's verified one. Also called after a rewrap into a scope.
+  void verify(EncryptedBoxData data) {
+    if (!data.kdf.withinBounds) return;
+    _verified[data.scope] = data.reference;
+    feed(data);
+  }
+
+  /// After a rewrap into [data]'s scope (design: a rewrap replaces the scope
+  /// reference).
+  void replace(EncryptedBoxData data) => verify(data);
+
+  /// The candidates of [scope] seen so far, verified one first.
+  List<ScopeReference> candidates(String scope) {
+    final v = _verified[scope];
+    return [?v, for (final r in _candidates[scope] ?? const <ScopeReference>[]) if (r.kid != v?.kid) r];
+  }
+
+  /// What a new box of [scope] can join: the verified reference, or else the
+  /// candidates (those seen, then those on the scope's pages, loaded once,
+  /// read-only, through the module's own codec). [skipped] tells whether some
+  /// pages couldn't be read, so an empty answer may only be unseen.
+  Future<({ScopeReference? verified, List<ScopeReference> candidates, bool skipped})> resolve(
+    String scope,
+    EncryptedBoxAccess access,
+  ) async {
+    final known = _verified[scope];
+    if (known != null) return (verified: known, candidates: [known], skipped: false);
     final pages = access.pagesOfScope(scope);
     const codec = EncryptedCodec();
     for (final load in pages.loaders) {
+      if ((_candidates[scope]?.length ?? 0) >= maxCandidates) break;
       final NotedPage page;
       try {
         page = await load();
@@ -45,16 +78,17 @@ final class ScopeReferences {
         if (node.dataVersion > codec.dataVersion) continue;
         try {
           final data = codec.decode(node.data?.decode(), node.dataVersion);
-          if (data.scope != scope) continue;
-          feed(data);
-          return (reference: data.reference, skipped: pages.skipped);
+          if (data.scope == scope) feed(data);
         } on Object {
           continue;
         }
       }
     }
-    return (reference: _byScope[scope], skipped: pages.skipped);
+    return (verified: _verified[scope], candidates: candidates(scope), skipped: pages.skipped);
   }
 
-  void clear() => _byScope.clear();
+  void clear() {
+    _verified.clear();
+    _candidates.clear();
+  }
 }

@@ -13,6 +13,12 @@ import 'encrypted_codec.dart';
 final class KeySession {
   final Map<String, SecretKeyData> _keks = {};
 
+  /// Bumped by every [clear] (lock all). An unlock or create that awaited
+  /// something compares it with the value it started with and gives up, its
+  /// keys destroyed, when a lock all happened meanwhile (review B1).
+  int get generation => _generation;
+  int _generation = 0;
+
   static String _key(String scope, KdfParams kdf) => '$scope\n${kdf.aadString}';
 
   /// The KEK of [scope] with [kdf], or null.
@@ -39,6 +45,7 @@ final class KeySession {
 
   /// Destroys every KEK (their bytes are overwritten where Noted owns them).
   void clear() {
+    _generation++;
     for (final k in _keks.values) {
       k.destroy();
     }

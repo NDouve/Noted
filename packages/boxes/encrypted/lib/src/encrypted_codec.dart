@@ -34,6 +34,10 @@ String b64(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
 /// [FormatException] if it isn't.
 List<int> unb64(String text) => base64Url.decode(base64Url.normalize(text));
 
+/// Tests only: accepts parameters below the floor (fast fixtures). The
+/// ceiling still applies.
+bool debugAllowWeakKdf = false;
+
 /// The key derivation of a scope: Argon2id with its parameters and salt
 /// (`kdf`). Keys this build doesn't know are kept as written and never enter
 /// any associated data.
@@ -97,6 +101,22 @@ final class KdfParams {
   final String salt;
 
   List<int> get saltBytes => unb64(salt);
+
+  /// Whether this build derives a key with these parameters (review N3). The
+  /// floor is the design's (m 47104 KiB with 1 pass, or m 19456 KiB with 2);
+  /// the ceiling keeps a synced box from exhausting memory or time: 1 GiB,
+  /// 10 passes, 8 lanes. A box outside them is never derived for: it shows
+  /// that it can't be opened on this device.
+  bool get withinBounds {
+    if (memory > maxMemory || iterations > maxIterations || parallelism > maxParallelism) return false;
+    if (debugAllowWeakKdf) return true;
+    return (memory >= 47104 && iterations >= 1) || (memory >= 19456 && iterations >= 2);
+  }
+
+  /// The ceiling on memory, in KiB (1 GiB).
+  static const int maxMemory = 1048576;
+  static const int maxIterations = 10;
+  static const int maxParallelism = 8;
 
   /// The known fields in a fixed order, decimal integers:
   /// `argon2id|19|<m>|<t>|<p>|<salt as stored>`. Part of the wrap AAD and the
