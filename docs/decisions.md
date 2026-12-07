@@ -3293,6 +3293,45 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** One setting the user understands replaces two mechanisms (auto-commit and an edit-check hash); with compare-and-set on every change to an existing item, the level alone decides.
 - **Alternatives considered:** keeping auto-commit and the ownership hash; a level per binder instead of per box.
 
+## 0245 — The flow box
+- **Date:** 2026-12-06 (recorded 2026-12-07)
+- **Status:** Active (the maintainer asked for it and added it to this phase, 2026-12-06; design `2026-12-06-flow-box` revision 2, by the build team)
+- **Decision:**
+  - **Scope:** one box type, `noted.flow`, for anything that flows: processes, org charts, project timelines and the build order of a project. In this phase, built on its own branch and merged after the steward and encrypted boxes (0240).
+  - **One model:** items (with parent, lane, status, dates, progress), statuses with an order, lanes and links, all by id. Views (Timeline with a list column, Flowchart, Org chart, Roadmap of 0243) switch in the box header; `view` and `zoom` are presentation, committed with no undo step. The model, merge, ops and AI text live in `noted_core`, so the MCP server reads and writes flow boxes without the module.
+  - **Merge:** per item and per field, three-way; a removal conflicts when the other side newly refers to the removed id; the start and end dates merge as one field, and a merged start after end is a conflict; a merge past a limit is a conflict. Decode never repairs or enforces limits.
+  - **Import and export:** CSV is lossy (its columns are listed in the export dialog); a `.noted-flow.json` file is the faithful round trip. Both import. Neither carries the box's owner, codes or steward levels: a file or copy starts as a box nobody's steward may change (`docs/file-format.md`).
+  - **AI text:** a full-fidelity snapshot, unknown keys included, built from saved data.
+- **Rationale:** the maintainer tracks where projects stand in one place; one model shown several ways keeps a process, its org chart and its timeline from drifting apart.
+- **Alternatives considered:** one box type per view (three models of the same plan); CSV as the only export (loses links, notes and layout); a diff hook instead of a full snapshot for the AI (more code, no size gain worth it).
+- **Known limits:** a device without the module shows the box's text outline; weekends are Saturday and Sunday.
+
+## 0246 — Steward levels: how they merge, and when ownership counts
+- **Date:** 2026-12-07
+- **Status:** Active (the build team: the PM, run 2026-12-07-01, from the run's reviews). Refines 0244.
+- **Decision:**
+  - A level merges by its effective value per code: the stored `steward.access` entry, else Organize for the box's owner, else Write for a legacy auto-commit entry, else Read. One side's change wins; when both changed it, the lower level, written explicitly when the merged owner would otherwise imply more.
+  - A level value this build doesn't know (from a newer build) reads as Read. It is kept only where unchanged or where both sides agree; when both changed it, it is dropped and the lower known level wins. Other unknown settings keys merge in sorted key order, and a key present on one side only is kept.
+  - The owner counts as confirmed Organize only while no level is stored for it; once a level is set, the level confirmed on this machine applies, as for any other box.
+  - A steward-owned note whose last-write hash is missing (a conflict settlement drops it) is not trusted: the steward can still append under its level, but replace stays refused. Every box the steward creates starts with the hash set.
+  - The binder inbox's size cap counts open entries only, so filing or dismissing entries frees room.
+- **Rationale:** each closes a path the run's reviews found by which a grant could widen, a lowered level could come back, or user text could be replaced; the inbox rule makes the "file or dismiss entries" advice true.
+- **Alternatives considered:** merging stored entries and legacy auto-commit separately (loses a lowering); keeping an unknown value on a both-changed merge (could widen a grant); trusting ownership after an explicit level (skips the confirmation 0244 requires).
+- **Open (the maintainer):** drawing, image and file boxes have no settings field, so they can't be given Organize and the steward can't move them (a format change to grant it).
+
+## 0247 — Secure copy and locking, as built
+- **Date:** 2026-12-07
+- **Status:** Active (the build team: the PM, run 2026-12-07-01, from the run's reviews). Refines 0009 and 0010.
+- **Decision:**
+  - Cut in an encrypted box deletes the selection only after the secure copy reports success; where secure copy is off (Linux, web) or fails, the text stays.
+  - The box's own Lock clears the secure copy; the auto-lock timer runs while any passphrase key is held, whether or not a box is on screen.
+  - The app keeps track of a secure copy until it is cleared: a failed or unanswerable clear (Android can't read the clipboard in the background) is retried on resume, lock and quit; periodic retries stop after 30 failures, but lock, quit and resume still try. Copies and clears run one at a time. The clear at quit waits at most 5 s.
+  - Dialogs opened from an unlocked box (link, equation) close and clear on any lock, copy through the secure copy, and turn off keyboard learning, suggestions and autocorrect.
+  - Lock all and Forget saved passphrases are in the Insert group next to Encrypted box.
+- **Rationale:** each closes a way decrypted text outlived a lock or left the box unprotected (invariant 3).
+- **Alternatives considered:** clearing the clipboard unconditionally at lock (wipes the user's own later copies); dropping tracking after a failed clear (leaves the secret pasteable).
+- **Known limit:** on Android, the keyboard's own Copy and Cut buttons write to the clipboard directly, bypassing secure copy.
+
 
 ---
 
