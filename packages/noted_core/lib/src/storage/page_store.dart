@@ -436,12 +436,25 @@ class PageStore {
   /// (host-only): an [ArgumentError], with nothing written, unless it is a file
   /// of the store's folder; the store's path for the page is set to it only
   /// when the publish landed.
+  ///
+  /// [stillAllowed], when given, is asked synchronously right before the
+  /// exclusive publish (an authority withdrawn meanwhile, 0229, 0239): false
+  /// publishes nothing and returns false, as a taken name does; the caller asks
+  /// it again to tell the two apart.
   Future<bool> saveNew(
     NotedPage page, {
     Future<void> Function()? beforePublish,
     void Function(FileStamp?)? onPublishStamp,
     String? at,
-  }) => saveNewText(page, writePage(page), beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
+    bool Function()? stillAllowed,
+  }) => saveNewText(
+    page,
+    writePage(page),
+    beforePublish: beforePublish,
+    onPublishStamp: onPublishStamp,
+    at: at,
+    stillAllowed: stillAllowed,
+  );
 
   /// As [saveNew], but writes [text] (the page's file text, for putting back a
   /// file byte for byte); [page] is the page [text] holds.
@@ -451,6 +464,7 @@ class PageStore {
     Future<void> Function()? beforePublish,
     void Function(FileStamp?)? onPublishStamp,
     String? at,
+    bool Function()? stillAllowed,
   }) async {
     final path = at == null ? _pathFor(page.id) : _checkedAt(at);
     final tmp = File('$path.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
@@ -460,7 +474,8 @@ class PageStore {
       await tmp.writeAsString(text, flush: true);
       if (beforePublish != null) await beforePublish();
       if (onPublishStamp != null) stamp = fileStamp(tmp.path);
-      published = await publishExclusive(tmp, path);
+      // Nothing awaits between this check and the publish.
+      published = (stillAllowed == null || stillAllowed()) && await publishExclusive(tmp, path);
     } catch (_) {
       if (await tmp.exists()) await tmp.delete();
       rethrow;

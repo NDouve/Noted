@@ -31,6 +31,24 @@ class AiAccessException implements Exception {
   String toString() => message;
 }
 
+/// What the service needs from the notebook to keep an AI box's codes and
+/// Writer settings in the box's own record (0239): the box on the open page,
+/// where the connections panel works.
+abstract interface class AiBoxSettingsHost {
+  /// The open page's id and the settings of box [boxId] there as stored; null
+  /// when the box isn't on the open page or isn't decoded here.
+  ({String page, Object? settings})? aiOpenBoxSettings(String boxId);
+
+  /// The box on the open page whose settings list the code [codeId], or null.
+  String? aiOpenBoxWithCode(String codeId);
+
+  /// Commits `change(current settings)` as box [boxId]'s settings on the open
+  /// page, outside the undo history (`CanvasController.commitBoxSettings`),
+  /// and waits for the page to be saved. True only when it was saved. Throws
+  /// what [change] throws.
+  Future<bool> aiCommitBoxSettings(String boxId, Object? Function(Object? current) change);
+}
+
 /// The app's end of the per-box codes, and of the codes on pages and binders
 /// (run 2026-11-01-02): the local store `ai-access.json` and the activity log
 /// `ai-activity.json`, both in the data folder (beside binders.json and settings.json on desktop).
@@ -75,6 +93,10 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   /// The page a box is on now, to note it on a new box code (informative).
   /// Null: not recorded.
   final Future<String?> Function(String boxId)? pageOfBox;
+
+  /// Where AI boxes keep their codes and Writer settings (0239); the notebook
+  /// sets it. Null: everything stays in the local store, as before.
+  AiBoxSettingsHost? boxSettingsHost;
 
   Timer? _poll;
   String _stamp = '';
@@ -193,9 +215,10 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
 
   /// The activity about a target, oldest first: Noted's own log plus what the
   /// MCP server did while Noted was closed (those entries carry
-  /// `extra['closed'] == true`).
-  List<AiActivityEntry> activityFor(AiCodeTargetKind kind, String id) {
-    final known = {for (final c in codesFor(kind, id)) c.id: c};
+  /// `extra['closed'] == true`). [codes] are the target's codes (by default
+  /// those of the local store).
+  List<AiActivityEntry> activityFor(AiCodeTargetKind kind, String id, {List<AiCode>? codes}) {
+    final known = {for (final c in codes ?? codesFor(kind, id)) c.id: c};
     // An entry of a revoked code stays, marked (`extra['revoked']`).
     AiActivityEntry mark(AiActivityEntry e) => known[e.code]?.isRevoked ?? false
         ? AiActivityEntry(
@@ -478,9 +501,64 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
 
   // AiBoxAccess --------------------------------------------------------------
 
-  @override
-  List<AiCode> connections(String boxId) => codesFor(AiCodeTargetKind.box, boxId);
+  // The box's codes and Writer settings in its record, when the box is on the
+  // open page: the open page's id, and `settings.access` (null when the box
+  // has none yet). Null when there is no host or the box isn't open.
+  ({String page, Object? settings, AiAccessSettings? access})? _open(String boxId) {
+    final o = boxSettingsHost?.aiOpenBoxSettings(boxId);
+    if (o == null) return null;
+    return (page: o.page, settings: o.settings, access: BoxSettings.read(o.settings)?.access);
+  }
 
+  // The older build's codes of the box that still count (not moved into the
+  // box's settings).
+  List<AiCode> _legacyCodes(String boxId) => [
+    for (final c in codesFor(AiCodeTargetKind.box, boxId))
+      if (!isMovedToDocument(c)) c,
+  ];
+
+  /// The box's codes: those in its record (0239), with this machine's approval
+  /// and last use, and an older build's codes not merged into it yet. A code
+  /// whose record is a copy (another box or page id) is marked
+  /// [aiCodeCopiedKey]: it is inert there.
+  @override
+  List<AiCode> connections(String boxId) {
+    final legacy = _legacyCodes(boxId);
+    final open = _open(boxId);
+    final access = open?.access;
+    if (open == null || access == null) return legacy;
+    AiAccessDoc? doc;
+    try {
+      doc = store.read();
+    } on AiAccessUnreadable {
+      doc = null;
+    }
+    final revoked = access.revoked;
+    return [
+      ...legacy.where((c) => access.code(c.id) == null),
+      for (final c in access.codes)
+        c.toAiCode(
+          local: doc?.localRow(c.id),
+          revoked: revoked.contains(c.id),
+          copied: !c.boundTo(box: boxId, page: open.page),
+        ),
+    ];
+  }
+
+  // A settings object this build can't change.
+  static const AiAccessException _newerSettings = AiAccessException(
+    'This box was set up by a newer version of Noted, so its connections can\'t be changed here.',
+  );
+
+  static const AiAccessException _notSaved = AiAccessException(
+    "Noted couldn't save the page, so nothing was changed.",
+  );
+
+  /// Issues a code for [boxId]: the code, with the key's hash only, goes into
+  /// the box's settings (0239) through an outside-undo commit, and the code is
+  /// returned only once that is saved. A new Writer retires the box's other
+  /// live Writers (tombstones). Without a host the code goes to the local
+  /// store, as before.
   @override
   Future<String> connect(
     String boxId, {
@@ -488,23 +566,130 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     required String label,
     DateTime? expires,
   }) async {
-    String? page;
-    try {
-      page = await pageOfBox?.call(boxId);
-    } on Object {
-      page = null;
+    final host = boxSettingsHost;
+    final open = _open(boxId);
+    if (host == null || open == null) {
+      // No box record to keep it in (no host, or the box isn't an AI box on
+      // the open page): the local store, as before; the box takes it in when
+      // its page is next opened.
+      String? page;
+      try {
+        page = await pageOfBox?.call(boxId);
+      } on Object {
+        page = null;
+      }
+      return issue(AiCodeTarget.box(boxId, page: page), role: role, label: label, expires: expires);
     }
-    return issue(AiCodeTarget.box(boxId, page: page), role: role, label: label, expires: expires);
+    if (open.settings != null && !isKnownBoxSettings(open.settings)) throw _newerSettings;
+    final name = label.trim().isEmpty ? 'AI connection' : label.trim();
+    final token = newAiToken();
+    final entry = BoxSettingsCode.entry(
+      id: token.id,
+      role: role,
+      label: name,
+      hash: token.hash,
+      created: DateTime.now(),
+      expires: expires,
+      box: boxId,
+      page: open.page,
+    );
+    final legacyWriters = [
+      if (role == AiCodeRole.writer)
+        for (final c in _legacyCodes(boxId))
+          if (!c.isRevoked && c.role == AiCodeRole.writer) c.id,
+    ];
+    final bool saved;
+    try {
+      saved = await host.aiCommitBoxSettings(boxId, (current) {
+        final access = BoxSettings.read(current)?.access;
+        final retired = [
+          if (role == AiCodeRole.writer && access != null)
+            for (final c in access.codes)
+              if (c.role == AiCodeRole.writer && !access.revoked.contains(c.id)) c.id,
+          ...legacyWriters,
+        ];
+        final next = boxSettingsAddCode(current, entry);
+        return retired.isEmpty ? next : boxSettingsRevoke(next, retired);
+      });
+    } on StateError {
+      throw _newerSettings;
+    }
+    if (!saved) throw _notSaved;
+    // The older build's Writers are retired in the store too.
+    for (final id in legacyWriters) {
+      try {
+        store.revoke(id);
+      } on Object {
+        // Its tombstone in the box refuses it already.
+      }
+    }
+    changed();
+    return token.token;
   }
 
+  /// Revokes the code [codeId]. A code in a box's settings: the tombstone is
+  /// committed and saved first, then this machine's row is dropped (a crash in
+  /// between leaves a revoked code with a stale row, which is refused).
   @override
   Future<void> revoke(String codeId) async {
+    final host = boxSettingsHost;
+    final boxId = host?.aiOpenBoxWithCode(codeId);
+    if (host != null && boxId != null) {
+      final bool saved;
+      try {
+        saved = await host.aiCommitBoxSettings(boxId, (current) => boxSettingsRevoke(current, [codeId]));
+      } on StateError {
+        throw _newerSettings;
+      }
+      if (!saved) throw _notSaved;
+      try {
+        store.dropLocal(codeId);
+      } on Object {
+        // The tombstone refuses it already.
+      }
+      changed();
+      return;
+    }
     try {
       store.revoke(codeId);
       changed();
     } on Object catch (e) {
       throw _failure(e);
     }
+  }
+
+  // Sets the access scalar [key] of [boxId] to [value] in the box's settings,
+  // and records that this machine's user chose it: the box's approved codes
+  // count as approved under the new value of that setting (B8: only a change
+  // from another computer asks again). False: the box isn't open here, so the
+  // older store is used.
+  Future<bool> _setInDocument(String boxId, String key, Object? value, AiGrantedUnder Function(AiGrantedUnder g, AiAccessSettings now) consent) async {
+    final host = boxSettingsHost;
+    final open = _open(boxId);
+    if (host == null || open == null) return false;
+    if (open.settings != null && !isKnownBoxSettings(open.settings)) throw _newerSettings;
+    final bool saved;
+    try {
+      saved = await host.aiCommitBoxSettings(boxId, (current) => boxSettingsSetAccess(current, key, value));
+    } on StateError {
+      throw _newerSettings;
+    }
+    if (!saved) throw _notSaved;
+    final now = _open(boxId)?.access;
+    if (now != null) {
+      try {
+        final doc = store.read();
+        for (final c in now.codes) {
+          final row = doc.localRow(c.id);
+          if (row == null || !row.isApproved) continue;
+          store.setGrantedUnder(c.id, consent(row.grantedUnder ?? AiGrantedUnder.narrowest, now));
+        }
+      } on Object {
+        // The next write asks again: the safe side.
+      }
+    }
+    changed();
+    return true;
   }
 
   @override
@@ -517,11 +702,21 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     }
   }
 
+  // The box's Writer settings from its record when it has them there, else
+  // from the older store.
   @override
-  bool askBeforeWrite(String boxId) => store.askBeforeWrite(boxId);
+  bool askBeforeWrite(String boxId) => _open(boxId)?.access?.askBeforeWrite ?? store.askBeforeWrite(boxId);
 
   @override
   Future<void> setAskBeforeWrite(String boxId, bool value) async {
+    if (await _setInDocument(
+      boxId,
+      'askBeforeWrite',
+      value,
+      (g, now) => AiGrantedUnder(writerPermission: g.writerPermission, closedWrites: g.closedWrites, askBeforeWrite: value),
+    )) {
+      return;
+    }
     try {
       store.setAskBeforeWrite(boxId, value);
       changed();
@@ -531,10 +726,19 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   }
 
   @override
-  AiWriterPermission writerPermission(String boxId) => store.writerPermission(boxId);
+  AiWriterPermission writerPermission(String boxId) =>
+      _open(boxId)?.access?.writerPermission ?? store.writerPermission(boxId);
 
   @override
   Future<void> setWriterPermission(String boxId, AiWriterPermission value) async {
+    if (await _setInDocument(
+      boxId,
+      'writerPermission',
+      value.wire,
+      (g, now) => AiGrantedUnder(writerPermission: value, closedWrites: g.closedWrites, askBeforeWrite: g.askBeforeWrite),
+    )) {
+      return;
+    }
     try {
       store.setWriterPermission(boxId, value);
       changed();
@@ -544,10 +748,18 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   }
 
   @override
-  bool closedWrites(String boxId) => store.closedWrites(boxId);
+  bool closedWrites(String boxId) => _open(boxId)?.access?.closedWrites ?? store.closedWrites(boxId);
 
   @override
   Future<void> setClosedWrites(String boxId, bool value) async {
+    if (await _setInDocument(
+      boxId,
+      'closedWrites',
+      value,
+      (g, now) => AiGrantedUnder(writerPermission: g.writerPermission, closedWrites: value, askBeforeWrite: g.askBeforeWrite),
+    )) {
+      return;
+    }
     try {
       store.setClosedWrites(boxId, value);
       changed();
@@ -557,7 +769,8 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   }
 
   @override
-  List<AiActivityEntry> activity(String boxId) => activityFor(AiCodeTargetKind.box, boxId);
+  List<AiActivityEntry> activity(String boxId) =>
+      activityFor(AiCodeTargetKind.box, boxId, codes: connections(boxId));
 
   @override
   String? get problem {

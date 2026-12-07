@@ -3,11 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics;
 import 'package:noted_core/noted_core.dart';
 
 import 'ai_box_access.dart';
+import 'ai_code_dialog.dart';
 import 'ai_focus_ring.dart';
 
 /// Box header → Connect a chat: choose Writer or Reader, name the connection
@@ -51,7 +51,6 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
   // The code, only while it is on screen; Noted keeps just its hash.
   String? _code;
   String _codeLabel = '';
-  bool _copied = false;
 
   @override
   void dispose() {
@@ -95,16 +94,8 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
       _busy = false;
       _code = code;
       _codeLabel = label;
-      _copied = false;
       _stage = _Stage.code;
     });
-  }
-
-  Future<void> _copy() async {
-    final code = _code;
-    if (code == null) return;
-    await Clipboard.setData(ClipboardData(text: code));
-    if (mounted) setState(() => _copied = true);
   }
 
   void _done() {
@@ -290,58 +281,11 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
     );
   }
 
-  Widget _codeStage(BuildContext context) {
-    final m = NotedMetrics.of(context);
-    final scheme = Theme.of(context).colorScheme;
-    final text = Theme.of(context).textTheme;
-    return AlertDialog(
-      title: Text('Code for $_codeLabel', key: const ValueKey('ai-code-title')),
-      content: SizedBox(
-        width: 440,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              padding: EdgeInsets.all(m.space3),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerLow,
-                border: Border.all(color: scheme.outlineVariant),
-                borderRadius: BorderRadius.circular(m.radiusMd),
-              ),
-              child: SelectableText(
-                _code ?? '',
-                key: const ValueKey('ai-code'),
-                style: text.bodyMedium?.copyWith(fontFamily: 'monospace'),
-              ),
-            ),
-            SizedBox(height: m.space2),
-            Text(
-              'Copy it now: Noted shows it only once. '
-              'It works only on this computer.',
-              key: const ValueKey('ai-code-note'),
-              style: text.bodySmall,
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton.icon(
-          key: const ValueKey('ai-copy'),
-          onPressed: _copy,
-          icon: Icon(
-            _copied ? Icons.check_rounded : Icons.copy_rounded,
-            size: m.icon,
-            color: scheme.onSurfaceVariant,
-          ),
-          label: Text(_copied ? 'Copied' : 'Copy'),
-        ),
-        FilledButton(
-          key: const ValueKey('ai-code-done'),
-          onPressed: _done,
-          child: const Text('Done'),
-        ),
-      ],
-    );
-  }
+  Widget _codeStage(BuildContext context) => AiCodeDialog(
+    label: _codeLabel,
+    code: _code ?? '',
+    keyPrefix: 'ai-code',
+    copyKey: 'ai-copy',
+    onDone: _done,
+  );
 }

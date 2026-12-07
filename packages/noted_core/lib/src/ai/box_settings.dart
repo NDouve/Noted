@@ -1,0 +1,793 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+
+import '../model/page.dart';
+import 'ai_access_read.dart' show AiWriterPermission;
+import 'ai_box.dart' show aiBoxTypeId;
+import 'ai_code.dart';
+import 'ai_code_format.dart';
+
+// A box's settings, configuration and permissions, stored in its own data
+// record so they reach every machine (0239): the `settings` object beside
+// `document` in note and AI box records.
+//
+// ```
+// {"v":1,
+//  "owner":{"kind":"steward","code":"<id>"}?,
+//  "access":{"codes":[{id, role, label, hash, created, expires?, box, page}],
+//            "revoked":["<id>"],
+//            "writerPermission":"append|edit|full",
+//            "askBeforeWrite":true, "closedWrites":true}?,
+//  "steward":{"autoCommit":["<code id>"], "text":"<sha256>"}?}
+// ```
+//
+// Pure Dart with no file access: the app, the box codecs and the MCP server
+// share it. `v` is read before anything inside the object: a value this build
+// doesn't know grants nothing and is passed through as it is.
+
+/// The key of the settings object in a box's data record.
+const String boxSettingsKey = 'settings';
+
+/// The version of the settings object this build reads and writes.
+const int boxSettingsVersion = 1;
+
+/// Whether [settings] is a settings object this build reads: a JSON object
+/// whose `v` is [boxSettingsVersion]. Anything else (absent, another shape, an
+/// unknown `v`) grants nothing.
+bool isKnownBoxSettings(Object? settings) => settings is Map && settings['v'] == boxSettingsVersion;
+
+Map<String, Object?> _map(Object? v) => v is Map ? {for (final e in v.entries) '${e.key}': e.value} : <String, Object?>{};
+
+List<String> _strings(Object? v) => [
+  if (v is List)
+    for (final e in v)
+      if (e is String) e,
+];
+
+DateTime? _time(Object? v) => v is String ? DateTime.tryParse(v)?.toUtc() : null;
+
+/// One code in `settings.access.codes`: what travels with the box (the key's
+/// hash, never the key). It grants only in the record of box [box] on page
+/// [page]; any other copy holds it inert.
+final class BoxSettingsCode {
+  const BoxSettingsCode._(this.json);
+
+  /// The entry as stored (unknown fields included).
+  final Map<String, Object?> json;
+
+  String get id => json['id']! as String;
+  String get roleName => json['role'] is String ? json['role']! as String : '';
+  String get label => json['label'] is String ? json['label']! as String : '';
+  String get hash => json['hash']! as String;
+  String get box => json['box']! as String;
+  String get page => json['page']! as String;
+
+  AiCodeRole? get role => AiCodeRole.fromWire(roleName);
+
+  /// The entry for a new code.
+  static Map<String, Object?> entry({
+    required String id,
+    required AiCodeRole role,
+    required String label,
+    required String hash,
+    required DateTime created,
+    DateTime? expires,
+    required String box,
+    required String page,
+  }) => {
+    'id': id,
+    'role': role.wire,
+    'label': label,
+    'hash': hash,
+    'created': created.toUtc().toIso8601String(),
+    if (expires != null) 'expires': expires.toUtc().toIso8601String(),
+    'box': box,
+    'page': page,
+  };
+
+  /// Reads an entry, or null if it lacks a valid id, a hash, a box or a page.
+  static BoxSettingsCode? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final m = _map(json);
+    final id = m['id'];
+    if (id is! String || !isAiCodeId(id)) return null;
+    if (m['hash'] is! String || m['box'] is! String || m['page'] is! String) return null;
+    return BoxSettingsCode._(m);
+  }
+
+  /// Whether this code grants in the record of box [box] on page [page].
+  bool boundTo({required String box, required String page}) => this.box == box && this.page == page;
+
+  /// The code as an [AiCode]: its target is its own box (with the page it was
+  /// issued on), and its approval and last use come from this machine's
+  /// [local] row (approval never syncs, 0115). [revoked] marks it revoked (a
+  /// tombstone over the box or its conflict versions). Its `extra` says it
+  /// lives in the document ([aiCodeInDocumentKey]) and, when it isn't bound to
+  /// the record it was read from, that it is a copy ([aiCodeCopiedKey]).
+  AiCode toAiCode({AiLocalRow? local, bool revoked = false, bool copied = false}) {
+    final created = json['created'];
+    final expires = json['expires'];
+    return AiCode(
+      id: id,
+      target: AiCodeTarget.box(box, page: page),
+      roleName: roleName,
+      label: label,
+      hash: hash,
+      created: _time(created) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      expires: _time(expires),
+      approved: local?.approved,
+      lastUsed: local?.lastUsed,
+      revoked: revoked ? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true) : null,
+      extra: {aiCodeInDocumentKey: true, if (copied) aiCodeCopiedKey: true},
+      rawTimes: {
+        if (created != null && _time(created) == null) 'created': created,
+        if (expires != null && _time(expires) == null) 'expires': expires,
+      },
+    );
+  }
+}
+
+/// The key, in [AiCode.extra] of a code built from a box's settings, that says
+/// it lives in the document (not in `ai-access.json`). Never written to a file.
+const String aiCodeInDocumentKey = 'inDocument';
+
+/// The key, in [AiCode.extra] of a code built from a box's settings, that says
+/// the record it was read from is a copy: the code is inert there.
+const String aiCodeCopiedKey = 'copied';
+
+/// Whether [code] was built from a box's settings ([BoxSettingsCode.toAiCode]).
+bool isDocumentCode(AiCode code) => code.extra[aiCodeInDocumentKey] == true;
+
+/// Whether [code], an older build's entry in `ai-access.json`, was merged into
+/// its box's settings: only its local fields count from then on.
+bool isMovedToDocument(AiCode code) => code.extra['movedToDocument'] == true;
+
+/// A code found in the settings of an AI box on a page.
+final class DocCodeHit {
+  const DocCodeHit({
+    required this.pageId,
+    required this.box,
+    required this.code,
+    required this.access,
+    required this.revoked,
+  });
+
+  final String pageId;
+
+  /// The AI box record whose settings list the code.
+  final BoxRecord box;
+  final BoxSettingsCode code;
+
+  /// That box's `settings.access`.
+  final AiAccessSettings access;
+
+  /// The tombstones of the box and of every version recorded in its conflicts.
+  final Set<String> revoked;
+
+  /// Whether the code grants here: this record is its own box on its own page
+  /// (B5). Any other copy holds it inert.
+  bool get bound => code.boundTo(box: box.id, page: pageId);
+
+  bool get isRevoked => revoked.contains(code.id);
+
+  /// The code as an [AiCode] with this machine's [local] row.
+  AiCode toAiCode(AiLocalRow? local) => code.toAiCode(local: local, revoked: isRevoked, copied: !bound);
+}
+
+/// The settings of [box] as stored, through [settingsOf], and of every version
+/// recorded in its conflicts.
+Iterable<Object?> settingsVersions(BoxRecord box, Object? Function(BoxRecord box) settingsOf) sync* {
+  yield settingsOf(box);
+  for (final c in box.conflicts) {
+    final raw = c.node;
+    if (raw == null) continue;
+    final CanvasNode other;
+    try {
+      other = readNode(raw, fallbackId: box.id);
+    } on Object {
+      continue;
+    }
+    if (other is BoxRecord && other.typeId == box.typeId) yield settingsOf(other);
+  }
+}
+
+/// The places on [page] whose AI boxes list the code [id] in their settings.
+/// [settingsOf] gives a box's settings as stored, or null for a box it doesn't
+/// decode (a type the page disallows, a module that is off, another data
+/// version, an encrypted box); only AI boxes are asked. A settings object of an
+/// unknown version lists nothing.
+List<DocCodeHit> findDocCode(NotedPage page, String id, Object? Function(BoxRecord box) settingsOf) {
+  final out = <DocCodeHit>[];
+  for (final n in page.nodes) {
+    if (n is! BoxRecord || n.typeId != aiBoxTypeId) continue;
+    final access = BoxSettings.read(settingsOf(n))?.access;
+    final code = access?.code(id);
+    if (access == null || code == null) continue;
+    out.add(
+      DocCodeHit(
+        pageId: page.id,
+        box: n,
+        code: code,
+        access: access,
+        revoked: revokedOver(settingsVersions(n, settingsOf)),
+      ),
+    );
+  }
+  return out;
+}
+
+/// `settings.access`: an AI box's codes, tombstones and Writer settings.
+final class AiAccessSettings {
+  const AiAccessSettings(this.json);
+
+  final Map<String, Object?> json;
+
+  /// The codes this build can read, in stored order.
+  List<BoxSettingsCode> get codes => [
+    if (json['codes'] is List)
+      for (final e in json['codes']! as List) ?BoxSettingsCode.fromJson(e),
+  ];
+
+  BoxSettingsCode? code(String id) {
+    for (final c in codes) {
+      if (c.id == id) return c;
+    }
+    return null;
+  }
+
+  /// The ids of the revoked codes (tombstones; never dropped).
+  Set<String> get revoked => _strings(json['revoked']).toSet();
+
+  AiWriterPermission get writerPermission => AiWriterPermission.fromWire(json['writerPermission']);
+
+  bool get askBeforeWrite => json['askBeforeWrite'] == true;
+
+  /// The stored closed-writes switch, whatever [askBeforeWrite] says.
+  bool get closedWritesSwitch => json['closedWrites'] == true;
+
+  /// Whether the box takes writes while Noted is closed: the switch, and never
+  /// while it asks before each write (0117).
+  bool get closedWrites => closedWritesSwitch && !askBeforeWrite;
+}
+
+/// A box's `settings` object, read only when its `v` is known.
+final class BoxSettings {
+  const BoxSettings._(this.json);
+
+  /// The settings of [settings], or null when it is absent or not a known
+  /// version (then it grants nothing).
+  static BoxSettings? read(Object? settings) => isKnownBoxSettings(settings) ? BoxSettings._(_map(settings)) : null;
+
+  final Map<String, Object?> json;
+
+  /// `access`, or null when the box has none (an AI box not migrated yet, or
+  /// a note box).
+  AiAccessSettings? get access => json['access'] is Map ? AiAccessSettings(_map(json['access'])) : null;
+
+  /// The code that owns the box (`owner.kind` is `steward`), or null: the box
+  /// belongs to the user (an absent `owner`, or one this build can't read).
+  String? get ownerCode {
+    final o = json['owner'];
+    if (o is! Map || o['kind'] != 'steward') return null;
+    final c = o['code'];
+    return c is String ? c : null;
+  }
+
+  Map<String, Object?> get _steward => _map(json['steward']);
+
+  /// The codes whose steward may append to this box (`steward.autoCommit`).
+  List<String> get autoCommit => _strings(_steward['autoCommit']);
+
+  /// The SHA-256 of the box's document as its owning code last wrote it.
+  String? get stewardText {
+    final t = _steward['text'];
+    return t is String ? t : null;
+  }
+}
+
+/// [settings] (absent or of a known version) with its `access` changed by
+/// [change]. Throws a [StateError] for a settings object this build doesn't
+/// read: callers gate on [isKnownBoxSettings] first.
+Map<String, Object?> boxSettingsWithAccess(
+  Object? settings,
+  Map<String, Object?> Function(Map<String, Object?> access) change,
+) {
+  final s = _base(settings);
+  s['access'] = change(_map(s['access']));
+  return s;
+}
+
+/// [settings] (absent or of a known version) with [change] applied to a copy
+/// of the whole object. Throws a [StateError] for an unknown version.
+Map<String, Object?> boxSettingsWith(Object? settings, void Function(Map<String, Object?> s) change) {
+  final s = _base(settings);
+  change(s);
+  s['v'] = boxSettingsVersion;
+  return s;
+}
+
+Map<String, Object?> _base(Object? settings) {
+  if (settings != null && !isKnownBoxSettings(settings)) {
+    throw StateError('settings of version ${settings is Map ? settings['v'] : '?'} are not read by this build');
+  }
+  return {'v': boxSettingsVersion, ..._map(settings)};
+}
+
+/// [settings] with the code [entry] added (or replacing one with its id).
+Map<String, Object?> boxSettingsAddCode(Object? settings, Map<String, Object?> entry) =>
+    boxSettingsWithAccess(settings, (a) {
+      final list = [
+        if (a['codes'] is List)
+          for (final e in a['codes']! as List)
+            if (!(e is Map && e['id'] == entry['id'])) e,
+        entry,
+      ];
+      return {...a, 'codes': list};
+    });
+
+/// [settings] with the codes [ids] tombstoned. The code entries stay, so the
+/// panel can show their history; the tombstone is what refuses them.
+Map<String, Object?> boxSettingsRevoke(Object? settings, Iterable<String> ids) =>
+    boxSettingsWithAccess(settings, (a) {
+      final revoked = _strings(a['revoked']);
+      for (final id in ids) {
+        if (!revoked.contains(id)) revoked.add(id);
+      }
+      return {...a, 'revoked': revoked};
+    });
+
+/// [settings] with the access scalar [key] set to [value]; null (or the
+/// default) removes it.
+Map<String, Object?> boxSettingsSetAccess(Object? settings, String key, Object? value) =>
+    boxSettingsWithAccess(settings, (a) {
+      final next = {...a};
+      if (value == null || value == false || (key == 'writerPermission' && value == AiWriterPermission.append.wire)) {
+        next.remove(key);
+      } else {
+        next[key] = value;
+      }
+      return next;
+    });
+
+/// The settings a copy of a box keeps (keep-both, a template, a future box
+/// copy and paste): no codes, no owner, no auto-commit, no steward text; the
+/// tombstones and the scalars stay. A settings object this build doesn't read
+/// is dropped (the copy loses grants, the safe direction). Null: none.
+Object? boxSettingsForCopy(Object? settings) {
+  if (settings == null || !isKnownBoxSettings(settings)) return null;
+  final s = _map(settings)..remove('owner');
+  if (s['access'] is Map) s['access'] = _map(s['access'])..remove('codes');
+  if (s['steward'] is Map) {
+    final st = _map(s['steward'])
+      ..remove('autoCommit')
+      ..remove('text');
+    if (st.isEmpty) {
+      s.remove('steward');
+    } else {
+      s['steward'] = st;
+    }
+  }
+  return s;
+}
+
+/// The union of the tombstones of every known settings object in [versions]
+/// (a box and the versions recorded in its conflicts). A revocation on any of
+/// them refuses the code.
+Set<String> revokedOver(Iterable<Object?> versions) => {
+  for (final v in versions) ...?BoxSettings.read(v)?.access?.revoked,
+};
+
+// ---------------------------------------------------------------------------
+// The approval of a code on this machine (local, never synced, 0115)
+
+/// The Writer settings a code was approved under on this machine. A synced
+/// change that loosens any of them asks again before the next write (B8).
+final class AiGrantedUnder {
+  const AiGrantedUnder({
+    required this.writerPermission,
+    required this.closedWrites,
+    required this.askBeforeWrite,
+  });
+
+  /// What a missing record means: the narrowest settings, so any looser one
+  /// asks again.
+  static const AiGrantedUnder narrowest = AiGrantedUnder(
+    writerPermission: AiWriterPermission.append,
+    closedWrites: false,
+    askBeforeWrite: true,
+  );
+
+  /// The settings of [access] as they are now (absent `access`: the defaults).
+  factory AiGrantedUnder.of(AiAccessSettings? access) => AiGrantedUnder(
+    writerPermission: access?.writerPermission ?? AiWriterPermission.append,
+    closedWrites: access?.closedWritesSwitch ?? false,
+    askBeforeWrite: access?.askBeforeWrite ?? false,
+  );
+
+  final AiWriterPermission writerPermission;
+  final bool closedWrites;
+  final bool askBeforeWrite;
+
+  static AiGrantedUnder? fromJson(Object? json) {
+    if (json is! Map) return null;
+    return AiGrantedUnder(
+      writerPermission: AiWriterPermission.fromWire(json['writerPermission']),
+      closedWrites: json['closedWrites'] == true,
+      askBeforeWrite: json['askBeforeWrite'] == true,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'writerPermission': writerPermission.wire,
+    'closedWrites': closedWrites,
+    'askBeforeWrite': askBeforeWrite,
+  };
+
+  /// Whether [now] is looser than these: a higher Writer permission, closed
+  /// writes turned on, or ask-before turned off.
+  bool loosenedBy(AiGrantedUnder now) =>
+      now.writerPermission.index > writerPermission.index ||
+      (now.closedWrites && !closedWrites) ||
+      (!now.askBeforeWrite && askBeforeWrite);
+}
+
+/// This machine's row for a code in `ai-access.json`: its approval, the
+/// user's last answer, its last use and what it was approved under. For a
+/// code that lives in a box's settings, this is all that stays local (B7).
+///
+/// A row is either a code entry of an older build (it has a hash and a
+/// target; once its box has migrated it is marked [movedToDocument] and only
+/// its local fields count), or a local-only row (`"local": true`, no hash), which
+/// older builds skip.
+final class AiLocalRow {
+  const AiLocalRow({
+    required this.id,
+    this.approved,
+    this.answered,
+    this.lastUsed,
+    this.grantedUnder,
+    this.movedToDocument = false,
+    this.box,
+    this.page,
+  });
+
+  final String id;
+  final DateTime? approved;
+
+  /// When the user last answered a question asked at startup about this code.
+  final DateTime? answered;
+  final DateTime? lastUsed;
+  final AiGrantedUnder? grantedUnder;
+
+  /// The older build's entry was merged into its box's settings; its own
+  /// hash, target and settings no longer decide anything here.
+  final bool movedToDocument;
+
+  /// Where the code was last found (a lookup hint only).
+  final String? box;
+  final String? page;
+
+  bool get isApproved => approved != null;
+
+  static AiLocalRow? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final id = json['id'];
+    if (id is! String || !isAiCodeId(id)) return null;
+    final target = json['target'];
+    final box = json['box'] ?? (target is Map && target['kind'] == 'box' ? target['id'] : null);
+    final page = json['page'] ?? (target is Map ? target['page'] : null);
+    return AiLocalRow(
+      id: id,
+      approved: _time(json['approved']),
+      answered: _time(json['answered'] ?? json['pendingAnswered']),
+      lastUsed: _time(json['lastUsed']),
+      grantedUnder: AiGrantedUnder.fromJson(json['grantedUnder']),
+      movedToDocument: json['movedToDocument'] == true,
+      box: box is String ? box : null,
+      page: page is String ? page : null,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Data records that hold `settings` beside their own keys
+
+/// The settings in a box's data map, as stored (null: none).
+Object? settingsOfData(Map<String, Object?> data) => data[boxSettingsKey];
+
+/// [data] with [settings] as its settings (null removes them). Every other key
+/// is kept.
+Map<String, Object?> dataWithSettings(Map<String, Object?> data, Object? settings) {
+  final next = <String, Object?>{...data};
+  if (settings == null) {
+    next.remove(boxSettingsKey);
+  } else {
+    next[boxSettingsKey] = settings;
+  }
+  return next;
+}
+
+/// Merges three versions of a data map whose `settings` merge by rule
+/// ([mergeBoxSettings]) and whose other keys merge through [mergeRest] (given
+/// the three maps without `settings`). Null: a conflict.
+Map<String, Object?>? mergeDataWithSettings(
+  Map<String, Object?> base,
+  Map<String, Object?> mine,
+  Map<String, Object?> theirs,
+  Map<String, Object?>? Function(Map<String, Object?> base, Map<String, Object?> mine, Map<String, Object?> theirs) mergeRest,
+) {
+  final s = mergeBoxSettings(settingsOfData(base), settingsOfData(mine), settingsOfData(theirs));
+  if (!s.ok) return null;
+  final rest = mergeRest(
+    dataWithSettings(base, null),
+    dataWithSettings(mine, null),
+    dataWithSettings(theirs, null),
+  );
+  if (rest == null) return null;
+  return dataWithSettings(rest, s.value);
+}
+
+// ---------------------------------------------------------------------------
+// Merges
+
+bool _eq(Object? a, Object? b) {
+  if (a is Map && b is Map) {
+    if (a.length != b.length) return false;
+    for (final e in a.entries) {
+      if (!b.containsKey(e.key) || !_eq(e.value, b[e.key])) return false;
+    }
+    return true;
+  }
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_eq(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
+// A canonical text (sorted keys) to break a tie the same way on every machine.
+String _canon(Object? v) {
+  Object? sort(Object? x) {
+    if (x is Map) {
+      final keys = [for (final k in x.keys) '$k']..sort();
+      return {for (final k in keys) k: sort(x[k])};
+    }
+    if (x is List) return [for (final e in x) sort(e)];
+    return x;
+  }
+
+  return jsonEncode(sort(v));
+}
+
+Object? _lower(Object? a, Object? b) => _canon(a).compareTo(_canon(b)) <= 0 ? a : b;
+
+/// Two versions of one code entry that both sides changed (N8): the more
+/// restrictive one. Entries that disagree on what the code is bound to or its
+/// key (`box`, `page`, `binder`, `hash`) are dropped (the code grants nothing);
+/// otherwise the earlier expiry wins (none counts as latest), and a remaining
+/// tie is broken the same way on every machine. An absent side (a removal)
+/// wins.
+Object? restrictiveCodeEntry(Object? a, Object? b) {
+  if (identical(a, _absent) || identical(b, _absent)) return _absent;
+  if (a is! Map || b is! Map) return _lower(a, b);
+  for (final k in const ['box', 'page', 'binder', 'hash']) {
+    if (a[k] != b[k]) return _absent;
+  }
+  DateTime? exp(Map<Object?, Object?> m) => m['expires'] is String ? DateTime.tryParse(m['expires']! as String) : null;
+  final ea = exp(a), eb = exp(b);
+  if (ea != null && (eb == null || ea.isBefore(eb))) return a;
+  if (eb != null && (ea == null || eb.isBefore(ea))) return b;
+  return _lower(a, b);
+}
+
+const Object _absent = Object();
+
+Object? _get(Map<String, Object?> m, String k) => m.containsKey(k) ? m[k] : _absent;
+
+void _put(Map<String, Object?> m, String k, Object? v) {
+  if (identical(v, _absent)) {
+    m.remove(k);
+  } else {
+    m[k] = v;
+  }
+}
+
+// Three-way on one value: the side that changed it wins; both changed
+// differently: [both] decides.
+Object? _three(Object? b, Object? m, Object? t, Object? Function(Object? m, Object? t) both) {
+  if (_eq(m, t)) return m;
+  if (_eq(b, m)) return t;
+  if (_eq(b, t)) return m;
+  return both(m, t);
+}
+
+// The other keys of an object: three-way, a tie broken canonically.
+void _others(Map<String, Object?> out, Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t, Set<String> handled) {
+  for (final k in {...m.keys, ...t.keys, ...b.keys}) {
+    if (handled.contains(k)) continue;
+    _put(out, k, _three(_get(b, k), _get(m, k), _get(t, k), _lower));
+  }
+}
+
+// A three-way set of strings: an addition from either side is kept, a removal
+// from either side wins.
+List<String> _set3(List<String> b, List<String> m, List<String> t) {
+  final removed = {...b.where((x) => !m.contains(x)), ...b.where((x) => !t.contains(x))};
+  final out = <String>[];
+  for (final x in [...m, ...t]) {
+    if (!removed.contains(x) && !out.contains(x)) out.add(x);
+  }
+  return out;
+}
+
+int _permRank(Object? v) => identical(v, _absent) ? 0 : AiWriterPermission.fromWire(v).index;
+
+/// The outcome of a settings merge: [ok] false is a conflict (both sides
+/// changed a settings object this build can't read); otherwise [value] is the
+/// merged settings (null: none).
+typedef BoxSettingsMerge = ({bool ok, Object? value});
+
+/// Merges three versions of a box's settings (each null when absent) by rule,
+/// never conflicting over a settings object this build reads (N1):
+/// - codes and tombstones merge as three-way sets: an addition from either side
+///   is kept, a removal or revocation from either side wins (tombstones are a
+///   union and never dropped);
+/// - `owner` takes the side that changed it, and becomes the user (absent) when
+///   both changed it;
+/// - each scalar takes the side that changed it; both changed differently: the
+///   more restrictive value (ask-before on, closed writes off, the lower Writer
+///   permission);
+/// - `autoCommit` merges as a three-way set;
+/// - `steward.text` takes the side that changed it, and is removed when both
+///   changed it (so a replace is refused);
+/// - other keys take the side that changed them; a tie is broken the same way
+///   on every machine.
+///
+/// A settings object of an unknown version is passed through when only one
+/// side changed; both sides changing one is a conflict.
+BoxSettingsMerge mergeBoxSettings(Object? base, Object? mine, Object? theirs) {
+  if (_eq(mine, theirs)) return (ok: true, value: mine);
+  if (_eq(base, mine)) return (ok: true, value: theirs);
+  if (_eq(base, theirs)) return (ok: true, value: mine);
+  if ((mine != null && !isKnownBoxSettings(mine)) || (theirs != null && !isKnownBoxSettings(theirs))) {
+    return (ok: false, value: null);
+  }
+  final b = isKnownBoxSettings(base) ? _map(base) : <String, Object?>{};
+  final m = _map(mine), t = _map(theirs);
+  final out = <String, Object?>{'v': boxSettingsVersion};
+  _put(out, 'owner', _three(_get(b, 'owner'), _get(m, 'owner'), _get(t, 'owner'), (_, _) => _absent));
+  if (m['access'] is Map || t['access'] is Map || b['access'] is Map) {
+    out['access'] = _mergeAccess(_map(b['access']), _map(m['access']), _map(t['access']));
+  }
+  if (m['steward'] is Map || t['steward'] is Map || b['steward'] is Map) {
+    final st = _mergeSteward(_map(b['steward']), _map(m['steward']), _map(t['steward']));
+    if (st.isNotEmpty) out['steward'] = st;
+  }
+  _others(out, b, m, t, const {'v', 'owner', 'access', 'steward'});
+  return (ok: true, value: out);
+}
+
+Map<String, Object?> _mergeAccess(Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t) {
+  final out = <String, Object?>{};
+  Map<String, Map<String, Object?>> byId(Map<String, Object?> a) => {
+    if (a['codes'] is List)
+      for (final e in a['codes']! as List)
+        if (e is Map && e['id'] is String) e['id']! as String: _map(e),
+  };
+  final bc = byId(b), mc = byId(m), tc = byId(t);
+  final ids = _set3(bc.keys.toList(), mc.keys.toList(), tc.keys.toList());
+  out['codes'] = [
+    for (final id in ids)
+      _three(bc[id] ?? _absent, mc[id] ?? _absent, tc[id] ?? _absent, restrictiveCodeEntry),
+  ].where((e) => !identical(e, _absent)).toList();
+  final revoked = <String>[];
+  for (final x in [..._strings(m['revoked']), ..._strings(t['revoked']), ..._strings(b['revoked'])]) {
+    if (!revoked.contains(x)) revoked.add(x);
+  }
+  if (revoked.isNotEmpty || m.containsKey('revoked') || t.containsKey('revoked')) out['revoked'] = revoked;
+  _put(
+    out,
+    'writerPermission',
+    _three(_get(b, 'writerPermission'), _get(m, 'writerPermission'), _get(t, 'writerPermission'), (x, y) => _permRank(x) <= _permRank(y) ? x : y),
+  );
+  _put(
+    out,
+    'askBeforeWrite',
+    _three(_get(b, 'askBeforeWrite'), _get(m, 'askBeforeWrite'), _get(t, 'askBeforeWrite'), (x, y) => x == true ? x : y),
+  );
+  _put(
+    out,
+    'closedWrites',
+    _three(_get(b, 'closedWrites'), _get(m, 'closedWrites'), _get(t, 'closedWrites'), (x, y) => x == true ? y : x),
+  );
+  _others(out, b, m, t, const {'codes', 'revoked', 'writerPermission', 'askBeforeWrite', 'closedWrites'});
+  return out;
+}
+
+Map<String, Object?> _mergeSteward(Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t) {
+  final out = <String, Object?>{};
+  if (m.containsKey('autoCommit') || t.containsKey('autoCommit') || b.containsKey('autoCommit')) {
+    final auto = _set3(_strings(b['autoCommit']), _strings(m['autoCommit']), _strings(t['autoCommit']));
+    if (auto.isNotEmpty) out['autoCommit'] = auto;
+  }
+  _put(out, 'text', _three(_get(b, 'text'), _get(m, 'text'), _get(t, 'text'), (_, _) => _absent));
+  _others(out, b, m, t, const {'autoCommit', 'text'});
+  return out;
+}
+
+/// Merges the settings of the two versions of a conflicted box when the user
+/// settles it (keep mine, keep theirs, an accepted merge), with no base: codes
+/// and tombstones are a union, `autoCommit` keeps only what both sides have,
+/// and where the two differ the more restrictive value wins (an owner or a
+/// steward text that differs is removed). [ok] false: one side is a settings
+/// object this build can't read, so the kept record is left as it is.
+BoxSettingsMerge mergeBoxSettingsTwoWay(Object? mine, Object? theirs) {
+  if (_eq(mine, theirs)) return (ok: true, value: mine);
+  if ((mine != null && !isKnownBoxSettings(mine)) || (theirs != null && !isKnownBoxSettings(theirs))) {
+    return (ok: false, value: null);
+  }
+  final m = _map(mine), t = _map(theirs);
+  // As a three-way merge in which both sides changed everything they differ
+  // in, except the sets: codes and tombstones are unions, auto-commit an
+  // intersection.
+  Object? pick(Object? x, Object? y, Object? Function(Object? x, Object? y) both) => _eq(x, y) ? x : both(x, y);
+  final out = <String, Object?>{'v': boxSettingsVersion};
+  _put(out, 'owner', pick(_get(m, 'owner'), _get(t, 'owner'), (_, _) => _absent));
+  if (m['access'] is Map || t['access'] is Map) {
+    final ma = _map(m['access']), ta = _map(t['access']);
+    final a = <String, Object?>{};
+    final codes = <String, Object?>{};
+    for (final list in [ma['codes'], ta['codes']]) {
+      if (list is! List) continue;
+      for (final e in list) {
+        if (e is! Map || e['id'] is! String) continue;
+        final id = e['id']! as String;
+        codes[id] = codes.containsKey(id) ? pick(codes[id], _map(e), restrictiveCodeEntry) : _map(e);
+      }
+    }
+    a['codes'] = codes.values.where((e) => !identical(e, _absent)).toList();
+    final revoked = <String>[];
+    for (final x in [..._strings(ma['revoked']), ..._strings(ta['revoked'])]) {
+      if (!revoked.contains(x)) revoked.add(x);
+    }
+    if (revoked.isNotEmpty) a['revoked'] = revoked;
+    _put(
+      a,
+      'writerPermission',
+      pick(_get(ma, 'writerPermission'), _get(ta, 'writerPermission'), (x, y) => _permRank(x) <= _permRank(y) ? x : y),
+    );
+    _put(a, 'askBeforeWrite', pick(_get(ma, 'askBeforeWrite'), _get(ta, 'askBeforeWrite'), (x, y) => x == true ? x : y));
+    _put(a, 'closedWrites', pick(_get(ma, 'closedWrites'), _get(ta, 'closedWrites'), (x, y) => x == true ? y : x));
+    for (final k in {...ma.keys, ...ta.keys}) {
+      if (const {'codes', 'revoked', 'writerPermission', 'askBeforeWrite', 'closedWrites'}.contains(k)) continue;
+      _put(a, k, pick(_get(ma, k), _get(ta, k), _lower));
+    }
+    out['access'] = a;
+  }
+  if (m['steward'] is Map || t['steward'] is Map) {
+    final ms = _map(m['steward']), ts = _map(t['steward']);
+    final s = <String, Object?>{};
+    final auto = [
+      for (final x in _strings(ms['autoCommit']))
+        if (_strings(ts['autoCommit']).contains(x)) x,
+    ];
+    if (auto.isNotEmpty) s['autoCommit'] = auto;
+    _put(s, 'text', pick(_get(ms, 'text'), _get(ts, 'text'), (_, _) => _absent));
+    for (final k in {...ms.keys, ...ts.keys}) {
+      if (k == 'autoCommit' || k == 'text') continue;
+      _put(s, k, pick(_get(ms, k), _get(ts, k), _lower));
+    }
+    if (s.isNotEmpty) out['steward'] = s;
+  }
+  for (final k in {...m.keys, ...t.keys}) {
+    if (const {'v', 'owner', 'access', 'steward'}.contains(k)) continue;
+    _put(out, k, pick(_get(m, k), _get(t, k), _lower));
+  }
+  return (ok: true, value: out);
+}

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:noted_box_ai/noted_box_ai.dart' show AiActivityRow, AiCodeDialog, AiCodeRow;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -98,25 +98,11 @@ String conversionNotice(AttachmentConversion r, AttachmentStorage to) {
   return parts.last.endsWith('.') ? '$text' : '$text.';
 }
 
-String _two(int n) => n.toString().padLeft(2, '0');
-
-String _date(DateTime t) {
-  final d = t.toLocal();
-  return '${d.year}-${_two(d.month)}-${_two(d.day)}';
-}
-
-String _dateTime(DateTime t) => '${_date(t)} ${_two(t.toLocal().hour)}:${_two(t.toLocal().minute)}';
-
 String _expiryLabel(int days) => switch (days) {
   0 => 'None',
   1 => '1 day',
   _ => '$days days',
 };
-
-String _sentence(String s) {
-  final t = s.replaceAll('_', ' ');
-  return t.isEmpty ? t : '${t[0].toUpperCase()}${t.substring(1)}';
-}
 
 /// The settings of one page or one binder, as a dialog.
 class SettingsPanel extends StatefulWidget {
@@ -786,111 +772,26 @@ class _CodesSection extends StatelessWidget {
             style: muted,
           )
         else
-          for (final c in codes) _codeRow(context, c, now),
+          for (final c in codes)
+            Padding(
+              padding: EdgeInsets.only(top: m.space2),
+              child: AiCodeRow(
+                code: c,
+                now: now,
+                keyPrefix: 'settings',
+                approvalWhenExpired: true,
+                onRevoke: () => _revoke(context, c),
+              ),
+            ),
         SizedBox(height: m.space2),
         Text('Activity', key: const ValueKey('settings-activity-heading'), style: sub),
         SizedBox(height: m.space1),
         if (activity.isEmpty)
           Text('Nothing yet.', key: const ValueKey('settings-no-activity'), style: muted)
         else
-          for (var i = 0; i < activity.length; i++) _activityRow(context, i, activity[i]),
+          for (var i = 0; i < activity.length; i++)
+            AiActivityRow(index: i, entry: activity[i], keyPrefix: 'settings'),
       ],
-    );
-  }
-
-  Widget _codeRow(BuildContext context, AiCode c, DateTime now) {
-    final m = NotedMetrics.of(context);
-    final scheme = Theme.of(context).colorScheme;
-    final text = Theme.of(context).textTheme;
-    final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
-    final revoked = c.isRevoked;
-    final expired = !revoked && c.isExpired(now);
-    final facts = [
-      switch (c.role) {
-        AiCodeRole.reader => 'Reader',
-        AiCodeRole.writer => 'Writer',
-        null => 'Unknown role',
-      },
-      'Created ${_date(c.created)}',
-      c.lastUsed == null ? 'Never used' : 'Last used ${_dateTime(c.lastUsed!)}',
-      if (c.expires != null && !expired && !revoked) 'Expires ${_date(c.expires!)}',
-    ].join(' · ');
-    return Padding(
-      padding: EdgeInsets.only(top: m.space2),
-      child: Column(
-        key: ValueKey('settings-code-${c.id}'),
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.key_rounded, size: m.icon, color: scheme.onSurfaceVariant),
-              SizedBox(width: m.space2),
-              Expanded(
-                child: Text(
-                  c.label.isEmpty ? 'Unnamed connection' : c.label,
-                  overflow: TextOverflow.ellipsis,
-                  style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
-                ),
-              ),
-              if (expired)
-                Padding(
-                  padding: EdgeInsets.only(right: m.space2),
-                  child: Text('Expired', key: ValueKey('settings-expired-${c.id}'), style: muted),
-                ),
-              if (!revoked)
-                IconButton(
-                  key: ValueKey('settings-revoke-${c.id}'),
-                  tooltip: 'Revoke',
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(Icons.block_rounded, size: m.icon, color: scheme.onSurfaceVariant),
-                  onPressed: () => _revoke(context, c),
-                ),
-            ],
-          ),
-          Padding(
-            padding: EdgeInsets.only(left: m.icon + m.space2),
-            child: Text(facts, key: ValueKey('settings-facts-${c.id}'), style: muted),
-          ),
-          Padding(
-            padding: EdgeInsets.only(left: m.icon + m.space2),
-            child: Text(
-              revoked
-                  ? (c.revoked == null ? 'Revoked' : 'Revoked ${_date(c.revoked!)}')
-                  : c.approved == null
-                  ? 'Not approved yet'
-                  : 'Approved ${_date(c.approved!)}',
-              key: ValueKey(revoked ? 'settings-revoked-${c.id}' : 'settings-approval-${c.id}'),
-              style: muted,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _activityRow(BuildContext context, int index, AiActivityEntry e) {
-    final scheme = Theme.of(context).colorScheme;
-    final style = Theme.of(context).textTheme.bodySmall;
-    final what = [
-      _sentence(e.op),
-      if (e.app.isNotEmpty) e.app,
-      if (e.label.isNotEmpty) e.label,
-      if (e.extra['closed'] == true) 'while Noted was closed',
-      if (e.extra['revoked'] == true) 'code revoked',
-    ].join(' · ');
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(
-        key: ValueKey('settings-activity-$index'),
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(_dateTime(e.time), style: style?.copyWith(color: scheme.onSurfaceVariant)),
-          const SizedBox(width: 8),
-          Expanded(child: Text(what, style: style)),
-          const SizedBox(width: 8),
-          Text(e.ok ? 'OK' : _sentence(e.result), style: style?.copyWith(color: scheme.onSurfaceVariant)),
-        ],
-      ),
     );
   }
 }
@@ -914,7 +815,6 @@ class _ConnectDialogState extends State<_ConnectDialog> {
   _Stage _stage = _Stage.details;
   int _days = 0;
   bool _busy = false;
-  bool _copied = false;
   String? _error;
 
   // The code, only while it is on screen; Noted keeps just its hash.
@@ -957,13 +857,6 @@ class _ConnectDialogState extends State<_ConnectDialog> {
         });
       }
     }
-  }
-
-  Future<void> _copy() async {
-    final code = _code;
-    if (code == null) return;
-    await Clipboard.setData(ClipboardData(text: code));
-    if (mounted) setState(() => _copied = true);
   }
 
   @override
@@ -1040,57 +933,16 @@ class _ConnectDialogState extends State<_ConnectDialog> {
                 ),
               ],
             )
-          : AlertDialog(
-              title: Text('Code for $_codeLabel', key: const ValueKey('settings-code-title')),
-              content: SizedBox(
-                width: 440,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Container(
-                      padding: EdgeInsets.all(m.space3),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerLow,
-                        border: Border.all(color: scheme.outlineVariant),
-                        borderRadius: BorderRadius.circular(m.radiusMd),
-                      ),
-                      child: SelectableText(
-                        _code ?? '',
-                        key: const ValueKey('settings-code'),
-                        style: text.bodyMedium?.copyWith(fontFamily: 'monospace'),
-                      ),
-                    ),
-                    SizedBox(height: m.space2),
-                    Text(
-                      'Copy it now: Noted shows it only once. It works only on this computer.',
-                      key: const ValueKey('settings-code-note'),
-                      style: text.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton.icon(
-                  key: const ValueKey('settings-code-copy'),
-                  onPressed: _copy,
-                  icon: Icon(
-                    _copied ? Icons.check_rounded : Icons.copy_rounded,
-                    size: m.icon,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  label: Text(_copied ? 'Copied' : 'Copy'),
-                ),
-                FilledButton(
-                  key: const ValueKey('settings-code-done'),
-                  onPressed: () {
-                    // Drop the code with the dialog.
-                    _code = null;
-                    Navigator.pop(context);
-                  },
-                  child: const Text('Done'),
-                ),
-              ],
+          : AiCodeDialog(
+              label: _codeLabel,
+              code: _code ?? '',
+              keyPrefix: 'settings-code',
+              copyKey: 'settings-code-copy',
+              onDone: () {
+                // Drop the code with the dialog.
+                _code = null;
+                Navigator.pop(context);
+              },
             ),
     );
   }

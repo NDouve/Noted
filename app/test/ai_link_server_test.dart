@@ -435,16 +435,7 @@ void main() {
     expect(squat, isNotNull, reason: 'the squatter must bind the freed port');
     addTearDown(squat!.close);
     final received = <String>[];
-    squat.listen((c) {
-      // Replays every line it collected, as soon as anyone connects.
-      for (final l in collected) {
-        c.write('$l\n');
-      }
-      c.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).listen(
-        received.add,
-        onError: (Object _) {},
-      );
-    });
+    serveSquatter(squat, collected, received);
 
     final client = AiLinkClient(
       linkFile.parent,
@@ -464,6 +455,23 @@ void main() {
       final json = jsonDecode(line) as Map;
       expect(json['op'], 'hello', reason: 'only a hello may reach the squatter');
     }
+  });
+
+  test('the squatter tolerates a client that already aborted', () async {
+    final squat = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(squat.close);
+    final gate = Completer<void>();
+    final errors = <Object>[];
+    await runZonedGuarded(() async {
+      serveSquatter(squat, List.filled(50, '{"noted":"ai-link/3","op":"hello"}'), <String>[], gate: gate.future);
+      final socket = await Socket.connect(InternetAddress.loopbackIPv4, squat.port);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      socket.destroy(); // the client aborts before the squatter writes
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }, (e, _) => errors.add(e));
+    expect(errors, isEmpty);
   });
 
   test('a handler that throws gives save_failed and the app runs on', () async {
@@ -601,4 +609,27 @@ class _Conn {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
   }
+}
+
+/// A squatter's connection handler: replays [collected] to anyone who connects
+/// (after [gate], when given) and records what the client sends in [received].
+void serveSquatter(ServerSocket squat, List<String> collected, List<String> received, {Future<void>? gate}) {
+  squat.listen((c) async {
+    // A client that already aborted makes the write fail; the squatter ignores that.
+    unawaited(c.done.catchError((Object _) {}));
+    if (gate != null) await gate;
+    // Replays every line it collected, as soon as anyone connects.
+    try {
+      for (final l in collected) {
+        c.write('$l\n');
+      }
+      await c.flush();
+    } on SocketException {
+      // Still reads what the client sent before it went.
+    }
+    c.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).listen(
+      received.add,
+      onError: (Object _) {},
+    );
+  });
 }

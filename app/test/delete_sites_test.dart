@@ -174,8 +174,17 @@ const List<Site> deleteSites = [
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
     'if (await tmp.exists()) await tmp.delete();',
-    1,
+    // The replacement's temporary file and the steward's new page's (0241).
+    2,
     _unique,
+  ),
+  (
+    'app/lib/src/notebook.dart',
+    // Delete… on a steward's delete request (B4): the canvas's own box
+    // delete, one undo step of the open page.
+    'c.delete(t.box!);',
+    1,
+    _call,
   ),
   (
     'packages/noted_sync/lib/src/journal.dart',
@@ -188,12 +197,6 @@ const List<Site> deleteSites = [
     'if (part.existsSync()) await part.delete();',
     1,
     'its own blob copy: .part-<random> file in the app-private base folder, after a failed copy',
-  ),
-  (
-    'packages/noted_sync/lib/src/journal.dart',
-    'await fileFor(sha).delete();',
-    1,
-    _private,
   ),
   (
     'packages/noted_sync/lib/src/journal.dart',
@@ -565,10 +568,12 @@ const List<Site> writeSites = [
   (
     'packages/noted_mcp/lib/src/closed_writer.dart',
     'await made.create(exclusive: true);',
-    1,
+    // The replacement's temporary file and the steward's new page's (0241).
+    2,
     '$_outsideMark: the server registers no coordinator (invariant 4), so its writes are direct',
   ),
   ('packages/noted_mcp/lib/src/closed_writer.dart', 'await tmp.writeAsBytes(text, flush: true);', 1, _freshTemp),
+  ('packages/noted_mcp/lib/src/closed_writer.dart', 'await made.writeAsBytes(text, flush: true);', 1, _freshTemp),
   ('packages/noted_mcp/lib/src/running_probe.dart', 'raf = await File(path).open(mode: FileMode.read);', 1, '$_outsideMark: a read, in app data'),
   ('packages/noted_sync/lib/src/graph_client.dart', 'final sink = dest.openWrite();', 1, '$_outsideMark: the fresh download temp in the app-private state folder'),
   ('packages/noted_sync/lib/src/webdav/webdav_client.dart', 'final sink = dest.openWrite();', 1, '$_outsideMark: the fresh download temp in the app-private state folder'),

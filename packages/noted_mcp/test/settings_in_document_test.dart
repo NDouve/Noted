@@ -1,0 +1,303 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_mcp/noted_mcp.dart';
+
+import 'closed_test.dart' show readLog, token;
+import 'fixture.dart';
+
+// Box codes and Writer settings in the box's own record (0239): the server
+// finds a code in the saved page, composes it with this machine's local row
+// (approval and what it was approved under), and checks the record again on
+// the exact bytes it is about to publish.
+
+const _id = '3100000000000001';
+const _approve = 'Approve this code in Noted first. Open Noted: it will ask you.';
+
+Map<String, Object?> _code(String id, {String role = 'writer', String box = 'aiA', String page = Ids.aiOpen}) => {
+  ...BoxSettingsCode.entry(
+    id: id,
+    role: role == 'writer' ? AiCodeRole.writer : AiCodeRole.reader,
+    label: 'Doc chat',
+    hash: aiKeyHash('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'),
+    created: DateTime.utc(2026, 1, 1),
+    box: box,
+    page: page,
+  ),
+};
+
+void main() {
+  late Directory root;
+  late Directory data;
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('noted_mcp_settings');
+    data = writeFixture(root);
+  });
+  tearDown(() => root.deleteSync(recursive: true));
+
+  String path() => '${data.path}/pages/${Ids.aiOpen}.canvas';
+
+  NotedToolbox toolbox() => NotedToolbox(
+    data,
+    session: 's',
+    app: 'Test App',
+    greetingTimeout: const Duration(milliseconds: 500),
+    responseTimeout: const Duration(seconds: 5),
+  );
+
+  Map<String, Object?> dataOf(BoxRecord b) => (b.data!.decode()! as Map).cast<String, Object?>();
+
+  // Puts [settings] into box aiA's record on the fixture page.
+  void setSettings(Object? settings, {List<BoxConflict> conflicts = const []}) {
+    final page = readPage(File(path()).readAsStringSync());
+    final box = page.node('aiA')! as BoxRecord;
+    final next = {...dataOf(box), 'settings': ?settings};
+    var record = box.withContent(
+      data: RawJson.encode(next),
+      dataVersion: box.dataVersion,
+      snapshotText: box.snapshotText,
+      newRev: 'r-settings',
+    );
+    if (conflicts.isNotEmpty) record = record.withConflicts(conflicts);
+    File(path()).writeAsStringSync(writePage(page.replaceNode(record)));
+  }
+
+  // This machine's store: local-only rows for codes that live in a box.
+  void writeRows(List<Map<String, Object?>> rows) {
+    File('${data.path}/ai-access.json').writeAsStringSync(jsonEncode({'format': 1, 'codes': rows}));
+  }
+
+  Map<String, Object?> approvedRow({AiGrantedUnder grantedUnder = const AiGrantedUnder(writerPermission: AiWriterPermission.append, closedWrites: true, askBeforeWrite: false)}) => {
+    'id': _id,
+    'local': true,
+    'approved': '2026-01-02T00:00:00.000Z',
+    'grantedUnder': grantedUnder.toJson(),
+  };
+
+  Object? settingsWith({List<Map<String, Object?>>? codes, List<String> revoked = const [], bool closed = true, String permission = 'append'}) => {
+    'v': 1,
+    'access': {
+      'codes': codes ?? [_code(_id)],
+      if (revoked.isNotEmpty) 'revoked': revoked,
+      if (closed) 'closedWrites': true,
+      if (permission != 'append') 'writerPermission': permission,
+    },
+  };
+
+  // The page text with box aiA's record cut out.
+  String outside(String text) {
+    final nodes = JsonSpanReader.objectEntrySpans(text).firstWhere((e) => e.$1 == 'nodes');
+    final array = text.substring(nodes.$2, nodes.$3);
+    for (final (s, e) in JsonSpanReader.arrayItemSpans(array)) {
+      if (array.substring(s, e).contains('"id":"aiA"')) return text.replaceRange(nodes.$2 + s, nodes.$2 + e, '');
+    }
+    fail('aiA not in the file');
+  }
+
+  Future<ToolOutput> write() => toolbox().writeBox(boxId: 'aiA', code: token(_id), mode: 'append', content: 'From the doc code');
+
+  test('a closed write with a code in the box record leaves the decoded settings and every other byte as they were', () async {
+    setSettings(settingsWith());
+    writeRows([approvedRow()]);
+    final before = File(path()).readAsStringSync();
+    final settingsBefore = dataOf(readPage(before).node('aiA')! as BoxRecord)['settings'];
+    final out = await write();
+    expect(out.isError, isFalse, reason: out.text);
+    final after = File(path()).readAsStringSync();
+    expect(outside(after), outside(before));
+    final box = readPage(after).node('aiA')! as BoxRecord;
+    expect(dataOf(box)['settings'], settingsBefore);
+    expect(box.snapshotText, contains('From the doc code'));
+    expect(readLog(data).single.result, 'ok');
+  });
+
+  test('a Reader code in the record reads the box, and never sees a hash', () async {
+    setSettings(settingsWith(codes: [_code(_id, role: 'reader')], closed: false));
+    writeRows([approvedRow()]);
+    final out = await toolbox().readBox('aiA', code: token(_id));
+    expect(out.isError, isFalse, reason: out.text);
+    expect(out.text, contains('okapi from A'));
+    expect(out.text, isNot(contains(aiKeyHash('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'))));
+  });
+
+  test('without an approval on this machine the write is pending_approval (approval never syncs)', () async {
+    setSettings(settingsWith());
+    writeRows([]);
+    final before = File(path()).readAsStringSync();
+    final out = await write();
+    expect(out.isError, isTrue);
+    expect(out.text, _approve);
+    expect(readLog(data).single.result, aiMcpResultPendingApproval);
+    expect(File(path()).readAsStringSync(), before);
+  });
+
+  test('a loosening synced since the approval (closed writes turned on) is pending_approval', () async {
+    setSettings(settingsWith());
+    writeRows([approvedRow(grantedUnder: AiGrantedUnder.narrowest)]);
+    final before = File(path()).readAsStringSync();
+    final out = await write();
+    expect(out.isError, isTrue);
+    expect(out.text, _approve);
+    expect(readLog(data).last.result, aiMcpResultPendingApproval);
+    expect(File(path()).readAsStringSync(), before);
+  });
+
+  test('a tombstone in the record refuses the code', () async {
+    setSettings(settingsWith(revoked: [_id]));
+    writeRows([approvedRow()]);
+    final before = File(path()).readAsStringSync();
+    final out = await write();
+    expect(out.isError, isTrue);
+    expect(out.text, startsWith('The code is not valid'));
+    expect(File(path()).readAsStringSync(), before);
+  });
+
+  test('a tombstone in a version recorded in the box\'s conflicts refuses the code for reads too', () async {
+    final page = readPage(File(path()).readAsStringSync());
+    final box = page.node('aiA')! as BoxRecord;
+    final other = box.withContent(
+      data: RawJson.encode({...dataOf(box), 'settings': settingsWith(codes: [_code(_id, role: 'reader')], revoked: [_id])}),
+      dataVersion: 1,
+      snapshotText: box.snapshotText,
+      newRev: 'r-other',
+    );
+    setSettings(settingsWith(codes: [_code(_id, role: 'reader')]), conflicts: [BoxConflict.other(node: other.toRaw(), at: 1)]);
+    writeRows([approvedRow()]);
+    final out = await toolbox().readBox('aiA', code: token(_id));
+    expect(out.isError, isTrue);
+    expect(out.text, startsWith('The code is not valid'));
+  });
+
+  test('a code whose record names another page or box is a copy and grants nothing', () async {
+    setSettings(settingsWith(codes: [_code(_id, page: Ids.public)]));
+    writeRows([approvedRow()]);
+    var before = File(path()).readAsStringSync();
+    expect((await write()).text, startsWith('The code is not valid'));
+    expect(File(path()).readAsStringSync(), before);
+    setSettings(settingsWith(codes: [_code(_id, box: 'aiB')]));
+    before = File(path()).readAsStringSync();
+    expect((await write()).text, startsWith('The code is not valid'));
+    expect(File(path()).readAsStringSync(), before);
+  });
+
+  test('a settings object of version 2 grants nothing and the file is unchanged', () async {
+    setSettings({
+      'v': 2,
+      'access': {
+        'codes': [_code(_id)],
+        'closedWrites': true,
+      },
+    });
+    writeRows([approvedRow()]);
+    final before = File(path()).readAsStringSync();
+    expect((await write()).text, startsWith('The code is not valid'));
+    expect(File(path()).readAsStringSync(), before);
+  });
+
+  test('the Writer permission comes from the record', () async {
+    setSettings(settingsWith());
+    writeRows([approvedRow()]);
+    final out = await toolbox().writeBox(boxId: 'aiA', code: token(_id), mode: 'replace', content: 'x');
+    expect(out.isError, isTrue);
+    expect(readLog(data).last.result, AiLinkCode.notPermitted.wire);
+  });
+
+  test('closed writes off in the record refuse with the closed-writes message', () async {
+    setSettings(settingsWith(closed: false));
+    writeRows([approvedRow()]);
+    final out = await write();
+    expect(out.isError, isTrue);
+    expect(out.text, closedWritesOffText);
+  });
+
+  // A crash between the migration's commit and the move mark leaves the older
+  // build's entry unmarked while the box's settings already hold the code. The
+  // record governs it from then on: a legacy entry can only be more
+  // restrictive (R-1).
+  group('an unmarked older-build entry for a code the box record holds', () {
+    Map<String, Object?> legacyEntry() => {
+      'id': _id,
+      'target': {'kind': 'box', 'id': 'aiA', 'page': Ids.aiOpen},
+      'role': 'writer',
+      'label': 'Doc chat',
+      'hash': aiKeyHash('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'),
+      'created': '2026-01-01T00:00:00.000Z',
+      'approved': '2026-01-02T00:00:00.000Z',
+    };
+
+    void writeLegacy() {
+      File('${data.path}/ai-access.json').writeAsStringSync(
+        jsonEncode({
+          'format': 1,
+          'codes': [legacyEntry()],
+          'boxes': {
+            'aiA': {'closedWrites': true, 'writerPermission': 'full'},
+          },
+        }),
+      );
+    }
+
+    Future<ToolOutput> replace() => toolbox().writeBox(boxId: 'aiA', code: token(_id), mode: 'replace', content: 'x');
+
+    test('still writes while the record matches what it was granted under', () async {
+      setSettings(settingsWith(permission: 'full'));
+      writeLegacy();
+      final out = await replace();
+      expect(out.isError, isFalse, reason: out.text);
+    });
+
+    test('a tombstone synced into the record refuses it', () async {
+      setSettings(settingsWith(revoked: [_id], permission: 'full'));
+      writeLegacy();
+      final before = File(path()).readAsStringSync();
+      final out = await replace();
+      expect(out.isError, isTrue);
+      expect(out.text, startsWith('The code is not valid'));
+      expect(File(path()).readAsStringSync(), before);
+    });
+
+    test('closed writes turned off in the record refuse it', () async {
+      setSettings(settingsWith(closed: false, permission: 'full'));
+      writeLegacy();
+      final before = File(path()).readAsStringSync();
+      final out = await replace();
+      expect(out.isError, isTrue);
+      expect(out.text, closedWritesOffText);
+      expect(File(path()).readAsStringSync(), before);
+    });
+
+    test('a lower Writer permission in the record refuses it', () async {
+      setSettings(settingsWith());
+      writeLegacy();
+      final before = File(path()).readAsStringSync();
+      final out = await replace();
+      expect(out.isError, isTrue);
+      expect(readLog(data).last.result, AiLinkCode.notPermitted.wire);
+      expect(File(path()).readAsStringSync(), before);
+    });
+
+    test('a record looser than the entry asks for approval again', () async {
+      setSettings(settingsWith(permission: 'full'));
+      writeLegacy();
+      File('${data.path}/ai-access.json').writeAsStringSync(
+        jsonEncode({
+          'format': 1,
+          'codes': [legacyEntry()],
+          'boxes': {
+            'aiA': {'closedWrites': true},
+          },
+        }),
+      );
+      final out = await replace();
+      expect(out.isError, isTrue);
+      expect(out.text, _approve);
+    });
+  });
+}

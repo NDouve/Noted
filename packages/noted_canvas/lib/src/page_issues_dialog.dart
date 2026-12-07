@@ -453,8 +453,8 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               ? 'Both versions are encrypted, so they can’t be shown or merged here. '
                     'Place both to compare them unlocked, then delete the one you don’t want.'
               : unreadable
-              ? 'This box was changed on both sides, and this device can’t open '
-                    'this box. The versions below are the saved previews. '
+              ? 'This box was changed on both sides. '
+                    'The versions below are the saved previews. '
                     'Choose one, or keep both.'
               : 'This box was changed on both sides. Choose a version, or keep both.',
         ),

@@ -16,6 +16,7 @@ import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_box_template/noted_box_template.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -25,11 +26,11 @@ import 'src/ai/ai_approval_dialog.dart';
 import 'src/ai/ai_link_server.dart';
 import 'src/ai/ai_running_lock.dart';
 import 'src/app_settings.dart';
+import 'src/app_theme.dart';
 import 'src/attachment_platform.dart';
 import 'src/cloud_sync.dart' show CloudSync;
 import 'src/device_storage.dart';
 import 'src/encrypted_access_service.dart';
-import 'src/app_theme.dart';
 import 'src/home.dart';
 import 'src/icloud_folders.dart';
 import 'src/link_log.dart';
@@ -42,9 +43,10 @@ import 'src/recovery_notice.dart';
 import 'src/recovery_store.dart';
 import 'src/save_trouble_bar.dart';
 import 'src/secure_clipboard.dart';
-import 'src/window_channel.dart';
+import 'src/steward_actions.dart';
 import 'src/title_bar.dart';
 import 'src/webdav_sync.dart';
+import 'src/window_channel.dart';
 
 /// The box modules compiled into this build (0034, stage 1).
 ///
@@ -52,10 +54,12 @@ import 'src/webdav_sync.dart';
 /// activity log); none when null. [encryptedAccess] is the encrypted box's side
 /// of the app (scopes, secure storage, secure copy, lock all); without it the
 /// box asks for passphrases only and can't be created (no window for dialogs).
+/// [steward] is what the steward box and inbox act through.
 ///
 /// [encryptedDerive] replaces the encrypted box's Argon2id in tests.
 ModuleRegistry buildModules({
   AiBoxAccess? aiAccess,
+  StewardActions? steward,
   EncryptedBoxAccess? encryptedAccess,
   KekDeriver? encryptedDerive,
 }) =>
@@ -68,6 +72,9 @@ ModuleRegistry buildModules({
       ..register(const FileModule())
       ..register(AiModule(access: aiAccess))
       ..register(EncryptedModule(access: encryptedAccess, derive: encryptedDerive))
+      // The steward's box and inbox (0239); its rules merge as a note does.
+      ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson), actions: steward))
+      ..register(StewardInboxModule(actions: steward))
       // The template box module (docs/box-modules.md): compiled in, off by
       // default. Set enabled: true to try it.
       ..register(const StickyLabelModule(), enabled: false);
@@ -312,7 +319,7 @@ Notebook buildAppNotebook({
   );
   return notebook = Notebook(
     PageStore(pagesDirectory ?? defaultPagesDirectory()),
-    buildModules(aiAccess: aiAccess, encryptedAccess: encrypted),
+    buildModules(aiAccess: aiAccess, steward: NotebookStewardActions(() => notebook), encryptedAccess: encrypted),
     bindersFile: binders,
     recoveryDirectory: defaultRecoveryDirectory(binders),
     pickFolder: pickFolderFor(icloud),

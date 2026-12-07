@@ -26,14 +26,14 @@ One entry per project term, with the decisions that define it. Use these terms i
 - **Page AI access:** each page and binder is Open, Privileged or Guarded (the default). Pages inherit and can only tighten. (0109)
 - **AI code:** a per-box or per-page secret given to one chat: a Writer or Reader code, stored as a hash only, with approval, an activity log and an optional expiry. (0108, 0109, 0117)
 - **Writer permission:** what a Writer code may do in its AI box: append only, or full replace. (0117)
-- **Organize permission:** what a binder's steward box lets its steward do in that binder: create, move and edit pages and boxes. *Being built.* (0237, 0239)
+- **Organize permission:** what a binder's steward box lets its steward do in that binder: create, move and edit pages and boxes. *Being built.* (0239, 0241)
 - **AI link:** the local connection between the MCP server and the running app; `ai-link/3` checks the app with a challenge-response before any code is sent. (0110, 0225)
-- **Steward:** an AI the user runs from outside Noted that organizes one binder: creates, moves and edits pages and boxes within the Organize permission its steward box grants, including while Noted is closed. One per binder; personal to each user. *Being built.* (0237, 0239)
-- **Inbox:** a binder's one inbox of tagged entries (type, commitment level, who made it, reason, source) that its steward files. *Being built.* (0237)
+- **Steward:** an AI the user runs from outside Noted that organizes one binder: creates, moves and edits pages and boxes within the Organize permission its steward box grants, including while Noted is closed. One per binder; personal to each user. *Being built.* (0239, 0241)
+- **Inbox:** a binder's one inbox of tagged entries (type, commitment level, who made it, reason, source) that its steward files. *Being built.* (0239)
 
 ## Encryption
 
-- **Encrypted box:** a box type whose content is ciphertext everywhere except in its own unlocked editor; to any AI it is a placeholder, even while unlocked on screen (invariant 3). *Being built.* (0009, 0010, 0029, 0238, 0240)
+- **Encrypted box:** a box type whose content is ciphertext everywhere except in its own unlocked editor; to any AI it is a placeholder, even while unlocked on screen (invariant 3). *Being built.* (0009, 0010, 0029, 0240, 0242)
 - **Binder encryption:** a binder password set to *Encrypt*: the binder's files are encrypted at rest. Different from an encrypted box: an unlocked encrypted binder's pages follow page AI access, while encrypted boxes inside it keep their own keys and stay placeholders. A binder password set to *Lock* is an in-app lock only. *Not built this phase.* (0026)
 
 ## Saving, sync and recovery

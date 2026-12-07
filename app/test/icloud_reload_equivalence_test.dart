@@ -201,6 +201,7 @@ class _Store extends PageStore {
     Future<void> Function()? beforePublish,
     void Function(FileStamp?)? onPublishStamp,
     String? at,
+    bool Function()? stillAllowed,
   }) {
     int? attempt;
     return super.saveNewText(
@@ -216,6 +217,7 @@ class _Store extends PageStore {
         onPublishStamp?.call(s);
       },
       at: at,
+      stillAllowed: stillAllowed,
     );
   }
 }
@@ -2641,7 +2643,25 @@ class _Sim {
     }
     // The app's own seam makes each re-check due and runs it: the notebook's clock is left
     // alone (a redo stamps its mark with that clock).
-    await nb.recheckConsumedCopiesForTest();
+    // The seam reports the marks whose page was busy when its turn came (a
+    // background replay pass holds it); exactly those are checked again, once
+    // their page is free, and a mark still skipped at the bound fails loudly.
+    Set<String>? left;
+    for (var round = 0;; round++) {
+      final skipped = await nb.recheckConsumedCopiesForTest(only: left);
+      if (skipped.isEmpty) break;
+      left = skipped.toSet();
+      if (round >= 4) {
+        throw StateError('seed $seed: the re-check of consumed copies still skipped busy marks after 5 rounds: $left');
+      }
+      final end = DateTime.now().add(const Duration(seconds: 10));
+      bool busy() => nb.consumedCopiesForTest.keys.any(left!.contains) &&
+          [for (final e in nb.recoveryStoreForTest!.indexEntries) if (left.contains(e.gen)) e.pageId].any(nb.isBusy);
+      while (busy()) {
+        if (DateTime.now().isAfter(end)) throw StateError('seed $seed: pages of consumed copies stayed busy: $left');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    }
     await nb.flush();
     await nb.discoveryIdle;
     await nb.recoverNowForTest();

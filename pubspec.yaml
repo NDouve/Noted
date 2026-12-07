@@ -14,6 +14,7 @@ workspace:
   - packages/boxes/drawing
   - packages/boxes/template
   - packages/boxes/attachments
+  - packages/boxes/steward
   - packages/noted_mcp
   - packages/noted_auth
   - packages/noted_sync

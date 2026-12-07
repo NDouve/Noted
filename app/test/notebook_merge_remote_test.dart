@@ -84,10 +84,10 @@ class HookStore extends PageStore {
   }
 
   @override
-  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at}) async {
+  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed}) async {
     final s = stallSaveNew;
     if (s != null) await s.future;
-    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
   }
 }
 

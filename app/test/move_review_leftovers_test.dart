@@ -33,9 +33,10 @@ class _FailStore extends PageStore {
     Future<void> Function()? beforePublish,
     void Function(FileStamp?)? onPublishStamp,
     String? at,
+    bool Function()? stillAllowed,
   }) {
     if (failNew.contains(page.id)) throw const FileSystemException('destination gone');
-    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
+    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
   }
 
   @override

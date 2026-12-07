@@ -22,6 +22,13 @@ export 'drop_verified.dart' show verifiedSuffix;
 /// [PageStore.scan] puts any such file left behind back (see [sweepAsideFiles]).
 const String asideSuffix = '.cas-old';
 
+/// A test seam: awaited by [replaceIfUnchanged] right after it renamed the target
+/// to its aside name and before the replacement is published (the target path
+/// is the argument; nothing is at it meanwhile). Null in production. Not part
+/// of any Box API; tests set it. (No `@visibleForTesting`: `package:meta` is
+/// not a dependency of this package.)
+Future<void> Function(String target)? debugAfterMoveAside;
+
 /// What [replaceIfUnchanged] did.
 enum ReplaceOutcome {
   /// The target held exactly the expected bytes and now holds the new file.
@@ -367,6 +374,16 @@ Future<ReplaceResult> _replaceIfUnchanged(
       return const ReplaceResult(ReplaceOutcome.changed);
     }
     rethrow;
+  }
+
+  final afterMoveAside = debugAfterMoveAside;
+  if (afterMoveAside != null) {
+    try {
+      await afterMoveAside(target);
+    } catch (_) {
+      await _putBack(aside, target, beforeRestore);
+      rethrow;
+    }
   }
 
   // The aside file is exactly what was at the target. Compare it, unless it

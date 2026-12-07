@@ -3181,7 +3181,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0233 — An AI merge proposal is used only while both versions it was made from are unchanged
 - **Date:** 2026-12-05
-- **Status:** Active (the build team (PM), run 2026-12-05-02, task 1, from the accepted Codex area-invariants 2026-12-05 R-1 and run-diff-3 2026-12-05 R-1 (its remainder in run-diff-4)); amends 0120 and 0122
+- **Status:** Active (the build team (PM), run 2026-12-05-02, task 1, from the accepted Codex area-invariants 2026-12-05 R-1 and run-diff-3 2026-12-05 R-1 (its remainder in run-diff-4)); amends 0120 and 0122; the ask's save check and the unreadable conflict's explanation amended by 0237
 - **Decision:**
   - A proposal records the identity of both versions it was built from: type, data version, revision, data and snapshot text of the box and of the recorded other version, as saved. *Use the AI's merge* commits only if, in the same step, the box and the recorded version still have exactly that identity, the module is on, the type is allowed on the page and the codec reads the box's data version. Otherwise nothing changes and the dialog says "This box changed on another device. Choose a version instead." (a module switched off or a type disallowed keeps the general message).
   - A proposal on show is dropped as soon as the box or the recorded version no longer matches it; while that box's issue is still shown, the dialog gives that message.
@@ -3201,7 +3201,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0235 — An AI write kept in recovery is authorized again when it is replayed
 - **Date:** 2026-12-05
-- **Status:** Active (approved by the maintainer, 2026-12-05: option (a) of the run 2026-12-05-01 report, item 3, including the recovery-format addition; built by the build team (PM), run 2026-12-05-02, task 3, from the reviewed note `2026-12-05-02-t3-ai-replay-check`, revision 2, and the pre-merge findings run-diff-5 and run-diff-6); amends 0070 (entry format), 0124 ("Replay"), 0156 and 0229 (removes its last limit)
+- **Status:** Active (approved by the maintainer, 2026-12-05: option (a) of the run 2026-12-05-01 report, item 3, including the recovery-format addition; built by the build team (PM), run 2026-12-05-02, task 3, from the reviewed note `2026-12-05-02-t3-ai-replay-check`, revision 2, and the pre-merge findings run-diff-5 and run-diff-6); amends 0070 (entry format), 0124 ("Replay"), 0156 and 0229 (removes its last limit); the held row's tooltip amended by 0237
 - **Decision:**
   - **Format:** a recovery entry kept for an app-mediated AI write (a closed-page write whose folder was gone) carries an optional `ai` key, written with the entry: the code's id and stored hash, the box and the write mode. It isn't part of the entry's generation. The MCP server never reads recovery.
   - **Kept apart:** such an entry has its own slot. Keeps never fold, replace or delete it, and it never makes the user's own keep refuse. Moves and re-keys copy it exactly, with its key and landed mark, or leave it waiting while the destination holds an entry. Two files count as the same entry only with the same `ai` value.
@@ -3223,10 +3223,27 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** The spec is over 3,000 lines, and some concepts appear under several names in code and reports (the landed mark and the settle mark; the set-aside and the aside), which slows reading and review. Mechanical rules hold better as checks than as prose; unexplained failures cost runs when debugging starts from guesses.
 - **Alternatives considered:** definitions only inside this file (hard to find); a glossary section in this file (mixes the spec with an index); a glossary outside the repository (drifts from the code); prose rules without a hook.
 
+## 0237 — An AI merge is asked only while the open page's file holds what the screen shows
+- **Date:** 2026-12-06
+- **Status:** Active (the build team (PM), run 2026-12-06-01, tasks 1 and 4, from the accepted Codex run-diff 2026-12-06 R-1 and the maintainer's PM chat's wording answers of 2026-12-06); amends 0233 and 0235
+- **Decision:**
+  - **The ask (amends 0233):** after its save, asking the page AI to merge on the open page fails unless the page as shown is the page its file was last read or written as. A save that failed before the ask, a save queued but not landed, or a read-only preview of kept changes makes it fail. The ask starts no save beyond its existing flush; once a retry lands, the next ask goes through.
+  - **Unreadable conflict (amends 0233):** the dialog's title says "this device can’t open"; its explanation no longer repeats it: "This box was changed on both sides. The versions below are the saved previews. Choose one, or keep both."
+  - **Held AI write (amends 0235):** the row's tooltip starts with its page: `AI write to "<page title>". Held because <reason>.` followed by what can be done. Add to the page still acts without a question.
+- **Rationale:** the ask compared only failures during its own save, so after an earlier failed autosave it built the proposal from the older file (Codex run-diff, 2026-12-06, R-1). A long page title is cut off on the held row.
+- **Alternatives considered:** retrying the save from the ask (a new write started by an AI request); checking only for failures since the last success (misses a preview, whose changes were never saved).
 
-## 0237 — The steward
+## 0238 — A block type applied to a block that already has it keeps the block's attributes
+- **Date:** 2026-12-06
+- **Status:** Active (the build team (PM), run 2026-12-06-02, task 4, from the maintainer's PM chat's answer of 2026-12-06)
+- **Decision:** when a block type command (body text, a heading level, a bulleted, numbered or to-do list) turns a selection into a type, a selected block that already has that type keeps every attribute: a to-do stays ticked, a numbered item keeps its start number, and the AI-written mark (0104), alignment, colour and text direction stay. Only a heading's level changes. A block of another type is rebuilt as before: a new to-do starts unticked and the AI mark ends.
+- **Rationale:** a selection over a ticked to-do and a paragraph, made a to-do list, unticked the to-do, and a numbered list lost its start number: the command rebuilt the attributes of blocks whose type didn't change.
+- **Alternatives considered:** keeping only the tick and the start number (other attributes the editor adds later would still be lost); leaving blocks of the target type untouched (a heading given another level must change).
+
+
+## 0239 — The steward
 - **Date:** 2026-11-09 (recorded 2026-12-06)
-- **Status:** Active (the maintainer, 2026-11-09; in scope since 0238). The build design is pending; each prerequisite below needs its own decision.
+- **Status:** Active (the maintainer, 2026-11-09; in scope since 0240). The build design is pending; each prerequisite below needs its own decision.
 - **Decision:**
   - **What it is:** the outside-the-box AI module (the "AI module" of earlier notes, renamed). An AI chosen and run by the user that organizes a binder: creates pages and boxes, moves and arranges them, summarizes and edits, works in any box it is allowed to, and writes in boxes it creates. Filing only into AI boxes is an interim starting point, not the intended design.
   - **Scope:** binder-only. One steward per binder, set up by a steward box in the binder that holds all its rules. A standalone page that wants one goes in a binder, even a one-page binder. Page-level and multi-binder stewards are later modules.
@@ -3241,21 +3258,21 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Alternatives considered:** one steward per box (can't route); a steward per page with inheritance (nesting rules not needed while binders don't nest); steward-to-steward suggestions (a leak path in shared binders); proposals in the binder inbox (visible to other members); writes only while Noted is running (the steward is triggered from outside, often while Noted is closed).
 - **Open:** how a user is identified without accounts (invariant 5); that in a shared folder these settings bind only people who use Noted.
 
-## 0238 — The steward and encrypted boxes join this phase
+## 0240 — The steward and encrypted boxes join this phase
 - **Date:** 2026-12-06
 - **Status:** Active (approved by the maintainer, 2026-12-06)
-- **Decision:** after the stability line, the steward (0237) and encrypted boxes (0009, 0010, 0029) are in this phase's scope, designed and built together, ahead of other modules. The structural cleanup goes on alongside them. Where they meet (the AI read path shows an encrypted box as a placeholder, invariant 3) is designed first, so neither waits on the other. Amends the order in which encrypted boxes came before stewards: they are now built together.
+- **Decision:** after the stability line, the steward (0239) and encrypted boxes (0009, 0010, 0029) are in this phase's scope, designed and built together, ahead of other modules. The structural cleanup goes on alongside them. Where they meet (the AI read path shows an encrypted box as a placeholder, invariant 3) is designed first, so neither waits on the other. Amends the order in which encrypted boxes came before stewards: they are now built together.
 - **Rationale:** the steward is what lets a binder, including this project's own, be organized inside Noted; encrypted boxes are needed alongside it. Their only shared point is already fixed by invariant 3.
 - **Alternatives considered:** encrypted boxes first, then the steward (delays the steward with no technical need); the steward alone first (delays encrypted boxes).
 
-## 0239 — Invariant 4: the steward writes while Noted is closed
+## 0241 — Invariant 4: the steward writes while Noted is closed
 - **Date:** 2026-12-06
 - **Status:** Active (the maintainer: the steward writes beyond its own AI box, including while Noted is closed, 2026-11-09, confirmed 2026-12-06; wording by the PM chat)
 - **Decision:** invariant 4 (in `CLAUDE.md`) now allows a third write: a steward's changes in its binder (creating, moving and editing pages and boxes), within the Organize permission the binder's steward box grants, only while Noted isn't running and the binder allows writes while Noted is closed. Keyless and decryption-free stays absolute; closed-app writes stay opt-in per box and per binder; every write keeps publish-if-unchanged and conflict copies.
-- **Rationale:** the steward is triggered from outside Noted (a chat or a schedule), often while Noted is closed (0237).
+- **Rationale:** the steward is triggered from outside Noted (a chat or a schedule), often while Noted is closed (0239).
 - **Alternatives considered:** steward writes only through the running app (fails the external trigger); a second executable for the steward (two keyless writers instead of one, no gain).
 
-## 0240 — The encryption library
+## 0242 — The encryption library
 - **Date:** 2026-12-06
 - **Status:** Active (the maintainer approved the dependency, 2026-12-06; library chosen by the PM chat)
 - **Decision:** `cryptography` 2.9.0 (Apache-2.0, publisher dint.dev), pinned exactly, for 0029's AES-256-GCM or XChaCha20-Poly1305 and Argon2id. Key storage per device uses `flutter_secure_storage`, already a dependency (BSD-3-Clause). Used only by the app and the encrypted box module, never by `noted_mcp` (invariant 4).

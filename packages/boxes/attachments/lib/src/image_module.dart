@@ -263,15 +263,10 @@ File displayCopyFile(Directory cache, String hash) => File(
 );
 
 /// The display copy of [ref]: from the cache, or made from the original and
-/// cached. Null while the original isn't there, isn't verified or doesn't
-/// decode. The cache is keyed by the hash, so the original is checked against
-/// that hash before anything is cached (see [readAttachment]).
-Future<Uint8List?> loadDisplayCopy(
-  AttachmentRef ref,
-  AttachmentStore? store,
-) async => (await loadDisplayCopyChecked(ref, store)).bytes;
-
-/// [loadDisplayCopy] with what the check of the original found.
+/// cached. The bytes are null while the original isn't there, isn't verified
+/// or doesn't decode; the state says what the check of the original found. The
+/// cache is keyed by the hash, so the original is checked against that hash
+/// before anything is cached (see [readAttachment]).
 Future<AttachmentRead> loadDisplayCopyChecked(
   AttachmentRef ref,
   AttachmentStore? store,

@@ -1,0 +1,548 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted_box_drawing/noted_box_drawing.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/notebook_folder.dart';
+
+// The steward through the running app (0239; design 2026-12-06-lane-steward,
+// revision 2, phase 1): Insert → Steward, connecting a steward, approval per
+// machine, writes through the app's own path with the authority checked at
+// publish, the delete hold and templates.
+
+void main() {
+  late Directory root;
+  late Directory data;
+  late Notebook nb;
+  late AiAccessService service;
+  late String binderPath;
+  final asked = <String>[];
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('noted_steward_app');
+    data = await Directory('${root.path}/data').create();
+    service = AiAccessService(dataFolder: data);
+    nb = Notebook(
+      PageStore(await Directory('${data.path}/pages').create()),
+      buildModules(aiAccess: service),
+      saveDelay: Duration.zero,
+      bindersFile: File('${data.path}/binders.json'),
+      aiAccess: service,
+    );
+    asked.clear();
+    nb.aiApprover = (r) async {
+      asked.add(r.message);
+      return true;
+    };
+    await nb.load();
+    final folder = await Directory('${root.path}/Work').create();
+    binderPath = (await nb.addBinder(folder.path)).path;
+    await nb.setBinderAiAccess(binderPath, AiAccess.open);
+    final page = await nb.createPage(binderPath: binderPath);
+    await nb.open(page);
+  });
+  tearDown(() async {
+    await nb.flush();
+    nb.dispose();
+    service.dispose();
+    await deleteTestFolder(root);
+  });
+
+  String? boxOf(String typeId) {
+    for (final n in nb.current!.page.nodes) {
+      if (n is BoxRecord && n.typeId == typeId) return n.id;
+    }
+    return null;
+  }
+
+  Future<AiLinkResponse> tool(String code, String op, [Map<String, Object?> args = const {}]) =>
+      nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: op, args: args));
+
+  Future<String> connected() async {
+    await nb.insertSteward();
+    return nb.connectSteward(boxOf(stewardBoxTypeId)!, 'Mine');
+  }
+
+  test('Insert → Steward adds both boxes as one undo step, once per binder', () async {
+    await nb.insertSteward();
+    expect(boxOf(stewardBoxTypeId), isNotNull);
+    expect(boxOf(stewardInboxTypeId), isNotNull);
+    await expectLater(nb.insertSteward(), throwsA(isA<NotebookException>()));
+    nb.current!.undo();
+    expect(boxOf(stewardBoxTypeId), isNull);
+    expect(boxOf(stewardInboxTypeId), isNull);
+  });
+
+  test('a connected steward is asked about once, then reads and writes through the app', () async {
+    final code = await connected();
+    final info = await tool(code, 'steward_info');
+    expect(info, isA<AiLinkStewardDone>());
+    expect((info as AiLinkStewardDone).result['granted'], isTrue);
+    expect(asked.single, contains('wants to organize the binder'));
+    final created = await tool(code, 'create_box', {'page_id': nb.currentId, 'content': '# Plan'});
+    expect(created, isA<AiLinkStewardDone>(), reason: '$created');
+    final boxId = (created as AiLinkStewardDone).result['box']! as String;
+    final box = nb.current!.page.node(boxId)! as BoxRecord;
+    final s = BoxSettings.read(settingsOfData((box.data!.decode()! as Map).cast<String, Object?>()))!;
+    expect(s.ownerCode, parseAiToken(code)!.id);
+    expect(asked, hasLength(1), reason: 'approved once per code on this machine');
+  });
+
+  test('a revoked code is refused and nothing changes', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    await nb.revokeSteward(boxOf(stewardBoxTypeId)!, parseAiToken(code)!.id);
+    final before = nb.current!.page.nodes.length;
+    final r = await tool(code, 'create_box', {'page_id': nb.currentId, 'content': 'x'});
+    expect((r as AiLinkError).code, AiLinkCode.badCode);
+    expect(nb.current!.page.nodes.length, before);
+  });
+
+  test('with the approval withdrawn and denied again, create_page, rename_page and move_page refuse', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    final other = await nb.createPage(binderPath: binderPath);
+    File('${data.path}/$aiAccessFileName').writeAsStringSync('{"format":1,"codes":[]}');
+    nb.aiApprover = (r) async => false;
+    for (final (op, args) in [
+      ('create_page', <String, Object?>{'title': 'New'}),
+      ('rename_page', <String, Object?>{'page_id': page, 'title': 'Renamed'}),
+      ('move_page', <String, Object?>{'page_id': other, 'parent_id': page}),
+    ]) {
+      expect((await tool(code, op, args)).ok, isFalse, reason: op);
+    }
+    expect(nb.pageTitleOf(page), isNot('Renamed'));
+  });
+
+  test('a move next to a Guarded sibling leaves the sibling\'s file byte for byte (B3)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final parent = nb.currentId!;
+    final sibling = await nb.createPage(binderPath: binderPath, parentId: parent);
+    await nb.setAiAccess(sibling, AiAccess.guarded);
+    final moving = await nb.createPage(binderPath: binderPath);
+    await nb.open(parent);
+    await nb.flush();
+    final siblingFile = File('$binderPath/$sibling.canvas');
+    final before = siblingFile.readAsBytesSync();
+    final r = await tool(code, 'move_page', {'page_id': moving, 'parent_id': parent});
+    expect(r.ok, isTrue, reason: '$r');
+    expect(siblingFile.readAsBytesSync(), before);
+  });
+
+  test('move_box on a closed page honours a box-type restriction in the file just read (R-2)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final home = nb.currentId!;
+    final target = await nb.createPage(binderPath: binderPath);
+    await nb.open(target);
+    nb.current!.insertBox(createBox(const DrawingCodec(), const Bounds(10, 10, 100, 100)).withId('draw1'));
+    await nb.flush();
+    await nb.open(home);
+    final file = File('$binderPath/$target.canvas');
+    // A header disallowing drawings synced in; the notebook's metadata has not
+    // caught up.
+    final onDisk = readPage(file.readAsStringSync());
+    file.writeAsStringSync(writePage(onDisk.withMeta(onDisk.meta.withBoxType('noted.drawing', false))));
+    final before = file.readAsBytesSync();
+    final r = await tool(code, 'move_box', {'page_id': target, 'box_id': 'draw1', 'x': 120.0, 'y': 80.0});
+    expect(r.ok, isFalse, reason: '$r');
+    expect(file.readAsBytesSync(), before);
+  });
+
+  test('inbox tools honour a restriction on the inbox\'s own page, read from the file (R-3)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final home = nb.currentId!;
+    final away = await nb.createPage(binderPath: binderPath);
+    await nb.open(await nb.createPage(binderPath: binderPath));
+    await nb.flush();
+    final homeFile = File('$binderPath/$home.canvas');
+    final awayFile = File('$binderPath/$away.canvas');
+    final homePage = readPage(homeFile.readAsStringSync());
+    final inbox = homePage.nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardInboxTypeId);
+    // The inbox sits on another page, whose header (synced in; the notebook's
+    // metadata has not caught up) disallows the inbox type. The steward's page
+    // allows it.
+    homeFile.writeAsStringSync(writePage(homePage.removeNode(inbox.id)));
+    final awayPage = readPage(awayFile.readAsStringSync());
+    awayFile.writeAsStringSync(writePage(awayPage.insertNode(inbox).withMeta(awayPage.meta.withBoxType(stewardInboxTypeId, false))));
+    final homeBefore = homeFile.readAsBytesSync();
+    final awayBefore = awayFile.readAsBytesSync();
+    final r = await tool(code, 'add_inbox_entry', {'text': 'x', 'type': 'finding'});
+    expect(r.ok, isFalse, reason: '$r');
+    expect(homeFile.readAsBytesSync(), homeBefore);
+    expect(awayFile.readAsBytesSync(), awayBefore);
+  });
+
+  test('a page tightened to Guarded is not reachable', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final guarded = await nb.createPage(binderPath: binderPath);
+    await nb.setAiAccess(guarded, AiAccess.guarded);
+    final r = await tool(code, 'rename_page', {'page_id': guarded, 'title': 'x'});
+    expect((r as AiLinkError).code, AiLinkCode.noBox);
+  });
+
+  test('templates are saved without the steward boxes', () async {
+    await connected();
+    final t = await nb.savePageAsTemplate(nb.currentId!, name: 'T');
+    expect(t.page.nodes.whereType<BoxRecord>().where((b) => b.typeId == stewardBoxTypeId || b.typeId == stewardInboxTypeId), isEmpty);
+  });
+
+  test('auto-commit: on here confirms it here; the steward may then append to the box', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final c = nb.current!;
+    final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+    c.insertBox(note);
+    await nb.flush();
+    final id = parseAiToken(code)!.id;
+    expect((await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': note.id, 'content': 'x', 'mode': 'append'})).ok, isFalse);
+    await nb.setStewardAutoCommit(note.id, id, true);
+    final r = await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': note.id, 'content': 'added', 'mode': 'append'});
+    expect(r.ok, isTrue, reason: '$r');
+    expect((await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': note.id, 'content': 'x', 'mode': 'replace'})).ok, isFalse);
+  });
+
+  group('serialization (B1)', () {
+    test('a delete while a steward job on the page is queued refuses; the job then lands', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final page = nb.currentId!;
+      final queued = Completer<void>();
+      final go = Completer<void>();
+      nb.stewardJobQueuedHook = (_) async {
+        queued.complete();
+        await go.future;
+      };
+      final job = tool(code, 'create_box', {'page_id': page, 'content': 'x'});
+      await queued.future;
+      await expectLater(nb.delete(page), throwsA(isA<NotebookException>()));
+      go.complete();
+      expect((await job).ok, isTrue);
+    });
+
+    test('the parent\'s delete while create_page is queued refuses; no orphan', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final parent = nb.currentId!;
+      final queued = Completer<void>();
+      final go = Completer<void>();
+      nb.stewardJobQueuedHook = (_) async {
+        queued.complete();
+        await go.future;
+      };
+      final job = tool(code, 'create_page', {'parent_id': parent, 'title': 'Child'});
+      await queued.future;
+      await expectLater(nb.delete(parent), throwsA(isA<NotebookException>()));
+      go.complete();
+      final r = await job;
+      expect(r.ok, isTrue, reason: '$r');
+      final child = (r as AiLinkStewardDone).result['page']! as String;
+      expect(nb.pageTitleOf(child), 'Child');
+    });
+
+    test('a steward job after a delete refuses and recreates nothing', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.open(other);
+      final steward = nb.currentId;
+      expect(steward, other);
+      final victim = await nb.createPage(binderPath: binderPath);
+      await nb.open(other);
+      await nb.delete(victim);
+      final r = await tool(code, 'rename_page', {'page_id': victim, 'title': 'Back'});
+      expect(r.ok, isFalse);
+      expect(File('$binderPath/$victim.canvas').existsSync(), isFalse);
+    });
+  });
+
+  group('publish-time withdrawal (B2)', () {
+    // The approval is withdrawn after the job read the page and before it
+    // publishes: each tool must refuse and leave the file as it was.
+    Future<void> withdrawAt(String point) async {
+      nb.syncHook = (p, _) async {
+        if (p == point) File('${data.path}/$aiAccessFileName').writeAsStringSync('{"format":1,"codes":[]}');
+      };
+    }
+
+    late String code;
+    late String stewardPage;
+    late String target;
+    setUp(() async {
+      code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      stewardPage = nb.currentId!;
+      target = await nb.createPage(binderPath: binderPath);
+      final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 300, 40));
+      nb.current!.insertBox(note);
+      await nb.open(stewardPage); // the target is closed now
+      await nb.flush();
+    });
+
+    for (final op in ['rename_page', 'move_page', 'create_box', 'move_box']) {
+      test(op, () async {
+        final file = File('$binderPath/$target.canvas');
+        final before = file.readAsStringSync();
+        final noteId = readPage(before).nodes.whereType<BoxRecord>().first.id;
+        await withdrawAt('closed-update-read');
+        final args = switch (op) {
+          'rename_page' => {'page_id': target, 'title': 'X'},
+          'move_page' => {'page_id': target, 'parent_id': stewardPage},
+          'create_box' => {'page_id': target, 'content': 'x'},
+          _ => {'page_id': target, 'box_id': noteId, 'x': '5', 'y': '5'},
+        };
+        final r = await tool(code, op, args);
+        expect(r.ok, isFalse, reason: '$op published after its approval was withdrawn');
+        expect(file.readAsStringSync(), before);
+      });
+    }
+
+    test('create_page', () async {
+      final before = Directory(binderPath).listSync().length;
+      await withdrawAt('new-before-publish');
+      final r = await tool(code, 'create_page', {'title': 'X'});
+      expect(r.ok, isFalse);
+      expect(Directory(binderPath).listSync().length, before);
+    });
+  });
+
+  test('reload equivalence: an edit through the open page and through the closed page give the same box', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    final made = await tool(code, 'create_box', {'page_id': page, 'content': 'one'});
+    final boxId = (made as AiLinkStewardDone).result['box']! as String;
+    // Open: the steward page itself.
+    expect((await tool(code, 'edit_box', {'page_id': page, 'box_id': boxId, 'content': 'two', 'mode': 'append'})).ok, isTrue);
+    await nb.flush();
+    final open = readPage(File('$binderPath/$page.canvas').readAsStringSync()).node(boxId)! as BoxRecord;
+    // Closed: the same edit again with the page closed, then compared as text.
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(other);
+    expect((await tool(code, 'edit_box', {'page_id': page, 'box_id': boxId, 'content': 'three', 'mode': 'append'})).ok, isTrue);
+    final closed = readPage(File('$binderPath/$page.canvas').readAsStringSync()).node(boxId)! as BoxRecord;
+    expect(closed.snapshotText, '${open.snapshotText}\nthree');
+    final s = BoxSettings.read(settingsOfData((closed.data!.decode()! as Map).cast<String, Object?>()))!;
+    expect(s.stewardText, stewardDocumentHash((closed.data!.decode()! as Map)['document']));
+    // A fresh notebook reads the same.
+    await nb.flush();
+    final fresh = Notebook(
+      PageStore(Directory('${data.path}/pages')),
+      buildModules(),
+      saveDelay: Duration.zero,
+      bindersFile: File('${data.path}/binders.json'),
+    );
+    await fresh.load();
+    await fresh.open(page);
+    expect((fresh.current!.page.node(boxId)! as BoxRecord).snapshotText, closed.snapshotText);
+    await fresh.flush();
+    fresh.dispose();
+  });
+
+  group('races at publish (B2, B3)', () {
+    late String code;
+    late String stewardPage;
+    setUp(() async {
+      code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      stewardPage = nb.currentId!;
+    });
+
+    test('a revocation lands in the closed steward box mid-write: refused, the target unchanged', () async {
+      final target = await nb.createPage(binderPath: binderPath);
+      await nb.createPage(binderPath: binderPath); // the steward page and the target are closed
+      await nb.flush();
+      final file = File('$binderPath/$target.canvas');
+      final before = file.readAsStringSync();
+      final id = parseAiToken(code)!.id;
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.endsWith('$target.canvas')) return;
+        final f = File('$binderPath/$stewardPage.canvas');
+        final page = readPage(f.readAsStringSync());
+        final b = page.nodes.whereType<BoxRecord>().firstWhere((n) => n.typeId == stewardBoxTypeId);
+        final d = StewardBoxData.decode(b.data!.decode()).withRevoked([id]);
+        f.writeAsStringSync(writePage(page.replaceNode(b.withContent(data: RawJson.encode(d.json), dataVersion: 1, snapshotText: '', newRev: 'rv'))));
+      };
+      final r = await tool(code, 'rename_page', {'page_id': target, 'title': 'X'});
+      expect(r.ok, isFalse);
+      expect(file.readAsStringSync(), before);
+    });
+
+    test('the page turns Guarded mid-write: refused, the file is the one sync left', () async {
+      final target = await nb.createPage(binderPath: binderPath);
+      await nb.open(stewardPage);
+      await nb.flush();
+      final file = File('$binderPath/$target.canvas');
+      var guarded = '';
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.endsWith('$target.canvas') || guarded.isNotEmpty) return;
+        final page = readPage(file.readAsStringSync());
+        guarded = writePage(page.withMeta(page.meta.withAiAccess(AiAccess.guarded)));
+        file.writeAsStringSync(guarded);
+      };
+      final r = await tool(code, 'rename_page', {'page_id': target, 'title': 'X'});
+      expect(r.ok, isFalse);
+      expect(file.readAsStringSync(), guarded);
+    });
+
+    test('the destination\'s chain loosens mid-write: the move is refused', () async {
+      final priv = await nb.createPage(binderPath: binderPath);
+      await nb.setAiAccess(priv, AiAccess.privileged);
+      final y = await nb.createPage(binderPath: binderPath, parentId: priv);
+      final dest = await nb.createPage(binderPath: binderPath);
+      await nb.setAiAccess(dest, AiAccess.privileged);
+      await nb.open(dest); // the destination is the open page; y is closed
+      await nb.flush();
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.endsWith('$y.canvas')) return;
+        final c = nb.current!;
+        c.updateMeta(c.page.meta.withAiAccess(AiAccess.open));
+      };
+      final r = await tool(code, 'move_page', {'page_id': y, 'parent_id': dest});
+      expect(r.ok, isFalse, reason: '$r');
+      expect(readPage(File('$binderPath/$y.canvas').readAsStringSync()).meta.parentId, priv);
+    });
+  });
+
+  test('a top-level create_page in a Guarded binder is refused (B6)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    await nb.setBinderAiAccess(binderPath, AiAccess.guarded);
+    final files = Directory(binderPath).listSync().length;
+    final r = await tool(code, 'create_page', {'title': 'Top'});
+    expect(r.ok, isFalse);
+    expect(Directory(binderPath).listSync().length, files);
+  });
+
+  group('the inbox cap (R-3)', () {
+    // Fills the open page's inbox with [status] entries of about [size] bytes.
+    void fill(String code, Map<String, String> entries, int size) {
+      final inbox = boxOf(stewardInboxTypeId)!;
+      final c = nb.current!;
+      final live = nb.modules.codecs.resolve(c.page.node(inbox)! as BoxRecord) as LiveBox;
+      var d = live.data! as StewardInboxData;
+      for (final e in entries.entries) {
+        d = d.withEntry({
+          'id': e.key,
+          'text': 'x' * size,
+          'type': 'finding',
+          'by': {'kind': 'steward', 'code': parseAiToken(code)!.id},
+          'status': e.value,
+        });
+      }
+      c.replaceBoxData({inbox: d});
+    }
+
+    StewardInboxData inboxData() =>
+        (nb.modules.codecs.resolve(nb.current!.page.node(boxOf(stewardInboxTypeId)!)! as BoxRecord) as LiveBox).data! as StewardInboxData;
+
+    test('dismissed and filed entries do not count; an add succeeds beside them', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      fill(code, {'a': 'dismissed', 'b': 'filed', 'c': 'dismissed'}, stewardInboxMaxBytes ~/ 2);
+      final r = await tool(code, 'add_inbox_entry', {'text': 'one more', 'type': 'finding'});
+      expect(r.ok, isTrue, reason: '$r');
+      expect(inboxData().entries, hasLength(4));
+    });
+
+    test('a full inbox refuses an add; dismissing frees it; an oversized inbox takes status updates', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      fill(code, {'a': 'open', 'b': 'open'}, stewardInboxMaxBytes - 100);
+      expect((await tool(code, 'add_inbox_entry', {'text': 'z', 'type': 'finding'})).ok, isFalse);
+      final first = await tool(code, 'update_inbox_entry', {'entry_id': 'a', 'status': 'dismissed'});
+      expect(first.ok, isTrue, reason: '$first');
+      final second = await tool(code, 'update_inbox_entry', {'entry_id': 'b', 'status': 'dismissed'});
+      expect(second.ok, isTrue, reason: '$second');
+      expect((await tool(code, 'add_inbox_entry', {'text': 'z', 'type': 'finding'})).ok, isTrue);
+    });
+
+    test('the user can add an entry beside a long filed history', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      fill(code, {'a': 'filed', 'b': 'dismissed', 'c': 'filed'}, stewardInboxMaxBytes ~/ 2);
+      await nb.addInboxEntry(boxOf(stewardInboxTypeId)!, 'question', to: parseAiToken(code)!.id);
+      expect(inboxData().entries, hasLength(4));
+    });
+  });
+
+
+  group('Delete… on a delete request (B4)', () {
+    test('add_inbox_entry can\'t make a delete request; only request_delete can', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final r = await tool(code, 'add_inbox_entry', {'text': 'remove it', 'type': 'delete_request', 'source': 'page:x'});
+      expect((r as AiLinkError).code, AiLinkCode.badRequest);
+    });
+
+    test('a request naming a Guarded page deletes nothing; a reachable one goes through the page list\'s delete', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final stewardPage = nb.currentId!;
+      final guarded = await nb.createPage(binderPath: binderPath);
+      final open = await nb.createPage(binderPath: binderPath);
+      await nb.setAiAccess(guarded, AiAccess.guarded);
+      await nb.open(stewardPage);
+      final inbox = boxOf(stewardInboxTypeId)!;
+      final id = parseAiToken(code)!.id;
+      // A forged entry naming the Guarded page, as add_inbox_entry used to allow.
+      final c = nb.current!;
+      final live = nb.modules.codecs.resolve(c.page.node(inbox)! as BoxRecord) as LiveBox;
+      c.replaceBoxData({
+        inbox: (live.data! as StewardInboxData).withEntry({
+          'id': 'forged',
+          'text': 'remove',
+          'type': 'delete_request',
+          'by': {'kind': 'steward', 'code': id},
+          'source': 'page:$guarded',
+          'status': 'open',
+        }),
+      });
+      final asked = <String>[];
+      nb.uiDeletePage = (p) async => asked.add(p);
+      await expectLater(nb.deleteRequestedBySteward(inbox, 'forged', ''), throwsA(isA<NotebookException>()));
+      expect(asked, isEmpty);
+      expect(nb.pageTitleOf(guarded), isNotNull);
+      // A real request for a reachable page: the page list's flow is asked.
+      expect((await tool(code, 'request_delete', {'page_id': open, 'reason': 'empty'})).ok, isTrue);
+      final entry = (nb.modules.codecs.resolve(nb.current!.page.node(inbox)! as BoxRecord) as LiveBox).data! as StewardInboxData;
+      final request = entry.entries.firstWhere((e) => e.type == 'delete_request' && e.id != 'forged');
+      expect(nb.stewardDeleteTarget(inbox, request.id).box, isNull);
+      await nb.deleteRequestedBySteward(inbox, request.id, '');
+      expect(asked, [open]);
+    });
+  });
+
+  test('an Organize code reads nothing while its binder has two steward boxes or the box is conflicted (B5)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    Future<AiLinkResponse> read() =>
+        nb.handleAiLink(AiLinkAccess(code: code, session: 's', app: 'Test', action: AiLinkAction.readPage, target: page));
+    expect((await read()).ok, isTrue);
+    final c = nb.current!;
+    final second = createBox(nb.modules.codecs.codecFor(stewardBoxTypeId)!, const Bounds(40, 900, 300, 100));
+    c.insertBox(second);
+    await nb.flush();
+    expect((await read()).ok, isFalse);
+    c.delete(second.id);
+    // Conflicted: the steward box records another version.
+    final stw = c.page.node(boxOf(stewardBoxTypeId)!)! as BoxRecord;
+    c.applyExternal(c.page.replaceNode(stw.withConflicts([BoxConflict.other(node: stw.toRaw(), at: 1)])));
+    await nb.flush();
+    expect((await read()).ok, isFalse);
+  });
+}

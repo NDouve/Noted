@@ -598,7 +598,10 @@ class _NoteEditorState extends State<_NoteEditor>
       _syncing = false;
     }
     final json = _editor!.document.toJson();
-    final next = NoteData(widget.options.beforeCommit?.call(json) ?? json);
+    final doc = widget.options.beforeCommit?.call(json) ?? json;
+    // Only the document is the editor's: every other key of the box's data
+    // (its `settings`, keys of a newer build) is kept as it is.
+    final next = NoteData({..._shown.document, ...doc});
     _shown = next;
     widget.box.commit(next);
     // Find on page: the highlights follow what was typed.
@@ -632,7 +635,9 @@ class _NoteEditorState extends State<_NoteEditor>
       }
       // The same content in another object (the host decoded it again): the
       // editor already shows it.
-      if (jsonEncode(widget.box.data.document) == jsonEncode(_shown.document)) {
+      // A change to the other keys only (the box's settings) leaves the
+      // document the editor shows as it is.
+      if (jsonEncode(widget.box.data.document['document']) == jsonEncode(_shown.document['document'])) {
         _shown = widget.box.data;
         return;
       }
