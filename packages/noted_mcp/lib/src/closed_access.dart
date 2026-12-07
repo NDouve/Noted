@@ -104,6 +104,7 @@ final class ClosedAccess {
     this.beforeRead,
     this.beforeHold,
     this.beforeRecheck,
+    this.publishForTest,
     this.holdLimit = defaultClosedHoldLimit,
     this.greets,
     this.decode = decodeBoxData,
@@ -118,6 +119,10 @@ final class ClosedAccess {
 
   /// Called at the start of the re-check under the hold (a test seam).
   final Future<void> Function(int attempt)? beforeRecheck;
+
+  /// A test seam, null in production: stands in for the exclusive publish of a
+  /// steward write (`ClosedWriter.publish`), where a sync client could get in.
+  final Future<bool> Function(File tmp, String target)? publishForTest;
 
   /// The limit on a hold, from `take()` to the first change of the page.
   final Duration holdLimit;
@@ -1189,7 +1194,7 @@ final class ClosedAccess {
       final plan2 = p2 as _StewardPlan;
       if (plan2.path != first.path) return null;
       codeExpires = checked2.ai.expires;
-      final writer = ClosedWriter(dataDir: dataDir, folders: again.folders);
+      final writer = ClosedWriter(dataDir: dataDir, folders: again.folders, publish: publishForTest);
       if (plan2.create) {
         if (beforeReplace != null) await beforeReplace!(attempt);
         final bytes = plan2.build(const []);
