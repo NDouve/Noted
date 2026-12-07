@@ -70,6 +70,88 @@ void main() {
     expect(saved(c, box).items.where((i) => i.title == 'Review'), hasLength(1));
   });
 
+  group('a Roadmap drill-down keeps its view in memory (0243)', () {
+    FlowBoxViewState parent(WidgetTester t) => t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+    // A commit replaces the controller's page object.
+    testWidgets('drill saves nothing; a reload shows the Roadmap', (t) async {
+      final (c, box) = await pumpPage(t, roadmapFlow());
+      final before = c.page;
+      parent(t).drill('p1', FlowView.timeline);
+      await t.pump();
+      expect(find.byType(RoadmapView), findsNothing);
+      expect(parent(t).layout.rows, isNotEmpty);
+      expect(identical(c.page, before), isTrue, reason: 'no commit');
+      expect(saved(c, box).view, FlowView.roadmap);
+      // Reload: a fresh canvas from the saved page.
+      await t.pumpWidget(const SizedBox());
+      final module = FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 6, 12)), weekStart: DateTime.monday);
+      final c2 = CanvasController(c.page, ModuleRegistry()..register(module));
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: PageCanvas(controller: c2))));
+      await t.pump();
+      expect(find.byType(RoadmapView), findsOneWidget);
+      expect(parent(t).scope, isNull);
+    });
+
+    testWidgets('removing the drilled phase clears the filter and returns to the Roadmap', (t) async {
+      final (c, box) = await pumpPage(t, roadmapFlow());
+      parent(t).drill('p2', FlowView.flowchart);
+      await t.pump();
+      expect(parent(t).scope, 'p2');
+      expect(parent(t).apply([FlowWireOp.removeItem('p2')]), isTrue);
+      await t.pump();
+      expect(parent(t).scope, isNull);
+      expect(find.byType(RoadmapView), findsOneWidget);
+      expect(saved(c, box).view, FlowView.roadmap);
+    });
+
+    testWidgets('leaving through the clear chip returns to the saved view', (t) async {
+      final (c, box) = await pumpPage(t, roadmapFlow());
+      parent(t).drill('p1', FlowView.timeline);
+      await t.pump();
+      parent(t).clearScope();
+      await t.pump();
+      expect(find.byType(RoadmapView), findsOneWidget);
+      expect(saved(c, box).view, FlowView.roadmap);
+    });
+
+    testWidgets('the user picking a view commits it and ends the drill-down', (t) async {
+      final (c, box) = await pumpPage(t, roadmapFlow());
+      parent(t).drill('p1', FlowView.timeline);
+      await t.pump();
+      parent(t).setView(FlowView.orgChart);
+      await t.pump();
+      expect(parent(t).scope, isNull);
+      expect(find.byType(OrgChartView), findsOneWidget);
+      expect(saved(c, box).view, FlowView.orgChart);
+    });
+  });
+
+  testWidgets('a child view commit reaches the flow box with no canvas rebuild, so a later switch keeps it', (t) async {
+    // FakeFlowBox never rebuilds the widget: only the child-commit callback
+    // keeps the flow box's data current.
+    final module = FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 6, 12)), weekStart: DateTime.monday);
+    final box = FakeFlowBox(sampleFlow());
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(width: 900, height: 400, child: FlowBoxView(module: module, box: box, editable: true)),
+          ),
+        ),
+      ),
+    );
+    final parent = t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+    parent.setView(FlowView.orgChart);
+    await t.pump();
+    expect(t.state<OrgChartViewState>(find.byType(OrgChartView)).reparent('c', 'a'), isTrue);
+    await t.pump();
+    parent.setView(FlowView.timeline);
+    await t.pump();
+    expect(box.data.itemsById['c']!.parent, 'a', reason: 'the switch committed the data with the child edit');
+    expect(box.data.view, FlowView.timeline);
+  });
+
   testWidgets('an edit in the child view is kept by a later switch', (t) async {
     final (c, box) = await pumpPage(t, sampleFlow());
     final parent = t.state<FlowBoxViewState>(find.byType(FlowBoxView));

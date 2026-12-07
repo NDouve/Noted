@@ -104,6 +104,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
   // The drill-down: the phase whose subtree the other views show, in memory
   // only (never stored, never an undo step), and its ids and data.
   String? _scope;
+  FlowView? _drillView;
   Set<String>? _scopeIds;
   FlowData? _scopeData;
   FlowData? _scopeFrom;
@@ -155,16 +156,37 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     _scopeData = s == null ? null : flowOnly(_data, _scopeIds!);
   }
 
-  /// Shows [phase]'s subtree in [view]: the view switch is saved as any
-  /// view switch is; the scope is memory only.
+  /// The view shown: the drill-down's, else the saved one.
+  FlowView get _view => _drillView ?? _data.view;
+
+  /// Shows [phase]'s subtree in [view], for now: the view and the scope are
+  /// memory only, nothing is saved (0243). Leaving the drill-down returns to
+  /// the saved view.
   void drill(String phase, FlowView view) {
     if (!_data.itemsById.containsKey(phase)) return;
-    setState(() => _scope = phase);
-    setView(view);
+    if (view == FlowView.roadmap) {
+      clearScope();
+      return;
+    }
+    setState(() {
+      _scope = phase;
+      _drillView = view;
+    });
   }
 
-  /// Ends the drill-down.
-  void clearScope() => setState(() => _scope = null);
+  /// Ends the drill-down: back to the saved view, every item shown.
+  void clearScope() => setState(() {
+    _scope = null;
+    _drillView = null;
+  });
+
+  // The drilled phase is gone: show everything again, in the saved view.
+  void _dropGoneScope() {
+    if (_scope != null && !_data.itemsById.containsKey(_scope)) {
+      _scope = null;
+      _drillView = null;
+    }
+  }
 
   /// The selected item ids (for tests).
   Set<String> get selected => Set.unmodifiable(_selected);
@@ -199,8 +221,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       if (_focusCell != null && !_data.itemsById.containsKey(_focusCell!.itemId)) _focusCell = null;
       if (_editing != null && !_data.itemsById.containsKey(_editing!.itemId)) _editing = null;
       if (_fcEditing != null && !_data.itemsById.containsKey(_fcEditing)) _fcEditing = null;
-      // The drilled phase is gone: show everything again.
-      if (_scope != null && !_data.itemsById.containsKey(_scope)) _scope = null;
+      _dropGoneScope();
     }
   }
 
@@ -219,7 +240,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     final f = widget.module.focused;
     // In the org chart its own view is the target, with its own selection.
     // In the org chart and the Roadmap their own view is the target.
-    if (_focus.hasFocus && _data.view != FlowView.orgChart && _data.view != FlowView.roadmap) {
+    if (_focus.hasFocus && _view != FlowView.orgChart && _view != FlowView.roadmap) {
       f.value = this;
     } else if (identical(f.value, this)) {
       f.value = null;
@@ -266,6 +287,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     setState(() {
       _data = (r as FlowOpsApplied).data;
       _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
+      _dropGoneScope();
     });
     return true;
   }
@@ -273,10 +295,15 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
   /// Shows [zoom]: saved and synced, but not an undo step.
   void setZoom(FlowZoom zoom) => _setTop({'zoom': zoom.value});
 
-  /// Shows [view]: saved and synced, but not an undo step. The Roadmap shows
-  /// every phase, so switching to it ends a drill-down.
+  /// Shows [view]: saved and synced, but not an undo step. A deliberate
+  /// switch ends a drill-down.
   void setView(FlowView view) {
-    if (view == FlowView.roadmap && _scope != null) setState(() => _scope = null);
+    if (_scope != null || _drillView != null) {
+      setState(() {
+        _scope = null;
+        _drillView = null;
+      });
+    }
     _setTop({'view': view.value});
   }
 
@@ -357,14 +384,14 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     return Offset(s.dx.clamp(0.0, maxX), s.dy.clamp(0.0, maxY));
   }
 
-  bool _canScroll(Offset delta) => switch (_data.view) {
+  bool _canScroll(Offset delta) => switch (_view) {
     FlowView.timeline => _clamp(scroll + delta) != scroll,
     FlowView.flowchart => _fcClamp(flowchartScroll + delta) != flowchartScroll,
     FlowView.orgChart || FlowView.roadmap => false,
   };
 
   void _scrollBy(Offset delta) {
-    switch (_data.view) {
+    switch (_view) {
       case FlowView.timeline:
         final next = _clamp(scroll + delta);
         if (next != scroll) setState(() => _scroll = next);
@@ -593,7 +620,39 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     return FlowWireOp.updateItem(item.id, {field: value});
   }
 
-  void _editDone({required bool commit, required int move}) {
+  // The editor lost focus without a tap or key (a shortcut, another box):
+  // the draft is saved, once, and focus is left where it went.
+  void _editBlur() {
+    if (_editing == null) return;
+    // Not while the tree is being built or torn down; and not when focus
+    // only moved to another cell's editor.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _editing == null) return;
+      if (FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null) return;
+      _editDone(commit: true, move: 0, refocus: false);
+    });
+  }
+
+  @override
+  void deactivate() {
+    // Removed with a draft open (a page switch): save it before the box goes.
+    final cell = _editing;
+    if (cell != null) {
+      _editing = null;
+      try {
+        final op = cellEditOp(_data, cell, _editor.text);
+        if (op != null) {
+          final r = commitFlowOps(context, widget.box, _data, [op]);
+          if (r is FlowOpsApplied) _data = r.data;
+        }
+      } on FlowOpError {
+        // A value the column can't take is dropped with the view.
+      }
+    }
+    super.deactivate();
+  }
+
+  void _editDone({required bool commit, required int move, bool refocus = true}) {
     final cell = _editing;
     if (cell == null) return;
     if (commit) {
@@ -605,7 +664,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       }
     }
     setState(() => _editing = null);
-    _focus.requestFocus();
+    if (refocus) _focus.requestFocus();
     if (move != 0) {
       final next = _nextCell(cell, move);
       if (next != null) {
@@ -766,7 +825,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     }
     // The list's keys are the timeline's; the other views take Delete and
     // Escape.
-    if (_data.view != FlowView.timeline) {
+    if (_view != FlowView.timeline) {
       switch (key) {
         case LogicalKeyboardKey.delete || LogicalKeyboardKey.backspace:
           if (_selected.isEmpty) return KeyEventResult.ignored;
@@ -1140,6 +1199,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       onEditCell: editable ? _startEdit : null,
       onStatusTap: editable ? (id, g) => _statusMenu(_selected.contains(id) ? _targets : [id], g) : null,
       onEditDone: editable ? _editDone : null,
+      onEditBlur: editable ? _editBlur : null,
       onAddRow: editable ? addRowBelow : null,
     );
     Widget listArea = list;
@@ -1168,7 +1228,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       builder: (context, constraints) {
         final w = constraints.maxWidth.isFinite ? constraints.maxWidth : widget.box.bounds.width;
         final h = constraints.maxHeight.isFinite ? constraints.maxHeight : widget.box.bounds.height;
-        final view = _data.view;
+        final view = _view;
         if (view == FlowView.timeline) {
           final listW = math.min(flowListWidth, w * 0.6);
           _timelineWidth = math.max(0.0, w - listW);
@@ -1203,7 +1263,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
             Widget body = Column(
               children: [
                 FlowHeader(
-                  data: _data,
+                  data: _drillView == null ? _data : _data.withTop({'view': _drillView!.value}),
                   palette: palette,
                   filter: _filter,
                   onFilter: editable ? (f) => setState(() => _filter = f) : null,
