@@ -3567,10 +3567,17 @@ void main() {
 
       expect(await t.nb.deleteHeldAiWrite(t.nb.heldAiWrites.single.gen), isTrue);
 
-      await until(
-        () => entryFiles().length == 1 && jsonDecode(entryFiles().single.readAsStringSync())['folder'] != folder.path,
-        what: 'the waiting entry to be re-keyed',
-      );
+      // One listing per check: the replay can add or retire an entry between
+      // two listings, and a file can go between listing and reading.
+      await until(() {
+        final files = entryFiles();
+        if (files.length != 1) return false;
+        try {
+          return jsonDecode(files.single.readAsStringSync())['folder'] != folder.path;
+        } on FileSystemException {
+          return false;
+        }
+      }, what: 'the waiting entry to be re-keyed');
     });
 
     test('24. an approved entry re-keyed through _twoKeys lands (the approval is carried)', () async {
