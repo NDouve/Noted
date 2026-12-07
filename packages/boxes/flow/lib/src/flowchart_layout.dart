@@ -97,8 +97,15 @@ final class FlowchartLayout {
 /// back-edges are found by a depth-first search in id order and reversed for
 /// the layout only, each item's layer is its longest path from a source, and
 /// the items of a layer go left to right in `order`, then id. The items in
-/// [shifted] are drawn moved by [shift] (a drag in progress).
-FlowchartLayout layoutFlowchart(FlowData data, {Set<String> shifted = const {}, Offset shift = Offset.zero}) {
+/// [shifted] are drawn moved by [shift] (a drag in progress). With [only] (a
+/// drill-down) just those items and the links between them are laid out.
+FlowchartLayout layoutFlowchart(
+  FlowData data, {
+  Set<String> shifted = const {},
+  Offset shift = Offset.zero,
+  Set<String>? only,
+}) {
+  if (only != null) data = flowOnly(data, only);
   final items = data.items;
   final byId = data.itemsById;
 

@@ -18,5 +18,8 @@ export 'src/flowchart_painter.dart';
 export 'src/org_chart_view.dart';
 export 'src/org_layout.dart';
 export 'src/org_painter.dart';
+export 'src/roadmap_layout.dart';
+export 'src/roadmap_painter.dart';
+export 'src/roadmap_view.dart';
 export 'src/timeline_layout.dart';
 export 'src/timeline_painter.dart';

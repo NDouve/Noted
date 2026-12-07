@@ -20,6 +20,7 @@ import 'flow_module.dart';
 import 'flowchart_layout.dart';
 import 'flowchart_painter.dart';
 import 'org_chart_view.dart';
+import 'roadmap_view.dart';
 import 'timeline_layout.dart';
 import 'timeline_painter.dart';
 
@@ -55,8 +56,9 @@ FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, Flow
 enum _DragKind { scroll, move, resizeStart, resizeEnd, link }
 
 /// A flow box on the canvas: the header with the view switch, then the
-/// stored view: the list column and the timeline, the flowchart or the org
-/// chart. With
+/// stored view: the list column and the timeline, the flowchart, the org
+/// chart or the Roadmap. A drill-down from a Roadmap column shows one phase's
+/// subtree in another view (memory only, never stored). With
 /// [editable] false (the read view) it takes no input.
 class FlowBoxView extends StatefulWidget {
   const FlowBoxView({super.key, required this.module, required this.box, required this.editable});
@@ -97,6 +99,15 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
   FlowZoom? _layoutZoom;
   int? _layoutToday;
   String? _layoutFilter;
+  Set<String>? _layoutOnly;
+
+  // The drill-down: the phase whose subtree the other views show, in memory
+  // only (never stored, never an undo step), and its ids and data.
+  String? _scope;
+  Set<String>? _scopeIds;
+  FlowData? _scopeData;
+  FlowData? _scopeFrom;
+  String? _scopeOf;
 
   // The view's size, from the last build.
   double _timelineWidth = 0;
@@ -114,10 +125,46 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
   Offset? _fcDoubleTapAt;
   FlowchartLayout? _fcLayout;
   FlowData? _fcLayoutData;
+  Set<String>? _fcLayoutOnly;
   Size _fcSize = Size.zero;
 
   /// The data shown (for tests).
   FlowData get data => _data;
+
+  /// The phase a drill-down shows, or null (for tests).
+  String? get scope => _scope;
+
+  // The ids the drill-down shows, or null for all.
+  Set<String>? get _only {
+    _scopeFor();
+    return _scopeIds;
+  }
+
+  // The data drawn: only the drill-down's items and the links between them.
+  FlowData get _shown {
+    _scopeFor();
+    return _scopeData ?? _data;
+  }
+
+  void _scopeFor() {
+    if (identical(_scopeFrom, _data) && _scopeOf == _scope) return;
+    _scopeFrom = _data;
+    _scopeOf = _scope;
+    final s = _scope;
+    _scopeIds = s == null ? null : flowScopeOf(_data, s);
+    _scopeData = s == null ? null : flowOnly(_data, _scopeIds!);
+  }
+
+  /// Shows [phase]'s subtree in [view]: the view switch is saved as any
+  /// view switch is; the scope is memory only.
+  void drill(String phase, FlowView view) {
+    if (!_data.itemsById.containsKey(phase)) return;
+    setState(() => _scope = phase);
+    setView(view);
+  }
+
+  /// Ends the drill-down.
+  void clearScope() => setState(() => _scope = null);
 
   /// The selected item ids (for tests).
   Set<String> get selected => Set.unmodifiable(_selected);
@@ -152,6 +199,8 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       if (_focusCell != null && !_data.itemsById.containsKey(_focusCell!.itemId)) _focusCell = null;
       if (_editing != null && !_data.itemsById.containsKey(_editing!.itemId)) _editing = null;
       if (_fcEditing != null && !_data.itemsById.containsKey(_fcEditing)) _fcEditing = null;
+      // The drilled phase is gone: show everything again.
+      if (_scope != null && !_data.itemsById.containsKey(_scope)) _scope = null;
     }
   }
 
@@ -169,7 +218,8 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
   void _focusChanged() {
     final f = widget.module.focused;
     // In the org chart its own view is the target, with its own selection.
-    if (_focus.hasFocus && _data.view != FlowView.orgChart) {
+    // In the org chart and the Roadmap their own view is the target.
+    if (_focus.hasFocus && _data.view != FlowView.orgChart && _data.view != FlowView.roadmap) {
       f.value = this;
     } else if (identical(f.value, this)) {
       f.value = null;
@@ -191,14 +241,16 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
         identical(_layoutData, d) &&
         _layoutZoom == d.zoom &&
         _layoutToday == _today &&
-        _layoutFilter == _filter) {
+        _layoutFilter == _filter &&
+        identical(_layoutOnly, _only)) {
       return l;
     }
     _layoutData = d;
     _layoutZoom = d.zoom;
     _layoutToday = _today;
     _layoutFilter = _filter;
-    return _layout = layoutTimeline(d, zoom: d.zoom, today: _today, statusFilter: _filter);
+    _layoutOnly = _only;
+    return _layout = layoutTimeline(d, zoom: d.zoom, today: _today, statusFilter: _filter, only: _layoutOnly);
   }
 
   // Committing -----------------------------------------------------------
@@ -221,8 +273,12 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
   /// Shows [zoom]: saved and synced, but not an undo step.
   void setZoom(FlowZoom zoom) => _setTop({'zoom': zoom.value});
 
-  /// Shows [view]: saved and synced, but not an undo step.
-  void setView(FlowView view) => _setTop({'view': view.value});
+  /// Shows [view]: saved and synced, but not an undo step. The Roadmap shows
+  /// every phase, so switching to it ends a drill-down.
+  void setView(FlowView view) {
+    if (view == FlowView.roadmap && _scope != null) setState(() => _scope = null);
+    _setTop({'view': view.value});
+  }
 
   void _setTop(Map<String, Object?> changes) {
     if (!widget.editable) return;
@@ -757,14 +813,15 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
 
   FlowchartLayout _flowchartFor(FlowData d) {
     final l = _fcLayout;
-    if (l != null && identical(_fcLayoutData, d)) return l;
+    if (l != null && identical(_fcLayoutData, d) && identical(_fcLayoutOnly, _only)) return l;
     _fcLayoutData = d;
-    return _fcLayout = layoutFlowchart(d);
+    _fcLayoutOnly = _only;
+    return _fcLayout = layoutFlowchart(d, only: _fcLayoutOnly);
   }
 
   // The layout drawn: with the items being dragged moved.
   FlowchartLayout get _fcShown =>
-      _fcMoving.isEmpty || _fcShift == Offset.zero ? flowchart : layoutFlowchart(_data, shifted: _fcMoving, shift: _fcShift);
+      _fcMoving.isEmpty || _fcShift == Offset.zero ? flowchart : layoutFlowchart(_data, shifted: _fcMoving, shift: _fcShift, only: _only);
 
   Offset _fcClamp(Offset s) {
     final b = flowchart.bounds;
@@ -949,7 +1006,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       size: Size.infinite,
       painter: FlowchartPainter(
         layout: l,
-        data: _data,
+        data: _shown,
         palette: palette,
         scroll: flowchartScroll,
         selected: _selected,
@@ -1027,7 +1084,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       size: Size.infinite,
       painter: TimelinePainter(
         layout: l,
-        data: _data,
+        data: _shown,
         palette: palette,
         scroll: scroll,
         today: _today,
@@ -1060,7 +1117,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       timeline = KeyedSubtree(key: const ValueKey('flow-timeline'), child: timeline);
     }
     final list = FlowList(
-      data: _data,
+      data: _shown,
       layout: l,
       palette: palette,
       scrollY: scroll.dy,
@@ -1124,9 +1181,17 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
                 editable: editable,
                 showHeader: false,
                 filter: _filter,
+                only: _only,
               ),
-              FlowView.roadmap => const SizedBox.expand(key: ValueKey('flow-roadmap')),
+              FlowView.roadmap => RoadmapView(
+                module: widget.module,
+                box: widget.box,
+                editable: editable,
+                onDrill: editable ? drill : null,
+              ),
             };
+            final scope = view == FlowView.roadmap ? null : _data.itemsById[_scope];
+            final only = _only;
             Widget body = Column(
               children: [
                 FlowHeader(
@@ -1136,6 +1201,9 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
                   onFilter: editable ? (f) => setState(() => _filter = f) : null,
                   onZoom: editable ? setZoom : null,
                   onView: editable ? setView : null,
+                  scope: scope?.title,
+                  scopeLinks: scope == null || only == null ? 0 : flowLinksLeaving(_data, only),
+                  onClearScope: editable && scope != null ? clearScope : null,
                 ),
                 Expanded(child: content),
               ],

@@ -152,8 +152,16 @@ final class TimelineLayout {
 /// heading for each lane when there are groups, then its items indented by
 /// depth. With [statusFilter] only items of that status are listed (their
 /// depth is kept). The days shown run from a week before the earliest date
-/// (or [today]) to two weeks after the latest.
-TimelineLayout layoutTimeline(FlowData data, {required FlowZoom zoom, required int today, String? statusFilter}) {
+/// (or [today]) to two weeks after the latest. With [only] (a drill-down)
+/// just those items and the links between them are laid out.
+TimelineLayout layoutTimeline(
+  FlowData data, {
+  required FlowZoom zoom,
+  required int today,
+  String? statusFilter,
+  Set<String>? only,
+}) {
+  if (only != null) data = flowOnly(data, only);
   final lanes = flowTree(data);
   final rows = <TimelineRow>[];
   final showLanes = data.groups.isNotEmpty;

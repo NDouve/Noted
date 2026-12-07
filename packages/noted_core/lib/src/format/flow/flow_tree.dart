@@ -145,3 +145,28 @@ Set<String> flowDescendants(FlowData data, String id) {
   }
   return out;
 }
+
+/// [phase] and its descendants: what a drill-down from the Roadmap shows.
+Set<String> flowScopeOf(FlowData data, String phase) => {phase, ...flowDescendants(data, phase)};
+
+/// [data] with only the items in [ids] and the links whose two ends are both
+/// among them; statuses, groups and the top-level fields are kept. A view
+/// filter: never stored.
+FlowData flowOnly(FlowData data, Set<String> ids) => FlowData(
+  top: data.top,
+  statuses: data.statuses,
+  groups: data.groups,
+  items: [
+    for (final i in data.items)
+      if (ids.contains(i.id)) i,
+  ],
+  links: [
+    for (final l in data.links)
+      if (ids.contains(l.from) && ids.contains(l.to)) l,
+  ],
+);
+
+/// How many links have exactly one end among [ids] (drawn nowhere while a
+/// drill-down shows [ids]).
+int flowLinksLeaving(FlowData data, Set<String> ids) =>
+    data.links.where((l) => ids.contains(l.from) != ids.contains(l.to)).length;

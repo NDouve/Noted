@@ -21,6 +21,9 @@ class FlowHeader extends StatelessWidget {
     required this.onFilter,
     required this.onZoom,
     this.onView,
+    this.scope,
+    this.scopeLinks = 0,
+    this.onClearScope,
   });
 
   final FlowData data;
@@ -33,6 +36,15 @@ class FlowHeader extends StatelessWidget {
   final ValueChanged<String?>? onFilter;
   final ValueChanged<FlowZoom>? onZoom;
   final ValueChanged<FlowView>? onView;
+
+  /// The title of the phase a drill-down shows, or null.
+  final String? scope;
+
+  /// The links with one end outside the drill-down (not drawn).
+  final int scopeLinks;
+
+  /// Ends the drill-down (the chip's ×); null in the read view.
+  final VoidCallback? onClearScope;
 
   /// What the view switch calls each view.
   static String viewLabel(FlowView v) => switch (v) {
@@ -75,7 +87,19 @@ class FlowHeader extends StatelessWidget {
           Expanded(
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              child: Row(children: chips),
+              child: Row(
+                children: [
+                  if (scope != null)
+                    _ScopeChip(
+                      key: const ValueKey('flow-scope'),
+                      label: 'Phase: ${flowOneLine(scope!)}'
+                          '${scopeLinks == 0 ? '' : ' · $scopeLinks ${scopeLinks == 1 ? 'link' : 'links'} to other phases'}',
+                      palette: palette,
+                      onClear: onClearScope,
+                    ),
+                  ...chips,
+                ],
+              ),
             ),
           ),
           for (final v in FlowView.values)
@@ -164,6 +188,41 @@ class _ZoomButton extends StatelessWidget {
           color: selected ? palette.accent : palette.mutedText,
           fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
         ),
+      ),
+    ),
+  );
+}
+
+class _ScopeChip extends StatelessWidget {
+  const _ScopeChip({super.key, required this.label, required this.palette, this.onClear});
+
+  final String label;
+  final FlowPalette palette;
+  final VoidCallback? onClear;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 2),
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: palette.accent),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(label, style: TextStyle(fontSize: 12, color: palette.text)),
+          if (onClear != null) ...[
+            const SizedBox(width: 4),
+            GestureDetector(
+              key: const ValueKey('flow-scope-clear'),
+              onTap: onClear,
+              behavior: HitTestBehavior.opaque,
+              child: Text('×', style: TextStyle(fontSize: 13, color: palette.mutedText)),
+            ),
+          ],
+        ],
       ),
     ),
   );

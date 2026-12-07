@@ -153,8 +153,11 @@ Offset orgToggleCentre(Rect card) => Offset(card.center.dx, card.bottom + orgTog
 /// Every root of [flowTree], lane after lane, starts a tree; the trees sit
 /// side by side. Each shown leaf takes the next slot from the left, and each
 /// parent is centred over its first and last shown child, so no two cards
-/// overlap. The children of an item in [collapsed] are not shown.
-OrgLayout layoutOrgChart(FlowData data, {Set<String> collapsed = const {}}) {
+/// overlap. The children of an item in [collapsed] are not shown. With
+/// [only] (a drill-down) just those items and the links between them are
+/// laid out.
+OrgLayout layoutOrgChart(FlowData data, {Set<String> collapsed = const {}, Set<String>? only}) {
+  if (only != null) data = flowOnly(data, only);
   final rows = flowTreeRows(data);
   final n = rows.length;
 

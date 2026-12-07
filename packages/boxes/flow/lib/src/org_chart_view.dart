@@ -33,6 +33,7 @@ class OrgChartView extends StatefulWidget {
     required this.editable,
     this.showHeader = true,
     this.filter,
+    this.only,
   });
 
   final FlowModule module;
@@ -46,6 +47,9 @@ class OrgChartView extends StatefulWidget {
   /// The status id shown alone when [showHeader] is false and the caller's
   /// header holds the filter; null for all.
   final String? filter;
+
+  /// The items shown (a drill-down from the Roadmap), or null for all.
+  final Set<String>? only;
 
   @override
   State<OrgChartView> createState() => OrgChartViewState();
@@ -73,6 +77,7 @@ class OrgChartViewState extends State<OrgChartView> implements FlowBoxTarget {
   FlowData? _layoutData;
   int _collapseVersion = 0;
   int? _layoutCollapseVersion;
+  Set<String>? _layoutOnly;
 
   /// The data shown (for tests).
   FlowData get data => _data;
@@ -92,10 +97,16 @@ class OrgChartViewState extends State<OrgChartView> implements FlowBoxTarget {
   /// The current layout (for tests and export).
   OrgLayout get layout {
     final l = _layout;
-    if (l != null && identical(_layoutData, _data) && _layoutCollapseVersion == _collapseVersion) return l;
+    if (l != null &&
+        identical(_layoutData, _data) &&
+        _layoutCollapseVersion == _collapseVersion &&
+        identical(_layoutOnly, widget.only)) {
+      return l;
+    }
     _layoutData = _data;
     _layoutCollapseVersion = _collapseVersion;
-    return _layout = layoutOrgChart(_data, collapsed: _collapsed);
+    _layoutOnly = widget.only;
+    return _layout = layoutOrgChart(_data, collapsed: _collapsed, only: widget.only);
   }
 
   /// Where content point (0, 0) is drawn before scrolling: the chart is
