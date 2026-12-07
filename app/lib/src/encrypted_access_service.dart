@@ -358,6 +358,8 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
         if (_mobile && _authenticating == 0) lockAllNow();
       case AppLifecycleState.resumed:
         _maybeEndCaptureExclusion();
+        // A clear that couldn't be checked in the background (R-2).
+        unawaited(clipboard.retryPending());
       case AppLifecycleState.detached:
         lockAllNow();
     }

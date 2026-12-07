@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/secure_clipboard.dart';
@@ -18,8 +20,14 @@ void main() {
   // How many native clears fail as a busy clipboard, and whether a copy fails.
   late int failClears;
   late bool failCopy;
+  // Android without clipboard access (unfocused): the runner can't tell. And a
+  // gate that delays the desktop clipboard read.
+  late bool cantTell;
+  Completer<void>? readGate;
 
   setUp(() {
+    cantTell = false;
+    readGate = null;
     native = [];
     platform = [];
     held = null;
@@ -45,6 +53,7 @@ void main() {
             _ => stamp,
           };
         case 'isOurs':
+          if (cantTell) return null;
           return (call.arguments as Map)['stamp'] == stamp && (call.arguments as Map)['label'] == secureClipLabel;
         case 'changeCount':
           return changeCount;
@@ -60,7 +69,11 @@ void main() {
     });
     m.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       platform.add(call);
-      if (call.method == 'Clipboard.getData') return held == null ? null : {'text': held};
+      if (call.method == 'Clipboard.getData') {
+        final text = held;
+        await readGate?.future;
+        return text == null ? null : {'text': text};
+      }
       if (call.method == 'Clipboard.setData') held = (call.arguments as Map)['text'] as String?;
       return null;
     });
@@ -220,7 +233,7 @@ void main() {
       c.dispose();
     });
 
-    testWidgets('retries are bounded: the copy is left to the OS after many failures', (t) async {
+    testWidgets('retries stop after the bound but the copy stays owned: lock still clears (R-5)', (t) async {
       install(t);
       final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 1));
       await c.copy('secret');
@@ -229,7 +242,74 @@ void main() {
         await t.pump(const Duration(seconds: 1));
         await t.pump();
       }
+      // The periodic retries and the countdown ended ...
       expect(c.live, isFalse);
+      final attempts = native.where((m) => m.method == 'clear').length;
+      await t.pump(const Duration(seconds: 5));
+      expect(native.where((m) => m.method == 'clear').length, attempts);
+      // ... but ownership was kept, so a later lock or quit still clears.
+      expect(held, 'secret');
+      failClears = 0;
+      await c.clearIfOurs();
+      expect(held, isNull);
+      c.dispose();
+    });
+  });
+
+  group('no clipboard access in the background (R-2)', () {
+    testWidgets('"can\'t tell" keeps ownership; resuming clears the copy', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.android);
+      await c.copy('secret');
+      cantTell = true;
+      await c.clearIfOurs(); // the background lock
+      expect(cleared(), isFalse);
+      cantTell = false;
+      await c.retryPending(); // back in the foreground
+      expect(cleared(), isTrue);
+      expect(c.live, isFalse);
+      c.dispose();
+    });
+
+    testWidgets('resuming leaves a copy alone when no clear was pending', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.android);
+      await c.copy('secret');
+      await c.retryPending();
+      expect(cleared(), isFalse);
+      expect(c.live, isTrue);
+      c.dispose();
+    });
+
+    testWidgets('"can\'t tell" is not "not ours": a later lock still clears once access is back', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.android);
+      await c.copy('secret');
+      cantTell = true;
+      await c.clearIfOurs();
+      await c.clearIfOurs();
+      cantTell = false;
+      await c.clearIfOurs();
+      expect(cleared(), isTrue);
+      c.dispose();
+    });
+  });
+
+  group('overlapping copies (R-3)', () {
+    testWidgets('an older cleanup whose read is delayed does not cancel a newer copy', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 5));
+      await c.copy('A');
+      readGate = Completer<void>();
+      await t.pump(const Duration(seconds: 5)); // A's timeout starts a read that waits
+      final second = c.copy('B'); // B completes while A's read is out
+      readGate!.complete();
+      await second;
+      await t.pump();
+      expect(c.live, isTrue, reason: 'B is still tracked');
+      expect(held, 'B');
+      await c.clearIfOurs(); // lock
+      expect(held, isNull);
       c.dispose();
     });
   });
