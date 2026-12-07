@@ -564,6 +564,103 @@ class _LinkDialogState extends State<_LinkDialog> {
   }
 }
 
+/// Wraps a dialog's text field [controller] for a host that locks (an
+/// encrypted box): when [lockSignal] fires the text is cleared and the dialog's
+/// route closes without an answer, and with [copyHandler] copy and cut in the
+/// field go to it (the field's own menu is cut down to [secureFieldMenuBuilder]).
+/// Without both it only passes [child] through.
+class SecureFieldScope extends StatefulWidget {
+  const SecureFieldScope({
+    super.key,
+    required this.controller,
+    required this.copyHandler,
+    required this.lockSignal,
+    required this.child,
+  });
+
+  final TextEditingController controller;
+  final FutureOr<bool> Function(String text)? copyHandler;
+  final Listenable? lockSignal;
+  final Widget child;
+
+  /// The context menu for the field inside: the plain one, or with
+  /// [copyHandler] one without the items that would send the text elsewhere.
+  static EditableTextContextMenuBuilder menuBuilder(bool secure) => secure
+      ? (context, state) => AdaptiveTextSelectionToolbar.buttonItems(
+          anchors: state.contextMenuAnchors,
+          buttonItems: [
+            for (final item in state.contextMenuButtonItems)
+              if (_fieldMenuItems.contains(item.type)) item,
+          ],
+        )
+      : (context, state) => AdaptiveTextSelectionToolbar.editableText(editableTextState: state);
+
+  @override
+  State<SecureFieldScope> createState() => _SecureFieldScopeState();
+}
+
+class _SecureFieldScopeState extends State<SecureFieldScope> {
+  @override
+  void initState() {
+    super.initState();
+    widget.lockSignal?.addListener(_locked);
+  }
+
+  @override
+  void dispose() {
+    widget.lockSignal?.removeListener(_locked);
+    super.dispose();
+  }
+
+  void _locked() {
+    // Not now: the host may be locking from its build or unmounting.
+    scheduleMicrotask(() {
+      if (!mounted) return;
+      widget.controller.clear();
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+    });
+  }
+
+  Future<void> _handOver(bool cut) async {
+    final handler = widget.copyHandler;
+    final controller = widget.controller;
+    final value = controller.value;
+    final selection = value.selection;
+    if (handler == null || !selection.isValid || selection.isCollapsed) return;
+    var copied = false;
+    try {
+      copied = await handler(selection.textInside(value.text));
+    } on Object {
+      copied = false;
+    }
+    if (!cut || !copied || !mounted || controller.text != value.text) return;
+    controller.value = TextEditingValue(
+      text: selection.textBefore(value.text) + selection.textAfter(value.text),
+      selection: TextSelection.collapsed(offset: selection.start),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.copyHandler == null) return widget.child;
+    return Shortcuts(
+      shortcuts: _secureCopyShortcuts,
+      child: Actions(
+        actions: {
+          _SecureCopyIntent: CallbackAction<_SecureCopyIntent>(
+            onInvoke: (intent) {
+              unawaited(_handOver(intent.cut));
+              return null;
+            },
+          ),
+        },
+        child: widget.child,
+      ),
+    );
+  }
+}
+
 /// The image formats pasted beside a note rather than into it.
 const Set<String> pastedImageExtensions = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'};
 
