@@ -495,6 +495,12 @@ final class AiLocalRow {
 // ---------------------------------------------------------------------------
 // Data records that hold `settings` beside their own keys
 
+/// Whether [box]'s stored data may hold a settings object: its raw text names
+/// the key. False means it certainly holds none, so callers can skip decoding
+/// a box only to look for settings (a disallowed or switched-off type is never
+/// decoded either way, 0166).
+bool mayHoldBoxSettings(BoxRecord box) => box.data?.text.contains('"$boxSettingsKey"') ?? false;
+
 /// The settings in a box's data map, as stored (null: none).
 Object? settingsOfData(Map<String, Object?> data) => data[boxSettingsKey];
 

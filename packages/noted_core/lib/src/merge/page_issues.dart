@@ -210,6 +210,9 @@ Object? _decoded(BoxRecord? box, BoxCodec<Object?> codec) {
 // a version not decoded here, or a settings object this build can't read).
 ({Object? value})? _settledSettings(BoxRecord kept, BoxRecord? other, BoxCodec<Object?>? codec) {
   if (codec == null || other == null) return null;
+  // Neither version holds a settings object: nothing to merge, and nothing is
+  // decoded.
+  if (!mayHoldBoxSettings(kept) && !mayHoldBoxSettings(other)) return null;
   final k = _decoded(kept, codec), o = _decoded(other, codec);
   if (k == null || o == null) return null;
   final mine = codec.boxSettings(k);
@@ -325,7 +328,7 @@ NotedPage placeBoth(
       .withoutConflicts()
       .withoutLanded()
       .withBounds(at);
-  if (codec != null) {
+  if (codec != null && mayHoldBoxSettings(added)) {
     final d = _decoded(added, codec);
     final settings = d == null ? null : codec.boxSettings(d);
     if (d != null && settings != null) {
@@ -373,7 +376,10 @@ NotedPage acceptMerged(
   // The settings are those of both versions merged, whatever the merged data
   // carried (0237).
   var kept = data;
-  final mine = _decoded(box, codec), theirs = _decoded(_otherOf(c, boxId), codec);
+  final otherBox = _otherOf(c, boxId);
+  final hasSettings = mayHoldBoxSettings(box) || (otherBox != null && mayHoldBoxSettings(otherBox));
+  final mine = hasSettings ? _decoded(box, codec) : null;
+  final theirs = hasSettings ? _decoded(otherBox, codec) : null;
   if (mine != null && theirs != null) {
     final m = mergeBoxSettingsTwoWay(codec.boxSettings(mine), codec.boxSettings(theirs));
     if (m.ok) kept = codec.withBoxSettings(data, m.value) ?? data;
