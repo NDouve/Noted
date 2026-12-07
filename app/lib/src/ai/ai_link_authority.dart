@@ -26,7 +26,13 @@ class AiApprovalRequest {
     this.stewardBinder,
     this.autoCommitName,
     this.autoCommitLevel = StewardLevel.write,
+    this.writerCodes,
   });
+
+  /// For a steward's request for Writer codes: one row per box, each with
+  /// fields the steward can't shape ([AiWriterCodeRow]). The question names
+  /// [stewardBinder] and [app]; the rows are shown apart from the sentence.
+  final List<AiWriterCodeRow>? writerCodes;
 
   /// For an auto-commit set on another computer (B8): the note box's first
   /// line. The question reads: LABEL may add to and update (Write; Organize:
@@ -91,6 +97,11 @@ class AiApprovalRequest {
   /// that carried one reads `An app that says it is "NAME" wants to ...`; one
   /// without reads `An AI app wants to ...`.
   String get message {
+    if (writerCodes != null) {
+      final who = app == _unnamedApp ? 'an app that gave no name' : 'app "$app", as it says';
+      return 'The steward of ${stewardBinder ?? 'this binder'} ($who) asks for Writer codes. Its app receives the codes and can '
+          'write to these boxes or pass the codes to other chats.';
+    }
     final box = autoCommitName;
     if (box != null) {
       final scope = autoCommitLevel == StewardLevel.organize ? 'add to, update, restructure, move and resize' : 'add to and update';
@@ -116,6 +127,100 @@ class AiApprovalRequest {
     return closedApp ? '$what It asked while Noted was closed. Allow?' : '$what Allow?';
   }
 }
+
+/// One box of a steward's request for Writer codes, as the question shows it.
+/// Every field is its own line in the dialog (never inside a sentence), and
+/// the strings are cleaned like an app name and cut to 80 characters.
+class AiWriterCodeRow {
+  const AiWriterCodeRow({
+    required this.box,
+    required this.page,
+    required this.label,
+    required this.permission,
+    required this.closedWrites,
+    required this.replacesWriter,
+  });
+
+  /// The box's first line, or `empty`.
+  final String box;
+
+  /// The page's title.
+  final String page;
+
+  /// What the code is for, as the steward named it.
+  final String label;
+
+  /// What the code may do: a chip from the enum, not the steward's words.
+  final AiWriterPermission permission;
+
+  /// Whether the code may write while Noted is closed.
+  final bool closedWrites;
+
+  /// Whether the box has a live Writer code that this one retires.
+  final bool replacesWriter;
+
+  /// The permission as the dialog says it.
+  String get permissionText => switch (permission) {
+    AiWriterPermission.append => 'Append only',
+    AiWriterPermission.edit => 'Edit',
+    AiWriterPermission.full => 'Full replace',
+  };
+}
+
+/// One box a request_writer_code asks a Writer code for, as the steward gave it
+/// (the label already cleaned).
+class AiWriterCodeAsk {
+  const AiWriterCodeAsk({
+    required this.page,
+    required this.box,
+    required this.label,
+    required this.permission,
+    required this.closedWrites,
+  });
+
+  final String page;
+  final String box;
+  final String label;
+  final AiWriterPermission permission;
+  final bool closedWrites;
+}
+
+/// A box that passed the checks of a request_writer_code: what the question
+/// shows, and the state the checks saw (R-2). The commit compares that state
+/// again, so a box that changed while the user was asked is refused.
+class AiWriterCodePlan {
+  AiWriterCodePlan({
+    required this.ask,
+    required this.pageTitle,
+    required this.boxName,
+    required this.rev,
+    required this.writerIds,
+    required this.access,
+  });
+
+  final AiWriterCodeAsk ask;
+  final String pageTitle;
+
+  /// The box's first line, raw ('' for an empty box).
+  final String boxName;
+
+  /// The box's revision, its live Writer ids (the document's and an older
+  /// build's) and its `access` settings (canonical JSON) when checked.
+  final String rev;
+  final List<String> writerIds;
+  final String access;
+
+  /// Set by the commit once the box's page was written: the id of the new code,
+  /// the older build's Writers to retire in the store, and the Writer settings
+  /// as saved.
+  String? issuedId;
+  List<String> legacyRetired = const [];
+  AiGrantedUnder? savedUnder;
+}
+
+/// What the host found for a request_writer_code: the first refusal (naming
+/// the index of the box), or a plan for every box.
+typedef AiWriterCodeCheck = ({AiLinkError? error, int index, List<AiWriterCodePlan> plans});
 
 // What [cleanAiAppName] gives for a request with no name.
 final String _unnamedApp = cleanAiAppName(null);
@@ -224,7 +329,16 @@ abstract interface class AiLinkHost {
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
     Future<bool> Function(String boxName, StewardLevel level)? confirmAutoCommit,
+    AiWriterCodePlan? writerCode,
   });
+
+  /// Checks the boxes of a request_writer_code for the Organize code of [hit],
+  /// before any question is asked: each must be an AI box on a page the code
+  /// reaches that the code may organize (confirmed here), unconflicted, of an
+  /// allowed type, with settings of a known version, and not asking before each
+  /// write when closed writes are asked for. The first box that fails refuses
+  /// the whole request (its index). Reads only.
+  Future<AiWriterCodeCheck> aiCheckWriterCodes(StewardHit hit, List<AiWriterCodeAsk> asks);
 
   /// The boxes whose steward level for the Organize code [code] is above what
   /// this machine confirmed (loosened on another computer), with each box's
@@ -647,23 +761,197 @@ class AiLinkAuthority {
     if (!open()) return done(AiLinkResponse.error(AiLinkCode.busy));
     if (_stewardReads.contains(req.stewardOp)) return done(const AiLinkStewardDone({'granted': true}));
     final h = hit;
+    AiLinkCode? recheck() {
+      if (!open()) return AiLinkCode.busy;
+      try {
+        if (service.store.read().stewardApproval(h.code.id)?.isApproved != true) return AiLinkCode.notApproved;
+      } on Object {
+        return AiLinkCode.busy;
+      }
+      return null;
+    }
+
+    if (req.stewardOp == 'request_writer_code') {
+      return done(await _requestWriterCodes(req, h, code, deadline, recheck));
+    }
     return done(
       await host.aiStewardWrite(
         req.stewardOp,
         req.args,
         h,
-        recheck: () {
-          if (!open()) return AiLinkCode.busy;
-          try {
-            if (service.store.read().stewardApproval(h.code.id)?.isApproved != true) return AiLinkCode.notApproved;
-          } on Object {
-            return AiLinkCode.busy;
-          }
-          return null;
-        },
+        recheck: recheck,
         confirmAutoCommit: (name, level) => _askAutoCommit(_appName(req), code, name, level, deadline),
       ),
     );
+  }
+
+  // How much of a request's time must be left to issue one more code: each
+  // box is its own page write, and none may be saved after the answer is sent.
+  static const Duration _issueMargin = Duration(seconds: 10);
+
+  // A steward's request for Writer codes (0108, 0115): the boxes are checked,
+  // the user is asked once for all of them, and on Allow each box is issued in
+  // order, as its own page write. The codes are in the answer to this request
+  // only; the log holds ids.
+  Future<AiLinkResponse> _requestWriterCodes(
+    AiLinkSteward req,
+    StewardHit hit,
+    AiCode stewardCode,
+    DateTime deadline,
+    AiLinkCode? Function() recheck,
+  ) async {
+    final asks = _writerCodeAsks(req.args);
+    if (asks is AiLinkError) return asks;
+    final batch = req.args.containsKey('boxes');
+    final wanted = asks as List<AiWriterCodeAsk>;
+    // One question per code: a second request while one waits is busy at once.
+    // Taken before anything is awaited, so two requests can't both pass.
+    if (!_canWait(stewardCode.id)) return AiLinkResponse.error(AiLinkCode.busy);
+    _enter(stewardCode.id);
+    try {
+      final cooling = _denied[stewardCode.id];
+      if (cooling != null) {
+        if (DateTime.now().isBefore(cooling)) return AiLinkResponse.error(AiLinkCode.notApproved, stewardCodesRefusedText);
+        _denied.remove(stewardCode.id);
+      }
+      final check = await host.aiCheckWriterCodes(hit, wanted);
+      final refused = check.error;
+      if (refused != null) {
+        final text = batch ? 'boxes[${check.index}]: ${refused.message}' : refused.message;
+        return AiLinkResponse.error(refused.code, text);
+      }
+      final plans = check.plans;
+      final rows = [
+        for (final p in plans)
+          AiWriterCodeRow(
+            box: _cleanField(p.boxName).isEmpty ? 'empty' : _cleanField(p.boxName, ellipsis: true),
+            page: _cleanField(p.pageTitle, ellipsis: true),
+            label: _cleanField(p.ask.label),
+            permission: p.ask.permission,
+            closedWrites: p.ask.closedWrites,
+            replacesWriter: p.writerIds.isNotEmpty,
+          ),
+      ];
+      final answer = await _ask(
+        app: _cleanName(req.app),
+        write: true,
+        label: stewardCode.label,
+        perWrite: false,
+        deadline: deadline,
+        target: stewardCode.target,
+        stewardBinder: hit.binderTitle,
+        writerCodes: rows,
+      );
+      if (answer == _Answer.denied) _denied[stewardCode.id] = DateTime.now().add(timings.denyCooldown);
+      if (answer != _Answer.allowed) return AiLinkResponse.error(AiLinkCode.notApproved, stewardCodesRefusedText);
+
+      final out = <Map<String, Object?>>[];
+      var stopped = false;
+      for (final p in plans) {
+        final entry = <String, Object?>{'page': p.ask.page, 'box': p.ask.box};
+        // Too little time left to be saved before the client gives up, or the
+        // client is gone: this box and the rest are busy, nothing more is issued.
+        if (!stopped && (_remaining(deadline) < _issueMargin || recheck() != null)) stopped = true;
+        if (stopped) {
+          out.add({...entry, 'refused': AiLinkCode.busy.wire, 'message': 'Not issued: the request ran out of time. Ask again.'});
+          continue;
+        }
+        // A page write that throws refuses this box only: the codes already
+        // issued are in the answer.
+        AiLinkResponse r;
+        try {
+          r = await host.aiStewardWrite(
+            'request_writer_code',
+            {'page_id': p.ask.page, 'box_id': p.ask.box},
+            hit,
+            recheck: recheck,
+            writerCode: p,
+          );
+        } on Object {
+          r = AiLinkResponse.error(AiLinkCode.saveFailed);
+        }
+        final id = p.issuedId;
+        if (r is AiLinkStewardDone && id != null && r.result['code'] is String) {
+          out.add({...entry, 'code': r.result['code']});
+          _logIssued(req, stewardCode, p, id);
+        } else {
+          final e = r is AiLinkError ? r : AiLinkError(AiLinkCode.saveFailed);
+          out.add({...entry, 'refused': e.code.wire, 'message': e.message});
+        }
+      }
+      return AiLinkStewardDone({'codes': out});
+    } finally {
+      _leave(stewardCode.id);
+    }
+  }
+
+  // The boxes a request_writer_code names: one in the arguments, or a list in
+  // `boxes`. A [AiLinkError] (bad_request) when anything is malformed.
+  Object _writerCodeAsks(Map<String, Object?> args) {
+    AiLinkError bad(String m) => AiLinkError(AiLinkCode.badRequest, m);
+    final raw = args['boxes'];
+    final single = ['page_id', 'box_id', 'label', 'permission', 'closed_writes'].any(args.containsKey);
+    if (raw != null && single) return bad('Give either boxes or one box (page_id, box_id, label, permission, closed_writes), not both.');
+    if (raw != null && raw is! List) return bad('boxes must be a list.');
+    final list = raw == null ? [args] : (raw as List);
+    if (list.isEmpty) return bad('boxes is empty.');
+    if (list.length > stewardWriterCodesMax) return bad('At most $stewardWriterCodesMax boxes in one request.');
+    final out = <AiWriterCodeAsk>[];
+    final seen = <String, int>{};
+    for (var i = 0; i < list.length; i++) {
+      final e = list[i];
+      final at = raw == null ? '' : 'boxes[$i]: ';
+      if (e is! Map) return bad('${at}each box must be an object.');
+      final page = e['page_id'];
+      final box = e['box_id'];
+      final label = e['label'];
+      final permission = e['permission'];
+      final closed = e['closed_writes'];
+      if (page is! String || page.isEmpty || box is! String || box.isEmpty) return bad('${at}page_id and box_id are required.');
+      if (label is! String || _cleanField(label).isEmpty) return bad('${at}label is required.');
+      final p = permission is String ? AiWriterPermission.values.where((v) => v.wire == permission).firstOrNull : null;
+      if (p == null) return bad('${at}permission must be "append", "edit" or "full".');
+      if (closed is! bool) return bad('${at}closed_writes must be true or false.');
+      final key = '$page\u0000$box';
+      final first = seen[key];
+      if (first != null) return bad('${at}repeats boxes[$first]: the same box twice.');
+      seen[key] = i;
+      out.add(AiWriterCodeAsk(page: page, box: box, label: _cleanField(label), permission: p, closedWrites: closed));
+    }
+    return out;
+  }
+
+  // A text from the steward or a page, fit to show on its own line: control
+  // characters to spaces, format characters removed, runs of combining marks
+  // dropped, whitespace collapsed, at most 80 characters (by grapheme).
+  String _cleanField(String raw, {bool ellipsis = false}) {
+    var n = cleanAiAppName(raw, fallback: '').replaceAll(RegExp(r'\p{Mn}{3,}', unicode: true), '');
+    n = n.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final chars = n.characters;
+    if (chars.length > 80) n = '${chars.take(80).toString().trimRight()}${ellipsis ? '…' : ''}';
+    return n;
+  }
+
+  // The activity of an issued box: the new code's id, who asked and that the
+  // user allowed it. Ids only, never a key.
+  void _logIssued(AiLinkSteward req, AiCode stewardCode, AiWriterCodePlan p, String id) {
+    try {
+      service.log.append(
+        AiActivityEntry(
+          time: DateTime.now().toUtc(),
+          code: id,
+          target: AiCodeTarget.box(p.ask.box, page: p.ask.page),
+          op: 'steward_code',
+          app: _appName(req),
+          label: p.ask.label,
+          result: 'ok',
+          extra: {'steward': stewardCode.id, 'approvedBy': 'user'},
+        ),
+      );
+      service.changed();
+    } on Object {
+      // The log is a convenience.
+    }
   }
 
   // A read with an Organize code: approved as a steward (asked once per code),
@@ -1163,6 +1451,7 @@ class AiLinkAuthority {
     String? stewardBinder,
     String? autoCommitName,
     StewardLevel autoCommitLevel = StewardLevel.write,
+    List<AiWriterCodeRow>? writerCodes,
   }) async {
     final ask = approver;
     if (ask == null) return _Answer.none;
@@ -1210,6 +1499,7 @@ class AiLinkAuthority {
             stewardBinder: stewardBinder,
             autoCommitName: autoCommitName,
             autoCommitLevel: autoCommitLevel,
+            writerCodes: writerCodes,
           ),
         ),
         expired.future.then((_) => null),

@@ -4,7 +4,7 @@
 
 import 'dart:async';
 import 'dart:collection' show MapBase;
-import 'dart:convert' show utf8;
+import 'dart:convert' show jsonEncode, utf8;
 import 'dart:io';
 import 'dart:math' show Random;
 
@@ -11980,6 +11980,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
     Future<bool> Function(String boxName, StewardLevel level)? confirmAutoCommit,
+    AiWriterCodePlan? writerCode,
   }) async {
     if (!await aiWaitLoaded(const Duration(seconds: 30))) return AiLinkResponse.error(AiLinkCode.busy);
     String? str(String k) => args[k] is String ? args[k]! as String : null;
@@ -12100,7 +12101,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             return AiLinkResponse.error(AiLinkCode.busy);
           }
           try {
-            return await _stewardDo(op, args, again, inbox, authorize);
+            return await _stewardDo(op, args, again, inbox, authorize, writerCode: writerCode);
           } on _StewardDenied catch (e) {
             return AiLinkResponse.error(e.code);
           } on NotebookException catch (e) {
@@ -12120,6 +12121,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           }
         }
       }
+      if (writerCode != null && response is AiLinkStewardDone) _approveIssuedWriterCode(writerCode);
       return response;
     } finally {
       _stewardJobs.remove(writes);
@@ -12332,14 +12334,282 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'page': pageId, 'box': boxId}));
   }
 
+  // A steward's AI box, inside its job: empty, owned by the code (Organize for
+  // it: move and resize only, never its content), placed like a note box. The
+  // page header is read at the write, as for every box type (0111).
+  Future<AiLinkResponse> _stewardCreateAi(Map<String, Object?> args, StewardHit hit, AiLinkCode? Function() authorize) async {
+    double? dbl(String k) {
+      final v = args[k];
+      return v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null);
+    }
+
+    final pageId = args['page_id'] is String ? args['page_id']! as String : '';
+    final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
+    if (bad != null) return AiLinkResponse.error(AiLinkCode.badRequest, bad);
+    if (args['content'] != null || args['ops'] != null || args['view'] != null) {
+      return AiLinkResponse.error(AiLinkCode.badRequest, stewardAiStartsEmptyText);
+    }
+    final aiCodec = modules.codecs.codecFor(aiBoxTypeId);
+    if (aiCodec == null || disallowedBoxTypesFor(pageId).contains(aiBoxTypeId)) return AiLinkResponse.error(AiLinkCode.notWritable);
+    final id = newId();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    BoxRecord record(NotedPage p) {
+      var bottom = 0.0;
+      var left = double.infinity;
+      final boxes = p.nodes.whereType<BoxRecord>().toList();
+      for (final b in boxes) {
+        if (b.bounds.bottom > bottom) bottom = b.bounds.bottom;
+        if (b.bounds.x < left) left = b.bounds.x;
+      }
+      final data = aiCodec.decode(stewardNewAiData(hit.code.id), stewardNewAiDataVersion);
+      return BoxRecord.create(
+        id: id,
+        typeId: aiCodec.typeId,
+        dataVersion: aiCodec.dataVersion,
+        bounds: Bounds(
+          dbl('x') ?? (left.isFinite ? left : 40),
+          dbl('y') ?? (boxes.isEmpty ? 40 : bottom + 24),
+          dbl('width') ?? 360,
+          dbl('height') ?? 160,
+        ),
+        data: RawJson.encode(aiCodec.encode(data)),
+        snapshotText: aiCodec.snapshotText(data),
+        rev: newId(),
+        device: deviceName,
+        at: now,
+      );
+    }
+
+    bool allowed(NotedPage p) => effectiveBoxTypeAllowed(aiBoxTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed;
+
+    Object? refused;
+    final r = await _stewardEdit(
+      pageId,
+      authorize,
+      open: (c) {
+        if (!allowed(c.page)) return AiLinkCode.notWritable;
+        c.insertBox(record(c.page));
+        return c.page.node(id) == null ? AiLinkCode.notWritable : null;
+      },
+      closed: (p) => allowed(p) ? p.insertNode(record(p)) : refused = AiLinkCode.notWritable,
+    );
+    if (refused is AiLinkCode) return AiLinkResponse.error(refused! as AiLinkCode);
+    return r ?? AiLinkStewardDone({'page': pageId, 'box': id});
+  }
+
+  // The live Writer codes of AI box [boxId]: those in its settings (not
+  // tombstoned) and an older build's that its settings don't hold yet.
+  ({List<String> document, List<String> legacy}) _liveWriters(AiAccessSettings? access, String boxId) {
+    final document = [
+      if (access != null)
+        for (final c in access.codes)
+          if (c.role == AiCodeRole.writer && !access.revoked.contains(c.id)) c.id,
+    ];
+    final legacy = <String>[];
+    try {
+      for (final c in aiAccess?.codesFor(AiCodeTargetKind.box, boxId) ?? const <AiCode>[]) {
+        if (!isMovedToDocument(c) && !c.isRevoked && c.role == AiCodeRole.writer && !document.contains(c.id)) legacy.add(c.id);
+      }
+    } on Object {
+      // Unreadable: the settings' own Writers are what counts here.
+    }
+    return (document: document, legacy: legacy);
+  }
+
+  // [v] as JSON with its keys in order, to compare two settings objects.
+  static String _canonJson(Object? v) {
+    Object? sort(Object? x) {
+      if (x is Map) {
+        final keys = [for (final k in x.keys) '$k']..sort();
+        return {for (final k in keys) k: sort(x[k])};
+      }
+      if (x is List) return [for (final e in x) sort(e)];
+      return x;
+    }
+
+    return jsonEncode(sort(v));
+  }
+
+  // AI box [ask.box] on [p] as a request_writer_code needs it, or the
+  // refusal: an AI box this code may organize (confirmed here), unconflicted,
+  // of an allowed type with settings of a known version, and not asking before
+  // each write when closed writes are asked for. A missing box and one on a
+  // page not reached answer alike. The same checks run at the question and at
+  // the commit.
+  Object _writerCodeBox(NotedPage p, AiWriterCodeAsk ask, String code) {
+    final b = p.node(ask.box);
+    if (b is! BoxRecord || b.typeId != aiBoxTypeId) return AiLinkError(AiLinkCode.noBox, 'No such box, or this steward does not reach it.');
+    final r = modules.codecs.resolve(b);
+    if (isEncryptedBox(b) || r is! LiveBox || !r.codec.hasBoxSettings) return AiLinkError(AiLinkCode.notWritable);
+    final settings = r.codec.boxSettings(r.data);
+    if (settings != null && !isKnownBoxSettings(settings)) {
+      return AiLinkError(AiLinkCode.notWritable, 'This box was set up by a newer version of Noted, so it can only be read.');
+    }
+    // Organize, confirmed on this machine: today a box the code made.
+    if (stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(code, p.id, b.id)) != null) {
+      return AiLinkError(AiLinkCode.notPermitted, stewardCodesNotOrganizeText);
+    }
+    if (b.isConflicted) return AiLinkError(AiLinkCode.conflict);
+    if (disallowedBoxTypesFor(p.id).contains(aiBoxTypeId) ||
+        !effectiveBoxTypeAllowed(aiBoxTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed) {
+      return AiLinkError(AiLinkCode.notWritable);
+    }
+    final access = BoxSettings.read(settings)?.access;
+    if (ask.closedWrites && access?.askBeforeWrite == true) {
+      return AiLinkError(AiLinkCode.notWritable, "This box asks before each write, so a code for it can't write while Noted is closed.");
+    }
+    return (box: b, codec: r.codec, data: r.data, settings: settings);
+  }
+
+  @override
+  Future<AiWriterCodeCheck> aiCheckWriterCodes(StewardHit hit, List<AiWriterCodeAsk> asks) async {
+    final plans = <AiWriterCodePlan>[];
+    AiWriterCodeCheck refuse(int i, AiLinkError e) => (error: e, index: i, plans: const []);
+    for (var i = 0; i < asks.length; i++) {
+      final ask = asks[i];
+      final loc = _loc[ask.page];
+      NotedPage? page;
+      if (loc != null && _stewardReaches(ask.page, hit.binderId)) {
+        final c = _current;
+        if (c != null && c.page.id == ask.page) {
+          page = c.page;
+        } else {
+          try {
+            page = await _loadPage(_storeOf(loc), ask.page);
+          } on Object {
+            page = null;
+          }
+        }
+      }
+      if (page == null) return refuse(i, AiLinkError(AiLinkCode.noBox, 'No such box, or this steward does not reach it.'));
+      final r = _writerCodeBox(page, ask, hit.code.id);
+      if (r is AiLinkError) return refuse(i, r);
+      final live = r as ({BoxRecord box, BoxCodec<Object?> codec, Object? data, Object? settings});
+      final access = BoxSettings.read(live.settings)?.access;
+      final writers = _liveWriters(access, ask.box);
+      plans.add(
+        AiWriterCodePlan(
+          ask: ask,
+          pageTitle: pageTitleOf(ask.page) ?? '',
+          boxName: live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '',
+          rev: live.box.rev ?? '',
+          writerIds: [...writers.document, ...writers.legacy]..sort(),
+          access: _canonJson(access?.json),
+        ),
+      );
+    }
+    return (error: null, index: 0, plans: plans);
+  }
+
+  // One box's Writer code, inside its job: the same path as edit_box (the code
+  // and its reach are authorized again at the publish, 0229). The box is
+  // checked again, and compared with what the question was built from (rev,
+  // live Writers, access settings); then the code's entry (hash only, bound to
+  // the box and page), the tombstones of the box's live Writers and the Writer
+  // settings are one settings commit: outside undo on an open page, in the
+  // publish-if-unchanged write on a closed one. The code is in the answer only
+  // when the page is saved ([aiStewardWrite]); [plan] keeps what the store
+  // needs after that.
+  Future<AiLinkResponse> _stewardIssueWriterCode(AiWriterCodePlan? plan, StewardHit hit, AiLinkCode? Function() authorize) async {
+    if (plan == null) return AiLinkResponse.error(AiLinkCode.badRequest);
+    final ask = plan.ask;
+    final token = newAiToken();
+    final created = DateTime.now();
+    final stamp = created.millisecondsSinceEpoch;
+
+    // The box on [p] with its new settings, or the refusal.
+    Object next(NotedPage p) {
+      final r = _writerCodeBox(p, ask, hit.code.id);
+      if (r is AiLinkError) return r;
+      final live = r as ({BoxRecord box, BoxCodec<Object?> codec, Object? data, Object? settings});
+      final access = BoxSettings.read(live.settings)?.access;
+      final writers = _liveWriters(access, ask.box);
+      final now = [...writers.document, ...writers.legacy]..sort();
+      if ((live.box.rev ?? '') != plan.rev || now.join(',') != plan.writerIds.join(',') || _canonJson(access?.json) != plan.access) {
+        return AiLinkError(AiLinkCode.conflict, stewardCodesChangedText);
+      }
+      final entry = BoxSettingsCode.entry(
+        id: token.id,
+        role: AiCodeRole.writer,
+        label: ask.label,
+        hash: token.hash,
+        created: created,
+        box: ask.box,
+        page: p.id,
+      );
+      var s = boxSettingsAddCode(live.settings, entry);
+      if (writers.document.isNotEmpty) s = boxSettingsRevoke(s, writers.document);
+      s = boxSettingsSetAccess(s, 'writerPermission', ask.permission.wire);
+      s = boxSettingsSetAccess(s, 'closedWrites', ask.closedWrites);
+      final data = live.codec.withBoxSettings(live.data, s);
+      if (data == null) return AiLinkError(AiLinkCode.notWritable);
+      plan.issuedId = token.id;
+      plan.legacyRetired = writers.legacy;
+      plan.savedUnder = AiGrantedUnder.of(BoxSettings.read(s)?.access);
+      return (box: live.box, codec: live.codec, data: data, settings: s);
+    }
+
+    Object? refused;
+    final r = await _stewardEdit(
+      ask.page,
+      authorize,
+      open: (c) {
+        // An editor open in the box: refused, as for every outside change.
+        if (c.editingId == ask.box) return AiLinkCode.busy;
+        final n = next(c.page);
+        if (n is AiLinkError) {
+          refused = n;
+          return n.code;
+        }
+        final w = n as ({BoxRecord box, BoxCodec<Object?> codec, Object? data, Object? settings});
+        return c.commitBoxSettings(ask.box, w.settings) == null ? AiLinkCode.notWritable : null;
+      },
+      closed: (p) {
+        final n = next(p);
+        if (n is AiLinkError) return refused = n;
+        final w = n as ({BoxRecord box, BoxCodec<Object?> codec, Object? data, Object? settings});
+        return p.replaceNode(commitBox(w.box, w.codec, w.data, device: deviceName, at: stamp));
+      },
+    );
+    if (refused is AiLinkError) return refused! as AiLinkError;
+    if (r != null) return r;
+    return AiLinkStewardDone({'page': ask.page, 'box': ask.box, 'code': token.token});
+  }
+
+  // Once the page holding a new Writer code is saved: an older build's Writers
+  // of the box are retired in the store, then the code is approved on this
+  // machine under the settings as saved (0115: the user allowed it in the
+  // question). A failure leaves the code issued and unapproved: harmless, it
+  // asks at first use.
+  void _approveIssuedWriterCode(AiWriterCodePlan plan) {
+    final service = aiAccess;
+    final id = plan.issuedId;
+    final under = plan.savedUnder;
+    if (service == null || id == null || under == null) return;
+    for (final old in plan.legacyRetired) {
+      try {
+        service.store.revoke(old);
+      } on Object {
+        // Its tombstone in the box refuses it already where it is read.
+      }
+    }
+    try {
+      service.store.approveLocal(id, grantedUnder: under, box: plan.ask.box, page: plan.ask.page);
+      service.changed();
+    } on Object {
+      // Asked at first use.
+    }
+  }
+
   // One steward write, inside its job.
   Future<AiLinkResponse> _stewardDo(
     String op,
     Map<String, Object?> args,
     StewardHit hit,
     (String, String)? inbox,
-    AiLinkCode? Function() authorize,
-  ) async {
+    AiLinkCode? Function() authorize, {
+    AiWriterCodePlan? writerCode,
+  }) async {
     String? str(String k) => args[k] is String ? args[k]! as String : null;
     double? dbl(String k) {
       final v = args[k];
@@ -12349,6 +12619,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final code = hit.code.id;
     final now = DateTime.now().millisecondsSinceEpoch;
     switch (op) {
+      case 'create_ai_box':
+        return _stewardCreateAi(args, hit, authorize);
+      case 'request_writer_code':
+        return _stewardIssueWriterCode(writerCode, hit, authorize);
       case 'add_inbox_entry':
       case 'request_delete':
       case 'update_inbox_entry':

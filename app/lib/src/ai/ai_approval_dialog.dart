@@ -53,12 +53,22 @@ class _AiApprovalDialogState extends State<AiApprovalDialog> {
     final space = NotedMetrics.of(context).space3;
     return AlertDialog(
       key: const ValueKey('ai-approval-dialog'),
-      title: Text(r.perWrite ? 'Allow this write?' : 'Allow this AI connection?'),
+      title: Text(
+        r.writerCodes != null
+            ? 'Issue Writer codes to the steward?'
+            : r.perWrite
+            ? 'Allow this write?'
+            : 'Allow this AI connection?',
+      ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(r.message, key: const ValueKey('ai-approval-message')),
+          if (r.writerCodes != null) ...[
+            SizedBox(height: space),
+            _CodeRows(rows: r.writerCodes!),
+          ],
           if (r.reachName != null && r.reachName!.isNotEmpty) ...[
             SizedBox(height: space / 2),
             // The name on its own line, apart from the sentence, so a long or
@@ -105,6 +115,86 @@ class _AiApprovalDialogState extends State<AiApprovalDialog> {
           child: const Text('Allow'),
         ),
       ],
+    );
+  }
+}
+
+/// The boxes of a request for Writer codes, in a list that scrolls when there
+/// are many.
+class _CodeRows extends StatelessWidget {
+  const _CodeRows({required this.rows});
+
+  final List<AiWriterCodeRow> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final gap = NotedMetrics.of(context).space3 / 2;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 320, maxWidth: 420),
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (i, row) in rows.indexed) ...[
+              if (i > 0) SizedBox(height: gap),
+              _CodeRow(key: ValueKey('ai-approval-code-row-$i'), row: row),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One box of a request for Writer codes: fixed fields, each on its own line,
+/// so text the steward chose (the label) or a page holds (the box's first line,
+/// the page's title) can't read as part of Noted's own words.
+class _CodeRow extends StatelessWidget {
+  const _CodeRow({super.key, required this.row});
+
+  final AiWriterCodeRow row;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final small = theme.textTheme.bodySmall;
+    Widget field(String name, String value, {Key? key}) => Text.rich(
+      key: key,
+      TextSpan(
+        children: [
+          TextSpan(text: '$name: ', style: small?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+          TextSpan(text: value, style: small),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+    return Container(
+      padding: EdgeInsets.all(NotedMetrics.of(context).space3 / 2),
+      decoration: BoxDecoration(
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+        borderRadius: NotedMetrics.of(context).borderSm,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          field('Box', row.box),
+          field('Page', row.page),
+          field('Label', row.label),
+          Row(
+            children: [
+              Text('Permission: ', style: small?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+              Chip(
+                label: Text(row.permissionText),
+                visualDensity: VisualDensity.compact,
+                labelStyle: small,
+              ),
+            ],
+          ),
+          field('While Noted is closed', row.closedWrites ? 'Writes allowed' : 'No'),
+          if (row.replacesWriter) Text('Replaces its current Writer code', style: small),
+        ],
+      ),
     );
   }
 }
