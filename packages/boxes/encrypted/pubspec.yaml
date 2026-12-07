@@ -16,7 +16,7 @@ dependencies:
     path: ../../noted_canvas
   noted_box_note:
     path: ../note
-  # XChaCha20-Poly1305 and Argon2id (Apache-2.0), pinned; decision 0240.
+  # XChaCha20-Poly1305 and Argon2id (Apache-2.0), pinned; decision 0242.
   cryptography: 2.9.0
 
 dev_dependencies:
