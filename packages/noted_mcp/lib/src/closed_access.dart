@@ -300,6 +300,15 @@ final class ClosedAccess {
     return null;
   }
 
+  // An older build's code the box has tombstoned (set when a Writer code was
+  // issued for the box, the code left live in the store): refused, listed in the
+  // box's settings or not. Over the box and the versions in its conflicts.
+  _Deny? _legacyDenied(NotedPage page, String codeId, String boxId) {
+    final box = page.node(boxId);
+    if (box is! BoxRecord || box.typeId != aiBoxTypeId) return null;
+    return revokedOver(settingsVersions(box, _settingsOf)).contains(codeId) ? const _Deny(AiLinkCode.badCode) : null;
+  }
+
   // Why the code [codeId] may not write box [boxId] of [page] (the page as the
   // write is about to publish it), from the settings in the box's record and
   // this machine's row in [view]: null if allowed. The record decides the code,
@@ -529,7 +538,7 @@ final class ClosedAccess {
     // [_pageOfBox] gives the standalone entry when the file has both (the
     // library lists those first, and the fallback orders them first): its tree
     // reaches every folder the parents may be in.
-    final deniedOnPage = doc ? _docDenied(page.page, code.id, boxId, mode, view) : _denied(code, view, boxId, mode, page);
+    final deniedOnPage = doc ? _docDenied(page.page, code.id, boxId, mode, view) : (_denied(code, view, boxId, mode, page) ?? _legacyDenied(page.page, code.id, boxId));
     if (deniedOnPage != null) return done(deniedOnPage.code, page, deniedOnPage.message, deniedOnPage.result);
     final chain = _chain(library, page);
     // A folder listed as standalone and as a binder has an entry in each tree
@@ -659,7 +668,7 @@ final class ClosedAccess {
         chain.metas.skip(1).toList(),
         page.location.binder,
         [for (final o in others) (o.$1.metas.skip(1).toList(), o.$2)],
-        doc ? (NotedPage p) => _docDenied(p, code.id, boxId, mode, again.view!) : null,
+        doc ? (NotedPage p) => _docDenied(p, code.id, boxId, mode, again.view!) : (NotedPage p) => _legacyDenied(p, code.id, boxId),
       );
       // The page moved under another parent since the library load: look again.
       if (next == null) return attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
@@ -674,11 +683,11 @@ final class ClosedAccess {
       if (last.error != null) return ClosedWriteResult.response(last.error!);
       // A code in the document: its record as these bytes hold it, with the
       // local row read again just now.
-      final lastPage = doc ? _pageOf(bytes) : null;
-      if (doc && lastPage == null) return _Refusal(AiLinkCode.saveFailed, page);
+      final lastPage = _pageOf(bytes);
+      if (lastPage == null) return _Refusal(AiLinkCode.saveFailed, page);
       final lastDenied = doc
-          ? _docDenied(lastPage!, code.id, boxId, mode, last.view!)
-          : _denied(last.code!, last.view!, boxId, mode, page);
+          ? _docDenied(lastPage, code.id, boxId, mode, last.view!)
+          : (_denied(last.code!, last.view!, boxId, mode, page) ?? _legacyDenied(lastPage, code.id, boxId));
       if (lastDenied != null) return _Refusal(lastDenied.code, page, lastDenied.message, lastDenied.result);
       codeExpires = last.code!.expires;
       if (expired) return _Refusal(AiLinkCode.busy, page);

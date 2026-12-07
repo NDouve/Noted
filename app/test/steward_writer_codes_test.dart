@@ -581,6 +581,52 @@ void main() {
       expect(service.store.read().code(legacyId)!.isRevoked, isTrue, reason: 'and retired in the store');
     });
 
+    // The store's retirement of an older build's Writer did not happen (the
+    // row stays live and approved): the box's tombstone alone refuses it.
+    Future<void> legacyStaysRefused(String box, String legacy, String storeBefore) async {
+      final accessFile = File('${data.path}/$aiAccessFileName');
+      accessFile.writeAsStringSync(storeBefore);
+      service.store.setClosedWrites(box, true); // the older build's own switch
+      final legacyId = parseAiToken(legacy)!.id;
+      service.store.approveLocal(
+        legacyId,
+        grantedUnder: AiGrantedUnder.of((await settingsOf(p1, box)).access),
+        box: box,
+        page: p1,
+      );
+      expect(service.store.read().code(legacyId)!.isRevoked, isFalse, reason: 'its row is live');
+      expect((await settingsOf(p1, box)).access!.codes.where((c) => c.id == legacyId), isEmpty, reason: 'and not listed in the box');
+      final app = await write(legacy, box, AiLinkMode.append);
+      expect(app, isA<AiLinkError>(), reason: 'the app refuses it');
+      final closed = await closedToolbox().writeBox(boxId: box, code: legacy, mode: 'append', content: 'x');
+      expect(closed.isError, isTrue, reason: 'a closed write refuses it: ${closed.text}');
+    }
+
+    test('an older build\'s Writer the steward\'s request retired stays refused if its store row is not revoked', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      final legacy = await service.issue(AiCodeTarget.box(box, page: p1), role: AiCodeRole.writer, label: 'legacy');
+      service.store.approveLocal(parseAiToken(legacy)!.id, grantedUnder: AiGrantedUnder.narrowest, box: box, page: p1);
+      expect(await write(legacy, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'it works before');
+      final storeBefore = File('${data.path}/$aiAccessFileName').readAsStringSync();
+      await ask(code, one(p1, box, closed: true));
+      await nb.flush();
+      await legacyStaysRefused(box, legacy, storeBefore);
+    });
+
+    test('the same for service.connect (the panel)', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      final legacy = await service.issue(AiCodeTarget.box(box, page: p1), role: AiCodeRole.writer, label: 'legacy');
+      final storeBefore = File('${data.path}/$aiAccessFileName').readAsStringSync();
+      await service.connect(box, role: AiCodeRole.writer, label: 'new');
+      await service.setClosedWrites(box, true);
+      await nb.flush();
+      await legacyStaysRefused(box, legacy, storeBefore);
+    });
+
     test('a panel change after the issue narrows the app write and the closed write at once', () async {
       await boot();
       final code = await connected();

@@ -620,7 +620,8 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       try {
         store.revoke(id);
       } on Object {
-        // Its tombstone in the box refuses it already.
+        // Its tombstone in the box (set in the same commit) refuses it where the
+        // box is read, listed there or not; the store row is only brought in line.
       }
     }
     changed();

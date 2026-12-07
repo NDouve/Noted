@@ -2027,6 +2027,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // An older build's entry moved into a box that no longer lists it.
         return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
       }
+      if (unmarked && _aiTombstoned(page, ai.box, ai.code)) {
+        return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
+      }
     }
     final _AiCodeAnswer answer;
     DateTime? until;
@@ -11791,6 +11794,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final doc = _aiDocRefusal(page, code, req.box, req.mode);
       if (doc != null) return doc;
     }
+    // An older build's code the box's settings tombstone, listed there or not
+    // (a retirement whose store row was not revoked): refused.
+    if (_aiTombstoned(page, req.box, code.id)) return AiLinkCode.badCode;
     // The Writer permission may have changed while this waited.
     final permission = aiAccess?.store.writerPermission(req.box) ?? AiWriterPermission.append;
     if (!permission.allows(req.mode)) return AiLinkCode.notPermitted;
@@ -11798,6 +11804,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (target != null) return target;
     if (readOnly) return AiLinkCode.locked;
     return null;
+  }
+
+  // Whether AI box [boxId] on [page] tombstones the code [id] (in its settings or
+  // in a version recorded in its conflicts), listed or not.
+  bool _aiTombstoned(NotedPage page, String boxId, String id) {
+    final b = page.node(boxId);
+    return b is BoxRecord && b.typeId == aiBoxTypeId && revokedOver(settingsVersions(b, (x) => _aiSettingsOn(page, x))).contains(id);
   }
 
   // The settings of [box] as stored, decoded only when its type is allowed on
