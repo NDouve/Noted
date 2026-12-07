@@ -4,6 +4,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -164,6 +165,24 @@ void main() {
       expect(clip.retries, 0);
       s.didChangeAppLifecycleState(AppLifecycleState.resumed);
       expect(clip.retries, 1);
+    });
+
+    testWidgets('a copy not made (no runner side) while an older copy is live is not a successful copy', (t) async {
+      const channel = MethodChannel('noted/secure_clipboard');
+      var fail = false;
+      final m = t.binding.defaultBinaryMessenger;
+      m.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'copy' && fail) throw MissingPluginException();
+        return null;
+      });
+      addTearDown(() => m.setMockMethodCallHandler(channel, null));
+      final clip = SecureClipboard(platform: ClipboardPlatform.windows);
+      final s = service(platform: TargetPlatform.windows, clipboard: clip);
+      expect(await s.secureCopy('first'), isTrue);
+      fail = true;
+      expect(await s.secureCopy('second'), isFalse);
+      expect(clip.live, isTrue, reason: 'the first copy is still tracked');
+      clip.dispose();
     });
 
     testWidgets('a biometric prompt (inactive) locks nothing; paused still locks (N2)', (t) async {

@@ -93,15 +93,16 @@ class SecureClipboard extends ChangeNotifier {
   /// Whole seconds until the copy is cleared, or null when none is live.
   int? get secondsLeft => _left;
 
-  /// Copies [text]. Does nothing on the web or Linux, where copying is off,
-  /// or where the runner has no secure side: there is never a plain copy
-  /// (review B2).
-  Future<void> copy(String text) {
-    if (platform == ClipboardPlatform.web || platform == ClipboardPlatform.linux) return Future<void>.value();
+  /// Copies [text]; true once the copy is recorded as the live one. Does
+  /// nothing (false) on the web or Linux, where copying is off, or where the
+  /// runner has no secure side: there is never a plain copy (review B2). A
+  /// failed copy throws and leaves an older live copy tracked.
+  Future<bool> copy(String text) {
+    if (platform == ClipboardPlatform.web || platform == ClipboardPlatform.linux) return Future.value(false);
     return _exclusive(() => _copy(text));
   }
 
-  Future<void> _copy(String text) async {
+  Future<bool> _copy(String text) async {
     final timeout = _timeout();
     String? digest;
     int? stamp;
@@ -116,11 +117,11 @@ class SecureClipboard extends ChangeNotifier {
           await _channel.invokeMethod<void>('copy', {'text': text});
           digest = textDigest(text);
         case ClipboardPlatform.linux || ClipboardPlatform.web:
-          return;
+          return false;
       }
     } on MissingPluginException {
       // No runner side: nothing copied, and a live copy stays tracked.
-      return;
+      return false;
     }
     // Only now is the first copy replaced (a failed copy keeps tracking it).
     _forget();
@@ -140,6 +141,7 @@ class SecureClipboard extends ChangeNotifier {
       notifyListeners();
     });
     notifyListeners();
+    return true;
   }
 
   /// Whether the clipboard still holds the live copy: null when that can't be

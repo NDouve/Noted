@@ -296,6 +296,36 @@ void main() {
   });
 
   group('overlapping copies (R-3)', () {
+    testWidgets('copy says whether it recorded the copy', (t) async {
+      install(t);
+      final a = SecureClipboard(platform: ClipboardPlatform.windows);
+      expect(await a.copy('x'), isTrue);
+      a.dispose();
+      expect(await SecureClipboard(platform: ClipboardPlatform.web).copy('x'), isFalse);
+      install(t, nativeSide: false);
+      expect(await SecureClipboard(platform: ClipboardPlatform.windows).copy('x'), isFalse);
+    });
+
+    testWidgets('a clear in flight finishes before a newer copy replaces it: the newer copy stays tracked', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 30));
+      await c.copy('first');
+      readGate = Completer<void>();
+      final clearing = c.clearIfOurs(); // the read is held
+      await t.pump();
+      final second = c.copy('second');
+      await t.pump();
+      expect(held, 'first', reason: 'the second copy waits for the clear');
+      readGate!.complete();
+      await clearing;
+      expect(await second, isTrue);
+      expect(c.live, isTrue);
+      expect(held, 'second');
+      await c.clearIfOurs();
+      expect(held, isNull);
+      c.dispose();
+    });
+
     testWidgets('an older cleanup whose read is delayed does not cancel a newer copy', (t) async {
       install(t);
       final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 5));
