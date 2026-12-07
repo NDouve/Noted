@@ -19,6 +19,7 @@ import 'flow_list.dart';
 import 'flow_module.dart';
 import 'flowchart_layout.dart';
 import 'flowchart_painter.dart';
+import 'org_chart_view.dart';
 import 'timeline_layout.dart';
 import 'timeline_painter.dart';
 
@@ -54,7 +55,8 @@ FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, Flow
 enum _DragKind { scroll, move, resizeStart, resizeEnd, link }
 
 /// A flow box on the canvas: the header with the view switch, then the
-/// stored view: the list column and the timeline, or the flowchart. With
+/// stored view: the list column and the timeline, the flowchart or the org
+/// chart. With
 /// [editable] false (the read view) it takes no input.
 class FlowBoxView extends StatefulWidget {
   const FlowBoxView({super.key, required this.module, required this.box, required this.editable});
@@ -166,7 +168,8 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
 
   void _focusChanged() {
     final f = widget.module.focused;
-    if (_focus.hasFocus) {
+    // In the org chart its own view is the target, with its own selection.
+    if (_focus.hasFocus && _data.view != FlowView.orgChart) {
       f.value = this;
     } else if (identical(f.value, this)) {
       f.value = null;
@@ -1115,9 +1118,12 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
             final Widget content = switch (view) {
               FlowView.timeline => _buildTimeline(palette, matches, w),
               FlowView.flowchart => _buildFlowchart(palette, matches, Size(w, math.max(0.0, h - flowHeaderHeight))),
-              FlowView.orgChart => Center(
-                key: const ValueKey('flow-org-placeholder'),
-                child: Text('Org chart view coming', style: TextStyle(color: palette.mutedText, fontSize: 12)),
+              FlowView.orgChart => OrgChartView(
+                module: widget.module,
+                box: widget.box,
+                editable: editable,
+                showHeader: false,
+                filter: _filter,
               ),
             };
             Widget body = Column(

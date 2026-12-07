@@ -130,7 +130,12 @@ void main() {
       expect(find.byKey(const ValueKey('flow-zoom-day')), findsNothing, reason: 'zoom is the timeline\'s');
       await t.tap(find.byKey(const ValueKey('flow-view-org')));
       await t.pump();
-      expect(find.text('Org chart view coming'), findsOneWidget);
+      expect(box.data.view, FlowView.orgChart);
+      expect(find.byKey(const ValueKey('flow-org-chart')), findsOneWidget);
+      expect(find.byType(OrgChartView), findsOneWidget);
+      expect(find.byType(FlowHeader), findsOneWidget, reason: 'the box view draws the one header');
+      expect(find.byKey(const ValueKey('flow-zoom-day')), findsNothing, reason: 'zoom is the timeline\'s');
+      expect(find.byKey(const ValueKey('flow-org-fit')), findsOneWidget);
     });
 
     testWidgets('dragging an item moves it, in one commit, unknown keys kept', (t) async {
