@@ -1749,7 +1749,7 @@ class _Run {
     // A merged copy stays in recovery until its re-check (run 2026-11-16-01),
     // which the notebook times with `copyRetireAfter` (an hour here, so no
     // timer fires in a run): the re-check runs now, as it would later.
-    await nb.recheckConsumedCopiesForTest();
+    await _recheckConsumed();
   }
 
   /// How many standalone pages (default folder, second folder) the model has
@@ -2255,12 +2255,35 @@ class _Run {
   /// step opens again, and no clock runs here. The re-checks are run first, as
   /// `_settle` does, for the pages that have been left; only the open page's is excused.
   Future<void> _untilNoEntries(Object what) async {
-    await nb.recheckConsumedCopiesForTest();
+    await _recheckConsumed();
     final rec = nb.recoveryStoreForTest!;
     await _until(
       () => rec.indexEntries.every((e) => e.pageId == nb.currentId && nb.consumedCopiesForTest.containsKey(e.gen)),
       what,
     );
+  }
+
+  /// Runs the re-checks of the merged conflict copies ([nb.recheckConsumedCopiesForTest])
+  /// once no page that has one is busy. That seam skips a busy page without a
+  /// word, and a page is busy while a background replay pass holds it (a pass
+  /// some earlier step's check spawned and nothing awaited): the pass does not
+  /// decide the copy's mark, so the re-check never ran, and the step went on
+  /// as if it had (run 2026-12-06-02, seed 35 `conflict:revertedSameRev`: the
+  /// put-back box never recorded the copy's version). The wait is for the
+  /// pages' own busy marks, so a later pass starting between this check and
+  /// the call is not possible (no await between them).
+  Future<void> _recheckConsumed() async {
+    bool held() {
+      final rec = nb.recoveryStoreForTest;
+      if (rec == null) return false;
+      for (final e in rec.indexEntries) {
+        if (nb.consumedCopiesForTest.containsKey(e.gen) && nb.isBusy(e.pageId)) return true;
+      }
+      return false;
+    }
+
+    await _until(() => !held(), 'the pages of merged copies to be free for their re-check');
+    await nb.recheckConsumedCopiesForTest();
   }
 
   /// Waits until [done]; [what] is the text of what it waits for, or a function
@@ -2957,7 +2980,7 @@ class _Run {
     String path,
     NotedPage disk,
     BoxRecord z,
-    {required bool restart, bool sameRev = false}
+    {required bool restart, bool sameRev = false, void Function()? beforeRecheck}
   ) async {
     // [sameRev]: what is put back holds [z] at its rev with other content (a sync
     // client, or another JSON Canvas editor, changed it), built from raw fields:
@@ -2981,7 +3004,8 @@ class _Run {
       await _opRestart();
       _kind = kind;
     } else {
-      await nb.recheckConsumedCopiesForTest();
+      beforeRecheck?.call();
+      await _recheckConsumed();
       expect(_disk(id).node(z.id), isNotNull, reason: 'the re-check merged the kept copy again');
     }
     if (back != null) {
@@ -8054,6 +8078,37 @@ void main() {
   });
 
   group('probes of the faults on their own', () {
+    // Run 2026-12-06-02, the flake of seed 35 (`conflict:revertedSameRev`, once
+    // in about 20 runs): a background replay pass holds the page when the
+    // step's re-check runs, and `recheckConsumedCopiesForTest` skips a busy
+    // page, so the put-back box never recorded the copy's version. The page is
+    // held here at that point, and freed a little later.
+    test('conflict:revertedSameRev with the page busy at the re-check: the re-check waits', () async {
+      final run = _Run(916);
+      try {
+        await run.start();
+        final id = run.model.keys.first;
+        final other = run.model.keys.firstWhere((i) => i != id);
+        final m = run.model[id]!;
+        run._kind = 'conflict:revertedSameRev';
+        run.trace.add('conflict:revertedSameRev on ${run._short(id)} in ${m.loc}');
+        await run.nb.open(other);
+        final disk = run._disk(id);
+        final z = run._newBox(run._text('copy'));
+        final path = '${run.dirs[m.loc]!.path}${run.sep}$id-DESKTOP-1.canvas';
+        File(path).writeAsStringSync(writePage(disk.insertNode(z)));
+        m.boxes[z.id] = _val(z);
+        await run._copyReverted(id, path, disk, z, restart: false, sameRev: true, beforeRecheck: () {
+          run.nb.setBusyForTest(id, true);
+          Timer(const Duration(milliseconds: 200), () => run.nb.setBusyForTest(id, false));
+        });
+        await run._settle();
+        await run.verify('after the step');
+      } finally {
+        await run.stop();
+      }
+    });
+
     // The CI flake of run 2026-11-09-02: the save on leaving is held past
     // leaveSaveLimit, so it is left running, and the quit must come after it.
     test('reopen:entryThenFailIo with the save on leaving left running: nothing is lost', () async {
