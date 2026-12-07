@@ -5,7 +5,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show TargetPlatform, ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -285,6 +285,11 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     final next = _data.withTop(changes);
     widget.box.commit(next);
     setState(() => _data = next);
+  }
+
+  // A child view saved [data] through its box context.
+  void _childCommitted(FlowData data) {
+    if (mounted) setState(() => _data = data);
   }
 
   // FlowBoxTarget -----------------------------------------------------------
@@ -1180,7 +1185,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
               FlowView.flowchart => _buildFlowchart(palette, matches, Size(w, math.max(0.0, h - flowHeaderHeight))),
               FlowView.orgChart => OrgChartView(
                 module: widget.module,
-                box: widget.box,
+                box: _CurrentFlowBox(widget.box, _data, _childCommitted),
                 editable: editable,
                 showHeader: false,
                 filter: _filter,
@@ -1188,7 +1193,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
               ),
               FlowView.roadmap => RoadmapView(
                 module: widget.module,
-                box: widget.box,
+                box: _CurrentFlowBox(widget.box, _data, _childCommitted),
                 editable: editable,
                 onDrill: editable ? drill : null,
               ),
@@ -1232,3 +1237,44 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
 }
 
 enum _FcDrag { scroll, move, link }
+
+/// [inner] with [data] as the box's current data. The canvas's context keeps
+/// the data the box was built with (its commit doesn't rebuild), so a view
+/// the box switches to would start from stale data; the flow box hands it
+/// this instead. A commit through it also tells the flow box.
+final class _CurrentFlowBox implements BoxContext<FlowData> {
+  _CurrentFlowBox(this._inner, this.data, this._onCommit);
+
+  final BoxContext<FlowData> _inner;
+  final void Function(FlowData) _onCommit;
+
+  @override
+  final FlowData data;
+
+  @override
+  String get boxId => _inner.boxId;
+  @override
+  Rect get bounds => _inner.bounds;
+  @override
+  bool get readOnly => _inner.readOnly;
+  @override
+  bool get autoHeight => _inner.autoHeight;
+  @override
+  bool get autofocus => _inner.autofocus;
+  @override
+  void commit(FlowData data) {
+    _inner.commit(data);
+    _onCommit(data);
+  }
+
+  @override
+  ValueListenable<BoxFind?> get find => _inner.find;
+  @override
+  void requestBounds(Rect bounds) => _inner.requestBounds(bounds);
+  @override
+  AttachmentStore? get attachments => _inner.attachments;
+  @override
+  void insertFilesBeside(List<IncomingFile> files) => _inner.insertFilesBeside(files);
+  @override
+  bool get offscreen => _inner.offscreen;
+}
