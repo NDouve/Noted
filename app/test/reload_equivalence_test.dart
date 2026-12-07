@@ -2294,6 +2294,7 @@ class _Run {
       await nb.recheckConsumedCopiesForTest();
       if (!held()) return;
     }
+    fail('seed $seed: a page of a merged copy was still busy after 5 re-checks (busy: ${busyPages()})');
   }
 
   /// How many [_recheckConsumed] rounds found a page of a merged copy busy and waited.
