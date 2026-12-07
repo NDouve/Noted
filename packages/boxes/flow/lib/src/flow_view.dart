@@ -190,7 +190,12 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     return true;
   }
 
-  /// Saves a view or zoom change: saved and synced, but not an undo step.
+  /// Shows [zoom]: saved and synced, but not an undo step.
+  void setZoom(FlowZoom zoom) => _setTop({'zoom': zoom.value});
+
+  /// Shows [view]: saved and synced, but not an undo step.
+  void setView(FlowView view) => _setTop({'view': view.value});
+
   void _setTop(Map<String, Object?> changes) {
     if (!widget.editable) return;
     final next = _data.withTop(changes);
@@ -744,6 +749,9 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
                 key: const ValueKey('flow-timeline'),
                 behavior: HitTestBehavior.opaque,
                 supportedDevices: const {PointerDeviceKind.mouse, PointerDeviceKind.touch},
+                // The drag starts where the pointer went down, so a press on a
+                // bar's edge resizes it, and no movement is lost to the slop.
+                dragStartBehavior: DragStartBehavior.down,
                 onTapUp: _onTimelineTap,
                 onPanStart: _onPanStart,
                 onPanUpdate: _onPanUpdate,
@@ -788,7 +796,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
                   palette: palette,
                   filter: _filter,
                   onFilter: editable ? (f) => setState(() => _filter = f) : null,
-                  onZoom: editable ? (z) => _setTop({'zoom': z.value}) : null,
+                  onZoom: editable ? setZoom : null,
                 ),
                 Expanded(
                   child: Row(
