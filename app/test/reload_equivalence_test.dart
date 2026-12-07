@@ -377,7 +377,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_running_lock.dart' show WaitingForLockApp;
 import 'package:noted/src/device_storage.dart';
-import 'package:noted/src/attachment_copy.dart' show attachmentAfterHashHook, attachmentAfterPublishHook, attachmentBeforeCreateHook, damagedCopyName, PutBackEnd;
+import 'package:noted/src/attachment_copy.dart' show attachmentAfterHashHook, attachmentBeforeSetAsideHook, attachmentAfterPublishHook, attachmentBeforeCreateHook, damagedCopyName, PutBackEnd;
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/open_files.dart';
 import 'package:noted/src/recovery_store.dart';
@@ -1286,22 +1286,57 @@ class _Run {
   /// bytes are in the source or in the page folder after every landing; the next
   /// landing sets the damaged copy aside and puts the good one in its place.
   /// Null (not run) when the landing didn't get as far as the hook.
-  Future<String?> _keptReplaceTarget(String id) async {
+  Future<String?> _keptReplaceTarget(String id, {bool extraPass = false}) async {
     _giveAssets(id);
     final m = model[id]!;
     final assets = Directory(_assetsPath(id));
     final kept = Directory('${rec.path}$sep${assetsFolderName(id)}')..createSync(recursive: true);
     final source = File('${kept.path}$sep$_goodName')..writeAsBytesSync(_goodBytes);
     final target = File('${assets.path}$sep$_goodName');
+    final damaged = List<int>.filled(_goodBytes.length, 7);
+    final keptName = assetsFolderName(id);
+    bool isOurs(String path) {
+      final parts = path.split(RegExp(r'[\\/]'));
+      return parts.last == keptName || (parts.length > 1 && parts[parts.length - 2] == keptName);
+    }
+
+    // The fault is one-shot, for this kept folder only (the flag is set before
+    // any await: another landing pass can reach the hook while it runs, and the
+    // target it repaired would be rewritten, which leaves its damaged-copy name
+    // occupied for the pass after). The probe also owns the observation between
+    // the two landings: the first one's checked delete refused, so the kept file
+    // is still there when the next landing sets the damaged target aside (the
+    // first thing it does with it, before it repairs it). No pass of the
+    // notebook's own can take that look from the probe.
     var fired = false;
-    nb.keptLandedHook = (_) async {
+    final atSetAside = <({bool sourceThere, bool targetDamaged})>[];
+    nb.keptLandedHook = (folder) async {
+      if (fired || !isOurs(folder)) return;
       fired = true;
-      target.writeAsBytesSync(List.filled(_goodBytes.length, 7));
+      target.writeAsBytesSync(damaged);
+    };
+    attachmentBeforeSetAsideHook = (aside) {
+      if (!fired || atSetAside.isNotEmpty || !isOurs(aside)) return;
+      atSetAside.add((
+        sourceThere: source.existsSync() && contentHash(source.readAsBytesSync()) == contentHash(_goodBytes),
+        targetDamaged: target.existsSync() && contentHash(target.readAsBytesSync()) == contentHash(damaged),
+      ));
     };
     try {
+      // [extraPass]: a pass of the notebook's own reaches the landing as well,
+      // queued behind the first one.
+      final extra = extraPass ? nb.recoverNowForTest() : null;
       await nb.recoverNowForTest();
+      await extra;
+      if (fired) {
+        // Until the kept file has gone or the passes are used up.
+        for (var pass = 0; pass < 3 && source.existsSync(); pass++) {
+          await nb.recoverNowForTest();
+        }
+      }
     } finally {
       nb.keptLandedHook = null;
+      attachmentBeforeSetAsideHook = null;
     }
     void expectHeld(String where) {
       final inSource = source.existsSync() && contentHash(source.readAsBytesSync()) == contentHash(_goodBytes);
@@ -1311,10 +1346,17 @@ class _Run {
 
     if (fired) {
       expectHeld('after the landing that was rewritten');
-      expect(source.existsSync(), isTrue, reason: 'the kept file stays while its copy is damaged');
-      await nb.recoverNowForTest();
+      expect(atSetAside, hasLength(1), reason: 'the next landing set the damaged copy aside once');
+      expect(atSetAside.single.targetDamaged, isTrue, reason: 'the damaged copy was still there');
+      expect(atSetAside.single.sourceThere, isTrue, reason: 'the kept file stayed while its copy was damaged');
       expectHeld('after the next landing');
       expect(target.readAsBytesSync(), _goodBytes, reason: 'the verified copy is in place');
+      expect(source.existsSync(), isFalse, reason: 'the kept file goes once its copy holds it');
+      final aside = [
+        for (final f in assets.listSync())
+          if (f is File && f.path.split(RegExp(r'[\\/]')).last.startsWith('$_goodName.damaged-')) f,
+      ];
+      expect(aside.map((f) => f.readAsBytesSync()), [damaged], reason: 'the damaged copy is kept beside it');
     }
     // Back to what the model holds: nothing is left of the step.
     if (assets.existsSync()) await _busyRetry(() async => assets.deleteSync(recursive: true));
@@ -2274,27 +2316,37 @@ class _Run {
   /// Waiting before the call is not enough: the wait resumes in a later
   /// microtask, and the seam awaits one replay per mark, so another mark's page
   /// can become busy meanwhile and be skipped. So the call is repeated, after a
-  /// new wait, while a page of a mark is busy when it returns (a page that was
-  /// skipped and freed again within the call is not seen; no accessor shows a
-  /// mark left undecided). [rechecksWaited] counts the calls that had to wait.
+  /// new wait, for exactly the marks the seam reports it skipped as busy (a page
+  /// that was skipped and freed again within the call is skipped all the same,
+  /// so what the call returns, not the pages' state afterwards, says what is
+  /// left; review R-1, run 2026-12-06-02). [rechecksWaited] counts the calls
+  /// that had to wait.
   Future<void> _recheckConsumed() async {
+    // The marks (generations) still to check; null is every mark.
+    Set<String>? left;
+    bool wanted(RecoveryEntry e) => nb.consumedCopiesForTest.containsKey(e.gen) && (left == null || left.contains(e.gen));
     bool held() {
       final rec = nb.recoveryStoreForTest;
       if (rec == null) return false;
       for (final e in rec.indexEntries) {
-        if (nb.consumedCopiesForTest.containsKey(e.gen) && nb.isBusy(e.pageId)) return true;
+        if (wanted(e) && nb.isBusy(e.pageId)) return true;
       }
       return false;
     }
 
-    String busyPages() => '${[for (final e in nb.recoveryStoreForTest?.indexEntries ?? const <RecoveryEntry>[]) if (nb.consumedCopiesForTest.containsKey(e.gen) && nb.isBusy(e.pageId)) _short(e.pageId)]}; in flight: ${nb.inFlightForTest ?? 'nothing'}';
+    String busyPages() => '${[for (final e in nb.recoveryStoreForTest?.indexEntries ?? const <RecoveryEntry>[]) if (wanted(e) && nb.isBusy(e.pageId)) _short(e.pageId)]}; in flight: ${nb.inFlightForTest ?? 'nothing'}';
     for (var round = 0; round < 5; round++) {
       if (held()) rechecksWaited++;
       await _until(() => !held(), () => 'the pages of merged copies to be free for their re-check (busy: ${busyPages()})');
-      await nb.recheckConsumedCopiesForTest();
-      if (!held()) return;
+      final skipped = await nb.recheckConsumedCopiesForTest(only: left);
+      if (skipped.isEmpty) return;
+      left = skipped.toSet();
     }
-    fail('seed $seed: a page of a merged copy was still busy after 5 re-checks (busy: ${busyPages()})');
+    final names = [
+      for (final e in nb.recoveryStoreForTest?.indexEntries ?? const <RecoveryEntry>[])
+        if (left!.contains(e.gen)) '${_short(e.pageId)} (${e.gen})',
+    ];
+    fail('seed $seed: pages of merged copies were still skipped as busy after 5 re-checks: $names (busy: ${busyPages()})');
   }
 
   /// How many [_recheckConsumed] rounds found a page of a merged copy busy and waited.
@@ -2994,7 +3046,7 @@ class _Run {
     String path,
     NotedPage disk,
     BoxRecord z,
-    {required bool restart, bool sameRev = false, void Function()? beforeRecheck}
+    {required bool restart, bool sameRev = false, void Function()? beforeRecheck, bool recheck = true}
   ) async {
     // [sameRev]: what is put back holds [z] at its rev with other content (a sync
     // client, or another JSON Canvas editor, changed it), built from raw fields:
@@ -3013,7 +3065,9 @@ class _Run {
     expect(fired, isTrue);
     expect(File(path).existsSync(), isFalse, reason: 'the copy is deleted');
     if (back == null) expect(_disk(id).node(z.id), isNull, reason: 'the old file is back');
-    if (restart) {
+    if (!recheck) {
+      // The caller runs the re-check (for several pages at once).
+    } else if (restart) {
       final kind = _kind;
       await _opRestart();
       _kind = kind;
@@ -8127,6 +8181,67 @@ void main() {
         });
         expect(run.rechecksWaited, greaterThan(0), reason: 'the re-check found the page busy and waited');
         expect((run._disk(id).node(z.id)! as BoxRecord).isConflicted, isTrue, reason: 'the copy\'s version is recorded before any settling');
+        await run._settle();
+        await run.verify('after the step');
+      } finally {
+        await run.stop();
+      }
+    });
+
+    // Run 2026-12-06-02, review R-1: a page busy while an earlier mark is
+    // re-checked, and free again once a later one is, was skipped silently and
+    // never re-checked, because the helper read "no marked page busy now" as
+    // "every page was checked". Three closed pages with merged copies A, B, C:
+    // A's re-check marks B busy, C's frees it. B's put-back file must record its
+    // kept conflict before the helper returns.
+    test('conflict:revertedSameRev with a page busy and freed again within one re-check pass: it is still re-checked', () async {
+      final run = _Run(917);
+      try {
+        await run.start();
+        final ids = run.model.keys.take(3).toList();
+        final open = run.model.keys.firstWhere((i) => !ids.contains(i));
+        await run.nb.open(open);
+        final zs = <String, BoxRecord>{};
+        for (final id in ids) {
+          final m = run.model[id]!;
+          run._kind = 'conflict:revertedSameRev';
+          final disk = run._disk(id);
+          final z = run._newBox(run._text('copy'));
+          final path = '${run.dirs[m.loc]!.path}${run.sep}$id-DESKTOP-1.canvas';
+          File(path).writeAsStringSync(writePage(disk.insertNode(z)));
+          m.boxes[z.id] = _val(z);
+          await run._copyReverted(id, path, disk, z, restart: false, sameRev: true, recheck: false);
+          zs[id] = z;
+        }
+        final (a, b, c) = (ids[0], ids[1], ids[2]);
+        run.nb.syncHook = (point, p) async {
+          if (point != 'copy-recheck') return;
+          if (p.contains(a)) run.nb.setBusyForTest(b, true);
+          if (p.contains(c)) run.nb.setBusyForTest(b, false);
+        };
+        await run._recheckConsumed();
+        run.nb.syncHook = null;
+        for (final id in ids) {
+          final n = run._disk(id).node(zs[id]!.id);
+          expect(n, isNotNull, reason: 'the re-check merged the kept copy of ${run._short(id)} again');
+          expect((n! as BoxRecord).isConflicted, isTrue, reason: 'the copy\'s version of ${run._short(id)} is recorded before the helper returns');
+        }
+        await run._settle();
+        await run.verify('after the step');
+      } finally {
+        await run.stop();
+      }
+    });
+
+    // Review R-1 (diagnose, 2026-12-06): `kept:replaceTarget` with another
+    // recovery pass reaching the landing: the one fault is injected once, the
+    // damaged copy is set aside once, and the kept file goes after the repair.
+    test('kept:replaceTarget with an extra recovery pass at the landing: one fault, the repair, the kept file retired', () async {
+      final run = _Run(918);
+      try {
+        await run.start();
+        final id = run.model.keys.first;
+        expect(await run._keptReplaceTarget(id, extraPass: true), 'kept:replaceTarget');
         await run._settle();
         await run.verify('after the step');
       } finally {
