@@ -192,6 +192,11 @@ abstract interface class AiLinkHost {
   /// a legacy row can only be more restrictive.
   Future<AiLinkCode?> aiLegacyCodeRefusal(AiCode code, String pageId);
 
+  /// Whether the settings of [code]'s box on [pageId], the one page (the open
+  /// page if it is), list [code] bound and ask before each write. False if
+  /// they don't, or the page can't be read. Never looks at another page.
+  Future<bool> aiLegacyCodeAsks(AiCode code, String pageId);
+
   /// The binder steward box whose codes list the Organize code [codeId],
   /// bound to that box and binder (B5), with its page and binder title; null
   /// if none (0239).
@@ -840,7 +845,13 @@ class AiLinkAuthority {
 
   // Whether every write to [box] asks first, as it is now (0108).
   Future<bool> _askBefore(AiCode code, String box) async {
-    if (!isDocumentCode(code)) return service.store.askBeforeWrite(box);
+    if (!isDocumentCode(code)) {
+      if (service.store.askBeforeWrite(box)) return true;
+      // An unmarked migrated code (a crash before the mark): the box's
+      // settings list it, so they may ask too; either one asking asks.
+      final page = code.target.page;
+      return page != null && await host.aiLegacyCodeAsks(code, page);
+    }
     final hit = await host.aiFindCode(code.id);
     return hit?.access.askBeforeWrite ?? true;
   }
