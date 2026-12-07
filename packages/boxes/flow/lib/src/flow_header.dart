@@ -11,7 +11,7 @@ import 'timeline_painter.dart';
 const double flowHeaderHeight = 32;
 
 /// The header of a flow box: the status summary line, where tapping a count
-/// shows only items of that status, and the timeline zoom.
+/// shows only items of that status, the view switch and the timeline zoom.
 class FlowHeader extends StatelessWidget {
   const FlowHeader({
     super.key,
@@ -20,6 +20,7 @@ class FlowHeader extends StatelessWidget {
     required this.filter,
     required this.onFilter,
     required this.onZoom,
+    this.onView,
   });
 
   final FlowData data;
@@ -31,6 +32,14 @@ class FlowHeader extends StatelessWidget {
   /// Null where the box takes no input (the read view).
   final ValueChanged<String?>? onFilter;
   final ValueChanged<FlowZoom>? onZoom;
+  final ValueChanged<FlowView>? onView;
+
+  /// What the view switch calls each view.
+  static String viewLabel(FlowView v) => switch (v) {
+    FlowView.timeline => 'Timeline',
+    FlowView.flowchart => 'Flowchart',
+    FlowView.orgChart => 'Org chart',
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -68,8 +77,18 @@ class FlowHeader extends StatelessWidget {
               child: Row(children: chips),
             ),
           ),
-          for (final z in FlowZoom.values)
+          for (final v in FlowView.values)
             _ZoomButton(
+              key: ValueKey('flow-view-${v.value}'),
+              label: viewLabel(v),
+              selected: data.view == v,
+              palette: palette,
+              onTap: onView == null ? null : () => onView!(v),
+            ),
+          if (data.view == FlowView.timeline) ...[
+            VerticalDivider(width: 9, indent: 8, endIndent: 8, color: palette.grid),
+            for (final z in FlowZoom.values)
+              _ZoomButton(
               key: ValueKey('flow-zoom-${z.value}'),
               label: switch (z) {
                 FlowZoom.day => 'Day',
@@ -81,6 +100,7 @@ class FlowHeader extends StatelessWidget {
               palette: palette,
               onTap: onZoom == null ? null : () => onZoom!(z),
             ),
+          ],
           const SizedBox(width: 4),
         ],
       ),

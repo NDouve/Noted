@@ -96,7 +96,12 @@ void main() {
     expect(codec.snapshotText(loaded), builtRecord.snapshotText);
     expect(loaded.itemsById['launch']!.pos, (320, 80));
 
-    // Each view's computed layout (the timeline; the others come later).
+    // Each view's computed layout.
+    final fa = layoutFlowchart(built), fb = layoutFlowchart(loaded);
+    expect(fb.nodes, fa.nodes);
+    expect(fb.bounds, fa.bounds);
+    expect([for (final e in fb.edges) e.points], [for (final e in fa.edges) e.points]);
+    expect(fb.nodes['launch']!.topLeft.dx, 320);
     final today = parseFlowDate('2026-12-06')!;
     for (final zoom in FlowZoom.values) {
       final a = layoutTimeline(built, zoom: zoom, today: today);

@@ -10,7 +10,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'flow_clock.dart';
 import 'flow_codec.dart';
-import 'flow_commands.dart';
+import 'flow_commands.dart' show flowCommands, newFlowBoxSize;
 import 'flow_export.dart';
 import 'flow_view.dart';
 
@@ -42,6 +42,26 @@ final class FlowModule extends BoxModule<FlowData> {
   @override
   BoxCodec<FlowData> get codec => const FlowCodec();
 
+  /// A `.noted-flow.json` file: above the file module (1), so dropping,
+  /// pasting or importing one makes a flow box.
+  @override
+  int fileAffinity(IncomingFile file) => isFlowFileName(file.name) ? 2 : 0;
+
+  /// A flow from a `.noted-flow.json` file, its data read as saved data is,
+  /// ids kept and nothing cut. A newer `v`, invalid data or a file over a
+  /// limit is refused with a notice (null). Nothing is stored.
+  @override
+  Future<(FlowData, Size)?> createFromFile(IncomingFile file, AttachmentStore store) async {
+    if (!isFlowFileName(file.name)) return null;
+    switch (decodeFlowFile(file.bytes)) {
+      case FlowFileOk(:final data):
+        return (data, newFlowBoxSize);
+      case FlowFileRefused(:final reason):
+        store.notify('"${file.name}" $reason.');
+        return null;
+    }
+  }
+
   @override
   List<Command> commands(CommandHost host) => flowCommands(this, host);
 
@@ -54,10 +74,11 @@ final class FlowModule extends BoxModule<FlowData> {
       FlowBoxView(module: this, box: box, editable: false);
 
   @override
-  List<ExportFormat> exportFormats(FlowData data) => const [ExportFormat.png, ExportFormat.text];
+  List<ExportFormat> exportFormats(FlowData data) =>
+      const [ExportFormat.png, flowCsvExportFormat, flowJsonExportFormat, ExportFormat.text];
 
-  /// PNG: the host's raster of the read view (light theme). Text: the
-  /// snapshot.
+  /// PNG: the host's raster of the read view (light theme). CSV: the lossy
+  /// table. JSON: the `.noted-flow.json` file. Text: the snapshot.
   @override
   Future<ExportedFile?> export(FlowData data, ExportFormat format, ExportContext context) =>
       exportFlow(data, format, context);
