@@ -177,8 +177,9 @@ void main() {
     await t.pumpAndSettle();
     final s = t.state<FlowBoxViewState>(find.byType(FlowBoxView));
     expect(s.scope, 'p1');
-    expect(box.data.view, FlowView.timeline);
-    expect(box.commits, hasLength(1), reason: 'the view switch, as any view switch');
+    expect(s.layout.rows, isNotEmpty, reason: 'the Timeline is shown');
+    expect(box.data.view, FlowView.roadmap, reason: 'the drill-down view is memory only (0243)');
+    expect(box.commits, isEmpty, reason: 'a drill-down saves nothing (0243)');
     for (final k in FlowKind.values) {
       expect(box.data.records(k), before.records(k));
     }
@@ -189,7 +190,8 @@ void main() {
     await t.tap(find.byKey(const ValueKey('flow-scope-clear')));
     await t.pump();
     expect(s.scope, isNull);
-    expect(s.layout.rows.map((r) => r.item?.id).nonNulls, contains('s3'));
+    expect(find.byType(RoadmapView), findsOneWidget, reason: 'back to the saved view');
+    expect(box.commits, isEmpty);
   });
 
   testWidgets('removing the drilled phase clears the drill-down', (t) async {
