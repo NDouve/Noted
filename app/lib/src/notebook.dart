@@ -11775,6 +11775,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (readOnly) return AiLinkCode.locked;
       return null;
     }
+    // An older build's code the box's settings already hold, not yet marked
+    // moved here (a crash between the migration's commit and the mark): the
+    // record governs it as well, so a tombstone or a lower Writer permission
+    // that synced in refuses it. The entry can only restrict further.
+    if (findDocCode(page, code.id, (b) => _aiSettingsOn(page, b)).any((h) => h.box.id == req.box && h.bound)) {
+      final doc = _aiDocRefusal(page, code, req.box, req.mode);
+      if (doc != null) return doc;
+    }
     // The Writer permission may have changed while this waited.
     final permission = aiAccess?.store.writerPermission(req.box) ?? AiWriterPermission.append;
     if (!permission.allows(req.mode)) return AiLinkCode.notPermitted;

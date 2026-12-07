@@ -532,16 +532,16 @@ class AiLinkAuthority {
   Future<({AiCode? code, AiCode? known, AiLinkCode? error, DocCodeHit? hit})> _verify(String text) async {
     final legacy = _verifyLegacy(text);
     final moved = legacy.code != null && isMovedToDocument(legacy.code!);
-    final unmoved = !moved && legacy.error != AiLinkCode.badCode;
-    final id = parseAiToken(text)?.id;
-    // An entry not yet marked moved is still governed by the box's settings
-    // when they already hold its code (a crash between the migration's commit
-    // and the mark): the entry can only add restrictions.
-    final hit = id == null ? null : await host.aiFindCode(id);
-    if (hit == null) {
-      if (unmoved) return (code: legacy.code, known: legacy.known, error: legacy.error, hit: null);
-      return (code: null, known: null, error: AiLinkCode.badCode, hit: null);
+    // An older build's code, unless its box has moved it into its settings. One
+    // the box's settings already hold but not yet marked moved (a crash between
+    // the migration's commit and the mark) is held to the record where the page
+    // is read ([Notebook._aiGate]).
+    if (!moved && legacy.error != AiLinkCode.badCode) {
+      return (code: legacy.code, known: legacy.known, error: legacy.error, hit: null);
     }
+    final id = parseAiToken(text)?.id;
+    final hit = id == null ? null : await host.aiFindCode(id);
+    if (hit == null) return (code: null, known: null, error: AiLinkCode.badCode, hit: null);
     final AiLocalRow? row;
     try {
       final doc = service.store.read();

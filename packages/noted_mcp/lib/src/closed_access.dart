@@ -213,8 +213,12 @@ final class ClosedAccess {
     // commit and the move mark): then the record governs it, the entry adding
     // only its local fields and what it was granted under ([_docDenied]).
     final unmoved = !(legacy.code != null && isMovedToDocument(legacy.code!)) && legacy.failure != AiCodeFailure.badCode;
+    final legacyCode = legacy.code ?? view.code(parsed.id);
+    if (unmoved && (legacyCode == null || legacyCode.target.kind != AiCodeTargetKind.box)) {
+      return _legacyChecked(legacy, view, parsed.id, op, writer);
+    }
     final lib = library ?? await NotedLibrary.load(dataDir);
-    final hit = _docHit(lib, parsed.id);
+    final hit = unmoved ? _docHitOfLegacy(lib, legacyCode!) : _docHit(lib, parsed.id);
     if (hit == null) return unmoved ? _legacyChecked(legacy, view, parsed.id, op, writer) : no(_error(AiLinkCode.badCode));
     // A code revoked here before it was migrated stays refused.
     if (view.code(parsed.id)?.isRevoked == true) return no(_error(AiLinkCode.badCode));
@@ -263,6 +267,24 @@ final class ClosedAccess {
   Object? _settingsOf(BoxRecord box) {
     final json = _aiBoxJson(box);
     return json == null ? null : settingsOfData(json);
+  }
+
+  // Where the box settings hold the older build's code [legacy]: looked for on
+  // the page of the box it targets only, and only when that page allows the AI
+  // box type, so a box the page disallows (or any other page's) is never
+  // decoded for a code the box record doesn't hold. Null if there is none.
+  DocCodeHit? _docHitOfLegacy(NotedLibrary library, AiCode legacy) {
+    if (legacy.target.kind != AiCodeTargetKind.box) return null;
+    final boxId = legacy.target.id;
+    final found = _pageOfBox(library, boxId, legacy.target.page);
+    final page = found.page;
+    if (found.ambiguous || page == null) return null;
+    final chain = _chain(library, page);
+    if (!effectiveBoxTypeAllowed(aiBoxTypeId, chain.metas, binder: page.location.binder).allowed) return null;
+    for (final h in findDocCode(page.page, legacy.id, _settingsOf)) {
+      if (h.box.id == boxId && h.bound) return h;
+    }
+    return null;
   }
 
   // Where the code [id] grants: the AI box record, on a saved page, whose
