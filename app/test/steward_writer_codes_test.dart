@@ -58,6 +58,7 @@ void main() {
       bindersFile: File('${data.path}/binders.json'),
       aiAccess: service,
       aiTimings: timings,
+      recoveryDirectory: Directory('${root.path}/recovery'),
     );
     asked.clear();
     gates.clear();
@@ -685,7 +686,7 @@ void main() {
   group('request_writer_code: what changes while the user is asked', () {
     // [change] runs while the question is open: the box goes from one eligible
     // state to another.
-    Future<void> changed(String why, Future<void> Function(String box, String earlier) change, {bool earlierLives = true}) async {
+    Future<void> changed(String why, Future<void> Function(String box, String earlier) change, {bool earlierLives = true, Future<void> Function(String box, Set<String> revoked)? after}) async {
       await boot();
       final code = await connected();
       final box = await makeAi(code);
@@ -709,6 +710,7 @@ void main() {
         expect(live, isNotEmpty);
         expect(await write(earlier, box, AiLinkMode.append), isA<AiLinkWritten>());
       }
+      await after?.call(box, now.revoked);
     }
 
     test('text typed in the box', () async {
@@ -733,9 +735,15 @@ void main() {
     });
 
     test('a Writer issued', () async {
+      late String second;
       await changed('a Writer issued', (box, _) async {
-        await service.connect(box, role: AiCodeRole.writer, label: 'second writer');
-      }, earlierLives: false);
+        second = await service.connect(box, role: AiCodeRole.writer, label: 'second writer');
+      }, earlierLives: false, after: (box, revoked) async {
+        expect(revoked, isNot(contains(parseAiToken(second)!.id)), reason: 'the second Writer is not retired');
+        decide = (_) async => true; // the write's own approval question
+        final w = await write(second, box, AiLinkMode.append);
+        expect(w, isA<AiLinkWritten>(), reason: 'and still writes: ${w is AiLinkError ? '${w.code} ${w.message}' : ''}');
+      });
     });
 
     test('a Writer an older build issued (in the store)', () async {
@@ -781,6 +789,84 @@ void main() {
       final s = (await settingsOf(p1, box)).access!;
       expect(s.codes, hasLength(1), reason: 'no new code entry');
       expect(s.revoked, isEmpty);
+    });
+
+
+    test('a page that can not be saved or rolled back (read-only): the code is returned as not saved, it is approved, the old Writer is retired', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
+      await nb.flush();
+      final pageFile = '$binderPath/$p1.canvas';
+      nb.stewardJobQueuedHook = (op) async {
+        if (op != 'request_writer_code') return;
+        // A replacement the app can not read: its save is blocked and the page goes read-only.
+        File(pageFile).writeAsStringSync('{ not json');
+      };
+      final entry = codesOf(await ask(code, one(p1, box, permission: 'full'))).single;
+      expect(entry['code'], isA<String>(), reason: 'the code is not dropped: $entry');
+      expect(entry['saved'], isFalse);
+      expect(entry['message'], stewardCodeUnsavedText);
+      expect(entry.containsKey('refused'), isFalse);
+      final id = parseAiToken(entry['code']! as String)!.id;
+      expect(service.store.read().localRow(id)!.isApproved, isTrue, reason: 'approved on this machine');
+      final held = BoxSettings.read(nb.current!.boxSettingsOf(box))!.access!;
+      expect(held.codes.map((c) => c.id), contains(id), reason: 'the change stays on screen and in recovery');
+      expect(held.revoked, contains(parseAiToken(earlier)!.id), reason: 'what the user allowed: the old Writer is retired');
+    });
+
+    test('a panel change during the failed save is kept; only the request\'s changes are taken back', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
+      await nb.flush();
+      final earlierId = parseAiToken(earlier)!.id;
+      nb.stewardJobQueuedHook = (op) async {
+        if (op != 'request_writer_code') return;
+        for (final g in gates) {
+          g.beforeReplaceOnce = () async {
+            // The panel: the Writer permission goes to Edit while the save is on its way.
+            final c = nb.current!;
+            c.commitBoxSettings(box, boxSettingsSetAccess(c.boxSettingsOf(box), 'writerPermission', 'edit'));
+            throw const FileSystemException('disk full');
+          };
+          g.failReplace = null;
+        }
+      };
+      final entry = codesOf(await ask(code, one(p1, box, permission: 'full', closed: true))).single;
+      expect(entry['refused'], 'save_failed');
+      final a = BoxSettings.read(nb.current!.boxSettingsOf(box))!.access!;
+      expect(a.codes.map((c) => c.id), [earlierId], reason: 'the request\'s entry is gone');
+      expect(a.revoked, isEmpty, reason: 'and its tombstones');
+      expect(a.writerPermission, AiWriterPermission.edit, reason: 'the panel\'s change stays');
+      expect(a.closedWritesSwitch, isFalse, reason: 'closed writes back as it was');
+    });
+
+    test('recovery replayed after the rollback leaves the old Writer live and no new code', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
+      await nb.flush();
+      nb.stewardJobQueuedHook = (op) async {
+        if (op != 'request_writer_code') return;
+        for (final g in gates) {
+          g.failReplace = const FileSystemException('disk full');
+        }
+      };
+      expect(codesOf(await ask(code, one(p1, box))).single['refused'], 'save_failed');
+      for (final g in gates) {
+        g.failReplace = null;
+      }
+      await nb.recoverNowForTest();
+      await nb.retrySave();
+      await nb.flush();
+      final s = (await settingsOf(p1, box)).access!;
+      expect(s.codes, hasLength(1), reason: 'no new code entry on disk');
+      expect(s.revoked, isEmpty);
+      expect(await write(earlier, box, AiLinkMode.append), isA<AiLinkWritten>());
     });
 
     test('in a batch only the changed box is refused', () async {

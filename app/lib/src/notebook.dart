@@ -4,7 +4,7 @@
 
 import 'dart:async';
 import 'dart:collection' show MapBase;
-import 'dart:convert' show jsonEncode, utf8;
+import 'dart:convert' show jsonDecode, jsonEncode, utf8;
 import 'dart:io';
 import 'dart:math' show Random;
 
@@ -12130,7 +12130,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         await flush();
         for (final e in failures.entries) {
           if ((_saveFailures[e.key] ?? 0) != e.value) {
-            if (writerCode != null) await _undoIssuedWriterCode(writerCode);
+            if (writerCode != null && response is AiLinkStewardDone && !await _undoIssuedWriterCode(writerCode)) {
+              // The change can't be taken back: it stays on screen and in recovery, so the
+              // code is kept and approved, and the answer says it is not saved yet.
+              _approveIssuedWriterCode(writerCode);
+              writerCode.keptInRecovery = true;
+              return AiLinkStewardDone({
+                ...response.result,
+                'saved': false,
+                'message': stewardCodeUnsavedText,
+              });
+            }
             return AiLinkResponse.error(AiLinkCode.saveFailed, "Noted kept the change on screen but couldn't save it.");
           }
         }
@@ -12560,6 +12570,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final data = live.codec.withBoxSettings(live.data, s);
       if (data == null) return AiLinkError(AiLinkCode.notWritable);
       plan.settingsBefore = live.settings;
+      plan.retired = retire;
       plan.issuedId = token.id;
       plan.legacyRetired = writers.legacy;
       plan.savedUnder = AiGrantedUnder.of(BoxSettings.read(s)?.access);
@@ -12595,24 +12606,82 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return AiLinkStewardDone({'page': ask.page, 'box': ask.box, 'code': token.token});
   }
 
-  // A save of the open page failed after the settings commit: the box's
-  // settings go back to what they were, outside undo, so the page model, the
-  // next autosave and recovery hold the old grant, not the new code and its
-  // tombstones. Left alone if the box has changed since.
-  Future<void> _undoIssuedWriterCode(AiWriterCodePlan plan) async {
+  // A save of the open page failed after the settings commit. This request's
+  // own changes (its code entry, the tombstones it added, the Writer settings it
+  // set) are taken back from the settings the box holds now, outside undo, so
+  // the page model, the next autosave and recovery hold the old grant and not a
+  // replacement nobody holds; a change made meanwhile (the panel) stays. False
+  // when that can't be applied (the page is read-only or not open, or the box
+  // is being edited): the change stays as it is, kept in recovery.
+  Future<bool> _undoIssuedWriterCode(AiWriterCodePlan plan) async {
     final c = _current;
-    final before = plan.settingsBefore;
-    final committed = plan.settingsCommitted;
-    if (c == null || c.page.id != plan.ask.page || before == null || committed == null) return;
+    final id = plan.issuedId;
+    if (c == null || c.page.id != plan.ask.page || c.readOnly || c.editingId == plan.ask.box || id == null) return false;
     final now = c.boxSettingsOf(plan.ask.box);
-    if (_canonJson(now) != _canonJson(committed)) return;
-    c.commitBoxSettings(plan.ask.box, before);
+    if (now == null) return false;
+    final back = _withoutIssuedCode(now, plan, id);
+    if (back == null) return false;
+    if (c.commitBoxSettings(plan.ask.box, back) == null) return false;
     plan.issuedId = null;
     try {
       await flush();
     } on Object {
       // Still unsaved: the page model and recovery hold the old settings.
     }
+    return true;
+  }
+
+  // [settings] without what [plan]'s request added: the entry [id], the
+  // tombstones that were not there before, and the Writer permission and closed
+  // writes switch when they still hold what the request set. Null if [settings]
+  // can't be read as an object.
+  Object? _withoutIssuedCode(Object? settings, AiWriterCodePlan plan, String id) {
+    if (settings is! Map) return null;
+    final out = (jsonDecode(jsonEncode(settings)) as Map).cast<String, Object?>();
+    final before = plan.settingsBefore is Map ? (plan.settingsBefore! as Map) : const {};
+    final beforeAccess = before['access'] is Map ? before['access']! as Map : const {};
+    final committed = plan.settingsCommitted is Map ? (plan.settingsCommitted! as Map) : const {};
+    final committedAccess = committed['access'] is Map ? committed['access']! as Map : const {};
+    final accessRaw = out['access'];
+    if (accessRaw is! Map) return out;
+    final access = accessRaw.cast<String, Object?>();
+    final beforeRevoked = {for (final r in beforeAccess['revoked'] is List ? beforeAccess['revoked']! as List : const []) '$r'};
+    if (access['codes'] is List) {
+      final codes = [
+        for (final e in access['codes']! as List)
+          if (!(e is Map && e['id'] == id)) e,
+      ];
+      if (codes.isEmpty && !beforeAccess.containsKey('codes')) {
+        access.remove('codes');
+      } else {
+        access['codes'] = codes;
+      }
+    }
+    if (access['revoked'] is List) {
+      final revoked = [
+        for (final e in access['revoked']! as List)
+          if (!(plan.retired.contains('$e') && !beforeRevoked.contains('$e'))) e,
+      ];
+      if (revoked.isEmpty && !beforeAccess.containsKey('revoked')) {
+        access.remove('revoked');
+      } else {
+        access['revoked'] = revoked;
+      }
+    }
+    for (final key in const ['writerPermission', 'closedWrites']) {
+      if (access[key] != committedAccess[key]) continue; // changed since: kept
+      if (beforeAccess.containsKey(key)) {
+        access[key] = beforeAccess[key];
+      } else {
+        access.remove(key);
+      }
+    }
+    if (access.isEmpty && !before.containsKey('access')) {
+      out.remove('access');
+    } else {
+      out['access'] = access;
+    }
+    return out;
   }
 
   // Once the page holding a new Writer code is saved: an older build's Writers

@@ -219,6 +219,13 @@ class AiWriterCodePlan {
   /// a save that fails puts the old ones back.
   Object? settingsBefore;
   Object? settingsCommitted;
+
+  /// The Writer ids the commit tombstoned (the box's and an older build's).
+  List<String> retired = const [];
+
+  /// The page could not be saved and the commit could not be taken back: the
+  /// change is kept in recovery, the code is returned as not saved yet.
+  bool keptInRecovery = false;
   List<String> legacyRetired = const [];
   AiGrantedUnder? savedUnder;
 }
@@ -877,7 +884,11 @@ class AiLinkAuthority {
         }
         final id = p.issuedId;
         if (r is AiLinkStewardDone && id != null && r.result['code'] is String) {
-          out.add({...entry, 'code': r.result['code']});
+          out.add({
+            ...entry,
+            'code': r.result['code'],
+            if (p.keptInRecovery) ...{'saved': false, 'message': stewardCodeUnsavedText},
+          });
           _logIssued(req, stewardCode, p, id);
         } else {
           final e = r is AiLinkError ? r : AiLinkError(AiLinkCode.saveFailed);
@@ -1665,3 +1676,8 @@ class AiLinkAuthority {
     }
   }
 }
+
+/// The message beside a Writer code the app could not save yet.
+const String stewardCodeUnsavedText =
+    "The page couldn't be saved yet. The change is kept in recovery and the code works once it is saved; "
+    'the previous Writer code of this box is already retired.';
