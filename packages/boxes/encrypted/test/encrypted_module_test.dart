@@ -735,9 +735,11 @@ void main() {
     });
 
     group('the link dialog of an unlocked box (R-1)', () {
+      late CanvasController canvas;
+
       Future<void> openDialog(WidgetTester t) async {
         final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('secret words'));
-        await pump(t, pageOf([encryptedRecord('e', data)]));
+        canvas = await pump(t, pageOf([encryptedRecord('e', data)]));
         await unlock(t, passphrase: _p1);
         final editor = await edit(t);
         await selectSecret(t, editor);
@@ -776,10 +778,11 @@ void main() {
 
       testWidgets('closes when the box goes away (page switch)', (t) async {
         await openDialog(t);
-        await t.pumpWidget(const SizedBox());
+        // Only the box goes (the app and its navigator stay), as on a page switch.
+        canvas.delete(canvas.page.nodes.single.id);
         await t.pumpAndSettle();
-        expect(k('link-address'), findsNothing);
-        expect(find.byType(AlertDialog), findsNothing);
+        expect(k('enc-locked'), findsNothing);
+        expectGone(t);
       });
 
       testWidgets('copy and cut in it go through the secure copy', (t) async {
@@ -835,9 +838,11 @@ void main() {
         }),
       );
 
+      late CanvasController canvas;
+
       Future<void> openUnlocked(WidgetTester t) async {
         final (data, _) = await sealedData(passphrase: _p1, inner: equations());
-        await pump(t, pageOf([encryptedRecord('e', data)]));
+        canvas = await pump(t, pageOf([encryptedRecord('e', data)]));
         await unlock(t, passphrase: _p1);
       }
 
@@ -875,10 +880,13 @@ void main() {
 
       testWidgets('closes when the box goes away (page switch)', (t) async {
         await openBlock(t);
-        await t.pumpWidget(const SizedBox());
+        // Only the box goes (the app and its navigator stay), as on a page switch.
+        canvas.delete(canvas.page.nodes.single.id);
         await t.pumpAndSettle();
         expect(k('math-source'), findsNothing);
         expect(find.byType(AlertDialog), findsNothing);
+        expect(find.byType(EditableText), findsNothing);
+        expect(find.textContaining('SECRET', findRichText: true), findsNothing);
       });
 
       testWidgets('an inline equation (tap) closes on lockAll', (t) async {
