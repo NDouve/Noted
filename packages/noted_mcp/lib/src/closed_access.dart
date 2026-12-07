@@ -1451,6 +1451,7 @@ final class ClosedAccess {
       case 'move_box':
       case 'create_flow_box':
       case 'edit_flow_box':
+      case 'create_ai_box':
         final page = reachable(str('page_id'));
         if (page == null) return notReachable;
         return _boxPlan(library, c, op, page, args, newId: newId, device: device, at: at);
@@ -1525,7 +1526,7 @@ final class ClosedAccess {
       final v = args[k];
       return v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null);
     }
-    if (op == 'create_box' || op == 'create_flow_box' || op == 'move_box') {
+    if (op == 'create_box' || op == 'create_flow_box' || op == 'create_ai_box' || op == 'move_box') {
       final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
       if (bad != null) return AiLinkError(AiLinkCode.badRequest, bad);
     }
@@ -1569,6 +1570,44 @@ final class ClosedAccess {
             bounds: _newBoxBounds(parsed, x: dbl('x'), y: dbl('y'), width: dbl('width') ?? 720, height: dbl('height') ?? 420),
             data: RawJson.encode(made.data.toJson()),
             snapshotText: flowSnapshot(made.data),
+            rev: _newRev(),
+            device: device,
+            at: at,
+          );
+          final out = spliceAppendNode(text, record);
+          return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+        },
+      );
+    }
+    if (op == 'create_ai_box') {
+      // An AI box starts empty; a steward never writes its content.
+      if (args['content'] != null || args['ops'] != null || args['view'] != null) {
+        return AiLinkError(AiLinkCode.badRequest, stewardAiStartsEmptyText);
+      }
+      if (!effectiveBoxTypeAllowed(aiBoxTypeId, chain.metas, binder: page.location.binder).allowed) {
+        return _error(AiLinkCode.notWritable);
+      }
+      final id = newId ?? _newRev();
+      return _StewardPlan(
+        path: page.path!,
+        newId: id,
+        result: {'page': page.id, 'box': id},
+        build: (bytes) {
+          final text = _text(bytes);
+          final parsed = text == null ? null : _parse(text);
+          if (text == null || parsed == null || parsed.id != page.id) return _error(AiLinkCode.noBox);
+          // The header just read, not the library's: a restriction written since.
+          if (!effectiveBoxTypeAllowed(aiBoxTypeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
+            return _error(AiLinkCode.notWritable);
+          }
+          final data = stewardNewAiData(c.code.id);
+          final record = BoxRecord.create(
+            id: id,
+            typeId: aiBoxTypeId,
+            dataVersion: stewardNewAiDataVersion,
+            bounds: _newBoxBounds(parsed, x: dbl('x'), y: dbl('y'), width: dbl('width') ?? 360, height: dbl('height') ?? 160),
+            data: RawJson.encode(data),
+            snapshotText: '',
             rev: _newRev(),
             device: device,
             at: at,
@@ -1883,11 +1922,14 @@ final class ClosedAccess {
           for (final n in p.page.nodes) {
             // The types a steward writes (stewardWritableTypes), at the
             // versions it writes; their settings are the data's `settings`.
-            if (n is! BoxRecord || !isStewardWritable(n.typeId, n.dataVersion)) continue;
+            // An AI box is listed only when this code owns it (a steward never
+            // writes it; the id is what request_writer_code needs).
+            final isAi = n is BoxRecord && n.typeId == aiBoxTypeId && n.dataVersion == aiWriteVersion;
+            if (n is! BoxRecord || !(isStewardWritable(n.typeId, n.dataVersion) || isAi)) continue;
             final json = _boxJson(n, n.typeId, n.dataVersion);
             final s = json == null ? null : BoxSettings.read(settingsOfData(json));
-            if (s == null) continue;
-            final type = n.typeId == flowTypeId ? 'flow' : 'note';
+            if (s == null || (isAi && s.ownerCode != c.code.id)) continue;
+            final type = n.typeId == flowTypeId ? 'flow' : (isAi ? 'ai' : 'note');
             final level = s.stewardLevel(c.code.id);
             if (level == StewardLevel.read) continue;
             final confirmed = stewardLevelsFor(settingsOfData(json!),c.code.id, c.approval.confirmedLevel(p.id, n.id)).confirmed;

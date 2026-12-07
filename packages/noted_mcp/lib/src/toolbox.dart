@@ -18,6 +18,13 @@ import 'tools.dart';
 /// gave no answer. Nothing was changed.
 const String notedBusyText = "Noted is running but didn't answer; try again.";
 
+/// What the steward is told for request_writer_code while Noted is closed.
+const String stewardCodesNeedRunningText =
+    'This needs Noted running: codes are issued by the app. Open Noted and try again.';
+
+/// What the steward is told when the app doesn't know request_writer_code.
+const String stewardCodesOlderText = "Noted is older and can't issue codes at a steward's request. Update Noted.";
+
 /// A new random session id: 32 random bytes in base64url, without padding.
 /// Each server process makes one at start; the app asks the user to allow a
 /// code from a session it hasn't seen.
@@ -48,6 +55,7 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     AiLinkCode.badCode =>
       'The code is not valid: it may be mistyped, or the user may have revoked it. Ask the user for the code again.',
     AiLinkCode.expired => 'The code has expired. Ask the user for a new one.',
+    AiLinkCode.notApproved when e.message == stewardCodesRefusedText => stewardCodesRefusedText,
     AiLinkCode.notApproved =>
       e.message == approveInNotedFirst ? approveInNotedFirst : "The user hasn't allowed this connection in Noted.",
     AiLinkCode.notPermitted => AiLinkCode.notPermitted.defaultMessage,
@@ -353,12 +361,24 @@ final class NotedToolbox {
     // A flow box's create and edit go as their own link ops, so an older app
     // refuses them instead of making or writing a note box.
     if (op == 'create_box' && args['type'] == 'flow') op = 'create_flow_box';
+    // An AI box starts empty and is never written by a steward; its create is
+    // its own op too.
+    if (op == 'create_box' && args['type'] == 'ai') {
+      if (args['content'] != null || args['ops'] != null || args['view'] != null) {
+        return linkErrorOutput(AiLinkError(AiLinkCode.badRequest, stewardAiStartsEmptyText));
+      }
+      op = 'create_ai_box';
+    }
     if (op == 'edit_box' && args.containsKey('ops')) op = 'edit_flow_box';
     if (op == 'create_box' && args['type'] != null && args['type'] != 'note') {
-      return _error('type must be "note" or "flow".');
+      return _error('type must be "note", "flow" or "ai".');
     }
     final request = AiLinkSteward(code: c, session: session, app: app, stewardOp: op, args: args);
     final running = await _runningClass();
+    // Codes are issued by the app, after the user allows it there: with Noted
+    // closed nothing is read, logged or written, and the closed path is never
+    // asked (invariant 4: this server mints no codes).
+    if (running == null && op == 'request_writer_code') return _error(stewardCodesNeedRunningText);
     AiLinkResponse response;
     var viaApp = running != null;
     if (running != null) {
@@ -377,7 +397,11 @@ final class NotedToolbox {
       // Only the answer to an op the app doesn't know means it is older.
       AiLinkError(code: AiLinkCode.badRequest) when viaApp && (response.message == aiLinkStewardOpUnknownText || response.message == response.code.defaultMessage) =>
         _error(
-          op.endsWith('_flow_box')
+          op == 'request_writer_code'
+              ? stewardCodesOlderText
+              : op == 'create_ai_box'
+              ? 'Noted is older than its AI server and can\'t create AI boxes at a steward\'s request. Update Noted.'
+              : op.endsWith('_flow_box')
               ? 'Noted is older than its AI server and can\'t take flow box writes. Update Noted.'
               : 'Noted is older than its AI server and has no steward tools. Update Noted.',
         ),
