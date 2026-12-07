@@ -8,6 +8,7 @@ import 'package:noted_canvas/noted_canvas.dart'
 import 'package:noted_core/noted_core.dart';
 
 import 'ai_box_access.dart';
+import 'ai_code_rows.dart';
 import 'ai_focus_ring.dart';
 
 /// Box header → connections: the box's codes (approved or not), the Writer
@@ -27,23 +28,6 @@ Future<void> showAiConnectionsDialog(
 /// The most activity entries listed (newest first).
 const int aiActivityShown = 100;
 
-String _two(int n) => n.toString().padLeft(2, '0');
-
-String _date(DateTime t) {
-  final d = t.toLocal();
-  return '${d.year}-${_two(d.month)}-${_two(d.day)}';
-}
-
-String _dateTime(DateTime t) {
-  final d = t.toLocal();
-  return '${_date(t)} ${_two(d.hour)}:${_two(d.minute)}';
-}
-
-String _sentence(String s) {
-  final t = s.replaceAll('_', ' ');
-  return t.isEmpty ? t : '${t[0].toUpperCase()}${t.substring(1)}';
-}
-
 /// The name of a Writer permission choice and its one-line explanation.
 (String, String) aiPermissionText(AiWriterPermission p) => switch (p) {
   AiWriterPermission.append => (
@@ -58,23 +42,6 @@ String _sentence(String s) {
     'Full',
     'Also replace the whole box and delete its text.',
   ),
-};
-
-/// The wording of a code's approval.
-String aiApprovalLabel(AiCode c) =>
-    c.approved == null ? 'Not approved yet' : 'Approved ${_date(c.approved!)}';
-
-/// The wording of a revoked code.
-String aiRevokedLabel(AiCode c) =>
-    // A code in the box's settings records no time with its tombstone.
-    c.revoked == null || isDocumentCode(c) ? 'Revoked' : 'Revoked ${_date(c.revoked!)}';
-
-/// The wording of a code's role.
-String aiRoleLabel(AiCode c) => switch (c.role) {
-  AiCodeRole.writer => 'Writer',
-  AiCodeRole.reader => 'Reader',
-  AiCodeRole.organize => 'Steward',
-  null => 'Unknown role',
 };
 
 class AiConnectionsDialog extends StatefulWidget {
@@ -199,7 +166,17 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
             style: muted,
           )
         else
-          for (final c in codes) _codeRow(context, c, now),
+          for (final c in codes)
+            Padding(
+              padding: EdgeInsets.only(bottom: m.space3),
+              child: AiCodeRow(
+                code: c,
+                now: now,
+                keyPrefix: 'ai',
+                boxCode: true,
+                onRevoke: () => _revoke(context, c),
+              ),
+            ),
         SizedBox(height: m.space2),
         _permission(context),
         SizedBox(height: m.space2),
@@ -244,7 +221,8 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
         if (activity.isEmpty)
           Text('Nothing yet.', key: const ValueKey('ai-no-activity'), style: muted)
         else
-          for (var i = 0; i < activity.length; i++) _activityRow(context, i, activity[i]),
+          for (var i = 0; i < activity.length; i++)
+            AiActivityRow(index: i, entry: activity[i], keyPrefix: 'ai'),
       ],
     );
   }
@@ -295,115 +273,6 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
             ),
           ),
       ],
-    );
-  }
-
-  Widget _codeRow(BuildContext context, AiCode c, DateTime now) {
-    final m = NotedMetrics.of(context);
-    final scheme = Theme.of(context).colorScheme;
-    final text = Theme.of(context).textTheme;
-    final revoked = c.isRevoked;
-    // The box's record is a copy of the one the code was issued in: the code
-    // grants nothing here (0237).
-    final copied = c.extra[aiCodeCopiedKey] == true;
-    final expired = !revoked && c.isExpired(now);
-    final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
-    final facts = [
-      aiRoleLabel(c),
-      'Created ${_date(c.created)}',
-      c.lastUsed == null ? 'Never used' : 'Last used ${_dateTime(c.lastUsed!)}',
-      if (c.expires != null && !expired && !revoked) 'Expires ${_date(c.expires!)}',
-    ].join(' · ');
-    return Padding(
-      padding: EdgeInsets.only(bottom: m.space3),
-      child: Column(
-        key: ValueKey('ai-code-${c.id}'),
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.key_rounded, size: m.icon, color: scheme.onSurfaceVariant),
-              SizedBox(width: m.space2),
-              Expanded(
-                child: Text(
-                  c.label.isEmpty ? 'Unnamed connection' : c.label,
-                  overflow: TextOverflow.ellipsis,
-                  style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
-                ),
-              ),
-              if (expired)
-                Padding(
-                  padding: EdgeInsets.only(right: m.space2),
-                  child: Text('Expired', key: ValueKey('ai-expired-${c.id}'), style: muted),
-                ),
-              if (!revoked)
-                IconButton(
-                  key: ValueKey('ai-revoke-${c.id}'),
-                  tooltip: 'Revoke',
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(Icons.block_rounded, size: m.icon, color: scheme.onSurfaceVariant),
-                  onPressed: () => _revoke(context, c),
-                ),
-            ],
-          ),
-          Padding(
-            padding: EdgeInsets.only(left: m.icon + m.space2),
-            child: Text(facts, key: ValueKey('ai-facts-${c.id}'), style: muted),
-          ),
-          if (revoked)
-            Padding(
-              padding: EdgeInsets.only(left: m.icon + m.space2),
-              child: Text(aiRevokedLabel(c), key: ValueKey('ai-revoked-${c.id}'), style: muted),
-            )
-          else if (copied)
-            Padding(
-              padding: EdgeInsets.only(left: m.icon + m.space2),
-              child: Text('Copied, not active', key: ValueKey('ai-copied-${c.id}'), style: muted),
-            )
-          else if (!expired)
-            Padding(
-              padding: EdgeInsets.only(left: m.icon + m.space2),
-              child: Text(
-                aiApprovalLabel(c),
-                key: ValueKey('ai-approval-${c.id}'),
-                style: muted,
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _activityRow(BuildContext context, int index, AiActivityEntry e) {
-    final scheme = Theme.of(context).colorScheme;
-    final text = Theme.of(context).textTheme;
-    final style = text.bodySmall;
-    final what = [
-      _sentence(e.op),
-      if (e.app.isNotEmpty) e.app,
-      if (e.label.isNotEmpty) e.label,
-      if (e.extra['closed'] == true) 'while Noted was closed',
-      if (e.extra['revoked'] == true) 'code revoked',
-    ].join(' · ');
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(
-        key: ValueKey('ai-activity-$index'),
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            _dateTime(e.time),
-            style: style?.copyWith(color: scheme.onSurfaceVariant),
-          ),
-          const SizedBox(width: 8),
-          Expanded(child: Text(what, style: style)),
-          const SizedBox(width: 8),
-          Text(
-            e.ok ? 'OK' : _sentence(e.result),
-            style: style?.copyWith(color: scheme.onSurfaceVariant),
-          ),
-        ],
-      ),
     );
   }
 }

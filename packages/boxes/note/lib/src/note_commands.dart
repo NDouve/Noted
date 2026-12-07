@@ -322,10 +322,24 @@ bool _blockIs(EditorState e, String type, {int? level}) {
 }
 
 /// Turns the selected blocks that hold text into [type] blocks (with heading
-/// [level]), keeping their text, as appflowy's own toolbar does.
+/// [level]), keeping their text, as appflowy's own toolbar does. A block that
+/// keeps its type (a heading given another level, a to-do or numbered item
+/// already in the selection) keeps all its attributes: its AI mark, ticked
+/// state and start number; only the heading level changes. Its text is
+/// unchanged and the mark's fingerprint covers the type, so a new type ends
+/// the mark.
 Future<void> _setBlock(EditorState e, String type, {int? level}) =>
     e.formatNode(e.selection, (node) {
       if (node.delta == null) return node;
+      if (node.type == type) {
+        return node.copyWith(
+          attributes: {
+            ...node.attributes,
+            blockComponentDelta: node.delta!.toJson(),
+            HeadingBlockKeys.level: ?level,
+          },
+        );
+      }
       return node.copyWith(
         type: type,
         attributes: {

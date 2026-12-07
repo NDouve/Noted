@@ -1105,6 +1105,33 @@ void main() {
       expect((blocks.single['data']! as Map).containsKey('noted_ai'), isFalse);
     });
 
+    testWidgets('changing an AI heading level keeps its mark, so replace_ai replaces it', (t) async {
+      final heading = markAiWritten({
+        'type': 'heading',
+        'data': {
+          'level': 1,
+          'delta': [
+            {'insert': 'ai one'},
+          ],
+        },
+      });
+      final (c, key) = await pump(t, pageOf([aiRecord('a', [heading], owner: ownerId)]));
+      await edit(t);
+      expect(await key.currentState!.commands.invoke(NoteCommands.heading2), isTrue);
+      await t.pump(const Duration(milliseconds: 50));
+      await t.pump(const Duration(milliseconds: 50));
+      final blocks = storedBlocks(c, 'a');
+      expect((blocks.single['data']! as Map)['level'], 2);
+      expect(isAiWritten(blocks.single), isTrue);
+
+      final out = applyAiWrite(
+        storedOf(c, 'a'),
+        AiWrite(connectionId: ownerId, content: 'fresh', mode: AiWriteMode.replaceAiText),
+      );
+      final kids = ((out['document']! as Map)['children']! as List).cast<Map<String, Object?>>();
+      expect(kids.map(aiBlockText), ['fresh']);
+    });
+
     testWidgets('a rebuild between two edits keeps the same editor', (t) async {
       final (c, _) = await pump(
         t,

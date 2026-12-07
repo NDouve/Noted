@@ -343,7 +343,7 @@ class HeldAiWrite {
       _ => 'its page was deleted or moved',
     };
     final what = canAdd ? 'Add it to the page, or delete it.' : 'Delete it.';
-    return 'Held because $because. $what';
+    return 'AI write to "$title". Held because $because. $what';
   }
 }
 
@@ -11623,6 +11623,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return service == null ? null : _mergeService(service);
   }
 
+  // True when the open page [pageId] holds what the file does not: [_base] is the
+  // page last read or written, so a screen that differs from it is not on disk.
+  bool _screenAheadOfFile(String pageId) {
+    final c = _current;
+    if (c == null || c.page.id != pageId) return false;
+    final b = _base;
+    return b == null || (!identical(b, c.page) && _baseWritten(b) != writePage(c.page));
+  }
+
   @override
   Future<NotedPage?> aiSavedPage(String pageId) async {
     final loc = _loc[pageId];
@@ -11631,9 +11640,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // What the file holds now: let the pending save land, then read it.
       final failures = _saveFailures[pageId] ?? 0;
       await flush();
-      // A save that failed, or edits still waiting, mean the file is an older
-      // page than the screen: a proposal built from it would be stale.
-      if ((_saveFailures[pageId] ?? 0) != failures || (_current?.page.id == pageId && _pendingSave != null)) return null;
+      // A save that failed (in this call, or earlier: the screen is then ahead of
+      // the file) or edits still waiting mean the file is an older page than the
+      // screen: a proposal built from it would be stale.
+      if ((_saveFailures[pageId] ?? 0) != failures || (_current?.page.id == pageId && _pendingSave != null) || _screenAheadOfFile(pageId)) return null;
       return await _afterSaves(() => _loadPage(_storeOf(loc), pageId));
     } on Object {
       return null;
