@@ -532,6 +532,9 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
 
   void _startEdit(FlowCell cell) {
     if (!widget.editable) return;
+    // Another cell is being edited: its draft is saved first (Escape is the
+    // only way to drop a draft).
+    if (_editing != null && _editing != cell) _editDone(commit: true, move: 0);
     final item = _data.itemsById[cell.itemId];
     if (item == null) return;
     if (cell.column == FlowColumn.status) {
