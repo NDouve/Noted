@@ -408,15 +408,6 @@ class BlobStore {
     return true;
   }
 
-  /// Deletes the blob named [sha], if it is there.
-  Future<void> remove(String sha) async {
-    try {
-      await fileFor(sha).delete();
-    } on FileSystemException {
-      // Already gone, or swept later.
-    }
-  }
-
   /// The names of the files in the folder, except partial copies
   /// (`<sha>.part-<n>`): a set to give [sweep] when nothing complete may go.
   Future<Set<String>> completeNames() async {
