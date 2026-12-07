@@ -31,7 +31,7 @@ Map<String, Object?> content(FlowData d) {
 
 void main() {
   final base = flow(
-    groups: [group('g', 'Build')],
+    groups: [lane('g', 'Build')],
     items: [
       item('a', more: {'start': '2026-12-01', 'end': '2026-12-05', 'owner': 'Sam'}),
       item('b', order: 'n'),

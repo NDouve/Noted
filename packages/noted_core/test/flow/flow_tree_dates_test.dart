@@ -24,7 +24,7 @@ void main() {
 
     test('lanes by the root\'s group, children under their parent; a missing parent or group is absent', () {
       final d = flow(
-        groups: [group('g', 'Build'), group('h', 'Empty', order: 'n')],
+        groups: [lane('g', 'Build'), lane('h', 'Empty', order: 'n')],
         items: [
           item('a', order: 'a', more: {'group': 'g'}),
           item('b', order: 'b', more: {'parent': 'a', 'group': 'h'}),

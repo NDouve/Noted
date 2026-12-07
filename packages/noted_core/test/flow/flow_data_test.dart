@@ -81,7 +81,7 @@ void main() {
       expect(d.links.single.shownKind, FlowLinkKind.depends);
       final json = d.toJson();
       expect(json['view'], 'kanban');
-      expect(((json['items']! as List).single as Map)['status'], 'mystery');
+      expect(((json['items']! as List).single as Map<String, Object?>)['status'], 'mystery');
       expect(flowSnapshot(d), contains('[mystery]'));
       expect(flowSnapshot(d), contains('(odd)'));
     });
@@ -132,7 +132,7 @@ void main() {
 
     test('for each content field, two values give two different snapshots', () {
       final base = flow(
-        groups: [group('g', 'Build'), group('h', 'Test', order: 'n')],
+        groups: [lane('g', 'Build'), lane('h', 'Test', order: 'n')],
         items: [
           item('a', more: {'owner': 'Sam', 'start': '2026-12-01', 'end': '2026-12-05', 'progress': 10, 'group': 'g', 'notes': 'N'}),
           item('b'),
@@ -166,7 +166,7 @@ void main() {
         'status done': base.withRecords(FlowKind.status, [
           for (final s in base.statuses) s.id == 'doing' ? s.withFields({'done': true}) : s,
         ]),
-        'lane name': base.withRecords(FlowKind.group, [group('g', 'Ship'), base.groupsById['h']!]),
+        'lane name': base.withRecords(FlowKind.group, [lane('g', 'Ship'), base.groupsById['h']!]),
         'top unknown key': base.withTop({'x-top': 1}),
       };
       for (final e in variants.entries) {
@@ -179,7 +179,7 @@ void main() {
 
     test('items appear through the tree, by lane, with notes and unknown keys indented', () {
       final d = flow(
-        groups: [group('g', 'Build')],
+        groups: [lane('g', 'Build')],
         items: [
           item('a', title: 'Design review', status: 'doing', more: {
             'owner': 'Sam',

@@ -13,7 +13,7 @@ FlowItem item(String id, {String? title, String status = 'todo', String order = 
 FlowLink link(String id, String from, String to, {String kind = 'depends', Map<String, Object?> more = const {}}) =>
     FlowLink({'id': id, 'from': from, 'to': to, 'kind': kind, ...more});
 
-FlowGroup group(String id, String name, {String order = 'm'}) => FlowGroup({'id': id, 'name': name, 'order': order});
+FlowGroup lane(String id, String name, {String order = 'm'}) => FlowGroup({'id': id, 'name': name, 'order': order});
 
 /// A flow with the default statuses and [items], [links] and [groups].
 FlowData flow({

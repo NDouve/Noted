@@ -17,7 +17,7 @@ String refused(FlowData d, List<FlowOp> ops) {
 
 void main() {
   final base = flow(
-    groups: [group('g', 'Build')],
+    groups: [lane('g', 'Build')],
     items: [
       item('a', order: 'a'),
       item('b', order: 'b', more: {'parent': 'a'}),
