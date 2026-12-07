@@ -459,6 +459,46 @@ void main() {
       expect(block().attributes.containsKey(aiWrittenKey), isFalse);
     });
 
+    // A paragraph, then [second]: the list command acts on the whole selection
+    // because the block at its start is not yet of that type.
+    Future<EditorState> twoBlocks(WidgetTester t, Node second) async {
+      await pump(t);
+      final editor = await focusNote(t);
+      await editor.apply(
+        editor.transaction
+          ..deleteNode(editor.document.root.children.first)
+          ..insertNode([0], paragraphNode(text: 'one'))
+          ..insertNode([1], second),
+      );
+      editor.selection = Selection(
+        start: Position(path: [0]),
+        end: Position(path: [1], offset: 1),
+      );
+      await frames(t);
+      return editor;
+    }
+
+    testWidgets('making a paragraph and a ticked to-do a to-do list keeps the tick', (t) async {
+      final editor = await twoBlocks(t, todoListNode(checked: true, text: 'two'));
+      await run(t, NoteCommands.checkList);
+      final blocks = editor.document.root.children.toList();
+      expect(blocks[0].type, 'todo_list');
+      expect(blocks[0].attributes[TodoListBlockKeys.checked], false);
+      expect(blocks[1].type, 'todo_list');
+      expect(blocks[1].attributes[TodoListBlockKeys.checked], true);
+    });
+
+    testWidgets('making a paragraph and a numbered list with a start number a numbered list keeps the number', (
+      t,
+    ) async {
+      final editor = await twoBlocks(t, numberedListNode(number: 5, delta: Delta()..insert('two')));
+      await run(t, NoteCommands.numberedList);
+      final blocks = editor.document.root.children.toList();
+      expect(blocks[0].type, 'numbered_list');
+      expect(blocks[1].type, 'numbered_list');
+      expect(blocks[1].attributes[NumberedListBlockKeys.number], 5);
+    });
+
     testWidgets('indent and outdent nest a list item under the one above', (t) async {
       await pump(t);
       final editor = await focusNote(t);
