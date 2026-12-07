@@ -518,6 +518,35 @@ void main() {
       });
     }
 
+  test('a box with non-finite or non-positive bounds is refused as a bad request, the file untouched', () async {
+    install();
+    organizeN11();
+    approve(levels: organized);
+    final file = File(pagePath(Ids.binderPriv));
+    final before = file.readAsStringSync();
+    final bad = <Map<String, Object?>>[
+      {'width': 'NaN'},
+      {'width': 'Infinity'},
+      {'height': double.infinity},
+      {'width': -5},
+      {'height': 0},
+      {'x': 'NaN'},
+      {'y': double.negativeInfinity},
+    ];
+    for (final extra in bad) {
+      for (final (op, args) in [
+        ('create_box', <String, Object?>{'content': 'x'}),
+        ('create_flow_box', <String, Object?>{'ops': <Object?>[]}),
+        ('move_box', <String, Object?>{'box_id': 'n11', 'x': 10, 'y': 10}),
+      ]) {
+        final out = await call(op, {'page_id': Ids.binderPriv, ...args, ...extra});
+        expect(out.isError, isTrue, reason: '$op $extra: ${out.text}');
+        expect(out.text, contains('finite'), reason: '$op $extra');
+        expect(file.readAsStringSync(), before, reason: '$op $extra');
+      }
+    }
+    });
+
     test('create_flow_box: the page header disallows flow boxes mid-write (R-6)', () async {
       await raceWrite(
         'create_flow_box',

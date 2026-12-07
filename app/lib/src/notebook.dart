@@ -12213,6 +12213,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final code = hit.code.id;
     final now = DateTime.now().millisecondsSinceEpoch;
     final pageId = str('page_id')!;
+    if (op == 'create_flow_box') {
+      final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
+      if (bad != null) return AiLinkResponse.error(AiLinkCode.badRequest, bad);
+    }
     final rawOps = args['ops'];
     if (rawOps is! List) return AiLinkResponse.error(AiLinkCode.badRequest, 'A flow box is written with ops, a list.');
     if (args.containsKey('content')) return AiLinkResponse.error(AiLinkCode.badRequest, 'A flow box takes ops, not content.');
@@ -12415,6 +12419,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       case 'edit_box':
       case 'move_box':
         final pageId = str('page_id')!;
+        if (op != 'edit_box') {
+          final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
+          if (bad != null) return AiLinkResponse.error(AiLinkCode.badRequest, bad);
+        }
         final noteCodec = modules.codecs.codecFor('noted.note');
         if (noteCodec == null) return AiLinkResponse.error(AiLinkCode.notWritable);
         Object? refused;

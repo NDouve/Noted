@@ -1525,6 +1525,10 @@ final class ClosedAccess {
       final v = args[k];
       return v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null);
     }
+    if (op == 'create_box' || op == 'create_flow_box' || op == 'move_box') {
+      final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
+      if (bad != null) return AiLinkError(AiLinkCode.badRequest, bad);
+    }
     final chain = _chain(library, page);
     final rawOps = args['ops'];
     final ops = rawOps is List ? List<Object?>.of(rawOps) : null;
