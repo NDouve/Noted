@@ -91,6 +91,7 @@ void main() {
     await pump(t);
     await tapAt(t, onChart(t, row(t, 's3').badge.center));
     await t.pumpAndSettle();
+    expect(t.getSize(find.byKey(const ValueKey('flow-status-item-done')).last).height, NotedMetrics.of(t.element(find.byType(RoadmapView))).row, reason: 'a Menu item is one row high');
     await t.tap(find.byKey(const ValueKey('flow-status-item-done')).last);
     await t.pumpAndSettle();
     expect(itemOf('s3').status, 'done');
@@ -114,6 +115,16 @@ void main() {
     expect(state(t).layout.byPhase['p2']!.rows.map((r) => r.item.id), ['s3', added.id]);
     expect(find.byKey(const ValueKey('flow-roadmap-editor')), findsOneWidget);
     expect(t.widget<TextField>(find.byKey(const ValueKey('flow-roadmap-editor'))).controller!.text, isEmpty);
+  });
+
+  testWidgets('+ Add step focuses its editor at once, so typing lands without a click', (t) async {
+    await pump(t);
+    await tapAt(t, onChart(t, state(t).layout.byPhase['p2']!.addRow.center));
+    final field = t.widget<EditableText>(find.descendant(of: find.byKey(const ValueKey('flow-roadmap-editor')), matching: find.byType(EditableText)));
+    expect(field.focusNode.hasPrimaryFocus, isTrue);
+    t.testTextInput.enterText('Typed');
+    await t.pump();
+    expect(t.widget<TextField>(find.byKey(const ValueKey('flow-roadmap-editor'))).controller!.text, 'Typed');
   });
 
   testWidgets('a drag across columns is one move', (t) async {
@@ -192,6 +203,23 @@ void main() {
     expect(s.scope, isNull);
     expect(find.byType(RoadmapView), findsOneWidget, reason: 'back to the saved view');
     expect(box.commits, isEmpty);
+  });
+
+  testWidgets('the drill-down chip: short, counts are the subtree\'s, and a tap on the visible × clears it', (t) async {
+    await pump(t, whole: true);
+    final s = t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+    s.drill('p1', FlowView.timeline);
+    await t.pump();
+    expect(find.text('Phase: Core'), findsOneWidget);
+    expect(find.text('5 of 8 items:'), findsOneWidget, reason: 'the summary counts what the view shows');
+    expect(find.byTooltip('Clear filter'), findsOneWidget);
+    final size = t.getSize(find.byKey(const ValueKey('flow-scope-clear')));
+    expect(size.width, greaterThanOrEqualTo(36));
+    expect(size.height, greaterThanOrEqualTo(36));
+    await t.tapAt(t.getCenter(find.byIcon(Icons.close)));
+    await t.pump();
+    expect(s.scope, isNull);
+    expect(find.text('8 items:'), findsOneWidget);
   });
 
   testWidgets('removing the drilled phase clears the drill-down', (t) async {

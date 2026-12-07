@@ -66,6 +66,9 @@ String flowCellEditText(FlowItem item, FlowColumn c) => switch (c) {
   FlowColumn.progress => item.progress == null ? '' : '${item.progress}',
 };
 
+/// The key of the list's cell editor (the one text field it opens).
+const ValueKey<String> flowCellEditorKey = ValueKey('flow-cell-editor');
+
 /// The cell with keyboard focus or being edited.
 @immutable
 final class FlowCell {
@@ -245,14 +248,18 @@ class FlowList extends StatelessWidget {
           }
           return KeyEventResult.ignored;
         },
-        child: TextField(
-          key: const ValueKey('flow-cell-editor'),
-          controller: editor,
-          autofocus: true,
-          style: text,
-          decoration: const InputDecoration(isDense: true, border: InputBorder.none, contentPadding: EdgeInsets.symmetric(vertical: 6)),
-          onSubmitted: (_) => onEditDone?.call(commit: true, move: 0),
-          onTapOutside: (_) => onEditDone?.call(commit: true, move: 0),
+        // A child's title keeps its indent while it is edited.
+        child: Padding(
+          padding: EdgeInsets.only(left: c == FlowColumn.title ? row.depth * 12.0 : 0),
+          child: TextField(
+            key: flowCellEditorKey,
+            controller: editor,
+            autofocus: true,
+            style: text,
+            decoration: const InputDecoration(isDense: true, border: InputBorder.none, contentPadding: EdgeInsets.symmetric(vertical: 6)),
+            onSubmitted: (_) => onEditDone?.call(commit: true, move: 0),
+            onTapOutside: (_) => onEditDone?.call(commit: true, move: 0),
+          ),
         ),
       );
     } else if (c == FlowColumn.status) {

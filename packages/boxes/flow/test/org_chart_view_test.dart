@@ -79,6 +79,14 @@ void main() {
 
   FlowItem itemOf(String id) => box.data.itemsById[id]!;
 
+  testWidgets('the zoom control sits above the chart, never over a card', (t) async {
+    await pump(t);
+    final zoom = t.getRect(find.byKey(const ValueKey('flow-org-fit')));
+    final chart = t.getRect(find.byKey(const ValueKey('flow-org-chart')));
+    expect(zoom.bottom, lessThanOrEqualTo(chart.top));
+    expect(t.getRect(find.byKey(const ValueKey('flow-org-zoom-in'))).right, lessThanOrEqualTo(chart.right));
+  });
+
   testWidgets('dropping a card on another re-parents it, in one commit', (t) async {
     await pump(t);
     await drag(t, cardCentre(t, 'c'), cardCentre(t, 'a'));

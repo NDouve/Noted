@@ -37,6 +37,26 @@ void main() {
     expect(l.addPhase.left, greaterThan(l.columns.last.rect.right));
   });
 
+  test('a column header says the status once: no separate Done label under "2 of 2 done · Done"', () {
+    final d = FlowData(
+      statuses: FlowData.defaultStatuses(),
+      items: [
+        FlowItem(const {'id': 'p', 'title': 'P', 'status': 'done', 'order': 'a'}),
+        FlowItem(const {'id': 'x', 'title': 'X', 'status': 'done', 'parent': 'p', 'order': 'a'}),
+        FlowItem(const {'id': 'q', 'title': 'Q', 'status': 'doing', 'order': 'b'}),
+        FlowItem(const {'id': 'y', 'title': 'Y', 'status': 'done', 'parent': 'q', 'order': 'a'}),
+      ],
+    );
+    final cols = layoutRoadmap(d).columns;
+    final done = roadmapHeaderText(d, cols[0].phase);
+    expect(done.line, '1 of 1 done · Done');
+    expect(done.state, isNull);
+    // A phase whose state the line doesn't say still gets its label.
+    final other = roadmapHeaderText(d, cols[1].phase);
+    expect(other.line, '1 of 1 done · In progress');
+    expect(other.state, 'Done');
+  });
+
   test('rows are indented by depth, grandchildren shown with a chevron on their parent', () {
     final l = layoutRoadmap(roadmapFlow());
     final rows = l.columns[0].rows;

@@ -350,21 +350,12 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       position: RelativeRect.fromLTRB(global.dx, global.dy, global.dx, global.dy),
       items: [
         for (final (i, s) in _data.statuses.indexed)
-          PopupMenuItem<String>(
+          NotedMenuItem<String>(
             key: ValueKey('flow-status-item-${s.id}'),
             value: s.id,
-            child: Row(
-              children: [
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: BoxDecoration(color: palette.statusColor(_data, s), shape: BoxShape.circle),
-                ),
-                const SizedBox(width: 8),
-                Expanded(child: Text(s.label)),
-                if (i < 9) Text('${_modifierLabel()}+${i + 1}', style: TextStyle(fontSize: 11, color: palette.mutedText)),
-              ],
-            ),
+            label: s.label,
+            leading: FlowStatusDot(palette.statusColor(_data, s)),
+            shortcut: i < 9 ? '${_modifierLabel()}+${i + 1}' : null,
           ),
       ],
     );
@@ -628,7 +619,8 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
     // only moved to another cell's editor.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _editing == null) return;
-      if (FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null) return;
+      final next = FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<TextField>();
+      if (next?.key == flowCellEditorKey) return;
       _editDone(commit: true, move: 0, refocus: false);
     });
   }
@@ -636,18 +628,31 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
   @override
   void deactivate() {
     // Removed with a draft open (a page switch): save it before the box goes.
+    // The commit waits for the end of the frame: a box moved under a
+    // GlobalKey (a window resize) is deactivated and reactivated within one
+    // build, and keeps its editor. What the commit needs is read now.
     final cell = _editing;
     if (cell != null) {
-      _editing = null;
-      try {
-        final op = cellEditOp(_data, cell, _editor.text);
-        if (op != null) {
-          final r = commitFlowOps(context, widget.box, _data, [op]);
-          if (r is FlowOpsApplied) _data = r.data;
+      final text = _editor.text;
+      final data = _data;
+      final box = widget.box;
+      final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) return; // reactivated
+        try {
+          final op = cellEditOp(data, cell, text);
+          if (op == null) return;
+          final r = applyFlowOps(data, [op]);
+          if (r is! FlowOpsApplied) return;
+          if (canvas != null) {
+            canvas.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse));
+          } else {
+            box.commit(r.data);
+          }
+        } on FlowOpError {
+          // A value the column can't take is dropped with the view.
         }
-      } on FlowOpError {
-        // A value the column can't take is dropped with the view.
-      }
+      });
     }
     super.deactivate();
   }
@@ -975,7 +980,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       position: RelativeRect.fromLTRB(g.dx, g.dy, g.dx, g.dy),
       items: [
         for (final (shape, label) in const [('box', 'Box'), ('decision', 'Decision'), ('terminal', 'Start or end'), ('note', 'Note')])
-          PopupMenuItem<String>(key: ValueKey('flow-shape-$shape'), value: shape, child: Text(label)),
+          NotedMenuItem<String>(key: ValueKey('flow-shape-$shape'), value: shape, label: label),
       ],
     );
     if (picked == null || !mounted) return;
@@ -1263,7 +1268,11 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
             Widget body = Column(
               children: [
                 FlowHeader(
-                  data: _drillView == null ? _data : _data.withTop({'view': _drillView!.value}),
+                  // While drilled, the counts are the subtree's: what the view shows.
+                  data: _drillView == null
+                      ? (scope == null ? _data : _shown)
+                      : (scope == null ? _data : _shown).withTop({'view': _drillView!.value}),
+                  total: scope == null || only == null ? null : _data.items.length,
                   palette: palette,
                   filter: _filter,
                   onFilter: editable ? (f) => setState(() => _filter = f) : null,

@@ -294,6 +294,87 @@ void main() {
       expect(box.commits.length, before + 1);
     });
 
+    testWidgets('is committed once when focus moves to an unrelated text field', (t) async {
+      t.view.physicalSize = const Size(1000, 600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      box = FakeFlowBox(sampleFlow());
+      module = FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 6, 12)), weekStart: DateTime.monday);
+      final other = FocusNode();
+      addTearDown(other.dispose);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                TextField(focusNode: other),
+                SizedBox(
+                  width: 900,
+                  height: 400,
+                  child: FlowBoxView(module: module, box: box, editable: true),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await dbl(t, 'a');
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'Designed');
+      final before = box.commits.length;
+      other.requestFocus();
+      await t.pump();
+      await t.pump();
+      expect(itemOf('a').title, 'Designed');
+      expect(box.commits.length, before + 1);
+      expect(find.byKey(const ValueKey('flow-cell-editor')), findsNothing);
+      expect(other.hasFocus, isTrue, reason: 'focus is left where it went');
+    });
+
+    testWidgets('survives the box being reparented, and is still committed once on removal', (t) async {
+      t.view.physicalSize = const Size(1000, 600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      box = FakeFlowBox(sampleFlow());
+      module = FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 6, 12)), weekStart: DateTime.monday);
+      final key = GlobalKey();
+      Widget tree({required bool padded}) {
+        final view = SizedBox(
+          width: 900,
+          height: 400,
+          child: FlowBoxView(key: key, module: module, box: box, editable: true),
+        );
+        return MaterialApp(
+          home: Scaffold(
+            body: Align(alignment: Alignment.topLeft, child: padded ? Padding(padding: const EdgeInsets.all(1), child: view) : view),
+          ),
+        );
+      }
+
+      await t.pumpWidget(tree(padded: false));
+      await dbl(t, 'a');
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'Designed');
+      final before = box.commits.length;
+      await t.pumpWidget(tree(padded: true));
+      await t.pump();
+      await t.pump();
+      expect(t.takeException(), isNull);
+      expect(find.byKey(const ValueKey('flow-cell-editor')), findsOneWidget, reason: 'the editor stays open');
+      expect(box.commits.length, before, reason: 'a reparent commits nothing');
+      expect(t.widget<TextField>(find.byKey(const ValueKey('flow-cell-editor'))).controller!.text, 'Designed');
+      await t.pumpWidget(const MaterialApp(home: SizedBox()));
+      await t.pump();
+      expect(itemOf('a').title, 'Designed');
+      expect(box.commits.length, before + 1, reason: 'a real removal commits once');
+    });
+
+    testWidgets('a child row keeps its title indent while its cell is edited', (t) async {
+      await pump(t);
+      final shown = t.getTopLeft(find.descendant(of: find.byKey(const ValueKey('flow-cell-c-title')), matching: find.byType(Text))).dx;
+      await dbl(t, 'c');
+      final editing = t.getTopLeft(find.descendant(of: find.byKey(const ValueKey('flow-cell-c-title')), matching: find.byType(EditableText))).dx;
+      expect(editing, closeTo(shown, 1.5), reason: "within the focused cell's 1 px border");
+    });
+
     testWidgets('Escape still cancels', (t) async {
       await pump(t);
       await dbl(t, 'a');
