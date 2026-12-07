@@ -4,6 +4,8 @@
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 
+import 'note_options.dart';
+
 /// The note box's editor state: appflowy's, with table layout kept out of
 /// the undo history.
 ///
@@ -38,9 +40,13 @@ import 'package:appflowy_editor/appflowy_editor.dart';
 /// had before the drag (remembered from the last committed state) and is
 /// recorded as a user edit: one undo step per resize.
 class NoteEditorState extends EditorState {
-  NoteEditorState({required super.document}) {
+  NoteEditorState({required super.document, this.options}) {
     _remember();
   }
+
+  /// The options of the note view this editor belongs to: the dialogs it
+  /// opens (equations) follow its copy handler and lock signal.
+  final NoteEditorOptions? options;
 
   /// The committed width of each table cell, by node id: what a column
   /// resize started from.

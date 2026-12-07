@@ -14,6 +14,8 @@ import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_encrypted/src/encrypted_module.dart' show encryptedBoxDebugState;
 import 'package:noted_box_encrypted/src/seal.dart';
 import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_note/src/math_blocks.dart' show MathView;
+import 'package:noted_box_note/src/math_input.dart' show blockMathShortcut;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -772,6 +774,14 @@ void main() {
         expect(k('enc-locked'), findsOneWidget);
       });
 
+      testWidgets('closes when the box goes away (page switch)', (t) async {
+        await openDialog(t);
+        await t.pumpWidget(const SizedBox());
+        await t.pumpAndSettle();
+        expect(k('link-address'), findsNothing);
+        expect(find.byType(AlertDialog), findsNothing);
+      });
+
       testWidgets('copy and cut in it go through the secure copy', (t) async {
         await openDialog(t);
         final controller = field(t).controller;
@@ -792,6 +802,128 @@ void main() {
         await ctrl(t, LogicalKeyboardKey.keyX);
         expect(controller.text, 'https://decrypted.example/addr');
         expect(access.copies, isEmpty);
+        expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
+      });
+    });
+
+    group('the equation dialog of an unlocked box (R-1)', () {
+      String equations() => bodyPlaintext(
+        'noted.note',
+        1,
+        jsonEncode({
+          'document': {
+            'type': 'page',
+            'children': [
+              {
+                'type': 'math_equation',
+                'data': {'formula': 'SECRETX'},
+              },
+              {
+                'type': 'paragraph',
+                'data': {
+                  'delta': [
+                    {'insert': 'a '},
+                    {
+                      'insert': NoteFormat.inlineMathChar,
+                      'attributes': {'formula': 'SECRETY'},
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+      );
+
+      Future<void> openUnlocked(WidgetTester t) async {
+        final (data, _) = await sealedData(passphrase: _p1, inner: equations());
+        await pump(t, pageOf([encryptedRecord('e', data)]));
+        await unlock(t, passphrase: _p1);
+      }
+
+      Future<void> openBlock(WidgetTester t) async {
+        await openUnlocked(t);
+        await t.tap(find.byType(MathView).first);
+        await frames(t, 6);
+        expect(k('math-source'), findsOneWidget);
+        expect(t.widget<TextField>(k('math-source')).controller!.text, 'SECRETX');
+      }
+
+      void expectGone(WidgetTester t) {
+        expect(k('math-source'), findsNothing);
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.byType(EditableText), findsNothing);
+        expect(find.textContaining('SECRET', findRichText: true), findsNothing);
+        expect(k('enc-locked'), findsOneWidget);
+      }
+
+      TextEditingController controller(WidgetTester t) => t.widget<TextField>(k('math-source')).controller!;
+
+      testWidgets('a block equation (tap) closes on lockAll', (t) async {
+        await openBlock(t);
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expectGone(t);
+      });
+
+      testWidgets('closes on the box\'s own Lock', (t) async {
+        await openBlock(t);
+        t.widget<IconButton>(k('enc-lock')).onPressed!();
+        await t.pumpAndSettle();
+        expectGone(t);
+      });
+
+      testWidgets('closes when the box goes away (page switch)', (t) async {
+        await openBlock(t);
+        await t.pumpWidget(const SizedBox());
+        await t.pumpAndSettle();
+        expect(k('math-source'), findsNothing);
+        expect(find.byType(AlertDialog), findsNothing);
+      });
+
+      testWidgets('an inline equation (tap) closes on lockAll', (t) async {
+        await openUnlocked(t);
+        await t.tap(find.byType(MathView).last);
+        await frames(t, 6);
+        expect(controller(t).text, 'SECRETY');
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expectGone(t);
+      });
+
+      testWidgets(r'a new block equation ("$$ ") closes on lockAll', (t) async {
+        final (data, _) = await sealedData(passphrase: _p1, inner: noteInner(r'$$'));
+        await pump(t, pageOf([encryptedRecord('e', data)]));
+        await unlock(t, passphrase: _p1);
+        final editor = await edit(t);
+        editor.selection = Selection.collapsed(Position(path: [0], offset: 2));
+        expect(await blockMathShortcut.execute(editor), isTrue);
+        await frames(t, 10);
+        expect(k('math-source'), findsOneWidget);
+        await t.enterText(k('math-source'), 'SECRETZ');
+        await t.pump();
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expectGone(t);
+      });
+
+      testWidgets('copy and cut in it go through the secure copy, never the clipboard', (t) async {
+        await openBlock(t);
+        controller(t).selection = const TextSelection(baseOffset: 0, extentOffset: 6);
+        await ctrl(t, LogicalKeyboardKey.keyC);
+        expect(access.copies, ['SECRET']);
+        await ctrl(t, LogicalKeyboardKey.keyX);
+        expect(access.copies, ['SECRET', 'SECRET']);
+        expect(controller(t).text, 'X');
+        expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
+      });
+
+      testWidgets('cut where the secure copy fails keeps the formula', (t) async {
+        await openBlock(t);
+        access.copySucceeds = false;
+        controller(t).selection = const TextSelection(baseOffset: 0, extentOffset: 6);
+        await ctrl(t, LogicalKeyboardKey.keyX);
+        expect(controller(t).text, 'SECRETX');
         expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
       });
     });

@@ -257,12 +257,13 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   Future<bool> secureCopy(String text) async {
     if (!canCopy) return false;
     try {
-      await clipboard.copy(text);
+      // False for a copy that wasn't made (no runner side), even while an
+      // older copy is still live.
+      final copied = await clipboard.copy(text);
+      return copied;
     } on Object {
       return false;
     }
-    // A copy that wasn't made (no runner side) leaves nothing live.
-    return clipboard.live;
   }
 
   @override
@@ -358,6 +359,8 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
         if (_mobile && _authenticating == 0) lockAllNow();
       case AppLifecycleState.resumed:
         _maybeEndCaptureExclusion();
+        // A clear that couldn't be checked in the background (R-2).
+        unawaited(clipboard.retryPending());
       case AppLifecycleState.detached:
         lockAllNow();
     }

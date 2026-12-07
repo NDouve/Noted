@@ -413,7 +413,7 @@ const String _zipStaging =
 const List<Site> writeSites = [
   (
     'app/lib/src/encrypted_access_service.dart',
-    'await clipboard.copy(text);',
+    'final copied = await clipboard.copy(text);',
     1,
     '$_outsideMark: not a file, the system clipboard (a secure copy from an encrypted box)',
   ),

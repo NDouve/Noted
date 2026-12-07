@@ -147,8 +147,14 @@ class MainActivity : FlutterFragmentActivity() {
                 val label = call.argument<String>("label")
                 val stamp = call.argument<Number>("stamp")?.toLong()
                 val description = clipboard.primaryClipDescription
+                if (description == null) {
+                    // No access (the app isn't focused) or nothing there: the
+                    // caller can't tell, and keeps the copy as its own.
+                    result.success(null)
+                    return
+                }
                 result.success(
-                    description != null && label != null && stamp != null &&
+                    label != null && stamp != null &&
                         description.label?.toString() == label && description.timestamp == stamp
                 )
             }

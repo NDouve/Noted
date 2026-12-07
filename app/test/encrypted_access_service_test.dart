@@ -4,6 +4,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,6 +40,7 @@ void main() {
     bool authResult = true,
     int? androidSdk = 33,
     Future<bool> Function(String reason)? auth,
+    SecureClipboard? clipboard,
   }) {
     final s = EncryptedAccessService(
       currentPageId: () => current,
@@ -56,7 +58,7 @@ void main() {
             return authResult;
           },
       setCaptureExcluded: (e) async => excluded.add(e),
-      clipboard: SecureClipboard(platform: clipboardPlatformOf(platform, web: web)),
+      clipboard: clipboard ?? SecureClipboard(platform: clipboardPlatformOf(platform, web: web)),
       platform: platform,
       web: web,
       androidSdk: androidSdk,
@@ -154,6 +156,33 @@ void main() {
       final phone = service(platform: TargetPlatform.iOS);
       phone.didChangeAppLifecycleState(AppLifecycleState.inactive);
       expect(locks, 1);
+    });
+
+    testWidgets('coming back to the front retries a clear left pending (R-2)', (t) async {
+      final clip = _CountingClipboard();
+      final s = service(clipboard: clip);
+      s.didChangeAppLifecycleState(AppLifecycleState.paused);
+      expect(clip.retries, 0);
+      s.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      expect(clip.retries, 1);
+    });
+
+    testWidgets('a copy not made (no runner side) while an older copy is live is not a successful copy', (t) async {
+      const channel = MethodChannel('noted/secure_clipboard');
+      var fail = false;
+      final m = t.binding.defaultBinaryMessenger;
+      m.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'copy' && fail) throw MissingPluginException();
+        return null;
+      });
+      addTearDown(() => m.setMockMethodCallHandler(channel, null));
+      final clip = SecureClipboard(platform: ClipboardPlatform.windows);
+      final s = service(platform: TargetPlatform.windows, clipboard: clip);
+      expect(await s.secureCopy('first'), isTrue);
+      fail = true;
+      expect(await s.secureCopy('second'), isFalse);
+      expect(clip.live, isTrue, reason: 'the first copy is still tracked');
+      clip.dispose();
     });
 
     testWidgets('a biometric prompt (inactive) locks nothing; paused still locks (N2)', (t) async {
@@ -260,4 +289,13 @@ void main() {
       s.dispose();
     });
   });
+}
+
+class _CountingClipboard extends SecureClipboard {
+  _CountingClipboard() : super(platform: ClipboardPlatform.android);
+
+  int retries = 0;
+
+  @override
+  Future<void> retryPending() async => retries++;
 }
