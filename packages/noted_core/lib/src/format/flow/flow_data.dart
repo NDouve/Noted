@@ -387,7 +387,7 @@ final class FlowData {
     if (json is! Map) throw const FormatException('not a flow');
     List<T> read<T extends FlowRecord>(FlowKind kind) {
       final raw = json[kind.key];
-      if (raw == null) return const [];
+      if (raw == null) return <T>[];
       if (raw is! List) throw FormatException('${kind.key} is not a list');
       final seen = <String>{};
       final out = <T>[];
