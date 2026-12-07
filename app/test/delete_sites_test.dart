@@ -179,6 +179,14 @@ const List<Site> deleteSites = [
     _call,
   ),
   (
+    'app/lib/src/notebook.dart',
+    // Delete… on a steward's delete request (B4): the canvas's own box
+    // delete, one undo step of the open page.
+    'c.delete(t.box!);',
+    1,
+    _call,
+  ),
+  (
     'packages/noted_sync/lib/src/journal.dart',
     'await part.delete();',
     1,
