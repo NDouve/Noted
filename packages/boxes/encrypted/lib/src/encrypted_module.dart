@@ -106,7 +106,7 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
     ),
     Command(
       id: EncryptedCommands.lockAll,
-      label: 'Lock encrypted boxes',
+      label: 'Lock all encrypted boxes',
       icon: Icons.lock_outline_rounded,
       whileEditing: true,
       whileReadOnly: true,
@@ -114,7 +114,7 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
     ),
     Command(
       id: EncryptedCommands.forget,
-      label: 'Forget remembered passphrases on this device',
+      label: 'Forget saved passphrases',
       icon: Icons.key_off_rounded,
       whileReadOnly: true,
       enabled: () => access.canRemember,
@@ -208,7 +208,7 @@ Future<void> insertEncryptedBox(EncryptedModule m, CommandHost host) async {
         final answer = await showPassphraseDialog(
           context,
           title: 'Add an encrypted box',
-          message: 'Enter the passphrase of $label.',
+          message: 'Enter the passphrase for “$label”.',
           canRemember: access.canRemember,
           error: error,
         );
@@ -235,7 +235,7 @@ Future<void> insertEncryptedBox(EncryptedModule m, CommandHost host) async {
         context,
         title: 'Set a passphrase',
         message:
-            'Encrypted boxes of $label use this passphrase. '
+            'Encrypted boxes in “$label” use this passphrase (at least 10 characters). '
             'A lost passphrase can’t be recovered.',
         note: found.skipped
             ? 'Some pages couldn’t be read. If they hold encrypted boxes, use the same passphrase.'
@@ -763,7 +763,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       final r = await showPassphraseDialog(
         context,
         title: 'Unlock',
-        message: 'Enter the passphrase of ${_access.scopeLabel(d.scope)}.',
+        message: 'Enter the passphrase for “${_access.scopeLabel(d.scope)}”.',
         canRemember: _access.canRemember,
         error: error,
       );

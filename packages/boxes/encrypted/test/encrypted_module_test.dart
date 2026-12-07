@@ -399,7 +399,7 @@ void main() {
       await pump(t, pageOf([encryptedRecord('e', data)]));
       expect(find.text('Passphrase of Work'), findsOneWidget);
       await unlock(t);
-      expect(find.text('Enter the passphrase of Work.'), findsOneWidget);
+      expect(find.text('Enter the passphrase for “Work”.'), findsOneWidget);
     });
 
     testWidgets('a rewrap changes only scope, kdf and wrap', (t) async {
@@ -883,6 +883,7 @@ void main() {
         // Only the box goes (the app and its navigator stay), as on a page switch.
         canvas.delete(canvas.page.nodes.single.id);
         await t.pumpAndSettle();
+        expect(k('enc-locked'), findsNothing);
         expect(k('math-source'), findsNothing);
         expect(find.byType(AlertDialog), findsNothing);
         expect(find.byType(EditableText), findsNothing);

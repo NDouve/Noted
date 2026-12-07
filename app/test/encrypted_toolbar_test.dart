@@ -18,7 +18,7 @@ import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 import 'support/settle_saves.dart';
 
-// "Lock encrypted boxes" and "Forget remembered passphrases on this device"
+// "Lock all encrypted boxes" and "Forget saved passphrases"
 // are reachable from the shipped toolbar, in both layouts, built from the real
 // modules (review R-6, decision 0009).
 void main() {
@@ -95,7 +95,7 @@ void main() {
     });
   }
 
-  testWidgets('Lock encrypted boxes tapped in the toolbar locks all', (t) async {
+  testWidgets('Lock all encrypted boxes tapped in the toolbar locks all', (t) async {
     await withApp(t, ToolbarStyle.contextual, (nb, access) async {
       var locks = 0;
       access.lockAll.addListener(() => locks++);
