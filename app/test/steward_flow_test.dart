@@ -334,6 +334,8 @@ void main() {
     final r = await tool(code, 'edit_flow_box', {'page_id': page, 'box_id': record.id, 'ops': move});
     expect(r.ok, isTrue, reason: '$r');
     expect(asked, hasLength(1), reason: 'the loosened level is asked about');
+    expect(asked.single, contains('restructure, move and resize'), reason: 'the question names the Organize scope (R-4)');
+    expect(asked.single, isNot(contains('may add to "')), reason: 'not the Write wording');
     expect(flowIn(nb, page, record.id).itemsById['s1']!.parent, 'p2');
     final back = [
       {

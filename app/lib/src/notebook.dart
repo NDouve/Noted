@@ -11979,7 +11979,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Map<String, Object?> args,
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
-    Future<bool> Function(String boxName)? confirmAutoCommit,
+    Future<bool> Function(String boxName, StewardLevel level)? confirmAutoCommit,
   }) async {
     if (!await aiWaitLoaded(const Duration(seconds: 30))) return AiLinkResponse.error(AiLinkCode.busy);
     String? str(String k) => args[k] is String ? args[k]! as String : null;
@@ -12034,7 +12034,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if ((op == 'edit_box' || op == 'edit_flow_box' || op == 'move_box') && confirmAutoCommit != null) {
       final b = await _unconfirmedLevel(pageArg!, str('box_id') ?? '', hit.code.id);
       if (b != null) {
-        if (!await confirmAutoCommit(b.name)) return AiLinkResponse.error(AiLinkCode.notApproved);
+        if (!await confirmAutoCommit(b.name, b.level)) return AiLinkResponse.error(AiLinkCode.notApproved);
         try {
           aiAccess?.store.confirmStewardLevel(hit.code.id, page: pageArg, box: str('box_id')!, level: b.level);
         } on Object {
@@ -12213,6 +12213,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final code = hit.code.id;
     final now = DateTime.now().millisecondsSinceEpoch;
     final pageId = str('page_id')!;
+    if (op == 'create_flow_box') {
+      final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
+      if (bad != null) return AiLinkResponse.error(AiLinkCode.badRequest, bad);
+    }
     final rawOps = args['ops'];
     if (rawOps is! List) return AiLinkResponse.error(AiLinkCode.badRequest, 'A flow box is written with ops, a list.');
     if (args.containsKey('content')) return AiLinkResponse.error(AiLinkCode.badRequest, 'A flow box takes ops, not content.');
@@ -12254,15 +12258,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
       }
 
+      // The page header as the write finds it, not the cached one: a restriction
+      // synced in since the check refuses (0111).
+      bool allowed(NotedPage p) => effectiveBoxTypeAllowed(flowTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed;
+
       final r = await _stewardEdit(
         pageId,
         authorize,
         open: (c) {
+          if (!allowed(c.page)) return AiLinkCode.notWritable;
           c.insertBox(record(c.page));
           return c.page.node(id) == null ? AiLinkCode.notWritable : null;
         },
-        closed: (p) => p.insertNode(record(p)),
+        closed: (p) => allowed(p) ? p.insertNode(record(p)) : refused = AiLinkCode.notWritable,
       );
+      if (refused is AiLinkCode) return AiLinkResponse.error(refused! as AiLinkCode);
       return r ?? AiLinkStewardDone({'page': pageId, 'box': id});
     }
     final boxId = str('box_id') ?? '';
@@ -12409,8 +12419,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       case 'edit_box':
       case 'move_box':
         final pageId = str('page_id')!;
+        if (op != 'edit_box') {
+          final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
+          if (bad != null) return AiLinkResponse.error(AiLinkCode.badRequest, bad);
+        }
         final noteCodec = modules.codecs.codecFor('noted.note');
         if (noteCodec == null) return AiLinkResponse.error(AiLinkCode.notWritable);
+        Object? refused;
         if (op == 'create_box') {
           final id = newId();
           BoxRecord record(NotedPage p) {
@@ -12435,19 +12450,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             );
           }
 
+          // The page header as the write finds it (0111), as for a flow box.
+          bool allowed(NotedPage p) =>
+              effectiveBoxTypeAllowed(noteCodec.typeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed;
+
           final r = await _stewardEdit(
             pageId,
             authorize,
             open: (c) {
+              if (!allowed(c.page)) return AiLinkCode.notWritable;
               c.insertBox(record(c.page));
               return c.page.node(id) == null ? AiLinkCode.notWritable : null;
             },
-            closed: (p) => p.insertNode(record(p)),
+            closed: (p) => allowed(p) ? p.insertNode(record(p)) : refused = AiLinkCode.notWritable,
           );
+          if (refused is AiLinkCode) return AiLinkResponse.error(refused! as AiLinkCode);
           return r ?? AiLinkStewardDone({'page': pageId, 'box': id});
         }
         final boxId = str('box_id') ?? '';
-        Object? refused;
         if (op == 'move_box') {
           final x = dbl('x'), y = dbl('y');
           if (x == null || y == null) return AiLinkResponse.error(AiLinkCode.badRequest, 'move_box needs x and y.');

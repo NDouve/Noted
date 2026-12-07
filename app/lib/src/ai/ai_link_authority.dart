@@ -25,12 +25,17 @@ class AiApprovalRequest {
     this.settingsChanged = false,
     this.stewardBinder,
     this.autoCommitName,
+    this.autoCommitLevel = StewardLevel.write,
   });
 
   /// For an auto-commit set on another computer (B8): the note box's first
-  /// line. The question reads: LABEL may add to "NAME", set on another
+  /// line. The question reads: LABEL may add to and update (Write; Organize:
+  /// add to, update, restructure, move and resize) "NAME", set on another
   /// computer. Allow here?
   final String? autoCommitName;
+
+  /// The level being confirmed; the question describes its scope.
+  final StewardLevel autoCommitLevel;
 
   /// For an Organize code: the title of the binder its steward would organize
   /// (0239). The question reads: An app that says it is "NAME" wants to
@@ -88,7 +93,8 @@ class AiApprovalRequest {
   String get message {
     final box = autoCommitName;
     if (box != null) {
-      final what = '$label may add to "$box", set on another computer.';
+      final scope = autoCommitLevel == StewardLevel.organize ? 'add to, update, restructure, move and resize' : 'add to and update';
+      final what = '$label may $scope "$box", set on another computer.';
       return closedApp ? '$what It asked while Noted was closed. Allow here?' : '$what Allow here?';
     }
     final binder = stewardBinder;
@@ -217,7 +223,7 @@ abstract interface class AiLinkHost {
     Map<String, Object?> args,
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
-    Future<bool> Function(String boxName)? confirmAutoCommit,
+    Future<bool> Function(String boxName, StewardLevel level)? confirmAutoCommit,
   });
 
   /// The boxes whose steward level for the Organize code [code] is above what
@@ -655,7 +661,7 @@ class AiLinkAuthority {
           }
           return null;
         },
-        confirmAutoCommit: (name) => _askAutoCommit(_appName(req), code, name, deadline),
+        confirmAutoCommit: (name, level) => _askAutoCommit(_appName(req), code, name, level, deadline),
       ),
     );
   }
@@ -700,7 +706,7 @@ class AiLinkAuthority {
 
   // Asks whether the steward of [code] may add to the note box named [name],
   // whose auto-commit was set on another computer (B8). True if allowed.
-  Future<bool> _askAutoCommit(String app, AiCode code, String name, DateTime deadline, {bool closedApp = false}) async {
+  Future<bool> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {bool closedApp = false}) async {
     if (!_canWait(code.id)) return false;
     _enter(code.id);
     try {
@@ -713,6 +719,7 @@ class AiLinkAuthority {
         deadline: deadline,
         target: code.target,
         autoCommitName: name,
+        autoCommitLevel: level,
       );
       return answer == _Answer.allowed;
     } finally {
@@ -777,7 +784,7 @@ class AiLinkAuthority {
         }
       }
       for (final b in await host.aiUnconfirmedAutoCommits(id)) {
-        if (await _askAutoCommit(app, code, b.name, DateTime.now().add(timings.deadline), closedApp: true)) {
+        if (await _askAutoCommit(app, code, b.name, b.level, DateTime.now().add(timings.deadline), closedApp: true)) {
           try {
             service.store.confirmStewardLevel(id, page: b.page, box: b.box, level: b.level);
           } on Object {
@@ -1155,6 +1162,7 @@ class AiLinkAuthority {
     bool settingsChanged = false,
     String? stewardBinder,
     String? autoCommitName,
+    StewardLevel autoCommitLevel = StewardLevel.write,
   }) async {
     final ask = approver;
     if (ask == null) return _Answer.none;
@@ -1201,6 +1209,7 @@ class AiLinkAuthority {
             settingsChanged: settingsChanged,
             stewardBinder: stewardBinder,
             autoCommitName: autoCommitName,
+            autoCommitLevel: autoCommitLevel,
           ),
         ),
         expired.future.then((_) => null),

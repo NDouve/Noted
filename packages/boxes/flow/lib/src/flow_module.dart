@@ -55,7 +55,8 @@ final class FlowModule extends BoxModule<FlowData> {
     if (!isFlowFileName(file.name)) return null;
     switch (decodeFlowFile(file.bytes)) {
       case FlowFileOk(:final data):
-        return (data, newFlowBoxSize);
+        // A file never gives a grant: whatever settings it carries are stripped.
+        return (flowDataForCopy(data), newFlowBoxSize);
       case FlowFileRefused(:final reason):
         store.notify('"${file.name}" $reason.');
         return null;

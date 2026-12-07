@@ -236,3 +236,15 @@ String? stewardMoveRefusal(Object? settings, String code, {required StewardLevel
   final levels = stewardLevelsFor(settings, code, confirmedHere);
   return stewardLevelRefusal(StewardLevel.organize, levels.stored, levels.confirmed, 'Moving this box');
 }
+
+/// What a bad box position or size is refused with.
+const String stewardBoundsText = 'x and y must be finite numbers, and width and height finite numbers above zero.';
+
+/// Why a steward's box bounds are refused, or null: a given [x] or [y] that
+/// isn't finite, or a given [width] or [height] that isn't finite and above
+/// zero. An absent value (null) is not checked.
+String? stewardBoundsError({double? x, double? y, double? width, double? height}) {
+  if ((x != null && !x.isFinite) || (y != null && !y.isFinite)) return stewardBoundsText;
+  if ((width != null && !(width.isFinite && width > 0)) || (height != null && !(height.isFinite && height > 0))) return stewardBoundsText;
+  return null;
+}

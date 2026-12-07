@@ -162,6 +162,62 @@ void main() {
     expect(file.readAsBytesSync(), before);
   });
 
+  for (final (op, args, type) in [
+    ('create_flow_box', <String, Object?>{'ops': <Object?>[]}, flowTypeId),
+    ('create_box', <String, Object?>{'content': 'x'}, 'noted.note'),
+  ]) {
+    test('$op on a closed page honours a box-type restriction in the file just read (R-6)', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final home = nb.currentId!;
+      final target = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      final file = File('$binderPath/$target.canvas');
+      // A header disallowing the type synced in; the notebook's metadata has
+      // not caught up.
+      final onDisk = readPage(file.readAsStringSync());
+      file.writeAsStringSync(writePage(onDisk.withMeta(onDisk.meta.withBoxType(type, false))));
+      final before = file.readAsBytesSync();
+      final r = await tool(code, op, {'page_id': target, ...args});
+      expect(r.ok, isFalse, reason: '$r');
+      expect(file.readAsBytesSync(), before);
+    });
+  }
+
+  test('a box with non-finite or non-positive bounds is refused as a bad request, nothing changes', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(10, 10, 100, 40)).withId('note1'));
+    await nb.setStewardLevel('note1', parseAiToken(code)!.id, StewardLevel.organize);
+    await nb.flush();
+    final nodes = nb.current!.page.nodes.length;
+    final file = File('$binderPath/$page.canvas');
+    final before = file.readAsBytesSync();
+    for (final extra in <Map<String, Object?>>[
+      {'width': 'NaN'},
+      {'height': double.infinity},
+      {'width': -5},
+      {'height': 0},
+      {'x': 'NaN'},
+      {'y': double.negativeInfinity},
+    ]) {
+      for (final (op, args) in [
+        ('create_box', <String, Object?>{'content': 'x'}),
+        ('create_flow_box', <String, Object?>{'ops': <Object?>[]}),
+        ('move_box', <String, Object?>{'box_id': 'note1', 'x': 10, 'y': 10}),
+      ]) {
+        final r = await tool(code, op, {'page_id': page, ...args, ...extra});
+        expect(r, isA<AiLinkError>(), reason: '$op $extra: $r');
+        expect((r as AiLinkError).code, AiLinkCode.badRequest, reason: '$op $extra');
+        expect(nb.current!.page.nodes.length, nodes, reason: '$op $extra');
+      }
+    }
+    await nb.flush();
+    expect(file.readAsBytesSync(), before);
+  });
+
   test('inbox tools honour a restriction on the inbox\'s own page, read from the file (R-3)', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);
