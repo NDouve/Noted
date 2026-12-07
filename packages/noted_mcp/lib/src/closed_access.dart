@@ -1139,12 +1139,19 @@ final class ClosedAccess {
     );
   }
 
+  // Whether the inbox type is allowed on [page] with [header] as its own
+  // header: the header, then the chain above the page (the inbox's own page,
+  // which can differ from the steward's).
+  bool _inboxTypeAllowed(NotedLibrary library, LibraryPage page, PageMeta header) =>
+      effectiveBoxTypeAllowed(stewardInboxTypeId, [header, ..._chain(library, page).metas.skip(1)], binder: page.location.binder).allowed;
+
   // The inbox's data, when the inbox resolves at a version this build reads,
   // isn't conflicted and its type is allowed (N8); else the refusal.
-  Object _inboxOf(_StewardChecked c) {
+  Object _inboxOf(NotedLibrary library, _StewardChecked c) {
     final box = c.inbox;
     final page = c.inboxPage;
     if (box == null || page == null) return AiLinkError(AiLinkCode.noBox, stewardNoInboxText);
+    if (!_inboxTypeAllowed(library, page, page.page.meta)) return AiLinkError(AiLinkCode.notWritable, stewardTypeOffText);
     if (box.dataVersion != stewardInboxVersion) return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
     if (box.isConflicted) return _error(AiLinkCode.conflict);
     final json = _boxJson(box, stewardInboxTypeId, stewardInboxVersion);
@@ -1354,7 +1361,7 @@ final class ClosedAccess {
       String? id,
       bool adds = false,
     }) {
-      final inbox = _inboxOf(c);
+      final inbox = _inboxOf(library, c);
       if (inbox is AiLinkError) return inbox;
       final page = c.inboxPage!;
       final probe = change(inbox as StewardInboxData);
@@ -1369,6 +1376,7 @@ final class ClosedAccess {
           final parsed = text == null ? null : _parse(text);
           final box = parsed?.node(c.inbox!.id);
           if (text == null || parsed == null || box is! BoxRecord) return _error(AiLinkCode.noBox);
+          if (!_inboxTypeAllowed(library, page, parsed.meta)) return AiLinkError(AiLinkCode.notWritable, stewardTypeOffText);
           if (box.isConflicted) return _error(AiLinkCode.conflict);
           final json = _boxJson(box, stewardInboxTypeId, stewardInboxVersion);
           if (json == null) return AiLinkError(AiLinkCode.notWritable, stewardNeedsUpdateText);
@@ -1738,7 +1746,7 @@ final class ClosedAccess {
           ],
         });
       case 'read_inbox':
-        final inbox = _inboxOf(c);
+        final inbox = _inboxOf(library, c);
         if (inbox is AiLinkError) return inbox;
         final status = args['status'] is String ? args['status']! as String : null;
         return AiLinkStewardDone({

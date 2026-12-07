@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_store.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -437,11 +438,11 @@ void main() {
   // One machine with an approved older entry, the Full permission, and a
   // migration cut at [step] by a thrown error.
   late String lastPageBefore;
-  Future<(_Machine, String, String, String)> crashedAt(String step) async {
+  Future<(_Machine, String, String, String)> crashedAt(String step, {AiCodeRole role = AiCodeRole.writer}) async {
     final a = await machine('crash_$step');
     final id = await withBox(a);
     await a.nb.flush();
-    final issued = a.service.store.issue(target: AiCodeTarget.box('aibox', page: id), role: AiCodeRole.writer, label: 'Old');
+    final issued = a.service.store.issue(target: AiCodeTarget.box('aibox', page: id), role: role, label: 'Old');
     a.service.store.approveCode(issued.record.id);
     a.service.store.update((d) => d.setWriterPermission('aibox', AiWriterPermission.full));
     lastPageBefore = File('${pages.path}/$id.canvas').readAsStringSync();
@@ -548,6 +549,47 @@ void main() {
     final r = await a.write(code, mode: AiLinkMode.replace, content: 'x');
     expect(r.ok, isFalse);
     expect(File('${pages.path}/$id.canvas').readAsStringSync(), before);
+  });
+
+  test('after a crash past the commit, a revoke synced in refuses a Reader read through the link (R-1)', () async {
+    final (a, _, code, codeId) = await crashedAt('afterCommit', role: AiCodeRole.reader);
+    Future<AiLinkResponse> read() =>
+        a.nb.handleAiLink(AiLinkAccess(code: code, session: 's', app: 'Test', action: AiLinkAction.readBox, target: 'aibox'));
+    expect((await read()).ok, isTrue, reason: 'granted before the revoke');
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    await syncedIn(a, (access) => access['revoked'] = [codeId]);
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    final r = await read();
+    expect(r.ok, isFalse, reason: '$r');
+  });
+
+  test('after a crash past the commit, a revoke synced in holds a kept write of the unmarked entry at replay (R-1)', () async {
+    final (a, id, _, codeId) = await crashedAt('afterCommit');
+    final file = File('${pages.path}/$id.canvas');
+    final committed = file.readAsStringSync();
+    final base = readPage(committed);
+    // A write kept in recovery (the page as it would have been written).
+    final box = base.node('aibox')! as BoxRecord;
+    final kept = base.replaceNode(box.withBounds(const Bounds(60, 60, 400, 120)));
+    final hash = a.service.store.codes().single.hash;
+    await RecoveryStore(defaultRecoveryDirectory(File('${a.data.path}/binders.json'))).write(
+      folder: pages.path,
+      page: kept,
+      baseText: committed,
+      time: DateTime.now(),
+      ai: RecoveryAiOrigin(code: codeId, hash: hash, box: 'aibox', mode: 'append'),
+    );
+    // The revoke synced in meanwhile.
+    await syncedIn(a, (access) => access['revoked'] = [codeId]);
+    await a.nb.flush();
+    final revoked = file.readAsBytesSync();
+    await a.nb.createPage(); // the page is closed when the replay runs
+    await a.nb.flush();
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    await a.nb.recoverNowForTest();
+    await a.nb.flush();
+    expect(a.nb.heldAiWrites, hasLength(1), reason: 'the entry is held, not replayed');
+    expect(file.readAsBytesSync(), revoked, reason: 'the withdrawn write is not published');
   });
 
   test('after a crash past the commit, a lower Writer permission synced in refuses the unmarked entry', () async {
