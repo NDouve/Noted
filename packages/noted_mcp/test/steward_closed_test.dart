@@ -398,6 +398,7 @@ void main() {
   group('races under the hold (B2, B3)', () {
     // A change lands after the re-check and the read of the target, before the
     // publish: the last check must refuse and leave the target as it was.
+    String? before0;
     Future<void> raceWrite(String op, Map<String, Object?> args, String target, void Function() change) async {
       install();
       approve();
@@ -434,6 +435,26 @@ void main() {
 
       test('$op: the page turns Guarded mid-write', () async {
         await raceWrite(op, {'page_id': Ids.binderPriv, 'title': 'X', 'content': 'x'}, Ids.binderPriv, () => guard(Ids.binderPriv));
+      });
+    }
+
+    // The page's header restricts the note type between the library load and
+    // the read: the box tools check the header just read (3j).
+    for (final op in ['create_box', 'edit_box', 'move_box']) {
+      test('$op: the page header disallows note boxes mid-write', () async {
+        final before = File(pagePath(Ids.binderPriv)).readAsStringSync();
+        await raceWrite(
+          op,
+          {'page_id': Ids.binderPriv, 'box_id': 'n11', 'content': 'x', 'mode': 'append', 'x': 10, 'y': 10},
+          Ids.binderPriv,
+          () {
+            final p = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+            File(pagePath(Ids.binderPriv)).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType('noted.note', false))));
+            before0 = File(pagePath(Ids.binderPriv)).readAsStringSync();
+          },
+        );
+        expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before0, reason: 'the file is as the change left it');
+        expect(before0, isNot(before));
       });
     }
 
