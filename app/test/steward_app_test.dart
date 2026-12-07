@@ -160,6 +160,31 @@ void main() {
     expect(file.readAsBytesSync(), before);
   });
 
+  test('inbox tools honour a restriction on the inbox\'s own page, read from the file (R-3)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final home = nb.currentId!;
+    final away = await nb.createPage(binderPath: binderPath);
+    await nb.open(await nb.createPage(binderPath: binderPath));
+    await nb.flush();
+    final homeFile = File('$binderPath/$home.canvas');
+    final awayFile = File('$binderPath/$away.canvas');
+    final homePage = readPage(homeFile.readAsStringSync());
+    final inbox = homePage.nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardInboxTypeId);
+    // The inbox sits on another page, whose header (synced in; the notebook's
+    // metadata has not caught up) disallows the inbox type. The steward's page
+    // allows it.
+    homeFile.writeAsStringSync(writePage(homePage.removeNode(inbox.id)));
+    final awayPage = readPage(awayFile.readAsStringSync());
+    awayFile.writeAsStringSync(writePage(awayPage.insertNode(inbox).withMeta(awayPage.meta.withBoxType(stewardInboxTypeId, false))));
+    final homeBefore = homeFile.readAsBytesSync();
+    final awayBefore = awayFile.readAsBytesSync();
+    final r = await tool(code, 'add_inbox_entry', {'text': 'x', 'type': 'finding'});
+    expect(r.ok, isFalse, reason: '$r');
+    expect(homeFile.readAsBytesSync(), homeBefore);
+    expect(awayFile.readAsBytesSync(), awayBefore);
+  });
+
   test('a page tightened to Guarded is not reachable', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);

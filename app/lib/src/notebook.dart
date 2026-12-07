@@ -11936,6 +11936,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final b = page.node(boxId);
     if (b is! BoxRecord || b.typeId != typeId || b.isConflicted || isEncryptedBox(b)) return null;
     if (disallowedBoxTypesFor(page.id).contains(typeId)) return null;
+    // The header of the page as supplied too: a closed page just read may
+    // disallow the type before the notebook's metadata has caught up.
+    if (!effectiveBoxTypeAllowed(typeId, [page.meta, ..._metaChain(page.id).skip(1)], binder: _binderOf(page.id)).allowed) return null;
     final r = modules.codecs.resolve(b);
     if (r is! LiveBox) return null;
     return (box: b, codec: r.codec, data: r.data);
