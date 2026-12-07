@@ -12951,9 +12951,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             for (final c in e.value)
               if (c.isRevoked) c.id,
           ],
-          if (doc.writerPermission(boxId) != AiWriterPermission.append) 'writerPermission': doc.writerPermission(boxId).wire,
-          if (ask) 'askBeforeWrite': true,
-          if (doc.closedWrites(boxId)) 'closedWrites': true,
+          // Written even at their defaults: two computers migrating at once
+          // then both "changed" each value, and the page merge takes the
+          // restrictive one instead of keeping each side's one-sided change.
+          'writerPermission': doc.writerPermission(boxId).wire,
+          'askBeforeWrite': ask,
+          'closedWrites': doc.closedWrites(boxId),
         },
       };
       // A box with no settings yet takes the local ones as they are; one that

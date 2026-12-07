@@ -341,14 +341,11 @@ void main() {
 
   Future<void> migrated(_Machine m) => until(() => m.service.store.codes().every(isMovedToDocument));
 
-  void expectUnion(Object? settings, String sharedId, {required bool scalars}) {
+  void expectUnion(Object? settings, String sharedId) {
     final s = BoxSettings.read(settings)!;
     expect(s.access!.codes.map((c) => c.label).toSet(), {'A only', 'B only'}, reason: 'no code lost, and the revoked one is gone');
     expect(s.access!.revoked, contains(sharedId), reason: 'the tombstone wins');
     expect(s.access!.code(sharedId), isNull);
-    // Where both start from a box without settings, the page merge keeps the one-sided
-    // scalar changes instead (reported: the concurrent case differs from the sequential).
-    if (!scalars) return;
     expect(s.access!.writerPermission, AiWriterPermission.append, reason: 'the restrictive value where they differ');
     expect(s.access!.closedWritesSwitch, isFalse);
   }
@@ -407,8 +404,8 @@ void main() {
       final onA = a.nb.aiOpenBoxSettings('aibox')!.settings;
       final onB = b.nb.aiOpenBoxSettings('aibox')!.settings;
       expect(BoxSettings.read(onA)!.json, BoxSettings.read(onB)!.json);
-      expectUnion(onA, sharedId, scalars: order != 'concurrent');
-      expectUnion(a.settings(id), sharedId, scalars: order != 'concurrent');
+      expectUnion(onA, sharedId);
+      expectUnion(a.settings(id), sharedId);
       // A fresh notebook with no local entries reads the same.
       final c = _Machine(await Directory('${root.path}/${order.replaceAll(' ', '_')}_c').create(), a.pages);
       machines.add(c);
@@ -417,6 +414,25 @@ void main() {
       expect(BoxSettings.read(c.nb.aiOpenBoxSettings('aibox')!.settings)!.json, BoxSettings.read(onA)!.json);
     });
   }
+
+  test('migration: one computer with default scalars decodes the same as before', () async {
+    final a = await machine('defaults');
+    final id = await withBox(a);
+    await a.nb.flush();
+    final issued = a.service.store.issue(target: AiCodeTarget.box('aibox', page: id), role: AiCodeRole.writer, label: 'Old');
+    a.service.store.approveCode(issued.record.id);
+    await reopen(a, id);
+    await migrated(a);
+    await a.nb.flush();
+    final access = BoxSettings.read(a.settings(id))!.access!;
+    expect(access.writerPermission, AiWriterPermission.append);
+    expect(access.askBeforeWrite, isFalse);
+    expect(access.closedWritesSwitch, isFalse);
+    expect(access.closedWrites, isFalse);
+    expect(access.code(issued.record.id), isNotNull);
+    expect((await a.write(issued.code)).ok, isTrue);
+    expect((await a.write(issued.code, mode: AiLinkMode.replace, content: 'x')).ok, isFalse, reason: 'append permission, as before');
+  });
 
   // One machine with an approved older entry, the Full permission, and a
   // migration cut at [step] by a thrown error.
