@@ -26,7 +26,9 @@ void main() {
 
   void install(WidgetTester t, {bool nativeSide = true}) {
     final m = t.binding.defaultBinaryMessenger;
-    m.setMockMethodCallHandler(channel, !nativeSide ? null : (call) async {
+    // Without a native side the channel answers as a missing plugin does. (No
+    // handler at all never answers in a test, so the call would hang.)
+    m.setMockMethodCallHandler(channel, !nativeSide ? (call) async => throw MissingPluginException() : (call) async {
       native.add(call);
       switch (call.method) {
         case 'copy':
