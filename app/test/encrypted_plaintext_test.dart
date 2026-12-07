@@ -16,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/encrypted_access_service.dart';
+import 'package:noted/src/export/export_flow.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/secure_clipboard.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
@@ -37,6 +38,12 @@ Future<List<int>> _derive(DeriveRequest r) async {
     out[i % 32] = (out[i % 32] * 31 + bytes[i] + i) & 0xff;
   }
   return out;
+}
+
+// A slice of the box's body ciphertext (base64), for searching.
+String _bodySlice(BoxRecord box) {
+  final body = (box.data!.decode()! as Map)['body']! as Map;
+  return (body['c']! as String).substring(10, 30);
 }
 
 void main() {
@@ -113,6 +120,8 @@ void main() {
     final c = nb.current!;
     final box = c.page.nodes.whereType<BoxRecord>().single;
     expect(box.typeId, encryptedBoxTypeId);
+    // The page before anything was typed: the base of the two-device merge.
+    final created = c.page;
     // The new box has the focus and the caret: type through the text input,
     // as the keyboard would.
     await t.pump(const Duration(milliseconds: 50));
@@ -135,6 +144,59 @@ void main() {
     expect(find.textContaining(_marker, findRichText: true), findsNothing);
     await settleSaves(t, nb);
 
+    final leaks = <String>[];
+    void check(String where, String text) {
+      if (text.contains(_marker)) leaks.add(where);
+    }
+
+    // Page history after lock: every step back and forward is ciphertext.
+    var steps = 0;
+    while (c.canUndo && steps < 20) {
+      c.undo();
+      await t.pump();
+      check('history back $steps', writePage(c.page));
+      steps++;
+    }
+    while (c.canRedo) {
+      c.redo();
+      await t.pump();
+      check('history forward', writePage(c.page));
+    }
+    expect(find.textContaining(_marker, findRichText: true), findsNothing, reason: 'undo never unlocks');
+    await settleSaves(t, nb);
+
+    // An export attempt is refused before anything is decoded.
+    final target = t.state<PageCanvasState>(find.byType(PageCanvas)).captureExportTarget();
+    expect(await checkBoxForExport(target, box.id), isA<ExportBlocked>());
+
+    // Two devices: a rewrap on one against the edit here merges; another
+    // change of the box on both is a conflict, its other version recorded.
+    const codec = EncryptedCodec();
+    final typed = c.page.node(box.id)! as BoxRecord;
+    final createdBox = created.node(box.id)! as BoxRecord;
+    final createdData = codec.decode(createdBox.data!.decode(), 1);
+    final rewrapped = createdData.withWrap(scope: 'binder:elsewhere', kdf: createdData.kdf, wrap: createdData.wrap);
+    final merged = mergePage(
+      created,
+      c.page,
+      created.replaceNode(commitBox(createdBox, codec, rewrapped)),
+      nb.modules.codecs,
+      theirsTime: 5,
+    );
+    expect(merged.conflictedIds, isEmpty);
+    check('merged page', writePage(merged.page));
+    final other = codec.decode({...createdData.json, 'later': 1}, 1);
+    final conflicted = mergePage(
+      created,
+      c.page,
+      created.replaceNode(commitBox(createdBox, codec, other)),
+      nb.modules.codecs,
+      theirsTime: 5,
+    );
+    expect(conflicted.conflictedIds, {box.id});
+    check('conflict page', writePage(conflicted.page));
+    expect(typed.data!.text, isNot(contains(_marker)));
+
     // A template of the page, and Copy page text.
     await t.runAsync(() => nb.savePageAsTemplate(first, name: 'Marker template'));
     final pageText = nb.pageText();
@@ -148,17 +210,13 @@ void main() {
         tools.readBox(box.id, pageId: first).text,
         // A search output repeats its query: its results are what an AI
         // learns from it, so they are checked (and must be empty).
-        for (final q in [_marker, 'encrypted']) jsonEncode((jsonDecode(tools.search(q).text) as Map)['results']),
+        for (final q in [_marker, 'encrypted', _bodySlice(c.page.node(box.id)! as BoxRecord)])
+          jsonEncode((jsonDecode(tools.search(q).text) as Map)['results']),
       ];
     });
 
     // The search index of this page.
     final index = SearchIndex()..setPage(c.page, 'here');
-
-    final leaks = <String>[];
-    void check(String where, String text) {
-      if (text.contains(_marker)) leaks.add(where);
-    }
 
     await t.runAsync(() async {
       for (final e in dir.listSync(recursive: true)) {
@@ -175,7 +233,7 @@ void main() {
     expect(index.search(SearchQuery.parse(_marker)), isEmpty);
     expect(index.search(SearchQuery.parse('encrypted')), isEmpty);
     expect(leaks, isEmpty);
-    expect(mcp.sublist(2), everyElement('[]'), reason: 'MCP search finds nothing for the marker or "encrypted"');
+    expect(mcp.sublist(2), everyElement('[]'), reason: 'MCP search finds nothing for the marker, "encrypted" or the ciphertext');
     // The box is ciphertext on disk.
     expect(jsonEncode((c.page.node(box.id)! as BoxRecord).data!.decode()), contains('"body"'));
 
