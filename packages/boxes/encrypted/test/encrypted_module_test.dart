@@ -15,7 +15,7 @@ import 'package:noted_box_encrypted/src/encrypted_module.dart' show encryptedBox
 import 'package:noted_box_encrypted/src/seal.dart';
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_note/src/math_blocks.dart' show MathView;
-import 'package:noted_box_note/src/math_input.dart' show blockMathShortcut;
+import 'package:noted_box_note/src/math_input.dart' show blockMathShortcut, mathMenuItem;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -915,6 +915,61 @@ void main() {
         expectGone(t);
       });
 
+      testWidgets('a new inline equation (the slash menu in a cell with text) closes on lockAll', (t) async {
+        final inner = bodyPlaintext(
+          'noted.note',
+          1,
+          jsonEncode({
+            'document': {
+              'type': 'page',
+              'children': [
+                {
+                  'type': 'table',
+                  'data': {
+                    'colsLen': 1,
+                    'rowsLen': 1,
+                    'colDefaultWidth': 80.0,
+                    'rowDefaultHeight': 40.0,
+                    'colMinimumWidth': 40.0,
+                    'borderWidth': 2.0,
+                  },
+                  'children': [
+                    {
+                      'type': 'table/cell',
+                      'data': {'colPosition': 0, 'rowPosition': 0},
+                      'children': [
+                        {
+                          'type': 'paragraph',
+                          'data': {
+                            'delta': [
+                              {'insert': 'ab'},
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+        );
+        final (data, _) = await sealedData(passphrase: _p1, inner: inner);
+        await pump(t, pageOf([encryptedRecord('e', data)]));
+        await unlock(t, passphrase: _p1);
+        final editor = await edit(t);
+        final cellLine = editor.getNodeAtPath([0])!.children.first.children.first;
+        editor.selection = Selection.collapsed(Position(path: cellLine.path, offset: 1));
+        unawaited(mathMenuItem.handler(editor, _FakeMenu(), t.element(find.byType(AppFlowyEditor))));
+        await frames(t, 10);
+        expect(k('math-source'), findsOneWidget);
+        await t.enterText(k('math-source'), 'SECRETW');
+        await t.pump();
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expectGone(t);
+      });
+
       testWidgets('copy and cut in it go through the secure copy, never the clipboard', (t) async {
         await openBlock(t);
         controller(t).selection = const TextSelection(baseOffset: 0, extentOffset: 6);
@@ -1100,4 +1155,10 @@ class _Store extends ChangeNotifier implements AttachmentStore {
   Future<void> open(String name, {String? fileName, Uint8List? bytes}) async {}
   @override
   Future<List<IncomingFile>> pick({required bool imagesOnly}) async => const [];
+}
+
+/// The equation menu item does not use the menu service.
+class _FakeMenu implements SelectionMenuService {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }
