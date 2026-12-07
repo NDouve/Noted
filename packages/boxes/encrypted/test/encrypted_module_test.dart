@@ -652,6 +652,117 @@ void main() {
       expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
     });
 
+    Future<void> selectSecret(WidgetTester t, EditorState editor) async {
+      editor.selection = Selection(start: Position(path: [0]), end: Position(path: [0], offset: 6));
+      await t.pump();
+    }
+
+    Future<void> ctrl(WidgetTester t, LogicalKeyboardKey key) async {
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(key);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await frames(t, 2);
+    }
+
+    testWidgets('cut where copy is off keeps the text (R-2)', (t) async {
+      access.copyAvailable = false;
+      final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('secret words'));
+      await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: _p1);
+      final editor = await edit(t);
+      await selectSecret(t, editor);
+      await ctrl(t, LogicalKeyboardKey.keyX);
+      expect(editor.getNodeAtPath([0])!.delta!.toPlainText(), 'secret words');
+      expect(access.copies, isEmpty);
+    });
+
+    testWidgets('cut when the secure copy fails keeps the text (R-2)', (t) async {
+      access.copySucceeds = false;
+      final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('secret words'));
+      await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: _p1);
+      final editor = await edit(t);
+      await selectSecret(t, editor);
+      await ctrl(t, LogicalKeyboardKey.keyX);
+      expect(editor.getNodeAtPath([0])!.delta!.toPlainText(), 'secret words');
+      expect(access.copies, isEmpty);
+    });
+
+    testWidgets('cut that copies deletes the selection', (t) async {
+      final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('secret words'));
+      await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: _p1);
+      final editor = await edit(t);
+      await selectSecret(t, editor);
+      await ctrl(t, LogicalKeyboardKey.keyX);
+      expect(access.copies, ['secret']);
+      expect(editor.getNodeAtPath([0])!.delta!.toPlainText(), ' words');
+    });
+
+    group('the link dialog of an unlocked box (R-1)', () {
+      Future<void> openDialog(WidgetTester t) async {
+        final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('secret words'));
+        await pump(t, pageOf([encryptedRecord('e', data)]));
+        await unlock(t, passphrase: _p1);
+        final editor = await edit(t);
+        await selectSecret(t, editor);
+        await ctrl(t, LogicalKeyboardKey.keyK);
+        expect(k('link-address'), findsOneWidget);
+        await t.enterText(k('link-address'), 'https://decrypted.example/addr');
+        await t.pump();
+      }
+
+      void expectGone(WidgetTester t) {
+        expect(k('link-address'), findsNothing);
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.textContaining('decrypted.example', findRichText: true), findsNothing);
+        expect(find.byType(EditableText), findsNothing);
+      }
+
+      EditableText field(WidgetTester t) =>
+          t.widget<EditableText>(find.descendant(of: k('link-address'), matching: find.byType(EditableText)));
+
+      testWidgets('closes on lockAll', (t) async {
+        await openDialog(t);
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expectGone(t);
+        expect(k('enc-locked'), findsOneWidget);
+      });
+
+      testWidgets('closes on the box\'s own Lock', (t) async {
+        await openDialog(t);
+        // The dialog's barrier covers the header, so call the button's handler.
+        t.widget<IconButton>(k('enc-lock')).onPressed!();
+        await t.pumpAndSettle();
+        expectGone(t);
+        expect(k('enc-locked'), findsOneWidget);
+      });
+
+      testWidgets('copy and cut in it go through the secure copy', (t) async {
+        await openDialog(t);
+        final controller = field(t).controller;
+        controller.selection = const TextSelection(baseOffset: 0, extentOffset: 5);
+        await ctrl(t, LogicalKeyboardKey.keyC);
+        expect(access.copies, ['https']);
+        await ctrl(t, LogicalKeyboardKey.keyX);
+        expect(access.copies, ['https', 'https']);
+        expect(controller.text, '://decrypted.example/addr');
+        expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
+      });
+
+      testWidgets('cut where copy is off keeps the address', (t) async {
+        await openDialog(t);
+        access.copyAvailable = false;
+        final controller = field(t).controller;
+        controller.selection = const TextSelection(baseOffset: 0, extentOffset: 5);
+        await ctrl(t, LogicalKeyboardKey.keyX);
+        expect(controller.text, 'https://decrypted.example/addr');
+        expect(access.copies, isEmpty);
+        expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
+      });
+    });
+
     testWidgets('a pasted image adds no file and no box, and says why', (t) async {
       modules.register(_Images());
       final store = _Store();

@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async' show FutureOr;
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart' show DesignMetrics;
@@ -30,7 +32,7 @@ final class NoteBlockMark {
 
 /// Options for [NoteEditorView]. The defaults are the plain note box.
 final class NoteEditorOptions {
-  const NoteEditorOptions({this.blockMark, this.beforeCommit, this.copyHandler});
+  const NoteEditorOptions({this.blockMark, this.beforeCommit, this.copyHandler, this.lockSignal});
 
   /// Marks some top-level blocks, in the editor and in the light view alike.
   /// The mark is drawn beside the block and takes no room.
@@ -45,9 +47,18 @@ final class NoteEditorOptions {
 
   /// Takes copy and cut (Ctrl/Cmd+C and +X) instead of the clipboard: it is
   /// given the plain text of the selection, and nothing is written to the
-  /// clipboard by the editor. Cut then deletes the selection. Null: the
-  /// editor's own copy and cut.
-  final void Function(String text)? copyHandler;
+  /// clipboard by the editor. It returns whether the text was copied; Cut
+  /// deletes the selection only after it returned true. Null: the editor's
+  /// own copy and cut.
+  ///
+  /// The editor's auxiliary text fields (the link dialog) copy and cut
+  /// through it too.
+  final FutureOr<bool> Function(String text)? copyHandler;
+
+  /// Fires when the auxiliary editors this note opens (the link dialog) must
+  /// close and clear what they hold: the host locked the box. Null: they
+  /// stay until the user closes them.
+  final Listenable? lockSignal;
 }
 
 /// Wraps [child], a top-level block, with the mark of [mark] while it is

@@ -203,9 +203,19 @@ void main() {
   test('a sealed encrypted box is refused by edit_box and move_box, open or closed, its page file byte for byte (0240)', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);
-    // A note-typed box whose header says encrypted is refused by the
-    // encrypted check alone; the encrypted-typed one by the type too.
-    final plain = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 900, 300, 40));
+    // A note the steward owns, whose header says encrypted: the ownership
+    // check passes (append to an own box is allowed), so only the encrypted
+    // check refuses it; the encrypted-typed box is refused by the type too.
+    final stewardId = parseAiToken(code)!.id;
+    final plain = BoxRecord.create(
+      id: 'headed1',
+      typeId: 'noted.note',
+      dataVersion: 1,
+      bounds: const Bounds(40, 900, 300, 40),
+      data: RawJson.encode(stewardNewNoteData('x', code: stewardId)),
+      snapshotText: 'x',
+      rev: 'r-headed',
+    );
     final headed = readNode(
       RawJson.trusted(plain.toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,')),
       fallbackId: plain.id,

@@ -12,9 +12,10 @@ import 'package:noted_core/noted_core.dart';
 
 /// A note box whose editor hands copy and cut to [copied].
 final class _CopyModule extends BoxModule<NoteData> {
-  _CopyModule(this.copied);
+  _CopyModule(this.copied, {this.result = true});
 
   final List<String> copied;
+  final bool result;
 
   @override
   BoxCodec<NoteData> get codec => const NoteCodec();
@@ -23,7 +24,12 @@ final class _CopyModule extends BoxModule<NoteData> {
   Widget buildEditor(BuildContext context, BoxContext<NoteData> box) => NoteEditorView(
     box: box,
     editable: true,
-    options: NoteEditorOptions(copyHandler: copied.add),
+    options: NoteEditorOptions(
+      copyHandler: (text) {
+        copied.add(text);
+        return result;
+      },
+    ),
   );
 
   @override
@@ -62,9 +68,11 @@ BoxRecord _note(String text) {
 void main() {
   late List<String> copied;
   late List<MethodCall> platform;
+  var handlerResult = true;
 
   setUp(() {
     copied = [];
+    handlerResult = true;
     platform = [];
   });
 
@@ -77,7 +85,7 @@ void main() {
       return null;
     });
     addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
-    final modules = ModuleRegistry()..register(_CopyModule(copied), alwaysOn: true, isDefault: true);
+    final modules = ModuleRegistry()..register(_CopyModule(copied, result: handlerResult), alwaysOn: true, isDefault: true);
     var page = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0));
     page = page.insertNode(_note('hello world'));
     final c = CanvasController(page, modules);
@@ -125,5 +133,14 @@ void main() {
     expect(copied, ['hello']);
     expect(wroteClipboard(), isFalse);
     expect((c.page.node('n')! as BoxRecord).snapshotText, ' world');
+  });
+
+  testWidgets('cut keeps the selection when the handler reports no copy', (t) async {
+    handlerResult = false;
+    final (c, editor) = await pump(t);
+    await press(t, LogicalKeyboardKey.keyX);
+    expect(copied, ['hello']);
+    expect(editor.getNodeAtPath([0])!.delta!.toPlainText(), 'hello world');
+    expect((c.page.node('n')! as BoxRecord).snapshotText, 'hello world');
   });
 }
