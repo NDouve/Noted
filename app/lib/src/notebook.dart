@@ -1059,7 +1059,7 @@ const String _standalone = '';
 
 /// The open notebook: standalone pages and binders (0026), the page on
 /// screen, and autosave.
-class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
+class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxSettingsHost {
   Notebook(
     this.store,
     this.modules, {
@@ -1113,6 +1113,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     icloud?.onIssuesChanged = _notifyLoad;
     // Held AI writes are checked again whenever the codes file changes.
     aiAccess?.addListener(_aiCodesChanged);
+    // AI boxes keep their codes and Writer settings in their own records (0237).
+    aiAccess?.boxSettingsHost = this;
   }
 
   /// Access to iCloud folders and bookmarked folders (R5.3, R5.9): resolved
@@ -1976,7 +1978,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // Writer of the recorded box, whose Writer permission allows the mode. With
   // [fresh] the codes file is read now, whatever the cache holds (the publish
   // guard).
-  _AiCodeAnswer _aiCodeAllows(RecoveryEntry e, {bool fresh = false}) {
+  //
+  // A code that lives in a box's settings (0237) is judged from the box's
+  // record: on [on] (the page about to be written) when given, else on the
+  // page the entry kept.
+  _AiCodeAnswer _aiCodeAllows(RecoveryEntry e, {bool fresh = false, NotedPage? on}) {
     final ai = e.ai!;
     final service = aiAccess;
     if (service == null) return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
@@ -1994,6 +2000,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     }
     final code = doc.code(ai.code);
     final mode = AiLinkMode.values.where((m) => m.name == ai.mode).firstOrNull;
+    if (code == null || isMovedToDocument(code)) {
+      final page = on ?? e.page;
+      DocCodeHit? hit;
+      for (final h in findDocCode(page, ai.code, (b) => _aiSettingsOn(page, b))) {
+        if (h.box.id == ai.box && h.bound) hit = h;
+      }
+      if (hit != null) {
+        final c = hit.toAiCode(null);
+        if (hit.isRevoked || ai.hash.isEmpty || hit.code.hash != ai.hash) {
+          return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
+        }
+        if (c.isExpired(now)) return const _AiCodeAnswer.refused('expired', AiLinkCode.expired);
+        if (!c.canWriteBox || mode == null || !hit.access.writerPermission.allows(mode)) {
+          return const _AiCodeAnswer.refused('not permitted', AiLinkCode.notPermitted);
+        }
+        return const _AiCodeAnswer.allowed();
+      }
+      // An older build's entry moved into a box that no longer lists it.
+      if (code != null) return const _AiCodeAnswer.refused('withdrawn', AiLinkCode.badCode);
+    }
     final _AiCodeAnswer answer;
     DateTime? until;
     if (code == null || code.isRevoked || ai.hash.isEmpty || code.hash != ai.hash) {
@@ -2030,7 +2056,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // A codes file that can't be read answers busy: a transient problem.
   AiLinkCode? _aiReplayGuard(RecoveryEntry e, NotedPage page, String loc) {
     if (!_aiApproved.contains(e.gen)) {
-      final a = _aiCodeAllows(e, fresh: true);
+      final a = _aiCodeAllows(e, fresh: true, on: page);
       if (!a.allowed) return a.code;
     }
     return _aiTargetRefusal(page, loc, e.ai!.box);
@@ -5313,6 +5339,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     _assertWritable(loc);
     final st = _storeOf(loc);
     final ids = [id, ..._treeOf(loc).descendantsOf(id)];
+    // A steward job queued or running on any of these pages: the delete
+    // refuses, so the job never writes into a held page (B1).
+    if (_stewardJobs.any((pages) => ids.any(pages.contains))) {
+      throw const NotebookException("Noted is still trying to save this page, so it can't be deleted yet.");
+    }
     final openId = ids.contains(currentId) ? currentId : null;
     final DeletedPages result;
     final asked = await _guardKept(ids, loc, 'deleting', "Noted is still trying to save this page, so it can't be deleted yet.");
@@ -9684,7 +9715,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   ) async {
     final dir = _templatesDirFor(binder);
     await flush();
-    final page = await _loadPage(_storeOf(loc), pageId);
+    // A template carries no grants: codes, owners and auto-commit are left out
+    // of every box's settings (0237).
+    final page = withoutCopiedSettings(
+      await _loadPage(_storeOf(loc), pageId),
+      modules.codecs,
+      skipTypes: disallowedBoxTypesFor(pageId),
+      dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
+    );
     final title = page.meta.title.trim();
     final template = NotedTemplate.forPage(
       name: name.trim().isNotEmpty ? name.trim() : (title.isEmpty ? 'Untitled page' : title),
@@ -9903,7 +9941,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     for (final id in ids) {
       if (!ordered.contains(id)) ordered.add(id);
     }
-    final pages = [for (final id in ordered) await _loadPage(st, id)];
+    // A template carries no grants (0237).
+    final pages = [
+      for (final id in ordered)
+        withoutCopiedSettings(
+          await _loadPage(st, id),
+          modules.codecs,
+          skipTypes: disallowedBoxTypesFor(id),
+          dropTypes: const {stewardBoxTypeId, stewardInboxTypeId},
+        ),
+    ];
     final template = NotedTemplate.forBinder(
       name: name.trim().isNotEmpty ? name.trim() : section.title,
       binder: binder,
@@ -11718,13 +11765,1216 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     // change itself.
     final gone = recheck();
     if (gone != null) return gone;
+    if (isDocumentCode(code)) {
+      // A code in the box's settings (0237): decided by the record as [page]
+      // holds it, right before the change.
+      final target = _aiTargetRefusal(page, loc, req.box);
+      if (target != null) return target;
+      final doc = _aiDocRefusal(page, code, req.box, req.mode);
+      if (doc != null) return doc;
+      if (readOnly) return AiLinkCode.locked;
+      return null;
+    }
     // The Writer permission may have changed while this waited.
-    final permission = aiAccess?.writerPermission(req.box) ?? AiWriterPermission.append;
+    final permission = aiAccess?.store.writerPermission(req.box) ?? AiWriterPermission.append;
     if (!permission.allows(req.mode)) return AiLinkCode.notPermitted;
     final target = _aiTargetRefusal(page, loc, req.box);
     if (target != null) return target;
     if (readOnly) return AiLinkCode.locked;
     return null;
+  }
+
+  // The settings of [box] as stored, decoded only when its type is allowed on
+  // [page] and its module reads it (0166); null otherwise.
+  Object? _aiSettingsOn(NotedPage page, BoxRecord box) {
+    final chain = [page.meta, ..._metaChain(page.id).skip(1)];
+    if (!effectiveBoxTypeAllowed(box.typeId, chain, binder: _aiBinderOf(page.id)).allowed) return null;
+    final r = modules.codecs.resolve(box);
+    return r is LiveBox ? r.codec.boxSettings(r.data) : null;
+  }
+
+  // Why the code [code], which lives in a box's settings, may not write box
+  // [boxId] on [page] in [mode], from the record [page] holds: the code must be
+  // listed there, bound to this box and page (B5), not tombstoned on the box
+  // or any version in its conflicts, the same key, unexpired, within the Writer
+  // permission; and approved on this machine under settings no looser than
+  // they are now (B8). Null: allowed.
+  AiLinkCode? _aiDocRefusal(NotedPage page, AiCode code, String boxId, AiLinkMode mode) {
+    DocCodeHit? hit;
+    for (final h in findDocCode(page, code.id, (b) => _aiSettingsOn(page, b))) {
+      if (h.box.id == boxId && h.bound) hit = h;
+    }
+    if (hit == null || hit.isRevoked || hit.code.hash != code.hash) return AiLinkCode.badCode;
+    if (hit.toAiCode(null).isExpired(DateTime.now())) return AiLinkCode.expired;
+    if (!hit.access.writerPermission.allows(mode)) return AiLinkCode.notPermitted;
+    final AiLocalRow? row;
+    try {
+      row = aiAccess?.store.read().localRow(code.id);
+    } on Object {
+      return AiLinkCode.busy;
+    }
+    if (row == null || !row.isApproved) return AiLinkCode.notApproved;
+    if ((row.grantedUnder ?? AiGrantedUnder.narrowest).loosenedBy(AiGrantedUnder.of(hit.access))) {
+      return AiLinkCode.notApproved;
+    }
+    return null;
+  }
+
+  // The steward (0237) ---------------------------------------------------------
+
+  @override
+  Future<StewardHit?> aiFindStewardCode(String codeId) async {
+    for (final e in _loc.entries.toList()) {
+      final section = _binders[e.value];
+      final binder = section?.binder;
+      if (binder == null || _isLocked(e.value)) continue;
+      final c = _current;
+      final NotedPage page;
+      if (c != null && c.page.id == e.key) {
+        page = c.page;
+      } else {
+        try {
+          page = await _loadPage(_storeOf(e.value), e.key);
+        } on Object {
+          continue; // not readable: not found there
+        }
+      }
+      for (final n in page.nodes) {
+        if (n is! BoxRecord || n.typeId != stewardBoxTypeId) continue;
+        // Only a steward box this build reads, of a type allowed there (0166).
+        if (disallowedBoxTypesFor(page.id).contains(n.typeId)) continue;
+        final r = modules.codecs.resolve(n);
+        if (r is! LiveBox || r.data is! StewardBoxData) continue;
+        final data = r.data! as StewardBoxData;
+        final code = data.code(codeId);
+        if (code == null || !code.boundTo(box: n.id, binder: binder.id)) continue;
+        return StewardHit(
+          binderId: binder.id,
+          binderTitle: section!.title,
+          pageId: page.id,
+          box: n,
+          data: data,
+          code: code,
+        );
+      }
+    }
+    return null;
+  }
+
+  // Steward jobs queued or running, by the pages each declares (B1): a delete
+  // of any of them refuses while the job is there.
+  final List<Set<String>> _stewardJobs = [];
+
+  /// Test seam: awaited once a steward job has declared its pages and before
+  /// it is queued on the save chain.
+  @visibleForTesting
+  Future<void> Function(String op)? stewardJobQueuedHook;
+
+  static const String _stewardBusyText = 'Noted is still saving or deleting that page. Try again in a moment.';
+
+  // Whether an Organize code of [binderId] reaches page [id]: in that binder,
+  // Open or Privileged in effect, not locked (0237, 0109).
+  bool _stewardReaches(String id, String binderId) {
+    final loc = _loc[id];
+    return loc != null &&
+        _binders[loc]?.binder?.id == binderId &&
+        !_isLocked(loc) &&
+        stewardReaches(aiAccessFor(id).value);
+  }
+
+  // The boxes of [typeId] in binder [binderId], across every listed folder
+  // with that id (B5, N9, N12): each folder's own tree and store, so a copied
+  // folder with the same page ids counts too. As (page, box id).
+  Future<List<(String, String)>> _binderBoxesOf(String binderId, String typeId) async {
+    final out = <(String, String)>[];
+    for (final section in _binders.values.toList()) {
+      final st = section.store;
+      if (section.binder?.id != binderId || st == null) continue;
+      final ids = <String>[];
+      void walk(PageMeta m) {
+        ids.add(m.id);
+        section.tree.childrenOf(m.id).forEach(walk);
+      }
+
+      section.tree.roots.forEach(walk);
+      for (final id in ids) {
+        final c = _current;
+        final NotedPage page;
+        if (c != null && c.page.id == id && _loc[id] == section.path) {
+          page = c.page;
+        } else {
+          try {
+            page = await _loadPage(st, id);
+          } on Object {
+            continue;
+          }
+        }
+        for (final n in page.nodes) {
+          if (n is BoxRecord && n.typeId == typeId) out.add((id, n.id));
+        }
+      }
+    }
+    return out;
+  }
+
+  // The decoded data of box [boxId] on [page] through its codec, when it is of
+  // [typeId], allowed there, unconflicted and not encrypted; else null.
+  ({BoxRecord box, BoxCodec<Object?> codec, Object? data})? _stewardLive(NotedPage page, String boxId, String typeId) {
+    final b = page.node(boxId);
+    if (b is! BoxRecord || b.typeId != typeId || b.isConflicted || isEncryptedBox(b)) return null;
+    if (disallowedBoxTypesFor(page.id).contains(typeId)) return null;
+    final r = modules.codecs.resolve(b);
+    if (r is! LiveBox) return null;
+    return (box: b, codec: r.codec, data: r.data);
+  }
+
+  @override
+  Future<AiLinkCode?> aiStewardValidity(StewardHit hit) async {
+    if (hit.box.isConflicted) return AiLinkCode.conflict;
+    if ((await _binderBoxesOf(hit.binderId, stewardBoxTypeId)).length > 1 ||
+        (await _binderBoxesOf(hit.binderId, stewardInboxTypeId)).length > 1) {
+      return AiLinkCode.notWritable;
+    }
+    final off = disallowedBoxTypesFor(hit.pageId);
+    if (off.contains(stewardBoxTypeId) || off.contains(stewardInboxTypeId)) return AiLinkCode.notWritable;
+    final loc = _loc[hit.pageId];
+    if (loc == null || _isLocked(loc)) return AiLinkCode.locked;
+    return null;
+  }
+
+  /// Carries out a steward write through the app's own path (0237): a job on
+  /// the save chain that declares every page it touches (B1), refuses when one
+  /// is busy or held for a delete, and checks the code, its approval, reach and
+  /// the delete holds again right before each change (B2). On the open page a
+  /// change is one undo step through its controller; on a closed page it is a
+  /// publish-if-unchanged of the reread file, never kept in recovery. A move
+  /// writes only the moved page's header (B3).
+  @override
+  Future<AiLinkResponse> aiStewardWrite(
+    String op,
+    Map<String, Object?> args,
+    StewardHit hit, {
+    required AiLinkCode? Function() recheck,
+    Future<bool> Function(String boxName)? confirmAutoCommit,
+  }) async {
+    if (!await aiWaitLoaded(const Duration(seconds: 30))) return AiLinkResponse.error(AiLinkCode.busy);
+    String? str(String k) => args[k] is String ? args[k]! as String : null;
+    final binder = hit.binderId;
+    final notReachable = AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
+    if ((await _binderBoxesOf(binder, stewardBoxTypeId)).length > 1 ||
+        (await _binderBoxesOf(binder, stewardInboxTypeId)).length > 1) {
+      return AiLinkResponse.error(AiLinkCode.notWritable, 'This binder has two steward (or inbox) boxes. Delete one in Noted.');
+    }
+    final off = disallowedBoxTypesFor(hit.pageId);
+    if (off.contains(stewardBoxTypeId) || off.contains(stewardInboxTypeId)) {
+      return AiLinkResponse.error(AiLinkCode.notWritable, 'The steward is switched off on its page or binder.');
+    }
+    final inboxes = await _binderBoxesOf(binder, stewardInboxTypeId);
+    final inbox = inboxes.isEmpty ? null : inboxes.single;
+    final pageArg = str('page_id');
+    final parentArg = str('parent_id');
+    // The pages the job touches, and those that must stay reachable.
+    final targets = <String>{};
+    final Set<String> declared;
+    switch (op) {
+      case 'add_inbox_entry':
+      case 'update_inbox_entry':
+      case 'request_delete':
+        if (inbox == null) return AiLinkResponse.error(AiLinkCode.noBox, 'This binder has no steward inbox.');
+        if (pageArg != null) targets.add(pageArg);
+        declared = {inbox.$1, ...targets};
+      case 'create_page':
+        if (parentArg != null) targets.add(parentArg);
+        declared = {...targets};
+      case 'move_page':
+        if (pageArg == null) return notReachable;
+        targets.add(pageArg);
+        if (parentArg != null) targets.add(parentArg);
+        declared = {...targets};
+      default:
+        if (pageArg == null) return notReachable;
+        targets.add(pageArg);
+        declared = {...targets};
+    }
+    for (final id in targets) {
+      if (!_stewardReaches(id, binder)) return notReachable;
+    }
+    // A top-level page inherits the binder's access: never in a Guarded binder
+    // (B6).
+    bool topLevelReached() => stewardReaches(effectiveAiAccess(const [], binder: _aiBinderOf(hit.pageId)).value);
+    if (op == 'create_page' && parentArg == null && !topLevelReached()) return notReachable;
+    // An append to a box whose auto-commit for this code was set on another
+    // computer: asked here first, outside the job (B8).
+    if (op == 'edit_box' && str('mode') == 'append' && confirmAutoCommit != null) {
+      final b = await _unconfirmedAutoCommit(pageArg!, str('box_id') ?? '', hit.code.id);
+      if (b != null) {
+        if (!await confirmAutoCommit(b)) return AiLinkResponse.error(AiLinkCode.notApproved);
+        try {
+          aiAccess?.store.confirmAutoCommit(hit.code.id, page: pageArg, box: str('box_id')!);
+        } on Object {
+          return AiLinkResponse.error(AiLinkCode.busy);
+        }
+      }
+    }
+    final writes = {...declared, hit.pageId};
+    // The authority right before a change: the code and its approval, the
+    // steward box as the open page holds it now, its expiry, reach and no delete
+    // hold on any page of the job.
+    // The steward page's file as the job found it (B2): a closed steward page
+    // that changed since (a synced revocation, a conflict, closed writes) refuses.
+    final stewardLoc = _loc[hit.pageId];
+    final stewardPath = stewardLoc == null ? null : _storeOf(stewardLoc).pathFor(hit.pageId);
+    FileStamp? stewardStamp;
+    AiLinkCode? authorize() {
+      final r = recheck();
+      if (r != null) return r;
+      if (hit.code.toAiCode().isExpired(DateTime.now())) return AiLinkCode.expired;
+      final c = _current;
+      if (c != null && c.page.id == hit.pageId) {
+        final live = _stewardLive(c.page, hit.box.id, stewardBoxTypeId);
+        final d = live?.data;
+        if (d is! StewardBoxData || d.code(hit.code.id) == null || d.revoked.contains(hit.code.id)) return AiLinkCode.badCode;
+      } else if (stewardPath == null) {
+        return AiLinkCode.busy;
+      } else {
+        final now = fileStamp(stewardPath);
+        // A write to the steward page itself: right before its publish the
+        // replace has moved the file aside, and the publish is over the bytes
+        // read (checked when they were moved aside), so a missing file there
+        // is this write's own.
+        final ownPublish = now == null && _stewardPublishing == hit.pageId;
+        if (now != stewardStamp && !ownPublish) return AiLinkCode.busy;
+      }
+      if (op == 'create_page' && parentArg == null && !topLevelReached()) return AiLinkCode.noBox;
+      for (final id in writes) {
+        if (_deleteHolds(id)) return AiLinkCode.noBox;
+      }
+      for (final id in targets) {
+        if (!_stewardReaches(id, binder)) return AiLinkCode.noBox;
+      }
+      return null;
+    }
+
+    _stewardJobs.add(writes);
+    final failures = {for (final id in writes) id: _saveFailures[id] ?? 0};
+    try {
+      await stewardJobQueuedHook?.call(op);
+      final response = await _afterSaves(
+        () async {
+          for (final id in writes) {
+            if (_isBusy(id) || _deleteHolds(id)) return AiLinkResponse.error(AiLinkCode.noBox, _stewardBusyText);
+          }
+          if (stewardPath != null) stewardStamp = fileStamp(stewardPath);
+          final again = await aiFindStewardCode(hit.code.id);
+          if (again == null || again.data.revoked.contains(hit.code.id) || again.box.isConflicted) {
+            return AiLinkResponse.error(AiLinkCode.badCode);
+          }
+          // The saved steward box may have changed while it was read.
+          if (stewardPath != null && _current?.page.id != hit.pageId && fileStamp(stewardPath) != stewardStamp) {
+            return AiLinkResponse.error(AiLinkCode.busy);
+          }
+          try {
+            return await _stewardDo(op, args, again, inbox, authorize);
+          } on _StewardDenied catch (e) {
+            return AiLinkResponse.error(e.code);
+          } on NotebookException catch (e) {
+            return AiLinkResponse.error(AiLinkCode.saveFailed, e.message);
+          }
+        },
+        what: 'steward $op',
+        pages: writes,
+      );
+      // A change made through the open page's controller is saved now, after
+      // the job; a save that fails is reported.
+      if (response.ok && writes.contains(_current?.page.id)) {
+        await flush();
+        for (final e in failures.entries) {
+          if ((_saveFailures[e.key] ?? 0) != e.value) {
+            return AiLinkResponse.error(AiLinkCode.saveFailed, "Noted kept the change on screen but couldn't save it.");
+          }
+        }
+      }
+      return response;
+    } finally {
+      _stewardJobs.remove(writes);
+    }
+  }
+
+  // The first line of note box [boxId] on page [pageId] when its auto-commit
+  // names [code], [code] doesn't own it, and it isn't confirmed here; else null.
+  Future<String?> _unconfirmedAutoCommit(String pageId, String boxId, String code) async {
+    final loc = _loc[pageId];
+    if (loc == null) return null;
+    final c = _current;
+    final NotedPage page;
+    if (c != null && c.page.id == pageId) {
+      page = c.page;
+    } else {
+      try {
+        page = await _loadPage(_storeOf(loc), pageId);
+      } on Object {
+        return null;
+      }
+    }
+    final live = _stewardLive(page, boxId, 'noted.note');
+    if (live == null) return null;
+    final s = BoxSettings.read(live.codec.boxSettings(live.data));
+    if (s == null || s.ownerCode == code || !s.autoCommit.contains(code)) return null;
+    try {
+      if (aiAccess?.store.read().stewardApproval(code)?.autoCommitConfirmed.contains((pageId, boxId)) ?? false) return null;
+    } on Object {
+      return null;
+    }
+    final first = live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
+    return first.length > 60 ? '${first.substring(0, 60)}…' : first;
+  }
+
+  @override
+  Future<List<({String page, String box, String name})>> aiUnconfirmedAutoCommits(String code) async {
+    final out = <({String page, String box, String name})>[];
+    for (final id in _loc.keys.toList()) {
+      final loc = _loc[id];
+      if (loc == null || _isLocked(loc)) continue;
+      final c = _current;
+      final NotedPage page;
+      if (c != null && c.page.id == id) {
+        page = c.page;
+      } else {
+        try {
+          page = await _loadPage(_storeOf(loc), id);
+        } on Object {
+          continue;
+        }
+      }
+      for (final n in page.nodes) {
+        if (n is! BoxRecord || n.typeId != 'noted.note') continue;
+        final name = await _unconfirmedAutoCommit(id, n.id, code);
+        if (name != null) out.add((page: id, box: n.id, name: name));
+      }
+    }
+    return out;
+  }
+
+  // The page a steward job is writing through [_stewardEdit] while it writes
+  // it (jobs run one at a time on the save chain); null otherwise.
+  String? _stewardPublishing;
+
+  // One steward write, inside its job.
+  Future<AiLinkResponse> _stewardDo(
+    String op,
+    Map<String, Object?> args,
+    StewardHit hit,
+    (String, String)? inbox,
+    AiLinkCode? Function() authorize,
+  ) async {
+    String? str(String k) => args[k] is String ? args[k]! as String : null;
+    double? dbl(String k) {
+      final v = args[k];
+      return v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null);
+    }
+
+    final code = hit.code.id;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    switch (op) {
+      case 'add_inbox_entry':
+      case 'request_delete':
+      case 'update_inbox_entry':
+        final (inboxPage, inboxBox) = inbox!;
+        final String id;
+        StewardInboxData? Function(StewardInboxData d) change;
+        if (op == 'update_inbox_entry') {
+          id = str('entry_id') ?? '';
+          final status = str('status');
+          if (status != 'filed' && status != 'dismissed') {
+            return AiLinkResponse.error(AiLinkCode.badRequest, 'status must be "filed" or "dismissed".');
+          }
+          final filedPage = str('page_id');
+          change = (d) {
+            final e = d.findEntry(id);
+            if (e == null || !e.isFor(code)) return null;
+            return d.withStatus(id, status!, filed: status == 'filed' && filedPage != null ? (page: filedPage, box: str('box_id')) : null);
+          };
+        } else {
+          id = newId();
+          if (op == 'add_inbox_entry' && str('type') == 'delete_request') {
+            return AiLinkResponse.error(AiLinkCode.badRequest, 'Use request_delete to ask for a delete.');
+          }
+          final text = op == 'request_delete' ? (str('reason') ?? '') : (str('text') ?? '');
+          if (text.isEmpty || text.length > stewardEntryMaxChars) {
+            return AiLinkResponse.error(AiLinkCode.badRequest, 'The entry needs text of at most 20,000 characters.');
+          }
+          final boxArg = str('box_id');
+          final entry = StewardEntry.bySteward(
+            id: id,
+            code: code,
+            label: hit.code.label,
+            text: text,
+            type: op == 'request_delete' ? 'delete_request' : (str('type') ?? 'finding'),
+            commitment: str('commitment') ?? 'none',
+            reason: str('reason') ?? '',
+            source: op == 'request_delete' ? 'page:${str('page_id')}${boxArg == null ? '' : ' box:$boxArg'}' : (str('source') ?? ''),
+            created: DateTime.now(),
+          );
+          change = (d) => d.withEntry(entry);
+        }
+        Object? refused;
+        final r = await _stewardEdit(
+          inboxPage,
+          authorize,
+          checkReach: false,
+          open: (c) {
+            final live = _stewardLive(c.page, inboxBox, stewardInboxTypeId);
+            if (live == null || live.data is! StewardInboxData) return AiLinkCode.notWritable;
+            final next = change(live.data! as StewardInboxData);
+            if (next == null) return AiLinkCode.noBox;
+            if (next.encodedBytes > stewardInboxMaxBytes) return AiLinkCode.notWritable;
+            return c.replaceBoxData({inboxBox: next}) == 0 ? AiLinkCode.notWritable : null;
+          },
+          closed: (p) {
+            final live = _stewardLive(p, inboxBox, stewardInboxTypeId);
+            if (live == null || live.data is! StewardInboxData) return refused = AiLinkCode.notWritable;
+            final next = change(live.data! as StewardInboxData);
+            if (next == null) return refused = AiLinkCode.noBox;
+            if (next.encodedBytes > stewardInboxMaxBytes) return refused = AiLinkCode.notWritable;
+            return p.replaceNode(commitBox(live.box, live.codec, next, device: deviceName, at: now));
+          },
+        );
+        return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'entry': id}));
+      case 'create_box':
+      case 'edit_box':
+      case 'move_box':
+        final pageId = str('page_id')!;
+        final noteCodec = modules.codecs.codecFor('noted.note');
+        if (noteCodec == null) return AiLinkResponse.error(AiLinkCode.notWritable);
+        if (op == 'create_box') {
+          final id = newId();
+          BoxRecord record(NotedPage p) {
+            var bottom = 0.0;
+            var left = double.infinity;
+            final boxes = p.nodes.whereType<BoxRecord>().toList();
+            for (final b in boxes) {
+              if (b.bounds.bottom > bottom) bottom = b.bounds.bottom;
+              if (b.bounds.x < left) left = b.bounds.x;
+            }
+            final data = noteCodec.decode(stewardNewNoteData(str('content') ?? '', code: code), 1);
+            return BoxRecord.create(
+              id: id,
+              typeId: noteCodec.typeId,
+              dataVersion: noteCodec.dataVersion,
+              bounds: Bounds(dbl('x') ?? (left.isFinite ? left : 40), dbl('y') ?? (boxes.isEmpty ? 40 : bottom + 24), dbl('width') ?? 360, 40),
+              data: RawJson.encode(noteCodec.encode(data)),
+              snapshotText: noteCodec.snapshotText(data),
+              rev: newId(),
+              device: deviceName,
+              at: now,
+            );
+          }
+
+          final r = await _stewardEdit(
+            pageId,
+            authorize,
+            open: (c) {
+              c.insertBox(record(c.page));
+              return c.page.node(id) == null ? AiLinkCode.notWritable : null;
+            },
+            closed: (p) => p.insertNode(record(p)),
+          );
+          return r ?? AiLinkStewardDone({'page': pageId, 'box': id});
+        }
+        final boxId = str('box_id') ?? '';
+        Object? refused;
+        if (op == 'move_box') {
+          final x = dbl('x'), y = dbl('y');
+          if (x == null || y == null) return AiLinkResponse.error(AiLinkCode.badRequest, 'move_box needs x and y.');
+          Bounds to(BoxRecord b) => Bounds(x, y, dbl('width') ?? b.bounds.width, dbl('height') ?? b.bounds.height);
+          bool movable(NotedPage p) {
+            final b = p.node(boxId);
+            return b is BoxRecord && !b.isConflicted && !isEncryptedBox(b) && !disallowedBoxTypesFor(p.id).contains(b.typeId) && modules.codecs.resolve(b) is LiveBox;
+          }
+
+          final r = await _stewardEdit(
+            pageId,
+            authorize,
+            open: (c) {
+              if (!movable(c.page) || c.editingId == boxId) return AiLinkCode.busy;
+              final b = c.page.node(boxId)! as BoxRecord;
+              c.beginGesture(boxId);
+              c.updateGesture(boxId, to(b), setsHeight: dbl('height') != null);
+              c.endGesture(boxId);
+              return null;
+            },
+            closed: (p) {
+              if (!movable(p)) return refused = AiLinkCode.notWritable;
+              final b = p.node(boxId)! as BoxRecord;
+              return p.replaceNode(b.withBounds(to(b)));
+            },
+          );
+          return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'page': pageId, 'box': boxId}));
+        }
+        final mode = StewardWriteMode.fromWire(str('mode'));
+        if (mode == null) return AiLinkResponse.error(AiLinkCode.badRequest, 'mode must be "append" or "replace".');
+        final confirmed = () {
+          try {
+            return aiAccess?.store.read().stewardApproval(code)?.autoCommitConfirmed.contains((pageId, boxId)) ?? false;
+          } on Object {
+            return false;
+          }
+        }();
+        // The new data of the note box on [p], or the refusal.
+        Object written(NotedPage p) {
+          final live = _stewardLive(p, boxId, noteCodec.typeId);
+          if (live == null) return AiLinkCode.notWritable;
+          final json = live.codec.encode(live.data);
+          if (json is! Map<String, Object?>) return AiLinkCode.notWritable;
+          final why = stewardEditRefusal(json, code, mode, autoCommitConfirmed: confirmed);
+          if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
+          if (why != null) return AiLinkResponse.error(AiLinkCode.notPermitted, why);
+          final next = live.codec.stewardWrite(live.data, StewardWrite(content: str('content') ?? '', mode: mode, code: code));
+          return next == null ? AiLinkCode.notWritable : (live, next);
+        }
+
+        final r = await _stewardEdit(
+          pageId,
+          authorize,
+          open: (c) {
+            if (c.editingId == boxId) return AiLinkCode.busy;
+            final w = written(c.page);
+            if (w is AiLinkCode) return w;
+            if (w is AiLinkResponse) {
+              refused = w;
+              return AiLinkCode.notPermitted;
+            }
+            final (_, next) = w as (({BoxRecord box, BoxCodec<Object?> codec, Object? data}), Object?);
+            return c.replaceBoxData({boxId: next}) == 0 ? AiLinkCode.notWritable : null;
+          },
+          closed: (p) {
+            final w = written(p);
+            if (w is AiLinkCode || w is AiLinkResponse) return refused = w;
+            final (live, next) = w as (({BoxRecord box, BoxCodec<Object?> codec, Object? data}), Object?);
+            return p.replaceNode(commitBox(live.box, live.codec, next, device: deviceName, at: now));
+          },
+        );
+        if (refused is AiLinkResponse) return refused! as AiLinkResponse;
+        return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'page': pageId, 'box': boxId}));
+      case 'rename_page':
+        final pageId = str('page_id')!;
+        final title = str('title');
+        if (title == null) return AiLinkResponse.error(AiLinkCode.badRequest, 'rename_page needs a title.');
+        final r = await _stewardEdit(
+          pageId,
+          authorize,
+          open: (c) {
+            c.updateMeta(c.page.meta.withTitle(title));
+            return null;
+          },
+          closed: (p) => p.withMeta(p.meta.withTitle(title)),
+        );
+        return r ?? AiLinkStewardDone({'page': pageId});
+      case 'move_page':
+        final pageId = str('page_id')!;
+        final to = str('parent_id');
+        final loc = _loc[pageId]!;
+        if (to != null && _loc[to] != loc) return AiLinkResponse.error(AiLinkCode.notPermitted, 'A steward moves pages within its binder only.');
+        final tree = _treeOf(loc);
+        final under = tree.descendantsOf(pageId);
+        if (to == pageId || under.contains(to)) return AiLinkResponse.error(AiLinkCode.notPermitted, "A page can't move under itself.");
+        for (final d in under) {
+          if (!_stewardReaches(d, hit.binderId)) {
+            return AiLinkResponse.error(AiLinkCode.notPermitted, "A page under it is not reachable, so it can't be moved.");
+          }
+        }
+        // Never loosens (N4): the moved page and each page under it keep at
+        // least their access and every box type they disallowed.
+        List<PageMeta> after(String id) {
+          final out = <PageMeta>[];
+          final seen = <String>{};
+          String? at = id;
+          while (at != null && seen.add(at)) {
+            final m = (at == currentId ? _current?.page.meta : null) ?? _metas[at];
+            if (m == null) break;
+            out.add(m);
+            at = at == pageId ? to : tree.parentIdOf(at);
+          }
+          return out;
+        }
+
+        final b = _aiBinderOf(pageId);
+        Set<String> offOf(List<PageMeta> chain) => {
+          for (final t in switchableBoxTypes)
+            if (!effectiveBoxTypeAllowed(t, chain, binder: b).allowed) t,
+        };
+        bool loosens() => stewardMoveLoosens(
+          pages: [pageId, ...under],
+          accessBefore: (id) => aiAccessFor(id).value,
+          accessAfter: (id) => effectiveAiAccess(after(id), binder: b).value,
+          disallowedBefore: disallowedBoxTypesFor,
+          disallowedAfter: (id) => offOf(after(id)),
+        );
+        if (loosens()) {
+          return AiLinkResponse.error(AiLinkCode.notPermitted, 'That move would open pages to more access, so it was refused.');
+        }
+        final order = tree.nextOrder(to);
+        // Only the moved page's own header: no sibling is renumbered (B3). The
+        // never-loosens check runs again with the chains as they are at publish.
+        final r = await _stewardEdit(
+          pageId,
+          () => authorize() ?? (loosens() ? AiLinkCode.notPermitted : null),
+          open: (c) {
+            c.updateMeta(c.page.meta.withPlacement(parentId: to, order: order));
+            return null;
+          },
+          closed: (p) => p.withMeta(p.meta.withPlacement(parentId: to, order: order)),
+        );
+        return r ?? AiLinkStewardDone({'page': pageId});
+      case 'create_page':
+        final parent = str('parent_id');
+        final loc = parent == null ? _loc[hit.pageId]! : _loc[parent]!;
+        final meta = PageMeta.create(id: newId(), parentId: parent, title: str('title') ?? '', order: _treeOf(loc).nextOrder(parent));
+        final page = NotedPage.create(meta);
+        if (authorize() case final denied?) return AiLinkResponse.error(denied);
+        AiLinkCode? deniedAtPublish;
+        final ok = await _writeNew(
+          loc,
+          page,
+          stillAllowed: () {
+            deniedAtPublish = authorize();
+            return deniedAtPublish == null;
+          },
+        );
+        if (!ok) return AiLinkResponse.error(deniedAtPublish ?? AiLinkCode.busy);
+        // Registered before the job ends, so the tree and a delete see it.
+        _touch(loc);
+        _metas[meta.id] = meta;
+        _loc[meta.id] = loc;
+        _rebuildTree();
+        if (!_disposed) notifyListeners();
+        return AiLinkStewardDone({'page': meta.id});
+    }
+    return AiLinkResponse.error(AiLinkCode.badRequest, 'Unknown steward tool.');
+  }
+
+  // Applies a steward change to page [pageId]: on the open page through
+  // [open] (the gate and the change in one synchronous step, then saved), on a
+  // closed page through [closed] on the reread file, published if unchanged
+  // with [authorize] asked right before the replace. Null: done; else the
+  // refusal. A [closed] that returns a non-page refuses (the caller keeps why).
+  Future<AiLinkResponse?> _stewardEdit(
+    String pageId,
+    AiLinkCode? Function() authorize, {
+    required AiLinkCode? Function(CanvasController c) open,
+    required Object? Function(NotedPage page) closed,
+    bool checkReach = true,
+  }) async {
+    final loc = _loc[pageId];
+    if (loc == null) return AiLinkResponse.error(AiLinkCode.noBox);
+    final c = _current;
+    if (c != null && c.page.id == pageId) {
+      if (c.readOnly) return AiLinkResponse.error(AiLinkCode.locked);
+      if (_trouble.isTrouble && _trouble.pageId == pageId) return _aiTroubled();
+      final denied = authorize();
+      if (denied != null) return AiLinkResponse.error(denied);
+      final before = c.page.meta;
+      final refused = open(c);
+      if (refused != null) return AiLinkResponse.error(refused);
+      if (c.page.meta != before) {
+        _metas[pageId] = c.page.meta;
+        _rebuildTree();
+      }
+      // Saved by the caller once the job is over: a job never queues another
+      // on the chain (G2).
+      return null;
+    }
+    var refusedClosed = false;
+    var unreached = false;
+    _stewardPublishing = pageId;
+    NotedPage? saved;
+    try {
+      saved = await _updateClosedPage(loc, pageId, (p) {
+        // Reach on the page as its file holds it now (B3): its own header with
+        // the chain above it.
+        if (checkReach &&
+            !stewardReaches(effectiveAiAccess([p.meta, ..._metaChain(p.id).skip(1)], binder: _aiBinderOf(p.id)).value)) {
+          unreached = true;
+          return null;
+        }
+        final next = closed(p);
+        if (next is NotedPage) return next;
+        refusedClosed = true;
+        return null;
+      }, authorize: authorize);
+    } finally {
+      _stewardPublishing = null;
+    }
+    if (unreached) return AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
+    if (refusedClosed || saved == null) return refusedClosed ? null : AiLinkResponse.error(AiLinkCode.noBox);
+    final metaChanged = _metas[pageId] != saved.meta;
+    _metas[pageId] = saved.meta;
+    _touch(loc);
+    if (metaChanged) _rebuildTree();
+    return null;
+  }
+
+  // The steward, as the user sets it up (0237) --------------------------------
+
+  // The open page's box [boxId] of [typeId] and the open page's binder id;
+  // throws when there is none.
+  ({CanvasController c, String binderId}) _openStewardBox(String boxId, String typeId) {
+    final c = _current;
+    final loc = c == null ? null : _loc[c.page.id];
+    final binder = loc == null ? null : _binders[loc]?.binder;
+    final box = c?.page.node(boxId);
+    if (c == null || binder == null || box is! BoxRecord || box.typeId != typeId) {
+      throw const NotebookException('Open the page with the steward box first.');
+    }
+    if (c.readOnly) throw const NotebookException('This page is read-only.');
+    return (c: c, binderId: binder.id);
+  }
+
+  // Commits [settings] to box [boxId] on the open page outside undo and waits
+  // for the save; throws if it wasn't saved.
+  Future<void> _commitStewardSettings(CanvasController c, String boxId, Object? settings) async {
+    final pageId = c.page.id;
+    if (c.commitBoxSettings(boxId, settings) == null) {
+      throw const NotebookException("Noted couldn't change the box, so nothing was changed.");
+    }
+    final failures = _saveFailures[pageId] ?? 0;
+    await flush();
+    if ((_saveFailures[pageId] ?? 0) != failures) {
+      throw const NotebookException("Noted couldn't save the page, so nothing was changed.");
+    }
+  }
+
+  /// Insert → Steward: the steward box and its inbox side by side, as one undo
+  /// step, on the open page. Offered only on a binder page, and only while no
+  /// listed folder with the same binder id holds either box (B5).
+  Future<void> insertSteward() async {
+    final c = _current;
+    final loc = c == null ? null : _loc[c.page.id];
+    final binder = loc == null ? null : _binders[loc]?.binder;
+    if (c == null || binder == null) throw const NotebookException('The steward belongs to a binder: open a page in a binder.');
+    if (c.readOnly) throw const NotebookException('This page is read-only.');
+    if ((await _binderBoxesOf(binder.id, stewardBoxTypeId)).isNotEmpty ||
+        (await _binderBoxesOf(binder.id, stewardInboxTypeId)).isNotEmpty) {
+      throw const NotebookException('This binder already has a steward.');
+    }
+    final sc = modules.codecs.codecFor(stewardBoxTypeId);
+    final ic = modules.codecs.codecFor(stewardInboxTypeId);
+    final off = disallowedBoxTypesFor(c.page.id);
+    if (sc == null || ic == null || off.contains(stewardBoxTypeId) || off.contains(stewardInboxTypeId)) {
+      throw const NotebookException('The steward is switched off here.');
+    }
+    var bottom = 0.0;
+    for (final b in c.page.nodes.whereType<BoxRecord>()) {
+      if (b.bounds.bottom > bottom) bottom = b.bounds.bottom;
+    }
+    final y = bottom + 24;
+    final at = deviceName == null ? null : DateTime.now().millisecondsSinceEpoch;
+    c.insertBoxes([
+      createBox(sc, Bounds(40, y, 360, 200), device: deviceName, at: at),
+      createBox(ic, Bounds(420, y, 360, 200), device: deviceName, at: at),
+    ]);
+    await flush();
+  }
+
+  /// Connect a steward: issues an Organize code with [label] into the steward
+  /// box [boxId] on the open page (its hash only, bound to this box and the
+  /// binder, B5), outside undo. Returns the code, shown once, only after the
+  /// page was saved.
+  Future<String> connectSteward(String boxId, String label, {DateTime? expires}) async {
+    final o = _openStewardBox(boxId, stewardBoxTypeId);
+    final token = newAiToken();
+    final name = label.trim().isEmpty ? 'Steward' : label.trim();
+    final entry = StewardCode.entry(
+      id: token.id,
+      label: name,
+      hash: token.hash,
+      created: DateTime.now(),
+      expires: expires,
+      binder: o.binderId,
+      box: boxId,
+    );
+    await _commitStewardSettings(o.c, boxId, boxSettingsAddCode(o.c.boxSettingsOf(boxId), entry));
+    return token.token;
+  }
+
+  /// Revokes the Organize code [codeId] of the steward box [boxId]: a
+  /// tombstone in the box, outside undo.
+  Future<void> revokeSteward(String boxId, String codeId) async {
+    final o = _openStewardBox(boxId, stewardBoxTypeId);
+    await _commitStewardSettings(o.c, boxId, boxSettingsRevoke(o.c.boxSettingsOf(boxId), [codeId]));
+    // The tombstone is saved: this machine's approval goes too (N5).
+    try {
+      aiAccess?.store.dropStewardApproval(codeId);
+    } on Object {
+      // The tombstone refuses the code already.
+    }
+  }
+
+  /// Turns the steward box's writes while Noted is closed on or off (0239),
+  /// outside undo. This machine's approved codes count as approved under the
+  /// new value (only a change from another computer asks again, B8).
+  Future<void> setStewardClosedWrites(String boxId, bool value) async {
+    final o = _openStewardBox(boxId, stewardBoxTypeId);
+    await _commitStewardSettings(o.c, boxId, boxSettingsSetAccess(o.c.boxSettingsOf(boxId), 'closedWrites', value));
+    final store = aiAccess?.store;
+    final live = _stewardLive(o.c.page, boxId, stewardBoxTypeId)?.data;
+    if (store == null || live is! StewardBoxData) return;
+    for (final code in live.codes) {
+      try {
+        if (store.read().stewardApproval(code.id)?.isApproved ?? false) {
+          store.approveSteward(code.id, binder: o.binderId, box: boxId, closedWrites: value);
+        }
+      } on Object {
+        // Asked again on the next write: the safe side.
+      }
+    }
+  }
+
+  /// Let my steward add to this box: sets or clears the Organize code [code]
+  /// in the note box [boxId]'s auto-commit on the open page, outside undo.
+  /// Turning it on here confirms it on this machine at the same time (B8).
+  Future<void> setStewardAutoCommit(String boxId, String code, bool on) async {
+    final c = _current;
+    final box = c?.page.node(boxId);
+    if (c == null || box is! BoxRecord || box.typeId != 'noted.note' || c.readOnly) {
+      throw const NotebookException('Open the page with that box first.');
+    }
+    final current = c.boxSettingsOf(boxId);
+    if (current != null && !isKnownBoxSettings(current)) {
+      throw const NotebookException('This box was set up by a newer version of Noted.');
+    }
+    final next = boxSettingsWith(current, (s) {
+      final st = s['steward'] is Map ? Map<String, Object?>.from(s['steward']! as Map) : <String, Object?>{};
+      final list = [
+        if (st['autoCommit'] is List)
+          for (final e in st['autoCommit']! as List)
+            if (e is String && e != code) e,
+        if (on) code,
+      ];
+      if (list.isEmpty) {
+        st.remove('autoCommit');
+      } else {
+        st['autoCommit'] = list;
+      }
+      if (st.isEmpty) {
+        s.remove('steward');
+      } else {
+        s['steward'] = st;
+      }
+    });
+    await _commitStewardSettings(c, boxId, next);
+    if (on) aiAccess?.store.confirmAutoCommit(code, page: c.page.id, box: boxId);
+  }
+
+  /// The user's inbox actions on the open page (one undo step each): file or
+  /// dismiss entry [entryId], or add an entry for the code [to].
+  Future<void> setInboxEntryStatus(String boxId, String entryId, String status, {String? filedPage, String? filedBox}) async {
+    final c = _openStewardBox(boxId, stewardInboxTypeId).c;
+    final live = _stewardLive(c.page, boxId, stewardInboxTypeId)?.data;
+    if (live is! StewardInboxData) throw const NotebookException("This inbox can't be changed here.");
+    final next = live.withStatus(entryId, status, filed: filedPage == null ? null : (page: filedPage, box: filedBox));
+    if (c.replaceBoxData({boxId: next}) == 0) throw const NotebookException("This inbox can't be changed here.");
+    await flush();
+  }
+
+  Future<void> addInboxEntry(String boxId, String text, {required String to}) async {
+    final c = _openStewardBox(boxId, stewardInboxTypeId).c;
+    final live = _stewardLive(c.page, boxId, stewardInboxTypeId)?.data;
+    if (live is! StewardInboxData) throw const NotebookException("This inbox can't be changed here.");
+    final next = live.withEntry({
+      'id': newId(),
+      'text': text,
+      'type': 'question',
+      'commitment': 'none',
+      'by': {'kind': 'user', 'device': deviceName ?? ''},
+      'to': to,
+      'reason': '',
+      'source': '',
+      'created': DateTime.now().toUtc().toIso8601String(),
+      'status': 'open',
+    });
+    if (next.encodedBytes > stewardInboxMaxBytes) throw const NotebookException(stewardInboxFullText);
+    if (c.replaceBoxData({boxId: next}) == 0) throw const NotebookException("This inbox can't be changed here.");
+    await flush();
+  }
+
+  /// The Organize codes of the open page's binder approved on this machine,
+  /// by id (labels from the binder's steward box on the open page when it is
+  /// there, else the id).
+  Map<String, String> stewardCodesApprovedHere() {
+    final c = _current;
+    final loc = c == null ? null : _loc[c.page.id];
+    final binder = loc == null ? null : _binders[loc]?.binder;
+    final store = aiAccess?.store;
+    if (c == null || binder == null || store == null) return const {};
+    final List<StewardApproval> approvals;
+    try {
+      approvals = store.read().stewardApprovals;
+    } on Object {
+      return const {};
+    }
+    final labels = <String, String>{};
+    for (final n in c.page.nodes) {
+      if (n is! BoxRecord || n.typeId != stewardBoxTypeId) continue;
+      final d = _stewardLive(c.page, n.id, stewardBoxTypeId)?.data;
+      if (d is StewardBoxData) {
+        for (final code in d.codes) {
+          labels[code.id] = code.label;
+        }
+      }
+    }
+    return {
+      for (final a in approvals)
+        if (a.isApproved && a.binder == binder.id) a.code: labels[a.code] ?? a.code,
+    };
+  }
+
+  /// The page list's delete flow (confirmation naming the page and its
+  /// subpages, then the Undo bar), set by the page tree while it is shown; the
+  /// steward's Delete… goes through it (0237).
+  Future<void> Function(String pageId)? uiDeletePage;
+
+  /// What the delete request [entryId] in the inbox [inboxId] on the open page
+  /// names, after checking it (B4): a delete request made by a steward code,
+  /// naming a page in the inbox's binder that the steward reaches (and, for a
+  /// box, a box on the open page). Throws a [NotebookException] otherwise.
+  ({String page, String? box, String what}) stewardDeleteTarget(String inboxId, String entryId) {
+    final c = _current;
+    final loc = c == null ? null : _loc[c.page.id];
+    final binder = loc == null ? null : _binders[loc]?.binder;
+    final live = c == null ? null : _stewardLive(c.page, inboxId, stewardInboxTypeId)?.data;
+    if (c == null || binder == null || live is! StewardInboxData) {
+      throw const NotebookException('Open the page with the inbox first.');
+    }
+    final e = live.findEntry(entryId);
+    if (e == null || e.type != 'delete_request' || e.byCode == null) {
+      throw const NotebookException('That entry is not a delete request.');
+    }
+    final source = '${e.json['source'] ?? ''}';
+    final page = RegExp(r'page:([0-9a-zA-Z]+)').firstMatch(source)?.group(1);
+    final box = RegExp(r'box:([0-9a-zA-Z]+)').firstMatch(source)?.group(1);
+    if (page == null || !_stewardReaches(page, binder.id)) {
+      throw const NotebookException('The request names a page this steward does not reach, so nothing was deleted.');
+    }
+    final title = _titleOrUntitled(_metas[page]?.title ?? '');
+    if (box == null) return (page: page, box: null, what: 'the page "$title"');
+    final b = c.page.id == page ? c.page.node(box) : null;
+    if (b is! BoxRecord || !c.canDelete(box)) {
+      throw const NotebookException('Open the page with that box first.');
+    }
+    final first = b.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
+    return (page: page, box: box, what: first.isEmpty ? 'a box on "$title"' : 'the box "$first"');
+  }
+
+  /// Delete… on a delete request: checks it again ([stewardDeleteTarget]),
+  /// then runs Noted's own delete. A page goes through the page list's flow
+  /// (its confirmation and Undo); a box, which the caller has confirmed, is one
+  /// undo step of its page. The entry is dismissed once the target is gone.
+  Future<void> deleteRequestedBySteward(String inboxId, String entryId, String source) async {
+    final t = stewardDeleteTarget(inboxId, entryId);
+    if (t.box == null) {
+      final ui = uiDeletePage;
+      if (ui == null) throw const NotebookException('Show the page list to delete a page.');
+      await ui(t.page);
+      if (_loc[t.page] != null) return; // cancelled or refused: the entry stays
+    } else {
+      final c = _current!;
+      c.delete(t.box!);
+      await flush();
+    }
+    if (_current?.page.node(inboxId) != null) await setInboxEntryStatus(inboxId, entryId, 'dismissed');
+  }
+
+  // Codes in AI boxes' settings (0237) ----------------------------------------
+
+  // The page a code was last found on, to look there first.
+  final Map<String, String> _aiCodePages = {};
+
+  @override
+  Future<DocCodeHit?> aiFindCode(String codeId) async {
+    DocCodeHit? bound(NotedPage page) {
+      for (final h in findDocCode(page, codeId, (b) => _aiSettingsOn(page, b))) {
+        if (h.bound) return h;
+      }
+      return null;
+    }
+
+    final c = _current;
+    if (c != null) {
+      final h = bound(c.page);
+      if (h != null) {
+        _aiCodePages[codeId] = h.pageId;
+        return h;
+      }
+    }
+    String? hint = _aiCodePages[codeId];
+    if (hint == null) {
+      try {
+        hint = aiAccess?.store.read().localRow(codeId)?.page;
+      } on Object {
+        hint = null;
+      }
+    }
+    final order = [?hint, for (final id in _loc.keys) if (id != hint) id];
+    for (final id in order) {
+      if (id == c?.page.id) continue;
+      final loc = _loc[id];
+      if (loc == null) continue;
+      final NotedPage page;
+      try {
+        page = await _loadPage(_storeOf(loc), id);
+      } on Object {
+        continue; // not readable: not found there
+      }
+      // Opened while this read the file: the open page is what counts.
+      if (_current?.page.id == id) {
+        final h = bound(_current!.page);
+        if (h != null) return h;
+        continue;
+      }
+      final h = bound(page);
+      if (h != null) {
+        _aiCodePages[codeId] = id;
+        return h;
+      }
+    }
+    _aiCodePages.remove(codeId);
+    return null;
+  }
+
+  @override
+  ({String page, Object? settings})? aiOpenBoxSettings(String boxId) {
+    final c = _current;
+    if (c == null) return null;
+    final box = c.page.node(boxId);
+    // Only AI boxes keep codes in their settings.
+    if (box is! BoxRecord || box.typeId != aiBoxTypeId || c.disallowedTypes.contains(box.typeId)) return null;
+    final r = modules.codecs.resolve(box);
+    if (r is! LiveBox) return null;
+    return (page: c.page.id, settings: r.codec.boxSettings(r.data));
+  }
+
+  @override
+  String? aiOpenBoxWithCode(String codeId) {
+    final c = _current;
+    if (c == null) return null;
+    for (final n in c.page.nodes) {
+      if (n is! BoxRecord || n.typeId != aiBoxTypeId) continue;
+      if (BoxSettings.read(aiOpenBoxSettings(n.id)?.settings)?.access?.code(codeId) != null) return n.id;
+    }
+    return null;
+  }
+
+  @override
+  Future<bool> aiCommitBoxSettings(String boxId, Object? Function(Object? current) change) async {
+    final c = _current;
+    final open = aiOpenBoxSettings(boxId);
+    if (c == null || open == null || c.readOnly) return false;
+    final pageId = c.page.id;
+    if (_trouble.isTrouble && _trouble.pageId == pageId) return false;
+    final next = change(open.settings);
+    if (c.commitBoxSettings(boxId, next) == null) return false;
+    final failures = _saveFailures[pageId] ?? 0;
+    await flush();
+    return (_saveFailures[pageId] ?? 0) == failures && !(_trouble.isTrouble && _trouble.pageId == pageId);
+  }
+
+  // Moves the codes and Writer settings an older build kept for the AI boxes of
+  // the open page [id] (in `ai-access.json`) into each box's settings (0237):
+  // merged with what the box already holds, committed once per box outside
+  // the undo history, and saved; only then is each local entry marked as
+  // moved, keeping its approval, answer and last use (B7). A box that is
+  // conflicted, of a type the page disallows, not decoded here, or on a
+  // read-only or locked page is skipped: its local entries stay in use. A crash
+  // before the commit leaves the local entries in use; one after it leaves both,
+  // and the next open finds nothing new to merge and marks them.
+  Future<void> _migrateAiCodes(String id, CanvasController controller) async {
+    final service = aiAccess;
+    if (service == null || service.boxSettingsHost != this) return;
+    final List<AiCode> codes;
+    final AiAccessDoc doc;
+    try {
+      doc = service.store.read();
+      codes = doc.codes;
+    } on Object {
+      return; // unreadable: nothing moves, and nothing is lost
+    }
+    final pending = <String, List<AiCode>>{};
+    for (final code in codes) {
+      if (isMovedToDocument(code) || code.target.kind != AiCodeTargetKind.box) continue;
+      // A code issued for a box of the same id on another page stays local
+      // (box ids are unique per page only, N11).
+      final hint = code.target.page;
+      if (hint != null && hint != id) continue;
+      (pending[code.target.id] ??= []).add(code);
+    }
+    if (pending.isEmpty) return;
+    for (final e in pending.entries) {
+      if (!identical(_current, controller) || controller.readOnly || _disposed) return;
+      final boxId = e.key;
+      final box = controller.page.node(boxId);
+      if (box is! BoxRecord || box.typeId != aiBoxTypeId || box.isConflicted) continue;
+      final open = aiOpenBoxSettings(boxId);
+      if (open == null) continue;
+      final current = open.settings;
+      if (current != null && !isKnownBoxSettings(current)) continue;
+      final ask = doc.askBeforeWrite(boxId);
+      final local = <String, Object?>{
+        'v': boxSettingsVersion,
+        'access': {
+          'codes': [
+            for (final c in e.value)
+              if (!c.isRevoked)
+                {
+                  ...BoxSettingsCode.entry(
+                    id: c.id,
+                    role: c.role ?? AiCodeRole.reader,
+                    label: c.label,
+                    hash: c.hash,
+                    created: c.created,
+                    expires: c.expires,
+                    box: boxId,
+                    page: id,
+                  ),
+                  // A role this build doesn't know is kept as written.
+                  'role': c.roleName,
+                  if (c.rawTimes.containsKey('expires')) 'expires': c.rawTimes['expires'],
+                },
+          ],
+          'revoked': [
+            for (final c in e.value)
+              if (c.isRevoked) c.id,
+          ],
+          if (doc.writerPermission(boxId) != AiWriterPermission.append) 'writerPermission': doc.writerPermission(boxId).wire,
+          if (ask) 'askBeforeWrite': true,
+          if (doc.closedWrites(boxId)) 'closedWrites': true,
+        },
+      };
+      // A box with no settings yet takes the local ones as they are; one that
+      // another computer migrated already merges with them (a union of codes
+      // and tombstones, the restrictive value where they differ), the same
+      // result on both machines.
+      final Object? merged;
+      if (BoxSettings.read(current)?.access == null) {
+        merged = boxSettingsWith(current, (s) => s['access'] = local['access']);
+      } else {
+        final m = mergeBoxSettingsTwoWay(current, local);
+        if (!m.ok) continue;
+        merged = m.value;
+      }
+      if (RawJson.encode(merged).text != RawJson.encode(current).text) {
+        if (!await aiCommitBoxSettings(boxId, (_) => merged)) continue;
+      }
+      try {
+        service.store.markMoved(
+          [for (final c in e.value) c.id],
+          AiGrantedUnder.of(BoxSettings.read(merged)?.access),
+        );
+      } on Object {
+        // Marked at a later open; until then the local entries are used too.
+      }
+    }
+    service.changed();
   }
 
   // The target part of the check, on [page] as it is: used by [_aiGate] and,
@@ -15116,14 +16366,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
   // nothing is written and null is returned). Gives up after [_maxWriteTries].
   static const String _heldNotSaved = 'This page was deleted, so the change was not saved.';
 
-  Future<NotedPage?> _updateClosedPage(String loc, String id, NotedPage? Function(NotedPage page) change) =>
-      _track('change of page $id', _updateClosedPageNow(loc, id, change));
+  Future<NotedPage?> _updateClosedPage(
+    String loc,
+    String id,
+    NotedPage? Function(NotedPage page) change, {
+    AiLinkCode? Function()? authorize,
+  }) => _track('change of page $id', _updateClosedPageNow(loc, id, change, authorize: authorize));
 
   Future<NotedPage?> _updateClosedPageNow(
     String loc,
     String id,
-    NotedPage? Function(NotedPage page) change,
-  ) async {
+    NotedPage? Function(NotedPage page) change, {
+    AiLinkCode? Function()? authorize,
+  }) async {
     final st = _storeOf(loc);
     for (var attempt = 0; attempt < _maxWriteTries; attempt++) {
       if (_deleteHolds(id)) throw const NotebookException(_heldNotSaved);
@@ -15140,7 +16395,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
       }
       final next = change(read);
       if (next == null) return null;
-      if (!await _writeIfUnchanged(loc, next, text)) continue;
+      if (authorize == null) {
+        if (!await _writeIfUnchanged(loc, next, text)) continue;
+      } else {
+        // A steward's change (0237): its authority is asked again inside the
+        // lock job and right before the replace (B2), and a delete hold that
+        // began meanwhile writes nothing.
+        final w = await _writeIfUnchangedFull(loc, next, text, authorize: authorize, holdFor: id);
+        if (w.denied != null) throw _StewardDenied(w.denied!);
+        if (w.held) throw const NotebookException(_heldNotSaved);
+        if (!w.landed) continue;
+      }
       // The page may have been opened meanwhile, from the file as it was before
       // this write: its editor takes the change too, or its next autosave would
       // put the old header back.
@@ -15155,7 +16420,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
 
   // Like [_write], for a page that must be NEW at its path: false, with
   // nothing written, when a file is there at the moment of publishing.
-  Future<bool> _writeNew(String loc, NotedPage page, {Future<void> Function()? beforePublish, String? at}) async {
+  Future<bool> _writeNew(
+    String loc,
+    NotedPage page, {
+    Future<void> Function()? beforePublish,
+    String? at,
+    bool Function()? stillAllowed,
+  }) async {
     await _assertCanWrite(loc);
     final st = _storeOf(loc);
     final identity = _identityOf(() => writePage(page));
@@ -15167,7 +16438,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     final published = await _underFolderLock(st, () async {
       // Checked again inside the lock: the location may have gone while this waited.
       await _assertCanWrite(loc);
-      if (!await st.saveNew(page, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at)) return false;
+      if (!await st.saveNew(page, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, stillAllowed: stillAllowed)) {
+        return false;
+      }
       _emitPublished(path, identity, () => writePage(page));
       if (at != null) _registerRestored(loc, st, page, key, writePage(page), pubStamp);
       return true;
@@ -20593,6 +21866,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost {
     _setTrouble(TroubleState.saved);
     _syncReadOnly();
     _rebuildTree();
+    // The page's AI boxes take in the codes an older build kept only here.
+    // Outside the job that opens the page: the migration saves through the
+    // chain (a job never queues another, G2).
+    _spawnOutside(
+      () => unawaited(
+        _migrateAiCodes(id, controller).catchError((Object e) {
+          debugPrint('Moving the AI codes of page $id into its boxes failed: $e');
+        }),
+      ),
+    );
   }
 
   // Shows [id] read-only: the file with the kept [entries] merged in memory,
@@ -21485,4 +22768,11 @@ class _SettingsRead {
 class _UserAction {
   bool active = true;
   int counted = 0; // waits under this marker the note is counting
+}
+
+// A steward change refused at publish time (0237): its authority no longer held.
+class _StewardDenied implements Exception {
+  const _StewardDenied(this.code);
+
+  final AiLinkCode code;
 }

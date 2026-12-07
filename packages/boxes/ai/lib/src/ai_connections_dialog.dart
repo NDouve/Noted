@@ -65,12 +65,15 @@ String aiApprovalLabel(AiCode c) =>
     c.approved == null ? 'Not approved yet' : 'Approved ${_date(c.approved!)}';
 
 /// The wording of a revoked code.
-String aiRevokedLabel(AiCode c) => c.revoked == null ? 'Revoked' : 'Revoked ${_date(c.revoked!)}';
+String aiRevokedLabel(AiCode c) =>
+    // A code in the box's settings records no time with its tombstone.
+    c.revoked == null || isDocumentCode(c) ? 'Revoked' : 'Revoked ${_date(c.revoked!)}';
 
 /// The wording of a code's role.
 String aiRoleLabel(AiCode c) => switch (c.role) {
   AiCodeRole.writer => 'Writer',
   AiCodeRole.reader => 'Reader',
+  AiCodeRole.organize => 'Steward',
   null => 'Unknown role',
 };
 
@@ -300,6 +303,9 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final revoked = c.isRevoked;
+    // The box's record is a copy of the one the code was issued in: the code
+    // grants nothing here (0237).
+    final copied = c.extra[aiCodeCopiedKey] == true;
     final expired = !revoked && c.isExpired(now);
     final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
     final facts = [
@@ -348,6 +354,11 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
             Padding(
               padding: EdgeInsets.only(left: m.icon + m.space2),
               child: Text(aiRevokedLabel(c), key: ValueKey('ai-revoked-${c.id}'), style: muted),
+            )
+          else if (copied)
+            Padding(
+              padding: EdgeInsets.only(left: m.icon + m.space2),
+              child: Text('Copied, not active', key: ValueKey('ai-copied-${c.id}'), style: muted),
             )
           else if (!expired)
             Padding(

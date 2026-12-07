@@ -37,16 +37,18 @@ enum PageReplace {
 }
 
 /// The narrow writer (invariant 4, wording of run 2026-11-01-03): the only
-/// code in the MCP server that writes a file. It can do exactly two things:
+/// code in the MCP server that writes a file. It can do exactly three things:
 ///
 /// 1. append one line to the server's own access log, `ai-mcp-log.jsonl`
-///    beside `ai-access.json` ([appendLog]); and
+///    beside `ai-access.json` ([appendLog]);
 /// 2. replace a page file (`*.canvas`) that is directly inside one of the
 ///    folders it was given, by move-aside publication: the new text goes to a
 ///    temporary file, the page file is moved to a conflict-copy-named file
 ///    beside it and the temporary file is published exclusively at the page's
 ///    path ([replacePage]). If another writer got there first, the aside is
-///    kept as a conflict copy, never deleted.
+///    kept as a conflict copy, never deleted; and
+/// 3. create a new page file for a steward (invariant 4 (3), 0239)
+///    ([createPage]): published exclusively, never over a file.
 ///
 /// It never creates a folder, never deletes or renames anything but its own
 /// temporary file and aside (the aside is deleted only after being renamed to a
@@ -303,6 +305,62 @@ final class ClosedWriter {
     return null;
   }
 
+  /// Creates the page file `<id>.canvas` holding [text] directly inside
+  /// [folder], which must be one of the listed folders (by real path), for a
+  /// steward's new page (0237). The text goes to a temporary file created
+  /// exclusively in that folder and is published with [publishExclusive],
+  /// which never replaces: a file already at the name is left untouched
+  /// ([PageCreate.taken]). [mayCommit] is asked right before the publish
+  /// (the hold and the code's expiry); false publishes nothing. No other file
+  /// is written, and the parent page's file never is.
+  Future<PageCreate> createPage(
+    String folder,
+    String id,
+    List<int> text, {
+    bool Function()? alive,
+    bool Function()? mayCommit,
+  }) async {
+    bool up() => alive == null || alive();
+    if (!RegExp(r'^[0-9a-f]{16}$').hasMatch(id)) return PageCreate.refused;
+    File? tmp;
+    try {
+      final dir = Directory(folder);
+      final real = _norm(await dir.resolveSymbolicLinks());
+      var listed = false;
+      for (final f in folders) {
+        try {
+          if (_norm(await Directory(f).resolveSymbolicLinks()) == real) listed = true;
+        } on FileSystemException {
+          continue;
+        }
+      }
+      if (!listed) return PageCreate.refused;
+      final target = '${dir.path}$_sep$id$pageExtension';
+      if (await FileSystemEntity.type(target, followLinks: false) != FileSystemEntityType.notFound || hasStub(target)) {
+        return PageCreate.taken;
+      }
+      if (!up()) return PageCreate.busy;
+      final made = File('${dir.path}$_sep.$id$pageExtension.noted_mcp-$pid-${_suffix()}.tmp');
+      await made.create(exclusive: true);
+      tmp = made;
+      await made.writeAsBytes(text, flush: true);
+      if (!up()) return PageCreate.busy;
+      if (mayCommit != null && !mayCommit()) return PageCreate.busy;
+      if (!await publish(made, target)) return PageCreate.taken;
+      return PageCreate.done;
+    } on Object {
+      return PageCreate.refused;
+    } finally {
+      if (tmp != null) {
+        try {
+          if (await tmp.exists()) await tmp.delete();
+        } on Object {
+          // Left behind at worst; it is not a page file.
+        }
+      }
+    }
+  }
+
   static final Random _random = Random.secure();
 
   static String _suffix() => [for (var i = 0; i < 8; i++) _random.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
@@ -322,4 +380,22 @@ final class ClosedWriter {
     }
     return true;
   }
+}
+
+/// How [ClosedWriter.createPage] ended.
+enum PageCreate {
+  /// The new page file is published.
+  done,
+
+  /// A file is already at that name: nothing was written (one retry with a new
+  /// id, then refused).
+  taken,
+
+  /// The hold ended or the code expired before the publish: nothing was
+  /// written.
+  busy,
+
+  /// The folder isn't listed, the id isn't a page id, or the volume can't
+  /// publish: nothing was written.
+  refused,
 }

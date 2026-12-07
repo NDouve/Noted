@@ -65,6 +65,25 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
 
   Notebook get _nb => widget.notebook;
 
+  // The steward's Delete… runs this tree's delete: the same confirmation, naming
+  // the page and its subpages from the tree, and the same Undo bar (0237).
+  Future<void> _deleteForSteward(String id) async {
+    final meta = _nb.treeOfPage(id)[id];
+    if (meta != null && mounted) await _delete(context, meta);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _nb.uiDeletePage = _deleteForSteward;
+  }
+
+  @override
+  void dispose() {
+    if (_nb.uiDeletePage == _deleteForSteward) _nb.uiDeletePage = null;
+    super.dispose();
+  }
+
   /// A menu entry for command [id] of [registry]: its label, enabled as the
   /// command is. The menu's value is the command's id.
   PopupMenuEntry<String> _item(CommandRegistry registry, String id, {bool destructive = false}) =>

@@ -1,0 +1,169 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+
+import '../ai/ai_code_format.dart' show aiKeyHash;
+import '../ai/box_settings.dart';
+import '../format/note_markdown_import.dart';
+
+/// How a steward writes a note box.
+enum StewardWriteMode {
+  /// Add blocks at the end.
+  append('append'),
+
+  /// Replace the whole document (only in a box its code owns, while its text
+  /// is still the code's own).
+  replace('replace');
+
+  const StewardWriteMode(this.wire);
+
+  final String wire;
+
+  static StewardWriteMode? fromWire(Object? wire) {
+    for (final m in values) {
+      if (m.wire == wire) return m;
+    }
+    return null;
+  }
+}
+
+/// A steward's write to a note box (Box API 0.19): [content] is markdown,
+/// written by the steward of the Organize code [code].
+final class StewardWrite {
+  const StewardWrite({required this.content, required this.mode, required this.code});
+
+  final String content;
+  final StewardWriteMode mode;
+
+  /// The id of the Organize code the write is made under (never a key).
+  final String code;
+}
+
+/// The SHA-256 (lowercase hex) of a note box's document as stored
+/// (`settings.steward.text`, N3): the canonical JSON of the `document` value,
+/// the same in the app and the MCP server.
+String stewardDocumentHash(Object? document) {
+  Object? sort(Object? x) {
+    if (x is Map) {
+      final keys = [for (final k in x.keys) '$k']..sort();
+      return {for (final k in keys) k: sort(x[k])};
+    }
+    if (x is List) return [for (final e in x) sort(e)];
+    return x;
+  }
+
+  return aiKeyHash(jsonEncode(sort(document)));
+}
+
+bool _emptyParagraph(Object? block) {
+  if (block is! Map || block['type'] != 'paragraph') return false;
+  final data = block['data'];
+  final delta = data is Map ? data['delta'] : null;
+  return delta is List && delta.every((op) => op is Map && (op['insert'] == null || op['insert'] == ''));
+}
+
+/// The note data [data] (`{"document": {...}, "settings"?: ...}`) after the
+/// steward of `write.code` wrote [write]: the markdown imported as note blocks
+/// ([markdownToNoteBlocks], shared with the MCP server), appended or replacing
+/// the document. When the box is owned by that code, `settings.steward.text`
+/// becomes the hash of the new document in the same record ([N3]). Every
+/// other key is kept. The caller checks the rights first
+/// ([stewardEditRefusal]).
+Map<String, Object?> applyStewardNoteWrite(Map<String, Object?> data, StewardWrite write) {
+  final code = write.code;
+  final written = markdownToNoteBlocks(write.content);
+  final doc = data['document'];
+  final root = doc is Map ? <String, Object?>{for (final e in doc.entries) '${e.key}': e.value} : <String, Object?>{'type': 'page'};
+  final kids = root['children'];
+  final children = <Object?>[];
+  if (write.mode == StewardWriteMode.append && kids is List) {
+    children.addAll(kids);
+    if (children.isNotEmpty && _emptyParagraph(children.last)) children.removeLast();
+  }
+  children.addAll(written);
+  if (children.isEmpty) {
+    children.add({
+      'type': 'paragraph',
+      'data': {'delta': <Object?>[]},
+    });
+  }
+  final document = {...root, 'children': children};
+  final next = <String, Object?>{...data, 'document': document};
+  final settings = settingsOfData(data);
+  if (BoxSettings.read(settings)?.ownerCode == code) {
+    // The text stays the steward's own only if nobody edited it since its last
+    // write: refresh the mark when the document before this write was the one
+    // the code last wrote (or the box is new). Otherwise an append would make a
+    // user's edit look like the steward's, and a later replace would erase it.
+    final raw = settings is Map ? settings['steward'] : null;
+    final last = raw is Map ? raw['text'] : null;
+    final before = doc is Map ? stewardDocumentHash(root) : null;
+    if (last != null && last != before) return next;
+    return dataWithSettings(
+      next,
+      boxSettingsWith(settings, (s) {
+        final st = s['steward'] is Map ? Map<String, Object?>.from(s['steward']! as Map) : <String, Object?>{};
+        st['text'] = stewardDocumentHash(document);
+        s['steward'] = st;
+      }),
+    );
+  }
+  return next;
+}
+
+/// The data of a note box the steward of [code] creates with [content]: its
+/// document, owned by [code], with `steward.text` set.
+Map<String, Object?> stewardNewNoteData(String content, {required String code}) {
+  final base = <String, Object?>{
+    'document': {
+      'type': 'page',
+      'children': <Object?>[],
+    },
+    boxSettingsKey: {
+      'v': boxSettingsVersion,
+      'owner': {'kind': 'steward', 'code': code},
+    },
+  };
+  return applyStewardNoteWrite(base, StewardWrite(content: content, mode: StewardWriteMode.replace, code: code));
+}
+
+/// What [stewardEditRefusal] gives for an append to a box whose auto-commit
+/// for the code was set on another computer and not confirmed here (B8): the
+/// running app asks; a closed write answers `pending_approval`.
+const String stewardAutoCommitUnconfirmed = 'pending_approval';
+
+/// Why the steward of [code] may not write the note box whose data is [data]
+/// in [mode] (B9), or null if it may: a settings object of an unknown version
+/// leaves the box readable only; `replace` needs the box to be owned by [code]
+/// with its document still the one the code last wrote (`steward.text`);
+/// `append` needs ownership, or an `autoCommit` naming [code] that this machine
+/// confirmed ([autoCommitConfirmed]).
+String? stewardEditRefusal(
+  Map<String, Object?> data,
+  String code,
+  StewardWriteMode mode, {
+  required bool autoCommitConfirmed,
+}) {
+  final raw = settingsOfData(data);
+  if (raw != null && !isKnownBoxSettings(raw)) {
+    return 'This box was set up by a newer version of Noted, so it can only be read.';
+  }
+  final s = BoxSettings.read(raw);
+  final owned = s?.ownerCode == code;
+  switch (mode) {
+    case StewardWriteMode.replace:
+      if (!owned) return 'Only a box this steward made can be replaced.';
+      if (s?.stewardText != stewardDocumentHash(data['document'])) {
+        return 'The box was changed in Noted since this steward wrote it, so it can only be appended to.';
+      }
+      return null;
+    case StewardWriteMode.append:
+      if (owned) return null;
+      if ((s?.autoCommit ?? const []).contains(code)) {
+        return autoCommitConfirmed ? null : stewardAutoCommitUnconfirmed;
+      }
+      return 'This steward may add only to its own boxes or boxes set to let it add.';
+  }
+}

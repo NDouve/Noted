@@ -190,7 +190,7 @@ final class NotedToolbox {
   // Sends a write over the link. If no link answers (the app holds the lock but
   // hasn't bound it yet), waits [linkRetryDelay] and sends once more; then it
   // is busy, and never written around.
-  Future<AiLinkResponse> _sendWrite(AiLinkWriteBox request, LockClass why) async {
+  Future<AiLinkResponse> _sendWrite(AiLinkRequest request, LockClass why) async {
     var n = 0;
     Future<AiLinkResponse> send() {
       onLinkSend?.call(++n);
@@ -332,6 +332,47 @@ final class NotedToolbox {
     }
     return switch (response) {
       AiLinkWritten(:final box) => (text: 'Written to box $box.', isError: false),
+      AiLinkError() => linkErrorOutput(response),
+      _ => _error("Noted's answer wasn't understood."),
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // the steward (0237)
+
+  /// A steward tool [op] (one of [aiLinkStewardOps]) with the Organize code
+  /// [code]. While Noted runs it decides and writes through its normal path; a
+  /// read it grants is built here from the saved files. While Noted is closed
+  /// the server checks the code itself and, for a write, writes under its hold
+  /// of the running lock (0239).
+  Future<ToolOutput> steward(String op, {required String? code, Map<String, Object?> args = const {}}) async {
+    final c = _clean(code);
+    if (c == null) return _error('The steward tools need the steward code the user gave you. Ask the user for it.');
+    if (parseAiToken(c) == null) return _badCode;
+    if (!aiLinkStewardOps.contains(op)) return _error('Unknown steward tool.');
+    final request = AiLinkSteward(code: c, session: session, app: app, stewardOp: op, args: args);
+    final running = await _runningClass();
+    AiLinkResponse response;
+    var viaApp = running != null;
+    if (running != null) {
+      response = await _sendWrite(request, running);
+    } else {
+      final r = await _closed.steward(c, op, args);
+      viaApp = r.runningNow != null;
+      response = r.runningNow != null ? await _sendWrite(request, r.runningNow!) : r.response!;
+    }
+    // A read the app granted: built from the saved files here (invariant 4).
+    if (viaApp && response is AiLinkStewardDone && response.result['granted'] == true) {
+      response = await _closed.stewardReadGranted(c, op, args);
+    }
+    return switch (response) {
+      AiLinkStewardDone(:final result) => (text: const JsonEncoder.withIndent('  ').convert(result), isError: false),
+      AiLinkError(code: AiLinkCode.badRequest) when viaApp => _error(
+        'Noted is older than its AI server and has no steward tools. Update Noted.',
+      ),
+      AiLinkError() when response.message != response.code.defaultMessage && response.code != AiLinkCode.notApproved => _error(
+        response.message,
+      ),
       AiLinkError() => linkErrorOutput(response),
       _ => _error("Noted's answer wasn't understood."),
     };

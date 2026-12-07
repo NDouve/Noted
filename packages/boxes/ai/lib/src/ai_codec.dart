@@ -7,7 +7,9 @@ import 'package:noted_core/noted_core.dart';
 
 /// An AI box's content: what a note box stores (`{"document": {...}}`, an
 /// appflowy_editor document) plus an optional `"owner"`, the id of the AI
-/// connection that owns the box. Any other top-level key is kept as it was.
+/// connection that owns the box, and an optional `"settings"` (its codes and
+/// Writer settings, see `box_settings.dart`). Any other top-level key is kept
+/// as it was.
 final class AiBoxData {
   const AiBoxData(this.json);
 
@@ -97,11 +99,26 @@ final class AiCodec extends BoxCodec<AiBoxData> {
   /// (a key both sides changed differently is a conflict). Blocks are never
   /// rewritten, so the AI-written marks of blocks either side added (a
   /// closed-app append included) stay on them.
+  ///
+  /// `settings` (the box's codes, tombstones and Writer settings) merges by
+  /// its own rules ([mergeBoxSettings]): a revocation from either side wins,
+  /// and it never conflicts the box by itself.
   @override
   MergeResult<AiBoxData> merge(AiBoxData base, AiBoxData mine, AiBoxData theirs) {
-    final merged = mergeNoteJson(base.json, mine.json, theirs.json);
+    final merged = mergeDataWithSettings(base.json, mine.json, theirs.json, mergeNoteJson);
     return merged == null ? const Conflicted() : Merged(AiBoxData(merged));
   }
+
+  /// The box's `settings` (codes, tombstones, Writer settings), as stored.
+  @override
+  bool get hasBoxSettings => true;
+
+  @override
+  Object? boxSettings(AiBoxData data) => settingsOfData(data.json);
+
+  @override
+  AiBoxData? withBoxSettings(AiBoxData data, Object? settings) =>
+      AiBoxData(dataWithSettings(data.json, settings));
 }
 
 /// [document] (`{"document": {...}}`) without the AI-written marks that no

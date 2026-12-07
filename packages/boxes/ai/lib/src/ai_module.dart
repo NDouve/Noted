@@ -18,6 +18,9 @@ import 'ai_connections_dialog.dart';
 
 /// Command ids of the AI box module.
 abstract final class AiCommands {
+  /// Insert → PM decision log (0237).
+  static const String insertDecisionLog = 'noted.ai.insertDecisionLog';
+
   /// Insert an AI box. The built-in toolbars already name it; they show a
   /// disabled placeholder until this module registers it.
   static const String insert = 'noted.ai.insert';
@@ -79,7 +82,64 @@ final class AiModule extends BoxModule<AiBoxData> {
       listenable: host.controller,
       invoke: () => insertAiBox(host.controller, host.viewCentre),
     ),
+    Command(
+      id: AiCommands.insertDecisionLog,
+      label: 'PM decision log',
+      icon: Icons.fact_check_rounded,
+      text: () => 'PM decision log',
+      enabled: () => !host.controller.readOnly,
+      listenable: host.controller,
+      invoke: () => insertDecisionLog(host.controller),
+    ),
   ];
+}
+
+/// The first, user-written block of a PM decision log (0237).
+const String decisionLogFormat =
+    'PM decision log. One entry per line: decision · cost to undo: low|medium|high · date. '
+    'Scope changes are never logged here. Only the owner promotes entries.';
+
+/// Insert → PM decision log: an AI box whose first block, written by the user,
+/// gives the entry format (0237). An AI writes to it with a Writer code,
+/// Append only (the default permission); the steward never writes it.
+@visibleForTesting
+void insertDecisionLog(CanvasController c) {
+  if (c.readOnly) return;
+  const codec = AiCodec();
+  const gap = 16.0;
+  final all = c.page.nodes.map((n) => n.bounds).nonNulls.toList();
+  final u = all.isEmpty ? null : all.reduce((a, b) => a.union(b));
+  final data = AiBoxData({
+    'document': {
+      'type': 'page',
+      'children': [
+        {
+          'type': 'paragraph',
+          'data': {
+            'delta': [
+              {'insert': decisionLogFormat},
+            ],
+          },
+        },
+        {
+          'type': 'paragraph',
+          'data': {'delta': <Object?>[]},
+        },
+      ],
+    },
+  });
+  final box = BoxRecord.create(
+    id: newId(),
+    typeId: codec.typeId,
+    dataVersion: codec.dataVersion,
+    bounds: Bounds(u?.x ?? 40, u == null ? 40 : u.bottom + gap, newBoxWidth, newBoxHeight * 3 + aiHeaderHeight),
+    data: RawJson.encode(codec.encode(data)),
+    snapshotText: codec.snapshotText(data),
+    rev: newId(),
+    device: c.deviceName,
+  );
+  c.insertBox(box);
+  c.select(box.id);
 }
 
 /// Adds an empty AI box below the selected box, or else below the page's
@@ -204,6 +264,12 @@ class _AiBoxState extends State<_AiBox> {
     super.didUpdateWidget(oldWidget);
     final d = widget.box.data;
     if (!identical(d, oldWidget.box.data) && !identical(d, _current)) {
+      // Only the box's settings changed (a code issued or revoked): the
+      // editor keeps its document, its undo history and its focus.
+      if (jsonEncode(d.json['document']) == jsonEncode(_current.json['document'])) {
+        _current = d;
+        return;
+      }
       _current = d;
       _note = d.note;
       // A box that can't be edited commits nothing, so its editor can't

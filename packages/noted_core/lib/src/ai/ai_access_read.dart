@@ -6,6 +6,8 @@ import 'dart:convert';
 
 import 'ai_code.dart';
 import 'ai_link.dart';
+import '../steward/steward_rules.dart' show StewardApproval, stewardApprovalsOf;
+import 'box_settings.dart' show AiLocalRow;
 
 /// The name of the codes file in the app's data folder (next to
 /// settings.json). It is local to the device: never synced, never in a page
@@ -123,6 +125,29 @@ final class AiAccessView {
   AiCode? code(String id) {
     for (final c in codes) {
       if (c.id == id) return c;
+    }
+    return null;
+  }
+
+  /// This machine's row for the code [id]: an older build's code entry or a
+  /// local-only row (for a code that lives in a box's settings), or null.
+  AiLocalRow? localRow(String id) {
+    final v = _json['codes'];
+    if (v is! List) return null;
+    for (final e in v) {
+      if (e is Map && e['id'] == id) return AiLocalRow.fromJson(e);
+    }
+    return null;
+  }
+
+  /// Every Organize code approval on this machine (`stewardApprovals`).
+  List<StewardApproval> get stewardApprovals => stewardApprovalsOf(_json);
+
+  /// This machine's approval of the Organize code [code] (`stewardApprovals`,
+  /// 0237), or null. The MCP server reads it and never writes it.
+  StewardApproval? stewardApproval(String code) {
+    for (final a in stewardApprovalsOf(_json)) {
+      if (a.code == code) return a;
     }
     return null;
   }

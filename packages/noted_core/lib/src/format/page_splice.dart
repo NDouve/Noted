@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import '../json/raw_json.dart';
+import '../model/bounds.dart';
 import '../model/page.dart';
 import 'page_format.dart';
 
@@ -69,6 +70,97 @@ String? spliceBoxContent(
     return null;
   } on PageFormatException {
     return null;
+  }
+  return null;
+}
+
+// The page text without a byte order mark, the BOM's length, the parsed page
+// and the span of the `nodes` array; null when the file can't be read.
+({String source, int bom, NotedPage page, (String, int, int)? nodes, List<(String, int, int)> top})? _open(String pageText) {
+  try {
+    final bom = pageText.isNotEmpty && pageText.codeUnitAt(0) == 0xFEFF ? 1 : 0;
+    final source = bom == 0 ? pageText : pageText.substring(bom);
+    final page = readPage(source);
+    final top = JsonSpanReader.objectEntrySpans(source);
+    (String, int, int)? nodes;
+    for (final e in top) {
+      if (e.$1 == 'nodes') {
+        nodes = e;
+        break;
+      }
+    }
+    return (source: source, bom: bom, page: page, nodes: nodes, top: top);
+  } on FormatException {
+    return null;
+  } on PageFormatException {
+    return null;
+  }
+}
+
+/// Adds [node] as the last node of the page file [pageText] and returns the
+/// new file text, or null if the file can't be read, has no `nodes` array, or
+/// already holds a node with [node]'s id. Every other byte is kept (a steward's
+/// new box, 0237).
+String? spliceAppendNode(String pageText, CanvasNode node) {
+  final o = _open(pageText);
+  final nodes = o?.nodes;
+  if (o == null || nodes == null) return null;
+  if (o.page.node(node.id) != null) return null;
+  try {
+    final array = o.source.substring(nodes.$2, nodes.$3);
+    final items = JsonSpanReader.arrayItemSpans(array);
+    final text = node.toRaw().text;
+    if (items.isEmpty) {
+      final open = array.indexOf('[');
+      if (open < 0) return null;
+      final at = o.bom + nodes.$2 + open + 1;
+      return pageText.replaceRange(at, at, text);
+    }
+    final at = o.bom + nodes.$2 + items.last.$2;
+    return pageText.replaceRange(at, at, ',$text');
+  } on FormatException {
+    return null;
+  }
+}
+
+/// Moves or resizes the box [boxId] in the page file [pageText] to [bounds]
+/// and returns the new file text, or null if there is no such readable box or
+/// the file can't be read. Only that record changes, and in it only its
+/// geometry; `rev` is unchanged.
+String? spliceNodeBounds(String pageText, String boxId, Bounds bounds) {
+  final o = _open(pageText);
+  final nodes = o?.nodes;
+  if (o == null || nodes == null) return null;
+  try {
+    final array = o.source.substring(nodes.$2, nodes.$3);
+    for (final (start, end) in JsonSpanReader.arrayItemSpans(array)) {
+      final raw = RawJson.trusted(array.substring(start, end));
+      if (!raw.isObject) continue;
+      final fields = RawObject.parse(raw.text);
+      if (fields.string('id') != boxId) continue;
+      final box = BoxRecord.tryRead(fields, raw);
+      if (box == null) return null;
+      final from = o.bom + nodes.$2 + start;
+      final to = o.bom + nodes.$2 + end;
+      return pageText.replaceRange(from, to, box.withBounds(bounds).toRaw().text);
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
+}
+
+/// Changes the page header of the page file [pageText] with [change] and
+/// returns the new file text, or null if the file can't be read or has no
+/// header object. Only the header's text changes (a steward's rename or move,
+/// 0237); the nodes and every other byte are kept.
+String? spliceMetaFields(String pageText, PageMeta Function(PageMeta meta) change) {
+  final o = _open(pageText);
+  if (o == null) return null;
+  for (final e in o.top) {
+    if (e.$1 != 'noted') continue;
+    final next = change(o.page.meta);
+    return pageText.replaceRange(o.bom + e.$2, o.bom + e.$3, next.fields.toRaw().text);
   }
   return null;
 }

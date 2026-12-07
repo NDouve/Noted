@@ -9,6 +9,7 @@ library;
 export 'src/ai/ai_access.dart';
 export 'src/ai/ai_access_read.dart';
 export 'src/ai/ai_mcp_log.dart';
+export 'src/ai/box_settings.dart';
 export 'src/ai/ai_access_store.dart';
 export 'src/ai/ai_activity_log.dart';
 export 'src/ai/ai_box.dart';
@@ -35,6 +36,7 @@ export 'src/format/note_blocks_build.dart';
 export 'src/format/note_html.dart';
 export 'src/format/note_markdown.dart';
 export 'src/format/note_markdown_import.dart';
+export 'src/format/note_snapshot.dart';
 export 'src/format/page_format.dart'
     hide pageParseCount, resetPageParseCount;
 export 'src/format/page_splice.dart';
@@ -51,6 +53,10 @@ export 'src/search/search_index.dart'
     hide searchBoxesExamined, resetSearchBoxesExamined;
 export 'src/search/search_query.dart';
 export 'src/search/text_folding.dart';
+export 'src/steward/steward_inbox.dart';
+export 'src/steward/steward_reach.dart';
+export 'src/steward/steward_rules.dart';
+export 'src/steward/steward_write.dart';
 export 'src/storage/coordination.dart' hide folderOf;
 export 'src/storage/dataless.dart'
     hide

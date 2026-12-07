@@ -87,14 +87,32 @@ final class NoteCodec extends BoxCodec<NoteData> {
   @override
   AiExposure aiExposure(NoteData data) => AiText(snapshotText(data));
 
+  /// A steward's write (0237): [applyStewardNoteWrite], shared with the MCP
+  /// server, so both give the same blocks and the same `steward.text`.
+  @override
+  NoteData? stewardWrite(NoteData data, StewardWrite write) => NoteData(applyStewardNoteWrite(data.document, write));
+
+  /// The box's `settings` (owner and steward settings, 0237), as stored.
+  @override
+  bool get hasBoxSettings => true;
+
+  @override
+  Object? boxSettings(NoteData data) => settingsOfData(data.document);
+
+  @override
+  NoteData? withBoxSettings(NoteData data, Object? settings) =>
+      NoteData(dataWithSettings(data.document, settings));
+
   /// Both sides only added (0020, 0051): blocks inserted, or text appended
   /// to the last block or prepended to the first. Anything else is a
   /// conflict. The exact rules are on [mergeNoteJson]. The other top-level
   /// keys are merged three-way: a side that changed one wins over one that
-  /// didn't, and both changing it differently is a conflict.
+  /// didn't, and both changing it differently is a conflict. `settings`
+  /// merges by its own rules ([mergeBoxSettings]) and never conflicts the box
+  /// by itself.
   @override
   MergeResult<NoteData> merge(NoteData base, NoteData mine, NoteData theirs) {
-    final merged = mergeNoteJson(base.document, mine.document, theirs.document);
+    final merged = mergeDataWithSettings(base.document, mine.document, theirs.document, mergeNoteJson);
     return merged == null ? const Conflicted() : Merged(NoteData(merged));
   }
 }

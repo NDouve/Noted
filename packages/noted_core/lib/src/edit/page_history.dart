@@ -353,6 +353,78 @@ class _Entry {
       members.any((m) => m.change.expects.any(keys.contains));
 }
 
+/// How page undo keeps boxes' settings (0237; host only, not the Box API).
+///
+/// A box's settings (its codes, tombstones, owner and the like) are never an
+/// undo step: they are committed outside the history, as an outside change is.
+/// So a change that touched only a box's settings doesn't make the steps on
+/// that box stale ([onlySettingsDiffer]), and undo or redo of any other step on
+/// the box puts the record back with the box's current settings grafted in
+/// ([graft]), so an undo can never bring back a revoked code.
+abstract interface class BoxSettingsGraft {
+  /// Whether [before] and [after], two versions of one box, differ in their
+  /// settings and nothing else (revision and stamps aside). False whenever it
+  /// can't be told without decoding a box this device doesn't decode.
+  bool onlySettingsDiffer(BoxRecord before, BoxRecord after);
+
+  /// [restored] with the settings of [current] (the same box as the page holds
+  /// it now), or null to leave [restored] as it is (same settings, or a box
+  /// that isn't decoded here).
+  BoxRecord? graft(BoxRecord restored, BoxRecord current);
+}
+
+/// [BoxSettingsGraft] through the box codecs: only boxes whose module is on,
+/// whose type isn't in [disallowed] and whose data the codec reads are decoded
+/// (0166).
+final class CodecBoxSettingsGraft implements BoxSettingsGraft {
+  CodecBoxSettingsGraft(this.codecs, {Set<String> Function()? disallowed})
+    : _disallowed = disallowed ?? (() => const {});
+
+  final CodecRegistry codecs;
+  final Set<String> Function() _disallowed;
+
+  LiveBox? _live(BoxRecord box) {
+    if (_disallowed().contains(box.typeId)) return null;
+    final r = codecs.resolve(box);
+    return r is LiveBox ? r : null;
+  }
+
+  // The record without what an edit restamps (revision, stamps), without its
+  // data, which is compared apart, and without its snapshot text, which the
+  // codec derives from the data and may show settings in (the steward box
+  // lists its unrevoked codes).
+  static String _rest(BoxRecord x) =>
+      '${x.fields.remove('noted').remove('text').toRaw().text}\u0000'
+      '${x.noted.remove('rev').remove('baseRev').remove('device').remove('at').remove('data').toRaw().text}';
+
+  @override
+  bool onlySettingsDiffer(BoxRecord before, BoxRecord after) {
+    if (before.typeId != after.typeId || _rest(before) != _rest(after)) return false;
+    if (codecs.codecFor(before.typeId)?.hasBoxSettings != true) return false;
+    final a = _live(before), b = _live(after);
+    if (a == null || b == null) return false;
+    final c = a.codec;
+    final wa = c.withBoxSettings(a.data, null), wb = c.withBoxSettings(b.data, null);
+    if (wa == null || wb == null) return false;
+    return RawJson.encode(c.encode(wa)).text == RawJson.encode(c.encode(wb)).text;
+  }
+
+  @override
+  BoxRecord? graft(BoxRecord restored, BoxRecord current) {
+    if (restored.typeId != current.typeId) return null;
+    // A type without settings: nothing to graft, nothing decoded.
+    if (codecs.codecFor(restored.typeId)?.hasBoxSettings != true) return null;
+    final r = _live(restored), c = _live(current);
+    if (r == null || c == null) return null;
+    final now = c.codec.boxSettings(c.data);
+    final had = r.codec.boxSettings(r.data);
+    if (RawJson.encode(now).text == RawJson.encode(had).text) return null;
+    final next = r.codec.withBoxSettings(r.data, now);
+    if (next == null) return null;
+    return commitBox(restored, r.codec, next);
+  }
+}
+
 /// Page-level undo and redo stacks.
 ///
 /// Held in memory only and dropped with the page. Undo history never
@@ -363,9 +435,13 @@ class _Entry {
 /// outside change ([changedElsewhere]) marks the steps that expect the values
 /// it changed as stale; a stale step is refused and dropped, never applied.
 final class PageHistory {
-  PageHistory({this.limit = 200});
+  PageHistory({this.limit = 200, this.settings});
 
   final int limit;
+
+  /// Keeps boxes' settings out of undo (see [BoxSettingsGraft]); null: no box
+  /// has settings this history knows of.
+  final BoxSettingsGraft? settings;
   final List<_Entry> _undo = [];
   final List<_Entry> _redo = [];
 
@@ -437,7 +513,7 @@ final class PageHistory {
   /// Own changes never call this.
   void changedElsewhere(NotedPage before, NotedPage after) {
     if (_undo.isEmpty && _redo.isEmpty && _openMarks.isEmpty) return;
-    final keys = _changedKeys(before, after);
+    final keys = _changedKeys(before, after, settings);
     if (keys.isEmpty) return;
     _changes++;
     if (_openMarks.isNotEmpty) _log[_changes] = keys;
@@ -520,14 +596,32 @@ final class PageHistory {
       final result = top.revert(page, codecs);
       if (result == null) continue;
       to.add(_Entry.of(result.$2));
-      return HistoryStep.done(result.$1);
+      return HistoryStep.done(_graft(page, result.$1));
     }
     return HistoryStep.none;
   }
+
+  // [next], the page a step put back, with every box that the step changed
+  // carrying the settings it has on [page] now: settings are never undone.
+  NotedPage _graft(NotedPage page, NotedPage next) {
+    final g = settings;
+    if (g == null) return next;
+    var out = next;
+    for (final n in next.nodes) {
+      if (n is! BoxRecord) continue;
+      final now = page.node(n.id);
+      if (now is! BoxRecord || identical(now, n)) continue;
+      final grafted = g.graft(n, now);
+      if (grafted != null) out = out.replaceNode(grafted);
+    }
+    return out;
+  }
 }
 
-// The keys whose stored bytes differ between [a] and [b].
-Set<String> _changedKeys(NotedPage a, NotedPage b) {
+// The keys whose stored bytes differ between [a] and [b]. A box whose two
+// versions differ only in their settings ([BoxSettingsGraft]) changes no key:
+// settings are never an undo step, and a revert grafts the current ones in.
+Set<String> _changedKeys(NotedPage a, NotedPage b, BoxSettingsGraft? settings) {
   final sa = _signatures(a);
   final sb = _signatures(b);
   final keys = <String>{};
@@ -539,8 +633,14 @@ Set<String> _changedKeys(NotedPage a, NotedPage b) {
       continue;
     }
     final names = _keyNames;
-    for (var i = 0; i < names.length; i++) {
-      if (x[i] != y[i]) keys.add('${names[i]}:$id');
+    final differ = [for (var i = 0; i < names.length; i++) if (x[i] != y[i]) i];
+    if (differ.isEmpty) continue;
+    if (settings != null && differ.every((i) => i <= 1)) {
+      final na = a.node(id), nb = b.node(id);
+      if (na is BoxRecord && nb is BoxRecord && settings.onlySettingsDiffer(na, nb)) continue;
+    }
+    for (final i in differ) {
+      keys.add('${names[i]}:$id');
     }
   }
   if (a.meta.rawBackground?.text != b.meta.rawBackground?.text) {

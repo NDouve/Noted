@@ -1,0 +1,378 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter/material.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'steward_actions.dart';
+import 'steward_codecs.dart';
+
+/// Command ids of the steward's modules.
+abstract final class StewardCommands {
+  static const String insert = 'noted.steward.insert';
+  static const String autoCommit = 'noted.steward.autoCommit';
+}
+
+/// The steward box (0237): the rules the steward follows, its connected
+/// stewards and whether it may write while Noted is closed. Codes are issued
+/// and revoked by the app (they are box settings, never an undo step); this
+/// view shows them and edits the rules.
+final class StewardBoxModule extends BoxModule<StewardBoxData> {
+  const StewardBoxModule({this.codec = const StewardBoxCodec(), this.actions});
+
+  @override
+  final BoxCodec<StewardBoxData> codec;
+
+  /// The app's side; null: the box only shows (no connecting, no Insert).
+  final StewardActions? actions;
+
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<StewardBoxData> box) =>
+      _StewardBox(box: box, editable: true, actions: actions);
+
+  @override
+  Widget buildView(BuildContext context, BoxContext<StewardBoxData> box) =>
+      _StewardBox(box: box, editable: false, actions: actions);
+
+  /// Insert → Steward, and "Let my steward add to this box" for the selected
+  /// note box.
+  @override
+  List<Command> commands(CommandHost host) {
+    final a = actions;
+    if (a == null) return const [];
+    final c = host.controller;
+    String? note() {
+      final id = c.selectedId;
+      final n = id == null ? null : c.page.node(id);
+      return n is BoxRecord && n.typeId == 'noted.note' ? n.id : null;
+    }
+
+    bool autoOn() {
+      final id = note();
+      if (id == null) return false;
+      final s = BoxSettings.read(c.boxSettingsOf(id));
+      return s != null && a.approvedCodes.keys.any(s.autoCommit.contains);
+    }
+
+    return [
+      Command(
+        id: StewardCommands.insert,
+        label: 'Steward',
+        icon: Icons.support_agent_rounded,
+        text: () => 'Steward',
+        enabled: () => !c.readOnly && a.canInsert,
+        listenable: c,
+        invoke: a.insert,
+      ),
+      Command(
+        id: StewardCommands.autoCommit,
+        label: 'Let my steward add to this box',
+        icon: Icons.playlist_add_rounded,
+        enabled: () => !c.readOnly && note() != null && a.approvedCodes.length == 1,
+        checked: autoOn,
+        listenable: c,
+        invoke: () async {
+          final id = note();
+          if (id == null || a.approvedCodes.length != 1) return;
+          await a.setAutoCommit(id, a.approvedCodes.keys.single, !autoOn());
+        },
+      ),
+    ];
+  }
+}
+
+/// The steward's inbox (0237): entries the steward and the user made. Filing,
+/// dismissing and the delete button of a delete request are the app's.
+final class StewardInboxModule extends BoxModule<StewardInboxData> {
+  const StewardInboxModule({this.actions});
+
+  @override
+  BoxCodec<StewardInboxData> get codec => const StewardInboxCodec();
+
+  final StewardActions? actions;
+
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<StewardInboxData> box) =>
+      _Inbox(boxId: box.boxId, data: box.data, actions: box.readOnly ? null : actions);
+
+  @override
+  Widget buildView(BuildContext context, BoxContext<StewardInboxData> box) =>
+      _Inbox(boxId: box.boxId, data: box.data, actions: null);
+}
+
+// Runs [action]; a failure is shown in a snack bar.
+Future<void> _run(BuildContext context, Future<void> Function() action) async {
+  try {
+    await action();
+  } on Object catch (e) {
+    if (context.mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text('$e')));
+  }
+}
+
+// Delete… on a delete request: what it names is checked first; a box is
+// confirmed here, a page by the page list's own confirmation.
+Future<void> _confirmDelete(BuildContext context, StewardActions actions, String inboxId, StewardEntry e) async {
+  final target = actions.describeDeleteRequest(inboxId, e.id);
+  if (!target.isPage) {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete box?'),
+        content: Text('The steward asks to delete ${target.what}.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          OutlinedButton(
+            key: const ValueKey('steward-delete-confirm'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (!(ok ?? false)) return;
+  }
+  await actions.deleteRequested(inboxId, e.id, '${e.json['source'] ?? ''}');
+}
+
+/// Connect a steward: asks for a label, issues the code and shows it once.
+Future<void> connectStewardDialog(BuildContext context, StewardActions actions, String boxId) async {
+  final label = TextEditingController();
+  final name = await showDialog<String>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Connect a steward'),
+      content: TextField(
+        key: const ValueKey('steward-label'),
+        controller: label,
+        autofocus: true,
+        decoration: const InputDecoration(labelText: 'Label'),
+        onSubmitted: (v) => Navigator.pop(context, v),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          key: const ValueKey('steward-connect-create'),
+          onPressed: () => Navigator.pop(context, label.text),
+          child: const Text('Connect'),
+        ),
+      ],
+    ),
+  );
+  label.dispose();
+  if (name == null || !context.mounted) return;
+  String? code;
+  await _run(context, () async => code = await actions.connect(boxId, name));
+  if (code == null || !context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => AlertDialog(
+      title: Text('Code for ${name.trim().isEmpty ? 'Steward' : name.trim()}'),
+      content: SelectableText(code!, key: const ValueKey('steward-code')),
+      actions: [
+        FilledButton(
+          key: const ValueKey('steward-code-done'),
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Done'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// The rules document as markdown, and back.
+String stewardRulesText(StewardBoxData data) => noteToMarkdown(data.rules).trimRight();
+
+Map<String, Object?> stewardRulesFromText(String text) => {
+  'document': {
+    'type': 'page',
+    'children': [
+      ...markdownToNoteBlocks(text),
+      if (text.trim().isEmpty)
+        {
+          'type': 'paragraph',
+          'data': {'delta': <Object?>[]},
+        },
+    ],
+  },
+};
+
+class _StewardBox extends StatefulWidget {
+  const _StewardBox({required this.box, required this.editable, this.actions});
+
+  final BoxContext<StewardBoxData> box;
+  final bool editable;
+  final StewardActions? actions;
+
+  @override
+  State<_StewardBox> createState() => _StewardBoxState();
+}
+
+class _StewardBoxState extends State<_StewardBox> {
+  late final TextEditingController _rules;
+  late StewardBoxData _shown;
+
+  @override
+  void initState() {
+    super.initState();
+    _shown = widget.box.data;
+    _rules = TextEditingController(text: stewardRulesText(_shown));
+  }
+
+  @override
+  void didUpdateWidget(_StewardBox old) {
+    super.didUpdateWidget(old);
+    final d = widget.box.data;
+    if (identical(d, _shown)) return;
+    final text = stewardRulesText(d);
+    _shown = d;
+    if (_rules.text.trimRight() != text) _rules.text = text;
+  }
+
+  @override
+  void dispose() {
+    _rules.dispose();
+    super.dispose();
+  }
+
+  void _commitRules() {
+    if (!widget.editable || widget.box.readOnly) return;
+    if (_rules.text.trimRight() == stewardRulesText(_shown)) return;
+    final next = _shown.withRules(stewardRulesFromText(_rules.text));
+    _shown = next;
+    widget.box.commit(next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final d = widget.box.data;
+    final live = [for (final c in d.codes) if (!d.revoked.contains(c.id)) c];
+    final actions = widget.editable && !widget.box.readOnly ? widget.actions : null;
+    return Padding(
+      padding: const EdgeInsets.all(8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('Steward', style: text.titleSmall),
+          const SizedBox(height: 4),
+          if (widget.editable && !widget.box.readOnly)
+            Focus(
+              onFocusChange: (has) {
+                if (!has) _commitRules();
+              },
+              child: TextField(
+                key: const ValueKey('steward-rules'),
+                controller: _rules,
+                maxLines: null,
+                decoration: const InputDecoration(hintText: 'Rules for the steward', isDense: true),
+              ),
+            )
+          else
+            Text(stewardRulesText(d), key: const ValueKey('steward-rules-text')),
+          const SizedBox(height: 8),
+          if (live.isEmpty)
+            Text('No steward is connected.', key: const ValueKey('steward-no-codes'), style: text.bodySmall)
+          else
+            for (final c in live)
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(c.label.isEmpty ? 'Unnamed steward' : c.label, key: ValueKey('steward-code-${c.id}'), style: text.bodySmall),
+                  ),
+                  if (actions != null)
+                    IconButton(
+                      key: ValueKey('steward-revoke-${c.id}'),
+                      tooltip: 'Revoke',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.block_rounded, size: 16),
+                      onPressed: () => _run(context, () => actions.revoke(widget.box.boxId, c.id)),
+                    ),
+                ],
+              ),
+          if (actions != null)
+            SwitchListTile(
+              key: const ValueKey('steward-closed-switch'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text('Allow writes while Noted is closed'),
+              value: d.closedWrites,
+              onChanged: (v) => _run(context, () => actions.setClosedWrites(widget.box.boxId, v)),
+            )
+          else
+            Text(
+              d.closedWrites ? 'Writes while Noted is closed: allowed' : 'Writes while Noted is closed: off',
+              key: const ValueKey('steward-closed'),
+              style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          if (actions != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const ValueKey('steward-connect'),
+                icon: const Icon(Icons.link_rounded, size: 16),
+                label: const Text('Connect a steward'),
+                onPressed: () => connectStewardDialog(context, actions, widget.box.boxId),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Inbox extends StatelessWidget {
+  const _Inbox({required this.boxId, required this.data, this.actions});
+
+  final String boxId;
+  final StewardInboxData data;
+  final StewardActions? actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final open = [for (final e in data.entries) if (e.status == 'open') e];
+    return Padding(
+      padding: const EdgeInsets.all(8),
+      child: ListView(
+        shrinkWrap: true,
+        children: [
+          Text('Inbox', style: text.titleSmall),
+          if (open.isEmpty) Text('Nothing waiting.', key: const ValueKey('steward-inbox-empty'), style: text.bodySmall),
+          for (final e in open)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(
+                children: [
+                  Expanded(child: Text('[${e.type}] ${e.text}', key: ValueKey('steward-entry-${e.id}'), style: text.bodySmall)),
+                  if (actions != null) ...[
+                    if (e.type == 'delete_request')
+                      TextButton(
+                        key: ValueKey('steward-delete-${e.id}'),
+                        onPressed: () => _run(context, () => _confirmDelete(context, actions!, boxId, e)),
+                        child: const Text('Delete…'),
+                      )
+                    else
+                      TextButton(
+                        key: ValueKey('steward-file-${e.id}'),
+                        onPressed: () => _run(context, () => actions!.setEntryStatus(boxId, e.id, 'filed')),
+                        child: const Text('File'),
+                      ),
+                    TextButton(
+                      key: ValueKey('steward-dismiss-${e.id}'),
+                      onPressed: () => _run(context, () => actions!.setEntryStatus(boxId, e.id, 'dismissed')),
+                      child: const Text('Dismiss'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
