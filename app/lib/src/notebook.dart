@@ -11873,24 +11873,35 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The boxes of [typeId] in binder [binderId], across every listed folder
-  // with that id (B5, N9), as (page, box id).
+  // with that id (B5, N9, N12): each folder's own tree and store, so a copied
+  // folder with the same page ids counts too. As (page, box id).
   Future<List<(String, String)>> _binderBoxesOf(String binderId, String typeId) async {
     final out = <(String, String)>[];
-    for (final e in _loc.entries.toList()) {
-      if (_binders[e.value]?.binder?.id != binderId) continue;
-      final c = _current;
-      final NotedPage page;
-      if (c != null && c.page.id == e.key) {
-        page = c.page;
-      } else {
-        try {
-          page = await _loadPage(_storeOf(e.value), e.key);
-        } on Object {
-          continue;
-        }
+    for (final section in _binders.values.toList()) {
+      final st = section.store;
+      if (section.binder?.id != binderId || st == null) continue;
+      final ids = <String>[];
+      void walk(PageMeta m) {
+        ids.add(m.id);
+        section.tree.childrenOf(m.id).forEach(walk);
       }
-      for (final n in page.nodes) {
-        if (n is BoxRecord && n.typeId == typeId) out.add((e.key, n.id));
+
+      section.tree.roots.forEach(walk);
+      for (final id in ids) {
+        final c = _current;
+        final NotedPage page;
+        if (c != null && c.page.id == id && _loc[id] == section.path) {
+          page = c.page;
+        } else {
+          try {
+            page = await _loadPage(st, id);
+          } on Object {
+            continue;
+          }
+        }
+        for (final n in page.nodes) {
+          if (n is BoxRecord && n.typeId == typeId) out.add((id, n.id));
+        }
       }
     }
     return out;
@@ -11905,6 +11916,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final r = modules.codecs.resolve(b);
     if (r is! LiveBox) return null;
     return (box: b, codec: r.codec, data: r.data);
+  }
+
+  @override
+  Future<AiLinkCode?> aiStewardValidity(StewardHit hit) async {
+    if (hit.box.isConflicted) return AiLinkCode.conflict;
+    if ((await _binderBoxesOf(hit.binderId, stewardBoxTypeId)).length > 1 ||
+        (await _binderBoxesOf(hit.binderId, stewardInboxTypeId)).length > 1) {
+      return AiLinkCode.notWritable;
+    }
+    final off = disallowedBoxTypesFor(hit.pageId);
+    if (off.contains(stewardBoxTypeId) || off.contains(stewardInboxTypeId)) return AiLinkCode.notWritable;
+    final loc = _loc[hit.pageId];
+    if (loc == null || _isLocked(loc)) return AiLinkCode.locked;
+    return null;
   }
 
   /// Carries out a steward write through the app's own path (0237): a job on

@@ -190,6 +190,12 @@ abstract interface class AiLinkHost {
   /// if none (0237).
   Future<StewardHit?> aiFindStewardCode(String codeId);
 
+  /// Why the steward of [hit] may do nothing now, for every tool, reads
+  /// included (N7): its steward box is conflicted, its binder holds two steward
+  /// or inbox boxes, the steward types are disallowed there, or the binder is
+  /// locked. Null: valid.
+  Future<AiLinkCode?> aiStewardValidity(StewardHit hit);
+
   /// Carries out the steward write [op] with [args] for the code of [hit]
   /// through the app's own save path, checking the code again right before
   /// each change with [recheck] (null: still valid). Returns what changed, or
@@ -596,7 +602,11 @@ class AiLinkAuthority {
     if (first.error != null) return first.error == AiLinkCode.badCode ? AiLinkResponse.error(first.error!) : done(AiLinkResponse.error(first.error!));
     var hit = first.hit!;
     var code = first.code!;
-    if (hit.box.isConflicted) return done(AiLinkResponse.error(AiLinkCode.conflict));
+    final invalid = await host.aiStewardValidity(hit);
+    // steward_info still answers with two steward boxes, as the server does.
+    if (invalid != null && !(invalid == AiLinkCode.notWritable && req.stewardOp == 'steward_info' && !hit.box.isConflicted)) {
+      return done(AiLinkResponse.error(invalid));
+    }
     if (!code.isApproved) {
       final refusal = await _approveCode(_appName(req), code, deadline, stewardBinder: hit.binderTitle);
       final again = await _verifySteward(req.code);
@@ -644,6 +654,10 @@ class AiLinkAuthority {
       _log(req, code, r is AiLinkError ? r.wireCode : 'ok');
       return r;
     }
+
+    // The same validity as every steward tool (B5).
+    final invalid = await host.aiStewardValidity(v.hit!);
+    if (invalid != null) return done(AiLinkResponse.error(invalid));
 
     if (!code.isApproved) {
       final hit = v.hit!;

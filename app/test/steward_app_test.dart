@@ -426,4 +426,24 @@ void main() {
       expect(asked, [open]);
     });
   });
+
+  test('an Organize code reads nothing while its binder has two steward boxes or the box is conflicted (B5)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final page = nb.currentId!;
+    Future<AiLinkResponse> read() =>
+        nb.handleAiLink(AiLinkAccess(code: code, session: 's', app: 'Test', action: AiLinkAction.readPage, target: page));
+    expect((await read()).ok, isTrue);
+    final c = nb.current!;
+    final second = createBox(nb.modules.codecs.codecFor(stewardBoxTypeId)!, const Bounds(40, 900, 300, 100));
+    c.insertBox(second);
+    await nb.flush();
+    expect((await read()).ok, isFalse);
+    c.delete(second.id);
+    // Conflicted: the steward box records another version.
+    final stw = c.page.node(boxOf(stewardBoxTypeId)!)! as BoxRecord;
+    c.applyExternal(c.page.replaceNode(stw.withConflicts([BoxConflict.other(node: stw.toRaw(), at: 1)])));
+    await nb.flush();
+    expect((await read()).ok, isFalse);
+  });
 }
