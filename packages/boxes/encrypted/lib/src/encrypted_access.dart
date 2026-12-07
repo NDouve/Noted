@@ -77,6 +77,11 @@ abstract class EncryptedBoxAccess {
   /// snapshot protection. The module calls it when that changes.
   void setAnyUnlocked(bool any);
 
+  /// Whether the module holds any scope KEK (kept until lock all, N2), box
+  /// mounted or not. The auto-lock runs while one is held, so leaving a page
+  /// doesn't keep the scope open past the timeout (review R-3).
+  void setKeysHeld(bool held);
+
   /// A context for the module's dialogs when a command has none (creating a
   /// box), or null while there is no window.
   BuildContext? get dialogContext;
@@ -139,6 +144,9 @@ class NoEncryptedBoxAccess implements EncryptedBoxAccess {
 
   @override
   void setAnyUnlocked(bool any) {}
+
+  @override
+  void setKeysHeld(bool held) {}
 
   @override
   BuildContext? get dialogContext => context?.call();

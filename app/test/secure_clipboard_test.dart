@@ -15,6 +15,9 @@ void main() {
   // The Android clip's stamp and the iOS change count the fakes report.
   late int stamp;
   late int changeCount;
+  // How many native clears fail as a busy clipboard, and whether a copy fails.
+  late int failClears;
+  late bool failCopy;
 
   setUp(() {
     native = [];
@@ -22,6 +25,8 @@ void main() {
     held = null;
     stamp = 1700000000000;
     changeCount = 7;
+    failClears = 0;
+    failCopy = false;
   });
 
   void install(WidgetTester t, {bool nativeSide = true}) {
@@ -32,6 +37,7 @@ void main() {
       native.add(call);
       switch (call.method) {
         case 'copy':
+          if (failCopy) throw PlatformException(code: 'clipboard_busy');
           held = (call.arguments as Map)['text'] as String?;
           changeCount++;
           return switch ((call.arguments as Map)['label']) {
@@ -43,6 +49,10 @@ void main() {
         case 'changeCount':
           return changeCount;
         case 'clear':
+          if (failClears > 0) {
+            failClears--;
+            throw PlatformException(code: 'clipboard_busy');
+          }
           held = null;
           return null;
       }
@@ -162,6 +172,64 @@ void main() {
       changeCount++;
       await c.clearIfOurs();
       expect(cleared(), isFalse);
+      c.dispose();
+    });
+  });
+
+  group('a busy clipboard (review R-5)', () {
+    testWidgets('a failed clear keeps the copy tracked and is retried on the next tick', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 5));
+      await c.copy('secret');
+      failClears = 2;
+      await t.pump(const Duration(seconds: 5));
+      await t.pump();
+      expect(held, 'secret');
+      expect(c.live, isTrue);
+      await t.pump(const Duration(seconds: 2));
+      await t.pump();
+      expect(held, isNull);
+      expect(c.live, isFalse);
+      c.dispose();
+    });
+
+    testWidgets('a failed replacement copy keeps tracking the first copy', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 30));
+      await c.copy('first');
+      failCopy = true;
+      await expectLater(c.copy('second'), throwsA(isA<PlatformException>()));
+      expect(c.live, isTrue);
+      await c.clearIfOurs();
+      expect(held, isNull);
+      expect(c.live, isFalse);
+      c.dispose();
+    });
+
+    testWidgets('lock after a failed clear clears again', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      await c.copy('secret');
+      failClears = 1;
+      await c.clearIfOurs();
+      expect(held, 'secret');
+      expect(c.live, isTrue);
+      await c.clearIfOurs();
+      expect(held, isNull);
+      expect(c.live, isFalse);
+      c.dispose();
+    });
+
+    testWidgets('retries are bounded: the copy is left to the OS after many failures', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 1));
+      await c.copy('secret');
+      failClears = 1000;
+      for (var i = 0; i < 40; i++) {
+        await t.pump(const Duration(seconds: 1));
+        await t.pump();
+      }
+      expect(c.live, isFalse);
       c.dispose();
     });
   });

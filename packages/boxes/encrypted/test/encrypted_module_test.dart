@@ -252,6 +252,20 @@ void main() {
       expect(module.session.isEmpty, isFalse);
     });
 
+    testWidgets('leaving the page reports the held KEK, so the auto-lock can still lock all (R-3)', (t) async {
+      final c = await pump(t, pageOf([]));
+      await create(t, c);
+      expect(access.keysHeld.last, isTrue);
+      // The page goes away: the box unmounts, the scope's KEK stays.
+      await t.pumpWidget(const SizedBox());
+      expect(access.anyUnlocked.last, isFalse);
+      expect(module.session.isEmpty, isFalse);
+      expect(access.keysHeld.last, isTrue, reason: 'the auto-lock keeps running');
+      access.lockAllNow();
+      expect(module.session.isEmpty, isTrue);
+      expect(access.keysHeld.last, isFalse);
+    });
+
     testWidgets('Lock on box A leaves box B unlocked and committing', (t) async {
       final c = await pump(t, pageOf([]));
       final a = await create(t, c);

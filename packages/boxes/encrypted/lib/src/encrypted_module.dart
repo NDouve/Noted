@@ -59,6 +59,7 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
     : access = access ?? NoEncryptedBoxAccess(),
       _derive = derive ?? _deriveDefault {
     this.access.lockAll.addListener(session.clear);
+    session.onChange = () => this.access.setKeysHeld(!session.isEmpty);
   }
 
   final EncryptedBoxAccess access;

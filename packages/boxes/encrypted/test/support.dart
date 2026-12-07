@@ -37,6 +37,7 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   final Map<String, List<int>> stored = {};
   final List<String> copies = [];
   final List<bool> anyUnlocked = [];
+  final List<bool> keysHeld = [];
   int authentications = 0;
   int forgets = 0;
   final LockPulse pulse = LockPulse();
@@ -92,6 +93,9 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
 
   @override
   void setAnyUnlocked(bool any) => anyUnlocked.add(any);
+
+  @override
+  void setKeysHeld(bool held) => keysHeld.add(held);
 
   @override
   BuildContext? get dialogContext => context?.call();
