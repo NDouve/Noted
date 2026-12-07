@@ -195,6 +195,29 @@ void main() {
       expect(BoxSettings.read(settingsOfData(other))!.stewardText, BoxSettings.read(settingsOfData(w))!.stewardText);
     });
 
+    test('an append after a user edit keeps the box the user\'s: a later replace is refused', () {
+      final d = stewardNewNoteData('one', code: _a);
+      // The user edits the steward's box.
+      final doc = Map<String, Object?>.from(d['document']! as Map);
+      doc['children'] = [
+        ...(doc['children']! as List),
+        {
+          'type': 'paragraph',
+          'data': {
+            'delta': [
+              {'insert': 'mine'},
+            ],
+          },
+        },
+      ];
+      final edited = {...d, 'document': doc};
+      expect(stewardEditRefusal(edited, _a, StewardWriteMode.replace, autoCommitConfirmed: false), isNotNull);
+      // The steward appends; the user's edit must still block a replace.
+      final appended = applyStewardNoteWrite(edited, const StewardWrite(content: 'two', mode: StewardWriteMode.append, code: _a));
+      expect(BoxSettings.read(settingsOfData(appended))!.stewardText, BoxSettings.read(settingsOfData(d))!.stewardText);
+      expect(stewardEditRefusal(appended, _a, StewardWriteMode.replace, autoCommitConfirmed: false), isNotNull);
+    });
+
     test('the note codec takes the same write', () {
       final codec = _NoteLike();
       expect(codec.stewardWrite(const {}, const StewardWrite(content: 'x', mode: StewardWriteMode.append, code: _a)), isNull);

@@ -93,6 +93,14 @@ Map<String, Object?> applyStewardNoteWrite(Map<String, Object?> data, StewardWri
   final next = <String, Object?>{...data, 'document': document};
   final settings = settingsOfData(data);
   if (BoxSettings.read(settings)?.ownerCode == code) {
+    // The text stays the steward's own only if nobody edited it since its last
+    // write: refresh the mark when the document before this write was the one
+    // the code last wrote (or the box is new). Otherwise an append would make a
+    // user's edit look like the steward's, and a later replace would erase it.
+    final raw = settings is Map ? settings['steward'] : null;
+    final last = raw is Map ? raw['text'] : null;
+    final before = doc is Map ? stewardDocumentHash(root) : null;
+    if (last != null && last != before) return next;
     return dataWithSettings(
       next,
       boxSettingsWith(settings, (s) {
