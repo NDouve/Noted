@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
+
 import '../../model/ids.dart';
 import 'flow_data.dart';
 import 'flow_dates.dart';
@@ -58,9 +60,9 @@ const Set<String> _groupFields = {'name'};
 /// The fields each wire op takes.
 const Map<String, Set<String>> flowWireOps = {
   'addItem': {'id', 'after', ..._itemFields},
-  'updateItem': {'id', 'fields'},
+  'updateItem': {'id', 'fields', 'expect'},
   'removeItem': {'id'},
-  'setStatus': {'ids', 'status'},
+  'setStatus': {'ids', 'status', 'expect'},
   'setDates': {'id', 'start', 'end'},
   'move': {'id', 'parent', 'group', 'after'},
   'addLink': {'id', ..._linkFields},
@@ -77,6 +79,12 @@ const Map<String, Set<String>> flowWireOps = {
 /// A change as sent on the wire: `{"op": "setStatus", "ids": [...],
 /// "status": "done"}`. A key that is present with null differs from a key
 /// that is absent (null clears a field, or for `after` means "first").
+///
+/// `expect` (wire only, never stored) makes a status or progress change
+/// compare-and-set: on `setStatus` a status id every listed item must have
+/// now, or an object of item id to status id; on `updateItem` an object of
+/// field (`status`, `progress`) to the value it must have now (null:
+/// absent). The op is refused when a value differs.
 final class FlowWireOp extends FlowOp {
   FlowWireOp(this.op, Map<String, Object?> args) : args = Map.unmodifiable(args);
 
@@ -206,9 +214,22 @@ FlowOpsResult applyFlowOps(FlowData data, List<FlowOp> ops) {
             w.of(kind)[id] = {...raw};
           }
         case FlowRestoreTopOp(:final top):
+          // `settings` is the host's: an undo never brings back a revoked
+          // grant, so the current value stays (in the restored place).
+          final had = w.top.containsKey(flowSettingsKey);
+          final kept = w.top[flowSettingsKey];
+          final next = <String, Object?>{};
+          for (final e in top.entries) {
+            if (e.key != flowSettingsKey) {
+              next[e.key] = e.value;
+            } else if (had) {
+              next[flowSettingsKey] = kept;
+            }
+          }
+          if (had && !next.containsKey(flowSettingsKey)) next[flowSettingsKey] = kept;
           w.top
             ..clear()
-            ..addAll(top);
+            ..addAll(next);
       }
     }
     final next = w.build();
@@ -223,10 +244,15 @@ FlowOpsResult applyFlowOps(FlowData data, List<FlowOp> ops) {
 
 /// The restore ops that turn [after] back into [before]: each object that
 /// differs is put back as it was (or removed), and the top-level fields if
-/// they differ.
+/// they differ. `settings` is left out: it never takes part in an undo.
 List<FlowOp> flowInverse(FlowData before, FlowData after) {
   final out = <FlowOp>[];
-  if (!flowJsonEquals(before.top, after.top)) out.add(FlowRestoreTopOp(before.top));
+  Map<String, Object?> bare(Map<String, Object?> top) => {
+    for (final e in top.entries)
+      if (e.key != flowSettingsKey) e.key: e.value,
+  };
+  final bt = bare(before.top);
+  if (!flowJsonEquals(bt, bare(after.top))) out.add(FlowRestoreTopOp(bt));
   for (final k in FlowKind.values) {
     final ids = {for (final r in before.records(k)) r.id, for (final r in after.records(k)) r.id};
     for (final id in ids) {
@@ -438,6 +464,17 @@ void _applyWire(_Work w, FlowWireOp o) {
       final id = _idOf(op, a, items, 'item');
       final fields = _fieldsArg(op, a, _itemFields);
       final f = items[id]!;
+      if (a.containsKey('expect')) {
+        final expect = a['expect'];
+        if (expect is! Map) throw const FlowOpError('updateItem: "expect" is not an object');
+        for (final e in expect.entries) {
+          final k = '${e.key}';
+          if (k != 'status' && k != 'progress') throw FlowOpError('updateItem: "expect" can\'t hold "$k"');
+          if (!flowJsonEquals(f[k], e.value)) {
+            throw FlowOpError('updateItem: item "$id" has $k ${jsonEncode(f[k])}, not the expected ${jsonEncode(e.value)}');
+          }
+        }
+      }
       for (final e in fields.entries) {
         _setField(f, e.key, _itemValue(w, op, id, e.key, e.value));
       }
@@ -455,9 +492,20 @@ void _applyWire(_Work w, FlowWireOp o) {
       final status = a['status'];
       if (ids is! List || ids.isEmpty) throw const FlowOpError('setStatus: no ids');
       if (status is! String || !statuses.containsKey(status)) throw FlowOpError('setStatus: no status "$status"');
+      final expect = a['expect'];
+      if (a.containsKey('expect') && expect is! String && expect is! Map) {
+        throw const FlowOpError('setStatus: "expect" is not a status id or an object');
+      }
       for (final id in ids) {
         final f = items[id];
         if (f == null) throw FlowOpError('setStatus: no item "$id"');
+        if (a.containsKey('expect')) {
+          final want = expect is Map ? expect[id] : expect;
+          if (want == null) throw FlowOpError('setStatus: "expect" has no value for item "$id"');
+          if (f['status'] != want) {
+            throw FlowOpError('setStatus: item "$id" has status ${jsonEncode(f['status'])}, not the expected ${jsonEncode(want)}');
+          }
+        }
         f['status'] = status;
       }
     case 'setDates':

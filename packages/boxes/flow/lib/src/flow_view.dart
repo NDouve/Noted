@@ -299,7 +299,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
   bool _canScroll(Offset delta) => switch (_data.view) {
     FlowView.timeline => _clamp(scroll + delta) != scroll,
     FlowView.flowchart => _fcClamp(flowchartScroll + delta) != flowchartScroll,
-    FlowView.orgChart => false,
+    FlowView.orgChart || FlowView.roadmap => false,
   };
 
   void _scrollBy(Offset delta) {
@@ -310,7 +310,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       case FlowView.flowchart:
         final next = _fcClamp(flowchartScroll + delta);
         if (next != flowchartScroll) setState(() => _fcScroll = next);
-      case FlowView.orgChart:
+      case FlowView.orgChart || FlowView.roadmap:
         break;
     }
   }
@@ -1125,6 +1125,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
                 showHeader: false,
                 filter: _filter,
               ),
+              FlowView.roadmap => const SizedBox.expand(key: ValueKey('flow-roadmap')),
             };
             Widget body = Column(
               children: [

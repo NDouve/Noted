@@ -4,6 +4,7 @@
 
 import 'dart:convert';
 
+import '../../ai/box_settings.dart' show mergeBoxSettings;
 import '../../box_api/box_codec.dart';
 import 'flow_data.dart';
 
@@ -182,9 +183,22 @@ bool _overLimits(FlowData d) =>
 /// kept once, under the smallest id. References dangling in both inputs and
 /// `parent` loops are kept as they are.
 ///
+/// The top-level `settings` object ([flowSettingsKey]) is taken out of all
+/// three versions and merged by rule ([mergeBoxSettings]); a settings
+/// conflict (both sides changed one this build can't read) is [Conflicted].
+///
 /// For a [Merged] result, swapping [mine] and [theirs] gives equal objects;
 /// only presentation values may differ.
 MergeResult<FlowData> flowMerge(FlowData base, FlowData mine, FlowData theirs) {
+  final settings = mergeBoxSettings(base.top[flowSettingsKey], mine.top[flowSettingsKey], theirs.top[flowSettingsKey]);
+  if (!settings.ok) return const Conflicted<FlowData>();
+  FlowData bare(FlowData d) => d.top.containsKey(flowSettingsKey) ? d.withTop(const {flowSettingsKey: null}) : d;
+  final r = _mergeBare(bare(base), bare(mine), bare(theirs));
+  if (r is! Merged<FlowData> || settings.value == null) return r;
+  return Merged(r.data.withTop({flowSettingsKey: settings.value}));
+}
+
+MergeResult<FlowData> _mergeBare(FlowData base, FlowData mine, FlowData theirs) {
   try {
     final top = (_eq(mine.top, theirs.top) || _eq(theirs.top, base.top))
         ? mine.top

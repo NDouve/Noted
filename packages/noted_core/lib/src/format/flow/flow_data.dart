@@ -10,6 +10,10 @@ import 'flow_dates.dart';
 /// same literal.
 const String flowTypeId = 'noted.flow';
 
+/// The top-level key of a flow box's settings object (the host's box
+/// settings, 0237): kept, merged by rule and never shown.
+const String flowSettingsKey = 'settings';
+
 /// The flow box's data version.
 const int flowDataVersion = 1;
 
@@ -43,11 +47,14 @@ enum FlowKind {
   final String key;
 }
 
-/// The view a flow box shows, stored as `timeline`, `flow` or `org`.
+/// The view a flow box shows, stored as `timeline`, `flow`, `org` or
+/// `roadmap`. A build without a value reads it as the timeline ([FlowData.view])
+/// and keeps the stored value.
 enum FlowView {
   timeline('timeline'),
   flowchart('flow'),
-  orgChart('org');
+  orgChart('org'),
+  roadmap('roadmap');
 
   const FlowView(this.value);
 

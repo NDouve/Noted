@@ -39,6 +39,7 @@ class FlowHeader extends StatelessWidget {
     FlowView.timeline => 'Timeline',
     FlowView.flowchart => 'Flowchart',
     FlowView.orgChart => 'Org chart',
+    FlowView.roadmap => 'Roadmap',
   };
 
   @override

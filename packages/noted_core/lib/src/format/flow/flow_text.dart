@@ -5,6 +5,7 @@
 import 'dart:convert';
 
 import 'flow_data.dart';
+import 'flow_rollup.dart';
 import 'flow_tree.dart';
 
 /// Whether the depends link from [a] to [b] is violated: with
@@ -110,18 +111,35 @@ String flowItemLine(FlowData data, FlowItem item) {
   return b.toString();
 }
 
+/// The `Roadmap:` lines of the snapshot, or null when no top-level item has
+/// children: one line per phase of [flowRollup], "- Steward: 4 of 7 done ·
+/// current".
+List<String>? flowRoadmapLines(FlowData data) {
+  final phases = flowRollup(data);
+  if (!phases.any((p) => p.rows.isNotEmpty)) return null;
+  return [
+    for (final p in phases)
+      '- ${flowOneLine(p.item.title)}: ${p.doneText}'
+          '${p.state == FlowPhaseState.done ? ' · done' : p.current ? ' · current' : ''}',
+  ];
+}
+
 /// The full-fidelity text snapshot (0035): every field that can make a merge
 /// conflict appears, so two different versions always show two different
 /// texts. Presentation fields (`pos`, `order`, `color` of items, `shape`,
 /// `view`, `zoom`) are left out. Line breaks inside a field are written as
 /// `⏎`.
 ///
-/// In order: the summary line; `Statuses:`; `Lanes:`; the items through
+/// In order: the summary line; `Roadmap:` when a top-level item has
+/// children ([flowRoadmapLines], derived from the items below); `Statuses:`; `Lanes:`; the items through
 /// [flowTree], lane by lane, each followed by its notes and unknown keys as
-/// indented lines; `Links:`; then any unknown top-level keys. Each content
+/// indented lines; `Links:`; then any unknown top-level keys except
+/// `settings` (the host's, never shown). Each content
 /// character appears once, plus bounded framing per item and per link.
 String flowSnapshot(FlowData data) {
   final b = StringBuffer(flowSummaryLine(data));
+  final roadmap = flowRoadmapLines(data);
+  if (roadmap != null) b.write('\nRoadmap:\n${roadmap.join('\n')}');
   if (data.statuses.isNotEmpty) {
     b.write('\nStatuses: ');
     b.write([
@@ -195,7 +213,7 @@ String flowSnapshot(FlowData data) {
     }
   }
   for (final e in data.top.entries) {
-    if (e.key == 'view' || e.key == 'zoom') continue;
+    if (e.key == 'view' || e.key == 'zoom' || e.key == flowSettingsKey) continue;
     b.write('\n${e.key}: ${flowOneLine(_json(e.value))}');
   }
   return b.toString();
@@ -217,14 +235,14 @@ String _filterLinks(String text, String? Function(String href)? linkTarget) {
 }
 
 /// What an AI reads of a flow box: the snapshot, then the canonical data in a
-/// fenced `json` block. The fence is one backtick longer than the longest run
+/// fenced `json` block, both without `settings`. The fence is one backtick longer than the longest run
 /// of backticks in the data, and at least three. Links in notes go through
 /// [linkTarget] in both parts (the MCP server's filter; none in the app).
 String flowAiText(FlowData data, {String? Function(String href)? linkTarget}) {
-  var shown = data;
+  var shown = data.top.containsKey(flowSettingsKey) ? data.withTop(const {flowSettingsKey: null}) : data;
   if (linkTarget != null) {
-    shown = data.withRecords(FlowKind.item, [
-      for (final i in data.items)
+    shown = shown.withRecords(FlowKind.item, [
+      for (final i in shown.items)
         i.notes == null ? i : i.withFields({'notes': _filterLinks(i.notes!, linkTarget)}),
     ]);
   }
