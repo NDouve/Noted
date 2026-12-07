@@ -63,8 +63,9 @@ abstract class EncryptedBoxAccess {
 
   /// Puts [text] on the clipboard as a secure copy (0010): kept out of
   /// clipboard history and cloud sync, cleared after the timeout, on lock and
-  /// on quit.
-  Future<void> secureCopy(String text);
+  /// on quit. True once the text is copied; false when copying is
+  /// unavailable or failed (Cut then keeps the text).
+  Future<bool> secureCopy(String text);
 
   /// Clears the clipboard if it still holds the live secure copy (a box's own
   /// Lock, 0010). Does nothing when there is none.
@@ -138,7 +139,7 @@ class NoEncryptedBoxAccess implements EncryptedBoxAccess {
   Future<bool> authenticate(String reason) async => false;
 
   @override
-  Future<void> secureCopy(String text) async {}
+  Future<bool> secureCopy(String text) async => false;
 
   @override
   void clearSecureCopy() {}

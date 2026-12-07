@@ -184,9 +184,10 @@ void main() {
     approve();
     final fixture = (jsonDecode(File('test/fixtures/encrypted_box.json').readAsStringSync()) as Map).cast<String, Object?>();
     final sealed = box('sealed', 'noted.encrypted', fixture['data'], const Bounds(40, 700, 360, 120), snapshot: 'Encrypted box');
-    // A note-typed box whose header says it is encrypted: only the
-    // encrypted check refuses it (it is otherwise a supported note).
-    final plain = box('headed', 'noted.note', simpleNote('x'), const Bounds(40, 900, 200, 40));
+    // A note-typed box the steward owns whose header says it is encrypted:
+    // the ownership check passes (append to an own box is allowed), so only
+    // the encrypted check refuses it.
+    final plain = box('headed', 'noted.note', stewardNewNoteData('x', code: _id), const Bounds(40, 900, 200, 40));
     final headed = readNode(RawJson.trusted(plain.toRaw().text.replaceFirst('"noted":{', '"noted":{"encrypted":true,')), fallbackId: 'headed');
     expect((headed as BoxRecord).noted.containsKey('encrypted'), isTrue);
     final file = File(pagePath(Ids.binderPage));

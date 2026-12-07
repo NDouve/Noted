@@ -32,6 +32,7 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   bool skipped = false;
   bool remember = false;
   bool copyAvailable = true;
+  bool copySucceeds = true;
   bool openAvailable = true;
   bool authResult = true;
   final Map<String, List<int>> stored = {};
@@ -84,7 +85,11 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   }
 
   @override
-  Future<void> secureCopy(String text) async => copies.add(text);
+  Future<bool> secureCopy(String text) async {
+    if (!copySucceeds) return false;
+    copies.add(text);
+    return true;
+  }
 
   @override
   void clearSecureCopy() => secureCopyClears++;

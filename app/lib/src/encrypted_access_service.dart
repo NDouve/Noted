@@ -254,13 +254,15 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   // Copy -------------------------------------------------------------------
 
   @override
-  Future<void> secureCopy(String text) async {
-    if (!canCopy) return;
+  Future<bool> secureCopy(String text) async {
+    if (!canCopy) return false;
     try {
       await clipboard.copy(text);
     } on Object {
-      // Nothing copied.
+      return false;
     }
+    // A copy that wasn't made (no runner side) leaves nothing live.
+    return clipboard.live;
   }
 
   @override

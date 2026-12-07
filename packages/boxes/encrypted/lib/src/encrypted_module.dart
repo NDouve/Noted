@@ -524,6 +524,10 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// Bumped on every change from outside, so the inner editor starts afresh.
   int _generation = 0;
 
+  /// Tells the inner editor's auxiliary editors (the link dialog) to close:
+  /// the box locked or went away.
+  final LockPulse _auxiliaryLock = LockPulse();
+
   final FocusNode _editorArea = FocusNode(canRequestFocus: false, skipTraversal: true);
   bool _refocus = false;
 
@@ -553,6 +557,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final live = _live[widget.box.boxId];
     if (live != null && (live..remove(this)).isEmpty) _live.remove(widget.box.boxId);
     _drop();
+    _auxiliaryLock.dispose();
     _editorArea.dispose();
     super.dispose();
   }
@@ -628,7 +633,10 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _dataKey = null;
     _kid = null;
     _inner = _Inner.note;
-    if (wasUnlocked) _m._setUnlocked(this, false);
+    if (wasUnlocked) {
+      _auxiliaryLock.fire();
+      _m._setUnlocked(this, false);
+    }
   }
 
   /// Locks this box only: the inner editor (and its undo) goes away, and the
@@ -824,12 +832,17 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   void _say(String message) =>
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(message)));
 
-  void _copy(String text) {
+  /// Whether the text went to the secure copy; Cut deletes only when it did.
+  Future<bool> _copy(String text) async {
     if (!_access.canCopy) {
       _say('Copying from an encrypted box isn’t available on this device');
-      return;
+      return false;
     }
-    unawaited(_access.secureCopy(text));
+    try {
+      return await _access.secureCopy(text);
+    } on Object {
+      return false;
+    }
   }
 
   void _noFiles() => _say('Images and files can’t go in an encrypted box');
@@ -864,7 +877,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
         key: ValueKey(_generation),
         box: _PlainBox(this, plain),
         editable: widget.editable && _inner == _Inner.note,
-        options: NoteEditorOptions(copyHandler: _copy),
+        options: NoteEditorOptions(copyHandler: _copy, lockSignal: _auxiliaryLock),
       ),
     );
   }

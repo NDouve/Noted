@@ -398,7 +398,13 @@ class _NoteEditorState extends State<_NoteEditor>
     }
     final boxId = widget.box.boxId;
     final canvas = _canvasOf(this);
-    await editLinkIn(context, editor, editorNow: () => _liveEditorOf(boxId, canvas));
+    await editLinkIn(
+      context,
+      editor,
+      editorNow: () => _liveEditorOf(boxId, canvas),
+      copyHandler: widget.options.copyHandler,
+      lockSignal: widget.options.lockSignal,
+    );
   }
 
   @override
@@ -1068,7 +1074,7 @@ Map<String, BlockComponentBuilder> _blockBuilders(
 /// instead of the clipboard (`NoteEditorOptions.copyHandler`).
 List<CommandShortcutEvent> _withCopyHandler(
   List<CommandShortcutEvent> base,
-  void Function(String text) handler,
+  FutureOr<bool> Function(String text) handler,
 ) => [
   for (final e in base)
     if (e.key == copyCommand.key)
@@ -1081,15 +1087,37 @@ List<CommandShortcutEvent> _withCopyHandler(
 
 KeyEventResult _copyTo(
   EditorState editor,
-  void Function(String text) handler, {
+  FutureOr<bool> Function(String text) handler, {
   required bool cut,
 }) {
   final selection = editor.selection?.normalized;
   if (selection == null || selection.isCollapsed) return KeyEventResult.ignored;
   final text = editor.getTextInSelection(selection).join('\n');
-  if (text.isNotEmpty) handler(text);
-  if (cut) unawaited(editor.deleteSelection(selection));
+  unawaited(_copyThenCut(editor, selection, text, handler, cut: cut));
   return KeyEventResult.handled;
+}
+
+// Cut deletes only once the handler reports that the text was copied: a
+// refused or failed copy must not lose the text.
+Future<void> _copyThenCut(
+  EditorState editor,
+  Selection selection,
+  String text,
+  FutureOr<bool> Function(String text) handler, {
+  required bool cut,
+}) async {
+  var copied = true;
+  if (text.isNotEmpty) {
+    try {
+      copied = await handler(text);
+    } on Object {
+      copied = false;
+    }
+  }
+  if (!cut || !copied || editor.isDisposed) return;
+  // The text may have changed while the copy was going.
+  if (editor.getTextInSelection(selection).join('\n') != text) return;
+  await editor.deleteSelection(selection);
 }
 
 bool _hasTable(Node root) =>
