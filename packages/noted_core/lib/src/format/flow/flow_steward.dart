@@ -94,11 +94,14 @@ String? stewardLevelRefusal(StewardLevel needed, StewardLevel stored, StewardLev
 /// The level the steward of [code] has in the box whose settings are
 /// [settings] ([BoxSettings.stewardLevel]; read for none or an unknown
 /// version), and the level confirmed for it on this machine: a box the code
-/// made counts as confirmed at Organize, any other at [confirmedHere].
+/// made counts as confirmed at Organize while no level was stored for it (the
+/// owner implies Organize); once one is stored (the user set it, here or on
+/// another computer) and any other box, it is [confirmedHere].
 ({StewardLevel stored, StewardLevel confirmed}) stewardLevelsFor(Object? settings, String code, StewardLevel confirmedHere) {
   final s = BoxSettings.read(settings);
   if (s == null) return (stored: StewardLevel.read, confirmed: confirmedHere);
-  return (stored: s.stewardLevel(code), confirmed: s.ownerCode == code ? StewardLevel.organize : confirmedHere);
+  final implied = s.ownerCode == code && !s.stewardAccess.containsKey(code);
+  return (stored: s.stewardLevel(code), confirmed: implied ? StewardLevel.organize : confirmedHere);
 }
 
 /// Why the steward of [code] may not apply [ops] to the flow box [data], or
@@ -172,9 +175,6 @@ FlowOpsResult stewardNewFlowData(List<Object?> ops, {required String code, Strin
     flowSettingsKey: {
       'v': boxSettingsVersion,
       'owner': {'kind': 'steward', 'code': code},
-      'steward': {
-        'access': {code: StewardLevel.organize.wire},
-      },
     },
   });
   final List<FlowWireOp> parsed;

@@ -96,6 +96,38 @@ void main() {
     expect(asked, hasLength(1), reason: 'approved once per code on this machine');
   });
 
+  test('a settlement that removed steward.text: an append adopts nothing, a later replace is refused, the user\'s text stays (R-1)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final created = await tool(code, 'create_box', {'page_id': nb.currentId, 'content': '# Plan'});
+    final boxId = (created as AiLinkStewardDone).result['box']! as String;
+    final codec = nb.modules.codecs.codecFor('noted.note')!;
+    final c = nb.current!;
+    Map<String, Object?> dataOf() => ((c.page.node(boxId)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>();
+    final d = dataOf();
+    final doc = Map<String, Object?>.from(d['document']! as Map);
+    doc['children'] = [
+      ...(doc['children']! as List),
+      {
+        'type': 'paragraph',
+        'data': {
+          'delta': [
+            {'insert': 'typed by the user'},
+          ],
+        },
+      },
+    ];
+    final settings = boxSettingsWith(settingsOfData(d), (s) {
+      s['steward'] = Map<String, Object?>.from(s['steward']! as Map)..remove('text');
+    });
+    expect(c.replaceBoxData({boxId: codec.decode(dataWithSettings({...d, 'document': doc}, settings), 1)}), 1);
+    expect((await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': boxId, 'content': 'more', 'mode': 'append'})).ok, isTrue);
+    expect(BoxSettings.read(settingsOfData(dataOf()))!.stewardText, isNull);
+    final replaced = await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': boxId, 'content': 'New', 'mode': 'replace'});
+    expect(replaced.ok, isFalse);
+    expect('${dataOf()['document']}', contains('typed by the user'));
+  });
+
   test('a revoked code is refused and nothing changes', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);

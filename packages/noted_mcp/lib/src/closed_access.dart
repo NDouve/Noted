@@ -1890,7 +1890,7 @@ final class ClosedAccess {
             final type = n.typeId == flowTypeId ? 'flow' : 'note';
             final level = s.stewardLevel(c.code.id);
             if (level == StewardLevel.read) continue;
-            final confirmed = s.ownerCode == c.code.id ? StewardLevel.organize : c.approval.confirmedLevel(p.id, n.id);
+            final confirmed = stewardLevelsFor(settingsOfData(json!),c.code.id, c.approval.confirmedLevel(p.id, n.id)).confirmed;
             own.add({
               'page': p.id,
               'box': n.id,

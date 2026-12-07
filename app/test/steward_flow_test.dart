@@ -305,6 +305,31 @@ void main() {
     });
   });
 
+  test('an owned box lowered to Read here and raised on another computer is asked about before it is used (R-3)', () async {
+    final code = await connected();
+    final id = parseAiToken(code)!.id;
+    final page = nb.currentId!;
+    final box = await createdOn(code, page);
+    final c = nb.current!;
+    final move = [
+      {
+        'op': 'move',
+        'id': 's1',
+        'parent': 'p2',
+        'expect': {'parent': 'p1'},
+      },
+    ];
+    asked.clear();
+    await nb.setStewardLevel(box, id, StewardLevel.read);
+    // Raised on another computer (stored, not confirmed here).
+    expect(c.commitBoxSettings(box, boxSettingsWithStewardLevel(c.boxSettingsOf(box), id, StewardLevel.organize)), isNotNull);
+    await nb.flush();
+    final r = await tool(code, 'edit_flow_box', {'page_id': page, 'box_id': box, 'ops': move});
+    expect(r.ok, isTrue, reason: '$r');
+    expect(asked, hasLength(1), reason: 'ownership does not stand for the confirmation once a level was set');
+    expect(asked.single, contains('restructure, move and resize'));
+  });
+
   test('a level loosened on another computer is asked about once before it is used; nothing is removed at any level', () async {
     final code = await connected();
     final id = parseAiToken(code)!.id;

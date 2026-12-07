@@ -12157,10 +12157,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (node is! BoxRecord) return null;
     final live = _stewardLive(page, boxId, node.typeId);
     if (live == null || !live.codec.hasBoxSettings) return null;
-    final s = BoxSettings.read(live.codec.boxSettings(live.data));
-    if (s == null || s.ownerCode == code) return null;
+    final raw = live.codec.boxSettings(live.data);
+    final s = BoxSettings.read(raw);
+    if (s == null) return null;
     final level = s.stewardLevel(code);
-    if (_confirmedLevel(code, pageId, boxId).covers(level)) return null;
+    // A box the code made is confirmed only while no level is stored for it.
+    if (stewardLevelsFor(raw, code, _confirmedLevel(code, pageId, boxId)).confirmed.covers(level)) return null;
     final first = live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
     return (name: first.length > 60 ? '${first.substring(0, 60)}…' : first, level: level);
   }
