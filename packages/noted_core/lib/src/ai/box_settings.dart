@@ -650,7 +650,13 @@ String _canon(Object? v) {
   return jsonEncode(sort(v));
 }
 
-Object? _lower(Object? a, Object? b) => _canon(a).compareTo(_canon(b)) <= 0 ? a : b;
+// The canonical lower of two values. An absent side loses to a present one (an
+// unknown key is data to keep, invariant 2), the same on every machine.
+Object? _lower(Object? a, Object? b) {
+  if (identical(a, _absent)) return b;
+  if (identical(b, _absent)) return a;
+  return _canon(a).compareTo(_canon(b)) <= 0 ? a : b;
+}
 
 /// Two versions of one code entry that both sides changed (N8): the more
 /// restrictive one. Entries that disagree on what the code is bound to or its
@@ -826,6 +832,14 @@ StewardLevel _effectiveLevel(Map<String, Object?> st, String code, String? owner
   return _strings(st['autoCommit']).contains(code) ? StewardLevel.write : StewardLevel.read;
 }
 
+// A side's stored `access` value for [code] as JSON when it is a level string
+// this build doesn't know (from a newer build), else null.
+String? _unknownLevel(Map<String, Object?> st, String code) {
+  final access = _map(st['access']);
+  if (!access.containsKey(code) || StewardLevel.fromWire(access[code]) != null) return null;
+  return jsonEncode(access[code]);
+}
+
 StewardLevel _lowerLevel(StewardLevel x, StewardLevel y) => x.index <= y.index ? x : y;
 
 // Merges the level of every code on each version's effective level, with that
@@ -860,18 +874,36 @@ void _mergeLevels(
   final access = <String, Object?>{};
   for (final k in codes) {
     final lb = _effectiveLevel(b, k, owners.b), lm = _effectiveLevel(m, k, owners.m), lt = _effectiveLevel(t, k, owners.t);
+    // An unknown stored level compares by its raw value and is kept where it
+    // is the unchanged or the agreed one; only differing values are reduced to
+    // the enum (an unknown reads as read).
+    final ub = _unknownLevel(b, k), um = _unknownLevel(m, k), ut = _unknownLevel(t, k);
+    bool same(StewardLevel x, String? ux, StewardLevel y, String? uy) => ux != null || uy != null ? ux == uy : x == y;
     final StewardLevel r;
-    if (lm == lt) {
+    String? raw;
+    if (same(lm, um, lt, ut)) {
       r = lm;
-    } else if (threeWay && lb == lm) {
+      raw = um;
+    } else if (threeWay && same(lb, ub, lm, um)) {
       r = lt;
-    } else if (threeWay && lb == lt) {
+      raw = ut;
+    } else if (threeWay && same(lb, ub, lt, ut)) {
       r = lm;
+      raw = um;
     } else {
       r = _lowerLevel(lm, lt);
+      if (lm != lt) {
+        raw = lm.index < lt.index ? um : ut;
+      } else {
+        // Equal rank: the canonical lower raw value, the same on both sides.
+        final x = um ?? jsonEncode(lm.wire), y = ut ?? jsonEncode(lt.wire);
+        raw = x.compareTo(y) <= 0 ? um : ut;
+      }
     }
     final stored = _map(m['access']).containsKey(k) || _map(t['access']).containsKey(k);
-    if (owners.merged == k) {
+    if (raw != null) {
+      access[k] = jsonDecode(raw);
+    } else if (owners.merged == k) {
       // The owner implies organize: anything lower is stored, and an organize
       // only if a side stored it.
       if (r != StewardLevel.organize || stored) access[k] = r.wire;

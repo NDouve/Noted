@@ -166,20 +166,63 @@ void main() {
       expect(same.stewardAccess, isEmpty);
     });
 
-    test('a box one side owns and the other doesn\'t keeps the owner\'s explicit restriction when the owner stays (R-2)', () {
-      final base = {
+    test('an owner\'s level both sides changed (an explicit Read cleared on one, raised to Write on the other) settles on the effective levels (R-2)', () {
+      Map<String, Object?> owned([String? level]) => {
         'v': 1,
         'owner': {'kind': 'steward', 'code': _a},
+        'steward': {'access': ?(level == null ? null : {_a: level})},
       };
-      final lowered = {
+      // Cleared reads as the owner's implicit Organize; Write is lower.
+      final base = owned('read');
+      for (final (m, t) in [(owned(), owned('write')), (owned('write'), owned())]) {
+        final s = BoxSettings.read(mergeBoxSettings(base, m, t).value)!;
+        expect(s.ownerCode, _a);
+        expect(s.stewardLevel(_a), StewardLevel.write);
+      }
+    });
+
+    test('an unchanged unknown level (from a newer build) survives both merges, in the same bytes either way', () {
+      Map<String, Object?> v(Object? level, Object? extra) => {
         'v': 1,
         'owner': {'kind': 'steward', 'code': _a},
-        'steward': {'access': {_a: 'read'}},
+        'x': ?extra,
+        'steward': {'access': {_b: level, _a: 'write'}},
       };
-      final changed = {...base, 'other': 1};
-      final s = BoxSettings.read(mergeBoxSettings(base, lowered, changed).value)!;
-      expect(s.ownerCode, _a);
-      expect(s.stewardLevel(_a), StewardLevel.read);
+      String enc(Object? o) => RawJson.encode(o).text;
+      final base = v('zzz', null);
+      final mine = v('zzz', 1), theirs = v('zzz', 2);
+      for (final (m, t) in [(mine, theirs), (theirs, mine), (base, mine), (mine, base)]) {
+        final three = mergeBoxSettings(base, m, t).value as Map;
+        expect(((three['steward']! as Map)['access']! as Map)[_b], 'zzz');
+        final two = mergeBoxSettingsTwoWay(m, t).value as Map;
+        expect(((two['steward']! as Map)['access']! as Map)[_b], 'zzz');
+        expect(enc(three), enc(mergeBoxSettings(base, t, m).value));
+        expect(enc(two), enc(mergeBoxSettingsTwoWay(t, m).value));
+      }
+      // One side changed it: that side's raw value wins, unknown or not.
+      final changed = v('yyy', null);
+      expect((((mergeBoxSettings(base, base, changed).value as Map)['steward']! as Map)['access']! as Map)[_b], 'yyy');
+      expect((((mergeBoxSettings(base, changed, base).value as Map)['steward']! as Map)['access']! as Map)[_b], 'yyy');
+    });
+
+    test('a key outside the known set on one side only is kept by the present side, two-way, in both orders', () {
+      final plain = {'v': 1, 'steward': {'text': 'h'}, 'access': {'codes': <Object?>[]}};
+      final extra = {
+        'v': 1,
+        'top': {'k': 1},
+        'steward': {'text': 'h', 'note': 'n'},
+        'access': {'codes': <Object?>[], 'more': 2},
+      };
+      for (final (m, t) in [(plain, extra), (extra, plain)]) {
+        final r = mergeBoxSettingsTwoWay(m, t).value as Map;
+        expect(r['top'], {'k': 1});
+        expect((r['steward']! as Map)['note'], 'n');
+        expect((r['access']! as Map)['more'], 2);
+      }
+      expect(
+        RawJson.encode(mergeBoxSettingsTwoWay(plain, extra).value).text,
+        RawJson.encode(mergeBoxSettingsTwoWay(extra, plain).value).text,
+      );
     });
 
     test('two-way: an owner\'s implicit Organize against an explicit Write is Write (review a)', () {
