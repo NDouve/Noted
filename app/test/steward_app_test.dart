@@ -162,6 +162,28 @@ void main() {
     expect(file.readAsBytesSync(), before);
   });
 
+  for (final (op, args, type) in [
+    ('create_flow_box', <String, Object?>{'ops': <Object?>[]}, flowTypeId),
+    ('create_box', <String, Object?>{'content': 'x'}, 'noted.note'),
+  ])
+    test('$op on a closed page honours a box-type restriction in the file just read (R-6)', () async {
+      final code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      final home = nb.currentId!;
+      final target = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      final file = File('$binderPath/$target.canvas');
+      // A header disallowing the type synced in; the notebook's metadata has
+      // not caught up.
+      final onDisk = readPage(file.readAsStringSync());
+      file.writeAsStringSync(writePage(onDisk.withMeta(onDisk.meta.withBoxType(type, false))));
+      final before = file.readAsBytesSync();
+      final r = await tool(code, op, {'page_id': target, ...args});
+      expect(r.ok, isFalse, reason: '$r');
+      expect(file.readAsBytesSync(), before);
+    });
+
   test('inbox tools honour a restriction on the inbox\'s own page, read from the file (R-3)', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);

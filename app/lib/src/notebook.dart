@@ -12254,15 +12254,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
       }
 
+      // The page header as the write finds it, not the cached one: a restriction
+      // synced in since the check refuses (0111).
+      bool allowed(NotedPage p) => effectiveBoxTypeAllowed(flowTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed;
+
       final r = await _stewardEdit(
         pageId,
         authorize,
         open: (c) {
+          if (!allowed(c.page)) return AiLinkCode.notWritable;
           c.insertBox(record(c.page));
           return c.page.node(id) == null ? AiLinkCode.notWritable : null;
         },
-        closed: (p) => p.insertNode(record(p)),
+        closed: (p) => allowed(p) ? p.insertNode(record(p)) : refused = AiLinkCode.notWritable,
       );
+      if (refused is AiLinkCode) return AiLinkResponse.error(refused! as AiLinkCode);
       return r ?? AiLinkStewardDone({'page': pageId, 'box': id});
     }
     final boxId = str('box_id') ?? '';
@@ -12411,6 +12417,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final pageId = str('page_id')!;
         final noteCodec = modules.codecs.codecFor('noted.note');
         if (noteCodec == null) return AiLinkResponse.error(AiLinkCode.notWritable);
+        Object? refused;
         if (op == 'create_box') {
           final id = newId();
           BoxRecord record(NotedPage p) {
@@ -12435,19 +12442,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             );
           }
 
+          // The page header as the write finds it (0111), as for a flow box.
+          bool allowed(NotedPage p) =>
+              effectiveBoxTypeAllowed(noteCodec.typeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed;
+
           final r = await _stewardEdit(
             pageId,
             authorize,
             open: (c) {
+              if (!allowed(c.page)) return AiLinkCode.notWritable;
               c.insertBox(record(c.page));
               return c.page.node(id) == null ? AiLinkCode.notWritable : null;
             },
-            closed: (p) => p.insertNode(record(p)),
+            closed: (p) => allowed(p) ? p.insertNode(record(p)) : refused = AiLinkCode.notWritable,
           );
+          if (refused is AiLinkCode) return AiLinkResponse.error(refused! as AiLinkCode);
           return r ?? AiLinkStewardDone({'page': pageId, 'box': id});
         }
         final boxId = str('box_id') ?? '';
-        Object? refused;
         if (op == 'move_box') {
           final x = dbl('x'), y = dbl('y');
           if (x == null || y == null) return AiLinkResponse.error(AiLinkCode.badRequest, 'move_box needs x and y.');
