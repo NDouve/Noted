@@ -847,7 +847,7 @@ class AiLinkAuthority {
         stewardBinder: hit.binderTitle,
         writerCodes: rows,
       );
-      if (answer == _Answer.denied) _denied[stewardCode.id] = DateTime.now().add(timings.denyCooldown);
+      if (answer == _Answer.denied || answer == _Answer.none) _denied[stewardCode.id] = DateTime.now().add(timings.denyCooldown);
       if (answer != _Answer.allowed) return AiLinkResponse.error(AiLinkCode.notApproved, stewardCodesRefusedText);
 
       final out = <Map<String, Object?>>[];

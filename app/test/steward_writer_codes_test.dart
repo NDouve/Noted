@@ -451,6 +451,12 @@ void main() {
       expect((r as AiLinkError).code, AiLinkCode.notApproved);
       expect(r.message, stewardCodesRefusedText);
       expect((await settingsOf(p1, box)).access, isNull);
+      // The unanswered question starts the cooldown too: no new question.
+      asked.clear();
+      decide = (_) async => true;
+      final again = await ask(code, one(p1, box));
+      expect((again as AiLinkError).code, AiLinkCode.notApproved);
+      expect(asked, isEmpty, reason: 'refused without a question');
     });
 
     test('a second request from the same code while one waits is busy at once', () async {
