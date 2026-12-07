@@ -57,8 +57,8 @@ void main() {
       'describe_code',
       'merge_requests',
       'propose_merge',
-      // The flow box ops are link ops behind create_box and edit_box.
-      ...aiLinkStewardOps.where((o) => o != 'create_flow_box' && o != 'edit_flow_box'),
+      // The flow and AI box creation ops are link ops behind create_box and edit_box.
+      ...aiLinkStewardOps.where((o) => o != 'create_flow_box' && o != 'edit_flow_box' && o != 'create_ai_box'),
     });
 
     final read = await server.callTool(CallToolRequest(name: 'read_page', arguments: {'page_id': Ids.publicChild}));

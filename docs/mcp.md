@@ -217,7 +217,7 @@ dart compile exe packages\noted_mcp\bin\noted_mcp.dart -o noted_mcp.exe
 - **`binder_identity_test.dart`** checks that a folder holding another binder than `binders.json` records is left out or Guarded and locked, and refuses closed writes.
 - **`no_noted_auth_test.dart`** and **`no_noted_sync_test.dart`** fail if sign-in or sync code is reachable from the server.
 
-## Steward tools (server 0.7.0)
+## Steward tools (server 0.8.0)
 
 A binder's steward (0239) uses its Organize code, issued from the binder's steward box. Every tool needs it as `code`.
 
@@ -230,10 +230,13 @@ Each box gives each steward a level, set in the box's menu ("Steward: Read / Wri
 | `read_inbox(status?)` | Its own entries and those addressed to it |
 | `add_inbox_entry`, `update_inbox_entry`, `request_delete` | Inbox entries; a delete request is a button for the user, nothing is deleted |
 | `create_page`, `rename_page`, `move_page` | Pages it reaches; a move never loosens access or box types |
-| `create_box(type?, content \| ops, view?, x?, y?, width?, height?)` | A note box from markdown, or a flow box (`type: "flow"`) from flow ops, shown as a roadmap by default (720 × 420) |
+| `create_box(type?, content \| ops, view?, x?, y?, width?, height?)` | A note box from markdown, a flow box (`type: "flow"`) from flow ops, shown as a roadmap by default (720 × 420), or an empty AI box (`type: "ai"`, 360 × 160; no `content`, `ops` or `view`). The steward owns an AI box it makes (Organize) but cannot write its text: `edit_box` on it is `not_writable` |
+| `request_writer_code(page_id, box_id, label, permission?, closed_writes?)` or `request_writer_code(boxes)` | Asks the user, in Noted, to issue Writer codes for AI boxes the steward made (up to 12 in one request). `permission` is `append` (default), `edit` or `full`; `closed_writes` defaults to false. The user sees each box, label and setting and answers Allow or Deny. Each code replaces the box's earlier Writer codes and is approved on this machine. Needs Noted running |
 | `edit_box(content, mode \| ops)` | A note box (Write): `append`, or `replace` only while its text is what the steward last wrote. A flow box: its ops, all or none; Write adds items, links, statuses and lanes and changes item fields, Organize also moves items and changes links, statuses and lanes; every change to an existing item carries `expect` with the values read; a removal is refused |
 | `move_box` | Moves or resizes a box (Organize) |
 
 Flow ops are at most 1 MiB. A malformed list, an id in use or an `expect` that no longer holds is `bad_request`; a level too low is `not_permitted`, naming the level needed. A retry that answers "id in use" means the earlier call landed. While Noted runs, flow writes go over the link as `create_flow_box` and `edit_flow_box`; an app without them answers that it doesn't know the op, and the server says Noted is older.
 
 While Noted runs, the app decides and saves. While Noted is closed, the server checks the code against the steward box and the local approval and writes only when the steward box allows closed writes and the code was approved under that setting; otherwise the answer is `pending_approval`.
+
+`request_writer_code` is the one exception to "a code never appears in any output": each Writer code issued is in the tool result of the call that asked for it, and nowhere else (not in the activity log, the page file or any later answer). The answer is `{codes: [{page, box, code}]}`; a box that changed while the user was asked, or could not be saved, is `{page, box, refused, message}` instead and nothing is issued for it. Refusals before any question: `not_permitted` (not a box the steward made), `no_box`, `not_writable` (box type not allowed, or ask-before-write on with `closed_writes`), `conflict`, `bad_request`, `busy`. Deny or no answer is `not_approved`, and the same code is not asked again for 30 seconds. An app without the op answers that it is older.
