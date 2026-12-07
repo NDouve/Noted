@@ -146,7 +146,9 @@ void main() {
       mcp = [
         tools.readPage(first).text,
         tools.readBox(box.id, pageId: first).text,
-        for (final q in [_marker, 'encrypted']) tools.search(q).text,
+        // A search output repeats its query: its results are what an AI
+        // learns from it, so they are checked (and must be empty).
+        for (final q in [_marker, 'encrypted']) jsonEncode((jsonDecode(tools.search(q).text) as Map)['results']),
       ];
     });
 
@@ -173,6 +175,7 @@ void main() {
     expect(index.search(SearchQuery.parse(_marker)), isEmpty);
     expect(index.search(SearchQuery.parse('encrypted')), isEmpty);
     expect(leaks, isEmpty);
+    expect(mcp.sublist(2), everyElement('[]'), reason: 'MCP search finds nothing for the marker or "encrypted"');
     // The box is ciphertext on disk.
     expect(jsonEncode((c.page.node(box.id)! as BoxRecord).data!.decode()), contains('"body"'));
 
