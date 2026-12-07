@@ -7,7 +7,8 @@
 /// format (including the splice that replaces one box's record in a page
 /// file's text), binders, the page tree, search matching, the page AI access,
 /// module availability, the code format and the local link, the AI write
-/// (`applyAiWrite`) and note markdown (including the markdown importer), and,
+/// (`applyAiWrite`), note markdown (including the markdown importer) and the
+/// flow box's model and text (`flowAiText`, `flowSnapshot`), and,
 /// read-only, the code store (`AiAccessView`, `AiCode`, `verifyAiCode`) and
 /// the server's access log format (`AiMcpLogEntry`, `parseAiMcpLog`).
 ///
@@ -27,6 +28,10 @@ export 'src/ai/ai_code_format.dart';
 export 'src/ai/ai_link.dart';
 export 'src/ai/ai_mcp_log.dart';
 export 'src/binder/binder.dart';
+export 'src/format/flow/flow_data.dart';
+export 'src/format/flow/flow_dates.dart';
+export 'src/format/flow/flow_text.dart';
+export 'src/format/flow/flow_tree.dart';
 export 'src/format/note_markdown.dart';
 export 'src/format/note_markdown_import.dart';
 export 'src/format/page_format.dart';

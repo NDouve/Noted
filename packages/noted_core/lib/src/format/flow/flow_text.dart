@@ -1,0 +1,238 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+
+import 'flow_data.dart';
+import 'flow_tree.dart';
+
+/// Whether the depends link from [a] to [b] is violated: with
+/// `x = a.end ?? a.start` and `y = b.start ?? b.end`, no check when either is
+/// missing; a bar [a] (both dates) is violated when `y <= x`; a milestone [a]
+/// (one date) when `y < x`, so [b] may start on the milestone's day.
+bool flowLinkViolated(FlowItem a, FlowItem b) {
+  final aStart = a.startDay, aEnd = a.endDay;
+  final x = aEnd ?? aStart;
+  final y = b.startDay ?? b.endDay;
+  if (x == null || y == null) return false;
+  final bar = aStart != null && aEnd != null;
+  return bar ? y <= x : y < x;
+}
+
+/// The depends links of [data] that are violated, by link id.
+Set<String> flowViolatedLinks(FlowData data) {
+  final out = <String>{};
+  for (final l in data.links) {
+    if (l.shownKind != FlowLinkKind.depends) continue;
+    final a = data.itemsById[l.from];
+    final b = data.itemsById[l.to];
+    if (a != null && b != null && flowLinkViolated(a, b)) out.add(l.id);
+  }
+  return out;
+}
+
+/// How many items have each status, by status id, in status order. An item
+/// whose status is unknown counts as the first status.
+Map<String, int> flowStatusCounts(FlowData data) {
+  final counts = <String, int>{for (final s in data.statuses) s.id: 0};
+  for (final i in data.items) {
+    final s = data.statusOf(i);
+    if (s != null) counts[s.id] = counts[s.id]! + 1;
+  }
+  return counts;
+}
+
+/// The summary line: "12 items: 5 done, 4 in progress, 1 blocked, 2 not
+/// started". Done statuses first, then the others in status order; statuses
+/// no item has are left out.
+String flowSummaryLine(FlowData data) {
+  final n = data.items.length;
+  final head = '$n ${n == 1 ? 'item' : 'items'}';
+  final counts = flowStatusCounts(data);
+  final ordered = [
+    for (final s in data.statuses)
+      if (s.done) s,
+    for (final s in data.statuses)
+      if (!s.done) s,
+  ];
+  final parts = [
+    for (final s in ordered)
+      if (counts[s.id]! > 0) '${counts[s.id]} ${s.label.toLowerCase()}',
+  ];
+  return parts.isEmpty ? head : '$head: ${parts.join(', ')}';
+}
+
+/// [text] on one line: each line break written as `⏎`.
+String flowOneLine(String text) => text.replaceAll('\r\n', '⏎').replaceAll('\n', '⏎').replaceAll('\r', '⏎');
+
+String _json(Object? v) => jsonEncode(v);
+
+String _unknown(FlowRecord r) => [
+  for (final e in r.unknownFields) ' · ${e.key}: ${flowOneLine(_json(e.value))}',
+].join();
+
+/// The text of the link kind, as read after the arrow.
+String _kindText(FlowLink l) => switch (l.linkKind) {
+  FlowLinkKind.depends => 'depends on',
+  FlowLinkKind.leads => 'leads to',
+  FlowLinkKind.reports => 'reports to',
+  FlowLinkKind.label => 'label',
+  final k => k ?? 'no kind',
+};
+
+/// The line of [item] (without indentation): status, title, owner, dates,
+/// progress and lane, each shown only when set.
+String flowItemLine(FlowData data, FlowItem item) {
+  final status = data.statusesById[item.status];
+  final b = StringBuffer('[${status?.label ?? item.status ?? data.statusOf(item)?.label ?? ''}] ');
+  b.write(flowOneLine(item.title));
+  if (item.owner != null) b.write(' · owner ${flowOneLine(item.owner!)}');
+  final s = item.start, e = item.end;
+  if (s != null || e != null) {
+    b.write(' · ');
+    if (s != null && e != null) {
+      b.write('${flowOneLine(s)} → ${flowOneLine(e)}');
+      if (item.datesReversed) b.write(' (dates reversed)');
+    } else {
+      b.write('milestone ${flowOneLine((s ?? e)!)}');
+    }
+  }
+  final p = item.fields['progress'];
+  if (p != null) b.write(' · ${p is int ? '$p%' : 'progress ${_json(p)}'}');
+  final g = item.group;
+  if (g != null) {
+    final group = data.groupsById[g];
+    b.write(group != null ? ' · lane ${flowOneLine(group.name)}' : ' · lane $g (missing)');
+  }
+  final parent = item.parent;
+  if (parent != null && !data.itemsById.containsKey(parent)) b.write(' · parent $parent (missing)');
+  return b.toString();
+}
+
+/// The full-fidelity text snapshot (0035): every field that can make a merge
+/// conflict appears, so two different versions always show two different
+/// texts. Presentation fields (`pos`, `order`, `color` of items, `shape`,
+/// `view`, `zoom`) are left out. Line breaks inside a field are written as
+/// `⏎`.
+///
+/// In order: the summary line; `Statuses:`; `Lanes:`; the items through
+/// [flowTree], lane by lane, each followed by its notes and unknown keys as
+/// indented lines; `Links:`; then any unknown top-level keys. Each content
+/// character appears once, plus bounded framing per item and per link.
+String flowSnapshot(FlowData data) {
+  final b = StringBuffer(flowSummaryLine(data));
+  if (data.statuses.isNotEmpty) {
+    b.write('\nStatuses: ');
+    b.write([
+      for (final s in data.statuses)
+        [
+          flowOneLine(s.label),
+          if (s.fields['color'] != null) ' (${flowOneLine('${s.fields['color']}')})',
+          if (s.fields['done'] != null) s.done ? ' (done)' : ' (done: ${_json(s.fields['done'])})',
+          _unknown(s),
+        ].join(),
+    ].join(', '));
+  }
+  if (data.groups.isNotEmpty) {
+    b.write('\nLanes: ');
+    b.write([for (final g in data.groups) '${flowOneLine(g.name)}${_unknown(g)}'].join(', '));
+  }
+  final lanes = flowTree(data);
+  for (final lane in lanes) {
+    if (lanes.length > 1 || lane.group != null) {
+      b.write('\n${lane.group == null ? 'No lane' : 'Lane ${flowOneLine(lane.group!.name)}'}:');
+    }
+    for (final row in lane.rows) {
+      final indent = '  ' * row.depth;
+      b.write('\n$indent- ${flowItemLine(data, row.item)}');
+      if (row.loop) b.write(' · loop');
+      final notes = row.item.fields['notes'];
+      if (notes != null) b.write('\n$indent  ${notes is String ? flowOneLine(notes) : _json(notes)}');
+      for (final e in row.item.unknownFields) {
+        b.write('\n$indent  ${e.key}: ${flowOneLine(_json(e.value))}');
+      }
+      // A known field holding a value of the wrong type still shows.
+      for (final k in const ['title', 'status', 'owner', 'start', 'end', 'parent', 'group']) {
+        final v = row.item.fields[k];
+        if (v != null && v is! String) b.write('\n$indent  $k: ${_json(v)}');
+      }
+    }
+  }
+  if (data.links.isNotEmpty) {
+    final violated = flowViolatedLinks(data);
+    // A link names its items by title, cut to 24 characters so the snapshot
+    // stays bounded; a cut title two items share gets the item's place in
+    // the tree (#n), so a change of either end always shows.
+    final place = <String, int>{};
+    for (final lane in lanes) {
+      for (final row in lane.rows) {
+        place[row.item.id] = place.length + 1;
+      }
+    }
+    String short(FlowItem i) {
+      final t = flowOneLine(i.title);
+      return t.length <= 24 ? t : '${t.substring(0, 24)}…';
+    }
+
+    final shown = <String, int>{};
+    for (final i in data.items) {
+      shown.update(short(i), (n) => n + 1, ifAbsent: () => 1);
+    }
+    b.write('\nLinks:');
+    for (final l in data.links) {
+      String end(String? id) {
+        final i = data.itemsById[id];
+        if (i == null) return '${id ?? '?'} (missing)';
+        final t = short(i);
+        return shown[t]! > 1 ? '$t #${place[i.id]}' : t;
+      }
+
+      b.write('\n- ${end(l.from)} → ${end(l.to)} (${flowOneLine(_kindText(l))})');
+      if (l.label != null) b.write(' · ${flowOneLine(l.label!)}');
+      if (violated.contains(l.id)) b.write(' · violated');
+      b.write(_unknown(l));
+    }
+  }
+  for (final e in data.top.entries) {
+    if (e.key == 'view' || e.key == 'zoom') continue;
+    b.write('\n${e.key}: ${flowOneLine(_json(e.value))}');
+  }
+  return b.toString();
+}
+
+final RegExp _mdLink = RegExp(r'\[([^\]\n]*)\]\(([^)\s]+)\)');
+final RegExp _bareNoted = RegExp(r'noted:[^\s)\]]+');
+
+/// [text] with each link passed through [linkTarget]: a markdown link whose
+/// target is refused keeps only its text, and a bare refused `noted:` address
+/// is cut. Null [linkTarget] keeps every link.
+String _filterLinks(String text, String? Function(String href)? linkTarget) {
+  if (linkTarget == null) return text;
+  final kept = text.replaceAllMapped(_mdLink, (m) {
+    final href = linkTarget(m.group(2)!);
+    return href == null ? m.group(1)! : '[${m.group(1)}]($href)';
+  });
+  return kept.replaceAllMapped(_bareNoted, (m) => linkTarget(m.group(0)!) ?? '');
+}
+
+/// What an AI reads of a flow box: the snapshot, then the canonical data in a
+/// fenced `json` block. The fence is one backtick longer than the longest run
+/// of backticks in the data, and at least three. Links in notes go through
+/// [linkTarget] in both parts (the MCP server's filter; none in the app).
+String flowAiText(FlowData data, {String? Function(String href)? linkTarget}) {
+  var shown = data;
+  if (linkTarget != null) {
+    shown = data.withRecords(FlowKind.item, [
+      for (final i in data.items)
+        i.notes == null ? i : i.withFields({'notes': _filterLinks(i.notes!, linkTarget)}),
+    ]);
+  }
+  final json = const JsonEncoder.withIndent('  ').convert(shown.toJson());
+  var longest = 0;
+  for (final m in RegExp('`+').allMatches(json)) {
+    if (m.group(0)!.length > longest) longest = m.group(0)!.length;
+  }
+  final fence = '`' * (longest + 1 < 3 ? 3 : longest + 1);
+  return '${flowSnapshot(shown)}\n\n${fence}json\n$json\n$fence';
+}
