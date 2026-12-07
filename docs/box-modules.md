@@ -106,6 +106,12 @@ and label links, link labels, status colours and `done`, or unknown keys. The
 `.noted-flow.json` file carries everything, ids included; importing it gives
 the same data.
 
+A codec takes a steward's writes through `stewardWrite` (Box API 0.19): a
+`StewardWrite` with markdown `content` for a note box, or with `ops` (the flow
+wire ops, Box API 0.20) for a flow box. Return null for a write the type
+doesn't take. The host checks the box's steward level first
+(`stewardRefusalFor`).
+
 ## Testing a module
 
 Copy the template's tests and adapt them. They check:

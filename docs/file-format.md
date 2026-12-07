@@ -154,7 +154,10 @@ later is appended.
 (Wrapped here for reading; the file holds each node on one line.)
 
 A flow box (`noted.flow`, `v` 1) holds
-`{"view", "zoom", "statuses", "groups", "items", "links"}`: statuses
+`{"view", "zoom", "statuses", "groups", "items", "links", "settings"?}`:
+`view` is `timeline`, `flow`, `org` or `roadmap` (a build that doesn't know a
+value shows the timeline and keeps it); `settings` is the box's settings
+object (4.1.1), at the top level; statuses
 `{id, label, color?, done?, order}`, groups (lanes) `{id, name, order}`, items
 `{id, title, notes?, status, owner?, start?, end?, progress?, parent?, group?,
 color?, shape?, order, pos?}` and links `{id, from, to, kind, label?}`. Dates
@@ -171,7 +174,8 @@ flow's limits is refused.
 ### 4.1.1 Box settings
 
 Note boxes (`noted.note`) and AI boxes (`noted.ai`) may hold a `settings`
-object in their `data`, beside `document`. It carries the box's settings,
+object in their `data`, beside `document`; flow boxes (`noted.flow`) at the
+top level of their data. It carries the box's settings,
 configuration and permissions, so they reach every machine with the page
 (0237). Its own `v` is read before anything inside it; a `v` other than 1
 grants nothing and the object is kept byte for byte. The box's data version
@@ -185,21 +189,23 @@ edit, which removes grants.
                      "created":"ISO","expires":"ISO","box":"<box id>","page":"<page id>"}],
            "revoked":["<code id>"],
            "writerPermission":"append|edit|full","askBeforeWrite":true,"closedWrites":true},
- "steward":{"autoCommit":["<code id>"],"text":"<sha256 of document>"}}
+ "steward":{"access":{"<code id>":"read|write|organize"},"autoCommit":["<code id>"],"text":"<sha256 of document>"}}
 ```
 
 | Field | Meaning |
 |---|---|
-| `owner` | A note box's owner; absent means the user. |
+| `owner` | The box's owner (a steward that made it); absent means the user. |
 | `access` | An AI box's codes (the key's hash only), tombstones and Writer settings. A code grants only in the record whose box id is `box` on the page whose id is `page`; any other copy holds it inert. Tombstones are never dropped. |
-| `steward` | A note box's steward settings: the codes whose steward may append (`autoCommit`) and the hash of the document as its owning code last wrote it (`text`). |
+| `steward` | The box's steward settings: each Organize code's level (`access`: `read`, `write` or `organize`; absent is read, and organize in a box the code owns), the legacy `autoCommit` list (each code in it is `write` until `access` names it; setting a level removes it) and, for a note box, the hash of the document as its owning code last wrote it (`text`). |
 
 Unknown keys are kept. Merges never conflict over `settings`: codes and
 tombstones merge as sets (a removal or revocation from either side wins), and
-a scalar both sides changed takes the restrictive value. A copy of a box
-(keep both, a template) loses its codes, owner and `autoCommit` and keeps its
-tombstones. Approval, the activity log and last use stay local to each machine
-in `ai-access.json`.
+a scalar both sides changed takes the restrictive value, and so does a
+steward level both sides changed (an absent entry counts as read). A copy of
+a box (keep both, a template) loses its codes, owner, levels and `autoCommit`
+and keeps its tombstones. Approval, the activity log, last use and the steward
+levels confirmed on this machine (`stewardApprovals[].levelsConfirmed`:
+`{page, box, level}`) stay local to each machine in `ai-access.json`.
 
 ### 4.2 The snapshot
 

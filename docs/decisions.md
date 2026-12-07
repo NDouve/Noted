@@ -3272,6 +3272,20 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** Dart-team packages only hash; this covers every algorithm 0029 names, on all six platforms, in Dart.
 - **Alternatives considered:** `pointycastle` (MIT; older API, slower Argon2); platform-native crypto per OS (six code paths).
 
+## 0241 — The flow box's Roadmap view and steward writes to flow boxes
+- **Date:** 2026-12-07
+- **Status:** Active (the maintainer asked for both, 2026-12-06; design `2026-12-07-flow-roadmap-and-steward-writes` with its review's rulings, by the build team; rights by 0242)
+- **Decision:** A fourth view, `FlowView.roadmap` (`view: "roadmap"`): one column per top-level item (a phase), its subtree as rows indented by depth, and a header rolling up the column's leaves ("4 of 7 done", a bar split by status, Done or Current). The roll-up is computed, never stored; the first open column is current. Collapse and the drill-down from a column into Timeline, Flowchart or Org chart are memory only. The snapshot adds `Roadmap:` lines when a top-level item has children. A steward writes flow boxes with the wire ops: `create_box` with `type: "flow"` and `edit_box` with `ops` (server 0.7.0; link ops `create_flow_box` and `edit_flow_box`), all or nothing, checked again on the bytes being replaced. Every change to an existing item is compare-and-set (`expect`). A flow box's `settings` sit at the top level of its data, merge by rule and never take part in undo. `StewardWrite.ops` (Box API 0.20).
+- **Rationale:** One box holds the build order (phases left to right, each with its steps) that the steward sets up and keeps current; compare-and-set keeps a stale read from overwriting the user. An old build reads `roadmap` as Timeline and keeps the value, so the data version stays 1.
+- **Alternatives considered:** a separate roadmap box type (two models of the same plan); a stored roll-up (drifts); an ownership hash of the plan deciding full rights (superseded by 0242 before it shipped); per-item ownership markers (a format change).
+
+## 0242 — What the steward can do in a box: Read, Write, Organize
+- **Date:** 2026-12-07
+- **Status:** Active (the maintainer, 2026-12-07; storage and rules ruled by the PM chat). Replaces the per-box auto-commit of 0237's design.
+- **Decision:** Every box has a setting per Organize code, "Steward: Read / Write / Organize", stored in the box's settings as `steward.access` (`{"<code id>": "read"|"write"|"organize"}`). Boxes a steward creates are Organize for it; every other box is Read. Read only reads. Write adds and changes content: a note box's append, and replace only while its text is the steward's last write; a flow box's adds and item field changes. Organize also reorders and restructures inside the box (a flow's parent, lane, order and position; its links, statuses and lanes) and moves or resizes the box. No level deletes; deletes stay delete requests in the inbox. An existing auto-commit entry reads as Write. Merges take one side's change, and the more restrictive level when both changed it. A level loosened on another computer is confirmed on each machine before it is used (asked while Noted runs, `pending_approval` while it is closed).
+- **Rationale:** One setting the user understands replaces two mechanisms (auto-commit and an edit-check hash); with compare-and-set on every change to an existing item, the level alone decides.
+- **Alternatives considered:** keeping auto-commit and the ownership hash; a level per binder instead of per box.
+
 
 ---
 
