@@ -185,12 +185,6 @@ const List<Site> deleteSites = [
   ),
   (
     'packages/noted_sync/lib/src/journal.dart',
-    'await fileFor(sha).delete();',
-    1,
-    _private,
-  ),
-  (
-    'packages/noted_sync/lib/src/journal.dart',
     'await f.delete();',
     1,
     _private,
