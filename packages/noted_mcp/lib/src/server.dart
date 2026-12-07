@@ -287,7 +287,9 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
   static final List<Tool> stewardTools = [
     _stewardTool(
       'steward_info',
-      'What this steward is: its rules (markdown), whether it writes while Noted is closed, its inbox and its own boxes.',
+      'What this steward is: its rules (markdown), whether it writes while Noted is closed, its inbox, and the boxes '
+          'it may write with their level ("write" or "organize"; every other box is "read"). A steward never deletes: '
+          'request_delete asks the user.',
       {},
       [],
       read: true,
@@ -329,7 +331,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     }, ['page_id']),
     _stewardTool(
       'create_box',
-      'Creates a box on a page, owned by this steward: a note box from markdown (content), or a flow box from '
+      'Creates a box on a page, owned by this steward at "organize": a note box from markdown (content), or a flow box from '
           'flow ops (type "flow", ops), shown as a roadmap by default. One call can hold a whole roadmap: '
           'supply ids, and later ops may name ids from earlier ones (phases are top-level items, steps their '
           'children). A lost answer may mean the box was made: check with read_page before creating it again.',
@@ -348,12 +350,12 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     ),
     _stewardTool(
       'edit_box',
-      'Writes to a box. A note box takes markdown: "replace" only in a box this steward made and nobody changed '
-          'since; "append" to its own boxes or boxes the user set to let it add. A flow box takes ops: items, '
-          'links, statuses and lanes may be added, and a status or progress changed with "expect" (the value '
-          'read), in its own boxes or boxes the user set to let it add; anything else only in a box it made '
-          'whose plan nobody changed since. The whole list applies or none of it. "id in use" on a retry means '
-          'the earlier call landed.',
+      'Writes to a box the user gave this steward "write" or "organize" (steward_info lists them). A note box takes '
+          'markdown: "append", or "replace" only while its text is still what this steward last wrote. A flow box '
+          'takes ops: "write" adds items, links, statuses and lanes and changes item fields; "organize" also moves '
+          'items (parent, lane, order, position) and changes links, statuses and lanes. Every change to an existing '
+          'item needs "expect" with the values read. Nothing is ever removed. The whole list applies or none of it. '
+          '"id in use" on a retry means the earlier call landed.',
       {
         'page_id': _s('The page.'),
         'box_id': _s('The box.'),
@@ -363,7 +365,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       },
       ['page_id', 'box_id'],
     ),
-    _stewardTool('move_box', 'Moves or resizes a box on its page.', {
+    _stewardTool('move_box', 'Moves or resizes a box on its page (needs "organize" in the box).', {
       'page_id': _s('The page.'),
       'box_id': _s('The box.'),
       'x': _s('Left edge, a number.'),

@@ -208,9 +208,10 @@ abstract interface class AiLinkHost {
     Future<bool> Function(String boxName)? confirmAutoCommit,
   });
 
-  /// The note boxes whose auto-commit names the Organize code [code] and is
-  /// not confirmed on this machine, with each box's first line (B8).
-  Future<List<({String page, String box, String name})>> aiUnconfirmedAutoCommits(String code);
+  /// The boxes whose steward level for the Organize code [code] is above what
+  /// this machine confirmed (loosened on another computer), with each box's
+  /// first line and that level (B8).
+  Future<List<({String page, String box, String name, StewardLevel level})>> aiUnconfirmedAutoCommits(String code);
 
   /// Applies a write (the 0106 rules without ownership and the page setting).
   /// [recheck] says whether the code still holds and the client is still
@@ -762,7 +763,7 @@ class AiLinkAuthority {
       for (final b in await host.aiUnconfirmedAutoCommits(id)) {
         if (await _askAutoCommit(app, code, b.name, DateTime.now().add(timings.deadline), closedApp: true)) {
           try {
-            service.store.confirmAutoCommit(id, page: b.page, box: b.box);
+            service.store.confirmStewardLevel(id, page: b.page, box: b.box, level: b.level);
           } on Object {
             // Asked again next start.
           }

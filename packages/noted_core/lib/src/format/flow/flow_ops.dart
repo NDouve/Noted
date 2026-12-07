@@ -63,8 +63,8 @@ const Map<String, Set<String>> flowWireOps = {
   'updateItem': {'id', 'fields', 'expect'},
   'removeItem': {'id'},
   'setStatus': {'ids', 'status', 'expect'},
-  'setDates': {'id', 'start', 'end'},
-  'move': {'id', 'parent', 'group', 'after'},
+  'setDates': {'id', 'start', 'end', 'expect'},
+  'move': {'id', 'parent', 'group', 'after', 'expect'},
   'addLink': {'id', ..._linkFields},
   'updateLink': {'id', 'fields'},
   'removeLink': {'id'},
@@ -80,11 +80,11 @@ const Map<String, Set<String>> flowWireOps = {
 /// "status": "done"}`. A key that is present with null differs from a key
 /// that is absent (null clears a field, or for `after` means "first").
 ///
-/// `expect` (wire only, never stored) makes a status or progress change
+/// `expect` (wire only, never stored) makes a change to an existing item
 /// compare-and-set: on `setStatus` a status id every listed item must have
-/// now, or an object of item id to status id; on `updateItem` an object of
-/// field (`status`, `progress`) to the value it must have now (null:
-/// absent). The op is refused when a value differs.
+/// now, or an object of item id to status id; on `updateItem`, `setDates`
+/// and `move` an object of item field (`order` included) to the value it must
+/// have now (null: absent). The op is refused when a value differs.
 final class FlowWireOp extends FlowOp {
   FlowWireOp(this.op, Map<String, Object?> args) : args = Map.unmodifiable(args);
 
@@ -464,17 +464,7 @@ void _applyWire(_Work w, FlowWireOp o) {
       final id = _idOf(op, a, items, 'item');
       final fields = _fieldsArg(op, a, _itemFields);
       final f = items[id]!;
-      if (a.containsKey('expect')) {
-        final expect = a['expect'];
-        if (expect is! Map) throw const FlowOpError('updateItem: "expect" is not an object');
-        for (final e in expect.entries) {
-          final k = '${e.key}';
-          if (k != 'status' && k != 'progress') throw FlowOpError('updateItem: "expect" can\'t hold "$k"');
-          if (!flowJsonEquals(f[k], e.value)) {
-            throw FlowOpError('updateItem: item "$id" has $k ${jsonEncode(f[k])}, not the expected ${jsonEncode(e.value)}');
-          }
-        }
-      }
+      _checkExpect(op, id, f, a);
       for (final e in fields.entries) {
         _setField(f, e.key, _itemValue(w, op, id, e.key, e.value));
       }
@@ -511,6 +501,7 @@ void _applyWire(_Work w, FlowWireOp o) {
     case 'setDates':
       final id = _idOf(op, a, items, 'item');
       final f = items[id]!;
+      _checkExpect(op, id, f, a);
       for (final k in const ['start', 'end']) {
         if (a.containsKey(k)) _setField(f, k, _itemValue(w, op, id, k, a[k]));
       }
@@ -518,6 +509,7 @@ void _applyWire(_Work w, FlowWireOp o) {
     case 'move':
       final id = _idOf(op, a, items, 'item');
       final f = items[id]!;
+      _checkExpect(op, id, f, a);
       if (a.containsKey('parent')) _setField(f, 'parent', _itemValue(w, op, id, 'parent', a['parent']));
       if (a.containsKey('group')) _setField(f, 'group', _itemValue(w, op, id, 'group', a['group']));
       if (a.containsKey('after')) {
@@ -597,6 +589,24 @@ void _applyWire(_Work w, FlowWireOp o) {
       }
     default:
       throw FlowOpError('unknown op "$op"');
+  }
+}
+
+/// The item fields an `expect` may name.
+const Set<String> flowExpectFields = {..._itemFields, 'order'};
+
+// Refuses [op] on item [id] (fields [f]) when its `expect` names a value the
+// item doesn't hold now.
+void _checkExpect(String op, String id, Map<String, Object?> f, Map<String, Object?> a) {
+  if (!a.containsKey('expect')) return;
+  final expect = a['expect'];
+  if (expect is! Map) throw FlowOpError('$op: "expect" is not an object');
+  for (final e in expect.entries) {
+    final k = '${e.key}';
+    if (!flowExpectFields.contains(k)) throw FlowOpError('$op: "expect" can\'t hold "$k"');
+    if (!flowJsonEquals(f[k], e.value)) {
+      throw FlowOpError('$op: item "$id" has $k ${jsonEncode(f[k])}, not the expected ${jsonEncode(e.value)}');
+    }
   }
 }
 

@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:noted_box_steward/noted_box_steward.dart';
+import 'package:noted_core/noted_core.dart' show StewardLevel;
 
 import 'notebook.dart';
 
@@ -38,7 +39,10 @@ class NotebookStewardActions implements StewardActions {
   Map<String, String> get approvedCodes => _nb.stewardCodesApprovedHere();
 
   @override
-  Future<void> setAutoCommit(String boxId, String code, bool on) => _nb.setStewardAutoCommit(boxId, code, on);
+  Future<void> setStewardLevel(String boxId, String code, StewardLevel level) => _nb.setStewardLevel(boxId, code, level);
+
+  @override
+  StewardLevel stewardLevelOf(String boxId, String code) => _nb.stewardLevelOf(boxId, code);
 
   @override
   Future<void> setEntryStatus(String inboxId, String entryId, String status) => _nb.setInboxEntryStatus(

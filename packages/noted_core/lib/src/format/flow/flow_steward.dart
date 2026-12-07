@@ -4,178 +4,149 @@
 
 import 'dart:convert';
 
-import '../../ai/ai_code_format.dart' show aiKeyHash;
 import '../../ai/box_settings.dart';
 import '../../steward/steward_write.dart';
 import 'flow_data.dart';
 import 'flow_ops.dart';
 
 // A steward's writes to a flow box (design 2026-12-07-flow-roadmap-and-
-// steward-writes, with the review's rulings): ownership and auto-commit as
-// for note boxes; adds are allowed in an owned box or a confirmed
-// auto-commit box; a status or progress change to an existing item is
-// compare-and-set (`expect`) and allowed there too; every other change needs
-// an owned box unedited since the code's last full write
-// ([stewardFlowHash] == `settings.steward.text`). Pure Dart, shared by the
-// app and the MCP server.
-
-/// The item fields that are tracking, not plan: outside [stewardFlowHash],
-/// and changed by a steward only compare-and-set.
-const Set<String> stewardFlowTracking = {'status', 'progress'};
+// steward-writes, with the review's rulings and the maintainer's steward
+// levels of 2026-12-07): the box's level for the code decides (Read, Write,
+// Organize); every change to an existing item is compare-and-set (`expect`),
+// so a stale read never overwrites the user; nothing is ever removed. Pure
+// Dart, shared by the app and the MCP server.
 
 const Set<String> _addOps = {'addItem', 'addLink', 'addStatus', 'addGroup'};
+const Set<String> _removeOps = {'removeItem', 'removeLink', 'removeStatus', 'removeGroup'};
 
-Object? _sorted(Object? v) {
-  if (v is Map) {
-    final keys = [for (final k in v.keys) '$k']..sort();
-    return {for (final k in keys) k: _sorted(v[k])};
-  }
-  if (v is List) return [for (final e in v) _sorted(e)];
-  return v;
-}
-
-/// The SHA-256 (lowercase hex) a steward's full rights are checked against
-/// (`settings.steward.text`): the canonical JSON (sorted keys; items, links
-/// and groups by id; statuses by `order`, then id) of the box's data without
-/// `settings`, the top-level `view` and `zoom`, and each item's `status` and
-/// `progress`. Unknown keys are included. Everything else (titles, dates,
-/// `parent`, `group`, `order`, `pos`, colours, shapes, the statuses) is plan.
-String stewardFlowHash(FlowData data) {
-  List<Map<String, Object?>> byId(Iterable<FlowRecord> rs, {Set<String> without = const {}}) {
-    final list = rs.toList()..sort((a, b) => a.id.compareTo(b.id));
-    return [
-      for (final r in list)
-        {
-          for (final e in r.fields.entries)
-            if (!without.contains(e.key)) e.key: e.value,
-        },
-    ];
-  }
-
-  final canonical = {
-    'top': {
-      for (final e in data.top.entries)
-        if (e.key != 'view' && e.key != 'zoom' && e.key != flowSettingsKey) e.key: e.value,
-    },
-    // FlowData keeps statuses sorted by order, then id.
-    FlowKind.status.key: [for (final s in data.statuses) s.fields],
-    FlowKind.group.key: byId(data.groups),
-    FlowKind.item.key: byId(data.items, without: stewardFlowTracking),
-    FlowKind.link.key: byId(data.links),
-  };
-  return aiKeyHash(jsonEncode(_sorted(canonical)));
-}
+/// The item fields that restructure a flow (Organize): its tree, lanes and
+/// layout.
+const Set<String> stewardFlowStructure = {'parent', 'group', 'pos'};
 
 String _opLabel(FlowWireOp o) {
-  final id = o.args['id'] ?? (o.args['ids'] is List && (o.args['ids']! as List).isNotEmpty ? (o.args['ids']! as List).first : null);
+  final ids = o.args['ids'];
+  final id = o.args['id'] ?? (ids is List && ids.isNotEmpty ? ids.first : null);
   if (id is! String) return '`${o.op}`';
   return '`${o.op}` (${id.length > 8 ? '${id.substring(0, 8)}…' : id})';
 }
 
-/// The tracking fields [o] changes on an existing item: `status` for
-/// `setStatus`, the `status` and `progress` fields of an `updateItem`.
-Set<String> _tracked(FlowWireOp o) {
-  if (o.op == 'setStatus') return const {'status'};
-  if (o.op != 'updateItem') return const {};
-  final f = o.args['fields'];
-  return {
-    if (f is Map)
-      for (final k in f.keys)
-        if (stewardFlowTracking.contains('$k')) '$k',
-  };
+/// The level a steward needs for [o]: null for an op no level allows (a
+/// removal).
+StewardLevel? stewardFlowLevelFor(FlowWireOp o) {
+  if (_removeOps.contains(o.op)) return null;
+  if (_addOps.contains(o.op) || o.op == 'setStatus' || o.op == 'setDates') return StewardLevel.write;
+  if (o.op == 'updateItem') {
+    final f = o.args['fields'];
+    final structural = f is Map && f.keys.any((k) => stewardFlowStructure.contains('$k'));
+    return structural ? StewardLevel.organize : StewardLevel.write;
+  }
+  // move, and changes to existing links, statuses and lanes.
+  return StewardLevel.organize;
 }
 
-/// Whether [o] carries an `expect` for every tracking field it changes.
-bool _expects(FlowWireOp o, Set<String> tracked) {
-  if (tracked.isEmpty) return true;
+/// The item fields [o] changes on an existing item, which its `expect` must
+/// name: every field of an `updateItem`, the status of a `setStatus`, the
+/// dates a `setDates` sets, and a `move`'s parent, group and order.
+Set<String> _changed(FlowWireOp o) {
+  final a = o.args;
+  switch (o.op) {
+    case 'updateItem':
+      final f = a['fields'];
+      return {if (f is Map) for (final k in f.keys) '$k'};
+    case 'setStatus':
+      return const {'status'};
+    case 'setDates':
+      return {for (final k in const ['start', 'end']) if (a.containsKey(k)) k};
+    case 'move':
+      return {
+        if (a.containsKey('parent')) 'parent',
+        if (a.containsKey('group')) 'group',
+        if (a.containsKey('after')) 'order',
+      };
+  }
+  return const {};
+}
+
+/// Whether [o] carries an `expect` for every field it changes.
+bool _expects(FlowWireOp o, Set<String> changed) {
+  if (changed.isEmpty) return true;
   final e = o.args['expect'];
   if (o.op == 'setStatus') {
     if (e is String) return true;
     final ids = o.args['ids'];
     return e is Map && ids is List && ids.every(e.containsKey);
   }
-  return e is Map && tracked.every(e.containsKey);
+  return e is Map && changed.every(e.containsKey);
 }
 
-/// Whether [o] only adds, or only changes tracking fields of existing items.
-bool _addOrTracking(FlowWireOp o) {
-  if (_addOps.contains(o.op)) return true;
-  if (o.op == 'setStatus') return true;
-  if (o.op != 'updateItem') return false;
-  final f = o.args['fields'];
-  return f is Map && f.isNotEmpty && f.keys.every((k) => stewardFlowTracking.contains('$k'));
+/// Why a steward with the box's [stored] level, of which this machine
+/// confirmed [confirmed], may not do what needs [needed] ([what] names it),
+/// or null. [stewardAutoCommitUnconfirmed] when [stored] allows it but the
+/// level was loosened elsewhere and not confirmed here.
+String? stewardLevelRefusal(StewardLevel needed, StewardLevel stored, StewardLevel confirmed, String what) {
+  if (!stored.covers(needed)) {
+    return '$what needs ${needed.label}; this box gives this steward ${stored.label}. The user can change it in the box\'s menu.';
+  }
+  if (!confirmed.covers(needed)) return stewardAutoCommitUnconfirmed;
+  return null;
+}
+
+/// The level the steward of [code] has in the box whose settings are
+/// [settings] ([BoxSettings.stewardLevel]; read for none or an unknown
+/// version), and the level confirmed for it on this machine: a box the code
+/// made counts as confirmed at Organize, any other at [confirmedHere].
+({StewardLevel stored, StewardLevel confirmed}) stewardLevelsFor(Object? settings, String code, StewardLevel confirmedHere) {
+  final s = BoxSettings.read(settings);
+  if (s == null) return (stored: StewardLevel.read, confirmed: confirmedHere);
+  return (stored: s.stewardLevel(code), confirmed: s.ownerCode == code ? StewardLevel.organize : confirmedHere);
 }
 
 /// Why the steward of [code] may not apply [ops] to the flow box [data], or
-/// null if it may. The whole list is refused when any op needs more than the
-/// box grants, and the reason names the first such op.
+/// null if it may. The whole list is refused when any op is, and the reason
+/// names the first such op:
 /// - a settings object of an unknown version: the box is read-only;
-/// - a status or progress change to an existing item without `expect`;
-/// - adds and compare-and-set tracking changes: an owned box, or a box whose
-///   `autoCommit` names [code] and that this machine confirmed
-///   ([autoCommitConfirmed]; otherwise [stewardAutoCommitUnconfirmed]);
-/// - anything else: a box owned by [code] whose plan is unchanged since the
-///   code's last full write.
+/// - a removal: a steward never deletes (it files a delete request);
+/// - a change to an existing item without an `expect` naming every field it
+///   changes;
+/// - an op above the box's level for [code] ([stewardFlowLevelFor]), or above
+///   what this machine confirmed ([confirmedHere]; then
+///   [stewardAutoCommitUnconfirmed]).
 String? stewardFlowRefusal(
   FlowData data,
   String code,
   List<FlowWireOp> ops, {
-  required bool autoCommitConfirmed,
+  required StewardLevel confirmedHere,
 }) {
   final raw = data.top[flowSettingsKey];
   if (raw != null && !isKnownBoxSettings(raw)) {
     return 'This box was set up by a newer version of Noted, so it can only be read.';
   }
   if (ops.isEmpty) return 'There are no ops to apply.';
+  final levels = stewardLevelsFor(raw, code, confirmedHere);
+  String? pending;
   for (final o in ops) {
-    final tracked = _tracked(o);
-    if (!_expects(o, tracked)) {
-      return '${_opLabel(o)}: a steward\'s change to ${tracked.join(' or ')} needs "expect", the value it read.';
+    final needed = stewardFlowLevelFor(o);
+    if (needed == null) {
+      return '${_opLabel(o)}: a steward never deletes. File a delete request (request_delete) instead.';
+    }
+    final changed = _changed(o);
+    if (!_expects(o, changed)) {
+      return '${_opLabel(o)}: a steward\'s change to an existing item needs "expect" with the value it read of ${changed.join(', ')}.';
+    }
+    final why = stewardLevelRefusal(needed, levels.stored, levels.confirmed, _opLabel(o));
+    if (why == stewardAutoCommitUnconfirmed) {
+      pending = why;
+    } else if (why != null) {
+      return why;
     }
   }
-  final s = BoxSettings.read(raw);
-  final owned = s?.ownerCode == code;
-  if (!owned) {
-    if (!(s?.autoCommit ?? const []).contains(code)) {
-      return 'This steward may write only to its own boxes or boxes set to let it add.';
-    }
-    if (!autoCommitConfirmed) return stewardAutoCommitUnconfirmed;
-    for (final o in ops) {
-      if (!_addOrTracking(o)) {
-        return '${_opLabel(o)}: this box lets this steward only add items and update statuses.';
-      }
-    }
-    return null;
-  }
-  if (s?.stewardText == stewardFlowHash(data)) return null;
-  for (final o in ops) {
-    if (!_addOrTracking(o)) {
-      return '${_opLabel(o)}: the box was changed in Noted since this steward wrote it, so it can only add items and update statuses.';
-    }
-  }
-  return null;
+  return pending;
 }
 
-Object? _withStewardText(Object? settings, String hash) {
-  final s = <String, Object?>{
-    if (settings is Map)
-      for (final e in settings.entries) '${e.key}': e.value,
-  };
-  final old = s['steward'];
-  s['steward'] = <String, Object?>{
-    if (old is Map)
-      for (final e in old.entries) '${e.key}': e.value,
-    'text': hash,
-  };
-  return s;
-}
-
-/// [data] after the steward of `write.code` applied `write.ops`: parsed as
-/// wire ops only ([parseFlowOps], so no restore op comes from outside), then
-/// applied all or nothing ([applyFlowOps]). `settings.steward.text` is
-/// refreshed in the same data only when the box is owned by that code and
-/// its plan was unchanged before the write; every other settings byte stays.
-/// The caller checks the rights first ([stewardFlowRefusal]).
+/// [data] after the steward applied `write.ops`: parsed as wire ops only
+/// ([parseFlowOps], so no restore op comes from outside), then applied all or
+/// nothing ([applyFlowOps]). Settings are never touched. The caller checks
+/// the rights first ([stewardFlowRefusal]).
 FlowOpsResult applyStewardFlowWrite(FlowData data, StewardWrite write) {
   final ops = write.ops;
   if (ops == null) return const FlowOpError(stewardFlowNeedsOpsText);
@@ -185,20 +156,14 @@ FlowOpsResult applyStewardFlowWrite(FlowData data, StewardWrite write) {
   } on FlowOpError catch (e) {
     return e;
   }
-  final r = applyFlowOps(data, parsed);
-  if (r is! FlowOpsApplied) return r;
-  final raw = data.top[flowSettingsKey];
-  final s = BoxSettings.read(raw);
-  if (s == null || s.ownerCode != write.code || s.stewardText != stewardFlowHash(data)) return r;
-  final next = r.data.withTop({flowSettingsKey: _withStewardText(raw, stewardFlowHash(r.data))});
-  return FlowOpsApplied(next, r.inverse);
+  return applyFlowOps(data, parsed);
 }
 
 /// The data of a flow box the steward of [code] creates: the empty flow
-/// (default statuses) shown as [view], owned by [code], with [ops] applied
-/// and `steward.text` set. Ops may name ids supplied by earlier ops, so a
-/// roadmap's phases and steps go in one list. A [FlowOpError] when [view] is
-/// unknown or an op is refused.
+/// (default statuses) shown as [view], owned by [code] at Organize, with
+/// [ops] applied. Ops may name ids supplied by earlier ops, so a roadmap's
+/// phases and steps go in one list. A [FlowOpError] when [view] is unknown,
+/// the ops are over 1 MiB, or an op is refused.
 FlowOpsResult stewardNewFlowData(List<Object?> ops, {required String code, String view = 'roadmap'}) {
   if (!FlowView.values.any((v) => v.value == view)) return FlowOpError('unknown view "$view"');
   if (utf8.encode(jsonEncode(ops)).length > FlowLimits.bytes) return const FlowOpError('The ops are larger than 1 MiB.');
@@ -207,6 +172,9 @@ FlowOpsResult stewardNewFlowData(List<Object?> ops, {required String code, Strin
     flowSettingsKey: {
       'v': boxSettingsVersion,
       'owner': {'kind': 'steward', 'code': code},
+      'steward': {
+        'access': {code: StewardLevel.organize.wire},
+      },
     },
   });
   final List<FlowWireOp> parsed;
@@ -217,8 +185,7 @@ FlowOpsResult stewardNewFlowData(List<Object?> ops, {required String code, Strin
   }
   final r = applyFlowOps(base, parsed);
   if (r is! FlowOpsApplied) return r;
-  final next = r.data.withTop({flowSettingsKey: _withStewardText(r.data.top[flowSettingsKey], stewardFlowHash(r.data))});
-  return FlowOpsApplied(next, const []);
+  return FlowOpsApplied(r.data, const []);
 }
 
 /// Why [ops] can't be applied to [data] at all, or null: over 1 MiB as JSON,

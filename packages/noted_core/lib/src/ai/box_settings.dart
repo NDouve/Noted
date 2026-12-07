@@ -21,7 +21,8 @@ import 'ai_code_format.dart';
 //            "revoked":["<id>"],
 //            "writerPermission":"append|edit|full",
 //            "askBeforeWrite":true, "closedWrites":true}?,
-//  "steward":{"autoCommit":["<code id>"], "text":"<sha256>"}?}
+//  "steward":{"access":{"<code id>":"read|write|organize"},
+//             "autoCommit":["<code id>"] (legacy: write), "text":"<sha256>"}?}
 // ```
 //
 // Pure Dart with no file access: the app, the box codecs and the MCP server
@@ -253,6 +254,35 @@ final class AiAccessSettings {
   bool get closedWrites => closedWritesSwitch && !askBeforeWrite;
 }
 
+/// What a steward may do in a box (the maintainer, 2026-12-07): read it;
+/// write (add and change content); or organize (write, plus reorder and
+/// restructure inside the box and move or resize it on its page). A steward
+/// never deletes at any level: deletes stay delete requests in the inbox.
+enum StewardLevel {
+  read('read', 'Read'),
+  write('write', 'Write'),
+  organize('organize', 'Organize');
+
+  const StewardLevel(this.wire, this.label);
+
+  final String wire;
+  final String label;
+
+  /// The level named [wire], or null.
+  static StewardLevel? fromWire(Object? wire) {
+    for (final l in values) {
+      if (l.wire == wire) return l;
+    }
+    return null;
+  }
+
+  /// Whether this level allows what [other] does.
+  bool covers(StewardLevel other) => index >= other.index;
+
+  /// The lower of [a] and [b].
+  static StewardLevel lower(StewardLevel a, StewardLevel b) => a.index <= b.index ? a : b;
+}
+
 /// A box's `settings` object, read only when its `v` is known.
 final class BoxSettings {
   const BoxSettings._(this.json);
@@ -278,8 +308,26 @@ final class BoxSettings {
 
   Map<String, Object?> get _steward => _map(json['steward']);
 
-  /// The codes whose steward may append to this box (`steward.autoCommit`).
+  /// The legacy auto-commit list (`steward.autoCommit`): each code in it has
+  /// [StewardLevel.write] unless `steward.access` names it.
   List<String> get autoCommit => _strings(_steward['autoCommit']);
+
+  /// The levels stored per Organize code (`steward.access`); a value this
+  /// build doesn't know reads as [StewardLevel.read].
+  Map<String, StewardLevel> get stewardAccess => {
+    for (final e in _map(_steward['access']).entries) e.key: StewardLevel.fromWire(e.value) ?? StewardLevel.read,
+  };
+
+  /// What the steward of [code] may do in this box: its `steward.access`
+  /// entry; else organize in a box it owns (made); else write when the legacy
+  /// auto-commit names it; else read.
+  StewardLevel stewardLevel(String code) {
+    final stored = stewardAccess[code];
+    if (stored != null) return stored;
+    if (ownerCode == code) return StewardLevel.organize;
+    if (autoCommit.contains(code)) return StewardLevel.write;
+    return StewardLevel.read;
+  }
 
   /// The SHA-256 of the box's document as its owning code last wrote it.
   String? get stewardText {
@@ -315,6 +363,42 @@ Map<String, Object?> _base(Object? settings) {
   }
   return {'v': boxSettingsVersion, ..._map(settings)};
 }
+
+/// [settings] (absent or of a known version) with the steward level of
+/// [code] set to [level] in `steward.access`; a legacy auto-commit entry for
+/// [code] is dropped (its level is now stored). Read in a box [code] doesn't
+/// own removes the entry (read is the default). Throws a [StateError] for an
+/// unknown version.
+Map<String, Object?> boxSettingsWithStewardLevel(Object? settings, String code, StewardLevel level) =>
+    boxSettingsWith(settings, (s) {
+      final owned = BoxSettings.read({...s, 'v': boxSettingsVersion})?.ownerCode == code;
+      final st = _map(s['steward']);
+      final auto = [
+        for (final c in _strings(st['autoCommit']))
+          if (c != code) c,
+      ];
+      if (auto.isEmpty) {
+        st.remove('autoCommit');
+      } else {
+        st['autoCommit'] = auto;
+      }
+      final access = _map(st['access']);
+      if (level == StewardLevel.read && !owned) {
+        access.remove(code);
+      } else {
+        access[code] = level.wire;
+      }
+      if (access.isEmpty) {
+        st.remove('access');
+      } else {
+        st['access'] = access;
+      }
+      if (st.isEmpty) {
+        s.remove('steward');
+      } else {
+        s['steward'] = st;
+      }
+    });
 
 /// [settings] with the code [entry] added (or replacing one with its id).
 Map<String, Object?> boxSettingsAddCode(Object? settings, Map<String, Object?> entry) =>
@@ -363,6 +447,7 @@ Object? boxSettingsForCopy(Object? settings) {
   if (s['steward'] is Map) {
     final st = _map(s['steward'])
       ..remove('autoCommit')
+      ..remove('access')
       ..remove('text');
     if (st.isEmpty) {
       s.remove('steward');
@@ -644,6 +729,8 @@ typedef BoxSettingsMerge = ({bool ok, Object? value});
 ///   more restrictive value (ask-before on, closed writes off, the lower Writer
 ///   permission);
 /// - `autoCommit` merges as a three-way set;
+/// - each code's `steward.access` level takes the side that changed it, and
+///   the more restrictive level (an absent entry is read) when both did;
 /// - `steward.text` takes the side that changed it, and is removed when both
 ///   changed it (so a replace is refused);
 /// - other keys take the side that changed them; a tie is broken the same way
@@ -716,9 +803,27 @@ Map<String, Object?> _mergeSteward(Map<String, Object?> b, Map<String, Object?> 
     final auto = _set3(_strings(b['autoCommit']), _strings(m['autoCommit']), _strings(t['autoCommit']));
     if (auto.isNotEmpty) out['autoCommit'] = auto;
   }
+  if (m.containsKey('access') || t.containsKey('access') || b.containsKey('access')) {
+    final ba = _map(b['access']), ma = _map(m['access']), ta = _map(t['access']);
+    final access = <String, Object?>{};
+    for (final k in {...ba.keys, ...ma.keys, ...ta.keys}.toList()..sort()) {
+      _put(access, k, _three(_get(ba, k), _get(ma, k), _get(ta, k), _restrictiveLevel));
+    }
+    if (access.isNotEmpty) out['access'] = access;
+  }
   _put(out, 'text', _three(_get(b, 'text'), _get(m, 'text'), _get(t, 'text'), (_, _) => _absent));
-  _others(out, b, m, t, const {'autoCommit', 'text'});
+  _others(out, b, m, t, const {'autoCommit', 'access', 'text'});
   return out;
+}
+
+// The rank of a stored steward level; absent or unknown is read.
+int _levelRank(Object? v) => identical(v, _absent) ? 0 : (StewardLevel.fromWire(v)?.index ?? 0);
+
+// The more restrictive of two stored steward levels (absent wins a tie).
+Object? _restrictiveLevel(Object? x, Object? y) {
+  final rx = _levelRank(x), ry = _levelRank(y);
+  if (rx != ry) return rx < ry ? x : y;
+  return identical(x, _absent) || identical(y, _absent) ? _absent : x;
 }
 
 /// Merges the settings of the two versions of a conflicted box when the user
@@ -778,9 +883,15 @@ BoxSettingsMerge mergeBoxSettingsTwoWay(Object? mine, Object? theirs) {
         if (_strings(ts['autoCommit']).contains(x)) x,
     ];
     if (auto.isNotEmpty) s['autoCommit'] = auto;
+    final ma = _map(ms['access']), ta = _map(ts['access']);
+    final access = <String, Object?>{};
+    for (final k in {...ma.keys, ...ta.keys}.toList()..sort()) {
+      _put(access, k, pick(_get(ma, k), _get(ta, k), _restrictiveLevel));
+    }
+    if (access.isNotEmpty) s['access'] = access;
     _put(s, 'text', pick(_get(ms, 'text'), _get(ts, 'text'), (_, _) => _absent));
     for (final k in {...ms.keys, ...ts.keys}) {
-      if (k == 'autoCommit' || k == 'text') continue;
+      if (k == 'autoCommit' || k == 'access' || k == 'text') continue;
       _put(s, k, pick(_get(ms, k), _get(ts, k), _lower));
     }
     if (s.isNotEmpty) out['steward'] = s;

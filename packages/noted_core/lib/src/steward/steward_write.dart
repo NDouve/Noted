@@ -64,19 +64,21 @@ bool isStewardWritable(String typeId, int dataVersion) => stewardWritableTypes[t
 /// whose data is [json], or null if it may: the note rule
 /// ([stewardEditRefusal]) or the flow rule ([stewardFlowRefusal]). A write
 /// with ops to a note box, or without ops to a flow box, is refused, as is a
-/// type outside [stewardWritableTypes]. [stewardAutoCommitUnconfirmed] when
-/// the auto-commit was not confirmed on this machine.
+/// type outside [stewardWritableTypes]. [confirmedHere] is the box's level
+/// this machine confirmed ([StewardApproval.confirmedLevel]);
+/// [stewardAutoCommitUnconfirmed] when the box's level allows the write but
+/// was loosened elsewhere and not confirmed here.
 String? stewardRefusalFor(
   String typeId,
   Map<String, Object?> json,
   String code,
   StewardWrite write, {
-  required bool autoCommitConfirmed,
+  required StewardLevel confirmedHere,
 }) {
   switch (typeId) {
     case 'noted.note':
       if (write.ops != null) return stewardOpsOnNoteText;
-      return stewardEditRefusal(json, code, write.mode, autoCommitConfirmed: autoCommitConfirmed);
+      return stewardEditRefusal(json, code, write.mode, confirmedHere: confirmedHere);
     case flowTypeId:
       final ops = write.ops;
       if (ops == null) return stewardFlowNeedsOpsText;
@@ -92,7 +94,7 @@ String? stewardRefusalFor(
       } on FlowOpError catch (e) {
         return e.message;
       }
-      return stewardFlowRefusal(data, code, parsed, autoCommitConfirmed: autoCommitConfirmed);
+      return stewardFlowRefusal(data, code, parsed, confirmedHere: confirmedHere);
   }
   return 'A steward can\'t write this kind of box.';
 }
@@ -176,7 +178,7 @@ Map<String, Object?> applyStewardNoteWrite(Map<String, Object?> data, StewardWri
 }
 
 /// The data of a note box the steward of [code] creates with [content]: its
-/// document, owned by [code], with `steward.text` set.
+/// document, owned by [code] at Organize, with `steward.text` set.
 Map<String, Object?> stewardNewNoteData(String content, {required String code}) {
   final base = <String, Object?>{
     'document': {
@@ -186,46 +188,51 @@ Map<String, Object?> stewardNewNoteData(String content, {required String code}) 
     boxSettingsKey: {
       'v': boxSettingsVersion,
       'owner': {'kind': 'steward', 'code': code},
+      'steward': {
+        'access': {code: StewardLevel.organize.wire},
+      },
     },
   };
   return applyStewardNoteWrite(base, StewardWrite(content: content, mode: StewardWriteMode.replace, code: code));
 }
 
-/// What [stewardEditRefusal] gives for an append to a box whose auto-commit
-/// for the code was set on another computer and not confirmed here (B8): the
-/// running app asks; a closed write answers `pending_approval`.
+/// What a refusal gives for a write the box's level allows but that was
+/// loosened on another computer and not confirmed here (B8): the running app
+/// asks; a closed write answers `pending_approval`.
 const String stewardAutoCommitUnconfirmed = 'pending_approval';
 
 /// Why the steward of [code] may not write the note box whose data is [data]
-/// in [mode] (B9), or null if it may: a settings object of an unknown version
-/// leaves the box readable only; `replace` needs the box to be owned by [code]
-/// with its document still the one the code last wrote (`steward.text`);
-/// `append` needs ownership, or an `autoCommit` naming [code] that this machine
-/// confirmed ([autoCommitConfirmed]).
+/// in [mode], or null if it may: a settings object of an unknown version
+/// leaves the box readable only; both modes need the box's level Write
+/// ([BoxSettings.stewardLevel]; a box the code made is Organize), confirmed
+/// on this machine unless the code made it ([confirmedHere]); `replace` also
+/// needs the document to be the one the code last wrote (`steward.text`).
 String? stewardEditRefusal(
   Map<String, Object?> data,
   String code,
   StewardWriteMode mode, {
-  required bool autoCommitConfirmed,
+  required StewardLevel confirmedHere,
 }) {
   final raw = settingsOfData(data);
   if (raw != null && !isKnownBoxSettings(raw)) {
     return 'This box was set up by a newer version of Noted, so it can only be read.';
   }
-  final s = BoxSettings.read(raw);
-  final owned = s?.ownerCode == code;
-  switch (mode) {
-    case StewardWriteMode.replace:
-      if (!owned) return 'Only a box this steward made can be replaced.';
-      if (s?.stewardText != stewardDocumentHash(data['document'])) {
-        return 'The box was changed in Noted since this steward wrote it, so it can only be appended to.';
-      }
-      return null;
-    case StewardWriteMode.append:
-      if (owned) return null;
-      if ((s?.autoCommit ?? const []).contains(code)) {
-        return autoCommitConfirmed ? null : stewardAutoCommitUnconfirmed;
-      }
-      return 'This steward may add only to its own boxes or boxes set to let it add.';
+  final levels = stewardLevelsFor(raw, code, confirmedHere);
+  final what = mode == StewardWriteMode.replace ? 'Replacing this box' : 'Adding to this box';
+  final why = stewardLevelRefusal(StewardLevel.write, levels.stored, levels.confirmed, what);
+  if (why != null) return why;
+  if (mode == StewardWriteMode.replace && BoxSettings.read(raw)?.stewardText != stewardDocumentHash(data['document'])) {
+    return 'The box was changed in Noted since this steward wrote it, so it can only be appended to.';
   }
+  return null;
+}
+
+/// Why the steward of [code] may not move or resize the box whose settings
+/// are [settings] (it needs Organize), or null.
+String? stewardMoveRefusal(Object? settings, String code, {required StewardLevel confirmedHere}) {
+  if (settings != null && !isKnownBoxSettings(settings)) {
+    return 'This box was set up by a newer version of Noted, so it can only be read.';
+  }
+  final levels = stewardLevelsFor(settings, code, confirmedHere);
+  return stewardLevelRefusal(StewardLevel.organize, levels.stored, levels.confirmed, 'Moving this box');
 }

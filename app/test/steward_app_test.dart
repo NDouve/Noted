@@ -154,7 +154,7 @@ void main() {
     expect(t.page.nodes.whereType<BoxRecord>().where((b) => b.typeId == stewardBoxTypeId || b.typeId == stewardInboxTypeId), isEmpty);
   });
 
-  test('auto-commit: on here confirms it here; the steward may then append to the box', () async {
+  test('steward level: Write set here confirms it here; the steward may then append, not replace or move', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);
     final c = nb.current!;
@@ -163,10 +163,17 @@ void main() {
     await nb.flush();
     final id = parseAiToken(code)!.id;
     expect((await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': note.id, 'content': 'x', 'mode': 'append'})).ok, isFalse);
-    await nb.setStewardAutoCommit(note.id, id, true);
+    await nb.setStewardLevel(note.id, id, StewardLevel.write);
+    expect(nb.stewardLevelOf(note.id, id), StewardLevel.write);
     final r = await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': note.id, 'content': 'added', 'mode': 'append'});
     expect(r.ok, isTrue, reason: '$r');
     expect((await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': note.id, 'content': 'x', 'mode': 'replace'})).ok, isFalse);
+    final move = await tool(code, 'move_box', {'page_id': nb.currentId, 'box_id': note.id, 'x': 5, 'y': 5});
+    expect((move as AiLinkError).code, AiLinkCode.notPermitted);
+    await nb.setStewardLevel(note.id, id, StewardLevel.organize);
+    expect((await tool(code, 'move_box', {'page_id': nb.currentId, 'box_id': note.id, 'x': 5, 'y': 5})).ok, isTrue);
+    await nb.setStewardLevel(note.id, id, StewardLevel.read);
+    expect((await tool(code, 'edit_box', {'page_id': nb.currentId, 'box_id': note.id, 'content': 'x', 'mode': 'append'})).ok, isFalse);
   });
 
   group('serialization (B1)', () {
@@ -242,6 +249,8 @@ void main() {
       target = await nb.createPage(binderPath: binderPath);
       final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 300, 40));
       nb.current!.insertBox(note);
+      // Organize, so move_box is refused only by the withdrawal.
+      await nb.setStewardLevel(note.id, parseAiToken(code)!.id, StewardLevel.organize);
       await nb.open(stewardPage); // the target is closed now
       await nb.flush();
     });

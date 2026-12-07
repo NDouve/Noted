@@ -84,7 +84,7 @@ void main() {
     File(pagePath(Ids.binderPage)).writeAsStringSync(writePage(pageOf(Ids.binderPage).insertNode(steward).insertNode(inbox)));
   }
 
-  void approve({List<(String, String)> autoCommit = const []}) {
+  void approve({List<(String, String)> autoCommit = const [], List<(String, String, String)> levels = const []}) {
     File('${data.path}/ai-access.json').writeAsStringSync(
       jsonEncode({
         'format': 1,
@@ -98,6 +98,9 @@ void main() {
             'grantedUnder': {'closedWrites': true},
             'autoCommitConfirmed': [
               for (final (p, b) in autoCommit) {'page': p, 'box': b},
+            ],
+            'levelsConfirmed': [
+              for (final (p, b, l) in levels) {'page': p, 'box': b, 'level': l},
             ],
           },
         ],
@@ -163,6 +166,7 @@ void main() {
           'op': 'updateItem',
           'id': 's2',
           'fields': {'title': 'Flow writes'},
+          'expect': {'title': 'Writes'},
         },
       ],
     });
@@ -171,43 +175,117 @@ void main() {
     expect(after.itemsById['s3']!.parent, 'p2');
     expect(after.itemsById['s1']!.status, 'done');
     expect(after.itemsById['s2']!.title, 'Flow writes');
-    expect(BoxSettings.read(after.top['settings'])!.stewardText, stewardFlowHash(after));
+    expect(jsonEncode(after.top['settings']), jsonEncode(d.top['settings']), reason: 'settings untouched');
     expect(readLog(data).map((e) => e.op), containsAll(['steward_create_flow_box', 'steward_edit_flow_box']));
     expect(File('${data.path}/$aiMcpLogFileName').readAsStringSync(), isNot(contains('Flow writes')), reason: 'never the content');
   });
 
-  test('after a user edit the steward can only add and compare-and-set; the whole list is refused otherwise', () async {
-    install();
-    approve();
-    final id = await created();
-    // The user renames a step in Noted.
-    final edited = (applyFlowOps(flowOf(Ids.binderPriv, id), [FlowWireOp.updateItem('s1', {'title': 'Mine'})]) as FlowOpsApplied).data;
-    final page = pageOf(Ids.binderPriv);
-    final box = page.node(id)! as BoxRecord;
-    File(pagePath(Ids.binderPriv)).writeAsStringSync(
-      writePage(page.replaceNode(box.withContent(data: RawJson.encode(edited.toJson()), dataVersion: 1, snapshotText: flowSnapshot(edited), newRev: 'ru'))),
+  // A user's box giving the steward [level], confirmed on this machine.
+  String usersBox(String level) {
+    final d = FlowData(
+      top: {
+        'view': 'roadmap',
+        'settings': {
+          'v': 1,
+          'steward': {
+            'access': {_id: level},
+          },
+        },
+      },
+      statuses: FlowData.defaultStatuses(),
+      items: [
+        FlowItem(const {'id': 'p1', 'title': 'Core', 'status': 'todo', 'order': 'a'}),
+        FlowItem(const {'id': 's1', 'title': 'Ops', 'status': 'todo', 'parent': 'p1', 'order': 'a'}),
+        FlowItem(const {'id': 'p2', 'title': 'Steward', 'status': 'todo', 'order': 'b'}),
+      ],
     );
+    putFlow('u-$level', d);
+    return 'u-$level';
+  }
+
+  const add = {'op': 'addItem', 'parent': 'p1', 'title': 'From the steward'};
+  const tick = {
+    'op': 'setStatus',
+    'ids': ['s1'],
+    'status': 'done',
+    'expect': 'todo',
+  };
+  const reparent = {
+    'op': 'move',
+    'id': 's1',
+    'parent': 'p2',
+    'expect': {'parent': 'p1'},
+  };
+
+  test('the level matrix on the closed path; nothing is removed at any level; a refusal changes no byte', () async {
+    install();
+    final boxes = {for (final l in ['read', 'write', 'organize']) l: usersBox(l)};
+    approve(levels: [for (final e in boxes.entries) (Ids.binderPriv, e.value, e.key)]);
+    Future<ToolOutput> edit(String level, List<Map<String, Object?>> ops) =>
+        call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxes[level], 'ops': ops});
+    Future<void> refused(String level, List<Map<String, Object?>> ops, String why) async {
+      final before = text(Ids.binderPriv);
+      final out = await edit(level, ops);
+      expect(out.isError, isTrue, reason: '$level $ops');
+      expect(out.text, contains(why), reason: '$level $ops');
+      expect(text(Ids.binderPriv), before, reason: '$level $ops');
+    }
+
+    await refused('read', [add], 'needs Write');
+    await refused('write', [add, reparent], 'needs Organize');
+    expect((await edit('write', [add, tick])).isError, isFalse);
+    expect((await edit('organize', [reparent])).isError, isFalse);
+    expect(flowOf(Ids.binderPriv, boxes['organize']!).itemsById['s1']!.parent, 'p2');
+    for (final l in boxes.keys) {
+      await refused(l, [
+        {'op': 'removeItem', 'id': 'p1'},
+      ], 'never deletes');
+    }
+    // Moving a box on its page needs Organize too.
+    final move = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': boxes['write'], 'x': 5, 'y': 5});
+    expect(move.text, contains('needs Organize'));
+    expect((await call('move_box', {'page_id': Ids.binderPriv, 'box_id': boxes['organize'], 'x': 5, 'y': 5})).isError, isFalse);
+  });
+
+  test('a level loosened on another computer and not confirmed here is pending_approval', () async {
+    install();
+    final id = usersBox('organize');
+    approve(levels: [(Ids.binderPriv, id, 'write')]);
     final before = text(Ids.binderPriv);
-    final out = await call('edit_box', {
-      'page_id': Ids.binderPriv,
-      'box_id': id,
-      'ops': [
-        {'op': 'addItem', 'parent': 'p1', 'title': 'Fine'},
-        {'op': 'removeItem', 'id': 's1'},
-      ],
-    });
+    final out = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'ops': [reparent]});
     expect(out.isError, isTrue);
-    expect(out.text, contains('`removeItem` (s1)'));
-    expect(text(Ids.binderPriv), before, reason: 'nothing applied');
-    final add = await call('edit_box', {
-      'page_id': Ids.binderPriv,
-      'box_id': id,
-      'ops': [
-        {'op': 'addItem', 'parent': 'p1', 'title': 'Fine'},
-      ],
-    });
-    expect(add.isError, isFalse, reason: add.text);
-    expect(flowOf(Ids.binderPriv, id).itemsById['s1']!.title, 'Mine');
+    expect(out.text, isNot(contains('needs Organize')), reason: 'allowed by the box, not yet confirmed here');
+    expect(text(Ids.binderPriv), before);
+    expect((await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'ops': [tick]})).isError, isFalse, reason: 'write was confirmed');
+  });
+
+  test('a level lowered while the write waits to publish is refused', () async {
+    install();
+    final id = usersBox('write');
+    approve(levels: [(Ids.binderPriv, id, 'write')]);
+    var lowered = false;
+    final out = await call(
+      'edit_box',
+      {'page_id': Ids.binderPriv, 'box_id': id, 'ops': [tick]},
+      via: toolbox(
+        beforeRead: (_) async {
+          if (lowered) return;
+          lowered = true;
+          final page = pageOf(Ids.binderPriv);
+          final box = page.node(id)! as BoxRecord;
+          final d = FlowData.fromJson(box.data!.decode());
+          final read = d.withTop({
+            'settings': boxSettingsWithStewardLevel(d.top['settings'], _id, StewardLevel.read),
+          });
+          File(pagePath(Ids.binderPriv)).writeAsStringSync(
+            writePage(page.replaceNode(box.withContent(data: RawJson.encode(read.toJson()), dataVersion: 1, snapshotText: flowSnapshot(read), newRev: 'rl'))),
+          );
+        },
+      ),
+    );
+    expect(out.isError, isTrue);
+    expect(out.text, contains('needs Write'));
+    expect(flowOf(Ids.binderPriv, id).itemsById['s1']!.status, 'todo');
   });
 
   test('a stale expect is a bad request and changes nothing', () async {
@@ -297,7 +375,12 @@ void main() {
           'page_id': Ids.binderPriv,
           'box_id': id,
           'ops': [
-            {'op': 'removeItem', 'id': 's1'},
+            {
+              'op': 'setStatus',
+              'ids': ['s1'],
+              'status': 'done',
+              'expect': 'todo',
+            },
           ],
         },
         via: toolbox(
@@ -309,8 +392,7 @@ void main() {
         ),
       );
       expect(out.isError, isTrue, reason: out.text);
-      expect(flowOf(Ids.binderPriv, id).itemsById.containsKey('s1'), isTrue);
-      expect(flowOf(Ids.binderPriv, id).items.length, before.items.length);
+      expect(flowOf(Ids.binderPriv, id).itemsById['s1']!.status, before.itemsById['s1']!.status);
     }
 
     test('a revocation in the steward box is refused', () async {
@@ -365,6 +447,7 @@ void main() {
     install();
     approve();
     final id = await created();
+    // A legacy auto-commit entry reads as write (migration).
     final user = FlowData.empty().withTop({
       'settings': {
         'v': 1,
@@ -376,8 +459,11 @@ void main() {
     putFlow('mine', user);
     approve(autoCommit: [(Ids.binderPriv, 'mine')]);
     final boxes = json(await call('steward_info', {}))['boxes']! as List;
-    expect(boxes, contains(equals({'page': Ids.binderPriv, 'box': id, 'type': 'flow', 'owned': true})));
-    expect(boxes, contains(equals({'page': Ids.binderPriv, 'box': 'mine', 'type': 'flow', 'autoCommit': true, 'confirmed': true})));
+    expect(boxes, contains(equals({'page': Ids.binderPriv, 'box': id, 'type': 'flow', 'level': 'organize', 'owned': true})));
+    expect(boxes, contains(equals({'page': Ids.binderPriv, 'box': 'mine', 'type': 'flow', 'level': 'write'})));
+    approve();
+    final pending = json(await call('steward_info', {}))['boxes']! as List;
+    expect(pending, contains(equals({'page': Ids.binderPriv, 'box': 'mine', 'type': 'flow', 'level': 'write', 'confirmed': false})));
   });
 
   test('an older app answers an unknown flow op with bad_request: the server says Noted is older; other bad requests show their message', () async {

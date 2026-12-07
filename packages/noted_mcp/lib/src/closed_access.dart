@@ -1579,7 +1579,17 @@ final class ClosedAccess {
           if (text == null || parsed == null) return _error(AiLinkCode.noBox);
           final refused = boxRefusal(parsed);
           if (refused != null) return refused;
-          final old = (parsed.node(boxId)! as BoxRecord).bounds;
+          final moved = parsed.node(boxId)! as BoxRecord;
+          // Moving or resizing a box needs Organize in it.
+          final json = _boxJson(moved, moved.typeId, moved.dataVersion);
+          final why = stewardMoveRefusal(
+            json == null ? null : settingsOfData(json),
+            c.code.id,
+            confirmedHere: c.approval.confirmedLevel(page.id, boxId),
+          );
+          if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
+          if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
+          final old = moved.bounds;
           final out = spliceNodeBounds(text, boxId, Bounds(x, y, dbl('width') ?? old.width, dbl('height') ?? old.height));
           return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
         },
@@ -1609,8 +1619,7 @@ final class ClosedAccess {
           final bad = stewardFlowOpsError(data, flowOps);
           if (bad != null) return AiLinkError(AiLinkCode.badRequest, bad);
           final write = StewardWrite(content: '', mode: StewardWriteMode.append, code: c.code.id, ops: flowOps);
-          final confirmed = c.approval.autoCommitConfirmed.contains((page.id, boxId));
-          final why = stewardRefusalFor(flowTypeId, json, c.code.id, write, autoCommitConfirmed: confirmed);
+          final why = stewardRefusalFor(flowTypeId, json, c.code.id, write, confirmedHere: c.approval.confirmedLevel(page.id, boxId));
           if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
           if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
           final next = applyStewardFlowWrite(data, write);
@@ -1644,8 +1653,7 @@ final class ClosedAccess {
         final box = parsed.node(boxId)! as BoxRecord;
         final json = _boxJson(box, 'noted.note', 1);
         if (json == null || json['document'] is! Map) return _error(AiLinkCode.notWritable);
-        final confirmed = c.approval.autoCommitConfirmed.contains((page.id, boxId));
-        final why = stewardEditRefusal(json, c.code.id, mode, autoCommitConfirmed: confirmed);
+        final why = stewardEditRefusal(json, c.code.id, mode, confirmedHere: c.approval.confirmedLevel(page.id, boxId));
         if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
         if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
         final next = applyStewardNoteWrite(json, StewardWrite(content: content, mode: mode, code: c.code.id));
@@ -1816,16 +1824,17 @@ final class ClosedAccess {
             final s = json == null ? null : BoxSettings.read(settingsOfData(json));
             if (s == null) continue;
             final type = n.typeId == flowTypeId ? 'flow' : 'note';
-            if (s.ownerCode == c.code.id) own.add({'page': p.id, 'box': n.id, 'type': type, 'owned': true});
-            if (s.autoCommit.contains(c.code.id)) {
-              own.add({
-                'page': p.id,
-                'box': n.id,
-                'type': type,
-                'autoCommit': true,
-                'confirmed': c.approval.autoCommitConfirmed.contains((p.id, n.id)),
-              });
-            }
+            final level = s.stewardLevel(c.code.id);
+            if (level == StewardLevel.read) continue;
+            final confirmed = s.ownerCode == c.code.id ? StewardLevel.organize : c.approval.confirmedLevel(p.id, n.id);
+            own.add({
+              'page': p.id,
+              'box': n.id,
+              'type': type,
+              'level': level.wire,
+              if (s.ownerCode == c.code.id) 'owned': true,
+              if (!confirmed.covers(level)) 'confirmed': false,
+            });
           }
         }
         return AiLinkStewardDone({
