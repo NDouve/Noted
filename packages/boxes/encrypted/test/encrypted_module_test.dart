@@ -774,6 +774,14 @@ void main() {
         expect(k('enc-locked'), findsOneWidget);
       });
 
+      testWidgets('closes when the box goes away (page switch)', (t) async {
+        await openDialog(t);
+        await t.pumpWidget(const SizedBox());
+        await t.pumpAndSettle();
+        expect(k('link-address'), findsNothing);
+        expect(find.byType(AlertDialog), findsNothing);
+      });
+
       testWidgets('copy and cut in it go through the secure copy', (t) async {
         await openDialog(t);
         final controller = field(t).controller;
