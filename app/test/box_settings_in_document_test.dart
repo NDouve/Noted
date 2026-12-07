@@ -602,6 +602,15 @@ void main() {
     expect((await a.write(code, mode: AiLinkMode.append, content: 'y')).ok, isTrue);
   });
 
+  test('after a crash past the commit, ask-before synced in asks before a write of the unmarked entry (3j)', () async {
+    final (a, _, code, _) = await crashedAt('afterCommit');
+    expect(a.service.store.askBeforeWrite('aibox'), isFalse, reason: 'the local entry does not ask');
+    await syncedIn(a, (access) => access['askBeforeWrite'] = true);
+    expect(isMovedToDocument(a.service.store.codes().single), isFalse);
+    final r = await a.write(code, mode: AiLinkMode.replace, content: 'x');
+    expect(a.asked, hasLength(1), reason: 'the record asks, so the write was put to the user: $r');
+  });
+
   test('a template saved from the page carries no codes', () async {
     final a = await machine('a');
     final id = await withBox(a);

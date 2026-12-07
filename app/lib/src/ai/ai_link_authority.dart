@@ -840,7 +840,13 @@ class AiLinkAuthority {
 
   // Whether every write to [box] asks first, as it is now (0108).
   Future<bool> _askBefore(AiCode code, String box) async {
-    if (!isDocumentCode(code)) return service.store.askBeforeWrite(box);
+    if (!isDocumentCode(code)) {
+      if (service.store.askBeforeWrite(box)) return true;
+      // An unmarked migrated code (a crash before the mark): the box's
+      // settings list it, so they may ask too; either one asking asks.
+      final listed = await host.aiFindCode(code.id);
+      return listed != null && listed.box.id == box && listed.access.askBeforeWrite;
+    }
     final hit = await host.aiFindCode(code.id);
     return hit?.access.askBeforeWrite ?? true;
   }
