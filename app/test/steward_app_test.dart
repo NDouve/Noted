@@ -165,7 +165,7 @@ void main() {
   for (final (op, args, type) in [
     ('create_flow_box', <String, Object?>{'ops': <Object?>[]}, flowTypeId),
     ('create_box', <String, Object?>{'content': 'x'}, 'noted.note'),
-  ])
+  ]) {
     test('$op on a closed page honours a box-type restriction in the file just read (R-6)', () async {
       final code = await connected();
       expect((await tool(code, 'steward_info')).ok, isTrue);
@@ -183,6 +183,7 @@ void main() {
       expect(r.ok, isFalse, reason: '$r');
       expect(file.readAsBytesSync(), before);
     });
+  }
 
   test('inbox tools honour a restriction on the inbox\'s own page, read from the file (R-3)', () async {
     final code = await connected();

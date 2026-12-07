@@ -518,6 +518,21 @@ void main() {
       });
     }
 
+    test('create_flow_box: the page header disallows flow boxes mid-write (R-6)', () async {
+      await raceWrite(
+        'create_flow_box',
+        {'page_id': Ids.binderPriv, 'ops': <Object?>[]},
+        Ids.binderPriv,
+        () {
+          final p = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+          File(pagePath(Ids.binderPriv)).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType('noted.flow', false))));
+          before0 = File(pagePath(Ids.binderPriv)).readAsStringSync();
+        },
+        levels: organized,
+      );
+      expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before0, reason: 'the file is as the change left it');
+    });
+
     test('move_page: the destination\'s chain changes mid-write so the move would loosen', () async {
       // Y (no access of its own) sits under the Privileged page; Z is another
       // Privileged page. Mid-write Z becomes Open, so Y under Z would loosen.
