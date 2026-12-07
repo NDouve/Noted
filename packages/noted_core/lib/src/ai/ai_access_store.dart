@@ -120,6 +120,9 @@ final class AiAccessDoc {
   /// This machine's approval of the Organize code [code] (0237), or null.
   StewardApproval? stewardApproval(String code) => _view.stewardApproval(code);
 
+  /// Every Organize code approval on this machine.
+  List<StewardApproval> get stewardApprovals => _view.stewardApprovals;
+
   /// Changes this machine's row for the code [id]: an older build's entry in
   /// place (only its local fields should change), or a local-only row
   /// (`"local": true`, no hash, which older builds skip), added when there is

@@ -12606,9 +12606,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final binder = loc == null ? null : _binders[loc]?.binder;
     final store = aiAccess?.store;
     if (c == null || binder == null || store == null) return const {};
-    final Map<String, Object?> json;
+    final List<StewardApproval> approvals;
     try {
-      json = parseAiAccessJson(store.file.readAsStringSync());
+      approvals = store.read().stewardApprovals;
     } on Object {
       return const {};
     }
@@ -12623,7 +12623,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     return {
-      for (final a in stewardApprovalsOf(json))
+      for (final a in approvals)
         if (a.isApproved && a.binder == binder.id) a.code: labels[a.code] ?? a.code,
     };
   }

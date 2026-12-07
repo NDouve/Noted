@@ -140,6 +140,9 @@ final class AiAccessView {
     return null;
   }
 
+  /// Every Organize code approval on this machine (`stewardApprovals`).
+  List<StewardApproval> get stewardApprovals => stewardApprovalsOf(_json);
+
   /// This machine's approval of the Organize code [code] (`stewardApprovals`,
   /// 0237), or null. The MCP server reads it and never writes it.
   StewardApproval? stewardApproval(String code) {
