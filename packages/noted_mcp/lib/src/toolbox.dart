@@ -350,6 +350,13 @@ final class NotedToolbox {
     if (c == null) return _error('The steward tools need the steward code the user gave you. Ask the user for it.');
     if (parseAiToken(c) == null) return _badCode;
     if (!aiLinkStewardOps.contains(op)) return _error('Unknown steward tool.');
+    // A flow box's create and edit go as their own link ops, so an older app
+    // refuses them instead of making or writing a note box.
+    if (op == 'create_box' && args['type'] == 'flow') op = 'create_flow_box';
+    if (op == 'edit_box' && args.containsKey('ops')) op = 'edit_flow_box';
+    if (op == 'create_box' && args['type'] != null && args['type'] != 'note') {
+      return _error('type must be "note" or "flow".');
+    }
     final request = AiLinkSteward(code: c, session: session, app: app, stewardOp: op, args: args);
     final running = await _runningClass();
     AiLinkResponse response;
@@ -367,9 +374,13 @@ final class NotedToolbox {
     }
     return switch (response) {
       AiLinkStewardDone(:final result) => (text: const JsonEncoder.withIndent('  ').convert(result), isError: false),
-      AiLinkError(code: AiLinkCode.badRequest) when viaApp => _error(
-        'Noted is older than its AI server and has no steward tools. Update Noted.',
-      ),
+      // Only the answer to an op the app doesn't know means it is older.
+      AiLinkError(code: AiLinkCode.badRequest) when viaApp && (response.message == aiLinkStewardOpUnknownText || response.message == response.code.defaultMessage) =>
+        _error(
+          op.endsWith('_flow_box')
+              ? 'Noted is older than its AI server and can\'t take flow box writes. Update Noted.'
+              : 'Noted is older than its AI server and has no steward tools. Update Noted.',
+        ),
       AiLinkError() when response.message != response.code.defaultMessage && response.code != AiLinkCode.notApproved => _error(
         response.message,
       ),

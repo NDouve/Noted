@@ -34,7 +34,7 @@ void main() {
         )
         .timeout(const Duration(seconds: 90));
     expect(init.serverInfo.name, 'noted');
-    expect(init.serverInfo.version, '0.6.0');
+    expect(init.serverInfo.version, '0.7.0');
     expect(init.capabilities.tools, isNotNull);
     server.notifyInitialized();
     return server;
@@ -57,7 +57,8 @@ void main() {
       'describe_code',
       'merge_requests',
       'propose_merge',
-      ...aiLinkStewardOps,
+      // The flow box ops are link ops behind create_box and edit_box.
+      ...aiLinkStewardOps.where((o) => o != 'create_flow_box' && o != 'edit_flow_box'),
     });
 
     final read = await server.callTool(CallToolRequest(name: 'read_page', arguments: {'page_id': Ids.publicChild}));
