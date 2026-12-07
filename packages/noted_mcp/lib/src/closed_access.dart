@@ -1351,7 +1351,7 @@ final class ClosedAccess {
           filed = (page: p.id, box: str('box_id'));
         }
         return inboxPlan((inbox) {
-          final e = inbox.entryById(id);
+          final e = inbox.findEntry(id);
           if (e == null || !e.isFor(c.code.id)) return AiLinkError(AiLinkCode.noBox, 'No such entry for this steward.');
           return inbox.withStatus(id, status!, filed: filed);
         }, {'entry': id});

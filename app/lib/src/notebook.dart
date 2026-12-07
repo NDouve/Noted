@@ -12126,7 +12126,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           }
           final filedPage = str('page_id');
           change = (d) {
-            final e = d.entryById(id);
+            final e = d.findEntry(id);
             if (e == null || !e.isFor(code)) return null;
             return d.withStatus(id, status!, filed: status == 'filed' && filedPage != null ? (page: filedPage, box: str('box_id')) : null);
           };
