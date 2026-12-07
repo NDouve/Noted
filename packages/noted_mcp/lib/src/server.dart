@@ -355,7 +355,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
           'takes ops: "write" adds items, links, statuses and lanes and changes item fields; "organize" also moves '
           'items (parent, lane, order, position) and changes links, statuses and lanes. Every change to an existing '
           'item needs "expect" with the values read. Nothing is ever removed. The whole list applies or none of it. '
-          '"id in use" on a retry means the earlier call landed.',
+          '"id in use" on a retry means the earlier call went through.',
       {
         'page_id': _s('The page.'),
         'box_id': _s('The box.'),

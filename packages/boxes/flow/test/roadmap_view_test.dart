@@ -67,6 +67,8 @@ void main() {
     }
     await g.up();
     await t.pump();
+    // The double-tap recognizer's countdown (kDoubleTapMinTime) runs out.
+    await t.pump(const Duration(milliseconds: 500));
   }
 
   Future<void> withKey(WidgetTester t, LogicalKeyboardKey modifier, LogicalKeyboardKey key) async {
@@ -182,6 +184,8 @@ void main() {
     }
     expect(s.layout.rows.map((r) => r.item?.id).nonNulls.toSet(), {'p1', 's1', 's2', 's2a', 's2b'});
     expect(find.byKey(const ValueKey('flow-scope')), findsOneWidget);
+    await t.ensureVisible(find.byKey(const ValueKey('flow-scope-clear')));
+    await t.pump();
     await t.tap(find.byKey(const ValueKey('flow-scope-clear')));
     await t.pump();
     expect(s.scope, isNull);

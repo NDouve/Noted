@@ -6,7 +6,7 @@ import 'flow_data.dart';
 import 'flow_tree.dart';
 
 /// Whether a phase's leaves are all done.
-enum FlowPhaseState { done, open }
+enum FlowPhaseState { done, unfinished }
 
 /// One column of the Roadmap view: a top-level item (a phase) and the rest
 /// of its subtree. Computed from the data on every build, never stored.
@@ -45,7 +45,7 @@ final class FlowPhase {
 
   final FlowPhaseState state;
 
-  /// The first column in order whose state is open.
+  /// The first column in order whose state is unfinished.
   final bool current;
 
   /// "4 of 7 done".
@@ -86,8 +86,8 @@ List<FlowPhase> flowRollup(FlowData data) {
       final s = data.statusOf(i);
       if (s != null) byStatus[s.id] = byStatus[s.id]! + 1;
     }
-    final state = done == counted.length ? FlowPhaseState.done : FlowPhaseState.open;
-    final current = !currentFound && state == FlowPhaseState.open;
+    final state = done == counted.length ? FlowPhaseState.done : FlowPhaseState.unfinished;
+    final current = !currentFound && state == FlowPhaseState.unfinished;
     if (current) currentFound = true;
     out.add(
       FlowPhase(

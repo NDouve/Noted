@@ -37,7 +37,7 @@ void main() {
       final d = flow(items: [item('p', status: 'mystery')]);
       final p = flowRollup(d).single;
       expect(p.done, 0);
-      expect(p.state, FlowPhaseState.open);
+      expect(p.state, FlowPhaseState.unfinished);
       expect(p.byStatus['todo'], 1, reason: 'shown with the first status');
     });
 
@@ -51,7 +51,7 @@ void main() {
         ],
       );
       final phases = flowRollup(d);
-      expect(phases.map((p) => p.state), [FlowPhaseState.done, FlowPhaseState.open, FlowPhaseState.done, FlowPhaseState.open]);
+      expect(phases.map((p) => p.state), [FlowPhaseState.done, FlowPhaseState.unfinished, FlowPhaseState.done, FlowPhaseState.unfinished]);
       expect(phases.map((p) => p.current), [false, true, false, false]);
       final all = flow(items: [item('a', order: 'a', status: 'done'), item('b', order: 'b', status: 'done')]);
       expect(flowRollup(all).any((p) => p.current), isFalse);

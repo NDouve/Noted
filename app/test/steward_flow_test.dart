@@ -147,6 +147,10 @@ void main() {
     await nb.flush();
     nb.dispose();
     service.dispose();
+    // The running-lock file the app makes at its first start; Noted isn't
+    // running now (nothing holds it), so the closed writer writes.
+    final lock = File('${data.path}/$aiRunningLockFileName');
+    if (!lock.existsSync()) lock.writeAsStringSync('');
     final toolbox = NotedToolbox(data, session: 's', app: 'Test', greetingTimeout: const Duration(milliseconds: 300));
     final made = await toolbox.steward('create_box', code: code, args: {'page_id': pageWriter, 'type': 'flow', 'ops': _roadmap});
     expect(made.isError, isFalse, reason: made.text);
@@ -243,11 +247,13 @@ void main() {
     });
 
     test('closed page: a synced title edit or a lowered level in the file refuses the write', () async {
-      // A roadmap on a page other than the steward's, closed.
-      page = await nb.createPage(binderPath: binderPath);
+      // A roadmap on a page other than the steward's, closed (createPage opens
+      // the new page, so the steward's page is opened again after it).
       final stewardPage = nb.currentId!;
-      box = await createdOn(code, page);
+      page = await nb.createPage(binderPath: binderPath);
       await nb.open(stewardPage);
+      box = await createdOn(code, page);
+      expect(nb.currentId, stewardPage, reason: 'the roadmap\'s page is closed');
       await nb.flush();
       final file = File('$binderPath/$page.canvas');
       void rewrite(FlowData Function(FlowData d) change) {

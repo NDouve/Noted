@@ -54,6 +54,14 @@ class FlowHeader extends StatelessWidget {
     FlowView.roadmap => 'Roadmap',
   };
 
+  /// The view switch's icon for each view.
+  static IconData viewIcon(FlowView v) => switch (v) {
+    FlowView.timeline => Icons.view_timeline_outlined,
+    FlowView.flowchart => Icons.schema_outlined,
+    FlowView.orgChart => Icons.account_tree_outlined,
+    FlowView.roadmap => Icons.view_week_outlined,
+  };
+
   @override
   Widget build(BuildContext context) {
     final counts = flowStatusCounts(data);
@@ -102,10 +110,13 @@ class FlowHeader extends StatelessWidget {
               ),
             ),
           ),
+          // The view switch as icons, each named by its label (a tooltip
+          // where the box takes input), so the counts keep their room.
           for (final v in FlowView.values)
-            _ZoomButton(
+            _ViewButton(
               key: ValueKey('flow-view-${v.value}'),
               label: viewLabel(v),
+              icon: viewIcon(v),
               selected: data.view == v,
               palette: palette,
               onTap: onView == null ? null : () => onView!(v),
@@ -226,4 +237,41 @@ class _ScopeChip extends StatelessWidget {
       ),
     ),
   );
+}
+
+class _ViewButton extends StatelessWidget {
+  const _ViewButton({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.palette,
+    this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final FlowPalette palette;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget button = Semantics(
+      label: label,
+      button: onTap != null,
+      selected: selected,
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+          child: Icon(icon, size: 18, color: selected ? palette.accent : palette.mutedText),
+        ),
+      ),
+    );
+    // The read view (also drawn offscreen for an export) has no tooltip.
+    if (onTap != null) button = Tooltip(message: label, child: button);
+    return button;
+  }
 }
