@@ -12833,16 +12833,39 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return AiLinkCode.busy; // can't tell: not a no-objection
       }
     }
-    DocCodeHit? hit;
-    for (final h in findDocCode(page, code.id, (b) => _aiSettingsOn(page, b))) {
-      if (h.box.id == code.target.id && h.bound) hit = h;
-    }
+    final hit = _legacyHit(page, code);
     if (hit == null) return null;
     if (hit.isRevoked || hit.code.hash != code.hash) return AiLinkCode.badCode;
     if (hit.toAiCode(null).isExpired(DateTime.now())) return AiLinkCode.expired;
     return null;
   }
 
+  // The listing of [code] in the settings of its own box on [page], if bound.
+  DocCodeHit? _legacyHit(NotedPage page, AiCode code) {
+    DocCodeHit? hit;
+    for (final h in findDocCode(page, code.id, (b) => _aiSettingsOn(page, b))) {
+      if (h.box.id == code.target.id && h.bound) hit = h;
+    }
+    return hit;
+  }
+
+  @override
+  Future<bool> aiLegacyCodeAsks(AiCode code, String pageId) async {
+    final c = _current;
+    final NotedPage page;
+    if (c != null && c.page.id == pageId) {
+      page = c.page;
+    } else {
+      final loc = _loc[pageId];
+      if (loc == null) return false;
+      try {
+        page = await _loadPage(_storeOf(loc), pageId);
+      } on Object {
+        return false;
+      }
+    }
+    return _legacyHit(page, code)?.access.askBeforeWrite ?? false;
+  }
   @override
   Future<DocCodeHit?> aiFindCode(String codeId) async {
     DocCodeHit? bound(NotedPage page) {
