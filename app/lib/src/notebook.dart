@@ -12001,9 +12001,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
 
     _stewardJobs.add(writes);
+    final failures = {for (final id in writes) id: _saveFailures[id] ?? 0};
     try {
       await stewardJobQueuedHook?.call(op);
-      return await _afterSaves(
+      final response = await _afterSaves(
         () async {
           for (final id in writes) {
             if (_isBusy(id) || _deleteHolds(id)) return AiLinkResponse.error(AiLinkCode.noBox, _stewardBusyText);
@@ -12023,6 +12024,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         what: 'steward $op',
         pages: writes,
       );
+      // A change made through the open page's controller is saved now, after
+      // the job; a save that fails is reported.
+      if (response.ok && writes.contains(_current?.page.id)) {
+        await flush();
+        for (final e in failures.entries) {
+          if ((_saveFailures[e.key] ?? 0) != e.value) {
+            return AiLinkResponse.error(AiLinkCode.saveFailed, "Noted kept the change on screen but couldn't save it.");
+          }
+        }
+      }
+      return response;
     } finally {
       _stewardJobs.remove(writes);
     }
@@ -12397,11 +12409,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _metas[pageId] = c.page.meta;
         _rebuildTree();
       }
-      final failures = _saveFailures[pageId] ?? 0;
-      await flush();
-      if ((_saveFailures[pageId] ?? 0) != failures) {
-        return AiLinkResponse.error(AiLinkCode.saveFailed, "Noted couldn't save the page.");
-      }
+      // Saved by the caller once the job is over: a job never queues another
+      // on the chain (G2).
       return null;
     }
     var refusedClosed = false;
@@ -21727,9 +21736,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _syncReadOnly();
     _rebuildTree();
     // The page's AI boxes take in the codes an older build kept only here.
-    unawaited(_migrateAiCodes(id, controller).catchError((Object e) {
-      debugPrint('Moving the AI codes of page $id into its boxes failed: $e');
-    }));
+    // Outside the job that opens the page: the migration saves through the
+    // chain (a job never queues another, G2).
+    _spawnOutside(
+      () => unawaited(
+        _migrateAiCodes(id, controller).catchError((Object e) {
+          debugPrint('Moving the AI codes of page $id into its boxes failed: $e');
+        }),
+      ),
+    );
   }
 
   // Shows [id] read-only: the file with the kept [entries] merged in memory,
