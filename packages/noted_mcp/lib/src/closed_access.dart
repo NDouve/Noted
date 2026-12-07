@@ -1919,12 +1919,19 @@ final class ClosedAccess {
       default:
         final own = <Map<String, Object?>>[];
         for (final p in reach) {
+          // Whether the page (its header, the chain above it and the binder) allows
+          // AI boxes: one that it disallows is not decoded, so not listed.
+          bool? aiAllowed;
           for (final n in p.page.nodes) {
             // The types a steward writes (stewardWritableTypes), at the
             // versions it writes; their settings are the data's `settings`.
             // An AI box is listed only when this code owns it (a steward never
             // writes it; the id is what request_writer_code needs).
             final isAi = n is BoxRecord && n.typeId == aiBoxTypeId && n.dataVersion == aiWriteVersion;
+            if (isAi) {
+              aiAllowed ??= effectiveBoxTypeAllowed(aiBoxTypeId, _chain(library, p).metas, binder: p.location.binder).allowed;
+              if (!aiAllowed) continue;
+            }
             if (n is! BoxRecord || !(isStewardWritable(n.typeId, n.dataVersion) || isAi)) continue;
             final json = _boxJson(n, n.typeId, n.dataVersion);
             final s = json == null ? null : BoxSettings.read(settingsOfData(json));

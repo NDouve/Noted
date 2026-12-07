@@ -754,6 +754,18 @@ void main() {
       ]);
     });
 
+    test('steward_info does not list an AI box on a page that disallows the type', () async {
+      install();
+      approve();
+      final boxId = json(await call('create_box', aiArgs))['box']! as String;
+      Future<List<Object?>> ids() async => [for (final b in json(await call('steward_info'))['boxes']! as List) (b as Map)['box']];
+      expect(await ids(), contains(boxId));
+      final file = File(pagePath(Ids.binderPriv));
+      final p = readPage(file.readAsStringSync());
+      file.writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType(aiBoxTypeId, false))));
+      expect(await ids(), isNot(contains(boxId)), reason: 'the page header disallows it');
+    });
+
     test('steward_info does not list an AI box another code owns', () async {
       install();
       approve();
