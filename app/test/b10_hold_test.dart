@@ -59,6 +59,7 @@ class _Store extends PageStore {
     Future<void> Function()? beforePublish,
     void Function(FileStamp?)? onPublishStamp,
     String? at,
+    bool Function()? stillAllowed,
   }) async {
     if (failNew.contains(page.id)) {
       throw const FileSystemException('destination gone');
@@ -69,6 +70,7 @@ class _Store extends PageStore {
       beforePublish: beforePublish,
       onPublishStamp: onPublishStamp,
       at: at,
+      stillAllowed: stillAllowed,
     );
   }
 

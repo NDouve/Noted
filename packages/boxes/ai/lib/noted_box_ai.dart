@@ -9,4 +9,4 @@ export 'src/ai_box_access.dart';
 export 'src/ai_code_dialog.dart';
 export 'src/ai_code_rows.dart' show AiActivityRow, AiCodeRow;
 export 'src/ai_codec.dart';
-export 'src/ai_module.dart' show AiCommands, AiModule, aiHeaderHeight, aiNoteOptions;
+export 'src/ai_module.dart' show AiCommands, AiModule, aiHeaderHeight, aiNoteOptions, decisionLogFormat, insertDecisionLog;

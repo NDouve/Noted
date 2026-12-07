@@ -173,6 +173,7 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
                 code: c,
                 now: now,
                 keyPrefix: 'ai',
+                boxCode: true,
                 onRevoke: () => _revoke(context, c),
               ),
             ),

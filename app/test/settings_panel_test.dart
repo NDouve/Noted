@@ -478,6 +478,11 @@ void main() {
   });
 
   group('Box types allowed', () {
+    test('the steward box types have names, not ids', () {
+      expect(boxTypeName(stewardBoxTypeId), 'Steward boxes');
+      expect(boxTypeName(stewardInboxTypeId), 'Steward inbox boxes');
+    });
+
     testWidgets('a page can only tighten; the binder can allow or not; the note box is not listed', (t) async {
       final b = await binder(t, 'Work');
       final page = await io(t, () => nb.createPage(binderPath: b.path));

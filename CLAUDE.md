@@ -49,7 +49,7 @@ When the maintainer says **curate**, update `docs/decisions.md` and nothing else
 4. **The MCP server is a separate executable with no key access and no decryption code.**
    - AI-facing output is built from saved data only, never the live screen. Encrypted content is never readable.
    - It may verify AI codes by hash (no keys, no decryption).
-   - It writes only two things: (1) its own access log, append only; (2) an AI box's own data in a page file, and only when Noted isn't running and that box allows writes while Noted is closed, within the Writer permission the box grants. If another writer replaces that page file during the write, the page's previous bytes are kept as a conflict copy beside it; the server never deletes them. It never writes anything else.
+   - It writes only three things: (1) its own access log, append only; (2) an AI box's own data in a page file, within the Writer permission the box grants; (3) a steward's changes in its binder (creating, moving and editing pages and boxes), within the Organize permission the binder's steward box grants. Writes (2) and (3) happen only when Noted isn't running and the box or binder allows writes while Noted is closed. Every such write uses publish-if-unchanged; if another writer replaces a file during the write, its previous bytes are kept as a conflict copy beside it, and the server never deletes them. It never reads or writes encrypted content, carries unsupported box data byte for byte (invariant 2), and never writes anything else.
    - While Noted is running, every write goes to the app over the local link, and the app decides and saves through its normal path.
 5. **There is no developer-run backend.** All data stays on the user's devices and in their chosen storage.
 
@@ -71,6 +71,8 @@ When the maintainer says **curate**, update `docs/decisions.md` and nothing else
 - search (find on page and search all pages)
 - the MCP server (`packages/noted_mcp`, a separate executable) and page and binder AI access (Open, Privileged, Guarded; Guarded by default; pages inherit and can only tighten)
 - AI boxes, AI writing through the app, and per-box codes (Writer and Reader, with new-connection approval, ask before each write, an activity log and expiry); Privileged pages and binders use Reader codes
+- the steward (one per binder, its steward box, inbox and Organize permission) and encrypted boxes, designed and built together
+- box settings, configuration and permissions stored in the document
 - the Page settings and Binder settings panel (background, images and files, AI access, box types allowed)
 - module availability per page and binder (a disallowed box type behaves like a switched-off module)
 - iPad and Android test builds (sideloaded, notes stored on the device)
@@ -84,7 +86,7 @@ When the maintainer says **curate**, update `docs/decisions.md` and nothing else
 - the browser version (a static web build, no server)
 
 **Out of scope until the maintainer starts the next phase:**
-- binder passwords and encryption
+- binder passwords and binder encryption
 - per-AI rules, tiers and lanes
 - other integrations, Microsoft sign-in for anything beyond OneDrive sync, and Google sign-in for anything beyond Google Drive
 - Dropbox and other storage providers

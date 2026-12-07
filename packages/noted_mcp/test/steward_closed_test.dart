@@ -1,0 +1,495 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_mcp/noted_mcp.dart';
+
+import 'closed_test.dart' show readLog, token;
+import 'fixture.dart';
+
+// The steward's tools while Noted is closed (0239, 0241): the server checks an
+// Organize code against the binder's steward box and the local approval, reads
+// only what the code reaches, and writes under its hold of the running lock
+// only when the steward box allows closed writes.
+
+const _id = '3200000000000001';
+const _other = '3200000000000002';
+
+void main() {
+  late Directory root;
+  late Directory data;
+  late String trips;
+  late String binderId;
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('noted_mcp_steward');
+    data = writeFixture(root);
+    trips = '${root.path}/Trips';
+    binderId = Binder.parse(File('$trips/$binderFileName').readAsStringSync()).id;
+  });
+  tearDown(() => root.deleteSync(recursive: true));
+
+  NotedToolbox toolbox({Future<void> Function(int attempt)? beforeRead}) => NotedToolbox(
+    data,
+    session: 's',
+    app: 'Test App',
+    greetingTimeout: const Duration(milliseconds: 500),
+    responseTimeout: const Duration(seconds: 5),
+    beforeClosedRead: beforeRead,
+  );
+
+  String pagePath(String id) => '$trips/$id.canvas';
+
+  Map<String, Object?> code(String id, {String? binder, String box = 'stw'}) => StewardCode.entry(
+    id: id,
+    label: 'Steward $id',
+    hash: aiKeyHash('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'),
+    created: DateTime.utc(2026, 1, 1),
+    binder: binder ?? binderId,
+    box: box,
+  );
+
+  // The steward box and the inbox on the binder's Open page.
+  void install({bool closedWrites = true, List<String> revoked = const [], List<Map<String, Object?>>? codes, int version = 1, List<Map<String, Object?>> entries = const []}) {
+    var data0 = StewardBoxData.empty().withClosedWrites(closedWrites).withRevoked(revoked);
+    for (final c in codes ?? [code(_id)]) {
+      data0 = data0.withCode(c);
+    }
+    final steward = BoxRecord.create(
+      id: 'stw',
+      typeId: stewardBoxTypeId,
+      dataVersion: version,
+      bounds: const Bounds(0, 200, 300, 100),
+      data: RawJson.encode(data0.json),
+      snapshotText: '',
+      rev: 'r-stw',
+    );
+    var inbox = StewardInboxData.empty();
+    for (final e in entries) {
+      inbox = inbox.withEntry(e);
+    }
+    final inboxBox = BoxRecord.create(
+      id: 'inb',
+      typeId: stewardInboxTypeId,
+      dataVersion: 1,
+      bounds: const Bounds(320, 200, 300, 100),
+      data: RawJson.encode(inbox.json),
+      snapshotText: '',
+      rev: 'r-inb',
+    );
+    final page = readPage(File(pagePath(Ids.binderPage)).readAsStringSync());
+    File(pagePath(Ids.binderPage)).writeAsStringSync(writePage(page.insertNode(steward).insertNode(inboxBox)));
+  }
+
+  void approve({bool grantedClosedWrites = true, List<(String, String)> autoCommit = const []}) {
+    File('${data.path}/ai-access.json').writeAsStringSync(
+      jsonEncode({
+        'format': 1,
+        'codes': <Object?>[],
+        'stewardApprovals': [
+          {
+            'code': _id,
+            'binder': binderId,
+            'box': 'stw',
+            'approved': '2026-01-02T00:00:00.000Z',
+            'grantedUnder': {'closedWrites': grantedClosedWrites},
+            'autoCommitConfirmed': [
+              for (final (p, b) in autoCommit) {'page': p, 'box': b},
+            ],
+          },
+        ],
+      }),
+    );
+  }
+
+  Future<ToolOutput> call(String op, [Map<String, Object?> args = const {}, String id = _id]) =>
+      toolbox().steward(op, code: token(id), args: args);
+
+  Map<String, Object?> json(ToolOutput o) => jsonDecode(o.text) as Map<String, Object?>;
+
+  test('steward_info and list_binder show only what the code reaches, never a hash', () async {
+    install();
+    approve();
+    final info = await call('steward_info');
+    expect(info.isError, isFalse, reason: info.text);
+    expect(info.text, isNot(contains(aiKeyHash('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'))));
+    expect(json(info)['stewardBox'], 'stw');
+    final list = await call('list_binder');
+    final ids = {for (final p in json(list)['pages']! as List) (p as Map)['id']};
+    expect(ids, containsAll([Ids.binderPage, Ids.binderPriv]));
+    expect(ids, isNot(contains(Ids.binderGuarded)));
+    expect(ids, isNot(contains(Ids.public)), reason: 'only this binder');
+  });
+
+  test('an unapproved code is pending_approval and nothing is shown', () async {
+    install();
+    File('${data.path}/ai-access.json').writeAsStringSync(jsonEncode({'format': 1, 'codes': <Object?>[]}));
+    final out = await call('list_binder');
+    expect(out.isError, isTrue);
+    expect(readLog(data).single.result, aiMcpResultPendingApproval);
+  });
+
+  test('a revoked code, a code bound to another binder or box, and a v2 steward box grant nothing', () async {
+    install(revoked: [_id]);
+    approve();
+    expect((await call('list_binder')).text, startsWith('The code is not valid'));
+    install(codes: [code(_id, binder: 'other0000000000')]);
+    expect((await call('list_binder')).text, startsWith('The code is not valid'));
+  });
+
+  test('a v2 steward box says Noted needs updating, and the file is unchanged', () async {
+    install(version: 2);
+    approve();
+    final before = File(pagePath(Ids.binderPage)).readAsStringSync();
+    final out = await call('create_box', {'page_id': Ids.binderPage, 'content': 'x'});
+    expect(out.text, stewardNeedsUpdateText);
+    expect(File(pagePath(Ids.binderPage)).readAsStringSync(), before);
+  });
+
+  test('create_box writes an owned note box, keeping every other byte; edit_box replaces it while it is the steward\'s own', () async {
+    install();
+    approve();
+    final before = File(pagePath(Ids.binderPriv)).readAsStringSync();
+    final out = await call('create_box', {'page_id': Ids.binderPriv, 'content': '# Plan'});
+    expect(out.isError, isFalse, reason: out.text);
+    final boxId = json(out)['box']! as String;
+    final after = File(pagePath(Ids.binderPriv)).readAsStringSync();
+    expect(after, contains((readPage(before).node('n11')! as BoxRecord).toRaw().text), reason: 'the other box is byte for byte as it was');
+    final box = readPage(after).node(boxId)! as BoxRecord;
+    final s = BoxSettings.read(settingsOfData((box.data!.decode()! as Map).cast<String, Object?>()))!;
+    expect(s.ownerCode, _id);
+    final replaced = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'content': 'New', 'mode': 'replace'});
+    expect(replaced.isError, isFalse, reason: replaced.text);
+    expect(readLog(data).map((e) => e.op), containsAll(['steward_create_box', 'steward_edit_box']));
+  });
+
+  test('edit_box can\'t replace or append to a box it doesn\'t own (B9), nor reach a Guarded page', () async {
+    install();
+    approve();
+    expect((await call('edit_box', {'page_id': Ids.binderPage, 'box_id': 'n10', 'content': 'x', 'mode': 'replace'})).isError, isTrue);
+    expect((await call('edit_box', {'page_id': Ids.binderPage, 'box_id': 'n10', 'content': 'x', 'mode': 'append'})).isError, isTrue);
+    final before = File(pagePath(Ids.binderGuarded)).readAsStringSync();
+    final g = await call('create_box', {'page_id': Ids.binderGuarded, 'content': 'x'});
+    expect(g.text, stewardNotReachableText);
+    expect(File(pagePath(Ids.binderGuarded)).readAsStringSync(), before);
+  });
+
+  test('closed writes off in the steward box refuse every write; reads still work', () async {
+    install(closedWrites: false);
+    approve();
+    expect((await call('create_box', {'page_id': Ids.binderPage, 'content': 'x'})).text, stewardClosedOffText);
+    expect((await call('list_binder')).isError, isFalse);
+  });
+
+  test('closed writes turned on by sync after the approval are pending_approval (B8)', () async {
+    install();
+    approve(grantedClosedWrites: false);
+    final out = await call('create_box', {'page_id': Ids.binderPage, 'content': 'x'});
+    expect(out.isError, isTrue);
+    expect(readLog(data).last.result, aiMcpResultPendingApproval);
+  });
+
+  test('inbox: add, read only its own, file; another code sees none of it', () async {
+    install(codes: [code(_id), code(_other)], entries: [
+      {'id': 'theirs', 'text': 'B only', 'type': 'finding', 'status': 'open', 'by': {'kind': 'steward', 'code': _other}},
+    ]);
+    approve();
+    final added = await call('add_inbox_entry', {'text': 'Found it', 'type': 'finding'});
+    expect(added.isError, isFalse, reason: added.text);
+    final entries = json(await call('read_inbox'))['entries']! as List;
+    expect(entries.map((e) => (e as Map)['text']), ['Found it']);
+    final id = json(added)['entry']! as String;
+    final filed = await call('update_inbox_entry', {'entry_id': id, 'status': 'filed', 'page_id': Ids.binderPage});
+    expect(filed.isError, isFalse, reason: filed.text);
+    expect((await call('update_inbox_entry', {'entry_id': 'theirs', 'status': 'dismissed'})).isError, isTrue);
+  });
+
+  test('create_page, rename_page and move_page touch only the page they name; a loosening move is refused', () async {
+    install();
+    approve();
+    final siblings = {for (final id in [Ids.binderPage, Ids.binderGuarded]) id: File(pagePath(id)).readAsStringSync()};
+    final created = await call('create_page', {'title': 'Fresh'});
+    expect(created.isError, isFalse, reason: created.text);
+    final id = json(created)['page']! as String;
+    expect(readPage(File(pagePath(id)).readAsStringSync()).meta.title, 'Fresh');
+    expect((await call('rename_page', {'page_id': id, 'title': 'Renamed'})).isError, isFalse);
+    expect((await call('move_page', {'page_id': id, 'parent_id': Ids.binderPriv})).isError, isFalse);
+    final moved = readPage(File(pagePath(id)).readAsStringSync()).meta;
+    expect(moved.parentId, Ids.binderPriv);
+    expect(moved.title, 'Renamed');
+    for (final e in siblings.entries) {
+      expect(File(pagePath(e.key)).readAsStringSync(), e.value, reason: 'a sibling is never written (B3)');
+    }
+    // Back to the top would loosen it (Privileged parent → the Open binder).
+    final loosen = await call('move_page', {'page_id': id});
+    expect(loosen.isError, isTrue);
+    expect(readPage(File(pagePath(id)).readAsStringSync()).meta.parentId, Ids.binderPriv);
+  });
+
+  test('two steward boxes in one binder refuse every tool but steward_info', () async {
+    install();
+    approve();
+    final page = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+    final copy = BoxRecord.create(
+      id: 'stw2',
+      typeId: stewardBoxTypeId,
+      dataVersion: 1,
+      bounds: const Bounds(0, 400, 10, 10),
+      data: RawJson.encode(StewardBoxData.empty().json),
+      snapshotText: '',
+      rev: 'r',
+    );
+    File(pagePath(Ids.binderPriv)).writeAsStringSync(writePage(page.insertNode(copy)));
+    expect((await call('list_binder')).text, stewardTwoBoxesText);
+    expect((await call('steward_info')).isError, isFalse);
+  });
+
+  test('an Organize code reads as a binder Reader: reachable pages only', () async {
+    install();
+    approve();
+    final t = toolbox();
+    expect((await t.readPage(Ids.binderPriv, code: token(_id))).text, contains('zebra binder privileged'));
+    expect((await t.readPage(Ids.binderGuarded, code: token(_id))).text, noSuchPage(Ids.binderGuarded));
+    expect((await t.readPage(Ids.privBinderPage, code: token(_id))).text, noSuchPage(Ids.privBinderPage), reason: 'another binder');
+  });
+
+  test('a v2 inbox refuses every inbox tool and stays byte for byte', () async {
+    install();
+    approve();
+    final text = File(pagePath(Ids.binderPage)).readAsStringSync();
+    final page = readPage(text);
+    final inbox = page.node('inb')! as BoxRecord;
+    final v2 = BoxRecord.create(
+      id: 'inb',
+      typeId: stewardInboxTypeId,
+      dataVersion: 2,
+      bounds: inbox.bounds,
+      data: RawJson.encode({'entries': <Object?>[], 'future': true}),
+      snapshotText: '',
+      rev: 'r2',
+    );
+    File(pagePath(Ids.binderPage)).writeAsStringSync(writePage(page.replaceNode(v2)));
+    final before = File(pagePath(Ids.binderPage)).readAsStringSync();
+    for (final op in ['read_inbox', 'add_inbox_entry']) {
+      final out = await call(op, {'text': 'x', 'type': 'finding'});
+      expect(out.isError, isTrue, reason: op);
+    }
+    expect(File(pagePath(Ids.binderPage)).readAsStringSync(), before);
+  });
+
+  test('two inboxes in one binder: steward_info answers without picking one, the other tools refuse', () async {
+    install();
+    approve();
+    final page = readPage(File(pagePath(Ids.binderPage)).readAsStringSync());
+    final copy = BoxRecord.create(
+      id: 'inb2',
+      typeId: stewardInboxTypeId,
+      dataVersion: 1,
+      bounds: const Bounds(640, 200, 300, 100),
+      data: RawJson.encode(StewardInboxData.empty().json),
+      snapshotText: '',
+      rev: 'r-inb2',
+    );
+    File(pagePath(Ids.binderPage)).writeAsStringSync(writePage(page.insertNode(copy)));
+    final info = await call('steward_info');
+    expect(info.isError, isFalse, reason: info.text);
+    final j = json(info);
+    expect(j['inbox'], isNull, reason: 'no arbitrary pick');
+    expect(j['problem'], stewardTwoBoxesText);
+    // The read the running app grants goes through the same check.
+    final granted = await ClosedAccess(data).stewardReadGranted(token(_id), 'steward_info', const {});
+    expect(granted, isA<AiLinkStewardDone>(), reason: '$granted');
+    expect((granted as AiLinkStewardDone).result['inbox'], isNull);
+    expect((await call('read_inbox')).text, stewardTwoBoxesText);
+    expect((await call('add_inbox_entry', {'text': 'x', 'type': 'finding'})).text, stewardTwoBoxesText);
+  });
+
+  Map<String, Object?> entry(String id, String status, {int size = 0, String text = 'x'}) => {
+    'id': id,
+    'text': size > 0 ? 'x' * size : text,
+    'type': 'finding',
+    'status': status,
+    'by': {'kind': 'steward', 'code': _id},
+  };
+
+  StewardInboxData inboxNow() {
+    final page = readPage(File(pagePath(Ids.binderPage)).readAsStringSync());
+    return StewardInboxData.decode((page.node('inb')! as BoxRecord).data!.decode());
+  }
+
+  test('an inbox on another page honours that page\'s box-type restriction, not the steward page\'s (R-3)', () async {
+    install(entries: [entry('e1', 'open')]);
+    approve();
+    final stewardFile = File(pagePath(Ids.binderPage));
+    final home = readPage(stewardFile.readAsStringSync());
+    final inbox = home.node('inb')! as BoxRecord;
+    stewardFile.writeAsStringSync(writePage(home.removeNode('inb')));
+    // The inbox lives on another page, which disallows the inbox type; the
+    // steward's page still allows it.
+    final away = File(pagePath(Ids.binderPriv));
+    final other = readPage(away.readAsStringSync());
+    away.writeAsStringSync(writePage(other.insertNode(inbox).withMeta(other.meta.withBoxType(stewardInboxTypeId, false))));
+    final stewardBefore = stewardFile.readAsBytesSync();
+    final awayBefore = away.readAsBytesSync();
+    for (final (op, args) in [
+      ('add_inbox_entry', {'text': 'x', 'type': 'finding'}),
+      ('update_inbox_entry', {'entry_id': 'e1', 'status': 'dismissed'}),
+      ('read_inbox', <String, Object?>{}),
+    ]) {
+      final out = await call(op, args);
+      expect(out.isError, isTrue, reason: '$op: ${out.text}');
+    }
+    expect(stewardFile.readAsBytesSync(), stewardBefore);
+    expect(away.readAsBytesSync(), awayBefore);
+  });
+
+  test('the cap counts open entries only: filed and dismissed entries keep their history and free no space', () async {
+    install(entries: [
+      entry('done1', 'dismissed', size: stewardInboxMaxBytes ~/ 2),
+      entry('done2', 'filed', size: stewardInboxMaxBytes ~/ 2),
+      entry('done3', 'dismissed', size: stewardInboxMaxBytes ~/ 2),
+    ]);
+    approve();
+    final out = await call('add_inbox_entry', {'text': 'one more', 'type': 'finding'});
+    expect(out.isError, isFalse, reason: out.text);
+    expect(inboxNow().entries, hasLength(4), reason: 'the history is kept');
+  });
+
+  test('dismissing the open entries frees the inbox for a new one', () async {
+    install(entries: [entry('big', 'open', size: stewardInboxMaxBytes - 1000)]);
+    approve();
+    final refused = await call('add_inbox_entry', {'text': 'y' * 2000, 'type': 'finding'});
+    expect(refused.text, stewardInboxFullText);
+    final dismissed = await call('update_inbox_entry', {'entry_id': 'big', 'status': 'dismissed'});
+    expect(dismissed.isError, isFalse, reason: dismissed.text);
+    final added = await call('add_inbox_entry', {'text': 'y' * 2000, 'type': 'finding'});
+    expect(added.isError, isFalse, reason: added.text);
+    expect(inboxNow().entries.map((e) => e.status), ['dismissed', 'open']);
+  });
+
+  test('a merged inbox over the cap still takes status updates', () async {
+    install(entries: [
+      entry('a', 'open', size: stewardInboxMaxBytes - 100),
+      entry('b', 'open', size: stewardInboxMaxBytes - 100),
+    ]);
+    approve();
+    expect((await call('add_inbox_entry', {'text': 'z', 'type': 'finding'})).text, stewardInboxFullText);
+    final first = await call('update_inbox_entry', {'entry_id': 'a', 'status': 'dismissed'});
+    expect(first.isError, isFalse, reason: first.text);
+    final second = await call('update_inbox_entry', {'entry_id': 'b', 'status': 'dismissed'});
+    expect(second.isError, isFalse, reason: second.text);
+    expect((await call('add_inbox_entry', {'text': 'z', 'type': 'finding'})).isError, isFalse);
+  });
+
+  test('a full inbox refuses a new entry', () async {
+    install(entries: [
+      {'id': 'big', 'text': 'x' * (stewardInboxMaxBytes + 10), 'type': 'finding', 'status': 'open', 'by': {'kind': 'steward', 'code': _id}},
+    ]);
+    approve();
+    final out = await call('add_inbox_entry', {'text': 'one more', 'type': 'finding'});
+    expect(out.text, stewardInboxFullText);
+  });
+
+  group('races under the hold (B2, B3)', () {
+    // A change lands after the re-check and the read of the target, before the
+    // publish: the last check must refuse and leave the target as it was.
+    String? before0;
+    Future<void> raceWrite(String op, Map<String, Object?> args, String target, void Function() change) async {
+      install();
+      approve();
+      final before = File(pagePath(target)).readAsStringSync();
+      var changed = false;
+      final out = await toolbox(beforeRead: (_) async {
+        if (changed) return;
+        changed = true;
+        change();
+      }).steward(op, code: token(_id), args: args);
+      expect(out.isError, isTrue, reason: '$op: ${out.text}');
+      final after = File(pagePath(target)).readAsStringSync();
+      if (target != Ids.binderPage) expect(readPage(after).meta.title, readPage(before).meta.title);
+    }
+
+    void revokeInBox() {
+      final page = readPage(File(pagePath(Ids.binderPage)).readAsStringSync());
+      final b = page.node('stw')! as BoxRecord;
+      final d = StewardBoxData.decode(b.data!.decode()).withRevoked([_id]);
+      File(pagePath(Ids.binderPage)).writeAsStringSync(
+        writePage(page.replaceNode(b.withContent(data: RawJson.encode(d.json), dataVersion: 1, snapshotText: '', newRev: 'rv'))),
+      );
+    }
+
+    void guard(String id) {
+      final page = readPage(File(pagePath(id)).readAsStringSync());
+      File(pagePath(id)).writeAsStringSync(writePage(page.withMeta(page.meta.withAiAccess(AiAccess.guarded))));
+    }
+
+    for (final op in ['rename_page', 'create_box']) {
+      test('$op: a revocation in the steward box lands mid-write', () async {
+        await raceWrite(op, {'page_id': Ids.binderPriv, 'title': 'X', 'content': 'x'}, Ids.binderPriv, revokeInBox);
+      });
+
+      test('$op: the page turns Guarded mid-write', () async {
+        await raceWrite(op, {'page_id': Ids.binderPriv, 'title': 'X', 'content': 'x'}, Ids.binderPriv, () => guard(Ids.binderPriv));
+      });
+    }
+
+    // The page's header restricts the note type between the library load and
+    // the read: the box tools check the header just read (3j).
+    for (final op in ['create_box', 'edit_box', 'move_box']) {
+      test('$op: the page header disallows note boxes mid-write', () async {
+        final before = File(pagePath(Ids.binderPriv)).readAsStringSync();
+        await raceWrite(
+          op,
+          {'page_id': Ids.binderPriv, 'box_id': 'n11', 'content': 'x', 'mode': 'append', 'x': 10, 'y': 10},
+          Ids.binderPriv,
+          () {
+            final p = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+            File(pagePath(Ids.binderPriv)).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType('noted.note', false))));
+            before0 = File(pagePath(Ids.binderPriv)).readAsStringSync();
+          },
+        );
+        expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before0, reason: 'the file is as the change left it');
+        expect(before0, isNot(before));
+      });
+    }
+
+    test('move_page: the destination\'s chain changes mid-write so the move would loosen', () async {
+      // Y (no access of its own) sits under the Privileged page; Z is another
+      // Privileged page. Mid-write Z becomes Open, so Y under Z would loosen.
+      final y = PageMeta.create(id: 'd000000000000011', parentId: Ids.binderPriv, title: 'Y', order: 9);
+      final z = NotedPage.create(PageMeta.create(id: 'd000000000000012', title: 'Z', order: 9)).withMeta(
+        PageMeta.create(id: 'd000000000000012', title: 'Z', order: 9).withAiAccess(AiAccess.privileged),
+      );
+      File(pagePath(y.id)).writeAsStringSync(writePage(NotedPage.create(y)));
+      File(pagePath(z.id)).writeAsStringSync(writePage(z));
+      await raceWrite('move_page', {'page_id': y.id, 'parent_id': z.id}, y.id, () {
+        final p = readPage(File(pagePath(z.id)).readAsStringSync());
+        File(pagePath(z.id)).writeAsStringSync(writePage(p.withMeta(p.meta.withAiAccess(AiAccess.open))));
+      });
+      expect(readPage(File(pagePath(y.id)).readAsStringSync()).meta.parentId, Ids.binderPriv);
+    });
+  });
+
+  test('a top-level create_page in a Guarded binder is refused (B6)', () async {
+    install();
+    approve();
+    final b = Binder.parse(File('$trips/$binderFileName').readAsStringSync()).withAiAccess(AiAccess.guarded);
+    File('$trips/$binderFileName').writeAsStringSync(b.write());
+    final pages = Directory(trips).listSync().length;
+    final out = await call('create_page', {'title': 'Top'});
+    expect(out.isError, isTrue);
+    expect(Directory(trips).listSync().length, pages);
+  });
+
+  test('add_inbox_entry can\'t make a delete request (B4)', () async {
+    install();
+    approve();
+    final out = await call('add_inbox_entry', {'text': 'remove', 'type': 'delete_request'});
+    expect(out.isError, isTrue);
+  });
+}

@@ -263,7 +263,11 @@ const ToolbarLayout _insertTools = [
     'noted.file.insert',
     'app.import',
     'noted.ai.insert',
+    'noted.ai.insertDecisionLog',
+    'noted.steward.insert',
     'noted.encrypted.insert',
+    // Acts on the selected note: "Let my steward add to this box" (0239).
+    'noted.steward.autoCommit',
   ],
 ];
 

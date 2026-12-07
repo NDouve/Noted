@@ -27,13 +27,16 @@ String _sentence(String s) {
 String aiApprovalLabel(AiCode c) =>
     c.approved == null ? 'Not approved yet' : 'Approved ${_date(c.approved!)}';
 
-/// The wording of a revoked code.
-String aiRevokedLabel(AiCode c) => c.revoked == null ? 'Revoked' : 'Revoked ${_date(c.revoked!)}';
+/// The wording of a revoked code. [boxCode] is whether it is an AI box's code.
+String aiRevokedLabel(AiCode c, {bool boxCode = true}) =>
+    // A code in the box's settings records no time with its tombstone.
+    c.revoked == null || (boxCode && isDocumentCode(c)) ? 'Revoked' : 'Revoked ${_date(c.revoked!)}';
 
 /// The wording of a code's role.
 String aiRoleLabel(AiCode c) => switch (c.role) {
   AiCodeRole.writer => 'Writer',
   AiCodeRole.reader => 'Reader',
+  AiCodeRole.organize => 'Steward',
   null => 'Unknown role',
 };
 
@@ -41,7 +44,7 @@ String aiRoleLabel(AiCode c) => switch (c.role) {
 /// The caller adds the spacing around the row.
 ///
 /// The widget keys are `[keyPrefix]-code-<id>`, `-expired-`, `-revoke-`,
-/// `-facts-`, `-revoked-` and `-approval-` with the code's id.
+/// `-facts-`, `-revoked-`, `-copied-` and `-approval-` with the code's id.
 class AiCodeRow extends StatelessWidget {
   const AiCodeRow({
     super.key,
@@ -50,6 +53,7 @@ class AiCodeRow extends StatelessWidget {
     required this.keyPrefix,
     required this.onRevoke,
     this.approvalWhenExpired = false,
+    this.boxCode = false,
   });
 
   final AiCode code;
@@ -60,6 +64,11 @@ class AiCodeRow extends StatelessWidget {
   /// Whether an expired code still shows its approval.
   final bool approvalWhenExpired;
 
+  /// Whether this is an AI box's code (the AI box's connections list), as
+  /// against a page or binder code. Only a box code can be a copy that grants
+  /// nothing (0239) or live in the box's settings.
+  final bool boxCode;
+
   @override
   Widget build(BuildContext context) {
     final c = code;
@@ -68,6 +77,9 @@ class AiCodeRow extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final revoked = c.isRevoked;
+    // The box's record is a copy of the one the code was issued in: the code
+    // grants nothing here (0239).
+    final copied = boxCode && c.extra[aiCodeCopiedKey] == true;
     final expired = !revoked && c.isExpired(now);
     final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
     final facts = [
@@ -113,7 +125,16 @@ class AiCodeRow extends StatelessWidget {
         if (revoked)
           Padding(
             padding: EdgeInsets.only(left: m.icon + m.space2),
-            child: Text(aiRevokedLabel(c), key: ValueKey('$p-revoked-${c.id}'), style: muted),
+            child: Text(
+              aiRevokedLabel(c, boxCode: boxCode),
+              key: ValueKey('$p-revoked-${c.id}'),
+              style: muted,
+            ),
+          )
+        else if (copied)
+          Padding(
+            padding: EdgeInsets.only(left: m.icon + m.space2),
+            child: Text('Copied, not active', key: ValueKey('$p-copied-${c.id}'), style: muted),
           )
         else if (!expired || approvalWhenExpired)
           Padding(

@@ -321,7 +321,10 @@ void main() {
         'noted.file.insert',
         'app.import',
         'noted.ai.insert',
+        'noted.ai.insertDecisionLog',
+        'noted.steward.insert',
         'noted.encrypted.insert',
+        'noted.steward.autoCommit',
       ]);
       expect(ids('draw'), [
         'canvas.select',

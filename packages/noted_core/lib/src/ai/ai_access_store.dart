@@ -8,6 +8,8 @@ import 'dart:io';
 import 'ai_access_read.dart';
 import 'ai_code.dart';
 import 'ai_token.dart';
+import '../steward/steward_rules.dart' show StewardApproval;
+import 'box_settings.dart';
 import 'locked_file.dart';
 
 export 'ai_access_read.dart' show AiAccessUnreadable, aiAccessFileName, aiAccessFormat;
@@ -112,6 +114,50 @@ final class AiAccessDoc {
   /// Checks a code against this document.
   AiCodeVerdict verify(String code, DateTime now) => verifyAiCode(code, codes, now);
 
+  /// This machine's row for the code [id] (see [AiLocalRow]), or null.
+  AiLocalRow? localRow(String id) => _view.localRow(id);
+
+  /// What the code [id] was approved under here for [boxId]: its row's record;
+  /// for an older build's entry without one (not yet marked moved), this file's
+  /// settings for the box; else the narrowest.
+  AiGrantedUnder grantedUnderOf(String id, String boxId) =>
+      localRow(id)?.grantedUnder ?? (code(id) != null ? legacyGrantedUnder(boxId) : AiGrantedUnder.narrowest);
+
+  /// This machine's approval of the Organize code [code] (0239), or null.
+  StewardApproval? stewardApproval(String code) => _view.stewardApproval(code);
+
+  /// Every Organize code approval on this machine.
+  List<StewardApproval> get stewardApprovals => _view.stewardApprovals;
+
+  /// Changes this machine's row for the code [id]: an older build's entry in
+  /// place (only its local fields should change), or a local-only row
+  /// (`"local": true`, no hash, which older builds skip), added when there is
+  /// none.
+  void putLocal(String id, Map<String, Object?> Function(Map<String, Object?> row) change) {
+    final list = _codeList;
+    for (var i = 0; i < list.length; i++) {
+      final e = list[i];
+      if (e is Map && e['id'] == id) {
+        list[i] = change({for (final x in e.entries) '${x.key}': x.value});
+        return;
+      }
+    }
+    list.add(change({'id': id, 'local': true}));
+  }
+
+  /// Removes the local-only row of the code [id]; an older build's entry is
+  /// marked revoked instead, so its history stays. Returns whether there was
+  /// a row.
+  bool dropLocal(String id, DateTime now) {
+    final row = localRow(id);
+    if (row == null) return false;
+    if (code(id) != null) {
+      revoke(id, now);
+      return true;
+    }
+    return remove(id);
+  }
+
   AiAccessView get _view => AiAccessView.of(_json);
 
   Map<String, Object?>? _box(String boxId) {
@@ -126,6 +172,9 @@ final class AiAccessDoc {
 
   /// The Writer permission of [boxId] (append unless set).
   AiWriterPermission writerPermission(String boxId) => _view.writerPermission(boxId);
+
+  /// [AiAccessView.legacyGrantedUnder].
+  AiGrantedUnder legacyGrantedUnder(String boxId) => _view.legacyGrantedUnder(boxId);
 
   /// Whether [boxId] takes writes while Noted is closed (see
   /// [AiAccessView.closedWrites]: false whenever it asks before each write).
@@ -220,6 +269,9 @@ final class AiAccessStore {
   /// The codes this build can read.
   List<AiCode> codes() => read().codes;
 
+  /// This machine's approval of the Organize code [code] (0239), or null.
+  StewardApproval? stewardApproval(String code) => read().stewardApproval(code);
+
   /// Issues a code. See [AiAccessDoc.issue].
   AiIssuedCode issue({
     required AiCodeTarget target,
@@ -260,6 +312,140 @@ final class AiAccessStore {
     final c = d.code(id);
     if (c != null && !c.isApproved) d.put(c.copyWith(approved: (now ?? DateTime.now()).toUtc()));
   });
+
+  /// Approves the code [id], which lives in the record of box [box] on page
+  /// [page], on this machine (0115: approval never syncs), under the Writer
+  /// settings [grantedUnder] (B8). An approved row keeps its first time; its
+  /// [grantedUnder] is replaced.
+  void approveLocal(
+    String id, {
+    required AiGrantedUnder grantedUnder,
+    String? box,
+    String? page,
+    DateTime? now,
+  }) => update(
+    (d) => d.putLocal(id, (row) {
+      final approved = row['approved'];
+      return {
+        ...row,
+        if (approved is! String || DateTime.tryParse(approved) == null)
+          'approved': (now ?? DateTime.now()).toUtc().toIso8601String(),
+        'grantedUnder': grantedUnder.toJson(),
+        'box': ?box,
+        'page': ?page,
+      };
+    }),
+  );
+
+  /// Records what the code [id] is approved under now, after the user allowed
+  /// a loosened setting (or loosened it in this app). Only an approved row
+  /// changes.
+  void setGrantedUnder(String id, AiGrantedUnder grantedUnder) => update((d) {
+    if (d.localRow(id)?.isApproved != true) return;
+    d.putLocal(id, (row) => {...row, 'grantedUnder': grantedUnder.toJson()});
+  });
+
+  /// Notes the use of the code [id] (a code that lives in a box's settings) at
+  /// [now], and where it was found.
+  void recordLocalUse(String id, {String? box, String? page, DateTime? now}) => update(
+    (d) => d.putLocal(id, (row) => {
+      ...row,
+      'lastUsed': (now ?? DateTime.now()).toUtc().toIso8601String(),
+      'box': ?box,
+      'page': ?page,
+    }),
+  );
+
+  /// Notes that the user answered a question asked at startup about the code
+  /// [id] at [at].
+  void markAnswered(String id, DateTime at) => update(
+    (d) => d.putLocal(id, (row) => {...row, 'answered': at.toUtc().toIso8601String()}),
+  );
+
+  /// Drops this machine's row of the code [id] once its tombstone is in the
+  /// box's settings (see [AiAccessDoc.dropLocal]).
+  bool dropLocal(String id, {DateTime? now}) => update((d) => d.dropLocal(id, now ?? DateTime.now()));
+
+  /// Marks the older build's entries [ids] as moved into their box's settings:
+  /// from now on only their approval, answer, last use and [grantedUnder]
+  /// count (B7). Each keeps its approval.
+  void markMoved(Iterable<String> ids, AiGrantedUnder grantedUnder) => update((d) {
+    for (final id in ids) {
+      if (d.code(id) == null) continue;
+      d.putLocal(id, (row) => {...row, 'movedToDocument': true, 'grantedUnder': grantedUnder.toJson()});
+    }
+  });
+
+  // The `stewardApprovals` row of [code], changed by [change] (added when there
+  // is none). Other rows and keys are kept.
+  void _putSteward(AiAccessDoc d, String code, Map<String, Object?> Function(Map<String, Object?> row) change) {
+    final rows = <Object?>[...?(d._json['stewardApprovals'] is List ? d._json['stewardApprovals']! as List : null)];
+    for (var i = 0; i < rows.length; i++) {
+      final e = rows[i];
+      if (e is Map && e['code'] == code) {
+        rows[i] = change({for (final x in e.entries) '${x.key}': x.value});
+        d._json['stewardApprovals'] = rows;
+        return;
+      }
+    }
+    rows.add(change({'code': code}));
+    d._json['stewardApprovals'] = rows;
+  }
+
+  /// Approves the Organize code [code] of the steward box [box] in binder
+  /// [binder] on this machine (0115, B7), under the steward box's
+  /// closed-writes switch as it is now (B8). An approved row keeps its first
+  /// time.
+  void approveSteward(String code, {required String binder, required String box, required bool closedWrites, DateTime? now}) =>
+      update(
+        (d) => _putSteward(d, code, (row) {
+          final approved = row['approved'];
+          return {
+            ...row,
+            'binder': binder,
+            'box': box,
+            if (approved is! String || DateTime.tryParse(approved) == null)
+              'approved': (now ?? DateTime.now()).toUtc().toIso8601String(),
+            'grantedUnder': {'closedWrites': closedWrites},
+          };
+        }),
+      );
+
+  /// Notes that the user answered a question asked at startup about the
+  /// Organize code [code] at [at] (any answer), so old log entries aren't asked
+  /// about again.
+  void markStewardAnswered(String code, DateTime at) => update(
+    (d) => _putSteward(d, code, (row) => {...row, 'answered': at.toUtc().toIso8601String()}),
+  );
+
+  /// Drops this machine's approval row of the Organize code [code], once its
+  /// tombstone is saved in the steward box. Returns whether there was one.
+  bool dropStewardApproval(String code) => update((d) {
+    final rows = d._json['stewardApprovals'];
+    if (rows is! List) return false;
+    final kept = [
+      for (final e in rows)
+        if (!(e is Map && e['code'] == code)) e,
+    ];
+    if (kept.length == rows.length) return false;
+    d._json['stewardApprovals'] = kept;
+    return true;
+  });
+
+  /// Records that the auto-commit of note box [box] on page [page] for the
+  /// Organize code [code] is confirmed on this machine (B8): turning it on in
+  /// this app, or allowing it when asked.
+  void confirmAutoCommit(String code, {required String page, required String box}) => update(
+    (d) => _putSteward(d, code, (row) {
+      final list = [
+        if (row['autoCommitConfirmed'] is List)
+          for (final e in row['autoCommitConfirmed']! as List)
+            if (!(e is Map && e['page'] == page && e['box'] == box)) e,
+        {'page': page, 'box': box},
+      ];
+      return {...row, 'autoCommitConfirmed': list};
+    }),
+  );
 
   /// Allows [session] to use the code [id]. Sessions no longer decide
   /// anything (approval is per code); kept for old callers.

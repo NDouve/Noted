@@ -15,6 +15,7 @@ import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_box_template/noted_box_template.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
@@ -24,10 +25,10 @@ import 'src/ai/ai_approval_dialog.dart';
 import 'src/ai/ai_link_server.dart';
 import 'src/ai/ai_running_lock.dart';
 import 'src/app_settings.dart';
+import 'src/app_theme.dart';
 import 'src/attachment_platform.dart';
 import 'src/cloud_sync.dart' show CloudSync;
 import 'src/device_storage.dart';
-import 'src/app_theme.dart';
 import 'src/home.dart';
 import 'src/icloud_folders.dart';
 import 'src/link_log.dart';
@@ -39,15 +40,16 @@ import 'src/recovery_lock.dart';
 import 'src/recovery_notice.dart';
 import 'src/recovery_store.dart';
 import 'src/save_trouble_bar.dart';
-import 'src/window_channel.dart';
+import 'src/steward_actions.dart';
 import 'src/title_bar.dart';
 import 'src/webdav_sync.dart';
+import 'src/window_channel.dart';
 
 /// The box modules compiled into this build (0034, stage 1).
 ///
 /// [aiAccess] is what an AI box uses to manage its codes (per-box codes, the
 /// activity log); none when null.
-ModuleRegistry buildModules({AiBoxAccess? aiAccess}) =>
+ModuleRegistry buildModules({AiBoxAccess? aiAccess, StewardActions? steward}) =>
     ModuleRegistry()
       ..register(const NoteModule(), alwaysOn: true, isDefault: true)
       ..register(DrawingModule())
@@ -56,6 +58,9 @@ ModuleRegistry buildModules({AiBoxAccess? aiAccess}) =>
       ..register(const ImageModule())
       ..register(const FileModule())
       ..register(AiModule(access: aiAccess))
+      // The steward's box and inbox (0239); its rules merge as a note does.
+      ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson), actions: steward))
+      ..register(StewardInboxModule(actions: steward))
       // The template box module (docs/box-modules.md): compiled in, off by
       // default. Set enabled: true to try it.
       ..register(const StickyLabelModule(), enabled: false);
@@ -279,7 +284,7 @@ Notebook buildAppNotebook({
         );
   return notebook = Notebook(
     PageStore(pagesDirectory ?? defaultPagesDirectory()),
-    buildModules(aiAccess: aiAccess),
+    buildModules(aiAccess: aiAccess, steward: NotebookStewardActions(() => notebook)),
     bindersFile: binders,
     recoveryDirectory: defaultRecoveryDirectory(binders),
     pickFolder: pickFolderFor(icloud),

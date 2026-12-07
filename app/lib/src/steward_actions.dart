@@ -1,0 +1,60 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:noted_box_steward/noted_box_steward.dart';
+
+import 'notebook.dart';
+
+/// The app's side of the steward's boxes (0239), over the notebook: given
+/// lazily because the modules are built before the notebook.
+class NotebookStewardActions implements StewardActions {
+  NotebookStewardActions(this._notebook);
+
+  final Notebook Function() _notebook;
+
+  Notebook get _nb => _notebook();
+
+  @override
+  bool get canInsert {
+    final id = _nb.currentId;
+    final c = _nb.current;
+    return id != null && c != null && !c.readOnly && _nb.binderOfPage(id) != null;
+  }
+
+  @override
+  Future<void> insert() => _nb.insertSteward();
+
+  @override
+  Future<String> connect(String boxId, String label) => _nb.connectSteward(boxId, label);
+
+  @override
+  Future<void> revoke(String boxId, String codeId) => _nb.revokeSteward(boxId, codeId);
+
+  @override
+  Future<void> setClosedWrites(String boxId, bool value) => _nb.setStewardClosedWrites(boxId, value);
+
+  @override
+  Map<String, String> get approvedCodes => _nb.stewardCodesApprovedHere();
+
+  @override
+  Future<void> setAutoCommit(String boxId, String code, bool on) => _nb.setStewardAutoCommit(boxId, code, on);
+
+  @override
+  Future<void> setEntryStatus(String inboxId, String entryId, String status) => _nb.setInboxEntryStatus(
+    inboxId,
+    entryId,
+    status,
+    filedPage: status == 'filed' ? _nb.currentId : null,
+  );
+
+  @override
+  ({String what, bool isPage}) describeDeleteRequest(String inboxId, String entryId) {
+    final t = _nb.stewardDeleteTarget(inboxId, entryId);
+    return (what: t.what, isPage: t.box == null);
+  }
+
+  @override
+  Future<void> deleteRequested(String inboxId, String entryId, String source) =>
+      _nb.deleteRequestedBySteward(inboxId, entryId, source);
+}

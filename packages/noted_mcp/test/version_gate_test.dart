@@ -257,7 +257,9 @@ void main() {
       expect(swapped, isTrue);
       expect(out.isError, isTrue);
       expect(out.text, startsWith('This box does not take writes from an AI right now'));
-      expect(decoded, isEmpty);
+      // The v1 box is read before the swap, for settings that already hold an
+      // older build's code; the v2 data it became is never decoded.
+      expect(decoded.where((d) => d.contains(_bigSecret)), isEmpty);
       expect(File(pagePath()).readAsBytesSync(), replacement);
     });
 
@@ -355,7 +357,7 @@ void main() {
       for (final e in sources.entries) {
         // RawJson.decode(): only the helper.
         expect(count(e.value, methodDecode), e.key == 'tools.dart' ? 1 : 0, reason: '.decode() in ${e.key}');
-        // The injected function: one call in _decodeSafe (tools) and one in _spliced (closed_access).
+        // The injected function: one call in _decodeSafe (tools) and one in _boxJson (closed_access: AI box writes, the settings lookup and the steward).
         expect(
           count(e.value, injected),
           const {'tools.dart', 'closed_access.dart'}.contains(e.key) ? 1 : 0,
@@ -366,7 +368,7 @@ void main() {
         expect(count(e.value, dataText), 0, reason: 'data.text in ${e.key}');
       }
       // The two injected calls sit in the gated methods.
-      for (final (file, method) in [('tools.dart', 'Object? _decodeSafe('), ('closed_access.dart', 'Object? _spliced(')]) {
+      for (final (file, method) in [('tools.dart', 'Object? _decodeSafe('), ('closed_access.dart', 'Map<String, Object?>? _boxJson(')]) {
         final src = sources[file]!;
         final at = src.indexOf(method);
         expect(at, isNonNegative, reason: method);

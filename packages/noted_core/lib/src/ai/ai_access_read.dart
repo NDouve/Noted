@@ -6,6 +6,8 @@ import 'dart:convert';
 
 import 'ai_code.dart';
 import 'ai_link.dart';
+import '../steward/steward_rules.dart' show StewardApproval, stewardApprovalsOf;
+import 'box_settings.dart' show AiGrantedUnder, AiLocalRow;
 
 /// The name of the codes file in the app's data folder (next to
 /// settings.json). It is local to the device: never synced, never in a page
@@ -127,6 +129,29 @@ final class AiAccessView {
     return null;
   }
 
+  /// This machine's row for the code [id]: an older build's code entry or a
+  /// local-only row (for a code that lives in a box's settings), or null.
+  AiLocalRow? localRow(String id) {
+    final v = _json['codes'];
+    if (v is! List) return null;
+    for (final e in v) {
+      if (e is Map && e['id'] == id) return AiLocalRow.fromJson(e);
+    }
+    return null;
+  }
+
+  /// Every Organize code approval on this machine (`stewardApprovals`).
+  List<StewardApproval> get stewardApprovals => stewardApprovalsOf(_json);
+
+  /// This machine's approval of the Organize code [code] (`stewardApprovals`,
+  /// 0239), or null. The MCP server reads it and never writes it.
+  StewardApproval? stewardApproval(String code) {
+    for (final a in stewardApprovalsOf(_json)) {
+      if (a.code == code) return a;
+    }
+    return null;
+  }
+
   /// Checks a code (`noted_<id>_<key>`): the shape, the hash of the key in
   /// constant time, then the expiry. Approval is not part of the verdict:
   /// check [AiCode.isApproved] on the accepted code.
@@ -146,6 +171,15 @@ final class AiAccessView {
   /// file says otherwise (a missing or unknown value is append).
   AiWriterPermission writerPermission(String boxId) =>
       AiWriterPermission.fromWire(_box(boxId)?['writerPermission']);
+
+  /// What an older build's entry for a code of [boxId] was granted under: the
+  /// box's settings in this file (the stored closed-writes switch, whatever
+  /// ask-before says). The grant a code has when its row has no record.
+  AiGrantedUnder legacyGrantedUnder(String boxId) => AiGrantedUnder(
+    writerPermission: writerPermission(boxId),
+    closedWrites: _box(boxId)?['closedWrites'] == true,
+    askBeforeWrite: askBeforeWrite(boxId),
+  );
 
   /// Whether [boxId] takes writes while Noted is closed, without approval.
   /// Off by default, and off whenever the box asks before each write

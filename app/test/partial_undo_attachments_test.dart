@@ -25,8 +25,8 @@ class _FlakyStore extends PageStore {
   Directory get directory => broken ? unwritable : super.directory;
 
   @override
-  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at}) async =>
-      armed ? _fail() : super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at);
+  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed}) async =>
+      armed ? _fail() : super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
 
   // The page can not be written, and from now on the folder can not be
   // written to either (so no copy can be put beside the file).

@@ -363,7 +363,7 @@ void main() {
       expect(find.text('No chats'), findsOneWidget);
     });
 
-    for (final role in AiCodeRole.values) {
+    for (final role in const [AiCodeRole.writer, AiCodeRole.reader]) {
       testWidgets('a ${role.name} is issued with its label and no expiry', (t) async {
         await pump(t, pageOf([aiRecord('a', [para('x')])]));
         await openConnect(t);

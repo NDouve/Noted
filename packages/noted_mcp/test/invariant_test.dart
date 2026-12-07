@@ -82,7 +82,7 @@ void main() {
   });
 
   test('of Noted\'s own code only the read-only core and the server itself are reachable', () {
-    const allowedCore = {'ai', 'binder', 'format', 'json', 'model', 'search', 'tree'};
+    const allowedCore = {'ai', 'binder', 'format', 'json', 'model', 'search', 'steward', 'tree'};
     // The storage files, exactly: the exclusive publisher, the checked drop, the coordination hook (dart:async and dart:io only; empty in the server) and the dataless check (metadata only) the narrow writer and the library use.
     const storage = {
       'package:noted_core/src/storage/exclusive_publish.dart',
@@ -266,7 +266,8 @@ void main() {
     expect(RegExp(r'FileMode\.(?!read\b)').hasMatch(probe), isFalse, reason: 'read-only');
     expect(probe, contains('FileLock.shared'));
     expect(probe, isNot(contains('FileLock.exclusive')));
-    // The narrow writer itself: exactly its two jobs and nothing wider.
+    // The narrow writer itself: exactly its three jobs (the log, a page
+    // replacement, a steward's new page) and nothing wider.
     final src = sources[closedWriter]!;
     int count(RegExp r) => r.allMatches(src).length;
     final allowedHere = {
@@ -278,14 +279,14 @@ void main() {
       'delete',
       'create/copy',
     };
-    expect(count(writes['create/copy']!), 1, reason: 'the exclusive publication of the new page file');
+    expect(count(writes['create/copy']!), 2, reason: 'the temporary files of a replacement and of a steward\'s new page, each created exclusively');
     expect(src, contains('create(exclusive: true)'));
     expect([for (final w in writes.entries) if (!allowedHere.contains(w.key) && w.value.hasMatch(src)) w.key], isEmpty);
     expect(count(writes['open']!), 1, reason: 'one open: the log, for appending');
     expect(count(RegExp(r'\bFileMode\.append\b')), 1);
     expect(count(RegExp(r'\bFileMode\.(write|writeOnly|writeOnlyAppend)\b')), 0);
     expect(count(writes['RandomAccessFile write']!), 1, reason: 'the log line');
-    expect(count(writes['writeAsBytes']!), 1, reason: 'the new page file, created exclusively');
+    expect(count(writes['writeAsBytes']!), 2, reason: 'the new text of a replacement and of a new page, each into its exclusive temporary file');
     // Move-aside publication, by shape. The new text goes to a temporary
     // file (one create, one write); the page file is moved aside once; every
     // other move goes through the exclusive publisher, which never replaces.
@@ -293,15 +294,19 @@ void main() {
     expect(src, contains('await file.rename(aside.path);'));
     expect(RegExp(r'\bpublishExclusive\s*\(').hasMatch(src), isFalse, reason: 'only through the `publish` seam, defaulting to it');
     expect(src, contains('publish = publish ?? publishExclusive'));
-    expect(count(RegExp(r'\bpublish\(')), 3, reason: 'the exclusivity probe; publish the new text; put the aside back');
+    expect(count(RegExp(r'\bpublish\(')), 4, reason: 'the exclusivity probe; publish the new text; put the aside back; publish a new page');
+    // A new page is published only at a name nothing holds, after the hold's check.
+    expect(src, contains('if (!await publish(made, target)) return PageCreate.taken;'));
+    expect(src.indexOf('if (mayCommit != null && !mayCommit()) return PageCreate.busy;'), lessThan(src.indexOf('publish(made, target)')));
     expect(src, contains('if (!await publish(tmp, probe.path)) return PageReplace.refused;'));
     // The exclusivity probe comes before anything moves.
     expect(src.indexOf('publish(tmp, probe.path)'), lessThan(src.indexOf('await file.rename(aside.path);')));
     expect(src, contains('published = await publish(tmp, file.path);'));
     expect(src, contains('return await publish(aside, file.path);'));
-    // Deletes: the temporary file here; the aside only through the checked drop.
-    expect(count(writes['delete']!), 1);
-    expect(count(RegExp(r'\btmp\.delete\(\)')), 1);
+    // Deletes: the temporary files here (a replacement's, a new page's); the
+    // aside only through the checked drop.
+    expect(count(writes['delete']!), 2);
+    expect(count(RegExp(r'\btmp\.delete\(\)')), 2);
     expect(count(RegExp(r'\baside\.delete\(\)')), 0);
     expect(count(RegExp(r'\bdropVerified\(')), 1);
     expect(src, contains("import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, verifiedSuffix;"));

@@ -185,6 +185,19 @@ void main() {
     });
   });
 
+  test('a steward answer is recorded and a revoke drops the approval row (N4, N5)', () {
+    store.approveSteward('c1', binder: 'bd', box: 'sb', closedWrites: false, now: now);
+    store.approveSteward('c2', binder: 'bd', box: 'sb', closedWrites: false, now: now);
+    store.markStewardAnswered('c3', now);
+    expect(store.stewardApproval('c3')!.json['answered'], now.toIso8601String());
+    expect(store.stewardApproval('c3')!.json['approved'], isNull, reason: 'a denial records the answer, not an approval');
+    expect(store.dropStewardApproval('c1'), isTrue);
+    expect(store.dropStewardApproval('c1'), isFalse);
+    expect(store.stewardApproval('c1'), isNull);
+    expect(store.stewardApproval('c2'), isNotNull);
+    expect((onDisk()['stewardApprovals']! as List).length, 2);
+  });
+
   test('writes leave no temporary files behind', () {
     store.issue(target: const AiCodeTarget.box('b'), role: AiCodeRole.reader, label: 'x');
     store.setAskBeforeWrite('b', true);
