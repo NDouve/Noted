@@ -3,12 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'timeline_painter.dart';
 
 /// The height of the header above the list and the timeline.
-const double flowHeaderHeight = 32;
+const double flowHeaderHeight = 36;
 
 /// The header of a flow box: the status summary line, where tapping a count
 /// shows only items of that status, the view switch and the timeline zoom.
@@ -24,9 +25,16 @@ class FlowHeader extends StatelessWidget {
     this.scope,
     this.scopeLinks = 0,
     this.onClearScope,
+    this.total,
   });
 
+  /// The data whose counts are summarised: the drill-down's subtree while
+  /// one is shown (what the view shows, so a count filters what it counts).
   final FlowData data;
+
+  /// The items in the whole box while [data] is a drill-down's subtree
+  /// ("5 of 14 items"), else null.
+  final int? total;
   final FlowPalette palette;
 
   /// The status id shown alone, or null for all.
@@ -90,7 +98,10 @@ class FlowHeader extends StatelessWidget {
       child: Row(
         children: [
           const SizedBox(width: 8),
-          Text('$n ${n == 1 ? 'item' : 'items'}${chips.isEmpty ? '' : ':'}', style: style.copyWith(fontWeight: FontWeight.w600)),
+          Text(
+            '${total == null ? '$n' : '$n of $total'} ${(total ?? n) == 1 ? 'item' : 'items'}${chips.isEmpty ? '' : ':'}',
+            style: style.copyWith(fontWeight: FontWeight.w600),
+          ),
           const SizedBox(width: 4),
           Expanded(
             child: SingleChildScrollView(
@@ -100,8 +111,10 @@ class FlowHeader extends StatelessWidget {
                   if (scope != null)
                     _ScopeChip(
                       key: const ValueKey('flow-scope'),
-                      label: 'Phase: ${flowOneLine(scope!)}'
-                          '${scopeLinks == 0 ? '' : ' · $scopeLinks ${scopeLinks == 1 ? 'link' : 'links'} to other phases'}',
+                      label: 'Phase: ${flowOneLine(scope!)}',
+                      detail: scopeLinks == 0
+                          ? null
+                          : '$scopeLinks ${scopeLinks == 1 ? 'link' : 'links'} to other phases (not drawn)',
                       palette: palette,
                       onClear: onClearScope,
                     ),
@@ -204,39 +217,72 @@ class _ZoomButton extends StatelessWidget {
   );
 }
 
+/// The drill-down chip: the phase name (its [detail] in a tooltip) and a
+/// clear button a control high (`touch-target` wide on touch). The outline is
+/// drawn inside the header's height, so the button's target is not clipped.
 class _ScopeChip extends StatelessWidget {
-  const _ScopeChip({super.key, required this.label, required this.palette, this.onClear});
+  const _ScopeChip({super.key, required this.label, this.detail, required this.palette, this.onClear});
 
   final String label;
+  final String? detail;
   final FlowPalette palette;
   final VoidCallback? onClear;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 2),
-    child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: palette.accent),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+  Widget build(BuildContext context) {
+    Widget text = ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 160),
+      child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: palette.text)),
+    );
+    if (detail != null) text = Tooltip(message: detail!, child: text);
+    final m = NotedMetrics.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: Stack(
+        alignment: Alignment.center,
         children: [
-          Text(label, style: TextStyle(fontSize: 12, color: palette.text)),
-          if (onClear != null) ...[
-            const SizedBox(width: 4),
-            GestureDetector(
-              key: const ValueKey('flow-scope-clear'),
-              onTap: onClear,
-              behavior: HitTestBehavior.opaque,
-              child: Text('×', style: TextStyle(fontSize: 13, color: palette.mutedText)),
+          Positioned.fill(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: palette.accent),
+                ),
+              ),
             ),
-          ],
+          ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(width: 8),
+              text,
+              if (onClear == null)
+                const SizedBox(width: 8)
+              else
+                Tooltip(
+                  message: 'Clear filter',
+                  child: Semantics(
+                    button: true,
+                    label: 'Clear filter',
+                    child: GestureDetector(
+                      key: const ValueKey('flow-scope-clear'),
+                      onTap: onClear,
+                      behavior: HitTestBehavior.opaque,
+                      child: SizedBox(
+                        width: m.controlSize,
+                        height: flowHeaderHeight,
+                        child: Icon(Icons.close, size: 14, color: palette.mutedText),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ],
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _ViewButton extends StatelessWidget {

@@ -1268,7 +1268,11 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
             Widget body = Column(
               children: [
                 FlowHeader(
-                  data: _drillView == null ? _data : _data.withTop({'view': _drillView!.value}),
+                  // While drilled, the counts are the subtree's: what the view shows.
+                  data: _drillView == null
+                      ? (scope == null ? _data : _shown)
+                      : (scope == null ? _data : _shown).withTop({'view': _drillView!.value}),
+                  total: scope == null || only == null ? null : _data.items.length,
                   palette: palette,
                   filter: _filter,
                   onFilter: editable ? (f) => setState(() => _filter = f) : null,

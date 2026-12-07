@@ -205,6 +205,23 @@ void main() {
     expect(box.commits, isEmpty);
   });
 
+  testWidgets('the drill-down chip: short, counts are the subtree\'s, and a tap on the visible × clears it', (t) async {
+    await pump(t, whole: true);
+    final s = t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+    s.drill('p1', FlowView.timeline);
+    await t.pump();
+    expect(find.text('Phase: Core'), findsOneWidget);
+    expect(find.text('5 of 8 items:'), findsOneWidget, reason: 'the summary counts what the view shows');
+    expect(find.byTooltip('Clear filter'), findsOneWidget);
+    final size = t.getSize(find.byKey(const ValueKey('flow-scope-clear')));
+    expect(size.width, greaterThanOrEqualTo(36));
+    expect(size.height, greaterThanOrEqualTo(36));
+    await t.tapAt(t.getCenter(find.byIcon(Icons.close)));
+    await t.pump();
+    expect(s.scope, isNull);
+    expect(find.text('8 items:'), findsOneWidget);
+  });
+
   testWidgets('removing the drilled phase clears the drill-down', (t) async {
     await pump(t, whole: true);
     final s = t.state<FlowBoxViewState>(find.byType(FlowBoxView));

@@ -25,6 +25,9 @@ const double orgMaxScale = 2;
 /// A flow box shown as an org chart: the header and a top-down tree of
 /// cards built from `parent` alone, with `reports` links as dotted lines.
 /// With [editable] false (the read view) it takes no input.
+/// The height of the strip that holds the zoom control.
+const double _zoomStripHeight = 30;
+
 class OrgChartView extends StatefulWidget {
   const OrgChartView({
     super.key,
@@ -65,6 +68,9 @@ class OrgChartViewState extends State<OrgChartView> implements FlowBoxTarget {
   double _scale = 1;
   Offset _scroll = Offset.zero;
   Size _view = Size.zero;
+
+  /// The height of the header and the zoom strip above the chart.
+  double get _chromeHeight => (widget.showHeader ? flowHeaderHeight : 0) + (widget.editable ? _zoomStripHeight : 0);
   final FocusNode _focus = FocusNode(debugLabel: 'flow org chart');
 
   // The drag in progress: a card being re-parented, or a scroll.
@@ -208,7 +214,7 @@ class OrgChartViewState extends State<OrgChartView> implements FlowBoxTarget {
     final badge = layout.badgeOf(ids.first);
     final local = badge == null ? Offset.zero : contentToLocal(badge.bottomLeft);
     final box = context.findRenderObject() as RenderBox?;
-    final top = widget.showHeader ? flowHeaderHeight : 0.0;
+    final top = _chromeHeight;
     final at = box == null ? Offset.zero : box.localToGlobal(local + Offset(0, top));
     _statusMenu(ids, at);
   }
@@ -437,7 +443,7 @@ class OrgChartViewState extends State<OrgChartView> implements FlowBoxTarget {
       builder: (context, constraints) {
         final w = constraints.maxWidth.isFinite ? constraints.maxWidth : widget.box.bounds.width;
         final h = constraints.maxHeight.isFinite ? constraints.maxHeight : widget.box.bounds.height;
-        _view = Size(w, math.max(0.0, h - (widget.showHeader ? flowHeaderHeight : 0)));
+        _view = Size(w, math.max(0.0, h - _chromeHeight));
         final l = layout;
         _scroll = _clamp(_scroll);
         return ValueListenableBuilder<BoxFind?>(
@@ -460,45 +466,20 @@ class OrgChartViewState extends State<OrgChartView> implements FlowBoxTarget {
               ),
             );
             if (editable) {
-              chart = Stack(
-                children: [
-                  Positioned.fill(
-                    child: GestureDetector(
-                      key: const ValueKey('flow-org-chart'),
-                      behavior: HitTestBehavior.opaque,
-                      // The pen inks over the box (0033): only mouse and
-                      // touch reach it. One finger on empty space scrolls,
-                      // on a card it drags.
-                      supportedDevices: const {PointerDeviceKind.mouse, PointerDeviceKind.touch},
-                      dragStartBehavior: DragStartBehavior.down,
-                      onTapUp: _onTapUp,
-                      onPanStart: _onPanStart,
-                      onPanUpdate: _onPanUpdate,
-                      onPanEnd: _onPanEnd,
-                      onPanCancel: _onPanCancel,
-                      child: chart,
-                    ),
-                  ),
-                  Positioned(
-                    right: 6,
-                    top: 6,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: palette.axis,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: palette.grid),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _zoomButton('flow-org-zoom-out', '−', () => setScale(_scale / 1.25), palette),
-                          _zoomButton('flow-org-fit', 'Fit', fit, palette),
-                          _zoomButton('flow-org-zoom-in', '+', () => setScale(_scale * 1.25), palette),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
+              chart = GestureDetector(
+                key: const ValueKey('flow-org-chart'),
+                behavior: HitTestBehavior.opaque,
+                // The pen inks over the box (0033): only mouse and touch
+                // reach it. One finger on empty space scrolls, on a card it
+                // drags.
+                supportedDevices: const {PointerDeviceKind.mouse, PointerDeviceKind.touch},
+                dragStartBehavior: DragStartBehavior.down,
+                onTapUp: _onTapUp,
+                onPanStart: _onPanStart,
+                onPanUpdate: _onPanUpdate,
+                onPanEnd: _onPanEnd,
+                onPanCancel: _onPanCancel,
+                child: chart,
               );
             } else {
               chart = KeyedSubtree(key: const ValueKey('flow-org-chart'), child: chart);
@@ -512,6 +493,33 @@ class OrgChartViewState extends State<OrgChartView> implements FlowBoxTarget {
                     filter: _filter,
                     onFilter: editable ? (f) => setState(() => _filter = f) : null,
                     onZoom: null,
+                  ),
+                // The zoom control has a strip of its own above the chart, so
+                // it never covers a card.
+                if (editable)
+                  SizedBox(
+                    height: _zoomStripHeight,
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: palette.axis,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: palette.grid),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _zoomButton('flow-org-zoom-out', '−', () => setScale(_scale / 1.25), palette),
+                              _zoomButton('flow-org-fit', 'Fit', fit, palette),
+                              _zoomButton('flow-org-zoom-in', '+', () => setScale(_scale * 1.25), palette),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 Expanded(child: chart),
               ],
