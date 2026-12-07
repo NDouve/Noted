@@ -179,6 +179,9 @@ void main() {
     // The box is ciphertext on disk.
     expect(jsonEncode((c.page.node(box.id)! as BoxRecord).data!.decode()), contains('"body"'));
 
+    // Restored here, not only in tear-down: the binding checks foundation
+    // debug variables before tear-downs run.
+    debugPrint = previousPrint;
     await t.pumpWidget(const SizedBox());
     access.dispose();
     await settleNotebooks(tester: t, under: dir);
