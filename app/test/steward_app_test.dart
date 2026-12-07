@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
@@ -137,6 +138,26 @@ void main() {
     final r = await tool(code, 'move_page', {'page_id': moving, 'parent_id': parent});
     expect(r.ok, isTrue, reason: '$r');
     expect(siblingFile.readAsBytesSync(), before);
+  });
+
+  test('move_box on a closed page honours a box-type restriction in the file just read (R-2)', () async {
+    final code = await connected();
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    final home = nb.currentId!;
+    final target = await nb.createPage(binderPath: binderPath);
+    await nb.open(target);
+    nb.current!.insertBox(createBox(const DrawingCodec(), const Bounds(10, 10, 100, 100)).withId('draw1'));
+    await nb.flush();
+    await nb.open(home);
+    final file = File('$binderPath/$target.canvas');
+    // A header disallowing drawings synced in; the notebook's metadata has not
+    // caught up.
+    final onDisk = readPage(file.readAsStringSync());
+    file.writeAsStringSync(writePage(onDisk.withMeta(onDisk.meta.withBoxType('noted.drawing', false))));
+    final before = file.readAsBytesSync();
+    final r = await tool(code, 'move_box', {'page_id': target, 'box_id': 'draw1', 'x': 120.0, 'y': 80.0});
+    expect(r.ok, isFalse, reason: '$r');
+    expect(file.readAsBytesSync(), before);
   });
 
   test('a page tightened to Guarded is not reachable', () async {

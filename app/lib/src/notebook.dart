@@ -12303,7 +12303,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           Bounds to(BoxRecord b) => Bounds(x, y, dbl('width') ?? b.bounds.width, dbl('height') ?? b.bounds.height);
           bool movable(NotedPage p) {
             final b = p.node(boxId);
-            return b is BoxRecord && !b.isConflicted && !isEncryptedBox(b) && !disallowedBoxTypesFor(p.id).contains(b.typeId) && modules.codecs.resolve(b) is LiveBox;
+            return b is BoxRecord && !b.isConflicted && !isEncryptedBox(b)
+                && !disallowedBoxTypesFor(p.id).contains(b.typeId)
+                && effectiveBoxTypeAllowed(b.typeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed
+                && modules.codecs.resolve(b) is LiveBox;
           }
 
           final r = await _stewardEdit(
