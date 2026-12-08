@@ -20,6 +20,8 @@ void main() {
   // How many native clears fail as a busy clipboard, and whether a copy fails.
   late int failClears;
   late bool failCopy;
+  // The desktop copy reports sequence 0 (the runner couldn't record one).
+  late bool recordZero;
   // Android without clipboard access (unfocused): the runner can't tell. And a
   // gate that delays the desktop clipboard read.
   late bool cantTell;
@@ -38,6 +40,7 @@ void main() {
     changeCount = 7;
     failClears = 0;
     failCopy = false;
+    recordZero = false;
   });
 
   void install(WidgetTester t, {bool nativeSide = true}) {
@@ -54,7 +57,7 @@ void main() {
           held = (call.arguments as Map)['text'] as String?;
           changeCount++;
           return switch ((call.arguments as Map)['label']) {
-            null => changeCount,
+            null => recordZero ? 0 : changeCount,
             _ => stamp,
           };
         case 'isOurs':
@@ -71,7 +74,8 @@ void main() {
           // says whether it did (the check and the clear are one native call).
           final args = call.arguments;
           if (args is Map && args['sequence'] != null) {
-            if (args['sequence'] != changeCount) return false;
+            // 0: not recorded; the runner then relies on ownership alone.
+            if (args['sequence'] != 0 && args['sequence'] != changeCount) return false;
             held = null;
             changeCount++;
             return true;
@@ -152,6 +156,17 @@ void main() {
       expect(held, isNull);
       expect((native.last.arguments as Map)['sequence'], recorded);
       expect(c.live, isFalse);
+      c.dispose();
+    });
+
+    testWidgets('a copy that recorded sequence 0 is still cleared (the runner decides by ownership)', (t) async {
+      install(t);
+      recordZero = true;
+      final c = SecureClipboard(platform: ClipboardPlatform.windows);
+      await c.copy('secret');
+      await c.clearIfOurs();
+      expect((native.last.arguments as Map)['sequence'], 0);
+      expect(held, isNull);
       c.dispose();
     });
 

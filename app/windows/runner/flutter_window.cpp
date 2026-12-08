@@ -117,8 +117,10 @@ ClearResult ClearClipboardIfSequence(HWND owner, DWORD expected) {
     return ClearResult::kBusy;
   }
   ClearResult result = ClearResult::kNotOurs;
-  if (expected != 0 && GetClipboardSequenceNumber() == expected &&
-      GetClipboardOwner() == owner) {
+  // 0: the copy couldn't record its number (a busy reopen); ownership alone
+  // decides then, as any other app's copy changes the owner.
+  if (GetClipboardOwner() == owner &&
+      (expected == 0 || GetClipboardSequenceNumber() == expected)) {
     result = EmptyClipboard() != 0 ? ClearResult::kCleared : ClearResult::kBusy;
   }
   CloseClipboard();

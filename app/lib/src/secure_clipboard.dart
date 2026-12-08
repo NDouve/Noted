@@ -219,9 +219,11 @@ class SecureClipboard extends ChangeNotifier {
 
   Future<void> _clear() async {
     try {
-      // Windows and macOS check the sequence inside the native clear and report
-      // whether they cleared; false means another app copied since, so nothing
-      // is erased. Android and iOS check just before (their own read), and Linux
+      // Windows and macOS check inside the native clear and report whether they
+      // cleared: Windows needs Noted to still own the clipboard and the
+      // sequence number to match (ownership alone if none was recorded, 0);
+      // macOS needs the change count to match. False means another app copied
+      // since, so nothing is erased. Android and iOS check just before (their own read), and Linux
       // and the web never copy, so on those the check and the clear are not one
       // step: a copy landing in that gap can still be erased (known limit).
       // The native false ("not ours") is not retried either: an app that
