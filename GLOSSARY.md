@@ -28,10 +28,10 @@ One entry per project term, with the decisions that define it. Use these terms i
 - **Page AI access:** each page and binder is Open, Privileged or Guarded (the default). Pages inherit and can only tighten. (0109)
 - **AI code:** a per-box or per-page secret given to one chat: a Writer or Reader code, stored as a hash only, with approval, an activity log and an optional expiry. (0108, 0109, 0117)
 - **Writer permission:** what a Writer code may do in its AI box: append only, or full replace. (0117)
-- **Organize permission:** what a binder's steward box lets its steward do in that binder: create, move and edit pages and boxes, create AI boxes and ask for their Writer codes. *Being built.* (0239, 0241)
+- **Organize permission:** what a binder's steward box lets its steward do in that binder: create, move and edit pages and boxes, create AI boxes and ask for their Writer codes. *Being built.* (0239, 0241) Not to be confused with Organize, the highest steward level in one box (see Steward level).
 - **AI link:** the local connection between the MCP server and the running app; `ai-link/3` checks the app with a challenge-response before any code is sent. (0110, 0225)
 - **Steward:** an AI the user runs from outside Noted that organizes one binder: creates, moves and edits pages and boxes within the Organize permission its steward box grants, including while Noted is closed. One per binder; personal to each user. *Being built.* (0239, 0241)
-- **Steward level:** what a steward may do in one box: Read, Write or Organize; never delete. Stored per Organize code in the box's settings; confirmed per machine when loosened elsewhere. (0244)
+- **Steward level:** what a steward may do in one box: Read, Write or Organize; never delete. Stored per Organize code in the box's settings; confirmed per machine when loosened elsewhere. (0244) Levels apply to note, flow and AI boxes only (0249, 0250).
 - **Inbox:** a binder's one inbox of tagged entries (type, commitment level, who made it, reason, source) that its steward files. *Being built.* (0239)
 
 ## Encryption

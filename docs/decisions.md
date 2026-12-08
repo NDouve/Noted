@@ -103,7 +103,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0010 — Copying from encrypted boxes
 - **Date:** 2026-10-24
-- **Status:** Active
+- **Status:** Active; refined by 0250.
 - **Decision:**
   - Every copy from an encrypted box is a secure copy with a visible countdown and a configurable timed clear.
   - The copy is excluded from clipboard history and cloud clipboard sync, using platform-specific mechanisms on Windows, macOS, KDE, Android and iOS.
@@ -2347,7 +2347,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0166 — Box types a page disallows are never decoded in merges, edits or undo
 - **Date:** 2026-11-14
-- **Status:** Active (decided by the build team, run 2026-11-14-02); amends 0111 and 0121; Delete of a disallowed box added in run 2026-11-15-01; amended by 0173 (its menu) and 0174 (its panel line); MCP merge requests: 0213; attachment conversion amended by 0222
+- **Status:** Active (decided by the build team, run 2026-11-14-02); amends 0111 and 0121; Delete of a disallowed box added in run 2026-11-15-01; amended by 0173 (its menu) and 0174 (its panel line); MCP merge requests: 0213; attachment conversion amended by 0222; refined by 0250.
 - **Decision:**
   - A box type disallowed on the page, as this device knows it or in the header of any version a merge reads, is merged as a switched-off module's box (0035): it is never decoded. When both sides changed the box, this device's version is kept and the other is recorded in its conflicts. This holds for sync merges, conflict copies, recovery replay and its preview, and AI merge requests.
   - The canvas never decodes such a box: it shows its saved read-only display, and edits, the pen and the eraser leave it unchanged.
@@ -3288,7 +3288,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0244 — What the steward can do in a box: Read, Write, Organize
 - **Date:** 2026-12-07
-- **Status:** Active (the maintainer, 2026-12-07; storage and rules ruled by the PM chat). Replaces the per-box auto-commit of 0239's design.
+- **Status:** Active (the maintainer, 2026-12-07; storage and rules ruled by the PM chat). Replaces the per-box auto-commit of 0239's design; refined by 0250.
 - **Decision:** Every box has a setting per Organize code, "Steward: Read / Write / Organize", stored in the box's settings as `steward.access` (`{"<code id>": "read"|"write"|"organize"}`). Boxes a steward creates are Organize for it; every other box is Read. Read only reads. Write adds and changes content: a note box's append, and replace only while its text is the steward's last write; a flow box's adds and item field changes. Organize also reorders and restructures inside the box (a flow's parent, lane, order and position; its links, statuses and lanes) and moves or resizes the box. No level deletes; deletes stay delete requests in the inbox. An existing auto-commit entry reads as Write. Merges take one side's change, and the more restrictive level when both changed it. A level loosened on another computer is confirmed on each machine before it is used (asked while Noted runs, `pending_approval` while it is closed).
 - **Rationale:** One setting the user understands replaces two mechanisms (auto-commit and an edit-check hash); with compare-and-set on every change to an existing item, the level alone decides.
 - **Alternatives considered:** keeping auto-commit and the ownership hash; a level per binder instead of per box.
@@ -3308,7 +3308,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0246 — Steward levels: how they merge, and when ownership counts
 - **Date:** 2026-12-07
-- **Status:** Active (the build team: the PM, run 2026-12-07-01, from the run's reviews). Refines 0244.
+- **Status:** Active (the build team: the PM, run 2026-12-07-01, from the run's reviews). Refines 0244; refined by 0250.
 - **Decision:**
   - A level merges by its effective value per code: the stored `steward.access` entry, else Organize for the box's owner, else Write for a legacy auto-commit entry, else Read. One side's change wins; when both changed it, the lower level, written explicitly when the merged owner would otherwise imply more.
   - A level value this build doesn't know (from a newer build) reads as Read. It is kept only where unchanged or where both sides agree; when both changed it, it is dropped and the lower known level wins. Other unknown settings keys merge in sorted key order, and a key present on one side only is kept.
@@ -3317,11 +3317,11 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - The binder inbox's size cap counts open entries only, so filing or dismissing entries frees room.
 - **Rationale:** each closes a path the run's reviews found by which a grant could widen, a lowered level could come back, or user text could be replaced; the inbox rule makes the "file or dismiss entries" advice true.
 - **Alternatives considered:** merging stored entries and legacy auto-commit separately (loses a lowering); keeping an unknown value on a both-changed merge (could widen a grant); trusting ownership after an explicit level (skips the confirmation 0244 requires).
-- **Open (the maintainer):** drawing, image and file boxes have no settings field, so they can't be given Organize and the steward can't move them (a format change to grant it).
+- **Open (the maintainer):** resolved by 0250: steward levels apply to note, flow and AI boxes only; drawing, image and file boxes take none, and the steward can't move them.
 
 ## 0247 — Secure copy and locking, as built
 - **Date:** 2026-12-07
-- **Status:** Active (the build team: the PM, run 2026-12-07-01, from the run's reviews). Refines 0009 and 0010.
+- **Status:** Active (the build team: the PM, run 2026-12-07-01, from the run's reviews). Refines 0009 and 0010; refined by 0250.
 - **Decision:**
   - Cut in an encrypted box deletes the selection only after the secure copy reports success; where secure copy is off (Linux, web) or fails, the text stays.
   - The box's own Lock clears the secure copy; the auto-lock timer runs while any passphrase key is held, whether or not a box is on screen.
@@ -3354,6 +3354,27 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Steward levels on AI boxes.** The box's "Steward:" levels are offered on an AI box only to the steward that made it, with Read and Organize; Write is never offered or honoured on an AI box, and another code is held at Read. A level the user sets is stored and confirmed on that machine; another machine confirms it before `move_box` or `request_writer_code` acts on it (0244).
 - **Rationale:** committing settings on the open page before its save made two failure classes: a slow save retiring a Writer without delivering its replacement, and a rollback bringing back a Writer a later issue had retired. Publishing first removes both. The level menu lets the user take moving and code requests back from a steward.
 - **Alternatives considered:** keeping the commit-then-save shape with a deadline and a guarded rollback (patches symptoms); issuing codes by hand from each box; letting Organize fall back to the owner's implied level (would count as confirmed on another machine, contrary to 0244).
+
+## 0250 — Locks, drafts, copies, the clipboard, a page opened mid-replace, scope discovery: as built
+- **Date:** 2026-12-08
+- **Status:** Active (the build team: the PM, run 2026-12-08-01, from the run's reviews and the PM chat's answers of 2026-12-07 and 2026-12-08). Refines 0010, 0166, 0244, 0246 and 0247.
+- **Decision:**
+  - **Locking closes every question from an unlocked box.** "Open this file?" and "Open this link?" close on lock, and a launch already past the question is dropped. The table menu inside the box closes too. Because a link's click can't be tied to one box, any encrypted box locking closes a pending question, including one from a plain note. A source test lists every dialog, route and menu reachable from an encrypted box, and fails when a new one isn't wired to the lock.
+  - **Open drafts commit before a page closes.** Before a page is captured for saving and closed (switching page, a new page, closing, quitting), each box's inline editor that holds an unsubmitted draft commits it: the flow box's timeline cell, flowchart title and roadmap step. An encrypted box registers none (invariant 3). One editor's failure loses only its own draft. Box API 0.21.
+  - **Copies drop owner and steward levels.** A template, and Place both in a conflict, strip the owner, levels and codes from a note, AI or flow box at data version 1 even when its type is disallowed or its data doesn't decode. They edit only the box's top-level `settings` member and keep every other byte. A box of any other type or data version is copied byte for byte (invariant 2). There is no box copy and paste. An imported `.noted-flow.json` already carries no owner or levels (0245).
+  - **The secure clipboard is cleared only while it still holds Noted's copy.**
+    - **Windows:** under the clipboard lock, the clear checks that Noted's window still owns the clipboard and that its sequence number is still the one recorded after the copy closed the clipboard. When no number could be recorded, ownership alone decides.
+    - **macOS:** the change count is compared, then the pasteboard is cleared.
+  - **A page opened while its file is briefly absent waits.** Another writer may be replacing the file. The open retries for about 1.5 s, and up to 5 s while a set-aside of the file stands. The open only reads, and the waits never hold the save queue. A newer open, moving the page to another place, removing its binder or folder, or quitting ends the wait. Deleting, renaming or moving the page within its tree while it waits is refused: "That page is still opening. Try again in a moment." A refused action never ends the wait. If the file doesn't come back, the user sees "The page file isn't there. It may have been moved or deleted elsewhere." (or "That binder is not available." / "That folder is not available."), never the raw error, and another page opens.
+  - **Encryption scope discovery honours box types allowed.** Choosing a scope's passphrase parameters never uses an encrypted box on a page that disallows encrypted boxes: its own choice, inherited, the binder's, or its own file header. That includes references collected earlier in the session.
+  - **Steward levels apply to note, flow and AI boxes only** (0244, 0249). Drawing, image and file boxes take no level, and the steward can't move them. This resolves 0246's open item without a format change.
+- **Rationale:** each closes a path the reviews found: decrypted names outliving a lock, typed text lost on a keyboard page switch, a copy granting a steward Organize, Noted erasing another app's clipboard, a raw error on a page mid-sync, and a disallowed box's data steering another box's passphrase.
+- **Alternatives considered:** passing a lock signal per link click (no per-click box context); committing drafts on focus loss only (a keyboard switch moves no focus); stripping settings from every unsupported type (breaks invariant 2); clearing the clipboard by sequence number alone (Windows raises it when it closes the clipboard); treating a missing file as deleted at once; levels for drawing, image and file boxes (a format change).
+- **Known limits:**
+  - **Clipboard:** on macOS the check and the clear are two steps. On Android and iOS ownership is checked in a call before the clear. An app that writes the same text back after every change, or that writes without emptying the clipboard while no sequence number was recorded, leaves Noted's copy in place. Linux and web have no secure copy.
+  - **Mid-replace open:** a file that stays away longer than 5 s fails to open.
+  - **Scope discovery:** a page left out by box types allowed adds no note to the passphrase dialog.
+  - **Open file:** the "Open file" command's own checks, before the page opens, keep their messages.
 
 
 ---
