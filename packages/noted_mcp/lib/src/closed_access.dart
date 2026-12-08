@@ -1755,6 +1755,7 @@ final class ClosedAccess {
             json == null ? null : settingsOfData(json),
             c.code.id,
             confirmedHere: c.approval.confirmedLevel(page.id, boxId),
+            typeId: moved.typeId,
           );
           if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
           if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
@@ -2003,9 +2004,9 @@ final class ClosedAccess {
             final s = json == null ? null : BoxSettings.read(settingsOfData(json));
             if (s == null || (isAi && s.ownerCode != c.code.id)) continue;
             final type = n.typeId == flowTypeId ? 'flow' : (isAi ? 'ai' : 'note');
-            final level = s.stewardLevel(c.code.id);
+            final level = stewardLevelFor(n.typeId, settingsOfData(json!), c.code.id);
             if (level == StewardLevel.read) continue;
-            final confirmed = stewardLevelsFor(settingsOfData(json!),c.code.id, c.approval.confirmedLevel(p.id, n.id)).confirmed;
+            final confirmed = stewardLevelsFor(settingsOfData(json), c.code.id, c.approval.confirmedLevel(p.id, n.id), typeId: n.typeId).confirmed;
             own.add({
               'page': p.id,
               'box': n.id,

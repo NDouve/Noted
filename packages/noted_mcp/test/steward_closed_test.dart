@@ -777,6 +777,71 @@ void main() {
       expect([for (final b in info['boxes']! as List) (b as Map)['box']], isNot(contains('theirs')));
     });
 
+    // Part C (run 2026-12-07-03): Read, a stored write and a box another code
+    // owns, on the closed path.
+    group('steward level on an AI box (part C)', () {
+      // An AI box on the binder's Open page with [settings] as stored.
+      void put(String id, Map<String, Object?> settings) {
+        final file = File(pagePath(Ids.binderPriv));
+        final data = {...stewardNewAiData(_id), boxSettingsKey: settings};
+        file.writeAsStringSync(writePage(readPage(file.readAsStringSync()).insertNode(box(id, aiBoxTypeId, data, const Bounds(40, 800, 300, 100)))));
+      }
+
+      Map<String, Object?> owned(Map<String, Object?> access) => {
+        'v': boxSettingsVersion,
+        'owner': {'kind': 'steward', 'code': _id},
+        'steward': {'access': access},
+      };
+
+      Future<List<Object?>> listed() async => [for (final b in json(await call('steward_info'))['boxes']! as List) (b as Map)['box']];
+
+      test('a stored read on an owned box: move_box is not_permitted and it is not listed', () async {
+        install();
+        approve();
+        put('mineAi', owned({_id: 'read'}));
+        final out = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'x': 5, 'y': 6});
+        expect(out.isError, isTrue);
+        expect(out.text, contains('needs Organize'));
+        expect(await listed(), isNot(contains('mineAi')));
+      });
+
+      test('a stored write on an owned box reads as Read: not listed, move_box not_permitted, edit_box not_writable', () async {
+        install();
+        approve(levels: [(Ids.binderPriv, 'mineAi', 'write')]);
+        put('mineAi', owned({_id: 'write'}));
+        expect(await listed(), isNot(contains('mineAi')));
+        final move = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'x': 5, 'y': 6});
+        expect(move.text, contains('needs Organize; this box gives this steward Read'));
+        final edit = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'content': 'x', 'mode': 'append'});
+        expect(edit.text, linkErrorOutput(AiLinkError(AiLinkCode.notWritable)).text);
+      });
+
+      test('a stored organize on an AI box another code owns reads as Read, even when confirmed here', () async {
+        install();
+        approve(levels: [(Ids.binderPriv, 'theirs', 'organize')]);
+        put('theirs', {
+          'v': boxSettingsVersion,
+          'owner': {'kind': 'steward', 'code': _other},
+          'steward': {
+            'access': {_id: 'organize'},
+          },
+        });
+        final out = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'theirs', 'x': 5, 'y': 6});
+        expect(out.isError, isTrue);
+        expect(out.text, contains('needs Organize; this box gives this steward Read'));
+        expect(await listed(), isNot(contains('theirs')));
+      });
+
+      test('an owned box with the access entry gone is Organize again and moves', () async {
+        install();
+        approve();
+        put('mineAi', owned({}));
+        final out = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'x': 5, 'y': 6});
+        expect(out.isError, isFalse, reason: out.text);
+        expect(await listed(), contains('mineAi'));
+      });
+    });
+
     test('request_writer_code with Noted closed: "needs Noted running", nothing read, logged or written', () async {
       install();
       approve();
