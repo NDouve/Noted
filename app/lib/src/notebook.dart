@@ -22906,9 +22906,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   static const Duration _openAbsentCap = Duration(seconds: 5);
 
   // Throws [_OpenSuperseded] unless the open that took [token] still owns the
-  // screen: no newer open, delete, move or exit since, and the notebook alive.
+  // screen: no newer open, delete, move or exit (prepareToExit takes a token) since, and the notebook alive.
   void _checkOpen(int token) {
-    if (token != _openToken || _disposed || _exiting) throw const _OpenSuperseded();
+    if (token != _openToken || _disposed) throw const _OpenSuperseded();
   }
 
   // The open's token, and the page it reads (for the explicit actions that end
@@ -22963,7 +22963,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   Future<({String? text, _FileUnreadable? readError, NotedPage? page})> _readForOpenInner(PageStore st, String id, String? path) async {
     try {
-      final text = path == null ? await st.readText(id) : await _readTextAt(path);
+      // The store reads its own page (a store may be wrapped); the original path
+      // only when the store was pointed elsewhere meanwhile.
+      final text = path == null || st.pathFor(id) == path ? await st.readText(id) : await _readTextAt(path);
       NotedPage? page;
       try {
         page = readPage(text);
