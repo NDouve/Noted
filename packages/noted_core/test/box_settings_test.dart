@@ -56,6 +56,19 @@ class _SettingsCodec extends BoxCodec<Map<String, Object?>> {
 
 const _codec = _SettingsCodec();
 
+// A note codec that rejects data carrying a `bad` key.
+class _NoteCodecRejectingBad extends _SettingsCodec {
+  const _NoteCodecRejectingBad();
+
+  @override
+  String get typeId => 'noted.note';
+  @override
+  Map<String, Object?> decode(Object? json, int storedVersion) {
+    if ((json! as Map).containsKey('bad')) throw const FormatException('bad');
+    return super.decode(json, storedVersion);
+  }
+}
+
 CodecRegistry _registry() => CodecRegistry()..register(_codec);
 
 Map<String, Object?> _code(String id, {String box = 'b1', String page = 'p', AiCodeRole role = AiCodeRole.writer}) =>
@@ -278,13 +291,47 @@ void main() {
       final page = placeBoth(_page([conflicted]), 'b1', codec: _codec);
       final copy = page.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != 'b1');
       expect(_access(_settingsOf(copy)).codes, isEmpty);
-      // Without the codec the copy keeps the entry, but it is inert there.
+      // Without the codec (a disallowed type) the AI box's copy loses them too.
       final raw = placeBoth(_page([conflicted]), 'b1');
       final rawCopy = raw.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != 'b1');
-      final hits = findDocCode(raw, _a, _settingsOf);
-      expect(hits.firstWhere((h) => h.box.id == rawCopy.id).bound, isFalse);
-      expect(hits.firstWhere((h) => h.box.id == 'b1').bound, isTrue);
-      expect(hits.firstWhere((h) => h.box.id == rawCopy.id).toAiCode(null).extra[aiCodeCopiedKey], isTrue);
+      expect(_access(_settingsOf(rawCopy)).codes, isEmpty);
+      expect(findDocCode(raw, _a, _settingsOf).single.box.id, 'b1');
+      // A box of a type the core doesn't own keeps its data; its entry is inert.
+      BoxRecord vendor(String text, {String rev = 'r'}) => BoxRecord.create(
+        id: 'v1',
+        typeId: 'vendor.chart',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 100, 50),
+        data: RawJson.encode({'text': text, 'settings': settings}),
+        snapshotText: text,
+        rev: rev,
+      );
+      final vc = vendor('m').withConflicts([BoxConflict.other(node: vendor('t', rev: 'r2').toRaw(), at: 1)]);
+      final vraw = placeBoth(_page([vc]), 'v1');
+      final vcopy = vraw.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != 'v1');
+      expect(vcopy.data!.text, vendor('t', rev: 'r2').data!.text);
+    });
+
+    test('with a codec that cannot decode the copy (note v1 data it rejects), the copy still loses owner and levels', () {
+      const codec = _NoteCodecRejectingBad();
+      const settings = '{"v":1,"owner":{"kind":"steward","code":"C1"},"steward":{"access":{"C1":"organize"}}}';
+      BoxRecord note(String data, {String rev = 'r'}) => BoxRecord.create(
+        id: 'n1',
+        typeId: 'noted.note',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 100, 50),
+        data: RawJson.trusted(data),
+        snapshotText: 's',
+        rev: rev,
+      );
+      const theirsData = '{"bad":true,"document":{"type":"page"},"settings":$settings}';
+      final mine = note('{"text":"m"}').withConflicts([BoxConflict.other(node: note(theirsData, rev: 'r2').toRaw(), at: 1)]);
+      final page = placeBoth(_page([mine]), 'n1', codec: codec);
+      final copy = page.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != 'n1');
+      final s = BoxSettings.read((jsonDecode(copy.data!.text) as Map)['settings'])!;
+      expect(s.ownerCode, isNull);
+      expect(s.stewardAccess, isEmpty);
+      expect(copy.data!.text, startsWith('{"bad":true,"document":{"type":"page"},"settings":{'));
     });
 
     test('a code on another page id is inert there', () {

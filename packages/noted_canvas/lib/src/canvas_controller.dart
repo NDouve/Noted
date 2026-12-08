@@ -409,6 +409,39 @@ class CanvasController extends ChangeNotifier {
     _set(_page.replaceNode(box.withFixedHeight(false)));
   }
 
+  final List<VoidCallback> _editorCommits = [];
+
+  /// Registers [commit] for [commitOpenEditors] (additive Box API member): a
+  /// module calls it while one of its inline editors holds a draft that isn't
+  /// in the page yet, and [removeEditorCommit] when the draft ends. [commit]
+  /// must put the draft in the page through the box's own commit, so it is
+  /// saved with the page. An encrypted box's editor never registers one: its
+  /// plaintext doesn't reach the page model (invariant 3), and its own commits
+  /// are sealed as they are made.
+  void addEditorCommit(VoidCallback commit) {
+    if (!_editorCommits.contains(commit)) _editorCommits.add(commit);
+  }
+
+  /// Ends the registration of [commit] (a no-op when it isn't registered).
+  void removeEditorCommit(VoidCallback commit) => _editorCommits.remove(commit);
+
+  /// Asks every open editor holding a draft to commit it. The notebook calls
+  /// it before it captures the page for saving and closes the page (a
+  /// keyboard page switch, a close, an exit), so a draft typed and not yet
+  /// submitted isn't lost with the view.
+  void commitOpenEditors() {
+    if (_disposed || _readOnly) return;
+    for (final c in List.of(_editorCommits)) {
+      // One module's throwing commit loses only its own draft; it never stops
+      // the others, nor the page switch or exit that asked.
+      try {
+        c();
+      } on Object catch (e) {
+        debugPrint('Editor commit failed: ${e.runtimeType}');
+      }
+    }
+  }
+
   /// Adds a box a tool built, with its content, on top. Recorded for undo.
   /// With [autofocus] the box is selected and its editor takes the keyboard
   /// focus, as a new note does.

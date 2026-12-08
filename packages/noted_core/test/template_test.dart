@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -298,6 +299,174 @@ void main() {
     expect(waiting.reason, stillDownloading);
     await expectLater(store.save(t), throwsA(isA<FileSystemException>()));
     expect(Directory('${dir.path}/templates').listSync().length, 1);
+  });
+
+  group('a copy of a box this build does not decode carries no grants', () {
+    // A flow-like box whose type is disallowed (or unknown): its data has odd
+    // spacing and a number form a decode would change, and settings with an
+    // owner, a steward level and a code.
+    const settings =
+        '{"v":1,"owner":{"kind":"steward","code":"CODE1"},'
+        '"steward":{"access":{"CODE1":"organize"},"text":"rules"},'
+        '"access":{"codes":[{"id":"CODE1"}],"revoked":["OLD"]}}';
+    String dataText({String tail = ''}) => '{ "items" : [ 1.0,  2e0 ] , "settings" : $settings $tail}';
+
+    NotedPage pageWith(String typeId, String data, {int version = 1}) => readPage(
+      '{"nodes":[{"id":"b1","type":"text","x":0,"y":0,"width":9,"height":9,"text":"snap",'
+      '"noted":{"type":"$typeId","v":$version,"rev":"r1","device":"D","at":5,"data":$data}}],'
+      '"noted":{"format":1,"pageId":"p1","parentId":null,"title":"T","order":0}}',
+    );
+
+    BoxRecord boxOf(NotedPage p) => p.node('b1')! as BoxRecord;
+
+    void expectInert(String typeId, Object? json) {
+      final s = BoxSettings.read((json! as Map)['settings']);
+      expect(s, isNotNull, reason: 'the tombstones stay');
+      expect(s!.ownerCode, isNull);
+      expect(s.stewardAccess, isEmpty);
+      expect(stewardLevelFor(typeId, s.json, 'CODE1'), StewardLevel.read, reason: 'enabling the type gives no Organize');
+      expect(s.access?.revoked, ['OLD']);
+      expect(jsonEncode(json), isNot(contains('CODE1')));
+    }
+
+    test('a disabled type: the settings lose owner and levels, the rest of the data is byte for byte', () {
+      final page = pageWith(flowTypeId, dataText());
+      final out = withoutCopiedSettings(page, CodecRegistry(), skipTypes: {flowTypeId});
+      final box = boxOf(out);
+      final text = box.data!.text;
+      expectInert(flowTypeId, jsonDecode(text));
+      expect(text, startsWith('{ "items" : [ 1.0,  2e0 ] , "settings" : {'));
+      expect(text, endsWith('} }'));
+      expect(box.snapshotText, 'snap');
+      expect(box.device, 'D');
+      expect(box.editedAt, 5);
+      expect(box.rev, isNot('r1'), reason: 'changed content has a new revision');
+      // Through a template and back into a new page.
+      final t = NotedTemplate.forPage(name: 'N', page: out);
+      final made = t.instantiatePage(order: 0);
+      expectInert(flowTypeId, jsonDecode((made.nodes.single as BoxRecord).data!.text));
+    });
+
+    test('an unknown type and a newer data version are byte for byte as they were (invariant 2)', () {
+      // A vendor box's own `settings` (a v:1 with an owner key, or a v:3) is
+      // its module's: never read, rewritten or dropped. So is a flow's at a
+      // data version this build doesn't know the layout of.
+      for (final (type, v, settings) in [
+        ('vendor.chart', 1, '{"v":1,"owner":{"kind":"steward","code":"CODE1"}}'),
+        ('vendor.chart', 1, '{"v":3,"owner":{"kind":"steward","code":"CODE1"}}'),
+        (flowTypeId, 2, '{"v":1,"owner":{"kind":"steward","code":"CODE1"}}'),
+        (flowTypeId, 99, '{"v":2}'),
+        ('noted.note', 2, '{"v":1,"steward":{"access":{"CODE1":"organize"}}}'),
+      ]) {
+        final data = '{ "items" : [ 1.0 ] , "settings" : $settings }';
+        for (final skip in [<String>{}, {type}]) {
+          final page = pageWith(type, data, version: v);
+          final out = withoutCopiedSettings(page, CodecRegistry(), skipTypes: skip);
+          expect(identical(out.node('b1'), page.node('b1')), isTrue, reason: '$type v$v');
+          expect(boxOf(out).data!.text, data);
+        }
+      }
+    });
+
+    test('note, AI and flow boxes at data version 1 lose owner and levels, whatever the path', () {
+      for (final type in ['noted.note', aiBoxTypeId, flowTypeId]) {
+        // Not decoded (no codec registered): the settings sit in the top level
+        // of the data, beside `document` for a note or AI box.
+        final data = type == flowTypeId ? dataText() : '{"document":{"type":"page"},"settings":$settings}';
+        final out = withoutCopiedSettings(pageWith(type, data), CodecRegistry());
+        expectInert(type, jsonDecode(boxOf(out).data!.text));
+        expect(boxOf(out).data!.text, startsWith(type == flowTypeId ? '{ "items"' : '{"document":{"type":"page"},"settings":{'));
+      }
+    });
+
+    test('settings that are not settings-shaped are a module\'s own and stay', () {
+      final data = '{"settings":"mine","a":1}';
+      final page = pageWith(flowTypeId, data);
+      final out = withoutCopiedSettings(page, CodecRegistry(), skipTypes: {flowTypeId});
+      expect(identical(out.node('b1'), page.node('b1')), isTrue);
+      expect(boxOf(out).data!.text, data);
+    });
+
+    test('a settings object of a version this build does not read is dropped, with its key and one comma', () {
+      for (final (data, want) in [
+        ('{"a":1,"settings":{"v":2,"owner":{"kind":"steward","code":"X"}},"b":2}', '{"a":1,"b":2}'),
+        ('{"a":1, "settings" : {"v":2} }', '{"a":1 }'),
+        ('{ "settings":{"v":2} , "b":2}', '{ "b":2}'),
+        ('{"settings":{"v":2}}', '{}'),
+        ('{"s\\u0065ttings":{"v":2},"b":2}', '{"s\\u0065ttings":null,"b":2}'),
+      ]) {
+        final out = withoutCopiedSettings(pageWith(flowTypeId, data), CodecRegistry(), skipTypes: {flowTypeId});
+        expect(boxOf(out).data!.text, want, reason: data);
+        jsonDecode(boxOf(out).data!.text);
+      }
+    });
+
+    test('a settings key written more than once is made inert at every occurrence', () {
+      const owned = '{"v":1,"owner":{"kind":"steward","code":"CODE1"}}';
+      for (final data in [
+        '{"settings":$owned,"a":1,"settings":$owned}',
+        '{"settings":$owned,"settings":{"v":2}}',
+        '{"settings":{"v":2},"a":1,"settings":$owned}',
+        '{"settings":$owned , "settings":{"v":2} }',
+      ]) {
+        final out = withoutCopiedSettings(pageWith(flowTypeId, data), CodecRegistry(), skipTypes: {flowTypeId});
+        final text = boxOf(out).data!.text;
+        expect(text, isNot(contains('CODE1')), reason: data);
+        // jsonDecode reads the last occurrence.
+        final last = (jsonDecode(text) as Map)['settings'];
+        expect(last == null || (last as Map)['owner'] == null, isTrue, reason: data);
+        expect(text, isNot(contains('"v":2')), reason: data);
+      }
+    });
+
+    test('adjacent dropped settings members leave the other members byte for byte and valid JSON', () {
+      const doc = '"document":{"type":"page"}';
+      for (final data in [
+        '{"settings":{"v":2},"settings":{"v":2}}',
+        '{$doc,"settings":{"v":2},"settings":{"v":2}}',
+        '{"settings":{"v":2} , "settings":{"v":3}}',
+        '{"a":1,"settings":{"v":2},"settings":{"v":2},"settings":{"v":4},"b":2}',
+        '{$doc,"settings":{"v":2} , "settings":{"v":3},"b":[1, 2] }',
+        '{"settings":{"v":2},"a":1,"settings":{"v":2},"settings":{"v":2}}',
+      ]) {
+        final out = withoutCopiedSettings(pageWith(flowTypeId, data), CodecRegistry(), skipTypes: {flowTypeId});
+        final text = boxOf(out).data!.text;
+        final decoded = jsonDecode(text) as Map;
+        expect(decoded.containsKey('settings'), isFalse, reason: data);
+        final others = (jsonDecode(data) as Map)..remove('settings');
+        expect(decoded, others, reason: data);
+        // The text of every other member is as it was.
+        for (final m in [doc, '"a":1', '"b":2', '"b":[1, 2]']) {
+          if (data.contains(m)) expect(text, contains(m), reason: data);
+        }
+      }
+    });
+
+    test('kept-and-rewritten and dropped duplicates mixed: one pass, valid JSON, the rest byte for byte', () {
+      const data =
+          '{"settings":{"v":1,"owner":{"kind":"steward","code":"C1"}},"a" : 1,'
+          '"settings":{"v":2},"settings":{"v":1,"steward":{"text":"t"}},"settings":{"v":2}}';
+      final out = withoutCopiedSettings(pageWith(flowTypeId, data), CodecRegistry(), skipTypes: {flowTypeId});
+      expect(boxOf(out).data!.text, '{"settings":{"v":1},"a" : 1,"settings":{"v":1}}');
+    });
+
+    test('a settings number that reads as infinity cannot be written back: the member is dropped', () {
+      for (final (data, want) in [
+        ('{"a":1,"settings":{"v":1,"owner":1,"x":1e400}}', '{"a":1}'),
+        ('{"settings":{"v":1,"x":1e400},"b":2}', '{"b":2}'),
+      ]) {
+        final out = withoutCopiedSettings(pageWith(flowTypeId, data), CodecRegistry(), skipTypes: {flowTypeId});
+        expect(boxOf(out).data!.text, want, reason: data);
+      }
+    });
+
+    test('data that is not an object, or has no settings, is not touched', () {
+      for (final data in ['[1,2]', '"x"', '{"a":1}', '{"a":1,"settings":null}']) {
+        final page = pageWith(flowTypeId, data);
+        final out = withoutCopiedSettings(page, CodecRegistry(), skipTypes: {flowTypeId});
+        expect(identical(out.node('b1'), page.node('b1')), isTrue, reason: data);
+      }
+    });
   });
 }
 

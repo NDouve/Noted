@@ -8,8 +8,13 @@ version.
 
 Versions are listed newest first.
 
-## 0.21
-Host-only (not the Box API), run 2026-12-08-01, lane A: `EncryptedBoxAccess.pageAllowsEncrypted(pageId)` in the encrypted box package (the app implements it with the notebook's effective box types allowed, 0111 and 0166); `ScopeReferences` keeps the page of each reference and filters through it when read. No module-facing change, no version bump here.
+## 0.21 — 2026-12-08
+- `CanvasController.addEditorCommit`, `removeEditorCommit` and `commitOpenEditors` (run 2026-12-08-01, lane B, task 2). A module registers a commit while one of its inline editors holds a draft that isn't in the page yet, and removes it when the draft ends; the host calls `commitOpenEditors` before it captures a page for saving and closes it (page switch, new page, close, exit), so a draft typed and not submitted isn't lost. An encrypted box's editor never registers one (invariant 3). The flow box registers its timeline, flowchart and roadmap editors.
+- Additive: they are members of the host's controller class, with no default for a module to implement, and a module that doesn't call them is unaffected. A module that calls a new host member needs a host that has it, so the minor version is bumped (as for 0.7 `insertFiles`, 0.9 `viewCentre` and 0.16 `invocation`): under 0.x `canHost` matches the exact version, so every 0.20 module must be rebuilt for 0.21. `BoxCodec` is unchanged. Decided by the PM under delegated authority.
+
+Host-only (not the Box API), run 2026-12-08-01, lane B, task 3 (run-diff-7 R-2): in noted_core `box_settings.dart` `rawBoxDataForCopy` and `rawBoxForCopy` (a note, AI or flow box at data version 1 that isn't decoded: its top-level `settings` member, edited at every occurrence, is made what `boxSettingsForCopy` keeps, every other byte of its data unchanged; any other type or data version stays byte for byte); `withoutCopiedSettings` and `placeBoth` without a codec use them for a disallowed type or unreadable data, which they used to keep as they were. No module-facing change.
+
+Host-only (not the Box API), run 2026-12-08-01, lane A: `EncryptedBoxAccess.pageAllowsEncrypted(pageId)` in the encrypted box package (the app implements it with the notebook's effective box types allowed, 0111 and 0166); `ScopeReferences` keeps the page of each reference and filters through it when read. No module-facing change.
 
 ## 0.20 — 2026-12-07
 - `ExportFormat.csv` (`csv`, "Spreadsheet (.csv)") and `ExportFormat.json` (`json`, "JSON (.json)") in noted_canvas: two more ids a module may list. A module may list an `ExportFormat` with one of these ids and its own extension (the flow box lists `json` with `noted-flow.json`); the host names the file with the listed format's extension.
