@@ -115,9 +115,10 @@ void main() {
     final navigator = t.state<NavigatorState>(find.byType(Navigator));
     unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => const Text('above'))));
     await t.pumpAndSettle();
+    expect(find.byType(NotedMenuItem<Object>, skipOffstage: false), findsWidgets);
     lock.fire();
     await t.pumpAndSettle();
     expect(find.text('above'), findsOneWidget);
-    expect(find.byType(NotedMenuItem<Object>), findsNothing);
+    expect(find.byType(NotedMenuItem<Object>, skipOffstage: false), findsNothing);
   });
 }
