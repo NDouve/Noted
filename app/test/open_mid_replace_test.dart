@@ -310,6 +310,7 @@ void main() {
     await openX;
     expect(nb.currentId, isNot(x));
     expect(nb.pageTitleOf(x), isNull, reason: 'no page left registered in the removed folder');
+    expect(nb.current, isNotNull, reason: 'another page is shown, not the spinner');
   });
 
   test('a duplicate adopted inside the gap: the original is never installed bound to it', () async {
@@ -369,5 +370,65 @@ void main() {
     File(moved).renameSync(target);
     await openA;
     expect(nb.currentId, a, reason: 'the refused move did not end the wait');
+  });
+
+  // Starts the open of A with its file set aside; returns once it waits.
+  Future<(Future<void>, String)> waiting() async {
+    final moved = aside(asideSuffix);
+    File(target).renameSync(moved);
+    final fired = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+    };
+    final openA = nb.open(a);
+    await fired.future.timeout(const Duration(seconds: 5));
+    return (openA, moved);
+  }
+
+  test('a move that would make a cycle is refused: the wait goes on', () async {
+    final (openA, moved) = await waiting();
+    expect(await nb.move(a, parentId: a), isFalse);
+    expect(await nb.moveRelative(a, a, after: true), isFalse);
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, a);
+  });
+
+  test('removing a folder that is not listed is refused: the wait goes on', () async {
+    final (openA, moved) = await waiting();
+    await nb.removeStandaloneFolder('${root.path}/not-a-folder');
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, a);
+  });
+
+  test('a rescan in the gap points a copy-named file back: no false "changed"', () async {
+    await nb.flush();
+    nb.dispose();
+    final named = '${pages.path}/copy-named.canvas';
+    File(target).renameSync(named);
+    nb = Notebook(
+      PageStore(pages),
+      buildModules(),
+      saveDelay: Duration.zero,
+      bindersFile: File('${root.path}/app/binders3.json'),
+      recoveryDirectory: Directory('${root.path}/rec3'),
+    );
+    await nb.load();
+    await nb.open(await nb.createPage());
+    final moved = '$named.1-aa-bb$asideSuffix';
+    File(named).renameSync(moved);
+    final fired = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+    };
+    final openA = nb.open(a);
+    await fired.future.timeout(const Duration(seconds: 5));
+    await nb.checkFileInChainForTest(named);
+    await nb.checkFolders();
+    File(moved).renameSync(named);
+    await openA;
+    expect(nb.currentId, a);
+    expect(nb.current!.readOnly, isFalse);
   });
 }

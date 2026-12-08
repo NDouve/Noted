@@ -102,4 +102,23 @@ void main() {
       );
     },
   );
+
+  test('the file is replaced after the replay: the second read waits for it too', () async {
+    final (nb, id, _) = await kept();
+    final file = w.pageFile(id);
+    final moved = File('${file.path}.1-aa-bb.aside');
+    var renamed = false;
+    nb.syncHook = (point, path) async {
+      if (point == 'open-replayed' && !renamed) {
+        renamed = true;
+        file.renameSync(moved.path);
+      } else if (point == 'open-absent-retry' && moved.existsSync()) {
+        moved.renameSync(file.path);
+      }
+    };
+    await nb.open(id);
+    expect(renamed, isTrue);
+    expect(nb.currentId, id);
+    expect(nb.trouble.kind, isNot(TroubleKind.preview), reason: 'the page opened from the file that came back');
+  });
 }
