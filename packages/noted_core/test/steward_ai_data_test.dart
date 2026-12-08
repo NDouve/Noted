@@ -80,7 +80,7 @@ void main() {
       expect(stewardMoveRefusal(settings('organize', owner: other), _code, confirmedHere: StewardLevel.organize), isNull);
     });
 
-    test('a merge where one side removed the owner\'s entry (Organize) and the other kept read stores no entry', () {
+    test('a merge where one side removed the owner\'s entry and the other kept read keeps an organize entry (0246)', () {
       Map<String, Object?> owned(Map<String, String> access) => {
         'v': boxSettingsVersion,
         'owner': {'kind': 'steward', 'code': _code},
@@ -92,11 +92,9 @@ void main() {
       final other = owned({_code: 'read', '00000000000000b2': 'write'});
       for (final merged in [mergeBoxSettings(base, removed, other), mergeBoxSettings(base, other, removed)]) {
         final s = BoxSettings.read(merged.value)!;
-        expect(s.stewardAccess.containsKey(_code), isFalse, reason: 'implied Organize, not a stored organize');
+        expect(s.stewardAccess[_code], StewardLevel.organize, reason: 'a side stored an entry, so the merged Organize is stored (the same rule as note and flow boxes)');
         expect(s.stewardLevel(_code), StewardLevel.organize);
       }
-      final stored = BoxSettings.read(mergeBoxSettings(base, owned({_code: 'organize'}), other).value)!;
-      expect(stored.stewardAccess[_code], StewardLevel.organize, reason: 'a side that stored organize keeps it');
     });
 
     test('boxSettingsWithStewardLevel stores every level the user sets: Read and Organize on an owned box are entries (0244)', () {
