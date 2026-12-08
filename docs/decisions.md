@@ -3334,13 +3334,26 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0248 — The steward creates AI boxes and asks for their Writer codes
 - **Date:** 2026-12-07
-- **Status:** Active (the maintainer: scope and MCP boundary, 2026-12-07). Not built yet: the build (branch `run/t1-steward-ai`) was parked after its reviews; design `2026-12-07-02-steward-ai-boxes` revision 2, by the build team. Amends 0108, 0115 and 0110/0225 once built.
+- **Status:** Active (the maintainer: scope and MCP boundary, 2026-12-07). Built in run 2026-12-07-03 as 0249 describes. Amends 0108, 0115 and 0110/0225.
 - **Decision:**
   - A steward can create an empty AI box (`create_box` with `type: "ai"`) on a page it reaches, owned by it, under the reach, box-type and closed-write rules of note boxes (0239, 0241, 0244). It gets no write level in AI boxes: `noted.ai` stays out of the types a steward writes.
   - A steward can ask the running app for Writer codes for AI boxes it may organize (`request_writer_code`). Noted asks the user once per request. On Allow, the app issues each code through its normal path, approved, and returns it to the caller once. With Noted closed the request is refused.
   - Unchanged: the MCP server mints no codes and writes no `ai-access.json` (invariant 4); revoking is the user's; one Writer code per box; a code appears in no log, error, report or file.
 - **Rationale:** the build team writes project notes into AI boxes in the binder. The steward provisions those boxes, but it can't give the agents codes without the user.
 - **Alternatives considered:** the server issuing codes (breaks invariant 4); the user issuing each code by hand from each box (one dialog per box, every time a box is added).
+
+
+## 0249 — How a steward's Writer codes are issued, and the steward levels on AI boxes
+- **Date:** 2026-12-08
+- **Status:** Active (the build team: the PM, run 2026-12-07-03; design `2026-12-07-02-steward-ai-boxes` revision 3.3). Builds 0248.
+- **Decision:**
+  - **Published first.** Each box's new Writer settings (the code's entry, the tombstones of every live Writer of the box, the Writer permission and closed writes) are written straight to the page file by compare-and-swap, whether the page is open or not. Nothing is changed in memory before. An open page takes the published file in as an outside edit, three-way, keeping unsaved edits elsewhere and its header.
+  - **Delivery.** A request answers by a cutoff 45 s after it arrives. A box's code is returned if the last check before the publish said yes; a code whose publish then failed is a dud that never landed, and the old Writer stays live. A failed, contended or late publish retires nothing and answers `busy`.
+  - **Issuing mark.** While a box's issue is in flight, and until the screen has taken the published file in, the app refuses other settings changes to that box and AI code lookups for it (`busy`).
+  - **Tombstones refuse older-build codes** on reads as well as writes, with or without a code entry, in the app and with Noted closed.
+  - **Steward levels on AI boxes.** The box's "Steward:" levels are offered on an AI box only to the steward that made it, with Read and Organize; Write is never offered or honoured on an AI box, and another code is held at Read. A level the user sets is stored and confirmed on that machine; another machine confirms it before `move_box` or `request_writer_code` acts on it (0244).
+- **Rationale:** committing settings on the open page before its save made two failure classes: a slow save retiring a Writer without delivering its replacement, and a rollback bringing back a Writer a later issue had retired. Publishing first removes both. The level menu lets the user take moving and code requests back from a steward.
+- **Alternatives considered:** keeping the commit-then-save shape with a deadline and a guarded rollback (patches symptoms); issuing codes by hand from each box; letting Organize fall back to the owner's implied level (would count as confirmed on another machine, contrary to 0244).
 
 
 ---
