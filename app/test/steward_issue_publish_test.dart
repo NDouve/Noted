@@ -875,6 +875,65 @@ void main() {
       expect(next['code'], isA<String>(), reason: '$next');
       expect(asked, hasLength(1), reason: 'only the second request asked');
     });
+
+    test('the abandoned request drops a question queued behind another and closes the one on screen, with no Deny cooldown (R-2)', () async {
+      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final codeA = await connected();
+      final stewardBox = nb.current!.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardBoxTypeId).id;
+      final codeB = await nb.connectSteward(stewardBox, 'Other');
+      expect((await tool(codeB, 'steward_info')).ok, isTrue);
+      asked.clear();
+      final boxA = await makeAi(codeA);
+      final boxB = await makeAi(codeB);
+      await nb.flush();
+      final fileBefore = File('$binderPath/$p1.canvas').readAsBytesSync();
+      final hold = Completer<bool>();
+      decide = (_) => hold.future; // A's question stays on screen
+      final sw = Stopwatch()..start();
+      final a = ask(codeA, one(p1, boxA));
+      final b = ask(codeB, one(p1, boxB));
+      final entryA = codesOf(await a).single;
+      final entryB = codesOf(await b).single;
+      expect(sw.elapsed, lessThan(bound));
+      expect(entryA['refused'], 'busy', reason: '$entryA');
+      expect(entryB['refused'], 'busy', reason: '$entryB');
+      expect(asked, hasLength(1), reason: 'only A\'s question was ever shown; B\'s was dropped from the queue');
+      await asked.single.expired.timeout(const Duration(seconds: 2)); // the visible question was closed
+      hold.complete(true); // a late Allow on the closed question changes nothing
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(asked, hasLength(1), reason: 'B\'s question is not shown once the first one is gone');
+      await nb.flush();
+      expect(File('$binderPath/$p1.canvas').readAsBytesSync(), fileBefore, reason: 'nothing was issued');
+      // The next request of the same code is asked normally (no Deny cooldown, no stale slot).
+      decide = (_) async => true;
+      final next = codesOf(await ask(codeA, one(p1, boxA))).single;
+      expect(next['code'], isA<String>(), reason: '$next');
+      expect(asked, hasLength(2));
+    });
+
+    test('the page file turned Guarded during the question: refused, nothing published, the old Writer still works (R-1)', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
+      await nb.flush();
+      final file = File('$binderPath/$p2.canvas');
+      decide = (_) async {
+        final page = readPage(file.readAsStringSync());
+        file.writeAsStringSync(writePage(page.withMeta(page.meta.withAiAccess(AiAccess.guarded))));
+        return true;
+      };
+      final r = await ask(code, one(p2, box));
+      final refusal = r is AiLinkError ? r : null;
+      final entry = refusal == null ? codesOf(r).single : <String, Object?>{};
+      expect(refusal?.code ?? entry['refused'], 'no_box', reason: '$r');
+      expect(entry['message'] ?? refusal?.message, 'No such page, or this steward does not reach it.');
+      final onDisk = readPage(file.readAsStringSync());
+      final settings = BoxSettings.read(settingsOfData(((onDisk.node(box)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>()))!;
+      expect(settings.access?.codes ?? const [], isEmpty, reason: 'no new entry');
+      expect(settings.access?.revoked ?? const <String>[], isEmpty);
+      expect(await write(earlier, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the old Writer still works');
+    });
   });
 
   group('reads honor the tombstones (round-1 R-2, for reads)', () {

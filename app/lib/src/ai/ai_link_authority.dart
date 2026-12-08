@@ -461,7 +461,7 @@ class StewardHit {
   final StewardCode code;
 }
 
-enum _Answer { allowed, denied, none, noTime }
+enum _Answer { allowed, denied, none, noTime, cut }
 
 // A write's place in line for its box. The write is applied only when every
 // ticket ahead is done.
@@ -966,7 +966,9 @@ class AiLinkAuthority {
         target: stewardCode.target,
         stewardBinder: hit.binderTitle,
         writerCodes: rows,
+        cut: cut.future,
       );
+      if (answer == _Answer.cut) return; // abandoned: no cooldown, nothing decided
       if (answer == _Answer.denied || answer == _Answer.none) _denied[stewardCode.id] = DateTime.now().add(timings.denyCooldown);
       if (answer != _Answer.allowed) {
         decided = AiLinkResponse.error(AiLinkCode.notApproved, stewardCodesRefusedText);
@@ -1614,18 +1616,22 @@ class AiLinkAuthority {
     String? autoCommitName,
     StewardLevel autoCommitLevel = StewardLevel.write,
     List<AiWriterCodeRow>? writerCodes,
+    Future<void>? cut,
   }) async {
     final ask = approver;
     if (ask == null) return _Answer.none;
     final prev = _promptTail;
     final gate = Completer<void>();
     _promptTail = gate.future;
+    var isCut = false;
+    cut?.then((_) => isCut = true);
     try {
-      await prev.timeout(_remaining(deadline));
+      // The request is abandoned while it waits: the question is dropped, never shown.
+      await (cut == null ? prev : Future.any<void>([prev, cut.then<void>((_) => throw TimeoutException(null))])).timeout(_remaining(deadline));
     } on TimeoutException {
       // Never got its turn: the next one still waits for the one on screen.
       unawaited(prev.then((_) => gate.complete()));
-      return _Answer.none;
+      return isCut ? _Answer.cut : _Answer.none;
     }
     // Too little time left to be answered: no question is shown.
     if (perWrite && _remaining(deadline) < timings.minQuestion) {
@@ -1636,12 +1642,20 @@ class AiLinkAuthority {
     final left = _remaining(deadline);
     final reach = await _reach(target, left < timings.reachLookup ? left : timings.reachLookup);
     final time = _remaining(deadline) < timings.approval ? _remaining(deadline) : timings.approval;
+    if (isCut) {
+      gate.complete();
+      return _Answer.cut;
+    }
     if (time == Duration.zero) {
       gate.complete();
       return _Answer.none;
     }
     final expired = Completer<void>();
     final timer = Timer(time, () {
+      if (!expired.isCompleted) expired.complete();
+    });
+    // The request was abandoned while the question is on screen: close it.
+    cut?.then((_) {
       if (!expired.isCompleted) expired.complete();
     });
     try {
@@ -1666,6 +1680,7 @@ class AiLinkAuthority {
         ),
         expired.future.then((_) => null),
       ]);
+      if (isCut) return _Answer.cut;
       return answer == null ? _Answer.none : (answer ? _Answer.allowed : _Answer.denied);
     } on Object {
       return _Answer.none;

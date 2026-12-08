@@ -12735,6 +12735,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // (with [why]) when the box is no longer what the question was built from.
     NotedPage? changed(NotedPage p) {
       why = null;
+      // Reach on the page as its file holds it now (B3), as _stewardEdit does:
+      // its own header with the chain above it.
+      if (!stewardReaches(effectiveAiAccess([p.meta, ..._metaChain(p.id).skip(1)], binder: _aiBinderOf(p.id)).value)) {
+        why = AiLinkError(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
+        return null;
+      }
       final r = _writerCodeBox(p, ask, hit.code.id);
       if (r is AiLinkError) {
         why = r;
