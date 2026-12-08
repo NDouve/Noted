@@ -11918,6 +11918,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   bool Function()? mergeOpenFailsForTest;
 
   /// Test seam: [AiWriterCodePlan.confirmHere] throws this.
+  @visibleForTesting
   Object? confirmLevelFailsForTest;
 
   static const String _stewardBusyText = 'Noted is still saving or deleting that page. Try again in a moment.';
