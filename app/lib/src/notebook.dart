@@ -11904,6 +11904,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   Future<void> Function(String op)? stewardJobQueuedHook;
 
+  /// Test seam, null in production: awaited by every compare-and-swap publish
+  /// of a page file right before the verified old file is deleted, after the
+  /// new file landed (`replaceIfUnchanged`'s `beforeAsideDelete`). A test holds
+  /// it to stall the tail of a publish, or throws from it.
+  @visibleForTesting
+  Future<void> Function(String path)? asideDeleteHookForTest;
+
+  /// Test seam, null in production: when it returns true the merge of a
+  /// changed file into the open page fails, as for a merge that throws
+  /// ([_mergeOpen], which both [_absorbKnown] and the file check reach).
+  @visibleForTesting
+  bool Function()? mergeOpenFailsForTest;
+
   static const String _stewardBusyText = 'Noted is still saving or deleting that page. Try again in a moment.';
 
   // Whether an Organize code of [binderId] reaches page [id]: in that binder,
@@ -17009,18 +17022,28 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // nothing is written and null is returned). Gives up after [_maxWriteTries].
   static const String _heldNotSaved = 'This page was deleted, so the change was not saved.';
 
+  //
+  // [adoptMeta] false (an issued Writer code, which publishes the file and
+  // never takes the header from it): a page a session shows keeps its own
+  // header and its own entry in the index. [onLastCheck] hears every answer of
+  // the last check made right before the OS publish, and `false` when a try did
+  // not land (the caller's record of a yes is then cleared).
   Future<NotedPage?> _updateClosedPage(
     String loc,
     String id,
     NotedPage? Function(NotedPage page) change, {
     AiLinkCode? Function()? authorize,
-  }) => _track('change of page $id', _updateClosedPageNow(loc, id, change, authorize: authorize));
+    bool adoptMeta = true,
+    void Function(bool allowed)? onLastCheck,
+  }) => _track('change of page $id', _updateClosedPageNow(loc, id, change, authorize: authorize, adoptMeta: adoptMeta, onLastCheck: onLastCheck));
 
   Future<NotedPage?> _updateClosedPageNow(
     String loc,
     String id,
     NotedPage? Function(NotedPage page) change, {
     AiLinkCode? Function()? authorize,
+    bool adoptMeta = true,
+    void Function(bool allowed)? onLastCheck,
   }) async {
     final st = _storeOf(loc);
     for (var attempt = 0; attempt < _maxWriteTries; attempt++) {
@@ -17044,16 +17067,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // A steward's change (0239): its authority is asked again inside the
         // lock job and right before the replace (B2), and a delete hold that
         // began meanwhile writes nothing.
-        final w = await _writeIfUnchangedFull(loc, next, text, authorize: authorize, holdFor: id);
+        final w = await _writeIfUnchangedFull(loc, next, text, authorize: authorize, holdFor: id, adoptMeta: adoptMeta, onLastCheck: onLastCheck);
         if (w.denied != null) throw _StewardDenied(w.denied!);
         if (w.held) throw const NotebookException(_heldNotSaved);
-        if (!w.landed) continue;
+        if (!w.landed) {
+          onLastCheck?.call(false);
+          continue;
+        }
       }
       // The page may have been opened meanwhile, from the file as it was before
       // this write: its editor takes the change too, or its next autosave would
       // put the old header back.
       final c = _current;
-      if (c != null && c.page.id == id && c.page.meta != next.meta) c.applyExternalMeta(next.meta);
+      if (adoptMeta && c != null && c.page.id == id && c.page.meta != next.meta) c.applyExternalMeta(next.meta);
       return next;
     }
     throw const NotebookException(
@@ -17386,6 +17412,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String? atPath,
     String? holdFor,
     AiLinkCode? Function()? authorize,
+    bool adoptMeta = true,
+    void Function(bool allowed)? onLastCheck,
   }) async {
     assert(atPath == null || expectedText != null, 'a write at a path is over the text read there');
     _assertWritable(loc);
@@ -17420,15 +17448,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       // The last check, synchronous right before the publish: a delete holds the
       // page without the folder lock, so it can begin while the temp file is written.
+      // Every answer is reported to [onLastCheck] (it can run once per retry of
+      // the publish and once per write try): only the last one before the caller
+      // answers counts, and only a yes from the whole closure is a yes.
       final bool Function()? stillAllowed = holdFor == null && authorize == null
           ? null
           : () {
-              if (authorize != null && (denied = ask()) != null) return false;
-              return holdFor == null || !(_deleteHolds(holdFor) && !_heldPath(holdFor, path));
+              if (authorize != null && (denied = ask()) != null) {
+                onLastCheck?.call(false);
+                return false;
+              }
+              final ok = holdFor == null || !(_deleteHolds(holdFor) && !_heldPath(holdFor, path));
+              onLastCheck?.call(ok);
+              return ok;
             };
       final r = atPath != null
-          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed)
-          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed);
+          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, beforeAsideDelete: asideDeleteHookForTest)
+          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, beforeAsideDelete: asideDeleteHookForTest);
       if (r.replaced) {
         publishedAt = path;
         // A listener that subscribed after the check above: hashed inside the
@@ -17447,7 +17483,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _pathId[key] = page.id;
       _recordStamp(key, pubStamp);
       if (page.id != currentId) _setConflict(page.id, hasConflicts(page));
-      onPageContent?.call(loc, page);
+      // A page a session shows takes the published page in only through the
+      // caller's reconciliation (adoptMeta false): not its header, not its
+      // entry in the index.
+      if (adoptMeta || _current?.page.id != page.id) onPageContent?.call(loc, page);
     }
     // A file the aside's final check kept (a version a sync client wrote into
     // the set-aside copy) is a conflict copy of this page: merge it now, on every
@@ -20699,6 +20738,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   bool _mergeOpen(NotedPage theirs, String text, int time) {
     final c = _current!;
     if (theirs.id != c.page.id) return false;
+    if (mergeOpenFailsForTest?.call() ?? false) return false;
     assert(_base != null || _preview != null, 'an editable page has a base');
     final base = _base;
     final p = _preview;
