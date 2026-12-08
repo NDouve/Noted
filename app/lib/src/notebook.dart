@@ -12110,58 +12110,64 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
     _stewardJobs.add(writes);
     final failures = {for (final id in writes) id: _saveFailures[id] ?? 0};
+    var jobRan = false;
     try {
       await stewardJobQueuedHook?.call(op);
+      // A Writer code (revision 3.2): the box is marked before its job, and the
+      // page's pending save is flushed outside it (flush() waits on the chain).
+      if (writerCode != null) {
+        final early = await _beginIssuing(writerCode);
+        if (early != null) return early;
+      }
       final response = await _afterSaves(
         () async {
-          for (final id in writes) {
-            if (_isBusy(id) || _deleteHolds(id)) return AiLinkResponse.error(AiLinkCode.noBox, _stewardBusyText);
-          }
-          if (stewardPath != null) stewardStamp = fileStamp(stewardPath);
-          final again = await aiFindStewardCode(hit.code.id);
-          if (again == null || again.data.revoked.contains(hit.code.id) || again.box.isConflicted) {
-            return AiLinkResponse.error(AiLinkCode.badCode);
-          }
-          // The saved steward box may have changed while it was read.
-          if (stewardPath != null && _current?.page.id != hit.pageId && fileStamp(stewardPath) != stewardStamp) {
-            return AiLinkResponse.error(AiLinkCode.busy);
-          }
+          jobRan = true;
           try {
-            return await _stewardDo(op, args, again, inbox, authorize, writerCode: writerCode);
-          } on _StewardDenied catch (e) {
-            return AiLinkResponse.error(e.code);
-          } on NotebookException catch (e) {
-            return AiLinkResponse.error(AiLinkCode.saveFailed, e.message);
+            for (final id in writes) {
+              if (_isBusy(id) || _deleteHolds(id)) return AiLinkResponse.error(AiLinkCode.noBox, _stewardBusyText);
+            }
+            if (stewardPath != null) stewardStamp = fileStamp(stewardPath);
+            final again = await aiFindStewardCode(hit.code.id);
+            if (again == null || again.data.revoked.contains(hit.code.id) || again.box.isConflicted) {
+              return AiLinkResponse.error(AiLinkCode.badCode);
+            }
+            // The saved steward box may have changed while it was read.
+            if (stewardPath != null && _current?.page.id != hit.pageId && fileStamp(stewardPath) != stewardStamp) {
+              return AiLinkResponse.error(AiLinkCode.busy);
+            }
+            try {
+              return await _stewardDo(op, args, again, inbox, authorize, writerCode: writerCode);
+            } on _StewardDenied catch (e) {
+              return AiLinkResponse.error(e.code);
+            } on NotebookException catch (e) {
+              return AiLinkResponse.error(AiLinkCode.saveFailed, e.message);
+            }
+          } finally {
+            if (writerCode != null) _endIssuing(writerCode);
           }
         },
         what: 'steward $op',
         pages: writes,
       );
+      // An issued Writer code is published, not committed through the open
+      // page's controller: the publish is the save, so there is no flush and no
+      // save-failure check after it.
+      if (writerCode != null) return response;
       // A change made through the open page's controller is saved now, after
       // the job; a save that fails is reported.
       if (response.ok && writes.contains(_current?.page.id)) {
         await flush();
         for (final e in failures.entries) {
           if ((_saveFailures[e.key] ?? 0) != e.value) {
-            if (writerCode != null && response is AiLinkStewardDone && !await _undoIssuedWriterCode(writerCode)) {
-              // The change can't be taken back: it stays on screen and in recovery, so the
-              // code is kept and approved, and the answer says it is not saved yet.
-              _approveIssuedWriterCode(writerCode);
-              writerCode.keptInRecovery = true;
-              return AiLinkStewardDone({
-                ...response.result,
-                'saved': false,
-                'message': stewardCodeUnsavedText,
-              });
-            }
             return AiLinkResponse.error(AiLinkCode.saveFailed, "Noted kept the change on screen but couldn't save it.");
           }
         }
       }
-      if (writerCode != null && response is AiLinkStewardDone) _approveIssuedWriterCode(writerCode);
       return response;
     } finally {
       _stewardJobs.remove(writes);
+      // The job never ran (a stop before it): the mark goes with the call.
+      if (writerCode != null && !jobRan) _endIssuing(writerCode);
     }
   }
 
@@ -12235,6 +12241,100 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The page a steward job is writing through [_stewardEdit] while it writes
   // it (jobs run one at a time on the save chain); null otherwise.
   String? _stewardPublishing;
+
+  // The issuing marks (revision 3.2): the AI boxes a Writer code is being
+  // issued for at a steward's request, by page and box id, one mark per job.
+  // While a box is marked, every change to its settings from the app answers
+  // busy and every code lookup, read or write that resolves to it does too, so
+  // a Writer the published file retired is never accepted from a screen that has
+  // not taken the publish in. The mark is the job's, not the request's: it
+  // outlives the request's cutoff, and goes when the job ended without a
+  // recorded yes, or when the job's reconciliation succeeded. When it failed
+  // the mark is kept (`stale`) until the page's session leaves its base equal to
+  // the file's text, the session is disposed, or no session shows the page. It
+  // is in memory only: a restart reloads the page from its file.
+  final Map<String, List<_IssueMark>> _issuing = {};
+
+  static String _issueKey(String page, String box) => '$page\u0000$box';
+
+  // A new mark, or null when the box is marked already.
+  _IssueMark? _takeIssuing(String page, String box) {
+    if (_issuingNow(page, box)) return null;
+    final m = _IssueMark(page, box);
+    (_issuing[_issueKey(page, box)] ??= []).add(m);
+    return m;
+  }
+
+  void _releaseIssuing(_IssueMark m) {
+    final k = _issueKey(m.page, m.box);
+    final l = _issuing[k];
+    if (l == null) return;
+    l.remove(m);
+    if (l.isEmpty) _issuing.remove(k);
+  }
+
+  // Whether box [box] on [page] is marked. A kept mark whose page no session
+  // shows is let go here (lookups then read the file).
+  bool _issuingNow(String page, String box) {
+    final k = _issueKey(page, box);
+    final l = _issuing[k];
+    if (l == null || l.isEmpty) return false;
+    if (_current?.page.id != page) {
+      l.removeWhere((m) => m.stale);
+      if (l.isEmpty) {
+        _issuing.remove(k);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Whether a box with this id is marked on any page.
+  bool _boxIssuing(String box) {
+    if (_issuing.isEmpty) return false;
+    for (final l in _issuing.values.toList()) {
+      for (final m in l.toList()) {
+        if (m.box == box && _issuingNow(m.page, box)) return true;
+      }
+    }
+    return false;
+  }
+
+  // The kept marks of [pageId] end when its session's base is the file's text.
+  void _settleIssuing(String pageId) {
+    if (_issuing.isEmpty) return;
+    final c = _current;
+    final loc = _loc[pageId];
+    final b = _base;
+    if (c == null || c.page.id != pageId || loc == null || b == null) return;
+    final String? text;
+    try {
+      text = _known[_key(_storeOf(loc).pathFor(pageId))];
+    } on Object {
+      return;
+    }
+    if (text == null || _baseWritten(b) != text) return;
+    for (final l in _issuing.values.toList()) {
+      for (final m in l.toList()) {
+        if (m.page == pageId && m.stale) _releaseIssuing(m);
+      }
+    }
+  }
+
+  @override
+  bool aiBoxIssuing(String boxId) => _boxIssuing(boxId);
+
+  // The AI boxes each page was last known to hold, from the pages read or
+  // written: an unreadable page refuses a code for a box it may hold.
+  final Map<String, Set<String>> _aiBoxesSeen = {};
+
+  void _noteAiBoxes(NotedPage p) {
+    _aiBoxesSeen[p.id] = {
+      for (final n in p.nodes)
+        if (n is BoxRecord && n.typeId == aiBoxTypeId) n.id,
+    };
+  }
+
 
   // A steward's flow box create or edit with ops, inside its job. The ops are
   // applied to the box as the open page or the file holds it at the publish
@@ -12442,6 +12542,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         for (final c in access.codes)
           if (c.role == AiCodeRole.writer && !access.revoked.contains(c.id)) c.id,
     ];
+    return (document: document, legacy: _legacyWriters(boxId, document));
+  }
+
+  // The live Writer codes an older build keeps for box [boxId] in the local
+  // store that its settings ([document]) don't hold yet.
+  List<String> _legacyWriters(String boxId, List<String> document) {
     final legacy = <String>[];
     try {
       for (final c in aiAccess?.codesFor(AiCodeTargetKind.box, boxId) ?? const <AiCode>[]) {
@@ -12450,7 +12556,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object {
       // Unreadable: the settings' own Writers are what counts here.
     }
-    return (document: document, legacy: legacy);
+    return legacy;
   }
 
   // [v] as JSON with its keys in order, to compare two settings objects.
@@ -12506,6 +12612,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (var i = 0; i < asks.length; i++) {
       final ask = asks[i];
       final loc = _loc[ask.page];
+      // A box a job is issuing a code for is refused before any question.
+      if (_issuingNow(ask.page, ask.box)) return refuse(i, AiLinkError(AiLinkCode.busy, _issuingBusyText));
       NotedPage? page;
       if (loc != null && _stewardReaches(ask.page, hit.binderId)) {
         final c = _current;
@@ -12530,7 +12638,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           ask: ask,
           pageTitle: pageTitleOf(ask.page) ?? '',
           boxName: live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '',
-          rev: live.box.rev ?? '',
+          written: _boxWritten(live.box),
           writerIds: [...writers.document, ...writers.legacy]..sort(),
           access: _canonJson(access?.json),
         ),
@@ -12539,33 +12647,117 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return (error: null, index: 0, plans: plans);
   }
 
-  // One box's Writer code, inside its job: the same path as edit_box (the code
-  // and its reach are authorized again at the publish, 0229). The box is
-  // checked again, and compared with what the question was built from (rev,
-  // live Writers, access settings); then the code's entry (hash only, bound to
-  // the box and page), the tombstones of the box's live Writers and the Writer
-  // settings are one settings commit: outside undo on an open page, in the
-  // publish-if-unchanged write on a closed one. The code is in the answer only
-  // when the page is saved ([aiStewardWrite]); [plan] keeps what the store
-  // needs after that.
+  // The box's record as the page file writes it, compared across reads: its
+  // `noted` header (type, version, rev, data with the settings, the stamps) as
+  // canonical JSON, so a change with an equal rev and different content differs
+  // (0199) and the spacing of a file never does. Geometry is not part of it.
+  static String _boxWritten(BoxRecord b) => _canonJson(jsonDecode(b.noted.toRaw().text));
+
+  // The text shown when a Writer code is being issued for a box and something
+  // else would change it or use it.
+  static const String _issuingBusyText = 'A Writer code is being issued for this box. Try again in a moment.';
+
+  // Takes the issuing mark of AI box [boxId] on page [pageId] and runs what
+  // comes before the job (revision 3.2, steps 2 and 3): a box already marked is
+  // busy; for a page a session shows, read-only is `locked`, save trouble is
+  // refused, a preview or an editor open in the box is busy, and the page's
+  // pending save is flushed (the mark is on meanwhile, outside the job:
+  // flush() waits on the chain). Null: go on; else the answer, with the mark
+  // released.
+  Future<AiLinkResponse?> _beginIssuing(AiWriterCodePlan plan) async {
+    final pageId = plan.ask.page;
+    final boxId = plan.ask.box;
+    final mark = _takeIssuing(pageId, boxId);
+    if (mark == null) return AiLinkResponse.error(AiLinkCode.busy, _issuingBusyText);
+    plan.mark = mark;
+    AiLinkResponse? stop() {
+      final c = _current;
+      if (c == null || c.page.id != pageId) return null;
+      if (c.readOnly) return AiLinkResponse.error(AiLinkCode.locked);
+      if (_trouble.isTrouble && _trouble.pageId == pageId) return _aiTroubled();
+      if (_base == null || _preview != null) return AiLinkResponse.error(AiLinkCode.busy, _issuingBusyText);
+      if (c.editingId == boxId) return AiLinkResponse.error(AiLinkCode.busy, _issuingBusyText);
+      return null;
+    }
+
+    var no = stop();
+    if (no == null && _current?.page.id == pageId) {
+      try {
+        await flush();
+      } on Object {
+        // A save that failed leaves the page in trouble, which stop() sees.
+      }
+      no = stop();
+    }
+    if (no != null) {
+      _releaseIssuing(mark);
+      plan.mark = null;
+    }
+    return no;
+  }
+
+  // The end of a box's job (or of a call that never got to its job): the mark
+  // goes, unless the job's reconciliation failed and the page may not have
+  // taken the publish in (the mark then waits for its release points).
+  void _endIssuing(AiWriterCodePlan plan) {
+    final m = plan.mark;
+    if (m is! _IssueMark || m.stale) return;
+    _releaseIssuing(m);
+  }
+
+  // One box's Writer code, inside its job (revision 3.2): the page file is
+  // published first, on an open page and on a closed one, and nothing is
+  // committed in memory before. A compare-and-swap of the file the job read
+  // ([_updateClosedPage], which never takes the header from the published
+  // page); the box is checked again on that file's bytes and compared with what
+  // the question was built from, then the code's entry (hash only, bound to the
+  // box and page), the tombstones of every live Writer of the box (the
+  // document's and an older build's) and the Writer settings are one commit
+  // into the page that is published. The code and its reach are authorized
+  // again at the publish (0229). The last check before the OS publish records
+  // the code on [plan]; the answer is read from there. When a code was
+  // recorded, the job reconciles with the file once it ends: the page a session
+  // shows takes the published text in (a three-way merge against its base), the
+  // housekeeping runs for a code that landed, and a page that did not take it
+  // in is put in save trouble with the mark kept.
   Future<AiLinkResponse> _stewardIssueWriterCode(AiWriterCodePlan? plan, StewardHit hit, AiLinkCode? Function() authorize) async {
     if (plan == null) return AiLinkResponse.error(AiLinkCode.badRequest);
     final ask = plan.ask;
-    final token = newAiToken();
+    final pageId = ask.page;
+    final loc = _loc[pageId];
+    if (loc == null) return AiLinkResponse.error(AiLinkCode.noBox);
     final created = DateTime.now();
     final stamp = created.millisecondsSinceEpoch;
+    final key = _key(_storeOf(loc).pathFor(pageId));
+    AiLinkError? why;
 
-    // The box on [p] with its new settings, or the refusal.
-    Object next(NotedPage p) {
+    // The page for the file as it is now, with the box's new settings, or null
+    // (with [why]) when the box is no longer what the question was built from.
+    NotedPage? changed(NotedPage p) {
+      why = null;
       final r = _writerCodeBox(p, ask, hit.code.id);
-      if (r is AiLinkError) return r;
+      if (r is AiLinkError) {
+        why = r;
+        return null;
+      }
       final live = r as ({BoxRecord box, BoxCodec<Object?> codec, Object? data, Object? settings});
       final access = BoxSettings.read(live.settings)?.access;
       final writers = _liveWriters(access, ask.box);
       final now = [...writers.document, ...writers.legacy]..sort();
-      if ((live.box.rev ?? '') != plan.rev || now.join(',') != plan.writerIds.join(',') || _canonJson(access?.json) != plan.access) {
-        return AiLinkError(AiLinkCode.conflict, stewardCodesChangedText);
+      if (_boxWritten(live.box) != plan.written || now.join(',') != plan.writerIds.join(',') || _canonJson(access?.json) != plan.access) {
+        why = AiLinkError(AiLinkCode.conflict, stewardCodesChangedText);
+        return null;
       }
+      // A session showing the page now: its box must be the file's box.
+      final c = _current;
+      if (c != null && c.page.id == pageId) {
+        final shown = c.page.node(ask.box);
+        if (c.editingId == ask.box || shown is! BoxRecord || _boxWritten(shown) != _boxWritten(live.box)) {
+          why = AiLinkError(AiLinkCode.busy, _issuingBusyText);
+          return null;
+        }
+      }
+      final token = newAiToken();
       final entry = BoxSettingsCode.entry(
         id: token.id,
         role: AiCodeRole.writer,
@@ -12581,146 +12773,179 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       s = boxSettingsSetAccess(s, 'writerPermission', ask.permission.wire);
       s = boxSettingsSetAccess(s, 'closedWrites', ask.closedWrites);
       final data = live.codec.withBoxSettings(live.data, s);
-      if (data == null) return AiLinkError(AiLinkCode.notWritable);
-      plan.settingsBefore = live.settings;
-      plan.retired = retire;
-      plan.issuedId = token.id;
-      plan.legacyRetired = writers.legacy;
-      plan.savedUnder = AiGrantedUnder.of(BoxSettings.read(s)?.access);
-      return (box: live.box, codec: live.codec, data: data, settings: s);
-    }
-
-    Object? refused;
-    final r = await _stewardEdit(
-      ask.page,
-      authorize,
-      open: (c) {
-        // An editor open in the box: refused, as for every outside change.
-        if (c.editingId == ask.box) return AiLinkCode.busy;
-        final n = next(c.page);
-        if (n is AiLinkError) {
-          refused = n;
-          return n.code;
-        }
-        final w = n as ({BoxRecord box, BoxCodec<Object?> codec, Object? data, Object? settings});
-        if (c.commitBoxSettings(ask.box, w.settings) == null) return AiLinkCode.notWritable;
-        plan.settingsCommitted = w.settings;
+      if (data == null) {
+        why = AiLinkError(AiLinkCode.notWritable);
         return null;
-      },
-      closed: (p) {
-        final n = next(p);
-        if (n is AiLinkError) return refused = n;
-        final w = n as ({BoxRecord box, BoxCodec<Object?> codec, Object? data, Object? settings});
-        return p.replaceNode(commitBox(w.box, w.codec, w.data, device: deviceName, at: stamp));
-      },
-    );
-    if (refused is AiLinkError) return refused! as AiLinkError;
-    if (r != null) return r;
-    return AiLinkStewardDone({'page': ask.page, 'box': ask.box, 'code': token.token});
+      }
+      plan.pendingToken = token.token;
+      plan.pendingId = token.id;
+      plan.pendingLegacy = [...writers.legacy]..sort();
+      plan.pendingDocument = writers.document;
+      plan.pendingUnder = AiGrantedUnder.of(BoxSettings.read(s)?.access);
+      plan.fileBox = _boxWritten(live.box);
+      return p.replaceNode(commitBox(live.box, live.codec, data, device: deviceName, at: stamp));
+    }
+
+    // The steward's authority, plus: the request is abandoned (busy), the box's
+    // older build's Writers in the store are still the ones this try
+    // tombstoned, and the page on screen still shows the file's box.
+    AiLinkCode? allowed() {
+      if (plan.abandoned()) return AiLinkCode.busy;
+      final a = authorize();
+      if (a != null) return a;
+      final legacy = _legacyWriters(ask.box, plan.pendingDocument)..sort();
+      if (legacy.join(',') != plan.pendingLegacy.join(',')) return AiLinkCode.busy;
+      final c = _current;
+      if (c != null && c.page.id == pageId) {
+        final shown = c.page.node(ask.box);
+        if (c.editingId == ask.box || shown is! BoxRecord || _boxWritten(shown) != plan.fileBox) return AiLinkCode.busy;
+      }
+      return null;
+    }
+
+    NotedPage? published;
+    AiLinkCode? denied;
+    Object? failure;
+    _stewardPublishing = pageId;
+    try {
+      published = await _updateClosedPage(
+        loc,
+        pageId,
+        changed,
+        authorize: allowed,
+        adoptMeta: false,
+        onLastCheck: (ok) => ok ? plan.recordYes() : plan.clearRecord(),
+      );
+    } on _StewardDenied catch (e) {
+      denied = e.code;
+    } on Object catch (e) {
+      failure = e;
+    } finally {
+      _stewardPublishing = null;
+    }
+    // A code the last check said yes to: reconcile with the file, whatever
+    // ended the publish.
+    if (plan.recordedToken != null) {
+      await _reconcileIssued(plan, loc, pageId, key, published);
+      return AiLinkStewardDone({'page': pageId, 'box': ask.box, 'code': plan.recordedToken});
+    }
+    if (why != null) return why!;
+    if (denied != null) return AiLinkResponse.error(denied);
+    if (failure != null) {
+      // Contended past the write tries, or the file could not be written: the
+      // old Writer stays live and nothing was changed (not save_failed).
+      return AiLinkResponse.error(AiLinkCode.busy, failure is NotebookException ? failure.message : null);
+    }
+    // No change was made (the page or box went away).
+    return AiLinkResponse.error(AiLinkCode.noBox);
   }
 
-  // A save of the open page failed after the settings commit. This request's
-  // own changes (its code entry, the tombstones it added, the Writer settings it
-  // set) are taken back from the settings the box holds now, outside undo, so
-  // the page model, the next autosave and recovery hold the old grant and not a
-  // replacement nobody holds; a change made meanwhile (the panel) stays. False
-  // when that can't be applied (the page is read-only or not open, or the box
-  // is being edited): the change stays as it is, kept in recovery.
-  Future<bool> _undoIssuedWriterCode(AiWriterCodePlan plan) async {
+  // Step 7: the job's end, after a yes was recorded. [published] is the page
+  // that landed (the job returned normally), else the file is read again (the
+  // routed read, under the folder lock) to learn what it holds. The page a
+  // session shows takes that text in by a three-way merge against its own base,
+  // so what the user typed stays. Landed boxes get their housekeeping; a page
+  // that did not take it in is put in save trouble and its mark is kept.
+  Future<void> _reconcileIssued(AiWriterCodePlan plan, String loc, String pageId, String key, NotedPage? published) async {
+    final mark = plan.mark;
+    String? text;
+    var landed = published != null;
+    var ok = false;
+    try {
+      if (published != null) {
+        text = _known[key] ?? writePage(published);
+      } else {
+        text = await _readForIssue(loc, pageId);
+      }
+      if (text != null) {
+        final id = plan.recordedId;
+        if (!landed && id != null) landed = _fileHoldsCode(text, plan.ask.box, id);
+        final c = _current;
+        if (c != null && c.page.id == pageId) {
+          _known[key] = text;
+          ok = _absorbKnown(key, c);
+          final b = _base;
+          ok = ok && b != null && _baseWritten(b) == text;
+        } else {
+          ok = true;
+        }
+      }
+    } on Object catch (e) {
+      debugPrint('Taking in an issued Writer code failed for page $pageId: ${e.runtimeType}');
+      ok = false;
+    }
+    if (landed) _landedIssued(plan);
+    if (ok) return;
     final c = _current;
-    final id = plan.issuedId;
-    if (c == null || c.page.id != plan.ask.page || c.readOnly || c.editingId == plan.ask.box || id == null) return false;
-    final now = c.boxSettingsOf(plan.ask.box);
-    if (now == null) return false;
-    final back = _withoutIssuedCode(now, plan, id);
-    if (back == null) return false;
-    if (c.commitBoxSettings(plan.ask.box, back) == null) return false;
-    plan.issuedId = null;
+    if (c != null && c.page.id == pageId) {
+      _setTrouble(
+        TroubleState(
+          TroubleKind.failing,
+          pageId: pageId,
+          title: _titleOrUntitled(c.page.meta.title),
+          reason: "the page couldn't take in a change to its AI codes",
+          canSaveCopy: pickFolder != null,
+        ),
+      );
+    }
+    if (mark is _IssueMark) mark.stale = true;
+  }
+
+  // The text of [pageId]'s file as it is now, read the way the notebook reads
+  // page files; null when it is missing, not downloaded or unreadable.
+  Future<String?> _readForIssue(String loc, String pageId) async {
+    final path = _storeOf(loc).pathFor(pageId);
     try {
-      await flush();
+      return await _whileBusy(
+        () => _readUnderFolderLock(File(path).parent, () async {
+          final r = await _read(path);
+          return r is StoredBytes ? r.text : null;
+        }),
+      );
     } on Object {
-      // Still unsaved: the page model and recovery hold the old settings.
+      return null;
     }
-    return true;
   }
 
-  // [settings] without what [plan]'s request added: the entry [id], the
-  // tombstones that were not there before, and the Writer permission and closed
-  // writes switch when they still hold what the request set. Null if [settings]
-  // can't be read as an object.
-  Object? _withoutIssuedCode(Object? settings, AiWriterCodePlan plan, String id) {
-    if (settings is! Map) return null;
-    final out = (jsonDecode(jsonEncode(settings)) as Map).cast<String, Object?>();
-    final before = plan.settingsBefore is Map ? (plan.settingsBefore! as Map) : const {};
-    final beforeAccess = before['access'] is Map ? before['access']! as Map : const {};
-    final committed = plan.settingsCommitted is Map ? (plan.settingsCommitted! as Map) : const {};
-    final committedAccess = committed['access'] is Map ? committed['access']! as Map : const {};
-    final accessRaw = out['access'];
-    if (accessRaw is! Map) return out;
-    final access = accessRaw.cast<String, Object?>();
-    final beforeRevoked = {for (final r in beforeAccess['revoked'] is List ? beforeAccess['revoked']! as List : const []) '$r'};
-    if (access['codes'] is List) {
-      final codes = [
-        for (final e in access['codes']! as List)
-          if (!(e is Map && e['id'] == id)) e,
-      ];
-      if (codes.isEmpty && !beforeAccess.containsKey('codes')) {
-        access.remove('codes');
-      } else {
-        access['codes'] = codes;
-      }
+  // Whether the page [text] holds the code [codeId] in the settings of AI box
+  // [boxId].
+  bool _fileHoldsCode(String text, String boxId, String codeId) {
+    try {
+      final page = readPage(text);
+      final b = page.node(boxId);
+      if (b is! BoxRecord) return false;
+      return BoxSettings.read(_aiSettingsOn(page, b))?.access?.code(codeId) != null;
+    } on Object {
+      return false;
     }
-    if (access['revoked'] is List) {
-      final revoked = [
-        for (final e in access['revoked']! as List)
-          if (!(plan.retired.contains('$e') && !beforeRevoked.contains('$e'))) e,
-      ];
-      if (revoked.isEmpty && !beforeAccess.containsKey('revoked')) {
-        access.remove('revoked');
-      } else {
-        access['revoked'] = revoked;
-      }
-    }
-    for (final key in const ['writerPermission', 'closedWrites']) {
-      if (access[key] != committedAccess[key]) continue; // changed since: kept
-      if (beforeAccess.containsKey(key)) {
-        access[key] = beforeAccess[key];
-      } else {
-        access.remove(key);
-      }
-    }
-    if (access.isEmpty && !before.containsKey('access')) {
-      out.remove('access');
-    } else {
-      out['access'] = access;
-    }
-    return out;
   }
 
-  // Once the page holding a new Writer code is saved: an older build's Writers
-  // of the box are retired in the store, then the code is approved on this
-  // machine under the settings as saved (0115: the user allowed it in the
-  // question). A failure leaves the code issued and unapproved: harmless, it
-  // asks at first use.
-  void _approveIssuedWriterCode(AiWriterCodePlan plan) {
+  // Step 9, for a box known to have landed: this machine approves the code under
+  // the settings as published (0115: the user allowed it in the question), and
+  // an older build's Writers it tombstoned are retired in the store too. A
+  // failure leaves the code issued and unapproved (it asks at first use) or the
+  // row live (the tombstone refuses it where the box is read).
+  void _landedIssued(AiWriterCodePlan plan) {
     final service = aiAccess;
-    final id = plan.issuedId;
-    final under = plan.savedUnder;
-    if (service == null || id == null || under == null) return;
-    for (final old in plan.legacyRetired) {
+    final id = plan.recordedId;
+    final under = plan.recordedUnder;
+    if (id == null) return;
+    if (service != null && under != null) {
       try {
-        service.store.revoke(old);
+        service.store.approveLocal(id, grantedUnder: under, box: plan.ask.box, page: plan.ask.page);
+        service.changed();
       } on Object {
-        // Its tombstone in the box (set in the same commit) refuses it where
-        // the box is read; the store row is only brought in line.
+        // Asked at first use.
+      }
+      for (final old in plan.recordedLegacy) {
+        try {
+          service.store.revoke(old);
+        } on Object {
+          // Its tombstone in the box (published in the same commit) refuses it.
+        }
       }
     }
-    try {
-      service.store.approveLocal(id, grantedUnder: under, box: plan.ask.box, page: plan.ask.page);
-      service.changed();
-    } on Object {
-      // Asked at first use.
-    }
+    plan.markLanded(id);
   }
 
   // One steward write, inside its job.
@@ -13233,6 +13458,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// outside undo). Setting it here confirms it on this machine at the same
   /// time (B8).
   Future<void> setStewardLevel(String boxId, String code, StewardLevel level) async {
+    if (_boxIssuing(boxId)) throw const NotebookException(aiBoxIssuingText);
     final c = _current;
     final box = c?.page.node(boxId);
     final codec = box is BoxRecord ? modules.codecs.codecFor(box.typeId) : null;
@@ -13379,7 +13605,31 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<String, String> _aiCodePages = {};
 
   @override
-  Future<AiLinkCode?> aiLegacyCodeRefusal(AiCode code, String pageId) async {
+  Future<AiLinkCode?> aiLegacyCodeRefusal(AiCode code) async {
+    final boxId = code.target.id;
+    if (_boxIssuing(boxId)) return AiLinkCode.busy;
+    final named = code.target.page;
+    if (named != null) {
+      // The page the code's target names: not listed is no_box, not readable is
+      // busy; the box must be there.
+      if (_loc[named] == null) return AiLinkCode.noBox;
+      return _legacyRefusalOn(code, named, named: true);
+    }
+    // No page named: every page holding a box with that id counts, and one
+    // that can't be read answers busy only if it was last known to hold it.
+    for (final id in _loc.keys.toList()) {
+      final refusal = await _legacyRefusalOn(code, id, named: false);
+      if (refusal != null) return refusal;
+    }
+    return null;
+  }
+
+  // What the box [code] targets, on page [pageId], says about the older build's
+  // code: null is "no objection" and only given after the box's settings were
+  // read and held no tombstone of it (listed there or not) and no entry that
+  // refuses it.
+  Future<AiLinkCode?> _legacyRefusalOn(AiCode code, String pageId, {required bool named}) async {
+    final boxId = code.target.id;
     final c = _current;
     final NotedPage page;
     if (c != null && c.page.id == pageId) {
@@ -13390,9 +13640,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       try {
         page = await _loadPage(_storeOf(loc), pageId);
       } on Object {
-        return AiLinkCode.busy; // can't tell: not a no-objection
+        // Can't tell: not a no-objection. A page the code doesn't name matters
+        // only if it was last known to hold the box.
+        return named || (_aiBoxesSeen[pageId]?.contains(boxId) ?? false) ? AiLinkCode.busy : null;
       }
     }
+    final box = page.node(boxId);
+    if (box is! BoxRecord) return named ? AiLinkCode.noBox : null;
+    // A box of another type has no AI settings to tombstone anything.
+    if (box.typeId != aiBoxTypeId) return null;
+    // The gate before any decode: encrypted boxes and the types the page disallows (0111, 0166).
+    if (isEncryptedBox(box)) return AiLinkCode.notWritable;
+    final chain = [page.meta, ..._metaChain(page.id).skip(1)];
+    if (!effectiveBoxTypeAllowed(box.typeId, chain, binder: _aiBinderOf(page.id)).allowed) return AiLinkCode.notWritable;
+    final r = modules.codecs.resolve(box);
+    if (r is! LiveBox || !r.codec.hasBoxSettings) return AiLinkCode.notWritable;
+    final settings = r.codec.boxSettings(r.data);
+    if (settings != null && !isKnownBoxSettings(settings)) return AiLinkCode.notWritable;
+    // A tombstone over the box or any version in its conflicts.
+    if (revokedOver(settingsVersions(box, (x) => _aiSettingsOn(page, x))).contains(code.id)) return AiLinkCode.badCode;
     final hit = _legacyHit(page, code);
     if (hit == null) return null;
     if (hit.isRevoked || hit.code.hash != code.hash) return AiLinkCode.badCode;
@@ -13428,6 +13694,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
   @override
   Future<DocCodeHit?> aiFindCode(String codeId) async {
+    final h = await _aiFindCodeInner(codeId);
+    // A code on a box a Writer code is being issued for is not looked up: the
+    // screen may not have taken in what the published file retired.
+    if (h != null && _issuingNow(h.pageId, h.box.id)) throw const AiLookupBusy();
+    return h;
+  }
+
+  Future<DocCodeHit?> _aiFindCodeInner(String codeId) async {
     DocCodeHit? bound(NotedPage page) {
       for (final h in findDocCode(page, codeId, (b) => _aiSettingsOn(page, b))) {
         if (h.bound) return h;
@@ -13503,6 +13777,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   @override
   Future<bool> aiCommitBoxSettings(String boxId, Object? Function(Object? current) change) async {
+    if (_boxIssuing(boxId)) throw const AiAccessException(aiBoxIssuingText);
     final c = _current;
     final open = aiOpenBoxSettings(boxId);
     if (c == null || open == null || c.readOnly) return false;
@@ -13556,6 +13831,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final boxId = e.key;
       final box = controller.page.node(boxId);
       if (box is! BoxRecord || box.typeId != aiBoxTypeId || box.isConflicted) continue;
+      if (_boxIssuing(boxId)) continue;
       final open = aiOpenBoxSettings(boxId);
       if (open == null) continue;
       final current = open.settings;
@@ -13609,7 +13885,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       await migrationStepForTest?.call('beforeCommit');
       if (RawJson.encode(merged).text != RawJson.encode(current).text) {
-        if (!await aiCommitBoxSettings(boxId, (_) => merged)) continue;
+        try {
+          if (!await aiCommitBoxSettings(boxId, (_) => merged)) continue;
+        } on AiAccessException {
+          continue; // a Writer code is being issued for the box: the next open moves them
+        }
       }
       await migrationStepForTest?.call('afterCommit');
       try {
@@ -13692,6 +13972,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final pageId = c.page.id;
     final loc = _loc[pageId];
     if (loc == null) return AiLinkResponse.error(AiLinkCode.noBox);
+    if (_issuingNow(pageId, req.box)) return AiLinkResponse.error(AiLinkCode.busy, _issuingBusyText);
     if (_trouble.isTrouble && _trouble.pageId == pageId) return _aiTroubled();
     final p = _aiPrepare(c.page, loc, c.readOnly, code, req, recheck);
     if (p.error != null) return p.error!;
@@ -13718,6 +13999,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_current?.page.id == pageId) return null;
     final loc = _loc[pageId];
     if (loc == null) return AiLinkResponse.error(AiLinkCode.noBox);
+    if (_issuingNow(pageId, req.box)) return AiLinkResponse.error(AiLinkCode.busy, _issuingBusyText);
     // A write queued before the chain was cut waits on the save it was queued
     // behind, so the page being held for that save is not a reason to refuse it.
     final heldByItsOwnQueue = queuedOn != _chain.generation && _busy[pageId] == _busyDetached && !_restoring.contains(pageId);
@@ -14203,6 +14485,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (session != null && savedSeq < session.floor) session.landedPastFloor = true;
       if (_current?.page.id == toSave.id && (session == null || identical(session, _session))) _base = toSave;
+      _settleIssuing(toSave.id);
       _touch(loc);
       if (session != null) await _retireOwn(session, st, toSave, savedSeq);
       return SaveResult(SaveEnd.landed, null, identity);
@@ -16973,7 +17256,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   Future<NotedPage> _loadPageInner(PageStore st, String id) async {
     try {
-      return await st.load(id);
+      final page = await st.load(id);
+      _noteAiBoxes(page);
+      return page;
     } on PageFormatException catch (e) {
       if (e.message == _holdsOtherPage && !_disposed) _spawnOutside(() => unawaited(checkFile(st.pathFor(id))));
       rethrow;
@@ -17479,6 +17764,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!result!.replaced) return const _WriteOutcome(landed: false);
     if (atPath == null) {
       final key = _key(publishedAt ?? st.pathFor(page.id));
+      _noteAiBoxes(page);
       _known[key] = writePage(page);
       _pathId[key] = page.id;
       _recordStamp(key, pubStamp);
@@ -20794,6 +21080,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (at != null) onPageContent?.call(at, merged);
     _setConflict(merged.id, hasConflicts(merged));
     _rebuildTree();
+    _settleIssuing(merged.id);
     return true;
   }
 
@@ -22298,6 +22585,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _setTrouble(TroubleState.saved);
     final closing = _current?.page.id;
     _current?.dispose();
+    if (closing != null) {
+      // The marks kept after a failed reconciliation end with their session.
+      for (final l in _issuing.values.toList()) {
+        for (final m in l.toList()) {
+          if (m.page == closing && m.stale) _releaseIssuing(m);
+        }
+      }
+    }
     _current = null;
     if (closing != null) _dropGhostRow(closing);
     _attachments?.dispose();
@@ -23458,4 +23753,15 @@ class _StewardDenied implements Exception {
   const _StewardDenied(this.code);
 
   final AiLinkCode code;
+}
+
+// An AI box a Writer code is being issued for: see [Notebook._issuing].
+class _IssueMark {
+  _IssueMark(this.page, this.box);
+
+  final String page;
+  final String box;
+
+  // The job's reconciliation failed: kept until a release point.
+  bool stale = false;
 }

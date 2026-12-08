@@ -4,6 +4,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/widgets.dart' show StringCharacters;
 import 'package:noted_core/noted_core.dart';
 
@@ -187,13 +188,16 @@ class AiWriterCodeAsk {
 
 /// A box that passed the checks of a request_writer_code: what the question
 /// shows, and the state the checks saw (R-2). The commit compares that state
-/// again, so a box that changed while the user was asked is refused.
+/// again on the file's bytes, so a box that changed while the user was asked is
+/// refused. It also holds what the box's job has recorded, which the answer is
+/// read from (revision 3.2: nothing is committed in memory before the page file
+/// is published).
 class AiWriterCodePlan {
   AiWriterCodePlan({
     required this.ask,
     required this.pageTitle,
     required this.boxName,
-    required this.rev,
+    required this.written,
     required this.writerIds,
     required this.access,
   });
@@ -204,30 +208,88 @@ class AiWriterCodePlan {
   /// The box's first line, raw ('' for an empty box).
   final String boxName;
 
-  /// The box's revision, its live Writer ids (the document's and an older
-  /// build's) and its `access` settings (canonical JSON) when checked.
-  final String rev;
+  /// The box record's written form when checked (content, rev and settings
+  /// together, so a change with an equal rev and different content differs),
+  /// its live Writer ids (the document's and an older build's) and its `access`
+  /// settings (canonical JSON).
+  final String written;
   final List<String> writerIds;
   final String access;
 
-  /// Set by the commit once the box's page was written: the id of the new code,
-  /// the older build's Writers to retire in the store, and the Writer settings
-  /// as saved.
-  String? issuedId;
+  /// True once the request's cutoff passed: every later last check answers
+  /// `busy`. Set by the authority.
+  bool Function() abandoned = _notAbandoned;
 
-  /// On an open page: the box's settings before the commit and as committed, so
-  /// a save that fails puts the old ones back.
-  Object? settingsBefore;
-  Object? settingsCommitted;
+  /// The box's issuing mark (the notebook's), taken before its job.
+  Object? mark;
 
-  /// The Writer ids the commit tombstoned (the box's and an older build's).
-  List<String> retired = const [];
+  /// The code the last check before the OS publish said yes to: its text and
+  /// id, the older build's Writers it tombstoned and the settings it was
+  /// granted under. A later no clears it; the answer carries the code while it
+  /// is set.
+  String? recordedToken;
+  String? recordedId;
+  List<String> recordedLegacy = const [];
+  AiGrantedUnder? recordedUnder;
 
-  /// The page could not be saved and the commit could not be taken back: the
-  /// change is kept in recovery, the code is returned as not saved yet.
-  bool keptInRecovery = false;
-  List<String> legacyRetired = const [];
-  AiGrantedUnder? savedUnder;
+  /// The code of the try now in the change callback, which the next yes
+  /// records (each try makes its own).
+  String? pendingToken;
+  String? pendingId;
+  List<String> pendingLegacy = const [];
+  List<String> pendingDocument = const [];
+  AiGrantedUnder? pendingUnder;
+
+  /// The box record as the file held it in this try, its older build's Writers
+  /// in the store, for the last check to compare.
+  String? fileBox;
+
+  /// The box's own refusal (before any yes): the answer says so.
+  AiLinkError? refusal;
+
+  /// The new code entry is known to be in the page file (the housekeeping and
+  /// the activity line ran).
+  bool landed = false;
+
+  /// Told once when the box is known to have landed.
+  void Function()? onLanded;
+  String? landedId;
+
+  /// Records the pending code as the one the last check said yes to.
+  void recordYes() {
+    recordedToken = pendingToken;
+    recordedId = pendingId;
+    recordedLegacy = pendingLegacy;
+    recordedUnder = pendingUnder;
+  }
+
+  /// A later no: the record is cleared.
+  void clearRecord() {
+    recordedToken = null;
+    recordedId = null;
+    recordedLegacy = const [];
+    recordedUnder = null;
+  }
+
+  /// Marks the box as landed once; runs [onLanded].
+  void markLanded(String id) {
+    if (landed) return;
+    landed = true;
+    landedId = id;
+    try {
+      onLanded?.call();
+    } on Object {
+      // The activity line is a convenience.
+    }
+  }
+}
+
+bool _notAbandoned() => false;
+
+/// Thrown by a code lookup that finds its code on a box the app is issuing a
+/// Writer code for: the request answers `busy` (revision 3.2).
+class AiLookupBusy implements Exception {
+  const AiLookupBusy();
 }
 
 /// What the host found for a request_writer_code: the first refusal (naming
@@ -308,12 +370,17 @@ abstract interface class AiLinkHost {
   /// now, else at saved pages.
   Future<DocCodeHit?> aiFindCode(String codeId);
 
-  /// Why the record refuses [code], an older build's code for a box that its
-  /// settings on [pageId] may already list (a crash between the migration's
-  /// commit and the mark), as it is now: tombstoned, another key or expired.
-  /// Null if the settings don't list it or it still holds. The record governs;
-  /// a legacy row can only be more restrictive.
-  Future<AiLinkCode?> aiLegacyCodeRefusal(AiCode code, String pageId);
+  /// Why the box's record refuses [code], an older build's code for a box, as
+  /// it is now (the record governs; a legacy row can only be more
+  /// restrictive): its settings list the code's id under `revoked`, listed
+  /// there or not, or list it with another key, or expired. The page is the one
+  /// the code's target names; a target that names none is checked on every
+  /// readable page holding a box with that id. Null (no objection) only when
+  /// the box's settings were read and hold none of that: a page that can't be
+  /// read is `busy`, a type the page disallows, a box that can't be decoded or
+  /// settings of an unknown version are `not_writable`, a named page that is
+  /// not listed `no_box`, and a box being issued a code for `busy`.
+  Future<AiLinkCode?> aiLegacyCodeRefusal(AiCode code);
 
   /// Whether the settings of [code]'s box on [pageId], the one page (the open
   /// page if it is), list [code] bound and ask before each write. False if
@@ -685,7 +752,13 @@ class AiLinkAuthority {
       return (code: legacy.code, known: legacy.known, error: legacy.error, hit: null);
     }
     final id = parseAiToken(text)?.id;
-    final hit = id == null ? null : await host.aiFindCode(id);
+    final DocCodeHit? hit;
+    try {
+      hit = id == null ? null : await host.aiFindCode(id);
+    } on AiLookupBusy {
+      // The box is being issued a Writer code: nothing is accepted until the app has taken it in.
+      return (code: null, known: null, error: AiLinkCode.busy, hit: null);
+    }
     if (hit == null) return (code: null, known: null, error: AiLinkCode.badCode, hit: null);
     final AiLocalRow? row;
     try {
@@ -797,14 +870,19 @@ class AiLinkAuthority {
     );
   }
 
-  // How much of a request's time must be left to issue one more code: each
-  // box is its own page write, and none may be saved after the answer is sent.
-  static const Duration _issueMargin = Duration(seconds: 10);
+  // The request's cutoff: its answer goes out this long before its deadline
+  // (the link's `timings.deadline`, below the client's own limit), so the client
+  // is still there to take it.
+  static const Duration _cutoffMargin = Duration(seconds: 5);
 
   // A steward's request for Writer codes (0108, 0115): the boxes are checked,
   // the user is asked once for all of them, and on Allow each box is issued in
-  // order, as its own page write. The codes are in the answer to this request
-  // only; the log holds ids.
+  // order, as its own page write that publishes the page file first (the app
+  // commits nothing in memory before). The whole request is raced against the
+  // cutoff: at the cutoff `abandoned` is set (every later last check answers
+  // busy) and the answer is read from the plans, with every code recorded by
+  // then; a job still running goes on in the background and ends by itself. The
+  // codes are in the answer to this request only; the log holds ids.
   Future<AiLinkResponse> _requestWriterCodes(
     AiLinkSteward req,
     StewardHit hit,
@@ -820,21 +898,54 @@ class AiLinkAuthority {
     // Taken before anything is awaited, so two requests can't both pass.
     if (!_canWait(stewardCode.id)) return AiLinkResponse.error(AiLinkCode.busy);
     _enter(stewardCode.id);
-    try {
+    // The request's clock. The timer's callback sets the flag synchronously.
+    var abandoned = false;
+    final cut = Completer<void>();
+    void giveUp() {
+      abandoned = true;
+      if (!cut.isCompleted) cut.complete();
+    }
+
+    final until = deadline.subtract(_cutoffMargin).difference(DateTime.now());
+    Timer? timer;
+    if (until <= Duration.zero) {
+      giveUp();
+    } else {
+      timer = Timer(until, giveUp);
+    }
+    var plans = const <AiWriterCodePlan>[];
+    // An answer the request decided before any box was issued (a refusal, a
+    // denied question).
+    AiLinkResponse? decided;
+    var finished = false;
+
+    Future<void> work() async {
       final cooling = _denied[stewardCode.id];
       if (cooling != null) {
-        if (DateTime.now().isBefore(cooling)) return AiLinkResponse.error(AiLinkCode.notApproved, stewardCodesRefusedText);
+        if (DateTime.now().isBefore(cooling)) {
+          decided = AiLinkResponse.error(AiLinkCode.notApproved, stewardCodesRefusedText);
+          return;
+        }
         _denied.remove(stewardCode.id);
       }
       final check = await host.aiCheckWriterCodes(hit, wanted);
       final refused = check.error;
       if (refused != null) {
         final text = batch ? 'boxes[${check.index}]: ${refused.message}' : refused.message;
-        return AiLinkResponse.error(refused.code, text);
+        decided = AiLinkResponse.error(refused.code, text);
+        return;
       }
-      final plans = check.plans;
+      final mine = check.plans;
+      for (final p in mine) {
+        p.abandoned = () => abandoned;
+        p.onLanded = () {
+          final id = p.landedId;
+          if (id != null) _logIssued(req, stewardCode, p, id);
+        };
+      }
+      plans = mine;
       final rows = [
-        for (final p in plans)
+        for (final p in mine)
           AiWriterCodeRow(
             box: _cleanField(p.boxName).isEmpty ? 'empty' : _cleanField(p.boxName, ellipsis: true),
             page: _cleanField(p.pageTitle, ellipsis: true),
@@ -855,50 +966,69 @@ class AiLinkAuthority {
         writerCodes: rows,
       );
       if (answer == _Answer.denied || answer == _Answer.none) _denied[stewardCode.id] = DateTime.now().add(timings.denyCooldown);
-      if (answer != _Answer.allowed) return AiLinkResponse.error(AiLinkCode.notApproved, stewardCodesRefusedText);
-
-      final out = <Map<String, Object?>>[];
-      var stopped = false;
-      for (final p in plans) {
-        final entry = <String, Object?>{'page': p.ask.page, 'box': p.ask.box};
-        // Too little time left to be saved before the client gives up, or the
-        // client is gone: this box and the rest are busy, nothing more is issued.
-        if (!stopped && (_remaining(deadline) < _issueMargin || recheck() != null)) stopped = true;
-        if (stopped) {
-          out.add({...entry, 'refused': AiLinkCode.busy.wire, 'message': 'Not issued: the request ran out of time. Ask again.'});
-          continue;
-        }
-        // A page write that throws refuses this box only: the codes already
-        // issued are in the answer.
-        AiLinkResponse r;
+      if (answer != _Answer.allowed) {
+        decided = AiLinkResponse.error(AiLinkCode.notApproved, stewardCodesRefusedText);
+        return;
+      }
+      for (final p in mine) {
+        // The cutoff passed, or the client is gone: this box and the rest are
+        // not started (busy in the answer).
+        if (abandoned || recheck() != null) return;
         try {
-          r = await host.aiStewardWrite(
+          final r = await host.aiStewardWrite(
             'request_writer_code',
             {'page_id': p.ask.page, 'box_id': p.ask.box},
             hit,
             recheck: recheck,
             writerCode: p,
           );
-        } on Object {
-          r = AiLinkResponse.error(AiLinkCode.saveFailed);
-        }
-        final id = p.issuedId;
-        if (r is AiLinkStewardDone && id != null && r.result['code'] is String) {
-          out.add({
-            ...entry,
-            'code': r.result['code'],
-            if (p.keptInRecovery) ...{'saved': false, 'message': stewardCodeUnsavedText},
-          });
-          _logIssued(req, stewardCode, p, id);
-        } else {
-          final e = r is AiLinkError ? r : AiLinkError(AiLinkCode.saveFailed);
-          out.add({...entry, 'refused': e.code.wire, 'message': e.message});
+          if (r is AiLinkError && p.recordedToken == null) p.refusal ??= r;
+        } on Object catch (e, s) {
+          // A job that throws, in time or after the answer: a refusal for the
+          // box unless a code was recorded (that one stays). Ids only.
+          debugPrint('request_writer_code: the job of box ${p.ask.box} on page ${p.ask.page} ended with an error (${e.runtimeType})');
+          assert(() {
+            debugPrint('$s');
+            return true;
+          }());
+          if (p.recordedToken == null) p.refusal ??= AiLinkError(AiLinkCode.busy);
         }
       }
-      return AiLinkStewardDone({'codes': out});
+    }
+
+    try {
+      final done = work().then<void>(
+        (_) {
+          finished = true;
+        },
+        onError: (Object e) {
+          finished = true;
+          debugPrint('request_writer_code ended with an error (${e.runtimeType})');
+        },
+      );
+      await Future.any<void>([done, cut.future]);
+      final early = decided;
+      if (finished && early != null) return early;
+      // The answer: what the plans hold now.
+      if (plans.isEmpty) return AiLinkResponse.error(AiLinkCode.busy, 'The request ran out of time. Ask again.');
+      return AiLinkStewardDone({
+        'codes': [for (final p in plans) _writerCodeEntry(p)],
+      });
     } finally {
+      timer?.cancel();
       _leave(stewardCode.id);
     }
+  }
+
+  // One box's entry in the answer: its recorded code, its own refusal, or busy
+  // (not started, or not recorded in time).
+  Map<String, Object?> _writerCodeEntry(AiWriterCodePlan p) {
+    final entry = <String, Object?>{'page': p.ask.page, 'box': p.ask.box};
+    final token = p.recordedToken;
+    if (token != null) return {...entry, 'code': token};
+    final e = p.refusal;
+    if (e != null) return {...entry, 'refused': e.code.wire, 'message': e.message};
+    return {...entry, 'refused': AiLinkCode.busy.wire, 'message': 'Not issued: the request ran out of time. Ask again.'};
   }
 
   // The boxes a request_writer_code names: one in the arguments, or a list in
@@ -1164,8 +1294,12 @@ class AiLinkAuthority {
       final page = code.target.page;
       return page != null && await host.aiLegacyCodeAsks(code, page);
     }
-    final hit = await host.aiFindCode(code.id);
-    return hit?.access.askBeforeWrite ?? true;
+    try {
+      final hit = await host.aiFindCode(code.id);
+      return hit?.access.askBeforeWrite ?? true;
+    } on AiLookupBusy {
+      return true; // the write is refused busy; the safe side meanwhile
+    }
   }
 
   // The role and target against the op: the refusal, or null if it fits.
@@ -1360,7 +1494,12 @@ class AiLinkAuthority {
   Future<void> _askPendingDocumentCodes(List<AiMcpLogEntry> entries, Set<String> candidates) async {
     for (final id in candidates) {
       if (_closedAsked.contains(id)) continue;
-      final hit = await host.aiFindCode(id);
+      final DocCodeHit? hit;
+      try {
+        hit = await host.aiFindCode(id);
+      } on AiLookupBusy {
+        continue;
+      }
       if (hit == null) continue;
       final AiLocalRow? row;
       final AiGrantedUnder granted;
@@ -1402,7 +1541,12 @@ class AiLinkAuthority {
       }
       if (refusal != null) continue;
       // Looked up again: revoked or expired while the question was open.
-      final still = await host.aiFindCode(id);
+      final DocCodeHit? still;
+      try {
+        still = await host.aiFindCode(id);
+      } on AiLookupBusy {
+        continue;
+      }
       if (still == null || still.isRevoked) continue;
       try {
         final now = AiGrantedUnder.of(still.access);
@@ -1604,17 +1748,17 @@ class AiLinkAuthority {
   Future<AiLinkResponse> _access(AiLinkAccess req, AiCode code, DateTime deadline, bool Function() open) async {
     if (!await host.aiWaitLoaded(_remaining(deadline))) return AiLinkResponse.error(AiLinkCode.busy);
     if (code.target.kind == AiCodeTargetKind.box) {
-      final page = await host.aiPageOfBox(code.target.id, hint: code.target.page);
-      if (page == null) return AiLinkResponse.error(AiLinkCode.noBox);
-      // A code in the document grants only on its own page (B5).
-      if (isDocumentCode(code) && page != code.target.page) return AiLinkResponse.error(AiLinkCode.noBox);
       // An older build's code the box's settings already list (a crash before
       // it was marked moved): the record governs, so a revocation that synced
       // in refuses the read.
       if (!isDocumentCode(code)) {
-        final doc = await host.aiLegacyCodeRefusal(code, page);
+        final doc = await host.aiLegacyCodeRefusal(code);
         if (doc != null) return AiLinkResponse.error(doc);
       }
+      final page = await host.aiPageOfBox(code.target.id, hint: code.target.page);
+      if (page == null) return AiLinkResponse.error(AiLinkCode.noBox);
+      // A code in the document grants only on its own page (B5).
+      if (isDocumentCode(code) && page != code.target.page) return AiLinkResponse.error(AiLinkCode.noBox);
       final refusal = await _recheckAsync(req.code, code, open);
       if (refusal != null) return AiLinkResponse.error(refusal);
       return AiLinkResponse.granted(AiLinkBoxGrant(box: code.target.id, page: page));
@@ -1676,8 +1820,3 @@ class AiLinkAuthority {
     }
   }
 }
-
-/// The message beside a Writer code the app could not save yet.
-const String stewardCodeUnsavedText =
-    "The page couldn't be saved yet. The change is kept in recovery and the code works once it is saved; "
-    'the previous Writer code of this box is already retired.';

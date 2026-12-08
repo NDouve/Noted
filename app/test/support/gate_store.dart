@@ -17,6 +17,11 @@ class GateStore extends PageStore {
   // Thrown by every replace while set (a passing failure that persists).
   Object? failReplace;
 
+  // Runs once, right after the next saveIfUnchanged returned (the new file is
+  // published and the old one dropped): a test throws from it (a failure in the
+  // tail of a publish) or changes the folder.
+  Future<void> Function()? afterSaveOnce;
+
   @override
   Future<String> readText(String pageId) async {
     final hook = beforeReadOnce;
@@ -89,7 +94,7 @@ class GateStore extends PageStore {
     final gate = beforeReplaceOnce;
     beforeReplaceOnce = null;
     await gate?.call();
-    return super.saveIfUnchanged(
+    final r = await super.saveIfUnchanged(
       page,
       expectedText,
       beforeMoveAside: beforeMoveAside,
@@ -102,5 +107,9 @@ class GateStore extends PageStore {
       onPublishStamp: onPublishStamp,
       stillAllowed: stillAllowed,
     );
+    final after = afterSaveOnce;
+    afterSaveOnce = null;
+    if (r.replaced) await after?.call();
+    return r;
   }
 }

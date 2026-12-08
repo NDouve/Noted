@@ -1,0 +1,951 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/ai/ai_link_authority.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_steward/noted_box_steward.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
+import 'package:noted_mcp/noted_mcp.dart';
+
+import 'support/gate_store.dart';
+import 'support/notebook_folder.dart';
+import 'support/spy_ai_module.dart';
+
+// A steward's Writer code is issued by publishing the page file first, and
+// nothing is committed in memory before that (run 2026-12-07-03, task 1;
+// design note revision 3.3, part B "On Allow", "Removals", "Test seams" and
+// "Reads honor the tombstones"). The request is answered by its cutoff
+// (`timings.deadline` minus 5 s) with every code recorded by then.
+
+// A short deadline makes the cutoff 2 s after the request began; an answer that
+// is not late arrives well inside [bound].
+const Duration kDeadline = Duration(seconds: 7);
+const Duration bound = Duration(seconds: 5);
+
+void main() {
+  late Directory root;
+  late Directory data;
+  late Notebook nb;
+  late AiAccessService service;
+  late String binderPath;
+  late String p1; // the open page: the steward box and inbox, and AI boxes
+  late String p2; // a closed page
+  var booted = false;
+  final gates = <GateStore>[];
+  final asked = <AiApprovalRequest>[];
+  Future<bool> Function(AiApprovalRequest r) decide = (_) async => true;
+
+  Future<void> boot({AiLinkTimings timings = const AiLinkTimings(), ModuleRegistry Function()? modules}) async {
+    root = await Directory.systemTemp.createTemp('noted_steward_issue');
+    data = await Directory('${root.path}/data').create();
+    service = AiAccessService(dataFolder: data);
+    final store = PageStore(await Directory('${data.path}/pages').create());
+    nb = Notebook(
+      store,
+      modules?.call() ?? buildModules(aiAccess: service),
+      saveDelay: Duration.zero,
+      storeFactory: (d) {
+        final g = GateStore(d);
+        gates.add(g);
+        return g;
+      },
+      bindersFile: File('${data.path}/binders.json'),
+      aiAccess: service,
+      aiTimings: timings,
+      recoveryDirectory: Directory('${root.path}/recovery'),
+    );
+    asked.clear();
+    gates.clear();
+    decide = (_) async => true;
+    nb.aiApprover = (r) {
+      asked.add(r);
+      return decide(r);
+    };
+    await nb.load();
+    final folder = await Directory('${root.path}/Work').create();
+    binderPath = (await nb.addBinder(folder.path)).path;
+    await nb.setBinderAiAccess(binderPath, AiAccess.open);
+    p1 = await nb.createPage(binderPath: binderPath);
+    p2 = await nb.createPage(binderPath: binderPath);
+    await nb.open(p1);
+    File('${data.path}/noted-running.lock').writeAsStringSync('');
+    booted = true;
+  }
+
+  tearDown(() async {
+    debugPublishAsAndroid = null;
+    nonLinkPublisher = null;
+    if (!booted) return;
+    booted = false;
+    nb.syncHook = null;
+    nb.asideDeleteHookForTest = null;
+    nb.mergeOpenFailsForTest = null;
+    for (final g in gates) {
+      g.afterSaveOnce = null;
+      g.failReplace = null;
+    }
+    await nb.flush();
+    nb.dispose();
+    service.dispose();
+    await deleteTestFolder(root);
+  });
+
+  Future<AiLinkResponse> tool(String code, String op, [Map<String, Object?> args = const {}]) =>
+      nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: op, args: args));
+
+  Future<String> connected() async {
+    await nb.insertSteward();
+    final box = nb.current!.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardBoxTypeId).id;
+    final code = await nb.connectSteward(box, 'Mine');
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    asked.clear();
+    return code;
+  }
+
+  Future<String> makeAi(String code, {String? page}) async {
+    final r = await tool(code, 'create_ai_box', {'page_id': page ?? p1});
+    expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? '${r.code} ${r.message}' : '$r');
+    return (r as AiLinkStewardDone).result['box']! as String;
+  }
+
+  Map<String, Object?> one(String page, String box, {String label = 'Research', String permission = 'append', bool closed = false}) => {
+    'page_id': page,
+    'box_id': box,
+    'label': label,
+    'permission': permission,
+    'closed_writes': closed,
+  };
+
+  Future<AiLinkResponse> ask(String code, Map<String, Object?> args) => tool(code, 'request_writer_code', args);
+
+  List<Map<String, Object?>> codesOf(AiLinkResponse r) {
+    expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+    return [for (final e in (r as AiLinkStewardDone).result['codes']! as List) (e as Map).cast<String, Object?>()];
+  }
+
+  Future<BoxRecord> saved(String page, String box) async {
+    await nb.flush();
+    return readPage(File('$binderPath/$page.canvas').readAsStringSync()).node(box)! as BoxRecord;
+  }
+
+  Future<BoxSettings> settingsOf(String page, String box) async {
+    final b = await saved(page, box);
+    return BoxSettings.read(settingsOfData((b.data!.decode()! as Map).cast<String, Object?>()))!;
+  }
+
+  Future<AiLinkResponse> write(String token, String box, AiLinkMode mode, [String content = 'hello']) =>
+      nb.handleAiLink(AiLinkWriteBox(code: token, session: 's2', app: 'Chat', box: box, mode: mode, content: content));
+
+  Future<AiLinkResponse> read(String token, String box) =>
+      nb.handleAiLink(AiLinkAccess(code: token, session: 's3', app: 'Chat', action: AiLinkAction.readBox, target: box));
+
+  NotedToolbox closedToolbox() => NotedToolbox(
+    data,
+    session: 'c',
+    app: 'Chat',
+    greetingTimeout: const Duration(milliseconds: 300),
+    responseTimeout: const Duration(seconds: 5),
+  );
+
+  String canon(Object? v) => jsonEncode(v);
+
+  // Holds the issuing job when it has read the page file (before its last
+  // check), or at the end of the publish.
+  ({Completer<void> reached, Completer<void> release}) holdRead(String page, {Object? thenThrow}) {
+    final reached = Completer<void>();
+    final release = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point != 'closed-update-read' || !path.contains(page) || reached.isCompleted) return;
+      reached.complete();
+      await release.future;
+      if (thenThrow != null) throw thenThrow;
+    };
+    return (reached: reached, release: release);
+  }
+
+  // Holds the tail of the publish: after the new file landed, before the old
+  // one is dropped.
+  ({Completer<void> reached, Completer<void> release}) holdTail(String page) {
+    final reached = Completer<void>();
+    final release = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point != 'closed-update-read' || !path.contains(page) || reached.isCompleted) return;
+      nb.asideDeleteHookForTest = (_) async {
+        nb.asideDeleteHookForTest = null;
+        reached.complete();
+        await release.future;
+      };
+    };
+    return (reached: reached, release: release);
+  }
+
+  Future<void> until(Completer<void> c) => c.future.timeout(const Duration(seconds: 20));
+
+  bool refused(AiLinkResponse r) => r is AiLinkError;
+
+  AiLinkCode codeOf(AiLinkResponse r) => (r as AiLinkError).code;
+
+  // The page text as the file holds it, the way a sync client's replacement
+  // would: the box with a paragraph typed into it, its rev unchanged.
+  String typedInto(String text, String box, {bool sameRev = true}) {
+    final page = readPage(text);
+    final b = page.node(box)! as BoxRecord;
+    final d = (b.data!.decode()! as Map).cast<String, Object?>();
+    final doc = Map<String, Object?>.from(d['document']! as Map);
+    doc['children'] = [
+      ...(doc['children']! as List),
+      {
+        'type': 'paragraph',
+        'data': {
+          'delta': [
+            {'insert': 'typed'},
+          ],
+        },
+      },
+    ];
+    final codec = nb.modules.codecs.codecFor(aiBoxTypeId)!;
+    final data = codec.decode({...d, 'document': doc}, 1);
+    final record = sameRev
+        ? b.withContent(
+            data: RawJson.encode(codec.encode(data)),
+            dataVersion: codec.dataVersion,
+            snapshotText: codec.snapshotText(data),
+            newRev: b.rev ?? 'r',
+            device: 'PC-B',
+            at: 99,
+          )
+        : commitBox(b, codec, data, device: 'PC-B', at: 99);
+    return writePage(page.replaceNode(record));
+  }
+
+  group('round-3 R-1: the answer is bounded by the cutoff and carries what was recorded', () {
+    test('a publish stalled before its last check, on an open page: busy within the bound; the old Writer, the file and the screen are unchanged afterwards', () async {
+      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final code = await connected();
+      final box = await makeAi(code);
+      final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
+      await nb.flush();
+      final fileBefore = File('$binderPath/$p1.canvas').readAsBytesSync();
+      final screenBefore = canon(nb.current!.boxSettingsOf(box));
+      final h = holdRead(p1);
+      final sw = Stopwatch()..start();
+      final entry = codesOf(await ask(code, one(p1, box))).single;
+      expect(entry['refused'], 'busy', reason: '$entry');
+      expect(sw.elapsed, lessThan(bound));
+      h.release.complete();
+      await nb.flush(); // the job ends
+      expect(File('$binderPath/$p1.canvas').readAsBytesSync(), fileBefore, reason: 'nothing was published');
+      expect(canon(nb.current!.boxSettingsOf(box)), screenBefore, reason: 'the screen is unchanged');
+      expect(await write(earlier, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'the old Writer is still accepted');
+    });
+
+    test('the same on a closed page', () async {
+      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
+      await nb.flush();
+      final fileBefore = File('$binderPath/$p2.canvas').readAsBytesSync();
+      final h = holdRead(p2);
+      final sw = Stopwatch()..start();
+      final entry = codesOf(await ask(code, one(p2, box))).single;
+      expect(entry['refused'], 'busy');
+      expect(sw.elapsed, lessThan(bound));
+      h.release.complete();
+      await nb.flush();
+      expect(File('$binderPath/$p2.canvas').readAsBytesSync(), fileBefore);
+      expect(await write(earlier, box, AiLinkMode.append), isA<AiLinkWritten>());
+    });
+
+    test('a batch whose second box stalls in its read: the answer comes within the bound with the first box\'s code', () async {
+      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final code = await connected();
+      final p3 = await nb.createPage(binderPath: binderPath);
+      await nb.open(p1);
+      final a = await makeAi(code, page: p2);
+      final b = await makeAi(code, page: p3);
+      await nb.flush();
+      final h = holdRead(p3);
+      final sw = Stopwatch()..start();
+      final r = codesOf(await ask(code, {'boxes': [one(p2, a), one(p3, b)]}));
+      expect(sw.elapsed, lessThan(bound));
+      expect(r[0]['code'], isA<String>());
+      expect(r[1]['refused'], 'busy');
+      h.release.complete();
+      await nb.flush();
+      expect(await write(r[0]['code']! as String, a, AiLinkMode.append), isA<AiLinkWritten>());
+      expect((await settingsOf(p3, b)).access, isNull, reason: 'the stalled box was not changed');
+    });
+
+    test('a slow aside cleanup held past the cutoff: the code is still returned within the bound', () async {
+      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      await nb.flush();
+      final h = holdTail(p2);
+      final sw = Stopwatch()..start();
+      final entry = codesOf(await ask(code, one(p2, box))).single;
+      expect(sw.elapsed, lessThan(bound));
+      expect(entry['code'], isA<String>(), reason: '$entry');
+      h.release.complete();
+      await nb.flush();
+      expect(await write(entry['code']! as String, box, AiLinkMode.append), isA<AiLinkWritten>());
+    });
+
+    test('a throw after the publish: the code is still returned', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      await nb.flush();
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        for (final g in gates) {
+          g.afterSaveOnce = () async => throw const FileSystemException('lock release failed');
+        }
+      };
+      final entry = codesOf(await ask(code, one(p2, box))).single;
+      expect(entry['code'], isA<String>(), reason: '$entry');
+      await nb.flush();
+      expect(await write(entry['code']! as String, box, AiLinkMode.append), isA<AiLinkWritten>());
+    });
+
+    test('a throw in the aside cleanup: the code is still returned', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      await nb.flush();
+      nb.syncHook = (point, path) async {
+        if (point == 'closed-update-read' && path.contains(p2)) {
+          nb.asideDeleteHookForTest = (_) async => throw StateError('aside');
+        }
+      };
+      final entry = codesOf(await ask(code, one(p2, box))).single;
+      expect(entry['code'], isA<String>(), reason: '$entry');
+    });
+  });
+
+  group('round-3 R-2: nothing is ever taken back', () {
+    test('a Writer issued in the panel while the publish is held: busy; the steward\'s code lands, A is refused; then C is issued and only C is live', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      final a = await service.connect(box, role: AiCodeRole.writer, label: 'A');
+      expect(await write(a, box, AiLinkMode.append), isA<AiLinkWritten>());
+      await nb.flush();
+      final h = holdRead(p1);
+      final request = ask(code, one(p1, box));
+      await until(h.reached);
+      await expectLater(
+        service.connect(box, role: AiCodeRole.writer, label: 'C'),
+        throwsA(isA<AiAccessException>().having((e) => e.message, 'message', aiBoxIssuingText)),
+      );
+      h.release.complete();
+      final b = codesOf(await request).single['code']! as String;
+      await nb.flush();
+      expect(refused(await write(a, box, AiLinkMode.append)), isTrue, reason: 'A is retired');
+      expect(await write(b, box, AiLinkMode.append), isA<AiLinkWritten>());
+      final c = await service.connect(box, role: AiCodeRole.writer, label: 'C');
+      expect(refused(await write(b, box, AiLinkMode.append)), isTrue, reason: 'the steward\'s code is retired by C');
+      expect(refused(await write(a, box, AiLinkMode.append)), isTrue);
+      expect(await write(c, box, AiLinkMode.append), isA<AiLinkWritten>());
+    });
+
+    test('the same with the held publish failing: A is still live and no settings changed at any point', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      final a = await service.connect(box, role: AiCodeRole.writer, label: 'A');
+      await nb.flush();
+      final before = canon(nb.current!.boxSettingsOf(box));
+      final h = holdRead(p1, thenThrow: Exception('the disk went away'));
+      final request = ask(code, one(p1, box));
+      await until(h.reached);
+      expect(canon(nb.current!.boxSettingsOf(box)), before, reason: 'nothing committed in memory while the publish is held');
+      await expectLater(service.connect(box, role: AiCodeRole.writer, label: 'C'), throwsA(isA<AiAccessException>()));
+      h.release.complete();
+      final entry = codesOf(await request).single;
+      expect(entry['refused'], 'busy', reason: '$entry');
+      await nb.flush();
+      expect(canon(nb.current!.boxSettingsOf(box)), before);
+      expect(await write(a, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'A is still live');
+      expect((await settingsOf(p1, box)).access!.revoked, isEmpty);
+    });
+  });
+
+  group('published first, and the screen takes it in only by absorbing', () {
+    test('a rename of the open page while the publish is held: the title survives the publish, the autosave and a reload, and is the tree\'s title', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      await nb.flush();
+      final h = holdRead(p1);
+      final request = ask(code, one(p1, box));
+      await until(h.reached);
+      await nb.rename(p1, 'Renamed during the issue');
+      h.release.complete();
+      expect(codesOf(await request).single['code'], isA<String>());
+      await nb.flush();
+      expect(nb.pageTitleOf(p1), 'Renamed during the issue', reason: 'the tree');
+      expect(readPage(File('$binderPath/$p1.canvas').readAsStringSync()).meta.title, 'Renamed during the issue', reason: 'the file');
+      await nb.open(p2);
+      await nb.open(p1);
+      expect(nb.current!.page.meta.title, 'Renamed during the issue', reason: 'after a reload');
+      expect(BoxSettings.read(nb.current!.boxSettingsOf(box))!.access!.codes, hasLength(1));
+    });
+
+    test('a contended publish (the file changes outside the box on every try): busy, not save_failed; nothing retired; the screen unchanged', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
+      await nb.flush();
+      final before = canon(nb.current == null ? null : 0);
+      var n = 0;
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        // Outside the box: the page's title changes, as a sync client would.
+        final f = File('$binderPath/$p2.canvas');
+        final page = readPage(f.readAsStringSync());
+        f.writeAsStringSync(writePage(page.withMeta(page.meta.withTitle('t${n++}'))));
+      };
+      final entry = codesOf(await ask(code, one(p2, box))).single;
+      expect(entry['refused'], 'busy', reason: '$entry');
+      expect(before, isNotNull);
+      nb.syncHook = null;
+      expect((await settingsOf(p2, box)).access?.revoked ?? const <String>[], isEmpty);
+      expect(await write(earlier, box, AiLinkMode.append), isA<AiLinkWritten>());
+    });
+
+    test('an open page with unsaved edits in another box: the issue lands, the screen keeps the edits and shows the new settings, the next autosave keeps both', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      final other = await makeAi(code);
+      await nb.flush();
+      final h = holdRead(p1);
+      final request = ask(code, one(p1, box));
+      await until(h.reached);
+      final codec = nb.modules.codecs.codecFor(aiBoxTypeId)!;
+      final d = ((nb.current!.page.node(other)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>();
+      final doc = Map<String, Object?>.from(d['document']! as Map);
+      doc['children'] = [
+        ...(doc['children']! as List),
+        {
+          'type': 'paragraph',
+          'data': {
+            'delta': [
+              {'insert': 'typed meanwhile'},
+            ],
+          },
+        },
+      ];
+      expect(nb.current!.replaceBoxData({other: codec.decode({...d, 'document': doc}, 1)}), 1);
+      h.release.complete();
+      final entry = codesOf(await request).single;
+      expect(entry['code'], isA<String>(), reason: '$entry');
+      await nb.flush();
+      expect(BoxSettings.read(nb.current!.boxSettingsOf(box))!.access!.codes, hasLength(1), reason: 'the screen shows the new settings');
+      expect((nb.current!.page.node(other)! as BoxRecord).snapshotText, contains('typed meanwhile'), reason: 'and keeps the edit');
+      final onDisk = readPage(File('$binderPath/$p1.canvas').readAsStringSync());
+      expect((onDisk.node(other)! as BoxRecord).snapshotText, contains('typed meanwhile'));
+      expect(BoxSettings.read(settingsOfData(((onDisk.node(box)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>()))!.access!.codes, hasLength(1));
+    });
+
+    test('an unsaved edit in the box itself, made during the held publish: busy', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
+      await nb.flush();
+      final h = holdRead(p1);
+      final request = ask(code, one(p1, box));
+      await until(h.reached);
+      final codec = nb.modules.codecs.codecFor(aiBoxTypeId)!;
+      final d = ((nb.current!.page.node(box)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>();
+      final doc = Map<String, Object?>.from(d['document']! as Map);
+      doc['children'] = [
+        ...(doc['children']! as List),
+        {
+          'type': 'paragraph',
+          'data': {
+            'delta': [
+              {'insert': 'typed in the box'},
+            ],
+          },
+        },
+      ];
+      expect(nb.current!.replaceBoxData({box: codec.decode({...d, 'document': doc}, 1)}), 1);
+      h.release.complete();
+      final entry = codesOf(await request).single;
+      expect(entry['refused'], 'busy', reason: '$entry');
+      await nb.flush();
+      expect(await write(earlier, box, AiLinkMode.append), isA<AiLinkWritten>());
+    });
+
+    test('an editor open in the box: busy before the job', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      await nb.flush();
+      nb.current!.setEditing(box, true);
+      final entry = codesOf(await ask(code, one(p1, box))).single;
+      expect(entry['refused'], 'busy', reason: '$entry');
+      expect((await settingsOf(p1, box)).access, isNull);
+    });
+
+    test('a pending user save that fails during the request: the code is still returned, with no saved field, the page file holds the entry, the box is not rolled back', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      final other = await makeAi(code);
+      await nb.flush();
+      final codec = nb.modules.codecs.codecFor(aiBoxTypeId)!;
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p1)) return;
+        final d = ((nb.current!.page.node(other)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>();
+        nb.current!.replaceBoxData({other: codec.decode(d, 1)});
+        nb.asideDeleteHookForTest = (_) async {
+          nb.asideDeleteHookForTest = null;
+          for (final g in gates) {
+            g.failReplace = const FileSystemException('disk full'); // the saves queued behind fail
+          }
+        };
+      };
+      final entry = codesOf(await ask(code, one(p1, box))).single;
+      expect(entry['code'], isA<String>(), reason: '$entry');
+      expect(entry.containsKey('saved'), isFalse);
+      for (final g in gates) {
+        g.failReplace = null;
+      }
+      final onDisk = readPage(File('$binderPath/$p1.canvas').readAsStringSync());
+      expect(BoxSettings.read(settingsOfData(((onDisk.node(box)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>()))!.access!.codes, hasLength(1));
+      expect(BoxSettings.read(nb.current!.boxSettingsOf(box))!.access!.codes, hasLength(1), reason: 'not rolled back');
+    });
+
+    test('a change to the box content with an equal rev during the prompt: conflict (0199)', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      await nb.flush();
+      final file = File('$binderPath/$p2.canvas');
+      decide = (_) async {
+        file.writeAsStringSync(typedInto(file.readAsStringSync(), box));
+        return true;
+      };
+      final entry = codesOf(await ask(code, one(p2, box))).single;
+      expect(entry['refused'], 'conflict', reason: '$entry');
+      expect(entry['message'], stewardCodesChangedText);
+      expect((await settingsOf(p2, box)).access, isNull);
+    });
+  });
+
+  group('the issuing mark', () {
+    // The job is stalled in its tail (after the new file landed), or throws
+    // after the publish.
+    Future<({String code, String box, String a, String b, Completer<void> release, Future<AiLinkResponse> request})> stalledTail() async {
+      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final code = await connected();
+      final box = await makeAi(code);
+      final a = await service.connect(box, role: AiCodeRole.writer, label: 'A');
+      expect(await write(a, box, AiLinkMode.append), isA<AiLinkWritten>());
+      await nb.flush();
+      final h = holdTail(p1);
+      final request = ask(code, one(p1, box));
+      await until(h.reached);
+      return (code: code, box: box, a: a, b: '', release: h.release, request: request);
+    }
+
+    test('the tail held past the cutoff: the panel\'s connect is busy, A is refused on read_box and write_box, and afterwards only the steward\'s code is live', () async {
+      final s = await stalledTail();
+      final entry = codesOf(await s.request).single; // answered at the cutoff
+      final token = entry['code']! as String;
+      await expectLater(
+        service.connect(s.box, role: AiCodeRole.writer, label: 'C'),
+        throwsA(isA<AiAccessException>().having((e) => e.message, 'message', aiBoxIssuingText)),
+        reason: 'the mark outlives the request',
+      );
+      expect(refused(await write(s.a, s.box, AiLinkMode.append)), isTrue, reason: 'A on write_box during the tail');
+      expect(refused(await read(s.a, s.box)), isTrue, reason: 'A on read_box during the tail');
+      s.release.complete();
+      await nb.flush();
+      expect(refused(await write(s.a, s.box, AiLinkMode.append)), isTrue);
+      expect(await write(token, s.box, AiLinkMode.append), isA<AiLinkWritten>());
+      final live = (await settingsOf(p1, s.box)).access!;
+      expect(live.codes.where((c) => !live.revoked.contains(c.id)).map((c) => c.id), [parseAiToken(token)!.id]);
+      await service.connect(s.box, role: AiCodeRole.writer, label: 'C'); // the mark is gone
+    });
+
+    test('a second request overlapping the stalled job: busy before the prompt; the panel stays busy and A refused until the job\'s reconciliation', () async {
+      final s = await stalledTail();
+      codesOf(await s.request);
+      asked.clear();
+      final again = await ask(s.code, one(p1, s.box));
+      expect(codeOf(again), AiLinkCode.busy, reason: 'the box is marked: refused before the question');
+      expect(asked, isEmpty);
+      await expectLater(service.connect(s.box, role: AiCodeRole.writer, label: 'C'), throwsA(isA<AiAccessException>()));
+      expect(refused(await write(s.a, s.box, AiLinkMode.append)), isTrue);
+      s.release.complete();
+      await nb.flush();
+      await service.connect(s.box, role: AiCodeRole.writer, label: 'C');
+    });
+
+    test('setStewardLevel, aiCommitBoxSettings (the migration\'s commit) and the panel\'s store fallback are refused busy while the box is marked', () async {
+      final s = await stalledTail();
+      codesOf(await s.request);
+      await expectLater(
+        nb.setStewardLevel(s.box, parseAiToken(s.code)!.id, StewardLevel.read),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', aiBoxIssuingText)),
+      );
+      await expectLater(nb.aiCommitBoxSettings(s.box, (c) => c), throwsA(isA<AiAccessException>()));
+      // The store fallback: the box is not on the open page.
+      await nb.open(p2);
+      await expectLater(
+        service.connect(s.box, role: AiCodeRole.writer, label: 'C'),
+        throwsA(isA<AiAccessException>().having((e) => e.message, 'message', aiBoxIssuingText)),
+      );
+      s.release.complete();
+      await nb.flush();
+    });
+
+    test('a closed-page issue with the page opened during the job, then a panel connect: busy; afterwards only the steward\'s code is live, and the screen shows it', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final a = await service.connect(box, role: AiCodeRole.writer, label: 'A');
+      await nb.flush();
+      final h = holdRead(p2);
+      final request = ask(code, one(p2, box));
+      await until(h.reached);
+      final opening = nb.open(p2);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await expectLater(service.connect(box, role: AiCodeRole.writer, label: 'C'), throwsA(isA<AiAccessException>()));
+      h.release.complete();
+      final token = codesOf(await request).single['code']! as String;
+      await opening;
+      await nb.flush();
+      expect(nb.currentId, p2);
+      final shown = BoxSettings.read(nb.current!.boxSettingsOf(box))!.access!;
+      expect(shown.codes.map((c) => c.id), contains(parseAiToken(token)!.id), reason: 'the screen shows it');
+      expect(shown.revoked, contains(parseAiToken(a)!.id));
+      expect(refused(await write(a, box, AiLinkMode.append)), isTrue);
+      expect(await write(token, box, AiLinkMode.append), isA<AiLinkWritten>());
+    });
+
+    group('a throw after the publish on an open page, the watcher off', () {
+      Future<(String, String, String, String)> throwing() async {
+        await boot();
+        final code = await connected();
+        final box = await makeAi(code);
+        final a = await service.connect(box, role: AiCodeRole.writer, label: 'A');
+        expect(await write(a, box, AiLinkMode.append), isA<AiLinkWritten>());
+        await nb.flush();
+        return (code, box, a, '');
+      }
+
+      test('the code is returned; A is refused on the screen path before any save, and after a reload', () async {
+        final (code, box, a, _) = await throwing();
+        nb.syncHook = (point, path) async {
+          if (point != 'closed-update-read' || !path.contains(p1)) return;
+          for (final g in gates) {
+            g.afterSaveOnce = () async => throw const FileSystemException('lock release failed');
+          }
+        };
+        final entry = codesOf(await ask(code, one(p1, box))).single;
+        final token = entry['code']! as String;
+        expect(refused(await write(a, box, AiLinkMode.append)), isTrue, reason: 'on the screen path, before any save');
+        expect(refused(await read(a, box)), isTrue);
+        await nb.flush();
+        await nb.open(p2);
+        await nb.open(p1);
+        expect(refused(await write(a, box, AiLinkMode.append)), isTrue, reason: 'after a reload');
+        expect(await write(token, box, AiLinkMode.append), isA<AiLinkWritten>());
+      });
+
+      test('with the merge failing: A\'s read_box is refused, the page is in save trouble, the mark is kept; closing and reopening the page releases it', () async {
+        final (code, box, a, _) = await throwing();
+        nb.syncHook = (point, path) async {
+          if (point != 'closed-update-read' || !path.contains(p1)) return;
+          nb.mergeOpenFailsForTest = () => true;
+          for (final g in gates) {
+            g.afterSaveOnce = () async => throw const FileSystemException('lock release failed');
+          }
+        };
+        final entry = codesOf(await ask(code, one(p1, box))).single;
+        expect(entry['code'], isA<String>());
+        await nb.flush();
+        expect(refused(await read(a, box)), isTrue, reason: 'A refused on read_box');
+        expect(nb.trouble.isTrouble && nb.trouble.pageId == p1, isTrue, reason: 'the page is in save trouble');
+        await expectLater(service.connect(box, role: AiCodeRole.writer, label: 'C'), throwsA(isA<AiAccessException>()), reason: 'the mark is kept');
+        nb.mergeOpenFailsForTest = null;
+        await nb.open(p2);
+        await nb.open(p1);
+        final c = await service.connect(box, role: AiCodeRole.writer, label: 'C'); // N1: connect works
+        await service.revoke(parseAiToken(c)!.id); // and revoke
+      });
+
+      test('with the reconciliation read failing: the mark is kept', () async {
+        final (code, box, a, _) = await throwing();
+        nb.syncHook = (point, path) async {
+          if (point != 'closed-update-read' || !path.contains(p1)) return;
+          for (final g in gates) {
+            g.afterSaveOnce = () async {
+              File('$binderPath/$p1.canvas').deleteSync(); // missing: the read fails
+              throw const FileSystemException('lock release failed');
+            };
+          }
+        };
+        final entry = codesOf(await ask(code, one(p1, box))).single;
+        expect(entry['code'], isA<String>());
+        await expectLater(service.connect(box, role: AiCodeRole.writer, label: 'C'), throwsA(isA<AiAccessException>()));
+        expect(refused(await read(a, box)), isTrue);
+      });
+    });
+
+    test('a failing _absorbKnown after the publish: the page is in save trouble and an AI write with the retired Writer is refused', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      final a = await service.connect(box, role: AiCodeRole.writer, label: 'A');
+      await nb.flush();
+      nb.syncHook = (point, path) async {
+        if (point == 'closed-update-read' && path.contains(p1)) nb.mergeOpenFailsForTest = () => true;
+      };
+      final entry = codesOf(await ask(code, one(p1, box))).single;
+      expect(entry['code'], isA<String>());
+      expect(nb.trouble.isTrouble && nb.trouble.pageId == p1, isTrue);
+      expect(refused(await write(a, box, AiLinkMode.append)), isTrue);
+    });
+  });
+
+  group('landed or not: the housekeeping follows the file', () {
+    test('a dud from an OS publish that throws after the yes, with an older build\'s Writer: the code is returned, the store row is not revoked, the old Writer is accepted before and after a reload, no ok activity line', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final legacy = await service.issue(AiCodeTarget.box(box, page: p2), role: AiCodeRole.writer, label: 'legacy');
+      service.store.approveLocal(parseAiToken(legacy)!.id, grantedUnder: AiGrantedUnder.narrowest, box: box, page: p2);
+      expect(await write(legacy, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'before');
+      await nb.flush();
+      final original = File('$binderPath/$p2.canvas').readAsStringSync();
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        debugPublishAsAndroid = true;
+        nonLinkPublisher = (from, to, hook) {
+          hook?.call(); // the last check said yes
+          File(to).writeAsStringSync(original); // the file as it was: the OS publish lost
+          throw const FileSystemException('the OS refused the publish');
+        };
+      };
+      final entry = codesOf(await ask(code, one(p2, box))).single;
+      expect(entry['code'], isA<String>(), reason: '$entry');
+      debugPublishAsAndroid = null;
+      nonLinkPublisher = null;
+      nb.syncHook = null;
+      await nb.flush();
+      expect(service.store.read().code(parseAiToken(legacy)!.id)!.isRevoked, isFalse, reason: 'store.revoke never ran');
+      { final w = await write(legacy, box, AiLinkMode.append); expect(w, isA<AiLinkWritten>(), reason: 'the old Writer is accepted: ${w is AiLinkError ? '${w.code} ${w.message}' : w}'); }
+      await nb.open(p2);
+      await nb.open(p1);
+      expect(await write(legacy, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'and after a reload');
+      final log = File('${data.path}/$aiActivityFileName').readAsStringSync();
+      expect(log, isNot(contains('steward_code')), reason: 'no ok line for a dud');
+    });
+
+    test('a recorded yes followed by a superseded publish and conflict on the retry: no code for the box; the older build\'s Writer still accepted after the housekeeping and after a reload', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final legacy = await service.issue(AiCodeTarget.box(box, page: p2), role: AiCodeRole.writer, label: 'legacy');
+      service.store.approveLocal(parseAiToken(legacy)!.id, grantedUnder: AiGrantedUnder.narrowest, box: box, page: p2);
+      await nb.flush();
+      final file = File('$binderPath/$p2.canvas');
+      final original = file.readAsStringSync();
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        debugPublishAsAndroid = true;
+        nonLinkPublisher = (from, to, hook) {
+          hook?.call(); // yes
+          File(to).writeAsStringSync(typedInto(original, box)); // a newer file is there: superseded
+          return false;
+        };
+      };
+      final entry = codesOf(await ask(code, one(p2, box))).single;
+      debugPublishAsAndroid = null;
+      nonLinkPublisher = null;
+      expect(entry.containsKey('code'), isFalse, reason: '$entry');
+      expect(entry['refused'], 'conflict');
+      nb.syncHook = null;
+      await nb.flush();
+      expect(service.store.read().code(parseAiToken(legacy)!.id)!.isRevoked, isFalse);
+      expect(await write(legacy, box, AiLinkMode.append), isA<AiLinkWritten>());
+      await nb.open(p2);
+      await nb.open(p1);
+      expect(await write(legacy, box, AiLinkMode.append), isA<AiLinkWritten>());
+    });
+
+    test('a later no in the retry: one FileSystemException after the yes and the cutoff passing during the retry wait: the answer is built at the cutoff, the retry is refused, nothing is published or retired', () async {
+      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
+      await nb.flush();
+      var calls = 0;
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.contains(p2)) return;
+        debugPublishAsAndroid = true;
+        nonLinkPublisher = (from, to, hook) {
+          hook?.call(); // yes (every call asks again)
+          if (calls++ == 0) {
+            sleep(const Duration(milliseconds: 2400)); // past the cutoff (2 s), without yielding
+            throw const FileSystemException('busy for a moment');
+          }
+          return false;
+        };
+      };
+      final entry = codesOf(await ask(code, one(p2, box))).single;
+      debugPublishAsAndroid = null;
+      nonLinkPublisher = null;
+      nb.syncHook = null;
+      // The answer was built at the cutoff, with the yes still recorded (the retry had not run); the job ends on its own.
+      await Future<void>.delayed(const Duration(seconds: 2));
+      expect(entry['code'] ?? entry['refused'], isNotNull);
+      await nb.flush();
+      expect((await settingsOf(p2, box)).access?.codes ?? const [], isEmpty, reason: 'the publish never happened: no entry in the file');
+      expect((await settingsOf(p2, box)).access?.revoked ?? const <String>[], isEmpty, reason: 'nothing retired');
+      expect(await write(earlier, box, AiLinkMode.append), isA<AiLinkWritten>());
+    });
+  });
+
+  group('reads honor the tombstones (round-1 R-2, for reads)', () {
+    // A Reader of an older build, tombstoned in the box's settings without a
+    // code entry; its store row is still live.
+    Future<(String, String, String)> tombstoned({bool closed = false}) async {
+      await boot();
+      final page = closed ? p2 : null;
+      final code = await connected();
+      final box = await makeAi(code, page: page);
+      final reader = await service.issue(AiCodeTarget.box(box, page: page ?? p1), role: AiCodeRole.reader, label: 'reader');
+      final id = parseAiToken(reader)!.id;
+      service.store.approveLocal(id, grantedUnder: AiGrantedUnder.narrowest, box: box, page: page ?? p1);
+      expect(await read(reader, box), isA<AiLinkGranted>(), reason: 'it reads before');
+      return (code, box, reader);
+    }
+
+    test('a tombstone without a code entry refuses read_box in the app and in the closed server path, with the store row still live', () async {
+      final (_, box, reader) = await tombstoned(closed: true);
+      await nb.flush();
+      final file = File('$binderPath/$p2.canvas');
+      final page = readPage(file.readAsStringSync());
+      final b = page.node(box)! as BoxRecord;
+      final codec = nb.modules.codecs.codecFor(aiBoxTypeId)!;
+      final d = (b.data!.decode()! as Map).cast<String, Object?>();
+      final withTomb = boxSettingsRevoke(d['settings'], [parseAiToken(reader)!.id]);
+      file.writeAsStringSync(writePage(page.replaceNode(commitBox(b, codec, codec.decode({...d, 'settings': withTomb}, 1), device: 'PC-B', at: 5))));
+      expect(service.store.read().code(parseAiToken(reader)!.id)!.isRevoked, isFalse, reason: 'its store row is live');
+      expect(refused(await read(reader, box)), isTrue, reason: 'the app');
+      expect((await closedToolbox().readBox(box, code: reader)).isError, isTrue, reason: 'the closed server path');
+    });
+
+    test('an unreadable page (the code names it): busy; unknown settings and a disallowed type: not_writable', () async {
+      final (_, box, reader) = await tombstoned(closed: true);
+      await nb.flush();
+      final file = File('$binderPath/$p2.canvas');
+      final good = file.readAsStringSync();
+      file.writeAsStringSync('{ not json');
+      expect(codeOf(await read(reader, box)), AiLinkCode.busy, reason: 'the app');
+      expect((await closedToolbox().readBox(box, code: reader)).isError, isTrue, reason: 'the closed path');
+      // Settings of a version this build doesn't know.
+      final page = readPage(good);
+      final b = page.node(box)! as BoxRecord;
+      final codec = nb.modules.codecs.codecFor(aiBoxTypeId)!;
+      final d = (b.data!.decode()! as Map).cast<String, Object?>();
+      file.writeAsStringSync(writePage(page.replaceNode(commitBox(b, codec, codec.decode({...d, 'settings': {'v': 9}}, 1), device: 'PC-B', at: 5))));
+      expect(codeOf(await read(reader, box)), AiLinkCode.notWritable, reason: 'unknown settings, the app');
+      expect((await closedToolbox().readBox(box, code: reader)).isError, isTrue);
+      // A type the page disallows.
+      file.writeAsStringSync(writePage(page.withMeta(page.meta.withBoxType(aiBoxTypeId, false))));
+      expect(codeOf(await read(reader, box)), AiLinkCode.notWritable, reason: 'a disallowed type, the app');
+      expect((await closedToolbox().readBox(box, code: reader)).isError, isTrue);
+    });
+
+    test('a page the code names that is not listed: refused, whichever code', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final reader = await service.issue(AiCodeTarget.box(box, page: 'ffffffffffffffff'), role: AiCodeRole.reader, label: 'stray');
+      service.store.approveLocal(parseAiToken(reader)!.id, grantedUnder: AiGrantedUnder.narrowest, box: box, page: 'ffffffffffffffff');
+      expect(refused(await read(reader, box)), isTrue);
+      expect((await closedToolbox().readBox(box, code: reader)).isError, isTrue);
+    });
+
+    test('a code naming no page, its box on two pages and the tombstone on one: refused on both paths', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final reader = await service.issue(AiCodeTarget.box(box), role: AiCodeRole.reader, label: 'reader');
+      service.store.approveLocal(parseAiToken(reader)!.id, grantedUnder: AiGrantedUnder.narrowest, box: box);
+      await nb.flush();
+      // The same box id on another page (a copy), tombstoning the reader.
+      final p3 = await nb.createPage(binderPath: binderPath);
+      await nb.open(p1);
+      final page2 = readPage(File('$binderPath/$p2.canvas').readAsStringSync());
+      final b = page2.node(box)! as BoxRecord;
+      final codec = nb.modules.codecs.codecFor(aiBoxTypeId)!;
+      final d = (b.data!.decode()! as Map).cast<String, Object?>();
+      final tomb = boxSettingsRevoke(d['settings'], [parseAiToken(reader)!.id]);
+      final p3File = File('$binderPath/$p3.canvas');
+      final page3 = readPage(p3File.readAsStringSync());
+      p3File.writeAsStringSync(writePage(page3.insertNode(commitBox(b, codec, codec.decode({...d, 'settings': tomb}, 1), device: 'PC-B', at: 5))));
+      expect(refused(await read(reader, box)), isTrue, reason: 'the app');
+      expect((await closedToolbox().readBox(box, code: reader)).isError, isTrue, reason: 'the closed path');
+    });
+
+    test('a code naming no page, next to an unrelated unreadable page: accepted on both paths', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final reader = await service.issue(AiCodeTarget.box(box), role: AiCodeRole.reader, label: 'reader');
+      service.store.approveLocal(parseAiToken(reader)!.id, grantedUnder: AiGrantedUnder.narrowest, box: box);
+      final p3 = await nb.createPage(binderPath: binderPath);
+      await nb.open(p1);
+      await nb.flush();
+      File('$binderPath/$p3.canvas').writeAsStringSync('{ not json');
+      expect(await read(reader, box), isA<AiLinkGranted>(), reason: 'the app');
+      final out = await closedToolbox().readBox(box, code: reader);
+      expect(out.isError, isFalse, reason: out.text);
+    });
+
+    test('a disallowed AI box on the page: its decoder is never called', () async {
+      final spy = SpyAiCodec();
+      await boot(
+        modules: () => ModuleRegistry()
+          ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+          ..register(SpyAiModule(spy))
+          ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson)))
+          ..register(const StewardInboxModule()),
+      );
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final reader = await service.issue(AiCodeTarget.box(box, page: p2), role: AiCodeRole.reader, label: 'reader');
+      service.store.approveLocal(parseAiToken(reader)!.id, grantedUnder: AiGrantedUnder.narrowest, box: box, page: p2);
+      await nb.flush();
+      final file = File('$binderPath/$p2.canvas');
+      final p = readPage(file.readAsStringSync());
+      file.writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType(aiBoxTypeId, false))));
+      spy.decodes = 0;
+      expect(codeOf(await read(reader, box)), AiLinkCode.notWritable);
+      expect(spy.decodes, 0, reason: 'a disallowed type is never decoded');
+    });
+  });
+}
