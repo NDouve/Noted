@@ -809,6 +809,79 @@ void main() {
       });
     });
 
+    group('the open confirmation of an unlocked box (invariant 3)', () {
+      final launched = <String>[];
+      const target = r'C:\private\secretname.jar';
+
+      setUp(() {
+        launched.clear();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/url_launcher'),
+          (call) async {
+            if (call.method == 'launch') launched.add((call.arguments as Map)['url'] as String);
+            return true;
+          },
+        );
+      });
+      tearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/url_launcher'),
+          null,
+        );
+      });
+
+      Future<void> openConfirm(WidgetTester t) async {
+        final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('secret words'));
+        await pump(t, pageOf([encryptedRecord('e', data)]));
+        await unlock(t, passphrase: _p1);
+        await edit(t);
+        unawaited(linkOpener(target));
+        await frames(t);
+        expect(k('open-confirm-dialog'), findsOneWidget);
+        expect(find.textContaining('secretname', findRichText: true), findsOneWidget);
+      }
+
+      void expectGone(WidgetTester t) {
+        expect(k('open-confirm-dialog'), findsNothing);
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.textContaining('secretname', findRichText: true), findsNothing);
+      }
+
+      testWidgets('closes on lockAll and opens nothing', (t) async {
+        await openConfirm(t);
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expectGone(t);
+        expect(k('enc-locked'), findsOneWidget);
+        expect(launched, isEmpty);
+      });
+
+      testWidgets('closes on the box\'s own Lock', (t) async {
+        await openConfirm(t);
+        t.widget<IconButton>(k('enc-lock')).onPressed!();
+        await t.pumpAndSettle();
+        expectGone(t);
+        expect(launched, isEmpty);
+      });
+
+      testWidgets('a lock drops a launch already past the dialog', (t) async {
+        await openConfirm(t);
+        // Open is pressed and the box locks in the same turn: the dialog's
+        // answer is true but still on its way to the launch step.
+        t.widget<TextButton>(k('open-confirm-open')).onPressed!();
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expect(launched, isEmpty);
+      });
+
+      testWidgets('without a lock Open still launches', (t) async {
+        await openConfirm(t);
+        await t.tap(k('open-confirm-open'));
+        await t.pumpAndSettle();
+        expect(launched, hasLength(1));
+      });
+    });
+
     group('the equation dialog of an unlocked box (R-1)', () {
       String equations() => bodyPlaintext(
         'noted.note',

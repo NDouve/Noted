@@ -219,6 +219,7 @@ class _NoteEditorState extends State<_NoteEditor>
   bool _measureScheduled = false;
   bool _revealScheduled = false;
   bool _demoteScheduled = false;
+  void Function()? _forgetLock;
 
   /// The editor is there only because the light view can't draw this note
   /// yet (nobody asked to edit it); it goes back to the light view as soon
@@ -238,6 +239,9 @@ class _NoteEditorState extends State<_NoteEditor>
     super.initState();
     installMathSlicing();
     installLinkGuard();
+    // An encrypted box's lock closes a question before opening a link.
+    final lock = widget.options.lockSignal;
+    if (lock != null) _forgetLock = registerLinkLockSignal(lock);
     // A view drawn only to be rasterised for an export is not a box the user
     // works in (Box API 0.18).
     if (!widget.box.offscreen) (_live[widget.box.boxId] ??= []).add(this);
@@ -663,6 +667,7 @@ class _NoteEditorState extends State<_NoteEditor>
 
   @override
   void dispose() {
+    _forgetLock?.call();
     NoteCommandFocus.release(this);
     final live = _live[widget.box.boxId];
     if (live != null && (live..remove(this)).isEmpty) _live.remove(widget.box.boxId);
