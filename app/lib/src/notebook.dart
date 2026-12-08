@@ -2221,7 +2221,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (_disposed) return;
       if (_loc[id] != null && _current?.page.id == id) {
         _disposeCurrent();
-        await _openFresh(id);
+        try {
+          await _openFresh(id);
+        } on _OpenSuperseded {
+          // a newer open owns the screen
+        }
       } else {
         _syncReadOnly(); // the leave froze the editor of a page that is not shown any more
       }
@@ -4094,6 +4098,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await _open(id);
     } on LeaveCancelled {
       return; // the user chose to stay on this page
+    } on _OpenSuperseded {
+      return; // a newer open owns the screen
     }
     // Only once the page is open: a failed open leaves the notice for the next
     // look.
@@ -5346,6 +5352,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// memory so [undoDelete] can bring them back. Only the latest delete can
   /// be undone: the previous one is dropped.
   Future<DeletedPages> delete(String id) async {
+    _supersedeOpenUnder(id);
     final loc = _loc[id] ?? _standalone;
     _assertWritable(loc);
     final st = _storeOf(loc);
@@ -7318,6 +7325,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _asUser(() => _move(id, parentId: parentId, index: index));
 
   Future<bool> _move(String id, {required String? parentId, int? index}) async {
+    _supersedeOpenUnder(id);
     final from = _loc[id];
     if (from == null || !_metas.containsKey(id)) return false;
     var to = from;
@@ -7370,6 +7378,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _asUser(() => _moveToLocation(id, binderPath: binderPath, index: index));
 
   Future<bool> _moveToLocation(String id, {String? binderPath, int? index}) async {
+    _supersedeOpenUnder(id);
     final from = _loc[id];
     final to = binderPath ?? _standalone;
     if (from == null) return false;
@@ -7390,6 +7399,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _asUser(() => _moveRelative(id, targetId, after: after));
 
   Future<bool> _moveRelative(String id, String targetId, {required bool after}) async {
+    _supersedeOpenUnder(id);
     final to = _loc[targetId];
     final from = _loc[id];
     if (id == targetId || to == null || from == null || !_metas.containsKey(id)) return false;
@@ -9130,6 +9140,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<bool> moveToFolder(String id, String path) => _asUser(() => _moveToFolder(id, path));
 
   Future<bool> _moveToFolder(String id, String path) async {
+    _supersedeOpenUnder(id);
     final from = _loc[id];
     if (from == null) return false;
     final to = await addStandaloneFolder(path);
@@ -10421,6 +10432,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// again, unless [recordRemoved] is false (an open that is refused takes the
   /// binder out again).
   Future<void> removeBinder(String path, {bool recordRemoved = true}) async {
+    _supersedeOpenIn(path);
     _refuseWhileHeld();
     final section = _binders[path];
     _dropLandedIn(path);
@@ -19460,12 +19472,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             _knownUnreadable(loc, ownKey, own, 'duplicate page id ${page.id}');
           }
           _disposeCurrent();
+          var superseded = false;
           try {
             await _openFresh(page.id);
+          } on _OpenSuperseded {
+            superseded = true; // a newer open owns the screen: no fallback page
           } on Object catch (e) {
             debugPrint('Opening page ${page.id} at its own file failed: $e');
           }
-          if (_current == null && !_disposed) await _fallbackAfterFailedOpen(loc);
+          if (!superseded && _current == null && !_disposed) await _fallbackAfterFailedOpen(loc);
           onPageContent?.call(loc, page);
           _rebuildTree();
           return false;
@@ -19647,12 +19662,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final st = _storeOf(loc);
     st.adopt(id, path);
     _disposeCurrent();
+    var superseded = false;
     try {
       await _openFresh(id);
+    } on _OpenSuperseded {
+      superseded = true; // a newer open owns the screen: no fallback page
     } on Object catch (e) {
       debugPrint('Opening page $id at its new place failed: $e');
     }
-    if (_current == null && !_disposed) await _fallbackAfterFailedOpen(loc);
+    if (!superseded && _current == null && !_disposed) await _fallbackAfterFailedOpen(loc);
     if (old != null) _touch(at);
     onPageContent?.call(loc, page);
     _rebuildTree();
@@ -22675,9 +22693,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // can't be made current is shown as a preview.
   Future<void> _openFresh(String id) async {
     var otherPage = false;
+    final token = ++_openToken;
+    _openingId = id;
+    _openingLoc = _loc[id] ?? _standalone;
     try {
-      await _openFreshRead(id, () => otherPage = true);
+      await _openFreshRead(id, token, () => otherPage = true);
     } finally {
+      if (token == _openToken) {
+        _openingId = null;
+        _openingLoc = null;
+      }
       // The chosen file holds another page: it is no longer this page's. The
       // choice is let go whether or not the open worked, unless the page ended
       // up on screen (a kept-edits preview): closing it rechecks the file.
@@ -22725,15 +22750,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  Future<void> _openFreshRead(String id, void Function() sawOtherPage) async {
+  Future<void> _openFreshRead(String id, int token, void Function() sawOtherPage) async {
     final loc = _loc[id] ?? _standalone;
     final st = _storeOf(loc);
     final rec = _recovery;
     final folder = _normalizePath(st.directory.path);
-    final first = await _afterSaves<({bool done, List<RecoveryEntry> landed, bool ownsBusy})>(() async {
-      final (:text, :readError, page: parsed) = await _readForOpen(st, id);
+    // The file this open reads, whatever happens to the page's registration
+    // while it waits (a watcher check may forget the page inside a replace's
+    // gap; a duplicate may be promoted meanwhile).
+    final target = st.pathFor(id);
+    Future<_OpenFirst> readJob({required bool last}) => _afterSaves<_OpenFirst>(() async {
+      final (:text, :readError, page: parsed) = await _readForOpen(st, id, target);
       if (readError?.why == _holdsOtherPage) sawOtherPage();
-      await syncHook?.call('open-read', st.pathFor(id));
+      await syncHook?.call('open-read', target);
+      _checkOpen(token);
+      // Absent now may be a replace's gap: the caller waits, outside the
+      // chain, and reads again.
+      if (!last && readError?.cause is PathNotFoundException) {
+        return (done: false, landed: const <RecoveryEntry>[], ownsBusy: false, absent: true);
+      }
       if (text != null) _dropStaleSuperseded(id, text);
       final entries = rec == null ? const <RecoveryEntry>[] : rec.entriesFor(folder, id);
       final landed = [for (final e in entries) if (rec != null && rec.isLanded(e.gen)) e];
@@ -22744,7 +22779,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (text == null) throw readError!;
         page = parsed ?? readPage(text);
       } on _FileUnreadable catch (e) {
-        if (pending == 0) throw e.cause;
+        if (pending == 0) throw _openFailure(e, id, loc, st);
         _installPreview(
           id,
           loc,
@@ -22754,7 +22789,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           [for (final x in entries) if (_waitingEntry(rec!, x)) x],
           unreadable: e.why,
         );
-        return (done: true, landed: landed, ownsBusy: false);
+        return (done: true, landed: landed, ownsBusy: false, absent: false);
       } on PageFormatException catch (e) {
         // A file this version can't read, with changes kept for the page: they
         // are shown from the entry (a preview that can't land), never lost.
@@ -22770,16 +22805,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               ? 'the page file is from a newer version of Noted'
               : "the page file isn't a valid page file",
         );
-        return (done: true, landed: landed, ownsBusy: false);
+        return (done: true, landed: landed, ownsBusy: false, absent: false);
       }
+      _reregister(id, loc, target);
       final already = _isBusy(id);
       if (pending == 0 && !already) {
         _installEditable(id, loc, st, text, page);
-        return (done: true, landed: landed, ownsBusy: false);
+        return (done: true, landed: landed, ownsBusy: false, absent: false);
       }
       if (!already) _busy[id] = _busyReplaying;
-      return (done: false, landed: landed, ownsBusy: !already);
+      return (done: false, landed: landed, ownsBusy: !already, absent: false);
     }, what: 'open of page $id', pages: {id});
+    var first = await readJob(last: false);
+    if (first.absent) first = await _retryOpenAbsent(token, target, readJob);
     if (first.landed.isNotEmpty && rec != null) {
       // Landed already: deleted, never merged (0130).
       await _deleteGens(rec, [for (final e in first.landed) e.gen], null);
@@ -22795,8 +22833,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     await _afterSaves(() async {
-      final (:text, :readError, page: parsed) = await _readForOpen(st, id);
+      final (:text, :readError, page: parsed) = await _readForOpen(st, id, target);
       if (readError?.why == _holdsOtherPage) sawOtherPage();
+      // A newer open may have installed its page while the replay ran.
+      _checkOpen(token);
       if (text != null) _dropStaleSuperseded(id, text);
       final pending = rec == null
           ? const <RecoveryEntry>[]
@@ -22806,7 +22846,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (text == null) throw readError!;
         page = parsed ?? readPage(text);
       } on _FileUnreadable catch (e) {
-        if (pending.isEmpty) throw e.cause;
+        if (pending.isEmpty) throw _openFailure(e, id, loc, st);
         _installPreview(id, loc, st, null, null, pending, unreadable: e.why);
         return;
       } on PageFormatException catch (e) {
@@ -22824,12 +22864,91 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
         return;
       }
+      _reregister(id, loc, target);
       if (pending.isEmpty && !_isBusy(id)) {
         _installEditable(id, loc, st, text, page);
       } else {
         _installPreview(id, loc, st, text, page, pending);
       }
     }, what: 'open of page $id', pages: {id});
+  }
+
+  // The open's reads found the file absent: waits for it outside the save
+  // chain (50, 100, 200, 400 and 800 ms; then, while a set-aside of the target
+  // stands, every 250 ms, up to [_openAbsentCap] in all) and reads again, each
+  // read a short chain job. The last read ends as an absent file always did.
+  Future<_OpenFirst> _retryOpenAbsent(int token, String target, Future<_OpenFirst> Function({required bool last}) read) =>
+      _inFlight('openRetry', () async {
+        const backoff = [50, 100, 200, 400, 800];
+        final clock = Stopwatch()..start();
+        var step = 0;
+        while (true) {
+          final Duration wait;
+          if (step < backoff.length) {
+            wait = Duration(milliseconds: backoff[step++]);
+          } else if (clock.elapsed < _openAbsentCap && _hasAside(target)) {
+            wait = const Duration(milliseconds: 250);
+          } else {
+            _checkOpen(token);
+            return read(last: true);
+          }
+          await Future<void>.delayed(wait);
+          _checkOpen(token);
+          // Outside any chain job, so a hook that waits for chain work can't
+          // deadlock.
+          await syncHook?.call('open-absent-retry', target);
+          _checkOpen(token);
+          final r = await read(last: false);
+          if (!r.absent) return r;
+        }
+      });
+
+  static const Duration _openAbsentCap = Duration(seconds: 5);
+
+  // Throws [_OpenSuperseded] unless the open that took [token] still owns the
+  // screen: no newer open, delete, move or exit since, and the notebook alive.
+  void _checkOpen(int token) {
+    if (token != _openToken || _disposed || _exiting) throw const _OpenSuperseded();
+  }
+
+  // The open's token, and the page it reads (for the explicit actions that end
+  // its wait).
+  int _openToken = 0;
+  String? _openingId;
+  String? _openingLoc;
+
+  // A user action on page [id] (and its subpages) ends the wait of an open of
+  // one of them.
+  void _supersedeOpenUnder(String id) {
+    final o = _openingId;
+    if (o == null) return;
+    final loc = _loc[id] ?? _openingLoc;
+    final under = o == id || (loc != null && _treeOf(loc).descendantsOf(id).contains(o));
+    if (under) _openToken++;
+  }
+
+  // The page of a binder removed ends the wait of an open in it.
+  void _supersedeOpenIn(String loc) {
+    if (_openingId != null && _openingLoc == loc) _openToken++;
+  }
+
+  // A page whose file came back after a watcher check forgot it is registered
+  // again at its original place, as a rescan registers a file.
+  void _reregister(String id, String loc, String target) {
+    if (_loc[id] != null) return;
+    _loc[id] = loc;
+    _pathId[_key(target)] = id;
+  }
+
+  // What a read that ended unreadable, with nothing kept for the page, throws:
+  // an absent file says so plainly (or that the location is away), anything
+  // else is the error it was.
+  Object _openFailure(_FileUnreadable e, String id, String loc, PageStore st) {
+    if (e.cause is! PathNotFoundException) return e.cause;
+    if (!st.directory.existsSync()) {
+      return NotebookException(_pullOnly(loc) ? pullOnlyMessageFor(loc) : 'That binder is not available.');
+    }
+    return const NotebookException("The page file isn't there. It may have been moved or deleted elsewhere.");
   }
 
   // Reads the file of [id] for opening. A file that refuses reads or holds
@@ -22840,11 +22959,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // text: the other page is never installed under [id].
   static const String _holdsOtherPage = 'the page file holds a different page';
 
-  Future<({String? text, _FileUnreadable? readError, NotedPage? page})> _readForOpen(PageStore st, String id) => _inFlight('readForOpen', () => _readForOpenInner(st, id));
+  Future<({String? text, _FileUnreadable? readError, NotedPage? page})> _readForOpen(PageStore st, String id, [String? path]) => _inFlight('readForOpen', () => _readForOpenInner(st, id, path));
 
-  Future<({String? text, _FileUnreadable? readError, NotedPage? page})> _readForOpenInner(PageStore st, String id) async {
+  Future<({String? text, _FileUnreadable? readError, NotedPage? page})> _readForOpenInner(PageStore st, String id, String? path) async {
     try {
-      final text = await st.readText(id);
+      final text = path == null ? await st.readText(id) : await _readTextAt(path);
       NotedPage? page;
       try {
         page = readPage(text);
@@ -22861,6 +22980,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return (text: null, readError: _FileUnreadable(e, "the page file can't be read"), page: null);
     } on FormatException catch (e) {
       return (text: null, readError: _FileUnreadable(e, "the page file isn't a valid page file"), page: null);
+    }
+  }
+
+  // The text of the file [path], as [PageStore.readText] reads it.
+  Future<String> _readTextAt(String path) async {
+    switch (await readStored(path)) {
+      case StoredBytes(:final text):
+        return text;
+      case StoredNotDownloaded():
+        throw StorageBusy(StorageBusyReason.dataless, [path]);
+      case StoredMissing():
+        throw PathNotFoundException(path, const OSError('No such file or directory', 2));
+      case StoredFailed(:final error):
+        throw error;
     }
   }
 
@@ -23075,16 +23208,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (dataless && ask != null) askSafely(path, ask);
           // A change may have passed while no page was open.
           if (!dataless || !isDataless(path)) await _recheckBlocked();
-        } on PageFormatException catch (e) {
-          // Nothing is kept for the page any more and its file can't be read:
-          // it is listed as a page that can't be opened; another page is shown.
-          debugPrint('Page ${p.id} can not be opened: ${e.message}');
+        } on _OpenSuperseded {
+          // A newer open owns the screen.
+        } on Object catch (e) {
+          if (e is! PageFormatException && e is! NotebookException) rethrow;
+          // Nothing is kept for the page any more and its file can't be read
+          // (damaged, or absent for good): it is listed as a page that can't
+          // be opened; another page is shown.
+          debugPrint('Page ${p.id} can not be opened: ${e is PageFormatException ? e.message : (e as NotebookException).message}');
           if (_current == null) {
             final others = [..._treeOf(p.loc).roots, ..._tree.roots].where((r) => r.id != p.id);
-            if (others.isNotEmpty) {
-              await _open(others.first.id);
-            } else {
-              await _createFallbackPage();
+            try {
+              if (others.isNotEmpty) {
+                await _open(others.first.id);
+              } else {
+                await _createFallbackPage();
+              }
+            } on _OpenSuperseded {
+              // A newer open owns the screen.
             }
           }
         }
@@ -23272,7 +23413,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _notices.add('A save that was already running finished before Discard, so those changes were kept.');
     }
     _disposeCurrent();
-    await _openFresh(id);
+    try {
+      await _openFresh(id);
+    } on _OpenSuperseded {
+      // a newer open owns the screen
+    }
   }
 
   /// The title and the text of the boxes of the page on screen, in reading
@@ -23471,6 +23616,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// and puts the rest in recovery as leaving a page does. Returns false if
   /// the user chose to stay (the question "Your changes will be lost").
   Future<bool> prepareToExit({Duration? limit}) async {
+    _openToken++;
     _exiting = true;
     try {
       final go = await _prepareToExit(limit);
@@ -23820,4 +23966,16 @@ class _IssueMark {
 
   // The job's reconciliation failed: kept until a release point.
   bool stale = false;
+}
+
+// What the first job of an open found: whether the page is open ([done]), the
+// landed entries to delete, whether the job holds the replay mark, and whether
+// the file was absent (to be read again, outside the chain).
+typedef _OpenFirst = ({bool done, List<RecoveryEntry> landed, bool ownsBusy, bool absent});
+
+/// An open that a newer open, a delete, a move or the exit took the screen
+/// from while it waited: not a failure. Callers skip the fallback page and
+/// every notice.
+class _OpenSuperseded implements Exception {
+  const _OpenSuperseded();
 }
