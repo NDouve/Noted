@@ -66,7 +66,13 @@ bool SetClipboardBytes(UINT format, const void* data, size_t size) {
 
 // Writes |text| as a secure copy: the text plus the formats that keep it out
 // of clipboard monitors, Win+V history and the cloud clipboard.
-bool WriteSecureClipboard(HWND owner, const std::string& text) {
+// |sequence| receives the clipboard sequence number after the write. Closing
+// the clipboard adds the synthesized text formats (CF_TEXT, CF_OEMTEXT,
+// CF_LOCALE), each raising the number, so it is read after the close, from a
+// reopen (which changes nothing), and only while |owner| still owns the
+// clipboard. 0 means the copy was already replaced (or the reopen failed).
+bool WriteSecureClipboard(HWND owner, const std::string& text,
+                          DWORD* sequence) {
   if (!OpenClipboard(owner)) {
     return false;
   }
@@ -87,16 +93,39 @@ bool WriteSecureClipboard(HWND owner, const std::string& text) {
     if (cloud != 0) SetClipboardBytes(cloud, &zero, sizeof(zero));
   }
   CloseClipboard();
+  *sequence = 0;
+  for (int attempt = 0; ok && attempt < 5; ++attempt) {
+    if (OpenClipboard(owner)) {
+      if (GetClipboardOwner() == owner) {
+        *sequence = GetClipboardSequenceNumber();
+      }
+      CloseClipboard();
+      break;
+    }
+    Sleep(10);
+  }
   return ok;
 }
 
-bool ClearClipboard(HWND owner) {
+enum class ClearResult { kBusy, kNotOurs, kCleared };
+
+// Empties the clipboard only while |owner| still owns it and its sequence
+// number is still |expected| (Noted's own write), checked and cleared under the
+// same clipboard lock. With |expected| 0, ownership alone decides; an app that
+// writes without EmptyClipboard (so Noted stays the owner) is then a known limit.
+ClearResult ClearClipboardIfSequence(HWND owner, DWORD expected) {
   if (!OpenClipboard(owner)) {
-    return false;
+    return ClearResult::kBusy;
   }
-  bool ok = EmptyClipboard() != 0;
+  ClearResult result = ClearResult::kNotOurs;
+  // 0: the copy couldn't record its number (a busy reopen); ownership alone
+  // decides then, as any other app's copy changes the owner.
+  if (GetClipboardOwner() == owner &&
+      (expected == 0 || GetClipboardSequenceNumber() == expected)) {
+    result = EmptyClipboard() != 0 ? ClearResult::kCleared : ClearResult::kBusy;
+  }
   CloseClipboard();
-  return ok;
+  return result;
 }
 
 // The Flutter view is a child covering the client area, so it would answer
@@ -363,16 +392,35 @@ void FlutterWindow::HandleSecureClipboardCall(
       result->Error("bad_args", "Expected {text}.");
       return;
     }
-    if (WriteSecureClipboard(hwnd, *text)) {
-      result->Success();
+    DWORD sequence = 0;
+    if (WriteSecureClipboard(hwnd, *text, &sequence)) {
+      result->Success(EncodableValue(static_cast<int64_t>(sequence)));
     } else {
       result->Error("clipboard_busy", "The clipboard could not be opened.");
     }
   } else if (method == "clear") {
-    if (ClearClipboard(hwnd)) {
-      result->Success();
-    } else {
-      result->Error("clipboard_busy", "The clipboard could not be opened.");
+    // {sequence: int}, the number returned by "copy". Returns whether it cleared.
+    const auto* args = std::get_if<EncodableMap>(call.arguments());
+    double sequence = 0;
+    bool has_sequence = false;
+    if (args != nullptr) {
+      auto it = args->find(EncodableValue("sequence"));
+      // The codec sends a value as int32 when it fits, else int64.
+      if (it != args->end()) has_sequence = ToDouble(it->second, &sequence);
+    }
+    if (!has_sequence) {
+      result->Error("bad_args", "Expected {sequence}.");
+      return;
+    }
+    switch (ClearClipboardIfSequence(hwnd, static_cast<DWORD>(sequence))) {
+      case ClearResult::kCleared:
+        result->Success(EncodableValue(true));
+        break;
+      case ClearResult::kNotOurs:
+        result->Success(EncodableValue(false));
+        break;
+      default:
+        result->Error("clipboard_busy", "The clipboard could not be opened.");
     }
   } else {
     result->NotImplemented();

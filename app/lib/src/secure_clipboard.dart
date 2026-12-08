@@ -79,6 +79,11 @@ class SecureClipboard extends ChangeNotifier {
   int? _stamp;
   int? _changeCount;
 
+  // Windows and macOS: the clipboard's sequence number or change count after
+  // Noted's own write. The native clear acts only while it is unchanged, so a
+  // copy from another app between our read and the clear survives (R-3).
+  int? _sequence;
+
   /// Whether a copy is live (its countdown is running).
   bool get live => _left != null;
 
@@ -107,6 +112,7 @@ class SecureClipboard extends ChangeNotifier {
     String? digest;
     int? stamp;
     int? changeCount;
+    int? sequence;
     try {
       switch (platform) {
         case ClipboardPlatform.android:
@@ -114,7 +120,9 @@ class SecureClipboard extends ChangeNotifier {
         case ClipboardPlatform.ios:
           changeCount = await _channel.invokeMethod<int>('copy', {'text': text, 'seconds': timeout.inSeconds});
         case ClipboardPlatform.windows || ClipboardPlatform.macos:
-          await _channel.invokeMethod<void>('copy', {'text': text});
+          // The runner returns the clipboard's sequence number (Windows) or
+          // change count (macOS) right after its own write.
+          sequence = await _channel.invokeMethod<int>('copy', {'text': text});
           digest = textDigest(text);
         case ClipboardPlatform.linux || ClipboardPlatform.web:
           return false;
@@ -129,6 +137,7 @@ class SecureClipboard extends ChangeNotifier {
     _digest = digest;
     _stamp = stamp;
     _changeCount = changeCount;
+    _sequence = sequence;
     _left = (timeout.inMilliseconds / 1000).ceil();
     _clearTimer = Timer(timeout, () => unawaited(_cleanup(generation)));
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -210,7 +219,17 @@ class SecureClipboard extends ChangeNotifier {
 
   Future<void> _clear() async {
     try {
-      await _channel.invokeMethod<void>('clear');
+      // Windows and macOS check inside the native clear and report whether they
+      // cleared: Windows needs Noted to still own the clipboard and the
+      // sequence number to match (ownership alone if none was recorded, 0);
+      // macOS needs the change count to match. False means another app copied
+      // since, so nothing is erased. Android and iOS check just before (their own read), and Linux
+      // and the web never copy, so on those the check and the clear are not one
+      // step: a copy landing in that gap can still be erased (known limit).
+      // The native false ("not ours") is not retried either: an app that
+      // writes the same text back after every change (the number moves, the
+      // text is identical) leaves Noted's copy uncleared (known limit).
+      await _channel.invokeMethod<Object?>('clear', _sequence == null ? null : {'sequence': _sequence});
     } on MissingPluginException {
       await Clipboard.setData(const ClipboardData(text: ''));
     }
@@ -225,6 +244,7 @@ class SecureClipboard extends ChangeNotifier {
     _digest = null;
     _stamp = null;
     _changeCount = null;
+    _sequence = null;
     _failures = 0;
     _pending = false;
   }
