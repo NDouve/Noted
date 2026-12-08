@@ -275,6 +275,7 @@ final RegExp _controlChars = RegExp(r'[\x00-\x1f\x7f-\x9f]');
 Future<void> _launch(String url) async {
   final context = _askContext ?? _navigatorContext();
   _askContext = null;
+  final watch = _LockWatch();
   final messenger = context == null ? null : ScaffoldMessenger.maybeOf(context);
   final text = url.trim();
   final uri = Uri.tryParse(text);
@@ -294,7 +295,8 @@ Future<void> _launch(String url) async {
     if (uri != null && !isPath) {
       if (linkSchemeNeedsConfirmation(scheme)) {
         if (context == null || !context.mounted) return;
-        if (!await confirmOpenLinkScheme(context, scheme)) return;
+        if (!await confirmOpenLinkScheme(context, scheme, lockSignal: watch.signal)) return;
+        if (watch.locked) return;
       }
       await launchUrl(uri, mode: LaunchMode.externalApplication);
       return;
@@ -347,13 +349,64 @@ Future<void> _launch(String url) async {
         // A byte that is not valid text may be dropped by the system.
         (name.contains('�') && needsOpenConfirmation(displayName: name.replaceAll('�', '')))) {
       if (context == null || !context.mounted) return;
-      if (!await confirmOpenRunnable(context, name)) return;
+      if (!await confirmOpenRunnable(context, name, lockSignal: watch.signal)) return;
+      // An encrypted box locked while the question was open: nothing is launched.
+      if (watch.locked) return;
     }
     await launchUrl(target, mode: LaunchMode.externalApplication);
   } on Object catch (e) {
     debugPrint('Noted: opening a link failed: ${e.runtimeType}');
     _notice(messenger);
+  } finally {
+    watch.dispose();
   }
+}
+
+// The lock signals of the encrypted boxes that are open (a note editor with a
+// [NoteEditorOptions.lockSignal] registers while it is mounted). A link to a
+// program asks before it opens; if one of these boxes locks meanwhile, the
+// question closes and the launch is dropped (invariant 3: the name shown may
+// come from the box's content).
+final List<Listenable> _lockSignals = [];
+
+/// Registers [signal] (an encrypted box's) for the questions before opening
+/// a link; the returned function takes it out again.
+void Function() registerLinkLockSignal(Listenable signal) {
+  _lockSignals.add(signal);
+  return () => _lockSignals.remove(signal);
+}
+
+/// Listens to the registered lock signals for the length of one opening.
+class _LockWatch {
+  _LockWatch() : _watched = List.of(_lockSignals) {
+    for (final s in _watched) {
+      s.addListener(_fired);
+    }
+  }
+
+  final List<Listenable> _watched;
+  final _Pulse _pulse = _Pulse();
+
+  /// A signal fired since this watch began.
+  bool locked = false;
+
+  /// Fires when a watched signal does; null when none is registered.
+  Listenable? get signal => _watched.isEmpty ? null : _pulse;
+
+  void _fired() {
+    locked = true;
+    _pulse.fire();
+  }
+
+  void dispose() {
+    for (final s in _watched) {
+      s.removeListener(_fired);
+    }
+  }
+}
+
+class _Pulse extends ChangeNotifier {
+  void fire() => notifyListeners();
 }
 
 /// The name of the file [path] stands for as the system will see it: fully

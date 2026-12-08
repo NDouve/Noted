@@ -76,6 +76,7 @@ void main() {
         binderIdOfPage: (_) => null,
         binderTitle: (_) => null,
         searchScope: () => nb.searchScope(),
+        disallowedBoxTypes: (id) => nb.disallowedBoxTypesFor(id),
         setCaptureExcluded: (_) async {},
         clipboard: SecureClipboard(platform: ClipboardPlatform.linux),
         platform: TargetPlatform.windows,

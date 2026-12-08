@@ -56,6 +56,12 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   ], skipped: skipped);
 
   @override
+  bool pageAllowsEncrypted(String pageId) => !disallowedPages.contains(pageId);
+
+  /// Pages that don't allow encrypted boxes.
+  final Set<String> disallowedPages = {};
+
+  @override
   bool get canRemember => remember;
 
   @override

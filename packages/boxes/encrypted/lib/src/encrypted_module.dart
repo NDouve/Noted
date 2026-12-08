@@ -58,6 +58,7 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
   EncryptedModule({EncryptedBoxAccess? access, KekDeriver? derive})
     : access = access ?? NoEncryptedBoxAccess(),
       _derive = derive ?? _deriveDefault {
+    references.pageAllowed = this.access.pageAllowsEncrypted;
     this.access.lockAll.addListener(session.clear);
     session.onChange = () => this.access.setKeysHeld(!session.isEmpty);
   }
@@ -269,7 +270,7 @@ Future<void> insertEncryptedBox(EncryptedModule m, CommandHost host) async {
     // session keeps the key (no longer one this call destroys).
     held.remove(kek);
     m.session.put(scope, kdf, kek);
-    m.references.verify(data);
+    m.references.verify(data, pageId: c.page.id);
     const codec = EncryptedCodec();
     final box = BoxRecord.create(
       id: newId(),
@@ -531,6 +532,10 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   final FocusNode _editorArea = FocusNode(canRequestFocus: false, skipTraversal: true);
   bool _refocus = false;
 
+  /// The page this box is on, when it is on a canvas.
+  String? get _pageId =>
+      mounted ? context.findAncestorStateOfType<PageCanvasState>()?.controller.page.id : null;
+
   EncryptedModule get _m => widget.module;
   EncryptedBoxAccess get _access => widget.module.access;
   bool get _unlocked => _dataKey != null;
@@ -540,7 +545,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     super.initState();
     _current = widget.box.data;
     (_live[widget.box.boxId] ??= []).add(this);
-    _m.references.feed(_current);
+    _m.references.feed(_current, pageId: _pageId);
     _access.lockAll.addListener(_onLockAll);
     // A box on an editable canvas opens by itself with the scope's KEK of
     // this run (the next page doesn't ask again); never in a view or an
@@ -577,7 +582,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
       return false;
     }
     // The scope's real key opened it: a reference new boxes may join (N3).
-    _m.references.verify(_current);
+    _m.references.verify(_current, pageId: _pageId);
     final body = _current.body;
     if (body == null) {
       const codec = NoteCodec();
@@ -667,7 +672,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     if (identical(d, oldWidget.box.data) || identical(d, _current)) return;
     final before = _current;
     _current = d;
-    _m.references.feed(d);
+    _m.references.feed(d, pageId: _pageId);
     if (!_unlocked) {
       // A damage message was about the data it replaced (review N6).
       _error = null;
@@ -826,7 +831,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     final wrap = wrapDataKey(kek, key.bytes, scope: ref.scope, kid: kid, kdf: ref.kdf);
     setState(() => _current = _current.withWrap(scope: ref.scope, kdf: ref.kdf, wrap: wrap));
     widget.box.commit(_current);
-    _m.references.replace(_current);
+    _m.references.replace(_current, pageId: _pageId);
   }
 
   void _say(String message) =>

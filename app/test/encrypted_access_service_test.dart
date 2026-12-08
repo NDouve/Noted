@@ -36,6 +36,7 @@ void main() {
     Map<String, String> binders = const {},
     List<String> pages = const [],
     bool skipped = false,
+    Set<String> disallowedEncrypted = const {},
     AppSettings? settings,
     bool authResult = true,
     int? androidSdk = 33,
@@ -46,6 +47,7 @@ void main() {
       currentPageId: () => current,
       binderIdOfPage: (id) => binders[id],
       binderTitle: (id) => id == 'b1' ? 'Work' : null,
+      disallowedBoxTypes: (id) => {if (disallowedEncrypted.contains(id)) encryptedBoxTypeId},
       searchScope: () => SearchScope(
         [for (final p in pages) SearchablePage(p, 'loc', () async => _page(p))],
         [if (skipped) const NotSearched('Away', 'Folder not available.')],
@@ -91,6 +93,12 @@ void main() {
       expect((await work.loaders.single()).id, 'p2');
       expect(service(pages: ['p1']).pagesOfScope(appScope).skipped, isFalse);
     });
+  });
+
+  test('a page that disallows encrypted boxes is not among the pages of its scope', () async {
+    final s = service(pages: ['p1', 'p2', 'p3'], disallowedEncrypted: {'p2'});
+    final ids = [for (final load in s.pagesOfScope(appScope).loaders) (await load()).id];
+    expect(ids, ['p1', 'p3']);
   });
 
   group('remembering', () {

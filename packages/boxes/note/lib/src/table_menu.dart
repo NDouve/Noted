@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:appflowy_editor/appflowy_editor.dart';
@@ -10,6 +11,7 @@ import 'package:noted_canvas/noted_canvas.dart'
     show NotedMenuDivider, NotedMenuHeading, NotedMenuItem, NotedMetrics;
 
 import 'note_codec.dart';
+import 'note_editor_state.dart';
 import 'note_theme.dart';
 import 'table_formulas.dart';
 
@@ -37,8 +39,54 @@ TableBlockComponentMenuBuilder tableMenuBuilder(
         dir: dir,
         onOpened: menuShown,
         onClosed: menuHidden,
+        lockSignal: editor is NoteEditorState ? editor.options?.lockSignal : null,
       ),
     );
+
+/// An empty entry of the menu that closes the menu's own route when
+/// [lockSignal] (an encrypted box's) fires. It lives in the route, so it
+/// still works when the lock also unmounts the handle that opened the menu;
+/// the menu's choice would otherwise outlive the lock.
+class _MenuLockWatch extends PopupMenuEntry<Object> {
+  const _MenuLockWatch(this.lockSignal);
+
+  final Listenable lockSignal;
+
+  @override
+  double get height => 0;
+
+  @override
+  bool represents(Object? value) => false;
+
+  @override
+  State<_MenuLockWatch> createState() => _MenuLockWatchState();
+}
+
+class _MenuLockWatchState extends State<_MenuLockWatch> {
+  @override
+  void initState() {
+    super.initState();
+    widget.lockSignal.addListener(_locked);
+  }
+
+  @override
+  void dispose() {
+    widget.lockSignal.removeListener(_locked);
+    super.dispose();
+  }
+
+  void _locked() {
+    // Not now: the host may be locking from its build or unmounting.
+    scheduleMicrotask(() {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
 
 enum _Action { before, after, delete, duplicate, clear }
 
@@ -59,6 +107,7 @@ class _Handle extends StatelessWidget {
     required this.dir,
     required this.onOpened,
     required this.onClosed,
+    this.lockSignal,
   });
 
   final Node node;
@@ -69,6 +118,7 @@ class _Handle extends StatelessWidget {
   final TableDirection dir;
   final VoidCallback? onOpened;
   final VoidCallback? onClosed;
+  final Listenable? lockSignal;
 
   bool get _col => dir == TableDirection.col;
 
@@ -147,6 +197,7 @@ class _Handle extends StatelessWidget {
       onCanceled: onClosed,
       onSelected: _select,
       itemBuilder: (_) => [
+        if (lockSignal != null) _MenuLockWatch(lockSignal!),
         item(
           _Action.before,
           _col ? l10n.colAddBefore : l10n.rowAddBefore,

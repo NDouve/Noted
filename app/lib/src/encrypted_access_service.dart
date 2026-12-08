@@ -38,6 +38,7 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
     required this.binderIdOfPage,
     required this.binderTitle,
     required this.searchScope,
+    required this.disallowedBoxTypes,
     this.settings,
     FlutterSecureStorage? storage,
     Future<bool> Function(String reason)? authenticate,
@@ -81,6 +82,11 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
 
   /// What the notebook can read now (the pages of a scope come from it).
   final SearchScope Function() searchScope;
+
+  /// The box types page [pageId] doesn't allow (its own choice and the ones
+  /// it inherits, 0111, 0166). A page that disallows the encrypted box is
+  /// unsupported data to it: scope discovery never reads it.
+  final Set<String> Function(String pageId) disallowedBoxTypes;
 
   /// The auto-lock and clipboard-clear settings; the defaults when null.
   final AppSettings? settings;
@@ -162,11 +168,14 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   }
 
   @override
+  bool pageAllowsEncrypted(String pageId) => !disallowedBoxTypes(pageId).contains(encryptedBoxTypeId);
+
+  @override
   ScopePages pagesOfScope(String scope) {
     final s = searchScope();
     return ScopePages([
       for (final p in s.pages)
-        if (_scopeOfPage(p.id) == scope) p.load,
+        if (_scopeOfPage(p.id) == scope && pageAllowsEncrypted(p.id)) p.load,
     ], skipped: s.skipped.isNotEmpty);
   }
 

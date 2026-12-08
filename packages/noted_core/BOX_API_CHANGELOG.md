@@ -8,6 +8,9 @@ version.
 
 Versions are listed newest first.
 
+## 0.21
+Host-only (not the Box API), run 2026-12-08-01, lane A: `EncryptedBoxAccess.pageAllowsEncrypted(pageId)` in the encrypted box package (the app implements it with the notebook's effective box types allowed, 0111 and 0166); `ScopeReferences` keeps the page of each reference and filters through it when read. No module-facing change, no version bump here.
+
 ## 0.20 — 2026-12-07
 - `ExportFormat.csv` (`csv`, "Spreadsheet (.csv)") and `ExportFormat.json` (`json`, "JSON (.json)") in noted_canvas: two more ids a module may list. A module may list an `ExportFormat` with one of these ids and its own extension (the flow box lists `json` with `noted-flow.json`); the host names the file with the listed format's extension.
 - `StewardWrite.ops` (optional, default null): a steward's write to a flow box carries the wire op list (decoded JSON) instead of markdown. `StewardWriteMode` is unchanged (no enum value is added, so no switch in a module breaks). The note codec's `stewardWrite` returns null for a write with ops; the flow codec implements `stewardWrite` (ops only, through `applyStewardFlowWrite`) and the settings members (`hasBoxSettings`, `boxSettings`, `withBoxSettings`: the top-level `settings` key), which are module code, not API changes. Design `2026-12-07-flow-roadmap-and-steward-writes` with the review's rulings.

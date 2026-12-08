@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -139,14 +140,54 @@ String cleanNameForDisplay(String name, {int maxLength = 80}) {
   return '$head… $tail';
 }
 
+/// Closes the confirmation under it, without an answer, when [lockSignal]
+/// fires (an encrypted box locked: the name shown may come from its content).
+class _ClosesOnLock extends StatefulWidget {
+  const _ClosesOnLock({required this.lockSignal, required this.child});
+
+  final Listenable? lockSignal;
+  final Widget child;
+
+  @override
+  State<_ClosesOnLock> createState() => _ClosesOnLockState();
+}
+
+class _ClosesOnLockState extends State<_ClosesOnLock> {
+  @override
+  void initState() {
+    super.initState();
+    widget.lockSignal?.addListener(_locked);
+  }
+
+  @override
+  void dispose() {
+    widget.lockSignal?.removeListener(_locked);
+    super.dispose();
+  }
+
+  void _locked() {
+    // Not now: the host may be locking from its build or unmounting.
+    scheduleMicrotask(() {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 /// Asks whether to open [displayName], a file the system may run. True only on
-/// Open; Cancel (the default), Escape or a click outside answer false.
+/// Open; Cancel (the default), Escape or a click outside answer false. When
+/// [lockSignal] (an encrypted box's) fires the question closes, answering false.
 Future<bool> confirmOpenRunnable(
   BuildContext context,
   String displayName, {
   String? storedName,
   RunnablePlatform? platform,
   String? pathExt,
+  Listenable? lockSignal,
 }) async {
   final shown = cleanNameForDisplay(displayName);
   // The type shown is the one that raised the question: the stored name's
@@ -163,7 +204,7 @@ Future<bool> confirmOpenRunnable(
   final ok = await showDialog<bool>(
     context: context,
     useRootNavigator: true,
-    builder: (context) => AlertDialog(
+    builder: (context) => _ClosesOnLock(lockSignal: lockSignal, child: AlertDialog(
       key: const ValueKey('open-confirm-dialog'),
       title: const Text('Open this file?'),
       content: ConstrainedBox(
@@ -207,7 +248,7 @@ Future<bool> confirmOpenRunnable(
           child: const Text('Open'),
         ),
       ],
-    ),
+    )),
   );
   return ok ?? false;
 }
@@ -223,14 +264,14 @@ bool linkSchemeNeedsConfirmation(String scheme) =>
 /// Asks whether to open a link whose scheme is [scheme], which hands the link
 /// to another program. True only on Open; Cancel (the default), Escape or a
 /// click outside answer false.
-Future<bool> confirmOpenLinkScheme(BuildContext context, String scheme) async {
+Future<bool> confirmOpenLinkScheme(BuildContext context, String scheme, {Listenable? lockSignal}) async {
   // A long scheme is cut at the end, not in the middle like a file name.
   final clean = cleanNameForDisplay(scheme, maxLength: 1 << 20).runes.toList();
   final shown = clean.length <= 40 ? String.fromCharCodes(clean) : '${String.fromCharCodes(clean.take(39))}…';
   final ok = await showDialog<bool>(
     context: context,
     useRootNavigator: true,
-    builder: (context) => AlertDialog(
+    builder: (context) => _ClosesOnLock(lockSignal: lockSignal, child: AlertDialog(
       key: const ValueKey('open-confirm-dialog'),
       title: const Text('Open this link?'),
       content: ConstrainedBox(
@@ -268,7 +309,7 @@ Future<bool> confirmOpenLinkScheme(BuildContext context, String scheme) async {
           child: const Text('Open'),
         ),
       ],
-    ),
+    )),
   );
   return ok ?? false;
 }
