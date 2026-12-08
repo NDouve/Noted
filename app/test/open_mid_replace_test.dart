@@ -362,6 +362,35 @@ void main() {
     expect(nb.currentId, isNot(a));
   });
 
+  test('the fallback tries the next page when the first one is gone too', () async {
+    final c = await nb.createPage();
+    await nb.open(c);
+    await nb.flush();
+    File(target).deleteSync();
+    File(target.replaceFirst('$a.canvas', '$b.canvas')).deleteSync();
+    await expectLater(nb.open(a), throwsA(isA<NotebookException>()));
+    expect(nb.currentId, c);
+  });
+
+  test('a newer open during the fallback chain wins', () async {
+    final c = await nb.createPage();
+    final d = await nb.createPage();
+    await nb.open(c);
+    await nb.flush();
+    final bFile = target.replaceFirst('$a.canvas', '$b.canvas');
+    File(target).deleteSync();
+    File(bFile).deleteSync();
+    Future<void>? newer;
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry' && path == bFile && newer == null) {
+        newer = nb.open(d);
+      }
+    };
+    await expectLater(nb.open(a), throwsA(isA<NotebookException>()));
+    await newer;
+    expect(nb.currentId, d);
+  });
+
   test('a refused move leaves a waiting open going', () async {
     final moved = aside(asideSuffix);
     File(target).renameSync(moved);
