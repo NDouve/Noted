@@ -1,0 +1,458 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// A page opened while another writer replaces its file (run 2026-12-08-01,
+// task 5): the file is absent for a moment, and the open waits for it, outside
+// the save chain, instead of failing with the raw PathNotFoundException.
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/notebook_folder.dart';
+
+void main() {
+  late Directory root;
+  late Directory pages;
+  late Notebook nb;
+  late String a; // the page opened mid-replace
+  late String b; // another page, on screen first
+  late String target;
+  final hooks = <String>[];
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('noted_open_mid_replace');
+    pages = await Directory('${root.path}/pages').create();
+    nb = Notebook(
+      PageStore(pages),
+      buildModules(),
+      saveDelay: Duration.zero,
+      bindersFile: File('${root.path}/app/binders.json'),
+      recoveryDirectory: Directory('${root.path}/rec'),
+    );
+    await nb.load();
+    a = nb.currentId!;
+    b = await nb.createPage();
+    await nb.open(b);
+    await nb.flush();
+    target = pages
+        .listSync()
+        .whereType<File>()
+        .firstWhere((f) => f.path.endsWith('$a.canvas'))
+        .path;
+    hooks.clear();
+  });
+
+  tearDown(() async {
+    await nb.flush();
+    nb.dispose();
+    await deleteTestFolder(root);
+  });
+
+  String aside(String suffix) => '$target.1-aa-bb$suffix';
+
+  List<String> listing() => [for (final f in pages.listSync()) f.path]..sort();
+
+  test(
+    'the target is back on the first retry: the page opens, editable',
+    () async {
+      final moved = aside(asideSuffix);
+      File(target).renameSync(moved);
+      nb.syncHook = (point, path) async {
+        if (point != 'open-absent-retry') return;
+        hooks.add(point);
+        File(moved).renameSync(target);
+      };
+      await nb.open(a);
+      expect(hooks, ['open-absent-retry']);
+      expect(nb.currentId, a);
+      expect(nb.current!.readOnly, isFalse);
+    },
+  );
+
+  test('a slow publish: a set-aside stands for about 3 s, then the target is back (both forms)', () async {
+    for (final suffix in [asideSuffix, verifiedSuffix]) {
+      final moved = aside(suffix);
+      File(target).renameSync(moved);
+      Timer(const Duration(seconds: 3), () => File(moved).renameSync(target));
+      final clock = Stopwatch()..start();
+      await nb.open(a);
+      expect(
+        clock.elapsed,
+        greaterThan(const Duration(seconds: 2)),
+        reason: suffix,
+      );
+      expect(nb.currentId, a, reason: suffix);
+      expect(nb.current!.readOnly, isFalse, reason: suffix);
+      await nb.open(b);
+    }
+  });
+
+  test('the watcher forgets the page inside the gap: it still opens, registered again', () async {
+    final moved = aside(asideSuffix);
+    File(target).renameSync(moved);
+    Timer(const Duration(seconds: 3), () => File(moved).renameSync(target));
+    final open = nb.open(a);
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    await nb.checkFileInChainForTest(target);
+    expect(
+      nb.pageTitleOf(a),
+      isNull,
+      reason: 'the check forgot the page inside the gap',
+    );
+    await open;
+    expect(nb.currentId, a);
+    expect(nb.current!.readOnly, isFalse);
+    expect(
+      nb.pageTitleOf(a),
+      isNotNull,
+      reason: 'registered at its place again',
+    );
+  });
+
+  test('gone for good: a friendly NotebookException, no raw text, nothing written', () async {
+    File(target).deleteSync();
+    final before = listing();
+    Object? error;
+    try {
+      await nb.open(a);
+    } on Object catch (e) {
+      error = e;
+    }
+    expect(error, isA<NotebookException>());
+    expect(
+      (error! as NotebookException).message,
+      "The page file isn't there. It may have been moved or deleted elsewhere.",
+    );
+    expect(
+      (error as NotebookException).message,
+      isNot(contains('PathNotFound')),
+    );
+    expect(listing(), before);
+  });
+
+  test('bounded: a stale verified leftover and no target end within the cap, writing nothing', () async {
+    File(target).renameSync(aside(verifiedSuffix));
+    final before = listing();
+    final clock = Stopwatch()..start();
+    await expectLater(nb.open(a), throwsA(isA<NotebookException>()));
+    expect(clock.elapsed, lessThan(const Duration(seconds: 7)));
+    expect(clock.elapsed, greaterThan(const Duration(seconds: 4)));
+    expect(listing(), before);
+  });
+
+  test(
+    'the folder removed: ends within the cap with the location\'s own message',
+    () async {
+      final b2 = nb.currentId;
+      expect(b2, b);
+      final gone = Directory('${root.path}/gone');
+      pages.renameSync(gone.path);
+      final clock = Stopwatch()..start();
+      Object? error;
+      try {
+        await nb.open(a);
+      } on Object catch (e) {
+        error = e;
+      }
+      pages.createSync();
+      gone.listSync().forEach(
+        (e) => e.renameSync(
+          '${pages.path}/${e.uri.pathSegments.where((s) => s.isNotEmpty).last}',
+        ),
+      );
+      expect(clock.elapsed, lessThan(const Duration(seconds: 7)));
+      expect(error, isA<NotebookException>());
+      expect(
+        (error! as NotebookException).message,
+        'That folder is not available.',
+      );
+    },
+  );
+
+  test('the chain is not stalled, and settle sees the wait', () async {
+    final moved = aside(asideSuffix);
+    File(target).renameSync(moved);
+    final open = nb.open(a);
+    var done = false;
+    unawaited(open.then((_) => done = true));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(nb.inFlightForTest, contains('openRetry'));
+    var ran = false;
+    await nb
+        .runOnChainForTest(() async => ran = true)
+        .timeout(const Duration(seconds: 2));
+    expect(ran, isTrue);
+    expect(done, isFalse, reason: 'A is still waiting');
+    var settled = false;
+    unawaited(settleNotebooks(notebooks: [nb]).then((_) => settled = true));
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(settled, isFalse);
+    File(moved).renameSync(target);
+    await open;
+    await settleNotebooks(notebooks: [nb]);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(settled, isTrue);
+    expect(nb.currentId, a);
+  });
+
+  test(
+    'a second open takes the screen: A is never installed and gets no fallback',
+    () async {
+      final moved = aside(asideSuffix);
+      File(target).renameSync(moved);
+      final fired = Completer<void>();
+      nb.syncHook = (point, path) async {
+        if (point == 'open-absent-retry' && !fired.isCompleted) {
+          fired.complete();
+        }
+      };
+      final openA = nb.open(a);
+      await fired.future.timeout(const Duration(seconds: 5));
+      final c = await nb.createPage();
+      await nb.open(c);
+      expect(nb.currentId, c);
+      File(moved).renameSync(target);
+      await openA; // superseded: no throw
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(nb.currentId, c);
+      expect(nb.current!.page.id, c);
+    },
+  );
+
+  test('the exit during the wait: nothing is installed', () async {
+    final moved = aside(asideSuffix);
+    File(target).renameSync(moved);
+    final fired = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+    };
+    final openA = nb.open(a);
+    await fired.future.timeout(const Duration(seconds: 5));
+    await nb.prepareToExit();
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, isNot(a));
+  });
+
+  test('a delete of the page being opened is refused in friendly words, and the page then opens', () async {
+    final moved = aside(asideSuffix);
+    File(target).renameSync(moved);
+    final fired = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+    };
+    final openA = nb.open(a);
+    await fired.future.timeout(const Duration(seconds: 5));
+    Object? err;
+    try {
+      await nb.delete(a);
+    } on Object catch (e) {
+      err = e;
+    }
+    expect(err, isA<NotebookException>());
+    expect(
+      (err! as NotebookException).message,
+      'That page is still opening. Try again in a moment.',
+    );
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, a);
+  });
+
+  test(
+    'reload equivalence: opened mid-replace equals a fresh reload',
+    () async {
+      final text = File(target).readAsStringSync();
+      final moved = aside(asideSuffix);
+      File(target).renameSync(moved);
+      nb.syncHook = (point, path) async {
+        if (point == 'open-absent-retry') File(moved).renameSync(target);
+      };
+      await nb.open(a);
+      final live = nb.current!.page;
+      await nb.flush();
+      expect(File(target).readAsStringSync(), text);
+      final fresh = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: File('${root.path}/app/binders2.json'),
+      );
+      await fresh.load();
+      await fresh.open(a);
+      expect(writePage(fresh.current!.page), writePage(live));
+      await fresh.flush();
+      fresh.dispose();
+    },
+  );
+
+  test('the folder removed during the wait: nothing is installed, nothing left registered', () async {
+    final extra = await Directory('${root.path}/extra').create();
+    await nb.addStandaloneFolder(extra.path);
+    final x = await nb.createPage(folderPath: extra.path);
+    await nb.open(b);
+    await nb.flush();
+    final xFile = extra
+        .listSync()
+        .whereType<File>()
+        .firstWhere((f) => f.path.endsWith('$x.canvas'))
+        .path;
+    final moved = '$xFile.1-aa-bb$asideSuffix';
+    File(xFile).renameSync(moved);
+    final fired = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+    };
+    final openX = nb.open(x);
+    await fired.future.timeout(const Duration(seconds: 5));
+    await nb.removeStandaloneFolder(extra.path);
+    File(moved).renameSync(xFile);
+    await openX;
+    expect(nb.currentId, isNot(x));
+    expect(nb.pageTitleOf(x), isNull, reason: 'no page left registered in the removed folder');
+    expect(nb.current, isNotNull, reason: 'another page is shown, not the spinner');
+  });
+
+  test('a duplicate adopted inside the gap: the original is never installed bound to it', () async {
+    final text = File(target).readAsStringSync();
+    final dup = '${pages.path}/dup-copy.canvas';
+    File(dup).writeAsStringSync(text);
+    await nb.checkFile(dup);
+    final moved = aside(asideSuffix);
+    File(target).renameSync(moved);
+    final fired = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+    };
+    final openA = nb.open(a);
+    await fired.future.timeout(const Duration(seconds: 5));
+    await nb.checkFileInChainForTest(target);
+    await nb.checkFolders();
+    await nb.checkFileInChainForTest(target);
+    await nb.checkFolders();
+    await nb.checkFile(dup);
+    File(target).writeAsStringSync(text); // the original returns
+    Object? error;
+    try {
+      await openA;
+    } on Object catch (e) {
+      error = e;
+    }
+    expect(error, isA<NotebookException>());
+    expect(
+      (error! as NotebookException).message,
+      'That page changed while it was opening. Try again.',
+    );
+    expect(nb.currentId, isNot(a));
+    final stat = File(dup).readAsStringSync();
+    await nb.flush();
+    expect(File(dup).readAsStringSync(), stat, reason: 'nothing saved to the duplicate');
+  });
+
+  test('a failed open falls back to another page, not the spinner', () async {
+    File(target).deleteSync();
+    await expectLater(nb.open(a), throwsA(isA<NotebookException>()));
+    expect(nb.current, isNotNull);
+    expect(nb.currentId, isNot(a));
+  });
+
+  test('a refused move leaves a waiting open going', () async {
+    final moved = aside(asideSuffix);
+    File(target).renameSync(moved);
+    final fired = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+    };
+    final openA = nb.open(a);
+    await fired.future.timeout(const Duration(seconds: 5));
+    // A move that returns false (no such parent) is a refusal before any change.
+    expect(await nb.move(a, parentId: 'no-such-page'), isFalse);
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, a, reason: 'the refused move did not end the wait');
+  });
+
+  // Starts the open of A with its file set aside; returns once it waits.
+  Future<(Future<void>, String)> waiting() async {
+    final moved = aside(asideSuffix);
+    File(target).renameSync(moved);
+    final fired = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+    };
+    final openA = nb.open(a);
+    await fired.future.timeout(const Duration(seconds: 5));
+    return (openA, moved);
+  }
+
+  test('a move that would make a cycle is refused: the wait goes on', () async {
+    final (openA, moved) = await waiting();
+    expect(await nb.move(a, parentId: a), isFalse);
+    expect(await nb.moveRelative(a, a, after: true), isFalse);
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, a);
+  });
+
+  test('guard: removing a folder that is not listed leaves the wait alone', () async {
+    final (openA, moved) = await waiting();
+    await nb.removeStandaloneFolder('${root.path}/not-a-folder');
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, a);
+  });
+
+  test('guard: a rescan in the gap with a copy-named file does not say "changed"', () async {
+    await nb.flush();
+    nb.dispose();
+    final named = '${pages.path}/copy-named.canvas';
+    File(target).renameSync(named);
+    nb = Notebook(
+      PageStore(pages),
+      buildModules(),
+      saveDelay: Duration.zero,
+      bindersFile: File('${root.path}/app/binders3.json'),
+      recoveryDirectory: Directory('${root.path}/rec3'),
+    );
+    await nb.load();
+    await nb.open(await nb.createPage());
+    final moved = '$named.1-aa-bb$asideSuffix';
+    File(named).renameSync(moved);
+    final fired = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+    };
+    final openA = nb.open(a);
+    await fired.future.timeout(const Duration(seconds: 5));
+    await nb.checkFileInChainForTest(named);
+    await nb.checkFolders();
+    File(moved).renameSync(named);
+    await openA;
+    expect(nb.currentId, a);
+    expect(nb.current!.readOnly, isFalse);
+  });
+
+  test('a move of the page being opened is refused in friendly words, and the page then opens', () async {
+    final (openA, moved) = await waiting();
+    Object? err;
+    try {
+      await nb.move(a, parentId: b);
+    } on Object catch (e) {
+      err = e;
+    }
+    expect(err, isA<NotebookException>());
+    expect(
+      (err! as NotebookException).message,
+      'That page is still opening. Try again in a moment.',
+    );
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, a);
+  });
+}
