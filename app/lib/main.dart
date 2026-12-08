@@ -317,6 +317,7 @@ Notebook buildAppNotebook({
       return null;
     },
     searchScope: () => notebook.searchScope(),
+    disallowedBoxTypes: (id) => notebook.disallowedBoxTypesFor(id),
     settings: settings,
   );
   return notebook = Notebook(
