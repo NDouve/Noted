@@ -109,9 +109,10 @@ bool WriteSecureClipboard(HWND owner, const std::string& text,
 
 enum class ClearResult { kBusy, kNotOurs, kCleared };
 
-// Empties the clipboard only while its sequence number is still |expected|
-// (Noted's own write) and |owner| still owns it, checked and cleared under the
-// same clipboard lock.
+// Empties the clipboard only while |owner| still owns it and its sequence
+// number is still |expected| (Noted's own write), checked and cleared under the
+// same clipboard lock. With |expected| 0, ownership alone decides; an app that
+// writes without EmptyClipboard (so Noted stays the owner) is then a known limit.
 ClearResult ClearClipboardIfSequence(HWND owner, DWORD expected) {
   if (!OpenClipboard(owner)) {
     return ClearResult::kBusy;
