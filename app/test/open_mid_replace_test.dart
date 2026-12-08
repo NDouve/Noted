@@ -482,4 +482,35 @@ void main() {
     await openA;
     expect(nb.currentId, a);
   });
+
+  // A normal open (its file is there) held in the chain after its read.
+  Future<(Future<void>, Completer<void>)> holding() async {
+    final reading = Completer<void>();
+    final release = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-read' && !reading.isCompleted) {
+        reading.complete();
+        await release.future;
+      }
+    };
+    final openA = nb.open(a);
+    await reading.future.timeout(const Duration(seconds: 5));
+    return (openA, release);
+  }
+
+  test('a rename of a page whose open is in progress with its file there is not refused', () async {
+    final (openA, release) = await holding();
+    final rename = nb.rename(a, 'Renamed');
+    release.complete();
+    await openA;
+    await rename; // no refusal
+  });
+
+  test('a move of a page whose open is in progress with its file there is not refused', () async {
+    final (openA, release) = await holding();
+    final move = nb.move(a, parentId: b);
+    release.complete();
+    await openA;
+    expect(await move, isTrue);
+  });
 }
