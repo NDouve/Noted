@@ -303,9 +303,11 @@ final class ClosedAccess {
   // An older build's code the box has tombstoned (set when a Writer code was
   // issued for the box, the code left live in the store): refused, listed in the
   // box's settings or not. Over the box and the versions in its conflicts.
-  _Deny? _legacyDenied(NotedPage page, String codeId, String boxId) {
+  _Deny? _legacyDenied(NotedPage page, String codeId, String boxId, List<PageMeta> parents, Binder? binder) {
     final box = page.node(boxId);
     if (box is! BoxRecord || box.typeId != aiBoxTypeId) return null;
+    // The type gate comes before any decode: a box the page or binder disallows is never read.
+    if (!effectiveBoxTypeAllowed(aiBoxTypeId, [page.meta, ...parents], binder: binder).allowed) return const _Deny(AiLinkCode.notWritable);
     return revokedOver(settingsVersions(box, _settingsOf)).contains(codeId) ? const _Deny(AiLinkCode.badCode) : null;
   }
 
@@ -725,7 +727,7 @@ final class ClosedAccess {
         chain.metas.skip(1).toList(),
         page.location.binder,
         [for (final o in others) (o.$1.metas.skip(1).toList(), o.$2)],
-        doc ? (NotedPage p) => _docDenied(p, code.id, boxId, mode, again.view!) : (NotedPage p) => _legacyDenied(p, code.id, boxId),
+        doc ? (NotedPage p) => _docDenied(p, code.id, boxId, mode, again.view!) : (NotedPage p) => _legacyDenied(p, code.id, boxId, chain.metas.skip(1).toList(), page.location.binder),
       );
       // The page moved under another parent since the library load: look again.
       if (next == null) return attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
@@ -744,7 +746,7 @@ final class ClosedAccess {
       if (lastPage == null) return _Refusal(AiLinkCode.saveFailed, page);
       final lastDenied = doc
           ? _docDenied(lastPage, code.id, boxId, mode, last.view!)
-          : (_denied(last.code!, last.view!, boxId, mode, page) ?? _legacyDenied(lastPage, code.id, boxId));
+          : (_denied(last.code!, last.view!, boxId, mode, page) ?? _legacyDenied(lastPage, code.id, boxId, chain.metas.skip(1).toList(), page.location.binder));
       if (lastDenied != null) return _Refusal(lastDenied.code, page, lastDenied.message, lastDenied.result);
       codeExpires = last.code!.expires;
       if (expired) return _Refusal(AiLinkCode.busy, page);
