@@ -30,67 +30,62 @@ TableBlockComponentMenuBuilder tableMenuBuilder(
 ) =>
     (node, editor, position, dir, menuShown, menuHidden) => Card(
       elevation: 3,
-      child: _ClosesOnLock(
+      child: _Handle(
+        node: node,
+        editor: editor,
+        formulas: formulas,
+        scheme: scheme,
+        position: position,
+        dir: dir,
+        onOpened: menuShown,
+        onClosed: menuHidden,
         lockSignal: editor is NoteEditorState ? editor.options?.lockSignal : null,
-        builder: (opened, closed) => _Handle(
-          node: node,
-          editor: editor,
-          formulas: formulas,
-          scheme: scheme,
-          position: position,
-          dir: dir,
-          onOpened: () {
-            opened();
-            menuShown?.call();
-          },
-          onClosed: () {
-            closed();
-            menuHidden?.call();
-          },
-        ),
       ),
     );
 
-/// Closes the handle's open menu when [lockSignal] (an encrypted box's)
-/// fires: the menu's route would otherwise outlive the lock and its choice
-/// would act on the box after it.
-class _ClosesOnLock extends StatefulWidget {
-  const _ClosesOnLock({required this.lockSignal, required this.builder});
+/// An empty entry of the menu that closes the menu's own route when
+/// [lockSignal] (an encrypted box's) fires. It lives in the route, so it
+/// still works when the lock also unmounts the handle that opened the menu;
+/// the menu's choice would otherwise outlive the lock.
+class _MenuLockWatch extends PopupMenuEntry<Object> {
+  const _MenuLockWatch(this.lockSignal);
 
-  final Listenable? lockSignal;
-  final Widget Function(VoidCallback opened, VoidCallback closed) builder;
+  final Listenable lockSignal;
 
   @override
-  State<_ClosesOnLock> createState() => _ClosesOnLockState();
+  double get height => 0;
+
+  @override
+  bool represents(Object? value) => false;
+
+  @override
+  State<_MenuLockWatch> createState() => _MenuLockWatchState();
 }
 
-class _ClosesOnLockState extends State<_ClosesOnLock> {
-  bool _open = false;
-
+class _MenuLockWatchState extends State<_MenuLockWatch> {
   @override
   void initState() {
     super.initState();
-    widget.lockSignal?.addListener(_locked);
+    widget.lockSignal.addListener(_locked);
   }
 
   @override
   void dispose() {
-    widget.lockSignal?.removeListener(_locked);
+    widget.lockSignal.removeListener(_locked);
     super.dispose();
   }
 
   void _locked() {
     // Not now: the host may be locking from its build or unmounting.
     scheduleMicrotask(() {
-      if (!mounted || !_open) return;
-      _open = false;
-      Navigator.of(context).pop();
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
     });
   }
 
   @override
-  Widget build(BuildContext context) =>
-      widget.builder(() => _open = true, () => _open = false);
+  Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
 enum _Action { before, after, delete, duplicate, clear }
@@ -112,6 +107,7 @@ class _Handle extends StatelessWidget {
     required this.dir,
     required this.onOpened,
     required this.onClosed,
+    this.lockSignal,
   });
 
   final Node node;
@@ -122,6 +118,7 @@ class _Handle extends StatelessWidget {
   final TableDirection dir;
   final VoidCallback? onOpened;
   final VoidCallback? onClosed;
+  final Listenable? lockSignal;
 
   bool get _col => dir == TableDirection.col;
 
@@ -200,6 +197,7 @@ class _Handle extends StatelessWidget {
       onCanceled: onClosed,
       onSelected: _select,
       itemBuilder: (_) => [
+        if (lockSignal != null) _MenuLockWatch(lockSignal!),
         item(
           _Action.before,
           _col ? l10n.colAddBefore : l10n.rowAddBefore,

@@ -5,6 +5,8 @@
 // The menu on a table's row or column handle, in an encrypted box, closes when
 // the box locks (invariant 3, 0247): its route must not outlive the lock.
 
+import 'dart:async';
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +23,7 @@ class _Pulse extends ChangeNotifier {
 
 void main() {
   late _Pulse lock;
+  final navigatorKey = GlobalKey<NavigatorState>();
   late NoteEditorState editor;
   var shown = 0;
   var hidden = 0;
@@ -36,6 +39,7 @@ void main() {
     final builder = tableMenuBuilder(TableFormulas(editor), scheme);
     await t.pumpWidget(
       MaterialApp(
+        navigatorKey: navigatorKey,
         theme: notedThemeData(Brightness.light),
         home: Scaffold(
           body: Center(
@@ -84,5 +88,36 @@ void main() {
     await t.tap(handle);
     await t.pumpAndSettle();
     expect(find.byType(NotedMenuItem<Object>), findsWidgets);
+  });
+
+  testWidgets('the menu closes when the lock also unmounts its handle', (t) async {
+    await pumpHandle(t, signal: lock);
+    await t.tap(handle);
+    await t.pumpAndSettle();
+    expect(find.byType(NotedMenuItem<Object>), findsWidgets);
+    // The box goes in the same turn as the lock (a reload with another key).
+    await t.pumpWidget(
+      MaterialApp(
+        theme: notedThemeData(Brightness.light),
+        navigatorKey: navigatorKey,
+        home: const Scaffold(body: SizedBox()),
+      ),
+    );
+    lock.fire();
+    await t.pumpAndSettle();
+    expect(find.byType(NotedMenuItem<Object>), findsNothing);
+  });
+
+  testWidgets('a lock closes the menu\'s own route, not the one above it', (t) async {
+    await pumpHandle(t, signal: lock);
+    await t.tap(handle);
+    await t.pumpAndSettle();
+    final navigator = t.state<NavigatorState>(find.byType(Navigator));
+    unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => const Text('above'))));
+    await t.pumpAndSettle();
+    lock.fire();
+    await t.pumpAndSettle();
+    expect(find.text('above'), findsOneWidget);
+    expect(find.byType(NotedMenuItem<Object>), findsNothing);
   });
 }

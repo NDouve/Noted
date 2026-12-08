@@ -40,7 +40,7 @@ const Map<String, ({int count, String reason})> exempt = {
   ),
   'table_menu.dart:_Handle:PopupMenuButton': (
     count: 1,
-    reason: 'built inside _ClosesOnLock (tableMenuBuilder), which pops the menu on lock; tested in table_menu_lock_test.dart',
+    reason: 'its itemBuilder starts with _MenuLockWatch, which closes the menu route on lock; tested in table_menu_lock_test.dart',
   ),
 };
 
