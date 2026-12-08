@@ -80,6 +80,25 @@ void main() {
       expect(stewardMoveRefusal(settings('organize', owner: other), _code, confirmedHere: StewardLevel.organize), isNull);
     });
 
+    test('a merge where one side removed the owner\'s entry (Organize) and the other kept read stores no entry', () {
+      Map<String, Object?> owned(Map<String, String> access) => {
+        'v': boxSettingsVersion,
+        'owner': {'kind': 'steward', 'code': _code},
+        if (access.isNotEmpty) 'steward': {'access': access},
+      };
+      final base = owned({_code: 'read'});
+      final removed = owned({});
+      // The other side changed something else, so the merge is a real one.
+      final other = owned({_code: 'read', '00000000000000b2': 'write'});
+      for (final merged in [mergeBoxSettings(base, removed, other), mergeBoxSettings(base, other, removed)]) {
+        final s = BoxSettings.read(merged.value)!;
+        expect(s.stewardAccess.containsKey(_code), isFalse, reason: 'implied Organize, not a stored organize');
+        expect(s.stewardLevel(_code), StewardLevel.organize);
+      }
+      final stored = BoxSettings.read(mergeBoxSettings(base, owned({_code: 'organize'}), other).value)!;
+      expect(stored.stewardAccess[_code], StewardLevel.organize, reason: 'a side that stored organize keeps it');
+    });
+
     test('boxSettingsWithStewardLevel: Organize removes the owner\'s entry only with ownerOrganizeImplied', () {
       final read = boxSettingsWithStewardLevel(stewardNewAiData(_code)['settings'], _code, StewardLevel.read);
       expect(BoxSettings.read(read)!.stewardAccess, {_code: StewardLevel.read});

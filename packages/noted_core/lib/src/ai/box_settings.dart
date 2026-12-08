@@ -909,8 +909,9 @@ void _mergeLevels(
       access[k] = jsonDecode(raw);
     } else if (owners.merged == k) {
       // The owner implies organize: anything lower is stored, and an organize
-      // only if a side stored it.
-      if (r != StewardLevel.organize || stored) access[k] = r.wire;
+      // only if a side stored organize itself (a side's lower entry, or none, is not that).
+      final storedOrganize = _map(m['access'])[k] == 'organize' || _map(t['access'])[k] == 'organize';
+      if (r != StewardLevel.organize || storedOrganize) access[k] = r.wire;
     } else if (r == StewardLevel.write && !stored) {
       auto.add(k);
     } else if (r != StewardLevel.read) {

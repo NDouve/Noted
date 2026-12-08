@@ -40,7 +40,8 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
       _StewardBox(box: box, editable: false, actions: actions);
 
   /// Insert → Steward, and "Steward: Read / Write / Organize" for the
-  /// selected note or flow box, for the one steward approved on this machine
+  /// selected note or flow box, or AI box the steward made (Read and Organize
+  /// only), for the one steward approved on this machine
   /// (a picker per code for several is not built).
   @override
   List<Command> commands(CommandHost host) {
@@ -82,7 +83,7 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
           enabled: () => !c.readOnly && offered(level),
           checked: () {
             final id = selected(), k = code();
-            return id != null && k != null && a.stewardLevelOf(id, k) == level;
+            return id != null && k != null && a.stewardLevelsOffered(id, k).isNotEmpty && a.stewardLevelOf(id, k) == level;
           },
           listenable: c,
           invoke: () async {

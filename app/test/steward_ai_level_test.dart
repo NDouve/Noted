@@ -168,6 +168,20 @@ void main() {
       nb.current!.insertBox(note);
       expect(enabledFor(note.id), {for (final l in StewardLevel.values) l: true});
     });
+
+    test('no level is checked on a box that offers none: an image-like box and a user\'s AI box', () async {
+      await boot();
+      await connected();
+      final mine = insertAi('userAi', null);
+      nb.current!.select(mine);
+      for (final l in StewardLevel.values) {
+        expect(menu()[l]!.checked, isFalse, reason: l.label);
+      }
+      final other = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(other);
+      nb.current!.select(other.id);
+      expect(menu()[StewardLevel.read]!.checked, isTrue, reason: 'a note box shows its level (read by default)');
+    });
   });
 
   group('setStewardLevel on an AI box', () {
