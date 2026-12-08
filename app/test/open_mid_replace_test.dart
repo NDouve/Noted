@@ -240,7 +240,7 @@ void main() {
     expect(nb.currentId, isNot(a));
   });
 
-  test('the user deletes A during the wait: nothing is installed', () async {
+  test('a delete of the page being opened is refused in friendly words, and the page then opens', () async {
     final moved = aside(asideSuffix);
     File(target).renameSync(moved);
     final fired = Completer<void>();
@@ -249,14 +249,20 @@ void main() {
     };
     final openA = nb.open(a);
     await fired.future.timeout(const Duration(seconds: 5));
+    Object? err;
     try {
       await nb.delete(a);
-    } on Object {
-      // the delete may refuse; it still ends the wait
+    } on Object catch (e) {
+      err = e;
     }
+    expect(err, isA<NotebookException>());
+    expect(
+      (err! as NotebookException).message,
+      'That page is still opening. Try again in a moment.',
+    );
     File(moved).renameSync(target);
     await openA;
-    expect(nb.currentId, isNot(a));
+    expect(nb.currentId, a);
   });
 
   test(
@@ -394,7 +400,7 @@ void main() {
     expect(nb.currentId, a);
   });
 
-  test('removing a folder that is not listed is refused: the wait goes on', () async {
+  test('guard: removing a folder that is not listed leaves the wait alone', () async {
     final (openA, moved) = await waiting();
     await nb.removeStandaloneFolder('${root.path}/not-a-folder');
     File(moved).renameSync(target);
@@ -402,7 +408,7 @@ void main() {
     expect(nb.currentId, a);
   });
 
-  test('a rescan in the gap points a copy-named file back: no false "changed"', () async {
+  test('guard: a rescan in the gap with a copy-named file does not say "changed"', () async {
     await nb.flush();
     nb.dispose();
     final named = '${pages.path}/copy-named.canvas';
@@ -430,5 +436,23 @@ void main() {
     await openA;
     expect(nb.currentId, a);
     expect(nb.current!.readOnly, isFalse);
+  });
+
+  test('a move of the page being opened is refused in friendly words, and the page then opens', () async {
+    final (openA, moved) = await waiting();
+    Object? err;
+    try {
+      await nb.move(a, parentId: b);
+    } on Object catch (e) {
+      err = e;
+    }
+    expect(err, isA<NotebookException>());
+    expect(
+      (err! as NotebookException).message,
+      'That page is still opening. Try again in a moment.',
+    );
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, a);
   });
 }

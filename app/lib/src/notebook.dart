@@ -5380,10 +5380,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw const NotebookException("Noted is still trying to save this page, so it can't be deleted yet.");
     }
     final openId = ids.contains(currentId) ? currentId : null;
+    // A page being opened has no file to read yet: the delete waits for the open.
+    final opening = _openingId;
+    if (opening != null && ids.contains(opening)) {
+      throw const NotebookException('That page is still opening. Try again in a moment.');
+    }
     final DeletedPages result;
     final asked = await _guardKept(ids, loc, 'deleting', "Noted is still trying to save this page, so it can't be deleted yet.");
-    // Past every refusal and question: the delete is going ahead.
-    _supersedeOpenUnder(id);
     try {
       result = await _deleteGuarded(id, loc, st, ids, openId, asked);
     } finally {
@@ -5885,7 +5888,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           await open(openId);
         } on Object catch (e) {
           debugPrint('Reopening page $openId after a failed delete failed: $e');
-          if (_current == null) {
+          if (_current == null && _openingId == null) {
             try {
               await syncHook?.call('delete-rollback-fallback', loc);
               await _openFallback(loc);
@@ -6158,6 +6161,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // [except]: a page that failed to open, which the fallback must not try again.
   Future<void> _openFallback(String loc, {String? except}) async {
+    // Another open has started since (a newer click): it keeps the screen.
+    if (_openingId != null) return;
     final own = [for (final r in _treeOf(loc).roots) if (r.id != except) r];
     final all = [for (final r in _tree.roots) if (r.id != except) r];
     if (own.isNotEmpty) {
@@ -7400,14 +7405,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final tree = _treeOf(from);
     if (tree.wouldCycle(id, parentId)) return false;
-    // Past every refusal: the move is going ahead. A page whose open it ended
-    // is opened again once it is placed.
-    final waiting = _supersedeOpenUnder(id);
     final siblings = [
       for (final s in parentId == null ? tree.roots : tree.childrenOf(parentId))
         if (s.id != id) s.id,
     ];
     siblings.insert((index ?? siblings.length).clamp(0, siblings.length), id);
+    // Placing writes the page and the siblings it shifts: a page that is being
+    // opened has no file to write yet, so the move waits for the open.
+    final opening = _openingId;
+    if (opening != null && (opening == id || siblings.contains(opening))) {
+      throw const NotebookException('That page is still opening. Try again in a moment.');
+    }
     for (var i = 0; i < siblings.length; i++) {
       final sid = siblings[i];
       final m = _metas[sid]!;
@@ -7416,18 +7424,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await _setPlacement(sid, p, i);
     }
     _rebuildTree();
-    await _reopenWaiting(waiting);
     return true;
-  }
-
-  // Opens again the page whose open an action ended, if nothing else is open.
-  Future<void> _reopenWaiting(String? id) async {
-    if (id == null || _current != null || _disposed || !_loc.containsKey(id)) return;
-    try {
-      await open(id);
-    } on Object catch (e) {
-      debugPrint('Opening page $id again failed: $e');
-    }
   }
 
   /// Moves [id] to the top level of the binder [binderPath] (null:
@@ -9001,7 +8998,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (_pathId[e.key] != null && File(e.value).existsSync()) _emitPublishedUnread(e.value);
       }
       _movePublish.clear();
-      if (reopen != null && _current == null && _loc.containsKey(reopen)) {
+      if (reopen != null && _current == null && _openingId == null && _loc.containsKey(reopen)) {
         try {
           await open(reopen);
         } on Object catch (e) {
@@ -22836,7 +22833,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!last && readError?.cause is PathNotFoundException) {
         return (done: false, landed: const <RecoveryEntry>[], ownsBusy: false, absent: true);
       }
-      _checkInstall(id, loc, st, target, token);
+      final adopt = _checkInstall(id, loc, st, target, token);
       if (text != null) _dropStaleSuperseded(id, text);
       final entries = rec == null ? const <RecoveryEntry>[] : rec.entriesFor(folder, id);
       final landed = [for (final e in entries) if (rec != null && rec.isLanded(e.gen)) e];
@@ -22875,6 +22872,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
         return (done: true, landed: landed, ownsBusy: false, absent: false);
       }
+      if (adopt && page.id == id) st.adopt(id, target);
       _reregister(id, loc, target);
       final already = _isBusy(id);
       if (pending == 0 && !already) {
@@ -22910,7 +22908,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!last && readError?.cause is PathNotFoundException) {
         return (done: false, landed: const <RecoveryEntry>[], ownsBusy: false, absent: true);
       }
-      _checkInstall(id, loc, st, target, token);
+      final adopt = _checkInstall(id, loc, st, target, token);
       if (text != null) _dropStaleSuperseded(id, text);
       final pending = rec == null
           ? const <RecoveryEntry>[]
@@ -22938,6 +22936,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
         return (done: true, landed: const <RecoveryEntry>[], ownsBusy: false, absent: false);
       }
+      if (adopt && page.id == id) st.adopt(id, target);
       _reregister(id, loc, target);
       if (pending.isEmpty && !_isBusy(id)) {
         _installEditable(id, loc, st, text, page);
@@ -22963,10 +22962,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         while (true) {
           // The exit drain didn't cover this wait: one read now, so nothing
           // installs after the drain from a wait it didn't see.
-          if (_exitDraining) {
-            _checkOpen(token);
-            return read(last: true);
-          }
+          if (_exitDraining) throw const _OpenSuperseded();
           final Duration wait;
           if (step < backoff.length) {
             wait = Duration(milliseconds: backoff[step++]);
@@ -23056,19 +23052,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Before an install: the open's place is still registered, and the store
   // still points at the file the read came from, so one file's text is never
   // installed bound to another (a duplicate adopted inside the gap).
-  void _checkInstall(String id, String loc, PageStore st, String target, int token) {
+  bool _checkInstall(String id, String loc, PageStore st, String target, int token) {
     if (loc != _standalone && !_binders.containsKey(loc) && !_folders.containsKey(loc)) throw const _OpenSuperseded();
     final at = st.pathFor(id);
-    if (_key(at) == _key(target)) return;
+    if (_key(at) == _key(target)) return false;
     // Only the default path after a rescan in the gap (a scan forgets the
     // store's choices): when no other page is registered there, and the target
-    // is this page's or nobody's, the store points at the file read again.
+    // is this page's or nobody's, the store points at the file read again, once
+    // the read parsed as this page (the caller adopts it, next to [_reregister]).
     final isDefault = _key(at) == _key('${st.directory.path}${Platform.pathSeparator}$id${PageStore.extension}');
     final atTarget = _pathId[_key(target)];
-    if (isDefault && _pathId[_key(at)] == null && (atTarget == null || atTarget == id)) {
-      st.adopt(id, target);
-      return;
-    }
+    if (isDefault && _pathId[_key(at)] == null && (atTarget == null || atTarget == id)) return true;
     throw _AbsentFailure('That page changed while it was opening. Try again.', token);
   }
 
@@ -23744,7 +23738,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final go = await _prepareToExit(limit);
       if (!go) _exiting = _exitDraining = false;
       // Not after Cancel: the user stays, and an open still waiting goes on.
-      if (go) _openToken++;
+      if (go) _endOpenWait();
       return go;
     } on Object {
       _exiting = _exitDraining = false;
@@ -23770,9 +23764,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!await _saveHeldAtExit(left)) return false;
     // One more try of each cover change that is not written yet.
     _queueCoverTries(force: true);
-    // Other queued writes get the same time; what hangs is left behind. Past
-    // the questions: a wait of an open no longer needs to be covered.
-    _exitDraining = true;
+    // Other queued writes get the same time; what hangs is left behind.
     var stuck = false;
     await _chain.idle.timeout(bound, onTimeout: () => stuck = true);
     if (stuck) _chain.detach();
@@ -23783,6 +23775,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (!await _ask(UserQuestion.leaveCoverUnsaved, _coverLabel(s, c))) return false;
       }
     }
+    // Past every question: an open that is still waiting installs nothing
+    // during the steps that remain.
+    _exitDraining = true;
     final rec = _recovery;
     if (rec != null && rec.landedEntries.isNotEmpty) {
       await _deleteGens(rec, [for (final e in rec.landedEntries) e.gen], null).timeout(
