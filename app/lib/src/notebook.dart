@@ -5379,14 +5379,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_stewardJobs.any((pages) => ids.any(pages.contains))) {
       throw const NotebookException("Noted is still trying to save this page, so it can't be deleted yet.");
     }
-    final openId = ids.contains(currentId) ? currentId : null;
-    // A page being opened has no file to read yet: the delete waits for the open.
-    final opening = _openingId;
+    var openId = ids.contains(currentId) ? currentId : null;
+    // A page whose open waits for its missing file has nothing to delete yet:
+    // the delete waits for the open.
+    final opening = _waitingAbsentId;
     if (opening != null && ids.contains(opening)) {
-      throw const NotebookException('That page is still opening. Try again in a moment.');
+      throw const NotebookException(_stillOpening);
     }
     final DeletedPages result;
     final asked = await _guardKept(ids, loc, 'deleting', "Noted is still trying to save this page, so it can't be deleted yet.");
+    // Past every refusal and question: a page being opened ends its wait and
+    // counts as the open page (its fallback runs).
+    openId ??= _supersedeOpenUnder(id);
     try {
       result = await _deleteGuarded(id, loc, st, ids, openId, asked);
     } finally {
@@ -7410,11 +7414,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (s.id != id) s.id,
     ];
     siblings.insert((index ?? siblings.length).clamp(0, siblings.length), id);
-    // Placing writes the page and the siblings it shifts: a page that is being
-    // opened has no file to write yet, so the move waits for the open.
-    final opening = _openingId;
+    // Placing writes the page and the siblings it shifts: a page whose open
+    // waits for its missing file has nothing to write yet, so the move waits.
+    final opening = _waitingAbsentId;
     if (opening != null && (opening == id || siblings.contains(opening))) {
-      throw const NotebookException('That page is still opening. Try again in a moment.');
+      throw const NotebookException(_stillOpening);
     }
     for (var i = 0; i < siblings.length; i++) {
       final sid = siblings[i];
@@ -17453,9 +17457,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     void Function(bool allowed)? onLastCheck,
   }) async {
     final st = _storeOf(loc);
+    // A page whose open waits for its missing file has nothing to change yet.
+    if (id == _waitingAbsentId) throw const NotebookException(_stillOpening);
     for (var attempt = 0; attempt < _maxWriteTries; attempt++) {
       if (_deleteHolds(id)) throw const NotebookException(_heldNotSaved);
-      final text = await st.readText(id);
+      final String text;
+      try {
+        text = await st.readText(id);
+      } on PathNotFoundException {
+        // A page being opened whose file is absent: a friendly refusal, not the raw error.
+        if (id == _openingId) throw const NotebookException(_stillOpening);
+        rethrow;
+      }
       _noteDiskText(st.pathFor(id), text);
       await syncHook?.call('closed-update-read', st.pathFor(id));
       if (_deleteHolds(id)) throw const NotebookException(_heldNotSaved);
@@ -22833,7 +22846,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!last && readError?.cause is PathNotFoundException) {
         return (done: false, landed: const <RecoveryEntry>[], ownsBusy: false, absent: true);
       }
-      final adopt = _checkInstall(id, loc, st, target, token);
+      final adopt = _checkInstall(id, loc, st, target, token, inBinder);
       if (text != null) _dropStaleSuperseded(id, text);
       final entries = rec == null ? const <RecoveryEntry>[] : rec.entriesFor(folder, id);
       final landed = [for (final e in entries) if (rec != null && rec.isLanded(e.gen)) e];
@@ -22883,7 +22896,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return (done: false, landed: landed, ownsBusy: !already, absent: false);
     }, what: 'open of page $id', pages: {id});
     var first = await readJob(last: false);
-    if (first.absent) first = await _retryOpenAbsent(token, target, readJob);
+    if (first.absent) first = await _retryOpenAbsent(id, token, target, readJob);
     if (first.landed.isNotEmpty && rec != null) {
       // Landed already: deleted, never merged (0130).
       await _deleteGens(rec, [for (final e in first.landed) e.gen], null);
@@ -22908,7 +22921,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!last && readError?.cause is PathNotFoundException) {
         return (done: false, landed: const <RecoveryEntry>[], ownsBusy: false, absent: true);
       }
-      final adopt = _checkInstall(id, loc, st, target, token);
+      final adopt = _checkInstall(id, loc, st, target, token, inBinder);
       if (text != null) _dropStaleSuperseded(id, text);
       final pending = rec == null
           ? const <RecoveryEntry>[]
@@ -22947,15 +22960,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }, what: 'open of page $id', pages: {id});
     await syncHook?.call('open-replayed', target);
     final second = await secondJob(last: false);
-    if (second.absent) await _retryOpenAbsent(token, target, secondJob);
+    if (second.absent) await _retryOpenAbsent(id, token, target, secondJob);
   }
 
   // The open's reads found the file absent: waits for it outside the save
   // chain (50, 100, 200, 400 and 800 ms; then, while a set-aside of the target
   // stands, every 250 ms, up to [_openAbsentCap] in all) and reads again, each
   // read a short chain job. The last read ends as an absent file always did.
-  Future<_OpenFirst> _retryOpenAbsent(int token, String target, Future<_OpenFirst> Function({required bool last}) read) =>
+  Future<_OpenFirst> _retryOpenAbsent(String id, int token, String target, Future<_OpenFirst> Function({required bool last}) read) =>
       _inFlight('openRetry', () async {
+        _waitingAbsentId = id;
+        try {
+          return await _retryOpenAbsentLoop(token, target, read);
+        } finally {
+          if (_waitingAbsentId == id) _waitingAbsentId = null;
+        }
+      });
+
+  Future<_OpenFirst> _retryOpenAbsentLoop(int token, String target, Future<_OpenFirst> Function({required bool last}) read) =>
+      Future(() async {
         const backoff = [50, 100, 200, 400, 800];
         final clock = Stopwatch()..start();
         var step = 0;
@@ -22974,10 +22997,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           }
           await Future<void>.delayed(wait);
           _checkOpen(token);
+          if (_exitDraining) throw const _OpenSuperseded();
           // Outside any chain job, so a hook that waits for chain work can't
           // deadlock.
           await syncHook?.call('open-absent-retry', target);
           _checkOpen(token);
+          if (_exitDraining) throw const _OpenSuperseded();
           final r = await read(last: false);
           if (!r.absent) return r;
         }
@@ -22995,6 +23020,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // its wait).
   int _openToken = 0;
   String? _openingId;
+  // The page whose open is waiting for its missing file (set only then).
+  String? _waitingAbsentId;
+  static const String _stillOpening = 'That page is still opening. Try again in a moment.';
   String? _openingLoc;
 
   // A user action on page [id] (and its subpages) ends the wait of an open of
@@ -23052,8 +23080,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Before an install: the open's place is still registered, and the store
   // still points at the file the read came from, so one file's text is never
   // installed bound to another (a duplicate adopted inside the gap).
-  bool _checkInstall(String id, String loc, PageStore st, String target, int token) {
-    if (loc != _standalone && !_binders.containsKey(loc) && !_folders.containsKey(loc)) throw const _OpenSuperseded();
+  bool _checkInstall(String id, String loc, PageStore st, String target, int token, bool inBinder) {
+    if (loc != _standalone && !_binders.containsKey(loc) && !_folders.containsKey(loc)) {
+      // The place went without an explicit removal (which bumps the token and
+      // falls back itself): the open ends as for an absent file, so another page
+      // is shown.
+      throw _AbsentFailure(inBinder ? 'That binder is not available.' : 'That folder is not available.', token);
+    }
     final at = st.pathFor(id);
     if (_key(at) == _key(target)) return false;
     // Only the default path after a rescan in the gap (a scan forgets the

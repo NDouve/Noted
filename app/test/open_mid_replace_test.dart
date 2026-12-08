@@ -455,4 +455,62 @@ void main() {
     await openA;
     expect(nb.currentId, a);
   });
+
+  test('a rename of the page being opened is refused in friendly words, and the page then opens', () async {
+    final (openA, moved) = await waiting();
+    Object? err;
+    try {
+      await nb.rename(a, 'New name');
+    } on Object catch (e) {
+      err = e;
+    }
+    expect(err, isA<NotebookException>());
+    expect((err! as NotebookException).message, 'That page is still opening. Try again in a moment.');
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, a);
+  });
+
+  test('deleting another page during the wait succeeds, and A then opens', () async {
+    final c = await nb.createPage();
+    await nb.open(b);
+    await nb.flush();
+    final (openA, moved) = await waiting();
+    await nb.delete(c);
+    expect(nb.pageTitleOf(c), isNull);
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, a);
+  });
+
+  // A normal open (its file is there) held in the chain after its read.
+  Future<(Future<void>, Completer<void>)> holding() async {
+    final reading = Completer<void>();
+    final release = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-read' && !reading.isCompleted) {
+        reading.complete();
+        await release.future;
+      }
+    };
+    final openA = nb.open(a);
+    await reading.future.timeout(const Duration(seconds: 5));
+    return (openA, release);
+  }
+
+  test('a rename of a page whose open is in progress with its file there is not refused', () async {
+    final (openA, release) = await holding();
+    final rename = nb.rename(a, 'Renamed');
+    release.complete();
+    await openA;
+    await rename; // no refusal
+  });
+
+  test('a move of a page whose open is in progress with its file there is not refused', () async {
+    final (openA, release) = await holding();
+    final move = nb.move(a, parentId: b);
+    release.complete();
+    await openA;
+    expect(await move, isTrue);
+  });
 }

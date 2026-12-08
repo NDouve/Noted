@@ -88,6 +88,10 @@ abstract interface class PageTreeActions {
   Future<void> saveAsTemplate(PageMeta page);
   Future<void> rename(PageMeta page);
   Future<void> indent(PageMeta page);
+
+  /// Runs a move of a page, showing a [NotebookException] it throws on screen
+  /// instead of leaving it uncaught; false then.
+  Future<bool> guardMove(Future<bool> Function() move);
   Future<void> delete(PageMeta page);
   Future<void> moveToFolder(PageMeta page);
   Future<void> pageSettings(PageMeta page);
@@ -195,14 +199,14 @@ CommandRegistry pageCommands(Notebook nb, PageMeta p, PageTreeActions a) {
       label: 'Move up',
       icon: Icons.arrow_upward_rounded,
       enabled: () => i > 0,
-      invoke: () => nb.moveUp(p.id),
+      invoke: () => a.guardMove(() => nb.moveUp(p.id)),
     ),
     Command(
       id: AppCommands.moveDown,
       label: 'Move down',
       icon: Icons.arrow_downward_rounded,
       enabled: () => i >= 0 && i < siblings.length - 1,
-      invoke: () => nb.moveDown(p.id),
+      invoke: () => a.guardMove(() => nb.moveDown(p.id)),
     ),
     Command(
       id: AppCommands.indent,
@@ -216,7 +220,7 @@ CommandRegistry pageCommands(Notebook nb, PageMeta p, PageTreeActions a) {
       label: 'Outdent',
       icon: Icons.format_indent_decrease_rounded,
       enabled: () => tree.parentIdOf(p.id) != null,
-      invoke: () => nb.outdent(p.id),
+      invoke: () => a.guardMove(() => nb.outdent(p.id)),
     ),
     Command(
       id: AppCommands.moveToFolder,

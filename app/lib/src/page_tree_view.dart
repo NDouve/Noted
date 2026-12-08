@@ -868,7 +868,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
           widget.onPageChosen?.call();
         });
       },
-      onDoubleTap: locked ? null : () => _rename(context, p),
+      onDoubleTap: locked ? null : () => _guard(() => _rename(context, p)),
     );
 
     final line = Container(
@@ -1082,13 +1082,24 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   Future<void> saveAsTemplate(PageMeta p) => _guard(() => _saveAsTemplate(p));
 
   @override
-  Future<void> rename(PageMeta p) => _rename(context, p);
+  Future<void> rename(PageMeta p) => _guard(() => _rename(context, p));
 
   @override
-  Future<void> indent(PageMeta p) async {
+  Future<void> indent(PageMeta p) => _guard(() async {
     final above = _aboveSibling(p.id);
     if (await _nb.indent(p.id) && above != null) {
       setState(() => _collapsed.remove(above));
+    }
+  });
+
+  @override
+  Future<bool> guardMove(Future<bool> Function() move) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      return await move();
+    } on NotebookException catch (e) {
+      _report(messenger, e);
+      return false;
     }
   }
 

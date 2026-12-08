@@ -150,6 +150,8 @@ class _TreeProxy implements PageTreeActions {
   @override
   Future<void> indent(PageMeta page) => _go((a) => a.indent(page));
   @override
+  Future<bool> guardMove(Future<bool> Function() move) async => await _tree()?.guardMove(move) ?? await move();
+  @override
   Future<void> delete(PageMeta page) => _go((a) => a.delete(page));
   @override
   Future<void> moveToFolder(PageMeta page) => _go((a) => a.moveToFolder(page));
