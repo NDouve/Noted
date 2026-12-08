@@ -4,6 +4,7 @@
 
 import 'dart:convert';
 
+import '../ai/ai_box.dart' show aiBoxTypeId;
 import '../ai/ai_code_format.dart' show aiKeyHash;
 import '../ai/box_settings.dart';
 import '../format/flow/flow_data.dart';
@@ -59,6 +60,20 @@ const Map<String, Set<int>> stewardWritableTypes = {
 
 /// Whether a steward may write a box of [typeId] at [dataVersion].
 bool isStewardWritable(String typeId, int dataVersion) => stewardWritableTypes[typeId]?.contains(dataVersion) ?? false;
+
+/// The level the steward of [code] has in the box of [typeId] whose settings
+/// are [settings] ([BoxSettings.stewardLevel]; read for none or an unknown
+/// version). On an AI box (part C) Write means nothing, so a stored `write`
+/// counts as Read, and a code that doesn't own the box is capped at Read
+/// whatever is stored (a crafted file, a future build).
+StewardLevel stewardLevelFor(String typeId, Object? settings, String code) {
+  final s = BoxSettings.read(settings);
+  if (s == null) return StewardLevel.read;
+  final level = s.stewardLevel(code);
+  if (typeId != aiBoxTypeId) return level;
+  if (s.ownerCode != code) return StewardLevel.read;
+  return level == StewardLevel.write ? StewardLevel.read : level;
+}
 
 /// Why the steward of [code] may not make [write] to the box of [typeId]
 /// whose data is [json], or null if it may: the note rule
@@ -275,11 +290,11 @@ String? stewardEditRefusal(
 
 /// Why the steward of [code] may not move or resize the box whose settings
 /// are [settings] (it needs Organize), or null.
-String? stewardMoveRefusal(Object? settings, String code, {required StewardLevel confirmedHere}) {
+String? stewardMoveRefusal(Object? settings, String code, {required StewardLevel confirmedHere, String? typeId}) {
   if (settings != null && !isKnownBoxSettings(settings)) {
     return 'This box was set up by a newer version of Noted, so it can only be read.';
   }
-  final levels = stewardLevelsFor(settings, code, confirmedHere);
+  final levels = stewardLevelsFor(settings, code, confirmedHere, typeId: typeId);
   return stewardLevelRefusal(StewardLevel.organize, levels.stored, levels.confirmed, 'Moving this box');
 }
 

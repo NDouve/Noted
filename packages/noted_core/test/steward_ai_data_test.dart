@@ -40,6 +40,58 @@ void main() {
     expect(stewardMoveRefusal(settings, '00000000000000b2', confirmedHere: StewardLevel.organize), isNotNull);
   });
 
+  group('stewardLevelFor (part C)', () {
+    const other = '00000000000000b2';
+    Map<String, Object?> settings(String level, {String owner = _code}) => {
+      'v': boxSettingsVersion,
+      'owner': {'kind': 'steward', 'code': owner},
+      'steward': {
+        'access': {_code: level},
+      },
+    };
+
+    test('on an AI box a stored write counts as Read, for the owner', () {
+      expect(stewardLevelFor(aiBoxTypeId, settings('write'), _code), StewardLevel.read);
+      expect(stewardLevelFor('noted.note', settings('write'), _code), StewardLevel.write, reason: 'other types keep Write');
+    });
+
+    test('on an AI box a code that does not own it is capped at Read, whatever is stored', () {
+      for (final level in ['read', 'write', 'organize']) {
+        expect(stewardLevelFor(aiBoxTypeId, settings(level, owner: other), _code), StewardLevel.read, reason: level);
+      }
+      expect(stewardLevelFor('noted.note', settings('organize', owner: other), _code), StewardLevel.organize);
+    });
+
+    test('the owner keeps Organize (implied or stored) and Read; none or an unknown version is Read', () {
+      expect(stewardLevelFor(aiBoxTypeId, stewardNewAiData(_code)['settings'], _code), StewardLevel.organize);
+      expect(stewardLevelFor(aiBoxTypeId, settings('organize'), _code), StewardLevel.organize);
+      expect(stewardLevelFor(aiBoxTypeId, settings('read'), _code), StewardLevel.read);
+      expect(stewardLevelFor(aiBoxTypeId, null, _code), StewardLevel.read);
+      expect(stewardLevelFor(aiBoxTypeId, {'v': 99}, _code), StewardLevel.read);
+    });
+
+    test('the move check and the confirmation use it: a stored write or foreign organize is neither movable nor a B8 question', () {
+      for (final s in [settings('write'), settings('organize', owner: other)]) {
+        final why = stewardMoveRefusal(s, _code, confirmedHere: StewardLevel.organize, typeId: aiBoxTypeId);
+        expect(why, contains('needs Organize'));
+        expect(why, isNot(stewardAutoCommitUnconfirmed));
+      }
+      // Without the type the stored foreign organize would stand (a note box).
+      expect(stewardMoveRefusal(settings('organize', owner: other), _code, confirmedHere: StewardLevel.organize), isNull);
+    });
+
+    test('boxSettingsWithStewardLevel: Organize removes the owner\'s entry only with ownerOrganizeImplied', () {
+      final read = boxSettingsWithStewardLevel(stewardNewAiData(_code)['settings'], _code, StewardLevel.read);
+      expect(BoxSettings.read(read)!.stewardAccess, {_code: StewardLevel.read});
+      final back = boxSettingsWithStewardLevel(read, _code, StewardLevel.organize, ownerOrganizeImplied: true);
+      expect(BoxSettings.read(back)!.stewardAccess, isEmpty);
+      expect((back['steward']), isNull);
+      expect(BoxSettings.read(back)!.stewardLevel(_code), StewardLevel.organize);
+      final stored = boxSettingsWithStewardLevel(read, _code, StewardLevel.organize);
+      expect(BoxSettings.read(stored)!.stewardAccess, {_code: StewardLevel.organize}, reason: 'other types keep storing it');
+    });
+  });
+
   test('request_writer_code and create_ai_box are steward ops, so an older app refuses them', () {
     expect(aiLinkStewardOps, containsAll(['request_writer_code', 'create_ai_box']));
   });
