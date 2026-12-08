@@ -4,6 +4,7 @@
 
 import 'dart:convert';
 
+import '../format/flow/flow_data.dart' show flowTypeId;
 import '../json/raw_json.dart';
 import '../model/ids.dart';
 import '../model/page.dart';
@@ -462,16 +463,15 @@ Object? boxSettingsForCopy(Object? settings) {
   return s;
 }
 
-/// [data], the stored JSON of a box this build doesn't decode (a type the page
-/// disallows, 0166; a type or a data version it doesn't support; data it can't
-/// read), with its `settings` member made what a copy keeps
-/// ([boxSettingsForCopy]). Only that one member changes: every other byte of
-/// the data stays as it was (invariant 2). Settings are found where every
-/// module with box settings keeps them, the top-level `settings` object (0239).
-/// A `settings` that isn't a settings-shaped object (a map with a `v`) is a
-/// module's own member and is left alone; one of a version this build doesn't
-/// read is dropped, as [boxSettingsForCopy] drops it. Returns [data] itself
-/// when nothing changes.
+/// [data], the stored JSON of a box whose `settings` member is core-owned
+/// ([rawBoxForCopy] says which), with that member made what a copy keeps
+/// ([boxSettingsForCopy]). Only that member changes: every other byte of the
+/// data stays as it was (invariant 2). The member is the top-level `settings`
+/// object (0239); a `settings` that isn't a settings-shaped object (a map with
+/// a `v`) is left alone; one of a version this build doesn't read is dropped,
+/// as [boxSettingsForCopy] drops it. A key written twice is edited at every
+/// occurrence (a reader takes the last one). Returns [data] itself when
+/// nothing changes.
 RawJson rawBoxDataForCopy(RawJson data) {
   if (!data.isObject) return data;
   final text = data.text;
@@ -481,29 +481,38 @@ RawJson rawBoxDataForCopy(RawJson data) {
   } on FormatException {
     return data;
   }
-  final i = spans.indexWhere((e) => e.$1 == boxSettingsKey);
-  if (i < 0) return data;
-  final (_, start, end) = spans[i];
+  // The edits, from the last occurrence to the first, so each applies at
+  // offsets the ones after it left alone.
+  var out = text;
+  for (var i = spans.length - 1; i >= 0; i--) {
+    if (spans[i].$1 != boxSettingsKey) continue;
+    final edit = _copyEdit(text, spans[i].$2, spans[i].$3);
+    if (edit != null) out = out.replaceRange(edit.$1, edit.$2, edit.$3);
+  }
+  return out == text ? data : RawJson.trusted(out);
+}
+
+// The edit `(from, to, replacement)` that makes the settings value at
+// [start]..[end] of [text] what a copy keeps, or null for none.
+(int, int, String)? _copyEdit(String text, int start, int end) {
   final Object? value;
   try {
     value = jsonDecode(text.substring(start, end));
   } on FormatException {
-    return data;
+    return null;
   }
-  if (value is! Map || !value.containsKey('v')) return data;
+  if (value is! Map || !value.containsKey('v')) return null;
   final copy = boxSettingsForCopy(value);
   if (copy != null) {
     final encoded = jsonEncode(copy);
-    if (encoded == jsonEncode(value)) return data;
-    return RawJson.trusted(text.replaceRange(start, end, encoded));
+    if (encoded == jsonEncode(value)) return null;
+    return (start, end, encoded);
   }
   // Dropped: the member goes with its key and one comma. A key written with
   // escapes isn't found by its text; the value becomes null then.
   final keyText = jsonEncode(boxSettingsKey);
   final k = text.lastIndexOf(keyText, start);
-  if (k < 0 || text.substring(k + keyText.length, start).trim() != ':') {
-    return RawJson.trusted(text.replaceRange(start, end, 'null'));
-  }
+  if (k < 0 || text.substring(k + keyText.length, start).trim() != ':') return (start, end, 'null');
   var from = k;
   var to = end;
   var j = to;
@@ -522,18 +531,29 @@ RawJson rawBoxDataForCopy(RawJson data) {
     }
     if (b > 0 && text[b - 1] == ',') from = b - 1;
   }
-  return RawJson.trusted(text.replaceRange(from, to, ''));
+  return (from, to, '');
 }
 
 bool _isJsonSpace(int c) => c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D;
 
-/// [box] as a copy of it keeps it when its type isn't decoded here: the same
-/// record with its data's settings made inert ([rawBoxDataForCopy]), its
+/// The types whose data holds a core-owned top-level `settings` object at data
+/// version 1 (file-format 4.1.1): note and AI boxes (beside `document`, in the
+/// top level of their data) and flow boxes. Any other type's `settings` is its
+/// module's own, and another data version's layout isn't known here
+/// (invariant 2).
+const Set<String> _coreSettingsTypes = {'noted.note', aiBoxTypeId, flowTypeId};
+
+/// [box] as a copy of it keeps it when it isn't decoded here (a type the page
+/// disallows, or data that doesn't read): a note, AI or flow box at data
+/// version 1 gets its data's settings made inert ([rawBoxDataForCopy]), its
 /// content revision renewed when they changed; its snapshot, version, header
-/// and stamps are as they were. Returns [box] when nothing changes.
+/// and stamps are as they were. Every other box (another type, another data
+/// version) is returned as it is, byte for byte: the core never parses,
+/// rewrites or drops what it doesn't own (invariant 2). Returns [box] when
+/// nothing changes.
 BoxRecord rawBoxForCopy(BoxRecord box) {
   final data = box.data;
-  if (data == null) return box;
+  if (data == null || box.dataVersion != 1 || !_coreSettingsTypes.contains(box.typeId)) return box;
   final next = rawBoxDataForCopy(data);
   if (identical(next, data)) return box;
   return box.withContent(

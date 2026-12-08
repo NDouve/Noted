@@ -278,13 +278,25 @@ void main() {
       final page = placeBoth(_page([conflicted]), 'b1', codec: _codec);
       final copy = page.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != 'b1');
       expect(_access(_settingsOf(copy)).codes, isEmpty);
-      // Without the codec the copy keeps the entry, but it is inert there.
+      // Without the codec (a disallowed type) the AI box's copy loses them too.
       final raw = placeBoth(_page([conflicted]), 'b1');
       final rawCopy = raw.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != 'b1');
-      final hits = findDocCode(raw, _a, _settingsOf);
-      expect(hits.firstWhere((h) => h.box.id == rawCopy.id).bound, isFalse);
-      expect(hits.firstWhere((h) => h.box.id == 'b1').bound, isTrue);
-      expect(hits.firstWhere((h) => h.box.id == rawCopy.id).toAiCode(null).extra[aiCodeCopiedKey], isTrue);
+      expect(_access(_settingsOf(rawCopy)).codes, isEmpty);
+      expect(findDocCode(raw, _a, _settingsOf).single.box.id, 'b1');
+      // A box of a type the core doesn't own keeps its data; its entry is inert.
+      BoxRecord vendor(String text, {String rev = 'r'}) => BoxRecord.create(
+        id: 'v1',
+        typeId: 'vendor.chart',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 100, 50),
+        data: RawJson.encode({'text': text, 'settings': settings}),
+        snapshotText: text,
+        rev: rev,
+      );
+      final vc = vendor('m').withConflicts([BoxConflict.other(node: vendor('t', rev: 'r2').toRaw(), at: 1)]);
+      final vraw = placeBoth(_page([vc]), 'v1');
+      final vcopy = vraw.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != 'v1');
+      expect(vcopy.data!.text, vendor('t', rev: 'r2').data!.text);
     });
 
     test('a code on another page id is inert there', () {

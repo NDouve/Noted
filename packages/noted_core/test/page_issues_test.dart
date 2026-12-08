@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -647,6 +649,55 @@ void main() {
         expect(added.landed, isNull);
       },
     );
+
+    test('placeBoth on a disallowed flow (no codec): the copy loses owner and levels', () {
+      const settings =
+          '{"v":1,"owner":{"kind":"steward","code":"C1"},'
+          '"steward":{"access":{"C1":"organize"}},"access":{"revoked":["OLD"]}}';
+      const rest = '{ "items" : [ 1.0,  2e0 ] , "settings" : ';
+      BoxRecord flow(String id, String data) => BoxRecord.create(
+        id: id,
+        typeId: flowTypeId,
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 100, 50),
+        data: RawJson.trusted(data),
+        snapshotText: 'flow',
+        rev: 'r-$id',
+      );
+      final theirs = flow('f', '$rest$settings }');
+      final p = pageOf([
+        flow('f', '{"items":[]}').withConflict(BoxConflict.other(node: theirs.toRaw(), at: 8)),
+      ]);
+      final added = placeBoth(p, 'f').nodes[1] as BoxRecord;
+      final text = added.data!.text;
+      expect(text, startsWith(rest));
+      final s = BoxSettings.read((jsonDecode(text) as Map)['settings'])!;
+      expect(s.ownerCode, isNull);
+      expect(s.stewardAccess, isEmpty);
+      expect(stewardLevelFor(flowTypeId, s.json, 'C1'), StewardLevel.read, reason: 'enabling flow gives no Organize');
+      expect(s.access?.revoked, ['OLD']);
+      expect(text, isNot(contains('C1')));
+      expect(added.snapshotText, 'flow');
+      // The kept box is as it was.
+      expect(boxOf(placeBoth(p, 'f'), 'f').data!.text, '{"items":[]}');
+    });
+
+    test('placeBoth on a box of another type or data version keeps its data byte for byte', () {
+      const data = '{"settings":{"v":1,"owner":{"kind":"steward","code":"C1"}}}';
+      for (final (type, v) in [('vendor.chart', 1), (flowTypeId, 2)]) {
+        BoxRecord b(String id) => BoxRecord.create(
+          id: id,
+          typeId: type,
+          dataVersion: v,
+          bounds: const Bounds(0, 0, 100, 50),
+          data: const RawJson.trusted(data),
+          snapshotText: 's',
+          rev: 'r-$id',
+        );
+        final p = pageOf([b('x').withConflict(BoxConflict.other(node: b('x').toRaw(), at: 8))]);
+        expect((placeBoth(p, 'x').nodes[1] as BoxRecord).data!.text, data, reason: '$type v$v');
+      }
+    });
 
     test('unreadable boxes: raw bytes kept, nothing decoded', () {
       final theirsU = box('u', 'theirs', type: 'x.unknown');

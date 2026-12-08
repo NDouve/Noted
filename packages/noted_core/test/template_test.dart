@@ -347,18 +347,42 @@ void main() {
       expectInert(flowTypeId, jsonDecode((made.nodes.single as BoxRecord).data!.text));
     });
 
-    test('an unknown type and a newer data version are treated the same', () {
-      for (final (type, v) in [('vendor.future', 1), (flowTypeId, 99)]) {
-        final out = withoutCopiedSettings(pageWith(type, dataText(), version: v), CodecRegistry());
+    test('an unknown type and a newer data version are byte for byte as they were (invariant 2)', () {
+      // A vendor box's own `settings` (a v:1 with an owner key, or a v:3) is
+      // its module's: never read, rewritten or dropped. So is a flow's at a
+      // data version this build doesn't know the layout of.
+      for (final (type, v, settings) in [
+        ('vendor.chart', 1, '{"v":1,"owner":{"kind":"steward","code":"CODE1"}}'),
+        ('vendor.chart', 1, '{"v":3,"owner":{"kind":"steward","code":"CODE1"}}'),
+        (flowTypeId, 2, '{"v":1,"owner":{"kind":"steward","code":"CODE1"}}'),
+        (flowTypeId, 99, '{"v":2}'),
+        ('noted.note', 2, '{"v":1,"steward":{"access":{"CODE1":"organize"}}}'),
+      ]) {
+        final data = '{ "items" : [ 1.0 ] , "settings" : $settings }';
+        for (final skip in [<String>{}, {type}]) {
+          final page = pageWith(type, data, version: v);
+          final out = withoutCopiedSettings(page, CodecRegistry(), skipTypes: skip);
+          expect(identical(out.node('b1'), page.node('b1')), isTrue, reason: '$type v$v');
+          expect(boxOf(out).data!.text, data);
+        }
+      }
+    });
+
+    test('note, AI and flow boxes at data version 1 lose owner and levels, whatever the path', () {
+      for (final type in ['noted.note', aiBoxTypeId, flowTypeId]) {
+        // Not decoded (no codec registered): the settings sit in the top level
+        // of the data, beside `document` for a note or AI box.
+        final data = type == flowTypeId ? dataText() : '{"document":{"type":"page"},"settings":$settings}';
+        final out = withoutCopiedSettings(pageWith(type, data), CodecRegistry());
         expectInert(type, jsonDecode(boxOf(out).data!.text));
-        expect(boxOf(out).data!.text, startsWith('{ "items" : [ 1.0,  2e0 ] , "settings" : {'));
+        expect(boxOf(out).data!.text, startsWith(type == flowTypeId ? '{ "items"' : '{"document":{"type":"page"},"settings":{'));
       }
     });
 
     test('settings that are not settings-shaped are a module\'s own and stay', () {
       final data = '{"settings":"mine","a":1}';
-      final page = pageWith('vendor.future', data);
-      final out = withoutCopiedSettings(page, CodecRegistry());
+      final page = pageWith(flowTypeId, data);
+      final out = withoutCopiedSettings(page, CodecRegistry(), skipTypes: {flowTypeId});
       expect(identical(out.node('b1'), page.node('b1')), isTrue);
       expect(boxOf(out).data!.text, data);
     });
@@ -371,16 +395,34 @@ void main() {
         ('{"settings":{"v":2}}', '{}'),
         ('{"s\\u0065ttings":{"v":2},"b":2}', '{"s\\u0065ttings":null,"b":2}'),
       ]) {
-        final out = withoutCopiedSettings(pageWith('vendor.future', data), CodecRegistry());
+        final out = withoutCopiedSettings(pageWith(flowTypeId, data), CodecRegistry(), skipTypes: {flowTypeId});
         expect(boxOf(out).data!.text, want, reason: data);
         jsonDecode(boxOf(out).data!.text);
       }
     });
 
+    test('a settings key written more than once is made inert at every occurrence', () {
+      const owned = '{"v":1,"owner":{"kind":"steward","code":"CODE1"}}';
+      for (final data in [
+        '{"settings":$owned,"a":1,"settings":$owned}',
+        '{"settings":$owned,"settings":{"v":2}}',
+        '{"settings":{"v":2},"a":1,"settings":$owned}',
+        '{"settings":$owned , "settings":{"v":2} }',
+      ]) {
+        final out = withoutCopiedSettings(pageWith(flowTypeId, data), CodecRegistry(), skipTypes: {flowTypeId});
+        final text = boxOf(out).data!.text;
+        expect(text, isNot(contains('CODE1')), reason: data);
+        // jsonDecode reads the last occurrence.
+        final last = (jsonDecode(text) as Map)['settings'];
+        expect(last == null || (last as Map)['owner'] == null, isTrue, reason: data);
+        expect(text, isNot(contains('"v":2')), reason: data);
+      }
+    });
+
     test('data that is not an object, or has no settings, is not touched', () {
       for (final data in ['[1,2]', '"x"', '{"a":1}', '{"a":1,"settings":null}']) {
-        final page = pageWith('vendor.future', data);
-        final out = withoutCopiedSettings(page, CodecRegistry());
+        final page = pageWith(flowTypeId, data);
+        final out = withoutCopiedSettings(page, CodecRegistry(), skipTypes: {flowTypeId});
         expect(identical(out.node('b1'), page.node('b1')), isTrue, reason: data);
       }
     });

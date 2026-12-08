@@ -299,7 +299,10 @@ NotedPage keepOther(
 /// [placeBothMaxRight]. Its own conflicts and `landed` marker are cleared.
 /// With [codec] the kept box's settings become the merge of both versions'
 /// settings (see [keepMine]), and the copy's lose their codes, owner and
-/// auto-commit and keep their tombstones ([boxSettingsForCopy]); without it the copy's codes
+/// auto-commit and keep their tombstones ([boxSettingsForCopy]); without it (a
+/// disallowed type) a note, AI or flow box at data version 1 has its owner and
+/// levels dropped from the data as it stands ([rawBoxForCopy]), so enabling
+/// the type grants nothing; any other copy is as it was, and its codes
 /// are inert all the same, since a code grants only in its own box's record.
 /// Returns [page] if the record is a deletion or the other node is not a
 /// Noted box.
@@ -330,13 +333,19 @@ NotedPage placeBoth(
       .withoutConflicts()
       .withoutLanded()
       .withBounds(place);
-  if (codec != null && codec.hasBoxSettings) {
-    final d = _decoded(added, codec);
-    final settings = d == null ? null : codec.boxSettings(d);
-    if (d != null && settings != null) {
+  final d = codec != null && codec.hasBoxSettings ? _decoded(added, codec) : null;
+  if (codec != null && d != null) {
+    final settings = codec.boxSettings(d);
+    if (settings != null) {
       final stripped = codec.withBoxSettings(d, boxSettingsForCopy(settings));
       if (stripped != null) added = commitBox(added, codec, stripped);
     }
+  } else {
+    // No codec decodes the copy (its type is disallowed, or its data doesn't
+    // read): its owner and levels would grant once the type is enabled, so
+    // its settings are made inert as they stand (note, AI and flow boxes at
+    // data version 1 only; every other box stays byte for byte).
+    added = rawBoxForCopy(added);
   }
   // The kept box's settings become the merge of both versions' settings, as
   // in [keepMine], so a revocation on the copied side still holds.
