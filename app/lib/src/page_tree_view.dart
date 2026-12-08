@@ -868,7 +868,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
           widget.onPageChosen?.call();
         });
       },
-      onDoubleTap: locked ? null : () => _rename(context, p),
+      onDoubleTap: locked ? null : () => _guard(() => _rename(context, p)),
     );
 
     final line = Container(
@@ -1082,7 +1082,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   Future<void> saveAsTemplate(PageMeta p) => _guard(() => _saveAsTemplate(p));
 
   @override
-  Future<void> rename(PageMeta p) => _rename(context, p);
+  Future<void> rename(PageMeta p) => _guard(() => _rename(context, p));
 
   @override
   Future<void> indent(PageMeta p) => _guard(() async {
@@ -1136,7 +1136,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       context: context,
       builder: (context) => _RenameDialog(initial: p.title),
     );
-    if (title != null && title.trim().isNotEmpty) await _guard(() => _nb.rename(p.id, title.trim()));
+    if (title != null && title.trim().isNotEmpty) await _nb.rename(p.id, title.trim());
   }
 
   Future<void> _delete(BuildContext context, PageMeta p) async {
