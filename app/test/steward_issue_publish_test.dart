@@ -819,11 +819,61 @@ void main() {
       nb.syncHook = null;
       // The answer was built at the cutoff, with the yes still recorded (the retry had not run); the job ends on its own.
       await Future<void>.delayed(const Duration(seconds: 2));
-      expect(entry['code'] ?? entry['refused'], isNotNull);
+      final token = entry['code'];
+      expect(token, isA<String>(), reason: 'the answer holds the recorded yes: a dud, its entry never landed: $entry');
+      expect(codeOf(await write(token! as String, box, AiLinkMode.append)), AiLinkCode.badCode, reason: 'the dud code is refused');
       await nb.flush();
       expect((await settingsOf(p2, box)).access?.codes ?? const [], isEmpty, reason: 'the publish never happened: no entry in the file');
       expect((await settingsOf(p2, box)).access?.revoked ?? const <String>[], isEmpty, reason: 'nothing retired');
       expect(await write(earlier, box, AiLinkMode.append), isA<AiLinkWritten>());
+    });
+  });
+
+  group('the cutoff and the question', () {
+    test('a request arriving with less than 5 s before its deadline: busy, no question, nothing published', () async {
+      await boot(timings: const AiLinkTimings(deadline: Duration(seconds: 3)));
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
+      await nb.flush();
+      final fileBefore = File('$binderPath/$p2.canvas').readAsBytesSync();
+      final r = await ask(code, one(p2, box));
+      expect(r, isA<AiLinkError>(), reason: '$r');
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+      await Future<void>.delayed(const Duration(milliseconds: 300)); // the job, if it ran, has had its time
+      expect(asked, isEmpty, reason: 'no question was shown');
+      expect(File('$binderPath/$p2.canvas').readAsBytesSync(), fileBefore, reason: 'nothing was published');
+      expect(await write(earlier, box, AiLinkMode.append), isA<AiLinkWritten>(), reason: 'nothing was retired');
+    });
+
+    test('eligibility held past the cutoff: busy at the cutoff, no question afterwards, and the same code\'s next request is not blocked', () async {
+      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      await nb.flush();
+      final reached = Completer<void>();
+      final release = Completer<void>();
+      // Holds the eligibility read (the one made inside aiCheckWriterCodes); the steward check before the job reads freely.
+      late Future<void> Function() arm;
+      arm = () async {
+        gates.single.beforeReadOnce = arm;
+        if (!StackTrace.current.toString().contains('aiCheckWriterCodes')) return;
+        gates.single.beforeReadOnce = null;
+        reached.complete();
+        await release.future;
+      };
+      gates.single.beforeReadOnce = arm;
+      final sw = Stopwatch()..start();
+      final r = await ask(code, one(p2, box));
+      expect(reached.isCompleted, isTrue, reason: 'the eligibility read was held');
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+      expect(sw.elapsed, lessThan(bound));
+      release.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 500)); // the held check ends
+      expect(asked, isEmpty, reason: 'no question after the request was answered');
+      final next = codesOf(await ask(code, one(p2, box))).single;
+      expect(next['code'], isA<String>(), reason: '$next');
+      expect(asked, hasLength(1), reason: 'only the second request asked');
     });
   });
 

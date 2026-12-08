@@ -249,11 +249,11 @@ class AiWriterCodePlan {
 
   /// The new code entry is known to be in the page file (the housekeeping and
   /// the activity line ran).
-  bool landed = false;
+  bool inFile = false;
 
-  /// Told once when the box is known to have landed.
-  void Function()? onLanded;
-  String? landedId;
+  /// Told once when the box is known to be in the page file.
+  void Function()? onInFile;
+  String? inFileId;
 
   /// Records the pending code as the one the last check said yes to.
   void recordYes() {
@@ -271,13 +271,13 @@ class AiWriterCodePlan {
     recordedUnder = null;
   }
 
-  /// Marks the box as landed once; runs [onLanded].
-  void markLanded(String id) {
-    if (landed) return;
-    landed = true;
-    landedId = id;
+  /// Records that the new entry is in the page file, once; runs [onInFile].
+  void confirmInFile(String id) {
+    if (inFile) return;
+    inFile = true;
+    inFileId = id;
     try {
-      onLanded?.call();
+      onInFile?.call();
     } on Object {
       // The activity line is a convenience.
     }
@@ -935,11 +935,13 @@ class AiLinkAuthority {
         decided = AiLinkResponse.error(refused.code, text);
         return;
       }
+      // The request was answered while eligibility was checked: no question is shown.
+      if (abandoned) return;
       final mine = check.plans;
       for (final p in mine) {
         p.abandoned = () => abandoned;
-        p.onLanded = () {
-          final id = p.landedId;
+        p.onInFile = () {
+          final id = p.inFileId;
           if (id != null) _logIssued(req, stewardCode, p, id);
         };
       }

@@ -12874,7 +12874,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       debugPrint('Taking in an issued Writer code failed for page $pageId: ${e.runtimeType}');
       ok = false;
     }
-    if (landed) _landedIssued(plan);
+    if (landed) _confirmedInFile(plan);
     if (ok) return;
     final c = _current;
     if (c != null && c.page.id == pageId) {
@@ -12925,7 +12925,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // an older build's Writers it tombstoned are retired in the store too. A
   // failure leaves the code issued and unapproved (it asks at first use) or the
   // row live (the tombstone refuses it where the box is read).
-  void _landedIssued(AiWriterCodePlan plan) {
+  void _confirmedInFile(AiWriterCodePlan plan) {
     final service = aiAccess;
     final id = plan.recordedId;
     final under = plan.recordedUnder;
@@ -12945,7 +12945,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       }
     }
-    plan.markLanded(id);
+    plan.confirmInFile(id);
   }
 
   // One steward write, inside its job.
