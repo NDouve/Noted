@@ -363,17 +363,21 @@ final class ClosedAccess {
 
     if (named != null) {
       final p = library.page(named);
-      if (p != null) return onPage(p);
-      // Listed but not readable (a file that may be that page): busy; else the
-      // page is not there.
-      final listings = library.sources?.listings.values ?? const <FolderListing>[];
-      for (final l in listings) {
-        for (final e in l.carried.entries) {
-          if (library.pages.any((q) => q.path == e.key)) continue;
-          if (e.value.unknown || e.value.ids.contains(named)) return AiLinkCode.busy;
+      if (p == null) {
+        // Not read: listed (a file that may be that page) is busy, else the
+        // page is not there.
+        final listings = library.sources?.listings.values ?? const <FolderListing>[];
+        for (final l in listings) {
+          for (final e in l.carried.entries) {
+            if (library.pages.any((q) => q.path == e.key)) continue;
+            if (e.value.unknown || e.value.ids.contains(named)) return AiLinkCode.busy;
+          }
         }
+        return AiLinkCode.noBox;
       }
-      return AiLinkCode.noBox;
+      // The box on that page; if it is not there it may have moved, and the
+      // pages holding it count.
+      if (p.page.node(boxId) is BoxRecord) return onPage(p);
     }
     for (final p in library.pages) {
       if (p.page.node(boxId) is! BoxRecord) continue;

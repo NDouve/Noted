@@ -13613,7 +13613,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // The page the code's target names: not listed is no_box, not readable is
       // busy; the box must be there.
       if (_loc[named] == null) return AiLinkCode.noBox;
-      return _legacyRefusalOn(code, named, named: true);
+      final r = await _legacyRefusalOn(code, named, named: true);
+      // The box is not on that page: it may have moved, so the pages holding it count.
+      if (r != AiLinkCode.noBox) return r;
     }
     // No page named: every page holding a box with that id counts, and one
     // that can't be read answers busy only if it was last known to hold it.
