@@ -11917,6 +11917,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   bool Function()? mergeOpenFailsForTest;
 
+  /// Test seam: [AiWriterCodePlan.confirmHere] throws this.
+  Object? confirmLevelFailsForTest;
+
   static const String _stewardBusyText = 'Noted is still saving or deleting that page. Try again in a moment.';
 
   // Whether an Organize code of [binderId] reaches page [id]: in that binder,
@@ -12182,8 +12185,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The first line of box [boxId] on page [pageId] and its steward level for
-  // [code], when that level is above what this machine confirmed and [code]
-  // didn't make the box (a loosening from another computer); else null.
+  // [code], when that level is above what this machine confirmed (a loosening
+  // from another computer; a level stored in the box, not the owner's implied
+  // Organize); else null.
   Future<({String name, StewardLevel level})?> _unconfirmedLevel(String pageId, String boxId, String code) async {
     final loc = _loc[pageId];
     if (loc == null) return null;
@@ -12206,7 +12210,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final s = BoxSettings.read(raw);
     if (s == null) return null;
     final level = stewardLevelFor(node.typeId, raw, code);
-    // A box the code made is confirmed only while no level is stored for it.
+    // The owner's implied Organize (no stored level) is confirmed; a stored level is confirmed only if it was confirmed here.
     if (stewardLevelsFor(raw, code, _confirmedLevel(code, pageId, boxId), typeId: node.typeId).confirmed.covers(level)) return null;
     final first = live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
     return (name: first.length > 60 ? '${first.substring(0, 60)}…' : first, level: level);
@@ -12593,7 +12597,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (settings != null && !isKnownBoxSettings(settings)) {
       return AiLinkError(AiLinkCode.notWritable, 'This box was set up by a newer version of Noted, so it can only be read.');
     }
-    // Organize, confirmed on this machine: today a box the code made.
+    // Organize: the owner's implied one, or a stored level confirmed here.
     // At the question an unconfirmed (loosened elsewhere) Organize passes: the
     // user is asked to confirm it first (B8). At the commit it must be confirmed.
     final why = stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(code, p.id, b.id), typeId: b.typeId);
@@ -12650,7 +12654,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (stewardMoveRefusal(live.settings, hit.code.id, confirmedHere: _confirmedLevel(hit.code.id, ask.page, ask.box), typeId: box.typeId) ==
           stewardAutoCommitUnconfirmed) {
         plan.needsConfirm = true;
-        plan.confirmHere = () => aiAccess?.store.confirmStewardLevel(hit.code.id, page: ask.page, box: ask.box, level: StewardLevel.organize);
+        plan.confirmHere = () {
+          final f = confirmLevelFailsForTest;
+          if (f != null) throw f;
+          aiAccess?.store.confirmStewardLevel(hit.code.id, page: ask.page, box: ask.box, level: StewardLevel.organize);
+        };
       }
       plans.add(plan);
     }

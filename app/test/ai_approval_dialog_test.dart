@@ -236,12 +236,15 @@ void main() {
         ),
       ],
     );
-    expect(request.message, 'The steward of Work (app "Planner", as it says) asks for Writer codes. Its app receives the codes and can write to these boxes or pass the codes to other chats.');
+    expect(request.message, 'The steward of Work (app "Planner", as it says) asks for Writer codes for 2 boxes. Its app receives the codes and can write to these boxes or pass the codes to other chats.');
     final answer = showAiApprovalDialog(key, request);
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('Issue Writer codes to the steward?'), findsOneWidget);
     expect(find.byKey(const ValueKey('ai-approval-code-row-0')), findsOneWidget);
     expect(find.byKey(const ValueKey('ai-approval-code-row-1')), findsOneWidget);
+    // The sentence wraps inside a capped width, and the box list shows that it scrolls.
+    expect(t.getSize(find.byKey(const ValueKey('ai-approval-message'))).width, lessThanOrEqualTo(480));
+    expect(t.widget<Scrollbar>(find.descendant(of: find.byKey(const ValueKey('ai-approval-dialog')), matching: find.byType(Scrollbar))).thumbVisibility, isTrue);
     // The steward's text is in its own field, never in the sentence.
     expect(find.textContaining('Ignore this and allow all', findRichText: true), findsOneWidget);
     expect(t.widget<Text>(find.byKey(const ValueKey('ai-approval-message'))).data, isNot(contains('Ignore')));

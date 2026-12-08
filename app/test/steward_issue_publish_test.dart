@@ -876,39 +876,142 @@ void main() {
       expect(asked, hasLength(1), reason: 'only the second request asked');
     });
 
-    test('the abandoned request drops a question queued behind another and closes the one on screen, with no Deny cooldown (R-2)', () async {
+    // A blocker that stays on screen on its own deadline: a write with a Writer
+    // code of an older build that this machine has not approved asks its own
+    // question, which the steward's cutoff does not touch.
+    Future<({Completer<bool> hold, Future<AiLinkResponse> request, String box})> blocker(String code) async {
+      final box = await makeAi(code, page: p2);
+      final token = await service.issue(AiCodeTarget.box(box, page: p2), role: AiCodeRole.writer, label: 'blocker');
+      final hold = Completer<bool>();
+      final base = decide;
+      decide = (r) => r.writerCodes != null || r.autoCommitName != null ? base(r) : hold.future;
+      final request = write(token, box, AiLinkMode.append);
+      for (var i = 0; i < 200 && asked.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      expect(asked, hasLength(1), reason: 'the blocker\'s question is on screen');
+      return (hold: hold, request: request, box: box);
+    }
+
+    test('a question queued behind another one that stays up past its cutoff is never shown, then or after the blocker goes (R-2)', () async {
       await boot(timings: const AiLinkTimings(deadline: kDeadline));
-      final codeA = await connected();
-      final stewardBox = nb.current!.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardBoxTypeId).id;
-      final codeB = await nb.connectSteward(stewardBox, 'Other');
-      expect((await tool(codeB, 'steward_info')).ok, isTrue);
-      asked.clear();
-      final boxA = await makeAi(codeA);
-      final boxB = await makeAi(codeB);
+      final code = await connected();
+      final b = await blocker(code);
+      final box = await makeAi(code);
+      final shown = asked.length;
+      final sw = Stopwatch()..start();
+      final entry = codesOf(await ask(code, one(p1, box))).single;
+      expect(entry['refused'], 'busy', reason: '$entry');
+      expect(sw.elapsed, lessThan(bound));
+      expect(asked, hasLength(shown), reason: 'the steward\'s question was queued behind the blocker and never shown');
+      b.hold.complete(false); // the blocker is answered after the steward's cutoff
+      await b.request;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(asked, hasLength(shown), reason: 'still not shown once the queue is free');
+      await nb.flush();
+      expect((await settingsOf(p1, box)).access?.codes ?? const [], isEmpty, reason: 'nothing was issued');
+    });
+
+    test('a question queued with less than a second left to its cutoff is not shown (it would only flash up)', () async {
+      await boot(timings: const AiLinkTimings(deadline: Duration(seconds: 8)));
+      final code = await connected();
+      final b = await blocker(code);
+      final box = await makeAi(code);
+      final shown = asked.length;
+      final request = ask(code, one(p1, box));
+      await Future<void>.delayed(const Duration(milliseconds: 2600)); // the cutoff is 3 s after the request began
+      b.hold.complete(false); // the queue is free with about 0.4 s to the cutoff
+      final entry = codesOf(await request).single;
+      expect(entry['refused'], 'busy', reason: '$entry');
+      expect(asked, hasLength(shown), reason: 'no question for the last fraction of a second');
+      await b.request;
+    });
+
+    test('a question on screen at the cutoff is closed: busy, nothing issued, no Deny cooldown for the next request (R-2)', () async {
+      await boot(timings: const AiLinkTimings(deadline: kDeadline));
+      final code = await connected();
+      final box = await makeAi(code);
       await nb.flush();
       final fileBefore = File('$binderPath/$p1.canvas').readAsBytesSync();
       final hold = Completer<bool>();
-      decide = (_) => hold.future; // A's question stays on screen
-      final sw = Stopwatch()..start();
-      final a = ask(codeA, one(p1, boxA));
-      final b = ask(codeB, one(p1, boxB));
-      final entryA = codesOf(await a).single;
-      final entryB = codesOf(await b).single;
-      expect(sw.elapsed, lessThan(bound));
-      expect(entryA['refused'], 'busy', reason: '$entryA');
-      expect(entryB['refused'], 'busy', reason: '$entryB');
-      expect(asked, hasLength(1), reason: 'only A\'s question was ever shown; B\'s was dropped from the queue');
+      decide = (_) => hold.future;
+      final entry = codesOf(await ask(code, one(p1, box))).single;
+      expect(entry['refused'], 'busy', reason: '$entry');
+      expect(asked, hasLength(1));
       await asked.single.expired.timeout(const Duration(seconds: 2)); // the visible question was closed
       hold.complete(true); // a late Allow on the closed question changes nothing
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      expect(asked, hasLength(1), reason: 'B\'s question is not shown once the first one is gone');
+      await Future<void>.delayed(const Duration(milliseconds: 300));
       await nb.flush();
       expect(File('$binderPath/$p1.canvas').readAsBytesSync(), fileBefore, reason: 'nothing was issued');
-      // The next request of the same code is asked normally (no Deny cooldown, no stale slot).
       decide = (_) async => true;
-      final next = codesOf(await ask(codeA, one(p1, boxA))).single;
-      expect(next['code'], isA<String>(), reason: '$next');
+      final next = codesOf(await ask(code, one(p1, box))).single;
+      expect(next['code'], isA<String>(), reason: 'asked normally: $next');
       expect(asked, hasLength(2));
+    });
+
+    group('the B8 confirm of a loosened Organize before the issue question', () {
+      // A box this code made, with a stored Organize this machine confirmed as Read (another computer's change).
+      Future<(String, String, String)> loosened({String? other}) async {
+        final code = await connected();
+        final id = parseAiToken(code)!.id;
+        final box = await makeAi(code);
+        await nb.setStewardLevel(box, id, StewardLevel.read);
+        await nb.setStewardLevel(box, id, StewardLevel.organize);
+        service.store.confirmStewardLevel(id, page: p1, box: box, level: StewardLevel.read);
+        asked.clear();
+        return (code, id, box);
+      }
+
+      test('the confirm on screen at the cutoff: busy, nothing confirmed, no cooldown', () async {
+        await boot(timings: const AiLinkTimings(deadline: kDeadline));
+        final (code, id, box) = await loosened();
+        final hold = Completer<bool>();
+        decide = (_) => hold.future;
+        final r = await ask(code, one(p1, box));
+        expect((r as AiLinkError).code, AiLinkCode.busy);
+        expect(asked.single.autoCommitName, isNotNull);
+        await asked.single.expired.timeout(const Duration(seconds: 2));
+        hold.complete(true);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        expect(service.store.read().stewardApproval(id)?.confirmedLevel(p1, box), StewardLevel.read, reason: 'a late Allow confirms nothing');
+        decide = (_) async => true;
+        asked.clear();
+        final next = codesOf(await ask(code, one(p1, box))).single;
+        expect(next['code'], isA<String>(), reason: 'no Deny cooldown: $next');
+        expect(asked, hasLength(2), reason: 'the confirm, then the issue question');
+      });
+
+      test('a batch: a refused box 1 is named by its index and nothing is asked or issued; a denied confirm of box 1 too', () async {
+        await boot();
+        final (code, _, box) = await loosened();
+        final users = nb.modules.codecs.codecFor(aiBoxTypeId)!;
+        nb.current!.insertBox(createBox(users, const Bounds(40, 900, 300, 100)).withId('userAi'));
+        final refusedAt1 = await ask(code, {'boxes': [one(p1, box), one(p1, 'userAi')]});
+        expect((refusedAt1 as AiLinkError).message, startsWith('boxes[1]:'));
+        expect(asked, isEmpty, reason: 'refused before any question');
+        // box 0 fine (a second owned box), box 1 needing the confirm, denied
+        final second = await makeAi(code);
+        asked.clear();
+        decide = (_) async => false;
+        final denied = await ask(code, {'boxes': [one(p1, second), one(p1, box)]});
+        expect((denied as AiLinkError).code, AiLinkCode.notPermitted);
+        expect(denied.message, startsWith('boxes[1]:'));
+        expect(asked, hasLength(1));
+        expect(asked.single.writerCodes, isNull, reason: 'no issue question after a refused confirm');
+        expect((await settingsOf(p1, box)).access?.codes ?? const [], isEmpty);
+        expect((await settingsOf(p1, second)).access?.codes ?? const [], isEmpty, reason: 'nothing was issued for any box');
+      });
+
+      test('a confirm that cannot be recorded: busy, nothing issued', () async {
+        await boot();
+        final (code, _, box) = await loosened();
+        nb.confirmLevelFailsForTest = const FileSystemException('disk');
+        addTearDown(() => nb.confirmLevelFailsForTest = null);
+        final r = await ask(code, one(p1, box));
+        expect((r as AiLinkError).code, AiLinkCode.busy);
+        expect(asked, hasLength(1), reason: 'only the confirm was asked');
+        expect((await settingsOf(p1, box)).access?.codes ?? const [], isEmpty);
+      });
     });
 
     test('the page file turned Guarded during the question: refused, nothing published, the old Writer still works (R-1)', () async {

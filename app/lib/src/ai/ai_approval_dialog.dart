@@ -60,7 +60,15 @@ class _AiApprovalDialogState extends State<AiApprovalDialog> {
             ? 'Allow this write?'
             : 'Allow this AI connection?',
       ),
-      content: Column(
+      // Capped so the first sentence wraps and the field rows have a width of their own.
+      content: Align(
+        alignment: Alignment.topLeft,
+        heightFactor: 1,
+        child: SizedBox(
+        width: r.writerCodes != null ? 480 : null,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -96,6 +104,9 @@ class _AiApprovalDialogState extends State<AiApprovalDialog> {
             ),
           ],
         ],
+          ),
+        ),
+        ),
       ),
       actions: [
         // Both are secondary buttons: Allow is not the heavier choice.
@@ -121,25 +132,44 @@ class _AiApprovalDialogState extends State<AiApprovalDialog> {
 
 /// The boxes of a request for Writer codes, in a list that scrolls when there
 /// are many.
-class _CodeRows extends StatelessWidget {
+class _CodeRows extends StatefulWidget {
   const _CodeRows({required this.rows});
 
   final List<AiWriterCodeRow> rows;
 
   @override
+  State<_CodeRows> createState() => _CodeRowsState();
+}
+
+class _CodeRowsState extends State<_CodeRows> {
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final gap = NotedMetrics.of(context).space3 / 2;
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: 320, maxWidth: 420),
-      child: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (final (i, row) in rows.indexed) ...[
-              if (i > 0) SizedBox(height: gap),
-              _CodeRow(key: ValueKey('ai-approval-code-row-$i'), row: row),
+      constraints: const BoxConstraints(maxHeight: 320),
+      // A visible scrollbar: a list that clips its last row shows that it scrolls.
+      child: Scrollbar(
+        controller: _scroll,
+        thumbVisibility: true,
+        child: SingleChildScrollView(
+          controller: _scroll,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (i, row) in widget.rows.indexed) ...[
+                if (i > 0) SizedBox(height: gap),
+                _CodeRow(key: ValueKey('ai-approval-code-row-$i'), row: row),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

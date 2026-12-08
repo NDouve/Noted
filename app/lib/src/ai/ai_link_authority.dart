@@ -100,7 +100,7 @@ class AiApprovalRequest {
   String get message {
     if (writerCodes != null) {
       final who = app == _unnamedApp ? 'an app that gave no name' : 'app "$app", as it says';
-      return 'The steward of ${stewardBinder ?? 'this binder'} ($who) asks for Writer codes. Its app receives the codes and can '
+      return 'The steward of ${stewardBinder ?? 'this binder'} ($who) asks for Writer codes for ${writerCodes!.length == 1 ? 'one box' : '${writerCodes!.length} boxes'}. Its app receives the codes and can '
           'write to these boxes or pass the codes to other chats.';
     }
     final box = autoCommitName;
@@ -881,6 +881,9 @@ class AiLinkAuthority {
   // is still there to take it.
   static const Duration _cutoffMargin = Duration(seconds: 5);
 
+  // A queued question is not shown with less than this left to its request's cutoff.
+  static const Duration _minShown = Duration(seconds: 1);
+
   // A steward's request for Writer codes (0108, 0115): the boxes are checked,
   // the user is asked once for all of them, and on Allow each box is issued in
   // order, as its own page write that publishes the page file first (the app
@@ -966,6 +969,7 @@ class AiLinkAuthority {
           autoCommitName: _cleanField(p.boxName).isEmpty ? 'empty' : _cleanField(p.boxName, ellipsis: true),
           autoCommitLevel: StewardLevel.organize,
           cut: cut.future,
+          cutoffAt: deadline.subtract(_cutoffMargin),
         );
         if (confirmed == _Answer.cut || abandoned) return;
         if (confirmed != _Answer.allowed) {
@@ -1002,6 +1006,7 @@ class AiLinkAuthority {
         stewardBinder: hit.binderTitle,
         writerCodes: rows,
         cut: cut.future,
+        cutoffAt: deadline.subtract(_cutoffMargin),
       );
       if (answer == _Answer.cut) return; // abandoned: no cooldown, nothing decided
       if (answer == _Answer.denied || answer == _Answer.none) _denied[stewardCode.id] = DateTime.now().add(timings.denyCooldown);
@@ -1652,6 +1657,7 @@ class AiLinkAuthority {
     StewardLevel autoCommitLevel = StewardLevel.write,
     List<AiWriterCodeRow>? writerCodes,
     Future<void>? cut,
+    DateTime? cutoffAt,
   }) async {
     final ask = approver;
     if (ask == null) return _Answer.none;
@@ -1668,6 +1674,12 @@ class AiLinkAuthority {
       unawaited(prev.then((_) => gate.complete()));
       return isCut ? _Answer.cut : _Answer.none;
     }
+    // A request cut off in under a second: a question would only flash up.
+    bool tooLate() => cutoffAt != null && cutoffAt.difference(DateTime.now()) < _minShown;
+    if (isCut || tooLate()) {
+      gate.complete();
+      return _Answer.cut;
+    }
     // Too little time left to be answered: no question is shown.
     if (perWrite && _remaining(deadline) < timings.minQuestion) {
       gate.complete();
@@ -1677,7 +1689,7 @@ class AiLinkAuthority {
     final left = _remaining(deadline);
     final reach = await _reach(target, left < timings.reachLookup ? left : timings.reachLookup);
     final time = _remaining(deadline) < timings.approval ? _remaining(deadline) : timings.approval;
-    if (isCut) {
+    if (isCut || tooLate()) {
       gate.complete();
       return _Answer.cut;
     }
