@@ -1085,10 +1085,21 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   Future<void> rename(PageMeta p) => _rename(context, p);
 
   @override
-  Future<void> indent(PageMeta p) async {
+  Future<void> indent(PageMeta p) => _guard(() async {
     final above = _aboveSibling(p.id);
     if (await _nb.indent(p.id) && above != null) {
       setState(() => _collapsed.remove(above));
+    }
+  });
+
+  @override
+  Future<bool> guardMove(Future<bool> Function() move) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      return await move();
+    } on NotebookException catch (e) {
+      _report(messenger, e);
+      return false;
     }
   }
 
@@ -1125,7 +1136,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       context: context,
       builder: (context) => _RenameDialog(initial: p.title),
     );
-    if (title != null && title.trim().isNotEmpty) await _nb.rename(p.id, title.trim());
+    if (title != null && title.trim().isNotEmpty) await _guard(() => _nb.rename(p.id, title.trim()));
   }
 
   Future<void> _delete(BuildContext context, PageMeta p) async {

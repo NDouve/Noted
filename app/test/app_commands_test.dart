@@ -46,6 +46,8 @@ class _Actions implements PageTreeActions {
   @override
   Future<void> indent(PageMeta page) async => calls.add('indent ${page.id}');
   @override
+  Future<bool> guardMove(Future<bool> Function() move) => move();
+  @override
   Future<void> delete(PageMeta page) async => calls.add('delete ${page.id}');
   @override
   Future<void> binderNewPage(BinderSection binder) async {}

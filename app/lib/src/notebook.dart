@@ -17453,6 +17453,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     void Function(bool allowed)? onLastCheck,
   }) async {
     final st = _storeOf(loc);
+    // A page being opened has no file to change yet: wait for the open.
+    if (id == _openingId) throw const NotebookException('That page is still opening. Try again in a moment.');
     for (var attempt = 0; attempt < _maxWriteTries; attempt++) {
       if (_deleteHolds(id)) throw const NotebookException(_heldNotSaved);
       final text = await st.readText(id);
@@ -22833,7 +22835,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!last && readError?.cause is PathNotFoundException) {
         return (done: false, landed: const <RecoveryEntry>[], ownsBusy: false, absent: true);
       }
-      final adopt = _checkInstall(id, loc, st, target, token);
+      final adopt = _checkInstall(id, loc, st, target, token, inBinder);
       if (text != null) _dropStaleSuperseded(id, text);
       final entries = rec == null ? const <RecoveryEntry>[] : rec.entriesFor(folder, id);
       final landed = [for (final e in entries) if (rec != null && rec.isLanded(e.gen)) e];
@@ -22908,7 +22910,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!last && readError?.cause is PathNotFoundException) {
         return (done: false, landed: const <RecoveryEntry>[], ownsBusy: false, absent: true);
       }
-      final adopt = _checkInstall(id, loc, st, target, token);
+      final adopt = _checkInstall(id, loc, st, target, token, inBinder);
       if (text != null) _dropStaleSuperseded(id, text);
       final pending = rec == null
           ? const <RecoveryEntry>[]
@@ -22974,10 +22976,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           }
           await Future<void>.delayed(wait);
           _checkOpen(token);
+          if (_exitDraining) throw const _OpenSuperseded();
           // Outside any chain job, so a hook that waits for chain work can't
           // deadlock.
           await syncHook?.call('open-absent-retry', target);
           _checkOpen(token);
+          if (_exitDraining) throw const _OpenSuperseded();
           final r = await read(last: false);
           if (!r.absent) return r;
         }
@@ -23052,8 +23056,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Before an install: the open's place is still registered, and the store
   // still points at the file the read came from, so one file's text is never
   // installed bound to another (a duplicate adopted inside the gap).
-  bool _checkInstall(String id, String loc, PageStore st, String target, int token) {
-    if (loc != _standalone && !_binders.containsKey(loc) && !_folders.containsKey(loc)) throw const _OpenSuperseded();
+  bool _checkInstall(String id, String loc, PageStore st, String target, int token, bool inBinder) {
+    if (loc != _standalone && !_binders.containsKey(loc) && !_folders.containsKey(loc)) {
+      // The place went without an explicit removal (which bumps the token and
+      // falls back itself): the open ends as for an absent file, so another page
+      // is shown.
+      throw _AbsentFailure(inBinder ? 'That binder is not available.' : 'That folder is not available.', token);
+    }
     final at = st.pathFor(id);
     if (_key(at) == _key(target)) return false;
     // Only the default path after a rescan in the gap (a scan forgets the

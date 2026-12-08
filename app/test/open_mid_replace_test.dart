@@ -455,4 +455,31 @@ void main() {
     await openA;
     expect(nb.currentId, a);
   });
+
+  test('a rename of the page being opened is refused in friendly words, and the page then opens', () async {
+    final (openA, moved) = await waiting();
+    Object? err;
+    try {
+      await nb.rename(a, 'New name');
+    } on Object catch (e) {
+      err = e;
+    }
+    expect(err, isA<NotebookException>());
+    expect((err! as NotebookException).message, 'That page is still opening. Try again in a moment.');
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, a);
+  });
+
+  test('deleting another page during the wait succeeds, and A then opens', () async {
+    final c = await nb.createPage();
+    await nb.open(b);
+    await nb.flush();
+    final (openA, moved) = await waiting();
+    await nb.delete(c);
+    expect(nb.pageTitleOf(c), isNull);
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, a);
+  });
 }
