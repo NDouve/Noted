@@ -19,10 +19,10 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
 
-BoxRecord _encryptedBox(String id, {required int salt}) {
+BoxRecord _encryptedBox(String id, {required int salt, String scope = appScope}) {
   const codec = EncryptedCodec();
   final data = EncryptedBoxData.create(
-    scope: appScope,
+    scope: scope,
     kdf: KdfParams.create(salt: List.filled(16, salt), memory: 47104, iterations: 1),
     kid: b64(List.filled(16, salt)),
     wrap: SealedField.create(nonce: List.filled(24, salt), cipherTextAndTag: List.filled(48, salt)),
@@ -101,5 +101,21 @@ void main() {
     await nb.setBoxType(pageA, encryptedBoxTypeId, false);
     await nb.setBoxType(pageA, encryptedBoxTypeId, null);
     expect(await discovered(), hasLength(1));
+  });
+
+  test('a binder that disallows encrypted boxes: its pages are not decoded, at once', () async {
+    final section = await nb.createBinder(name: 'Work');
+    final scope = binderScope(section.binder!.id);
+    await nb.createPage(binderPath: section.path);
+    expect(nb.binderOfPage(nb.currentId!), section.path);
+    nb.current!.insertBox(_encryptedBox('eb', salt: 3, scope: scope));
+    await nb.flush();
+    expect((await ScopeReferences().resolve(scope, appEncryptedAccess!)).candidates, hasLength(1));
+    // Not flushed: the setting is queued, and is already in force.
+    await nb.setBinderBoxType(section.path, encryptedBoxTypeId, false);
+    expect(nb.disallowedBoxTypesFor(nb.currentId!), contains(encryptedBoxTypeId));
+    expect((await ScopeReferences().resolve(scope, appEncryptedAccess!)).candidates, isEmpty);
+    await nb.setBinderBoxType(section.path, encryptedBoxTypeId, null);
+    expect((await ScopeReferences().resolve(scope, appEncryptedAccess!)).candidates, hasLength(1));
   });
 }

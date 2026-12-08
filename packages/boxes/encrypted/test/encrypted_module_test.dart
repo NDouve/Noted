@@ -370,6 +370,48 @@ void main() {
       expect(storedData(c.page, c.page.nodes.single.id).kdf, a.kdf);
     });
 
+    testWidgets('a page that disallows encrypted boxes is not read for the reference', (t) async {
+      final (a, _) = await sealedData(passphrase: _p1);
+      access.pages[appScope] = [pageOf([encryptedRecord('a', a)], id: 'p1')];
+      access.disallowedPages.add('p1');
+      await pump(t, pageOf([], id: 'p2'));
+      await runInsert(t);
+      expect(find.text('Set a passphrase'), findsOneWidget);
+    });
+
+    testWidgets('nor one whose own header disallows them, whatever the access says', (t) async {
+      final (a, _) = await sealedData(passphrase: _p1);
+      final off = pageOf([encryptedRecord('a', a)], id: 'p1').withMeta(
+        PageMeta.create(id: 'p1', title: '', order: 0).withBoxType(encryptedBoxTypeId, false),
+      );
+      access.pages[appScope] = [off];
+      await pump(t, pageOf([], id: 'p2'));
+      await runInsert(t);
+      expect(find.text('Set a passphrase'), findsOneWidget);
+    });
+
+    testWidgets('a reference seen before its page disallowed the type is not used', (t) async {
+      final (a, _) = await sealedData(passphrase: _p1);
+      await pump(t, pageOf([encryptedRecord('a', a)], id: 'pa'));
+      expect(module.references.candidates(appScope), hasLength(1));
+      access.disallowedPages.add('pa');
+      expect(module.references.candidates(appScope), isEmpty);
+      // The box goes with its page; the module keeps the reference it saw.
+      await pump(t, pageOf([], id: 'pb'));
+      await runInsert(t);
+      expect(find.text('Set a passphrase'), findsOneWidget);
+    });
+
+    testWidgets('and is used again once the page allows the type', (t) async {
+      final (a, _) = await sealedData(passphrase: _p1);
+      await pump(t, pageOf([encryptedRecord('a', a)], id: 'pa'));
+      access.disallowedPages.add('pa');
+      await pump(t, pageOf([], id: 'pb'));
+      access.disallowedPages.clear();
+      await runInsert(t);
+      expect(find.text('Add an encrypted box'), findsOneWidget);
+    });
+
     testWidgets('unlocking two boxes of a scope takes one derivation', (t) async {
       final (a, _) = await sealedData(passphrase: _p1, inner: noteInner('one'));
       final (b, _) = await sealedData(passphrase: _p1, kdf: a.kdf, inner: noteInner('two'));

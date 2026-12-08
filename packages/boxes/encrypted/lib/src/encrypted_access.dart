@@ -35,6 +35,11 @@ abstract class EncryptedBoxAccess {
   /// The readable pages of [scope] (design B1), for finding a box to join.
   ScopePages pagesOfScope(String scope);
 
+  /// Whether page [pageId] allows encrypted boxes (its own choice and the ones
+  /// it inherits, 0111, 0166). A page that doesn't holds unsupported data: its
+  /// boxes are never decoded for scope discovery.
+  bool pageAllowsEncrypted(String pageId);
+
   /// Whether a KEK can be remembered on this device (not on Linux or the
   /// web, 0009).
   bool get canRemember;
@@ -116,6 +121,9 @@ class NoEncryptedBoxAccess implements EncryptedBoxAccess {
 
   @override
   ScopePages pagesOfScope(String scope) => ScopePages.none;
+
+  @override
+  bool pageAllowsEncrypted(String pageId) => true;
 
   @override
   bool get canRemember => false;

@@ -168,11 +168,14 @@ class EncryptedAccessService with WidgetsBindingObserver implements EncryptedBox
   }
 
   @override
+  bool pageAllowsEncrypted(String pageId) => !disallowedBoxTypes(pageId).contains(encryptedBoxTypeId);
+
+  @override
   ScopePages pagesOfScope(String scope) {
     final s = searchScope();
     return ScopePages([
       for (final p in s.pages)
-        if (_scopeOfPage(p.id) == scope && !disallowedBoxTypes(p.id).contains(encryptedBoxTypeId)) p.load,
+        if (_scopeOfPage(p.id) == scope && pageAllowsEncrypted(p.id)) p.load,
     ], skipped: s.skipped.isNotEmpty);
   }
 
