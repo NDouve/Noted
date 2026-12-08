@@ -244,6 +244,12 @@ class AiWriterCodePlan {
   /// in the store, for the last check to compare.
   String? fileBox;
 
+  /// A stored Organize that was loosened on another computer and not confirmed
+  /// here (B8): the user is asked before the issue question, and [confirmHere]
+  /// records the answer. Set by the notebook's check.
+  bool needsConfirm = false;
+  void Function()? confirmHere;
+
   /// The box's own refusal (before any yes): the answer says so.
   AiLinkError? refusal;
 
@@ -944,6 +950,35 @@ class AiLinkAuthority {
           final id = p.inFileId;
           if (id != null) _logIssued(req, stewardCode, p, id);
         };
+      }
+      // A stored Organize loosened on another computer: confirmed first, one
+      // question per such box (B8). A refusal answers not_permitted.
+      for (var i = 0; i < mine.length; i++) {
+        final p = mine[i];
+        if (!p.needsConfirm) continue;
+        final confirmed = await _ask(
+          app: _cleanName(req.app),
+          write: true,
+          label: stewardCode.label,
+          perWrite: false,
+          deadline: deadline,
+          target: stewardCode.target,
+          autoCommitName: _cleanField(p.boxName).isEmpty ? 'empty' : _cleanField(p.boxName, ellipsis: true),
+          autoCommitLevel: StewardLevel.organize,
+          cut: cut.future,
+        );
+        if (confirmed == _Answer.cut || abandoned) return;
+        if (confirmed != _Answer.allowed) {
+          final text = batch ? 'boxes[$i]: $stewardCodesNotOrganizeText' : stewardCodesNotOrganizeText;
+          decided = AiLinkResponse.error(AiLinkCode.notPermitted, text);
+          return;
+        }
+        try {
+          p.confirmHere?.call();
+        } on Object {
+          decided = AiLinkResponse.error(AiLinkCode.busy);
+          return;
+        }
       }
       plans = mine;
       final rows = [

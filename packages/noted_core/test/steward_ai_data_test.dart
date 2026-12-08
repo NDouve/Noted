@@ -99,15 +99,11 @@ void main() {
       expect(stored.stewardAccess[_code], StewardLevel.organize, reason: 'a side that stored organize keeps it');
     });
 
-    test('boxSettingsWithStewardLevel: Organize removes the owner\'s entry only with ownerOrganizeImplied', () {
+    test('boxSettingsWithStewardLevel stores every level the user sets: Read and Organize on an owned box are entries (0244)', () {
       final read = boxSettingsWithStewardLevel(stewardNewAiData(_code)['settings'], _code, StewardLevel.read);
       expect(BoxSettings.read(read)!.stewardAccess, {_code: StewardLevel.read});
-      final back = boxSettingsWithStewardLevel(read, _code, StewardLevel.organize, ownerOrganizeImplied: true);
-      expect(BoxSettings.read(back)!.stewardAccess, isEmpty);
-      expect((back['steward']), isNull);
-      expect(BoxSettings.read(back)!.stewardLevel(_code), StewardLevel.organize);
-      final stored = boxSettingsWithStewardLevel(read, _code, StewardLevel.organize);
-      expect(BoxSettings.read(stored)!.stewardAccess, {_code: StewardLevel.organize}, reason: 'other types keep storing it');
+      final back = boxSettingsWithStewardLevel(read, _code, StewardLevel.organize);
+      expect(BoxSettings.read(back)!.stewardAccess, {_code: StewardLevel.organize});
     });
   });
 

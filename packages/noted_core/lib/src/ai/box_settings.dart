@@ -367,16 +367,11 @@ Map<String, Object?> _base(Object? settings) {
 /// [settings] (absent or of a known version) with the steward level of
 /// [code] set to [level] in `steward.access`; a legacy auto-commit entry for
 /// [code] is dropped (its level is now stored). Read in a box [code] doesn't
-/// own removes the entry (read is the default). With [ownerOrganizeImplied]
-/// (an AI box, part C), Organize in a box [code] owns removes the entry too:
-/// the owner's implied Organize needs no confirmation on another machine.
+/// own removes the entry (read is the default); any other level is stored, so
+/// a level the user sets is always an entry (an owner's Organize too, which
+/// another machine then asks to confirm, 0244).
 /// Throws a [StateError] for an unknown version.
-Map<String, Object?> boxSettingsWithStewardLevel(
-  Object? settings,
-  String code,
-  StewardLevel level, {
-  bool ownerOrganizeImplied = false,
-}) =>
+Map<String, Object?> boxSettingsWithStewardLevel(Object? settings, String code, StewardLevel level) =>
     boxSettingsWith(settings, (s) {
       final owned = BoxSettings.read({...s, 'v': boxSettingsVersion})?.ownerCode == code;
       final st = _map(s['steward']);
@@ -390,7 +385,7 @@ Map<String, Object?> boxSettingsWithStewardLevel(
         st['autoCommit'] = auto;
       }
       final access = _map(st['access']);
-      if ((level == StewardLevel.read && !owned) || (ownerOrganizeImplied && owned && level == StewardLevel.organize)) {
+      if (level == StewardLevel.read && !owned) {
         access.remove(code);
       } else {
         access[code] = level.wire;

@@ -29,6 +29,7 @@ void main() {
   late String p1;
   var booted = false;
   final asked = <AiApprovalRequest>[];
+  Future<bool> Function(AiApprovalRequest r) decide = (_) async => true;
 
   Future<void> boot() async {
     root = await Directory.systemTemp.createTemp('noted_steward_ai_level');
@@ -44,9 +45,10 @@ void main() {
       recoveryDirectory: Directory('${root.path}/recovery'),
     );
     asked.clear();
+    decide = (_) async => true;
     nb.aiApprover = (r) {
       asked.add(r);
-      return Future.value(true);
+      return decide(r);
     };
     await nb.load();
     final folder = await Directory('${root.path}/Work').create();
@@ -199,7 +201,7 @@ void main() {
       expect(settingsOf(theirs).stewardAccess, isEmpty);
     });
 
-    test('Read stores read and takes moving and code requests back; Organize removes the entry and gives them back', () async {
+    test('Read stores read and takes moving and code requests back; Organize stores organize, confirmed here, and gives them back', () async {
       await boot();
       final code = await connected();
       final id = parseAiToken(code)!.id;
@@ -212,12 +214,49 @@ void main() {
       expect(asked, isEmpty);
 
       await nb.setStewardLevel(box, id, StewardLevel.organize);
-      expect(settingsOf(box).stewardAccess, isEmpty, reason: 'the entry is gone');
-      expect(nb.current!.boxSettingsOf(box), isNot(contains('steward')));
+      expect(settingsOf(box).stewardAccess, {id: StewardLevel.organize}, reason: 'a level the user sets is stored (0244)');
       expect(nb.stewardLevelOf(box, id), StewardLevel.organize);
       expect((await move(code, box)).ok, isTrue);
       final r = await ask(code, box);
       expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+      expect(asked, hasLength(1), reason: 'only the Writer question: Organize was confirmed here when set');
+      expect(asked.single.autoCommitName, isNull);
+    });
+
+    test('another machine that confirmed Read asks before move_box and request_writer_code; Deny refuses, Allow proceeds (B8)', () async {
+      await boot();
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final box = await makeAi(code);
+      await nb.setStewardLevel(box, id, StewardLevel.read);
+      await nb.setStewardLevel(box, id, StewardLevel.organize);
+      // This machine as machine B: it confirmed Read, and the merged file stores organize.
+      service.store.confirmStewardLevel(id, page: p1, box: box, level: StewardLevel.read);
+      asked.clear();
+
+      decide = (_) async => false;
+      expectCode(await move(code, box), AiLinkCode.notApproved);
+      expect(asked.single.autoCommitName, isNotNull, reason: 'move_box asked to confirm the level');
+      asked.clear();
+      expectCode(await ask(code, box), AiLinkCode.notPermitted);
+      expect(asked.single.autoCommitName, isNotNull, reason: 'request_writer_code asked to confirm the level, before any issue question');
+      expect(asked.single.writerCodes, isNull);
+      expect(settingsOf(box).access?.codes ?? const [], isEmpty, reason: 'nothing was issued');
+      asked.clear();
+
+      decide = (_) async => true;
+      expect((await move(code, box)).ok, isTrue);
+      expect(asked.single.autoCommitName, isNotNull);
+      service.store.confirmStewardLevel(id, page: p1, box: box, level: StewardLevel.read);
+      asked.clear();
+      final r = await ask(code, box);
+      expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+      expect(asked, hasLength(2));
+      expect(asked.first.autoCommitName, isNotNull);
+      expect(asked.last.writerCodes, isNotNull, reason: 'then the issue question');
+      asked.clear();
+      expect((await move(code, box)).ok, isTrue);
+      expect(asked, isEmpty, reason: 'confirmed now');
     });
   });
 

@@ -12579,7 +12579,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // each write when closed writes are asked for. A missing box and one on a
   // page not reached answer alike. The same checks run at the question and at
   // the commit.
-  Object _writerCodeBox(NotedPage p, AiWriterCodeAsk ask, String code) {
+  Object _writerCodeBox(NotedPage p, AiWriterCodeAsk ask, String code, {bool allowUnconfirmed = false}) {
     final b = p.node(ask.box);
     if (b is! BoxRecord || b.typeId != aiBoxTypeId) return AiLinkError(AiLinkCode.noBox, 'No such box, or this steward does not reach it.');
     // Before the box is decoded: a type the page or binder disallows is never read (0111, 0166).
@@ -12594,7 +12594,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return AiLinkError(AiLinkCode.notWritable, 'This box was set up by a newer version of Noted, so it can only be read.');
     }
     // Organize, confirmed on this machine: today a box the code made.
-    if (stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(code, p.id, b.id), typeId: b.typeId) != null) {
+    // At the question an unconfirmed (loosened elsewhere) Organize passes: the
+    // user is asked to confirm it first (B8). At the commit it must be confirmed.
+    final why = stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(code, p.id, b.id), typeId: b.typeId);
+    if (why != null && !(allowUnconfirmed && why == stewardAutoCommitUnconfirmed)) {
       return AiLinkError(AiLinkCode.notPermitted, stewardCodesNotOrganizeText);
     }
     if (b.isConflicted) return AiLinkError(AiLinkCode.conflict);
@@ -12628,21 +12631,28 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       }
       if (page == null) return refuse(i, AiLinkError(AiLinkCode.noBox, 'No such box, or this steward does not reach it.'));
-      final r = _writerCodeBox(page, ask, hit.code.id);
+      final r = _writerCodeBox(page, ask, hit.code.id, allowUnconfirmed: true);
       if (r is AiLinkError) return refuse(i, r);
       final live = r as ({BoxRecord box, BoxCodec<Object?> codec, Object? data, Object? settings});
       final access = BoxSettings.read(live.settings)?.access;
       final writers = _liveWriters(access, ask.box);
-      plans.add(
-        AiWriterCodePlan(
-          ask: ask,
-          pageTitle: pageTitleOf(ask.page) ?? '',
-          boxName: live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '',
-          written: _boxWritten(live.box),
-          writerIds: [...writers.document, ...writers.legacy]..sort(),
-          access: _canonJson(access?.json),
-        ),
+      final plan = AiWriterCodePlan(
+        ask: ask,
+        pageTitle: pageTitleOf(ask.page) ?? '',
+        boxName: live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '',
+        written: _boxWritten(live.box),
+        writerIds: [...writers.document, ...writers.legacy]..sort(),
+        access: _canonJson(access?.json),
       );
+      // A stored Organize loosened on another computer and not confirmed here
+      // (B8): the authority asks before the issue question.
+      final box = live.box;
+      if (stewardMoveRefusal(live.settings, hit.code.id, confirmedHere: _confirmedLevel(hit.code.id, ask.page, ask.box), typeId: box.typeId) ==
+          stewardAutoCommitUnconfirmed) {
+        plan.needsConfirm = true;
+        plan.confirmHere = () => aiAccess?.store.confirmStewardLevel(hit.code.id, page: ask.page, box: ask.box, level: StewardLevel.organize);
+      }
+      plans.add(plan);
     }
     return (error: null, index: 0, plans: plans);
   }
@@ -13480,10 +13490,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Part C: only the code that owns an AI box, and only Read or Organize.
       if (BoxSettings.read(current)?.ownerCode != code) throw const NotebookException('Only the steward that made this box can be given a level in it.');
       if (level == StewardLevel.write) throw const NotebookException("An AI box can't be given Write: a steward never writes it.");
-      await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevel(current, code, level, ownerOrganizeImplied: true));
-      // Organize is the owner's implied level: nothing to confirm here. Read is
-      // a restriction, confirmed at once.
-      if (level != StewardLevel.organize) aiAccess?.store.confirmStewardLevel(code, page: c.page.id, box: boxId, level: level);
+      // A level the user sets is stored and confirmed here (0244): an owner's
+      // Organize too, so another machine that confirmed Read asks first (B8).
+      await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevel(current, code, level));
+      aiAccess?.store.confirmStewardLevel(code, page: c.page.id, box: boxId, level: level);
       return;
     }
     await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevel(current, code, level));
