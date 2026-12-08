@@ -6154,12 +6154,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
     final first = _loc[id] ?? _standalone;
     final places = <String>[first, _standalone, ..._folders.keys, ..._binders.keys];
+    // Each candidate once, in order: one that fails to open (its file gone too)
+    // hands over to the next. A newer open, a dispose or an exit ends the chain.
+    final tried = <String>{id};
+    bool over() => _disposed || _exiting || _current != null || _openingId != null;
     for (final l in places) {
       if (!usable(l)) continue;
       for (final r in _treeOf(l).roots) {
-        if (r.id != id && usable(_loc[r.id] ?? l)) return open(r.id);
+        if (!usable(_loc[r.id] ?? l) || !tried.add(r.id)) continue;
+        if (over()) return;
+        try {
+          await open(r.id);
+        } on Object catch (f) {
+          debugPrint('Opening ${r.id} after $id failed to open failed: $f');
+        }
+        if (over()) return;
       }
     }
+    if (over()) return;
     await _createFallbackPage();
   }
 
