@@ -22519,6 +22519,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final c = _current;
     final session = _session;
     if (c == null || session == null || _preview != null) return true;
+    // Drafts typed and not yet submitted (a flow cell) are committed before
+    // the page is captured for saving and its session closed: a keyboard page
+    // switch has no pointer event to commit them, and the view's own commit
+    // would come after the session is gone.
+    c.commitOpenEditors();
     final editing = c.editingId;
     if (editing != null) c.setEditing(editing, false);
     _saveTimer?.cancel();

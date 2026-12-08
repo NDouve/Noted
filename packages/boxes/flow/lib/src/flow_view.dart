@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'draft_hook.dart';
 import 'flow_clock.dart';
 import 'flow_codec.dart';
 import 'flow_header.dart';
@@ -73,7 +74,7 @@ class FlowBoxView extends StatefulWidget {
 
 /// The state of a [FlowBoxView]: scroll, selection, the cell being edited and
 /// the layout cache, all dropped with the view.
-class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
+class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxView> implements FlowBoxTarget {
   late FlowData _data;
   Offset? _scroll;
   final Set<String> _selected = {};
@@ -228,6 +229,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
   @override
   void dispose() {
     _midnight?.cancel();
+    unhookDraft();
     _focus.removeListener(_focusChanged);
     if (identical(widget.module.focused.value, this)) widget.module.focused.value = null;
     _focus.dispose();
@@ -571,6 +573,15 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       _editor.text = flowCellEditText(item, cell.column);
       _editor.selection = TextSelection(baseOffset: 0, extentOffset: _editor.text.length);
     });
+    hookDraft();
+  }
+
+  /// The notebook is about to save and close the page: an open draft (a cell
+  /// or a flowchart title) is committed now.
+  @override
+  void commitDraft() {
+    if (_editing != null) _editDone(commit: true, move: 0, refocus: false);
+    if (_fcEditing != null) _fcEditDone(commit: true, refocus: false);
   }
 
   Offset _cellGlobal(FlowCell cell) {
@@ -669,6 +680,7 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       }
     }
     setState(() => _editing = null);
+    if (_fcEditing == null) unhookDraft();
     if (refocus) _focus.requestFocus();
     if (move != 0) {
       final next = _nextCell(cell, move);
@@ -954,19 +966,21 @@ class FlowBoxViewState extends State<FlowBoxView> implements FlowBoxTarget {
       _fcEditor.text = item.title;
       _fcEditor.selection = TextSelection(baseOffset: 0, extentOffset: _fcEditor.text.length);
     });
+    hookDraft();
   }
 
-  void _fcEditDone({required bool commit}) {
+  void _fcEditDone({required bool commit, bool refocus = true}) {
     final id = _fcEditing;
     if (id == null) return;
     setState(() => _fcEditing = null);
+    if (_editing == null) unhookDraft();
     final item = _data.itemsById[id];
     if (commit && item != null && item.title != _fcEditor.text) {
       apply([
         FlowWireOp.updateItem(id, {'title': _fcEditor.text}),
       ]);
     }
-    _focus.requestFocus();
+    if (refocus) _focus.requestFocus();
   }
 
   Future<void> _fcShapeMenu(TapUpDetails d) async {

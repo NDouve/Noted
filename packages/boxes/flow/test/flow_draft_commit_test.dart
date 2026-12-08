@@ -1,0 +1,146 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_flow/noted_box_flow.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'flow_test_support.dart';
+import 'roadmap_layout_test.dart' show roadmapFlow;
+
+// An unsubmitted draft in any of the flow box's inline editors is put in the
+// page when the host asks the canvas to commit its open editors (a keyboard
+// page switch, a close, an exit), and is a no-op when no editor is open.
+void main() {
+  const codec = FlowCodec();
+
+  Future<(CanvasController, String)> pump(WidgetTester t, FlowData data) async {
+    t.view.physicalSize = const Size(1400, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final module = FlowModule(
+      clock: FixedFlowClock(DateTime(2026, 12, 6, 12)),
+      weekStart: DateTime.monday,
+    );
+    final box = commitBox(
+      createBox(codec, const Bounds(0, 0, 1000, 500)),
+      codec,
+      data,
+    );
+    final c = CanvasController(
+      NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0))
+          .insertNode(box),
+      ModuleRegistry()..register(module),
+    );
+    addTearDown(c.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: PageCanvas(controller: c)),
+      ),
+    );
+    await t.pump();
+    return (c, box.id);
+  }
+
+  FlowData saved(CanvasController c, String id) =>
+      codec.decode((c.page.node(id)! as BoxRecord).data!.decode(), 1);
+
+  Future<void> doubleTap(WidgetTester t, Offset at) async {
+    await t.tapAt(at);
+    await t.pump(const Duration(milliseconds: 50));
+    await t.tapAt(at);
+    await t.pump(const Duration(milliseconds: 400));
+  }
+
+  testWidgets('a timeline cell draft is committed once', (t) async {
+    final (c, id) = await pump(t, sampleFlow());
+    await doubleTap(
+      t,
+      t.getCenter(find.byKey(const ValueKey('flow-cell-a-title'))),
+    );
+    await t.enterText(
+      find.byKey(const ValueKey('flow-cell-editor')),
+      'Typed draft',
+    );
+    expect(saved(c, id).itemsById['a']!.title, 'Design');
+    c.commitOpenEditors();
+    await t.pump();
+    expect(saved(c, id).itemsById['a']!.title, 'Typed draft');
+    expect(find.byKey(const ValueKey('flow-cell-editor')), findsNothing);
+    final undoable = c.canUndo;
+    c.commitOpenEditors();
+    expect(c.canUndo, undoable, reason: 'nothing is left to commit');
+    c.undo();
+    await t.pump();
+    expect(
+      saved(c, id).itemsById['a']!.title,
+      'Design',
+      reason: 'the draft is one undo step',
+    );
+  });
+
+  testWidgets('a flowchart title draft is committed', (t) async {
+    final (c, id) = await pump(t, sampleFlow().withTop({'view': 'flow'}));
+    final s = t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+    final chart = t.renderObject<RenderBox>(
+      find.byKey(const ValueKey('flow-flowchart')),
+    );
+    final at = chart.localToGlobal(
+      s.flowchart.nodes['a']!.center - s.flowchartScroll,
+    );
+    await doubleTap(t, at);
+    await t.enterText(
+      find.byKey(const ValueKey('flow-node-editor')),
+      'Typed node',
+    );
+    c.commitOpenEditors();
+    await t.pump();
+    expect(saved(c, id).itemsById['a']!.title, 'Typed node');
+    expect(find.byKey(const ValueKey('flow-node-editor')), findsNothing);
+  });
+
+  testWidgets('a roadmap step draft is committed, and no next step opens', (
+    t,
+  ) async {
+    final (c, id) = await pump(t, roadmapFlow());
+    final s = t.state<RoadmapViewState>(find.byType(RoadmapView));
+    final chart = t.renderObject<RenderBox>(
+      find.byKey(const ValueKey('flow-roadmap')),
+    );
+    await t.tapAt(
+      chart.localToGlobal(
+        s.contentToLocal(s.layout.byPhase['p2']!.addRow.center),
+      ),
+    );
+    await t.pump(const Duration(milliseconds: 400));
+    await t.enterText(
+      find.byKey(const ValueKey('flow-roadmap-editor')),
+      'Review',
+    );
+    c.commitOpenEditors();
+    await t.pump();
+    expect(
+      saved(c, id).items.where((i) => i.title == 'Review' && i.parent == 'p2'),
+      hasLength(1),
+    );
+    expect(find.byKey(const ValueKey('flow-roadmap-editor')), findsNothing);
+  });
+
+  testWidgets('a read-only canvas commits nothing', (t) async {
+    final (c, id) = await pump(t, sampleFlow());
+    await doubleTap(
+      t,
+      t.getCenter(find.byKey(const ValueKey('flow-cell-a-title'))),
+    );
+    await t.enterText(
+      find.byKey(const ValueKey('flow-cell-editor')),
+      'Typed draft',
+    );
+    c.readOnly = true;
+    c.commitOpenEditors();
+    expect(saved(c, id).itemsById['a']!.title, 'Design');
+  });
+}

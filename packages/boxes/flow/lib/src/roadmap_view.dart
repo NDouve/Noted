@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'draft_hook.dart';
 import 'flow_header.dart';
 import 'flow_module.dart';
 import 'flow_view.dart' show FlowBoxTarget, commitFlowOps;
@@ -63,7 +64,7 @@ enum _Drag { scroll, step, column }
 
 /// The state of a [RoadmapView]: scroll, selection, collapsed rows, the open
 /// editor and the layout cache, all dropped with the view and never stored.
-class RoadmapViewState extends State<RoadmapView> implements FlowBoxTarget {
+class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapView> implements FlowBoxTarget {
   late FlowData _data;
   final Set<String> _selected = {};
   final Set<String> _collapsed = {};
@@ -131,6 +132,7 @@ class RoadmapViewState extends State<RoadmapView> implements FlowBoxTarget {
 
   @override
   void dispose() {
+    unhookDraft();
     _focus.removeListener(_focusChanged);
     if (identical(widget.module.focused.value, this)) widget.module.focused.value = null;
     _focus.dispose();
@@ -495,6 +497,7 @@ class RoadmapViewState extends State<RoadmapView> implements FlowBoxTarget {
       _editor.text = text;
       _editor.selection = TextSelection(baseOffset: 0, extentOffset: text.length);
     });
+    hookDraft();
     // `autofocus` doesn't take focus from the view's own node, which a tap
     // has just claimed: the field asks for it once it is built.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -509,12 +512,25 @@ class RoadmapViewState extends State<RoadmapView> implements FlowBoxTarget {
     if (e == null) return;
     final text = _editor.text;
     setState(() => _edit = null);
+    unhookDraft();
     if (commit) _commitEdit(e, text);
     // A saved step opens the next one, which keeps the text field's focus.
     if (_edit == null) _focus.requestFocus();
   }
 
-  void _commitEdit(_Edit e, String text) {
+  /// The notebook is about to save and close the page: an open draft is
+  /// committed now. A saved step doesn't open the next one.
+  @override
+  void commitDraft() {
+    final e = _edit;
+    if (e == null) return;
+    final text = _editor.text;
+    setState(() => _edit = null);
+    unhookDraft();
+    _commitEdit(e, text, next: false);
+  }
+
+  void _commitEdit(_Edit e, String text, {bool next = true}) {
     switch (e) {
       case _EditTitle(:final id):
         final item = _data.itemsById[id];
@@ -523,7 +539,7 @@ class RoadmapViewState extends State<RoadmapView> implements FlowBoxTarget {
         }
       case _AddStep(:final phase):
         if (text.trim().isEmpty) return;
-        if (addStep(phase, text)) _startEdit(_AddStep(phase));
+        if (addStep(phase, text) && next) _startEdit(_AddStep(phase));
       case _AddPhase():
         if (text.trim().isEmpty) return;
         addPhase(text);

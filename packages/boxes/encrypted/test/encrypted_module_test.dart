@@ -254,6 +254,36 @@ void main() {
       expect(module.session.isEmpty, isFalse);
     });
 
+    testWidgets('committing the open editors while the box locks writes no plaintext and nothing at all', (t) async {
+      final c = await pump(t, pageOf([]));
+      final id = await create(t, c);
+      await type(t, await edit(t), marker);
+      final raw = rawOf(c, id);
+      final rev = (c.page.node(id)! as BoxRecord).rev;
+      // The host asks for the open editors' drafts while the box locks: a
+      // lock all, then the page is left.
+      access.lockAllNow();
+      c.commitOpenEditors();
+      await t.pumpAndSettle();
+      expect(rawOf(c, id), raw);
+      expect((c.page.node(id)! as BoxRecord).rev, rev);
+      expect(pageJson(c), isNot(contains(marker)));
+      expect(encryptedBoxDebugState(id), (plain: false, lastJson: false, dataKey: false));
+    });
+
+    testWidgets('committing the open editors of an unlocked box adds no commit: its edits are sealed as typed', (t) async {
+      final c = await pump(t, pageOf([]));
+      final id = await create(t, c);
+      await type(t, await edit(t), marker);
+      final raw = rawOf(c, id);
+      final commits = saved.length;
+      c.commitOpenEditors();
+      await t.pump();
+      expect(rawOf(c, id), raw);
+      expect(saved.length, commits);
+      expect(pageJson(c), isNot(contains(marker)));
+    });
+
     testWidgets('leaving the page reports the held KEK, so the auto-lock can still lock all (R-3)', (t) async {
       final c = await pump(t, pageOf([]));
       await create(t, c);
