@@ -336,6 +336,53 @@ final class ClosedAccess {
     return null;
   }
 
+  // Why an older build's box code [code] may not read its box, from the pages
+  // as the files hold them: the box's settings list its id under `revoked`
+  // (with a code entry or without one, over the versions in its conflicts too).
+  // The type gate comes before any decode. The page the code's target names is
+  // the one checked (a page that is listed but can't be read is busy, one that
+  // is not listed refuses); a target naming no page is checked on every page
+  // read that holds the box, and an unrelated page that can't be read never
+  // refuses. Null: no objection, given only after the box's settings were read.
+  AiLinkCode? _legacyReadDenied(NotedLibrary library, AiCode code) {
+    final boxId = code.target.id;
+    final named = code.target.page;
+    AiLinkCode? onPage(LibraryPage p) {
+      final box = p.page.node(boxId);
+      if (box is! BoxRecord) return named == null ? null : AiLinkCode.noBox;
+      if (box.typeId != aiBoxTypeId) return null; // no AI settings to tombstone anything
+      final chain = _chain(library, p);
+      if (!effectiveBoxTypeAllowed(box.typeId, chain.metas, binder: p.location.binder).allowed) return AiLinkCode.notWritable;
+      final json = _aiBoxJson(box);
+      if (json == null) return AiLinkCode.notWritable;
+      final settings = settingsOfData(json);
+      if (settings != null && !isKnownBoxSettings(settings)) return AiLinkCode.notWritable;
+      if (revokedOver(settingsVersions(box, _settingsOf)).contains(code.id)) return AiLinkCode.badCode;
+      return null;
+    }
+
+    if (named != null) {
+      final p = library.page(named);
+      if (p != null) return onPage(p);
+      // Listed but not readable (a file that may be that page): busy; else the
+      // page is not there.
+      final listings = library.sources?.listings.values ?? const <FolderListing>[];
+      for (final l in listings) {
+        for (final e in l.carried.entries) {
+          if (library.pages.any((q) => q.path == e.key)) continue;
+          if (e.value.unknown || e.value.ids.contains(named)) return AiLinkCode.busy;
+        }
+      }
+      return AiLinkCode.noBox;
+    }
+    for (final p in library.pages) {
+      if (p.page.node(boxId) is! BoxRecord) continue;
+      final d = onPage(p);
+      if (d != null) return d;
+    }
+    return null;
+  }
+
   // ---------------------------------------------------------------------------
   // reads
 
@@ -377,7 +424,13 @@ final class ClosedAccess {
     }
 
     if (!code.canRead) return done(AiLinkCode.wrongRole);
-    final library = await NotedLibrary.load(dataDir);
+    final legacyBox = code.target.kind == AiCodeTargetKind.box && !isDocumentCode(code);
+    final library = await NotedLibrary.load(dataDir, keepSources: legacyBox);
+    if (legacyBox && action == AiLinkAction.readBox) {
+      // An older build's box code obeys the tombstones in the box's settings (listed there or not).
+      final denied = _legacyReadDenied(library, code);
+      if (denied != null) return done(denied);
+    }
     switch (code.target.kind) {
       case AiCodeTargetKind.box:
         if (action != AiLinkAction.readBox) return done(AiLinkCode.wrongRole);

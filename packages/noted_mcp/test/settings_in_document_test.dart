@@ -300,4 +300,53 @@ void main() {
       expect(out.text, _approve);
     });
   });
+
+  // An older build's Reader code for box aiA, still live in this machine's
+  // store, read while the box's settings tombstone it (revision 3.3, reads).
+  group('closed read of an older build\'s box code honors the tombstones', () {
+    Map<String, Object?> legacyReader({String? page = Ids.aiOpen}) => {
+      'id': _id,
+      'target': {'kind': 'box', 'id': 'aiA', 'page': ?page},
+      'role': 'reader',
+      'label': 'Old chat',
+      'hash': aiKeyHash('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'),
+      'created': '2026-01-01T00:00:00.000Z',
+      'approved': '2026-01-02T00:00:00.000Z',
+    };
+
+    void store({String? page = Ids.aiOpen}) {
+      File('${data.path}/ai-access.json').writeAsStringSync(jsonEncode({'format': 1, 'codes': [legacyReader(page: page)], 'boxes': <String, Object?>{}}));
+    }
+
+    test('a tombstone without a code entry refuses the read, whether the code names the page or not', () async {
+      store();
+      expect((await toolbox().readBox('aiA', code: token(_id))).isError, isFalse, reason: 'guard: it reads without the tombstone');
+      setSettings({
+        'v': 1,
+        'access': {'codes': <Object?>[], 'revoked': [_id]},
+      });
+      expect((await toolbox().readBox('aiA', code: token(_id))).isError, isTrue, reason: 'naming the page');
+      store(page: null);
+      expect((await toolbox().readBox('aiA', code: token(_id))).isError, isTrue, reason: 'naming no page');
+    });
+
+    test('settings of an unknown version: not writable; the page the code names being unreadable: busy', () async {
+      store();
+      setSettings({'v': 9});
+      final unknown = await toolbox().readBox('aiA', code: token(_id));
+      expect(unknown.isError, isTrue);
+      setSettings(null);
+      File(path()).writeAsStringSync('{ not json');
+      final unreadable = await toolbox().readBox('aiA', code: token(_id));
+      expect(unreadable.isError, isTrue);
+      expect(unreadable.text, isNot(equals(unknown.text)), reason: 'busy, not the same refusal');
+    });
+
+    test('a code naming no page, next to a page that cannot be read: still reads', () async {
+      store(page: null);
+      File('${data.path}/pages/ffffffffffffffff.canvas').writeAsStringSync('{ not json');
+      final out = await toolbox().readBox('aiA', code: token(_id));
+      expect(out.isError, isFalse, reason: out.text);
+    });
+  });
 }
