@@ -170,7 +170,7 @@ void main() {
       expect(error, isA<NotebookException>());
       expect(
         (error! as NotebookException).message,
-        'That binder is not available.',
+        'That folder is not available.',
       );
     },
   );
@@ -285,4 +285,89 @@ void main() {
       fresh.dispose();
     },
   );
+
+  test('the folder removed during the wait: nothing is installed, nothing left registered', () async {
+    final extra = await Directory('${root.path}/extra').create();
+    await nb.addStandaloneFolder(extra.path);
+    final x = await nb.createPage(folderPath: extra.path);
+    await nb.open(b);
+    await nb.flush();
+    final xFile = extra
+        .listSync()
+        .whereType<File>()
+        .firstWhere((f) => f.path.endsWith('$x.canvas'))
+        .path;
+    final moved = '$xFile.1-aa-bb$asideSuffix';
+    File(xFile).renameSync(moved);
+    final fired = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+    };
+    final openX = nb.open(x);
+    await fired.future.timeout(const Duration(seconds: 5));
+    await nb.removeStandaloneFolder(extra.path);
+    File(moved).renameSync(xFile);
+    await openX;
+    expect(nb.currentId, isNot(x));
+    expect(nb.pageTitleOf(x), isNull, reason: 'no page left registered in the removed folder');
+  });
+
+  test('a duplicate adopted inside the gap: the original is never installed bound to it', () async {
+    final text = File(target).readAsStringSync();
+    final dup = '${pages.path}/dup-copy.canvas';
+    File(dup).writeAsStringSync(text);
+    await nb.checkFile(dup);
+    final moved = aside(asideSuffix);
+    File(target).renameSync(moved);
+    final fired = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+    };
+    final openA = nb.open(a);
+    await fired.future.timeout(const Duration(seconds: 5));
+    await nb.checkFileInChainForTest(target);
+    await nb.checkFolders();
+    await nb.checkFileInChainForTest(target);
+    await nb.checkFolders();
+    await nb.checkFile(dup);
+    File(target).writeAsStringSync(text); // the original returns
+    Object? error;
+    try {
+      await openA;
+    } on Object catch (e) {
+      error = e;
+    }
+    expect(error, isA<NotebookException>());
+    expect(
+      (error! as NotebookException).message,
+      'That page changed while it was opening. Try again.',
+    );
+    expect(nb.currentId, isNot(a));
+    final stat = File(dup).readAsStringSync();
+    await nb.flush();
+    expect(File(dup).readAsStringSync(), stat, reason: 'nothing saved to the duplicate');
+  });
+
+  test('a failed open falls back to another page, not the spinner', () async {
+    File(target).deleteSync();
+    await expectLater(nb.open(a), throwsA(isA<NotebookException>()));
+    expect(nb.current, isNotNull);
+    expect(nb.currentId, isNot(a));
+  });
+
+  test('a refused move leaves a waiting open going', () async {
+    final moved = aside(asideSuffix);
+    File(target).renameSync(moved);
+    final fired = Completer<void>();
+    nb.syncHook = (point, path) async {
+      if (point == 'open-absent-retry' && !fired.isCompleted) fired.complete();
+    };
+    final openA = nb.open(a);
+    await fired.future.timeout(const Duration(seconds: 5));
+    // A move that returns false (no such parent) is a refusal before any change.
+    expect(await nb.move(a, parentId: 'no-such-page'), isFalse);
+    File(moved).renameSync(target);
+    await openA;
+    expect(nb.currentId, a, reason: 'the refused move did not end the wait');
+  });
 }
