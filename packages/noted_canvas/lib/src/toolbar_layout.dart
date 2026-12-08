@@ -271,8 +271,8 @@ const ToolbarLayout _insertTools = [
     // the remembered passphrases. No settings menu holds module commands.
     'noted.encrypted.lockAll',
     'noted.encrypted.forget',
-    // Act on the selected note or flow box: "Steward: Read / Write /
-    // Organize" (0244).
+    // Act on the selected note or flow box, or an AI box the steward made: "Steward: Read / Write /
+    // Organize" (0244; Write is not offered on an AI box).
     'noted.steward.level.read',
     'noted.steward.level.write',
     'noted.steward.level.organize',

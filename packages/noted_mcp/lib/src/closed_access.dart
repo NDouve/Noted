@@ -300,6 +300,17 @@ final class ClosedAccess {
     return null;
   }
 
+  // An older build's code the box has tombstoned (set when a Writer code was
+  // issued for the box, the code left live in the store): refused, listed in the
+  // box's settings or not. Over the box and the versions in its conflicts.
+  _Deny? _legacyDenied(NotedPage page, String codeId, String boxId, List<PageMeta> parents, Binder? binder) {
+    final box = page.node(boxId);
+    if (box is! BoxRecord || box.typeId != aiBoxTypeId) return null;
+    // The type gate comes before any decode: a box the page or binder disallows is never read.
+    if (!effectiveBoxTypeAllowed(aiBoxTypeId, [page.meta, ...parents], binder: binder).allowed) return const _Deny(AiLinkCode.notWritable);
+    return revokedOver(settingsVersions(box, _settingsOf)).contains(codeId) ? const _Deny(AiLinkCode.badCode) : null;
+  }
+
   // Why the code [codeId] may not write box [boxId] of [page] (the page as the
   // write is about to publish it), from the settings in the box's record and
   // this machine's row in [view]: null if allowed. The record decides the code,
@@ -323,6 +334,57 @@ final class ClosedAccess {
     final granted = row.grantedUnder ?? (view.code(codeId) != null ? view.legacyGrantedUnder(boxId) : AiGrantedUnder.narrowest);
     if (granted.loosenedBy(AiGrantedUnder.of(hit.access))) {
       return const _Deny(AiLinkCode.notApproved, approveInNotedFirst, aiMcpResultPendingApproval);
+    }
+    return null;
+  }
+
+  // Why an older build's box code [code] may not read its box, from the pages
+  // as the files hold them: the box's settings list its id under `revoked`
+  // (with a code entry or without one, over the versions in its conflicts too).
+  // The type gate comes before any decode. The page the code's target names is
+  // the one checked (a page that is listed but can't be read is busy, one that
+  // is not listed refuses); a target naming no page is checked on every page
+  // read that holds the box, and an unrelated page that can't be read never
+  // refuses. Null: no objection, given only after the box's settings were read.
+  AiLinkCode? _legacyReadDenied(NotedLibrary library, AiCode code) {
+    final boxId = code.target.id;
+    final named = code.target.page;
+    AiLinkCode? onPage(LibraryPage p) {
+      final box = p.page.node(boxId);
+      if (box is! BoxRecord) return named == null ? null : AiLinkCode.noBox;
+      if (box.typeId != aiBoxTypeId) return null; // no AI settings to tombstone anything
+      final chain = _chain(library, p);
+      if (!effectiveBoxTypeAllowed(box.typeId, chain.metas, binder: p.location.binder).allowed) return AiLinkCode.notWritable;
+      final json = _aiBoxJson(box);
+      if (json == null) return AiLinkCode.notWritable;
+      final settings = settingsOfData(json);
+      if (settings != null && !isKnownBoxSettings(settings)) return AiLinkCode.notWritable;
+      if (revokedOver(settingsVersions(box, _settingsOf)).contains(code.id)) return AiLinkCode.badCode;
+      return null;
+    }
+
+    if (named != null) {
+      final p = library.page(named);
+      if (p == null) {
+        // Not read: listed (a file that may be that page) is busy, else the
+        // page is not there.
+        final listings = library.sources?.listings.values ?? const <FolderListing>[];
+        for (final l in listings) {
+          for (final e in l.carried.entries) {
+            if (library.pages.any((q) => q.path == e.key)) continue;
+            if (e.value.unknown || e.value.ids.contains(named)) return AiLinkCode.busy;
+          }
+        }
+        return AiLinkCode.noBox;
+      }
+      // The box on that page; if it is not there it may have moved, and the
+      // pages holding it count.
+      if (p.page.node(boxId) is BoxRecord) return onPage(p);
+    }
+    for (final p in library.pages) {
+      if (p.page.node(boxId) is! BoxRecord) continue;
+      final d = onPage(p);
+      if (d != null) return d;
     }
     return null;
   }
@@ -368,7 +430,13 @@ final class ClosedAccess {
     }
 
     if (!code.canRead) return done(AiLinkCode.wrongRole);
-    final library = await NotedLibrary.load(dataDir);
+    final legacyBox = code.target.kind == AiCodeTargetKind.box && !isDocumentCode(code);
+    final library = await NotedLibrary.load(dataDir, keepSources: legacyBox);
+    if (legacyBox && action == AiLinkAction.readBox) {
+      // An older build's box code obeys the tombstones in the box's settings (listed there or not).
+      final denied = _legacyReadDenied(library, code);
+      if (denied != null) return done(denied);
+    }
     switch (code.target.kind) {
       case AiCodeTargetKind.box:
         if (action != AiLinkAction.readBox) return done(AiLinkCode.wrongRole);
@@ -659,7 +727,7 @@ final class ClosedAccess {
         chain.metas.skip(1).toList(),
         page.location.binder,
         [for (final o in others) (o.$1.metas.skip(1).toList(), o.$2)],
-        doc ? (NotedPage p) => _docDenied(p, code.id, boxId, mode, again.view!) : null,
+        doc ? (NotedPage p) => _docDenied(p, code.id, boxId, mode, again.view!) : (NotedPage p) => _legacyDenied(p, code.id, boxId, chain.metas.skip(1).toList(), page.location.binder),
       );
       // The page moved under another parent since the library load: look again.
       if (next == null) return attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
@@ -674,11 +742,11 @@ final class ClosedAccess {
       if (last.error != null) return ClosedWriteResult.response(last.error!);
       // A code in the document: its record as these bytes hold it, with the
       // local row read again just now.
-      final lastPage = doc ? _pageOf(bytes) : null;
-      if (doc && lastPage == null) return _Refusal(AiLinkCode.saveFailed, page);
+      final lastPage = _pageOf(bytes);
+      if (lastPage == null) return _Refusal(AiLinkCode.saveFailed, page);
       final lastDenied = doc
-          ? _docDenied(lastPage!, code.id, boxId, mode, last.view!)
-          : _denied(last.code!, last.view!, boxId, mode, page);
+          ? _docDenied(lastPage, code.id, boxId, mode, last.view!)
+          : (_denied(last.code!, last.view!, boxId, mode, page) ?? _legacyDenied(lastPage, code.id, boxId, chain.metas.skip(1).toList(), page.location.binder));
       if (lastDenied != null) return _Refusal(lastDenied.code, page, lastDenied.message, lastDenied.result);
       codeExpires = last.code!.expires;
       if (expired) return _Refusal(AiLinkCode.busy, page);
@@ -1451,6 +1519,7 @@ final class ClosedAccess {
       case 'move_box':
       case 'create_flow_box':
       case 'edit_flow_box':
+      case 'create_ai_box':
         final page = reachable(str('page_id'));
         if (page == null) return notReachable;
         return _boxPlan(library, c, op, page, args, newId: newId, device: device, at: at);
@@ -1525,7 +1594,7 @@ final class ClosedAccess {
       final v = args[k];
       return v is num ? v.toDouble() : (v is String ? double.tryParse(v) : null);
     }
-    if (op == 'create_box' || op == 'create_flow_box' || op == 'move_box') {
+    if (op == 'create_box' || op == 'create_flow_box' || op == 'create_ai_box' || op == 'move_box') {
       final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
       if (bad != null) return AiLinkError(AiLinkCode.badRequest, bad);
     }
@@ -1569,6 +1638,44 @@ final class ClosedAccess {
             bounds: _newBoxBounds(parsed, x: dbl('x'), y: dbl('y'), width: dbl('width') ?? 720, height: dbl('height') ?? 420),
             data: RawJson.encode(made.data.toJson()),
             snapshotText: flowSnapshot(made.data),
+            rev: _newRev(),
+            device: device,
+            at: at,
+          );
+          final out = spliceAppendNode(text, record);
+          return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+        },
+      );
+    }
+    if (op == 'create_ai_box') {
+      // An AI box starts empty; a steward never writes its content.
+      if (args['content'] != null || args['ops'] != null || args['view'] != null) {
+        return AiLinkError(AiLinkCode.badRequest, stewardAiStartsEmptyText);
+      }
+      if (!effectiveBoxTypeAllowed(aiBoxTypeId, chain.metas, binder: page.location.binder).allowed) {
+        return _error(AiLinkCode.notWritable);
+      }
+      final id = newId ?? _newRev();
+      return _StewardPlan(
+        path: page.path!,
+        newId: id,
+        result: {'page': page.id, 'box': id},
+        build: (bytes) {
+          final text = _text(bytes);
+          final parsed = text == null ? null : _parse(text);
+          if (text == null || parsed == null || parsed.id != page.id) return _error(AiLinkCode.noBox);
+          // The header just read, not the library's: a restriction written since.
+          if (!effectiveBoxTypeAllowed(aiBoxTypeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
+            return _error(AiLinkCode.notWritable);
+          }
+          final data = stewardNewAiData(c.code.id);
+          final record = BoxRecord.create(
+            id: id,
+            typeId: aiBoxTypeId,
+            dataVersion: stewardNewAiDataVersion,
+            bounds: _newBoxBounds(parsed, x: dbl('x'), y: dbl('y'), width: dbl('width') ?? 360, height: dbl('height') ?? 160),
+            data: RawJson.encode(data),
+            snapshotText: '',
             rev: _newRev(),
             device: device,
             at: at,
@@ -1650,6 +1757,7 @@ final class ClosedAccess {
             json == null ? null : settingsOfData(json),
             c.code.id,
             confirmedHere: c.approval.confirmedLevel(page.id, boxId),
+            typeId: moved.typeId,
           );
           if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
           if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
@@ -1880,17 +1988,27 @@ final class ClosedAccess {
       default:
         final own = <Map<String, Object?>>[];
         for (final p in reach) {
+          // Whether the page (its header, the chain above it and the binder) allows
+          // AI boxes: one that it disallows is not decoded, so not listed.
+          bool? aiAllowed;
           for (final n in p.page.nodes) {
             // The types a steward writes (stewardWritableTypes), at the
             // versions it writes; their settings are the data's `settings`.
-            if (n is! BoxRecord || !isStewardWritable(n.typeId, n.dataVersion)) continue;
+            // An AI box is listed only when this code owns it (a steward never
+            // writes it; the id is what request_writer_code needs).
+            final isAi = n is BoxRecord && n.typeId == aiBoxTypeId && n.dataVersion == aiWriteVersion;
+            if (isAi) {
+              aiAllowed ??= effectiveBoxTypeAllowed(aiBoxTypeId, _chain(library, p).metas, binder: p.location.binder).allowed;
+              if (!aiAllowed) continue;
+            }
+            if (n is! BoxRecord || !(isStewardWritable(n.typeId, n.dataVersion) || isAi)) continue;
             final json = _boxJson(n, n.typeId, n.dataVersion);
             final s = json == null ? null : BoxSettings.read(settingsOfData(json));
-            if (s == null) continue;
-            final type = n.typeId == flowTypeId ? 'flow' : 'note';
-            final level = s.stewardLevel(c.code.id);
+            if (s == null || (isAi && s.ownerCode != c.code.id)) continue;
+            final type = n.typeId == flowTypeId ? 'flow' : (isAi ? 'ai' : 'note');
+            final level = stewardLevelFor(n.typeId, settingsOfData(json!), c.code.id);
             if (level == StewardLevel.read) continue;
-            final confirmed = stewardLevelsFor(settingsOfData(json!),c.code.id, c.approval.confirmedLevel(p.id, n.id)).confirmed;
+            final confirmed = stewardLevelsFor(settingsOfData(json), c.code.id, c.approval.confirmedLevel(p.id, n.id), typeId: n.typeId).confirmed;
             own.add({
               'page': p.id,
               'box': n.id,

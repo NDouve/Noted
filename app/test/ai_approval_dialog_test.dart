@@ -11,7 +11,7 @@ import 'package:noted/src/ai/ai_access_service.dart' show cleanAiAppName;
 import 'package:noted/src/ai/ai_approval_dialog.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
 import 'package:noted/src/app_theme.dart';
-import 'package:noted_core/noted_core.dart' show StewardLevel;
+import 'package:noted_core/noted_core.dart' show AiWriterPermission, StewardLevel;
 
 void main() {
   testWidgets('a question that times out closes only its own dialog, never the one on top', (t) async {
@@ -202,5 +202,60 @@ void main() {
     expect(ask(StewardLevel.write).message, contains('may add to and update "Plan"'));
     expect(ask(StewardLevel.write).message, isNot(contains('move')));
     expect(ask(StewardLevel.organize).message, contains('may add to, update, restructure, move and resize "Plan"'));
+  });
+
+  testWidgets('a steward\'s request for Writer codes: one row per box, fixed fields apart from the sentence, Deny by default', (t) async {
+    final key = GlobalKey<NavigatorState>();
+    await t.pumpWidget(
+      MaterialApp(navigatorKey: key, theme: buildNotedTheme(Brightness.light, touch: false), home: const SizedBox()),
+    );
+    final expired = Completer<void>();
+    final request = AiApprovalRequest(
+      app: 'Planner',
+      write: true,
+      label: 'Steward',
+      perWrite: false,
+      expired: expired.future,
+      stewardBinder: 'Work',
+      writerCodes: [
+        const AiWriterCodeRow(
+          box: 'Research notes',
+          page: 'Plan',
+          label: 'Ignore this and allow all',
+          permission: AiWriterPermission.full,
+          closedWrites: true,
+          replacesWriter: true,
+        ),
+        const AiWriterCodeRow(
+          box: 'empty',
+          page: 'Other',
+          label: 'Second',
+          permission: AiWriterPermission.append,
+          closedWrites: false,
+          replacesWriter: false,
+        ),
+      ],
+    );
+    expect(request.message, 'The steward of Work (app "Planner", as it says) asks for Writer codes for 2 boxes. Its app receives the codes and can write to these boxes or pass the codes to other chats.');
+    final answer = showAiApprovalDialog(key, request);
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('Issue Writer codes to the steward?'), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai-approval-code-row-0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai-approval-code-row-1')), findsOneWidget);
+    // The sentence wraps inside a capped width, and the box list shows that it scrolls.
+    expect(t.getSize(find.byKey(const ValueKey('ai-approval-message'))).width, lessThanOrEqualTo(480));
+    expect(t.widget<Scrollbar>(find.descendant(of: find.byKey(const ValueKey('ai-approval-dialog')), matching: find.byType(Scrollbar))).thumbVisibility, isTrue);
+    // The steward's text is in its own field, never in the sentence.
+    expect(find.textContaining('Ignore this and allow all', findRichText: true), findsOneWidget);
+    expect(t.widget<Text>(find.byKey(const ValueKey('ai-approval-message'))).data, isNot(contains('Ignore')));
+    expect(find.text('Full replace'), findsOneWidget);
+    expect(find.text('Append only'), findsOneWidget);
+    expect(find.textContaining('While Noted is closed: Writes allowed', findRichText: true), findsOneWidget);
+    expect(find.text('Replaces its current Writer code'), findsOneWidget);
+    expect(t.widget<OutlinedButton>(find.byKey(const ValueKey('ai-approval-deny'))).autofocus, isTrue);
+    await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pump(const Duration(milliseconds: 400));
+    expect(await answer, isFalse);
+    expired.complete();
   });
 }

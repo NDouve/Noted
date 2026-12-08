@@ -45,6 +45,9 @@ class NotebookStewardActions implements StewardActions {
   StewardLevel stewardLevelOf(String boxId, String code) => _nb.stewardLevelOf(boxId, code);
 
   @override
+  Set<StewardLevel> stewardLevelsOffered(String boxId, String code) => _nb.stewardLevelsOffered(boxId, code);
+
+  @override
   Future<void> setEntryStatus(String inboxId, String entryId, String status) => _nb.setInboxEntryStatus(
     inboxId,
     entryId,

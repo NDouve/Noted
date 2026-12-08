@@ -37,7 +37,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
          responseTimeout: responseTimeout,
        ),
        super.fromStreamChannel(
-         implementation: Implementation(name: 'noted', version: '0.7.0'),
+         implementation: Implementation(name: 'noted', version: '0.8.0'),
          instructions:
              'Access to the user\'s Noted pages. Without a code you see only '
              'pages the user set to Open, and boxes only by their id. If the '
@@ -288,8 +288,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     _stewardTool(
       'steward_info',
       'What this steward is: its rules (markdown), whether it writes while Noted is closed, its inbox, and the boxes '
-          'it may write with their level ("write" or "organize"; every other box is "read"). A steward never deletes: '
-          'request_delete asks the user.',
+          'it may write with their level ("write" or "organize"; every other box is "read"), including the AI boxes it '
+          'made (type "ai"). A steward never deletes: request_delete asks the user.',
       {},
       [],
       read: true,
@@ -331,20 +331,21 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     }, ['page_id']),
     _stewardTool(
       'create_box',
-      'Creates a box on a page, owned by this steward at "organize": a note box from markdown (content), or a flow box from '
-          'flow ops (type "flow", ops), shown as a roadmap by default. One call can hold a whole roadmap: '
+      'Creates a box on a page, owned by this steward at "organize": a note box from markdown (content), a flow box from '
+          'flow ops (type "flow", ops), shown as a roadmap by default, or an empty AI box (type "ai"; it takes no content: '
+          'ask the user for its Writer code with request_writer_code). One call can hold a whole roadmap: '
           'supply ids, and later ops may name ids from earlier ones (phases are top-level items, steps their '
           'children). A lost answer may mean the box was made: check with read_page before creating it again.',
       {
         'page_id': _s('The page.'),
-        'type': _s('"note" (the default) or "flow".'),
+        'type': _s('"note" (the default), "flow" or "ai".'),
         'content': _s('Markdown, for a note box.'),
         'ops': _ops,
         'view': _s('A flow box\'s view: "roadmap" (the default), "timeline", "flow" or "org".'),
         'x': _s('Left edge, a number (optional).'),
         'y': _s('Top edge, a number (optional; default below the lowest box).'),
         'width': _s('Width, a number (optional).'),
-        'height': _s('Height, a number (optional; a flow box only).'),
+        'height': _s('Height, a number (optional; a flow or AI box only).'),
       },
       ['page_id'],
     ),
@@ -373,6 +374,39 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       'width': _s('Width, a number (optional).'),
       'height': _s('Height, a number (optional).'),
     }, ['page_id', 'box_id', 'x', 'y']),
+    _stewardTool(
+      'request_writer_code',
+      'Asks the user, in Noted, for Writer codes for AI boxes this steward made and may organize (steward_info lists '
+          'them). Give one box (page_id, box_id, label, permission, closed_writes) or up to 12 in "boxes": the user '
+          'sees one question for all of them. Needs Noted running. If the user allows it, the answer holds one entry '
+          'per box: its new code, or why that box was refused. A code is shown only in this answer: hand it to the '
+          'AI that should write the box, and never log or store it. A new code retires the box\'s earlier Writer '
+          'code. The user can revoke a code in Noted at any time.',
+      {
+        'page_id': _s('The page of the box (one box).'),
+        'box_id': _s('The AI box (one box).'),
+        'label': _s('What the code is for, shown to the user (one box).'),
+        'permission': Schema.string(
+          description: 'What the code may do (one box): "append", "edit" (also replaces the AI\'s own text) or "full" (also replaces the whole box).',
+          enumValues: ['append', 'edit', 'full'],
+        ),
+        'closed_writes': Schema.bool(description: 'Whether the code may write while Noted is closed (one box).'),
+        'boxes': Schema.list(
+          description: 'Several boxes in one question (at most 12), each with page_id, box_id, label, permission and closed_writes.',
+          items: Schema.object(
+            properties: {
+              'page_id': _s('The page of the box.'),
+              'box_id': _s('The AI box.'),
+              'label': _s('What the code is for.'),
+              'permission': Schema.string(description: '"append", "edit" or "full".', enumValues: ['append', 'edit', 'full']),
+              'closed_writes': Schema.bool(description: 'Whether the code may write while Noted is closed.'),
+            },
+            required: ['page_id', 'box_id', 'label', 'permission', 'closed_writes'],
+          ),
+        ),
+      },
+      [],
+    ),
   ];
 
   static final describeCodeTool = Tool(

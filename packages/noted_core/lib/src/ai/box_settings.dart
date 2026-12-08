@@ -367,8 +367,10 @@ Map<String, Object?> _base(Object? settings) {
 /// [settings] (absent or of a known version) with the steward level of
 /// [code] set to [level] in `steward.access`; a legacy auto-commit entry for
 /// [code] is dropped (its level is now stored). Read in a box [code] doesn't
-/// own removes the entry (read is the default). Throws a [StateError] for an
-/// unknown version.
+/// own removes the entry (read is the default); any other level is stored, so
+/// a level the user sets is always an entry (an owner's Organize too, which
+/// another machine then asks to confirm, 0244).
+/// Throws a [StateError] for an unknown version.
 Map<String, Object?> boxSettingsWithStewardLevel(Object? settings, String code, StewardLevel level) =>
     boxSettingsWith(settings, (s) {
       final owned = BoxSettings.read({...s, 'v': boxSettingsVersion})?.ownerCode == code;
@@ -902,7 +904,7 @@ void _mergeLevels(
       access[k] = jsonDecode(raw);
     } else if (owners.merged == k) {
       // The owner implies organize: anything lower is stored, and an organize
-      // only if a side stored it.
+      // only if a side stored an entry (0246).
       if (r != StewardLevel.organize || stored) access[k] = r.wire;
     } else if (r == StewardLevel.write && !stored) {
       auto.add(k);

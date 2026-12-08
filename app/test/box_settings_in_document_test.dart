@@ -614,11 +614,11 @@ void main() {
   test('a page that fails to load is not a "no objection" for an unmarked entry (3j)', () async {
     final (a, id, _, _) = await crashedAt('afterCommit', role: AiCodeRole.reader);
     final entry = a.service.store.codes().single;
-    expect(await a.nb.aiLegacyCodeRefusal(entry, id), isNull, reason: 'listed and holding');
+    expect(await a.nb.aiLegacyCodeRefusal(entry), isNull, reason: 'listed and holding');
     await a.nb.createPage(); // [id] is no longer the open page
     await a.nb.flush();
     File('${pages.path}/$id.canvas').writeAsStringSync('not a page');
-    expect(await a.nb.aiLegacyCodeRefusal(entry, id), AiLinkCode.busy);
+    expect(await a.nb.aiLegacyCodeRefusal(entry), AiLinkCode.busy);
   });
 
   test('a template saved from the page carries no codes', () async {

@@ -1,0 +1,318 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/ai/ai_link_authority.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted/src/steward_actions.dart';
+import 'package:noted_box_steward/noted_box_steward.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/gate_store.dart';
+import 'support/notebook_folder.dart';
+
+// Part C (run 2026-12-07-03): the box menu's steward levels on an AI box, and
+// the one core helper (stewardLevelFor) that caps a level on it.
+
+void main() {
+  late Directory root;
+  late Directory data;
+  late Notebook nb;
+  late AiAccessService service;
+  late String binderPath;
+  late String p1;
+  var booted = false;
+  final asked = <AiApprovalRequest>[];
+  Future<bool> Function(AiApprovalRequest r) decide = (_) async => true;
+
+  Future<void> boot() async {
+    root = await Directory.systemTemp.createTemp('noted_steward_ai_level');
+    data = await Directory('${root.path}/data').create();
+    service = AiAccessService(dataFolder: data);
+    nb = Notebook(
+      PageStore(await Directory('${data.path}/pages').create()),
+      buildModules(aiAccess: service),
+      saveDelay: Duration.zero,
+      storeFactory: GateStore.new,
+      bindersFile: File('${data.path}/binders.json'),
+      aiAccess: service,
+      recoveryDirectory: Directory('${root.path}/recovery'),
+    );
+    asked.clear();
+    decide = (_) async => true;
+    nb.aiApprover = (r) {
+      asked.add(r);
+      return decide(r);
+    };
+    await nb.load();
+    final folder = await Directory('${root.path}/Work').create();
+    binderPath = (await nb.addBinder(folder.path)).path;
+    await nb.setBinderAiAccess(binderPath, AiAccess.open);
+    p1 = await nb.createPage(binderPath: binderPath);
+    await nb.open(p1);
+    File('${data.path}/noted-running.lock').writeAsStringSync('');
+    booted = true;
+  }
+
+  tearDown(() async {
+    if (!booted) return;
+    booted = false;
+    await nb.flush();
+    nb.dispose();
+    service.dispose();
+    await deleteTestFolder(root);
+  });
+
+  Future<AiLinkResponse> tool(String code, String op, [Map<String, Object?> args = const {}]) =>
+      nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: op, args: args));
+
+  Future<String> connected() async {
+    await nb.insertSteward();
+    final box = nb.current!.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardBoxTypeId).id;
+    final code = await nb.connectSteward(box, 'Mine');
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    asked.clear();
+    return code;
+  }
+
+  Future<String> makeAi(String code) async => ((await tool(code, 'create_ai_box', {'page_id': p1})) as AiLinkStewardDone).result['box']! as String;
+
+  // An AI box on the open page with [settings] exactly as given.
+  String insertAi(String id, Map<String, Object?>? settings) {
+    final codec = nb.modules.codecs.codecFor(aiBoxTypeId)!;
+    final base = stewardNewAiData('00000000000000b2')..remove(boxSettingsKey);
+    nb.current!.insertBox(
+      BoxRecord.create(
+        id: id,
+        typeId: aiBoxTypeId,
+        dataVersion: 1,
+        bounds: const Bounds(40, 700, 300, 100),
+        data: RawJson.encode(codec.encode(codec.decode({...base, 'settings': ?settings}, 1))),
+        snapshotText: '',
+        rev: 'r',
+      ),
+    );
+    return id;
+  }
+
+  Map<String, Object?> settingsFor(String owner, {String? level, String? ownerCode}) => {
+    'v': boxSettingsVersion,
+    'owner': {'kind': 'steward', 'code': ownerCode ?? owner},
+    if (level != null)
+      'steward': {
+        'access': {owner: level},
+      },
+  };
+
+  BoxSettings settingsOf(String box) => BoxSettings.read(nb.current!.boxSettingsOf(box))!;
+
+  Future<AiLinkResponse> move(String code, String box) => tool(code, 'move_box', {'page_id': p1, 'box_id': box, 'x': 5, 'y': 6});
+
+  Future<AiLinkResponse> ask(String code, String box) => tool(code, 'request_writer_code', {
+    'page_id': p1,
+    'box_id': box,
+    'label': 'W',
+    'permission': 'append',
+    'closed_writes': false,
+  });
+
+  void expectCode(AiLinkResponse r, AiLinkCode want) {
+    expect(r, isA<AiLinkError>(), reason: '$r');
+    expect((r as AiLinkError).code, want, reason: r.message);
+  }
+
+  group('the menu', () {
+    // The steward level commands of the real module, for the open page.
+    Map<StewardLevel, Command> menu() {
+      final host = _Host(nb.current!);
+      final commands = StewardBoxModule(actions: NotebookStewardActions(() => nb)).commands(host);
+      return {for (final l in StewardLevel.values) l: commands.firstWhere((c) => c.id == StewardCommands.level(l))};
+    }
+
+    Map<StewardLevel, bool> enabledFor(String box) {
+      nb.current!.select(box);
+      return {for (final e in menu().entries) e.key: e.value.enabled};
+    }
+
+    test('an AI box the code made offers Read and Organize, not Write; Organize is checked', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code);
+      expect(enabledFor(box), {StewardLevel.read: true, StewardLevel.write: false, StewardLevel.organize: true});
+      expect(menu()[StewardLevel.organize]!.checked, isTrue);
+      expect(menu()[StewardLevel.read]!.checked, isFalse);
+      await menu()[StewardLevel.read]!.run();
+      expect(menu()[StewardLevel.read]!.checked, isTrue);
+      await menu()[StewardLevel.write]!.run();
+      expect(menu()[StewardLevel.read]!.checked, isTrue, reason: 'a disabled Write does nothing');
+    });
+
+    test('an AI box the user made, or another code made: no steward menu', () async {
+      await boot();
+      final code = await connected();
+      final mine = insertAi('userAi', null);
+      final theirs = insertAi('theirsAi', settingsFor('00000000000000b2'));
+      expect(enabledFor(mine), {for (final l in StewardLevel.values) l: false});
+      expect(enabledFor(theirs), {for (final l in StewardLevel.values) l: false});
+      expect(code, isNotEmpty);
+    });
+
+    test('a note box still offers all three levels', () async {
+      await boot();
+      await connected();
+      final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(note);
+      expect(enabledFor(note.id), {for (final l in StewardLevel.values) l: true});
+    });
+
+    test('no level is checked on a box that offers none: an image-like box and a user\'s AI box', () async {
+      await boot();
+      await connected();
+      final mine = insertAi('userAi', null);
+      nb.current!.select(mine);
+      for (final l in StewardLevel.values) {
+        expect(menu()[l]!.checked, isFalse, reason: l.label);
+      }
+      final other = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(other);
+      nb.current!.select(other.id);
+      expect(menu()[StewardLevel.read]!.checked, isTrue, reason: 'a note box shows its level (read by default)');
+    });
+  });
+
+  group('setStewardLevel on an AI box', () {
+    test('Write is refused, and so is a code that does not own the box; nothing changes', () async {
+      await boot();
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final box = await makeAi(code);
+      final theirs = insertAi('theirsAi', settingsFor('00000000000000b2'));
+      final mine = insertAi('userAi', null);
+      await expectLater(nb.setStewardLevel(box, id, StewardLevel.write), throwsA(isA<NotebookException>()));
+      await expectLater(nb.setStewardLevel(theirs, id, StewardLevel.read), throwsA(isA<NotebookException>()));
+      await expectLater(nb.setStewardLevel(mine, id, StewardLevel.organize), throwsA(isA<NotebookException>()));
+      expect(settingsOf(box).stewardAccess, isEmpty);
+      expect(settingsOf(theirs).stewardAccess, isEmpty);
+    });
+
+    test('Read stores read and takes moving and code requests back; Organize stores organize, confirmed here, and gives them back', () async {
+      await boot();
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final box = await makeAi(code);
+      await nb.setStewardLevel(box, id, StewardLevel.read);
+      expect(settingsOf(box).stewardAccess, {id: StewardLevel.read});
+      expect(nb.stewardLevelOf(box, id), StewardLevel.read);
+      expectCode(await move(code, box), AiLinkCode.notPermitted);
+      expectCode(await ask(code, box), AiLinkCode.notPermitted);
+      expect(asked, isEmpty);
+
+      await nb.setStewardLevel(box, id, StewardLevel.organize);
+      expect(settingsOf(box).stewardAccess, {id: StewardLevel.organize}, reason: 'a level the user sets is stored (0244)');
+      expect(nb.stewardLevelOf(box, id), StewardLevel.organize);
+      expect((await move(code, box)).ok, isTrue);
+      final r = await ask(code, box);
+      expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+      expect(asked, hasLength(1), reason: 'only the Writer question: Organize was confirmed here when set');
+      expect(asked.single.autoCommitName, isNull);
+    });
+
+    test('another machine that confirmed Read asks before move_box and request_writer_code; Deny refuses, Allow proceeds (B8)', () async {
+      await boot();
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final box = await makeAi(code);
+      await nb.setStewardLevel(box, id, StewardLevel.read);
+      await nb.setStewardLevel(box, id, StewardLevel.organize);
+      // This machine as machine B: it confirmed Read, and the merged file stores organize.
+      service.store.confirmStewardLevel(id, page: p1, box: box, level: StewardLevel.read);
+      asked.clear();
+
+      decide = (_) async => false;
+      expectCode(await move(code, box), AiLinkCode.notApproved);
+      expect(asked.single.autoCommitName, isNotNull, reason: 'move_box asked to confirm the level');
+      asked.clear();
+      expectCode(await ask(code, box), AiLinkCode.notPermitted);
+      expect(asked.single.autoCommitName, isNotNull, reason: 'request_writer_code asked to confirm the level, before any issue question');
+      expect(asked.single.writerCodes, isNull);
+      expect(settingsOf(box).access?.codes ?? const [], isEmpty, reason: 'nothing was issued');
+      asked.clear();
+
+      decide = (_) async => true;
+      expect((await move(code, box)).ok, isTrue);
+      expect(asked.single.autoCommitName, isNotNull);
+      service.store.confirmStewardLevel(id, page: p1, box: box, level: StewardLevel.read);
+      asked.clear();
+      final r = await ask(code, box);
+      expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+      expect(asked, hasLength(2));
+      expect(asked.first.autoCommitName, isNotNull);
+      expect(asked.last.writerCodes, isNotNull, reason: 'then the issue question');
+      asked.clear();
+      expect((await move(code, box)).ok, isTrue);
+      expect(asked, isEmpty, reason: 'confirmed now');
+    });
+  });
+
+  group('caps from a file', () {
+    test('a stored write on an owned AI box is Read: no B8 prompt, move_box not_permitted, edit_box not_writable', () async {
+      await boot();
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final box = insertAi('mineAi', settingsFor(id, level: 'write'));
+      expect(nb.stewardLevelOf(box, id), StewardLevel.read);
+      expect(nb.stewardLevelsOffered(box, id), {StewardLevel.read, StewardLevel.organize});
+      expect(await nb.aiUnconfirmedAutoCommits(id), isEmpty, reason: 'nothing for B8 to confirm');
+      expectCode(await move(code, box), AiLinkCode.notPermitted);
+      expectCode(await ask(code, box), AiLinkCode.notPermitted);
+      expectCode(
+        await tool(code, 'edit_box', {'page_id': p1, 'box_id': box, 'content': 'x', 'mode': 'append'}),
+        AiLinkCode.notWritable,
+      );
+      expect(asked, isEmpty);
+    });
+
+    test('a stored organize on an AI box the code does not own is Read: not eligible, no B8 prompt, even when confirmed here', () async {
+      await boot();
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final box = insertAi('theirsAi', settingsFor(id, level: 'organize', ownerCode: '00000000000000b2'));
+      await nb.flush();
+      service.store.confirmStewardLevel(id, page: p1, box: box, level: StewardLevel.organize);
+      expect(nb.stewardLevelOf(box, id), StewardLevel.read);
+      expect(await nb.aiUnconfirmedAutoCommits(id), isEmpty);
+      expectCode(await ask(code, box), AiLinkCode.notPermitted);
+      expectCode(await move(code, box), AiLinkCode.notPermitted);
+      expect(asked, isEmpty);
+    });
+
+    test('an unconfirmed stored organize on a note box still asks (B8 is unchanged for other types)', () async {
+      await boot();
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(note);
+      await nb.flush();
+      await nb.setStewardLevel(note.id, id, StewardLevel.organize);
+      service.store.confirmStewardLevel(id, page: p1, box: note.id, level: StewardLevel.read);
+      expect(await nb.aiUnconfirmedAutoCommits(id), hasLength(1));
+    });
+  });
+}
+
+// The canvas of the open page, as a module's commands see it.
+class _Host implements CommandHost {
+  _Host(this.controller);
+
+  @override
+  final CanvasController controller;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}

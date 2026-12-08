@@ -78,6 +78,9 @@ void main() {
     await call('edit_box', {'page_id': pageA, 'box_id': box, 'content': 'two', 'mode': 'append'});
     await call('edit_box', {'page_id': pageA, 'box_id': box, 'content': 'three', 'mode': 'replace'});
     await call('move_box', {'page_id': pageA, 'box_id': box, 'x': 120.0, 'y': 80.0});
+    final ai = (await call('create_ai_box', {'page_id': pageA, 'width': 400}))['box']! as String;
+    made['ai'] = ai;
+    await call('move_box', {'page_id': pageA, 'box_id': ai, 'x': 60.0, 'y': 400.0, 'width': 380.0});
     final entry = (await call('add_inbox_entry', {'text': 'Found it', 'type': 'finding'}))['entry']! as String;
     made['entry'] = entry;
     await call('update_inbox_entry', {'entry_id': entry, 'status': 'filed', 'page_id': pageA});
@@ -157,6 +160,7 @@ void main() {
     expect(text, contains('Fresh'));
     expect(text, contains('B renamed'));
     expect(text, contains('three'));
+    expect(text, contains('noted.ai'), reason: 'the steward-made AI box is in every world');
     expect(text, contains('delete_request'));
   }, timeout: const Timeout(Duration(minutes: 5)));
 
@@ -177,6 +181,122 @@ void main() {
       final list = await nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: 'list_binder', args: const {}));
       expect(list, isA<AiLinkStewardDone>(), reason: '$list');
       expect((list as AiLinkStewardDone).result['granted'], isTrue);
+    } finally {
+      await nb.flush();
+      nb.dispose();
+      service.dispose();
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  // A steward-made AI box (run 2026-12-07-02), made by the app or the closed
+  // writer, is the same record once the app has opened and saved the page: the
+  // editor's normalisation changes nothing, so no new rev.
+  for (final closed in [false, true]) {
+    test('a steward-made AI box (${closed ? 'closed writer' : 'app'}), opened in the editor, saved and reloaded, is unchanged', () async {
+      restore();
+      late String box;
+      if (closed) {
+        final out = await NotedToolbox(data, session: 's', app: 'Test App', greetingTimeout: const Duration(milliseconds: 500))
+            .steward('create_ai_box', code: code, args: {'page_id': pageA});
+        expect(out.isError, isFalse, reason: out.text);
+        box = (jsonDecode(out.text) as Map)['box']! as String;
+      } else {
+        final service = AiAccessService(dataFolder: data);
+        final nb = _notebook(data, service);
+        nb.aiApprover = (r) async => true;
+        await nb.load();
+        await nb.open(pageS);
+        final r = await nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: 'create_ai_box', args: {'page_id': pageA}));
+        expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+        box = (r as AiLinkStewardDone).result['box']! as String;
+        await nb.flush();
+        nb.dispose();
+        service.dispose();
+      }
+      final file = File('$binderPath/$pageA.canvas');
+      final before = file.readAsBytesSync();
+      final rev = (readPage(file.readAsStringSync()).node(box)! as BoxRecord).rev;
+      final service = AiAccessService(dataFolder: data);
+      final nb = _notebook(data, service);
+      await nb.load();
+      try {
+        await nb.open(pageA);
+        // A change elsewhere on the page makes the app save the whole page.
+        nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(10, 700, 100, 40)).withId('probe'));
+        await nb.flush();
+        final after = readPage(file.readAsStringSync());
+        expect((after.node(box)! as BoxRecord).rev, rev, reason: 'saving the page did not rev the AI box');
+        expect((after.node(box)! as BoxRecord).toRaw().text, (readPage(String.fromCharCodes(before)).node(box)! as BoxRecord).toRaw().text);
+        await nb.open(pageB);
+        await nb.open(pageA);
+        expect((nb.current!.page.node(box)! as BoxRecord).rev, rev);
+      } finally {
+        await nb.flush();
+        nb.dispose();
+        service.dispose();
+      }
+    });
+  }
+
+  // Part B's settings commit survives a save and a reload, and merges with
+  // another machine's concurrent change to the same box's access: the more
+  // restrictive Writer permission wins, and the retirements are kept.
+  test('a steward-issued Writer code: saved, reloaded, and merged with another machine\'s change to access', () async {
+    restore();
+    final service = AiAccessService(dataFolder: data);
+    final nb = _notebook(data, service);
+    nb.aiApprover = (r) async => true;
+    await nb.load();
+    try {
+      await nb.open(pageS);
+      Future<AiLinkResponse> tool(String op, Map<String, Object?> args) =>
+          nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: op, args: args));
+      final created = await tool('create_ai_box', {'page_id': pageS});
+      final box = (created as AiLinkStewardDone).result['box']! as String;
+      final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
+      await service.setWriterPermission(box, AiWriterPermission.full);
+      await nb.flush();
+      Object? settingsOnDisk() {
+        final b = readPage(File('$binderPath/$pageS.canvas').readAsStringSync()).node(box)! as BoxRecord;
+        return settingsOfData((b.data!.decode()! as Map).cast<String, Object?>());
+      }
+
+      final base = settingsOnDisk();
+      final r = await tool('request_writer_code', {
+        'page_id': pageS,
+        'box_id': box,
+        'label': 'Chat',
+        'permission': 'edit',
+        'closed_writes': true,
+      });
+      expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+      await nb.flush();
+      final mine = settingsOnDisk();
+      final theirs = boxSettingsSetAccess(base, 'writerPermission', 'append');
+      final merged = mergeBoxSettings(base, mine, theirs);
+      expect(merged.ok, isTrue);
+      final access = BoxSettings.read(merged.value)!.access!;
+      expect(access.writerPermission, AiWriterPermission.append, reason: 'the more restrictive value wins');
+      expect(access.revoked, contains(parseAiToken(earlier)!.id), reason: 'the retirement is kept');
+      expect(access.codes, hasLength(2), reason: 'the new code is kept');
+      expect(BoxSettings.read(merged.value)!.ownerCode, parseAiToken(code)!.id);
+      // The other way round, the same.
+      final other = mergeBoxSettings(base, theirs, mine);
+      expect(BoxSettings.read(other.value)!.access!.writerPermission, AiWriterPermission.append);
+      expect(BoxSettings.read(other.value)!.access!.revoked, contains(parseAiToken(earlier)!.id));
+      // A fresh notebook reads the committed settings as the app wrote them.
+      final service2 = AiAccessService(dataFolder: data);
+      final fresh = _notebook(data, service2);
+      await fresh.load();
+      try {
+        await fresh.open(pageS);
+        final live = fresh.current!.page.node(box)! as BoxRecord;
+        expect(settingsOfData((live.data!.decode()! as Map).cast<String, Object?>()), mine);
+      } finally {
+        await fresh.flush();
+        fresh.dispose();
+        service2.dispose();
+      }
     } finally {
       await nb.flush();
       nb.dispose();
@@ -241,6 +361,7 @@ Future<Map<String, Object?>> _world(Directory data, Map<String, Object?> made) a
     final ids = {
       made['page']! as String: 'NEWPAGE',
       made['box']! as String: 'NEWBOX',
+      made['ai']! as String: 'NEWAI',
       made['entry']! as String: 'NEWENTRY',
       made['delete']! as String: 'NEWDELETE',
     };

@@ -632,4 +632,237 @@ void main() {
     final out = await call('add_inbox_entry', {'text': 'remove', 'type': 'delete_request'});
     expect(out.isError, isTrue);
   });
+
+  group('AI boxes (run 2026-12-07-02)', () {
+    const aiArgs = {'page_id': Ids.binderPriv, 'type': 'ai'};
+
+    // Every file under [dir] with its bytes.
+    Map<String, List<int>> snapshot(Directory dir) => {
+      for (final e in dir.listSync(recursive: true).whereType<File>()) e.path: e.readAsBytesSync(),
+    };
+
+    BoxRecord aiBoxOf(String page, String id) => readPage(File(pagePath(page)).readAsStringSync()).node(id)! as BoxRecord;
+
+    test('create_box type ai writes an empty AI box the code owns, other bytes as they were', () async {
+      install();
+      approve();
+      final before = File(pagePath(Ids.binderPriv)).readAsStringSync();
+      final out = await call('create_box', aiArgs);
+      expect(out.isError, isFalse, reason: out.text);
+      final boxId = json(out)['box']! as String;
+      final after = File(pagePath(Ids.binderPriv)).readAsStringSync();
+      expect(after, contains((readPage(before).node('n11')! as BoxRecord).toRaw().text), reason: 'the other box is byte for byte as it was');
+      final box = aiBoxOf(Ids.binderPriv, boxId);
+      expect(box.typeId, aiBoxTypeId);
+      expect(box.dataVersion, 1);
+      expect(box.snapshotText, '');
+      expect(box.bounds.width, 360);
+      expect(box.bounds.height, 160);
+      final stored = (box.data!.decode()! as Map).cast<String, Object?>();
+      expect(stored, stewardNewAiData(_id), reason: 'one empty paragraph, the code as owner, no legacy owner, no steward.text');
+      expect(readLog(data).map((e) => e.op), contains('steward_create_ai_box'));
+    });
+
+    test('it takes x, y, width and height', () async {
+      install();
+      approve();
+      final out = await call('create_box', {...aiArgs, 'x': 10, 'y': 20, 'width': 500, 'height': 200});
+      final box = aiBoxOf(Ids.binderPriv, json(out)['box']! as String);
+      expect((box.bounds.x, box.bounds.y, box.bounds.width, box.bounds.height), (10, 20, 500, 200));
+    });
+
+    test('content, ops and view are refused: an AI box starts empty', () async {
+      install();
+      approve();
+      final before = File(pagePath(Ids.binderPriv)).readAsStringSync();
+      for (final extra in <Map<String, Object?>>[
+        {'content': 'x'},
+        {'ops': <Object?>[]},
+        {'view': 'roadmap'},
+      ]) {
+        final out = await call('create_box', {...aiArgs, ...extra});
+        expect(out.isError, isTrue);
+        expect(out.text, stewardAiStartsEmptyText, reason: '$extra');
+      }
+      expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before);
+    });
+
+    test('a type the page disallows is not_writable, the file untouched', () async {
+      install();
+      approve();
+      final p = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+      File(pagePath(Ids.binderPriv)).writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType(aiBoxTypeId, false))));
+      final before = File(pagePath(Ids.binderPriv)).readAsBytesSync();
+      final out = await call('create_box', aiArgs);
+      expect(out.isError, isTrue);
+      expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.notWritable)).text);
+      expect(File(pagePath(Ids.binderPriv)).readAsBytesSync(), before);
+    });
+
+    test('a page of a locked binder is no_box, and it stays as it was', () async {
+      install();
+      approve();
+      final locked = File('${root.path}/Vault/${Ids.locked}.canvas');
+      final before = locked.readAsBytesSync();
+      final out = await call('create_box', {...aiArgs, 'page_id': Ids.locked});
+      expect(out.isError, isTrue);
+      expect(out.text, stewardNotReachableText);
+      expect(locked.readAsBytesSync(), before);
+    });
+
+    test('a conflicted steward box is refused', () async {
+      install();
+      approve();
+      final steward = readPage(File(pagePath(Ids.binderPage)).readAsStringSync());
+      final b = steward.node('stw')! as BoxRecord;
+      File(pagePath(Ids.binderPage)).writeAsStringSync(
+        writePage(steward.replaceNode(b.withConflict(BoxConflict.other(node: b.toRaw(), at: 2, device: 'PC-B')))),
+      );
+      final before = File(pagePath(Ids.binderPriv)).readAsBytesSync();
+      final out = await call('create_box', aiArgs);
+      expect(out.isError, isTrue, reason: out.text);
+      expect(File(pagePath(Ids.binderPriv)).readAsBytesSync(), before);
+    });
+
+    test('edit_box on a steward-made AI box is not_writable on the wire, the file untouched', () async {
+      install();
+      approve();
+      final boxId = json(await call('create_box', aiArgs))['box']! as String;
+      final before = File(pagePath(Ids.binderPriv)).readAsBytesSync();
+      for (final mode in ['append', 'replace']) {
+        final out = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'content': 'x', 'mode': mode});
+        expect(out.isError, isTrue);
+        expect(out.text, linkErrorOutput(AiLinkError(AiLinkCode.notWritable)).text, reason: mode);
+      }
+      expect(File(pagePath(Ids.binderPriv)).readAsBytesSync(), before);
+    });
+
+    test('the owner may move and resize its AI box (Organize), and steward_info lists it with type "ai"', () async {
+      install();
+      approve();
+      final boxId = json(await call('create_box', aiArgs))['box']! as String;
+      final moved = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': boxId, 'x': 5, 'y': 6, 'width': 300});
+      expect(moved.isError, isFalse, reason: moved.text);
+      expect(aiBoxOf(Ids.binderPriv, boxId).bounds.x, 5);
+      final info = json(await call('steward_info'));
+      final listed = [
+        for (final b in info['boxes']! as List)
+          if ((b as Map)['box'] == boxId) b,
+      ];
+      expect(listed, [
+        {'page': Ids.binderPriv, 'box': boxId, 'type': 'ai', 'level': 'organize', 'owned': true},
+      ]);
+    });
+
+    test('steward_info does not list an AI box on a page that disallows the type', () async {
+      install();
+      approve();
+      final boxId = json(await call('create_box', aiArgs))['box']! as String;
+      Future<List<Object?>> ids() async => [for (final b in json(await call('steward_info'))['boxes']! as List) (b as Map)['box']];
+      expect(await ids(), contains(boxId));
+      final file = File(pagePath(Ids.binderPriv));
+      final p = readPage(file.readAsStringSync());
+      file.writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType(aiBoxTypeId, false))));
+      expect(await ids(), isNot(contains(boxId)), reason: 'the page header disallows it');
+    });
+
+    test('steward_info does not list an AI box another code owns', () async {
+      install();
+      approve();
+      final other = aiBoxData('theirs');
+      final stored = {...other, 'settings': stewardNewAiData(_other)['settings']};
+      final file = File(pagePath(Ids.binderPriv));
+      file.writeAsStringSync(writePage(readPage(file.readAsStringSync()).insertNode(box('theirs', aiBoxTypeId, stored, const Bounds(40, 800, 300, 100)))));
+      final info = json(await call('steward_info'));
+      expect([for (final b in info['boxes']! as List) (b as Map)['box']], isNot(contains('theirs')));
+    });
+
+    // Part C (run 2026-12-07-03): Read, a stored write and a box another code
+    // owns, on the closed path.
+    group('steward level on an AI box (part C)', () {
+      // An AI box on the binder's Open page with [settings] as stored.
+      void put(String id, Map<String, Object?> settings) {
+        final file = File(pagePath(Ids.binderPriv));
+        final data = {...stewardNewAiData(_id), boxSettingsKey: settings};
+        file.writeAsStringSync(writePage(readPage(file.readAsStringSync()).insertNode(box(id, aiBoxTypeId, data, const Bounds(40, 800, 300, 100)))));
+      }
+
+      Map<String, Object?> owned(Map<String, Object?> access) => {
+        'v': boxSettingsVersion,
+        'owner': {'kind': 'steward', 'code': _id},
+        'steward': {'access': access},
+      };
+
+      Future<List<Object?>> listed() async => [for (final b in json(await call('steward_info'))['boxes']! as List) (b as Map)['box']];
+
+      test('a stored read on an owned box: move_box is not_permitted and it is not listed', () async {
+        install();
+        approve();
+        put('mineAi', owned({_id: 'read'}));
+        final out = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'x': 5, 'y': 6});
+        expect(out.isError, isTrue);
+        expect(out.text, contains('needs Organize'));
+        expect(await listed(), isNot(contains('mineAi')));
+      });
+
+      test('a stored write on an owned box reads as Read: not listed, move_box not_permitted, edit_box not_writable', () async {
+        install();
+        approve(levels: [(Ids.binderPriv, 'mineAi', 'write')]);
+        put('mineAi', owned({_id: 'write'}));
+        expect(await listed(), isNot(contains('mineAi')));
+        final move = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'x': 5, 'y': 6});
+        expect(move.text, contains('needs Organize; this box gives this steward Read'));
+        final edit = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'content': 'x', 'mode': 'append'});
+        expect(edit.text, linkErrorOutput(AiLinkError(AiLinkCode.notWritable)).text);
+      });
+
+      test('a stored organize on an AI box another code owns reads as Read, even when confirmed here', () async {
+        install();
+        approve(levels: [(Ids.binderPriv, 'theirs', 'organize')]);
+        put('theirs', {
+          'v': boxSettingsVersion,
+          'owner': {'kind': 'steward', 'code': _other},
+          'steward': {
+            'access': {_id: 'organize'},
+          },
+        });
+        final out = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'theirs', 'x': 5, 'y': 6});
+        expect(out.isError, isTrue);
+        expect(out.text, contains('needs Organize; this box gives this steward Read'));
+        expect(await listed(), isNot(contains('theirs')));
+      });
+
+      test('an owned box with the access entry gone is Organize again and moves', () async {
+        install();
+        approve();
+        put('mineAi', owned({}));
+        final out = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': 'mineAi', 'x': 5, 'y': 6});
+        expect(out.isError, isFalse, reason: out.text);
+        expect(await listed(), contains('mineAi'));
+      });
+    });
+
+    test('request_writer_code with Noted closed: "needs Noted running", nothing read, logged or written', () async {
+      install();
+      approve();
+      final boxId = json(await call('create_box', aiArgs))['box']! as String;
+      final logBefore = readLog(data).length;
+      final before = snapshot(root);
+      final out = await call('request_writer_code', {
+        'page_id': Ids.binderPriv,
+        'box_id': boxId,
+        'label': 'Writer',
+        'permission': 'append',
+        'closed_writes': false,
+      });
+      expect(out.isError, isTrue);
+      expect(out.text, stewardCodesNeedRunningText);
+      expect(readLog(data).length, logBefore, reason: 'no log line');
+      final after = snapshot(root);
+      expect(after.keys.toSet(), before.keys.toSet());
+      for (final k in before.keys) {
+        expect(after[k], before[k], reason: k);
+      }
+    });
+  });
 }

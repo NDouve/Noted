@@ -97,11 +97,18 @@ String? stewardLevelRefusal(StewardLevel needed, StewardLevel stored, StewardLev
 /// made counts as confirmed at Organize while no level was stored for it (the
 /// owner implies Organize); once one is stored (the user set it, here or on
 /// another computer) and any other box, it is [confirmedHere].
-({StewardLevel stored, StewardLevel confirmed}) stewardLevelsFor(Object? settings, String code, StewardLevel confirmedHere) {
+({StewardLevel stored, StewardLevel confirmed}) stewardLevelsFor(
+  Object? settings,
+  String code,
+  StewardLevel confirmedHere, {
+  String? typeId,
+}) {
   final s = BoxSettings.read(settings);
   if (s == null) return (stored: StewardLevel.read, confirmed: confirmedHere);
   final implied = s.ownerCode == code && !s.stewardAccess.containsKey(code);
-  return (stored: s.stewardLevel(code), confirmed: implied ? StewardLevel.organize : confirmedHere);
+  // [typeId] given: the type's cap applies ([stewardLevelFor]).
+  final stored = typeId == null ? s.stewardLevel(code) : stewardLevelFor(typeId, settings, code);
+  return (stored: stored, confirmed: implied ? StewardLevel.organize : confirmedHere);
 }
 
 /// Why the steward of [code] may not apply [ops] to the flow box [data], or

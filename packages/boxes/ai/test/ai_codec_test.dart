@@ -29,6 +29,17 @@ List<Map<String, Object?>> blocksOf(AiBoxData d) =>
         .cast<Map<String, Object?>>();
 
 void main() {
+  // The core can't import this package, so it writes a new steward AI box's
+  // document itself ([stewardNewAiData]); this keeps the two the same.
+  test('a steward-made AI box has the document AiCodec().create() makes', () {
+    final made = stewardNewAiData('00000000000000a1');
+    expect(made['document'], const AiCodec().create().json['document']);
+    final data = const AiCodec().decode(made, 1);
+    expect(data.owner, isNull, reason: 'the owner is in the settings, not the legacy key');
+    expect(const AiCodec().encode(data), made);
+    expect(const AiCodec().snapshotText(data), '');
+  });
+
   const codec = AiCodec();
   const owner = '0123456789abcdef';
 

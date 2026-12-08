@@ -524,6 +524,11 @@ const List<String> aiLinkStewardOps = [
   // doesn't know flow writes refuses them instead of making a note box.
   'create_flow_box',
   'edit_flow_box',
+  // An AI box's create is its own op for the same reason. Writer codes for AI
+  // boxes are asked for with request_writer_code, which only the running app
+  // can answer: the user allows it in Noted, and the app issues the codes.
+  'create_ai_box',
+  'request_writer_code',
 ];
 
 /// What the app answers (`bad_request`) to a steward op it doesn't know: an

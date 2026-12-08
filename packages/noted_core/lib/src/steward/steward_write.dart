@@ -4,6 +4,7 @@
 
 import 'dart:convert';
 
+import '../ai/ai_box.dart' show aiBoxTypeId;
 import '../ai/ai_code_format.dart' show aiKeyHash;
 import '../ai/box_settings.dart';
 import '../format/flow/flow_data.dart';
@@ -59,6 +60,20 @@ const Map<String, Set<int>> stewardWritableTypes = {
 
 /// Whether a steward may write a box of [typeId] at [dataVersion].
 bool isStewardWritable(String typeId, int dataVersion) => stewardWritableTypes[typeId]?.contains(dataVersion) ?? false;
+
+/// The level the steward of [code] has in the box of [typeId] whose settings
+/// are [settings] ([BoxSettings.stewardLevel]; read for none or an unknown
+/// version). On an AI box (part C) Write means nothing, so a stored `write`
+/// counts as Read, and a code that doesn't own the box is capped at Read
+/// whatever is stored (a crafted file, a future build).
+StewardLevel stewardLevelFor(String typeId, Object? settings, String code) {
+  final s = BoxSettings.read(settings);
+  if (s == null) return StewardLevel.read;
+  final level = s.stewardLevel(code);
+  if (typeId != aiBoxTypeId) return level;
+  if (s.ownerCode != code) return StewardLevel.read;
+  return level == StewardLevel.write ? StewardLevel.read : level;
+}
 
 /// Why the steward of [code] may not make [write] to the box of [typeId]
 /// whose data is [json], or null if it may: the note rule
@@ -199,6 +214,49 @@ Map<String, Object?> stewardNewNoteData(String content, {required String code}) 
   return applyStewardNoteWrite(base, StewardWrite(content: content, mode: StewardWriteMode.replace, code: code));
 }
 
+/// The data of an AI box the steward of [code] creates: one empty paragraph
+/// (the same document as `AiCodec().create()`, which the AI box package's
+/// tests assert; the core can't import the module) and settings that name the
+/// code as owner, so the steward has Organize in it (0244, 0246) and nothing
+/// more: no legacy `owner` key (0108) and no `steward.text`, because a steward
+/// never writes an AI box's content.
+Map<String, Object?> stewardNewAiData(String code) => {
+  'document': {
+    'type': 'page',
+    'children': [
+      {
+        'type': 'paragraph',
+        'data': {'delta': <Object?>[]},
+      },
+    ],
+  },
+  boxSettingsKey: {
+    'v': boxSettingsVersion,
+    'owner': {'kind': 'steward', 'code': code},
+  },
+};
+
+/// What a create_box of type "ai" with content, ops or a view is refused with.
+const String stewardAiStartsEmptyText = 'An AI box starts empty.';
+
+/// The most boxes one request_writer_code may ask codes for.
+const int stewardWriterCodesMax = 12;
+
+/// What a request_writer_code is refused with for a box the code may not
+/// organize.
+const String stewardCodesNotOrganizeText = 'A steward can ask for codes only for AI boxes it may organize.';
+
+/// What a request_writer_code is answered with when the user denies it or
+/// doesn't answer in time (`not_approved`).
+const String stewardCodesRefusedText = 'The user refused.';
+
+/// What a request_writer_code for a box that changed while the user was asked
+/// (or between the question and the save) is refused with.
+const String stewardCodesChangedText = 'The box changed while you were asked; ask again.';
+
+/// The data version a steward-made AI box is written at: the AI codec's.
+const int stewardNewAiDataVersion = 1;
+
 /// What a refusal gives for a write the box's level allows but that was
 /// loosened on another computer and not confirmed here (B8): the running app
 /// asks; a closed write answers `pending_approval`.
@@ -232,11 +290,11 @@ String? stewardEditRefusal(
 
 /// Why the steward of [code] may not move or resize the box whose settings
 /// are [settings] (it needs Organize), or null.
-String? stewardMoveRefusal(Object? settings, String code, {required StewardLevel confirmedHere}) {
+String? stewardMoveRefusal(Object? settings, String code, {required StewardLevel confirmedHere, String? typeId}) {
   if (settings != null && !isKnownBoxSettings(settings)) {
     return 'This box was set up by a newer version of Noted, so it can only be read.';
   }
-  final levels = stewardLevelsFor(settings, code, confirmedHere);
+  final levels = stewardLevelsFor(settings, code, confirmedHere, typeId: typeId);
   return stewardLevelRefusal(StewardLevel.organize, levels.stored, levels.confirmed, 'Moving this box');
 }
 

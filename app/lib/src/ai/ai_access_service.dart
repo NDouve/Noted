@@ -31,6 +31,11 @@ class AiAccessException implements Exception {
   String toString() => message;
 }
 
+/// What a change to an AI box's codes or settings answers while the app is
+/// issuing a Writer code for that box at a steward's request: nothing is
+/// changed, and the change can be made again once the issue is over.
+const String aiBoxIssuingText = 'Noted is issuing a Writer code for this box. Try again in a moment.';
+
 /// What the service needs from the notebook to keep an AI box's codes and
 /// Writer settings in the box's own record (0239): the box on the open page,
 /// where the connections panel works.
@@ -47,6 +52,10 @@ abstract interface class AiBoxSettingsHost {
   /// and waits for the page to be saved. True only when it was saved. Throws
   /// what [change] throws.
   Future<bool> aiCommitBoxSettings(String boxId, Object? Function(Object? current) change);
+
+  /// Whether the app is issuing a Writer code for a box with this id at a
+  /// steward's request (on any page): every change to it answers busy meanwhile.
+  bool aiBoxIssuing(String boxId);
 }
 
 /// The app's end of the per-box codes, and of the codes on pages and binders
@@ -202,6 +211,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
 
   /// Sets or clears when the code [codeId] expires.
   Future<void> setExpires(String codeId, DateTime? expires) async {
+    _guardIssuing(_storeBoxOf(codeId));
     try {
       store.update((d) {
         final c = d.code(codeId);
@@ -545,6 +555,21 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     ];
   }
 
+  // Throws when a Writer code is being issued for box [boxId] (null: no box).
+  void _guardIssuing(String? boxId) {
+    if (boxId != null && (boxSettingsHost?.aiBoxIssuing(boxId) ?? false)) throw const AiAccessException(aiBoxIssuingText);
+  }
+
+  // The box the local store's code [codeId] is for, or null.
+  String? _storeBoxOf(String codeId) {
+    try {
+      final c = store.read().code(codeId);
+      return c != null && c.target.kind == AiCodeTargetKind.box ? c.target.id : null;
+    } on Object {
+      return null;
+    }
+  }
+
   // A settings object this build can't change.
   static const AiAccessException _newerSettings = AiAccessException(
     'This box was set up by a newer version of Noted, so its connections can\'t be changed here.',
@@ -566,6 +591,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     required String label,
     DateTime? expires,
   }) async {
+    _guardIssuing(boxId);
     final host = boxSettingsHost;
     final open = _open(boxId);
     if (host == null || open == null) {
@@ -620,7 +646,8 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       try {
         store.revoke(id);
       } on Object {
-        // Its tombstone in the box refuses it already.
+        // Its tombstone in the box (set in the same commit) refuses it where the
+        // box is read, listed there or not; the store row is only brought in line.
       }
     }
     changed();
@@ -634,6 +661,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   Future<void> revoke(String codeId) async {
     final host = boxSettingsHost;
     final boxId = host?.aiOpenBoxWithCode(codeId);
+    _guardIssuing(boxId ?? _storeBoxOf(codeId));
     if (host != null && boxId != null) {
       final bool saved;
       try {
@@ -664,6 +692,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   // from another computer asks again). False: the box isn't open here, so the
   // older store is used.
   Future<bool> _setInDocument(String boxId, String key, Object? value, AiGrantedUnder Function(AiGrantedUnder g, AiAccessSettings now) consent) async {
+    _guardIssuing(boxId);
     final host = boxSettingsHost;
     final open = _open(boxId);
     if (host == null || open == null) return false;
