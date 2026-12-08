@@ -402,6 +402,17 @@ void main() {
       expect(find.text('Set a passphrase'), findsOneWidget);
     });
 
+    test('a reference with no known page is not used (fail closed)', () async {
+      final (a, _) = await sealedData(passphrase: _p1);
+      module.references.feed(a);
+      module.references.verify(a);
+      expect(module.references.candidates(appScope), isEmpty);
+      expect(module.references[appScope], isNull);
+      // With nothing to ask, as in a bare ScopeReferences, it is kept.
+      final bare = ScopeReferences()..feed(a);
+      expect(bare.candidates(appScope), hasLength(1));
+    });
+
     testWidgets('and is used again once the page allows the type', (t) async {
       final (a, _) = await sealedData(passphrase: _p1);
       await pump(t, pageOf([encryptedRecord('a', a)], id: 'pa'));

@@ -106,16 +106,19 @@ void main() {
   test('a binder that disallows encrypted boxes: its pages are not decoded, at once', () async {
     final section = await nb.createBinder(name: 'Work');
     final scope = binderScope(section.binder!.id);
+    // One long-lived instance, as the module has: the second read must filter
+    // what the first one kept.
+    final refs = ScopeReferences();
     await nb.createPage(binderPath: section.path);
     expect(nb.binderOfPage(nb.currentId!), section.path);
     nb.current!.insertBox(_encryptedBox('eb', salt: 3, scope: scope));
     await nb.flush();
-    expect((await ScopeReferences().resolve(scope, appEncryptedAccess!)).candidates, hasLength(1));
+    expect((await refs.resolve(scope, appEncryptedAccess!)).candidates, hasLength(1));
     // Not flushed: the setting is queued, and is already in force.
     await nb.setBinderBoxType(section.path, encryptedBoxTypeId, false);
     expect(nb.disallowedBoxTypesFor(nb.currentId!), contains(encryptedBoxTypeId));
-    expect((await ScopeReferences().resolve(scope, appEncryptedAccess!)).candidates, isEmpty);
+    expect((await refs.resolve(scope, appEncryptedAccess!)).candidates, isEmpty);
     await nb.setBinderBoxType(section.path, encryptedBoxTypeId, null);
-    expect((await ScopeReferences().resolve(scope, appEncryptedAccess!)).candidates, hasLength(1));
+    expect((await refs.resolve(scope, appEncryptedAccess!)).candidates, hasLength(1));
   });
 }

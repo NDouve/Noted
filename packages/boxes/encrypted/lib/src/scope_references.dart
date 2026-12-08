@@ -32,7 +32,10 @@ final class ScopeReferences {
 
   bool _usable(_Seen s) {
     final id = s.pageId;
-    return id == null || (pageAllowed?.call(id) ?? true);
+    final allowed = pageAllowed;
+    if (allowed == null) return true;
+    // Fail closed: a reference with no known page can't show its page allows it.
+    return id != null && allowed(id);
   }
 
   /// The verified reference of [scope], or null.
