@@ -603,10 +603,13 @@ final class TemplateStore {
 /// [page] as a template or another copy keeps it (0239): every box whose
 /// settings this device reads loses its codes, owner and auto-commit, and
 /// keeps its tombstones ([boxSettingsForCopy]); boxes of the types in
-/// [dropTypes] are left out (chosen by type id, never decoded); boxes of the
+/// [dropTypes] are left out (chosen by type id, never decoded). Boxes of the
 /// types in [skipTypes] (disallowed on the page, 0166), and boxes the codecs
-/// don't decode, are kept as they are: their codes grant only in their own
-/// box's record on its own page, so a copy holds them inert.
+/// don't decode (an unknown type, a newer data version, data that doesn't
+/// read), are not decoded either: only their `settings` member is made what a
+/// copy keeps ([rawBoxForCopy]), and every other byte of their data stays. An
+/// owner or a steward level in a copy would grant as soon as the type is
+/// enabled (0244, 0245).
 NotedPage withoutCopiedSettings(
   NotedPage page,
   CodecRegistry codecs, {
@@ -620,9 +623,12 @@ NotedPage withoutCopiedSettings(
       out = out.removeNode(n.id);
       continue;
     }
-    if (skipTypes.contains(n.typeId)) continue;
-    final live = codecs.resolve(n);
-    if (live is! LiveBox) continue;
+    final live = skipTypes.contains(n.typeId) ? null : codecs.resolve(n);
+    if (live is! LiveBox) {
+      final raw = rawBoxForCopy(n);
+      if (!identical(raw, n)) out = out.replaceNode(raw);
+      continue;
+    }
     final settings = live.codec.boxSettings(live.data);
     if (settings == null) continue;
     final next = live.codec.withBoxSettings(live.data, boxSettingsForCopy(settings));

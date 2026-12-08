@@ -4,6 +4,8 @@
 
 import 'dart:convert';
 
+import '../json/raw_json.dart';
+import '../model/ids.dart';
 import '../model/page.dart';
 import 'ai_access_read.dart' show AiWriterPermission;
 import 'ai_box.dart' show aiBoxTypeId;
@@ -458,6 +460,90 @@ Object? boxSettingsForCopy(Object? settings) {
     }
   }
   return s;
+}
+
+/// [data], the stored JSON of a box this build doesn't decode (a type the page
+/// disallows, 0166; a type or a data version it doesn't support; data it can't
+/// read), with its `settings` member made what a copy keeps
+/// ([boxSettingsForCopy]). Only that one member changes: every other byte of
+/// the data stays as it was (invariant 2). Settings are found where every
+/// module with box settings keeps them, the top-level `settings` object (0239).
+/// A `settings` that isn't a settings-shaped object (a map with a `v`) is a
+/// module's own member and is left alone; one of a version this build doesn't
+/// read is dropped, as [boxSettingsForCopy] drops it. Returns [data] itself
+/// when nothing changes.
+RawJson rawBoxDataForCopy(RawJson data) {
+  if (!data.isObject) return data;
+  final text = data.text;
+  final List<(String, int, int)> spans;
+  try {
+    spans = JsonSpanReader.objectEntrySpans(text);
+  } on FormatException {
+    return data;
+  }
+  final i = spans.indexWhere((e) => e.$1 == boxSettingsKey);
+  if (i < 0) return data;
+  final (_, start, end) = spans[i];
+  final Object? value;
+  try {
+    value = jsonDecode(text.substring(start, end));
+  } on FormatException {
+    return data;
+  }
+  if (value is! Map || !value.containsKey('v')) return data;
+  final copy = boxSettingsForCopy(value);
+  if (copy != null) {
+    final encoded = jsonEncode(copy);
+    if (encoded == jsonEncode(value)) return data;
+    return RawJson.trusted(text.replaceRange(start, end, encoded));
+  }
+  // Dropped: the member goes with its key and one comma. A key written with
+  // escapes isn't found by its text; the value becomes null then.
+  final keyText = jsonEncode(boxSettingsKey);
+  final k = text.lastIndexOf(keyText, start);
+  if (k < 0 || text.substring(k + keyText.length, start).trim() != ':') {
+    return RawJson.trusted(text.replaceRange(start, end, 'null'));
+  }
+  var from = k;
+  var to = end;
+  var j = to;
+  while (j < text.length && _isJsonSpace(text.codeUnitAt(j))) {
+    j++;
+  }
+  if (j < text.length && text[j] == ',') {
+    to = j + 1;
+    while (to < text.length && _isJsonSpace(text.codeUnitAt(to))) {
+      to++;
+    }
+  } else {
+    var b = from;
+    while (b > 0 && _isJsonSpace(text.codeUnitAt(b - 1))) {
+      b--;
+    }
+    if (b > 0 && text[b - 1] == ',') from = b - 1;
+  }
+  return RawJson.trusted(text.replaceRange(from, to, ''));
+}
+
+bool _isJsonSpace(int c) => c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D;
+
+/// [box] as a copy of it keeps it when its type isn't decoded here: the same
+/// record with its data's settings made inert ([rawBoxDataForCopy]), its
+/// content revision renewed when they changed; its snapshot, version, header
+/// and stamps are as they were. Returns [box] when nothing changes.
+BoxRecord rawBoxForCopy(BoxRecord box) {
+  final data = box.data;
+  if (data == null) return box;
+  final next = rawBoxDataForCopy(data);
+  if (identical(next, data)) return box;
+  return box.withContent(
+    data: next,
+    dataVersion: box.dataVersion,
+    snapshotText: box.snapshotText,
+    newRev: newId(),
+    device: box.device,
+    at: box.editedAt,
+  );
 }
 
 /// The union of the tombstones of every known settings object in [versions]
