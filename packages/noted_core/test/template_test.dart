@@ -442,6 +442,24 @@ void main() {
       }
     });
 
+    test('kept-and-rewritten and dropped duplicates mixed: one pass, valid JSON, the rest byte for byte', () {
+      const data =
+          '{"settings":{"v":1,"owner":{"kind":"steward","code":"C1"}},"a" : 1,'
+          '"settings":{"v":2},"settings":{"v":1,"steward":{"text":"t"}},"settings":{"v":2}}';
+      final out = withoutCopiedSettings(pageWith(flowTypeId, data), CodecRegistry(), skipTypes: {flowTypeId});
+      expect(boxOf(out).data!.text, '{"settings":{"v":1},"a" : 1,"settings":{"v":1}}');
+    });
+
+    test('a settings number that reads as infinity cannot be written back: the member is dropped', () {
+      for (final (data, want) in [
+        ('{"a":1,"settings":{"v":1,"owner":1,"x":1e400}}', '{"a":1}'),
+        ('{"settings":{"v":1,"x":1e400},"b":2}', '{"b":2}'),
+      ]) {
+        final out = withoutCopiedSettings(pageWith(flowTypeId, data), CodecRegistry(), skipTypes: {flowTypeId});
+        expect(boxOf(out).data!.text, want, reason: data);
+      }
+    });
+
     test('data that is not an object, or has no settings, is not touched', () {
       for (final data in ['[1,2]', '"x"', '{"a":1}', '{"a":1,"settings":null}']) {
         final page = pageWith(flowTypeId, data);
