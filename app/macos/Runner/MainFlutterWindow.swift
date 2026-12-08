@@ -43,10 +43,21 @@ class MainFlutterWindow: NSWindow {
         board.setString(text, forType: .string)
         board.setString("", forType: concealed)
         board.setString("", forType: transient)
-        result(nil)
+        // The change count right after our own write.
+        result(board.changeCount)
       case "clear":
-        board.clearContents()
-        result(nil)
+        // {sequence: Int}, the count returned by "copy": clears only while the
+        // pasteboard is unchanged since, and returns whether it did.
+        guard let args = call.arguments as? [String: Any], let sequence = args["sequence"] as? Int else {
+          result(FlutterError(code: "bad_args", message: "Expected {sequence}.", details: nil))
+          return
+        }
+        if board.changeCount == sequence {
+          board.clearContents()
+          result(true)
+        } else {
+          result(false)
+        }
       default:
         result(FlutterMethodNotImplemented)
       }

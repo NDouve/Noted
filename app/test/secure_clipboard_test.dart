@@ -66,6 +66,15 @@ void main() {
             failClears--;
             throw PlatformException(code: 'clipboard_busy');
           }
+          // Desktop: clears only while the sequence is still the copy's, and
+          // says whether it did (the check and the clear are one native call).
+          final args = call.arguments;
+          if (args is Map && args['sequence'] != null) {
+            if (args['sequence'] != changeCount) return false;
+            held = null;
+            changeCount++;
+            return true;
+          }
           held = null;
           return null;
       }
@@ -113,6 +122,34 @@ void main() {
       await t.pump(const Duration(seconds: 31));
       expect(cleared(), isFalse);
       expect(held, 'something the user copied later');
+      expect(c.live, isFalse);
+      c.dispose();
+    });
+
+    testWidgets('another app copying between the read and the clear is not erased (R-3)', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 30));
+      await c.copy('secret');
+      readGate = Completer<void>();
+      final clearing = c.clearIfOurs(); // reads 'secret' and waits
+      await t.pump();
+      held = 'copied by another app';
+      changeCount++;
+      readGate!.complete();
+      await clearing;
+      expect(held, 'copied by another app');
+      expect(c.live, isFalse);
+      c.dispose();
+    });
+
+    testWidgets('a copy still owned is cleared with its sequence number', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.macos);
+      await c.copy('secret');
+      final recorded = changeCount;
+      await c.clearIfOurs();
+      expect(held, isNull);
+      expect((native.last.arguments as Map)['sequence'], recorded);
       expect(c.live, isFalse);
       c.dispose();
     });
@@ -327,6 +364,17 @@ void main() {
       expect(held, 'second');
       await c.clearIfOurs();
       expect(held, isNull);
+      c.dispose();
+    });
+
+    testWidgets('a second copy records its own sequence, so its clear still lands', (t) async {
+      install(t);
+      final c = SecureClipboard(platform: ClipboardPlatform.windows, timeout: () => const Duration(seconds: 30));
+      await c.copy('first');
+      await c.copy('second');
+      await c.clearIfOurs();
+      expect(held, isNull);
+      expect(c.live, isFalse);
       c.dispose();
     });
 
