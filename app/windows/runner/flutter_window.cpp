@@ -66,8 +66,11 @@ bool SetClipboardBytes(UINT format, const void* data, size_t size) {
 
 // Writes |text| as a secure copy: the text plus the formats that keep it out
 // of clipboard monitors, Win+V history and the cloud clipboard.
-// |sequence| receives the clipboard sequence number after the write, taken
-// while the clipboard is still open, so no other app's change is in it.
+// |sequence| receives the clipboard sequence number after the write. Closing
+// the clipboard adds the synthesized text formats (CF_TEXT, CF_OEMTEXT,
+// CF_LOCALE), each raising the number, so it is read after the close, from a
+// reopen (which changes nothing), and only while |owner| still owns the
+// clipboard. 0 means the copy was already replaced (or the reopen failed).
 bool WriteSecureClipboard(HWND owner, const std::string& text,
                           DWORD* sequence) {
   if (!OpenClipboard(owner)) {
@@ -89,21 +92,33 @@ bool WriteSecureClipboard(HWND owner, const std::string& text,
     if (history != 0) SetClipboardBytes(history, &zero, sizeof(zero));
     if (cloud != 0) SetClipboardBytes(cloud, &zero, sizeof(zero));
   }
-  *sequence = GetClipboardSequenceNumber();
   CloseClipboard();
+  *sequence = 0;
+  for (int attempt = 0; ok && attempt < 5; ++attempt) {
+    if (OpenClipboard(owner)) {
+      if (GetClipboardOwner() == owner) {
+        *sequence = GetClipboardSequenceNumber();
+      }
+      CloseClipboard();
+      break;
+    }
+    Sleep(10);
+  }
   return ok;
 }
 
 enum class ClearResult { kBusy, kNotOurs, kCleared };
 
 // Empties the clipboard only while its sequence number is still |expected|
-// (Noted's own write), checked and cleared under the same clipboard lock.
+// (Noted's own write) and |owner| still owns it, checked and cleared under the
+// same clipboard lock.
 ClearResult ClearClipboardIfSequence(HWND owner, DWORD expected) {
   if (!OpenClipboard(owner)) {
     return ClearResult::kBusy;
   }
   ClearResult result = ClearResult::kNotOurs;
-  if (GetClipboardSequenceNumber() == expected) {
+  if (expected != 0 && GetClipboardSequenceNumber() == expected &&
+      GetClipboardOwner() == owner) {
     result = EmptyClipboard() != 0 ? ClearResult::kCleared : ClearResult::kBusy;
   }
   CloseClipboard();

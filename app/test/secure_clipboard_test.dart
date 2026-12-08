@@ -48,6 +48,7 @@ void main() {
       native.add(call);
       switch (call.method) {
         case 'copy':
+          // (The real Windows runner reads the sequence number after close.)
           await copyGate?.future;
           if (failCopy) throw PlatformException(code: 'clipboard_busy');
           held = (call.arguments as Map)['text'] as String?;

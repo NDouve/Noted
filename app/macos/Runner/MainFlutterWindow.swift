@@ -47,7 +47,9 @@ class MainFlutterWindow: NSWindow {
         result(board.changeCount)
       case "clear":
         // {sequence: Int}, the count returned by "copy": clears only while the
-        // pasteboard is unchanged since, and returns whether it did.
+        // pasteboard is unchanged since, and returns whether it did. The
+        // changeCount check and clearContents are two steps, not atomic (a
+        // known limit, with a much smaller window than the Dart-side read).
         guard let args = call.arguments as? [String: Any], let sequence = args["sequence"] as? Int else {
           result(FlutterError(code: "bad_args", message: "Expected {sequence}.", details: nil))
           return

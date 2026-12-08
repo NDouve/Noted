@@ -224,6 +224,9 @@ class SecureClipboard extends ChangeNotifier {
       // is erased. Android and iOS check just before (their own read), and Linux
       // and the web never copy, so on those the check and the clear are not one
       // step: a copy landing in that gap can still be erased (known limit).
+      // The native false ("not ours") is not retried either: an app that
+      // writes the same text back after every change (the number moves, the
+      // text is identical) leaves Noted's copy uncleared (known limit).
       await _channel.invokeMethod<Object?>('clear', _sequence == null ? null : {'sequence': _sequence});
     } on MissingPluginException {
       await Clipboard.setData(const ClipboardData(text: ''));
