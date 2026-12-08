@@ -627,6 +627,12 @@ class _NoteEditorState extends State<_NoteEditor>
   void didUpdateWidget(_NoteEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
     _rebindHold();
+    if (oldWidget.options.lockSignal != widget.options.lockSignal) {
+      _forgetLock?.call();
+      _forgetLock = null;
+      final lock = widget.options.lockSignal;
+      if (lock != null) _forgetLock = registerLinkLockSignal(lock);
+    }
 
     if (oldWidget.box.find != widget.box.find) {
       oldWidget.box.find.removeListener(_findChanged);

@@ -882,6 +882,64 @@ void main() {
       });
     });
 
+    group('the link-scheme confirmation of an unlocked box (invariant 3)', () {
+      final launched = <String>[];
+      const target = 'ms-msdt:/id keys';
+
+      setUp(() {
+        launched.clear();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/url_launcher'),
+          (call) async {
+            if (call.method == 'launch') launched.add((call.arguments as Map)['url'] as String);
+            return true;
+          },
+        );
+      });
+      tearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/url_launcher'),
+          null,
+        );
+      });
+
+      Future<void> openConfirm(WidgetTester t) async {
+        final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('secret words'));
+        await pump(t, pageOf([encryptedRecord('e', data)]));
+        await unlock(t, passphrase: _p1);
+        await edit(t);
+        unawaited(linkOpener(target));
+        await frames(t);
+        expect(find.text('Open this link?'), findsOneWidget);
+        expect(k('open-confirm-scheme'), findsOneWidget);
+      }
+
+      testWidgets('closes on lockAll and opens nothing', (t) async {
+        await openConfirm(t);
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expect(k('open-confirm-dialog'), findsNothing);
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(k('enc-locked'), findsOneWidget);
+        expect(launched, isEmpty);
+      });
+
+      testWidgets('a lock in the turn Open is pressed launches nothing', (t) async {
+        await openConfirm(t);
+        t.widget<TextButton>(k('open-confirm-open')).onPressed!();
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expect(launched, isEmpty);
+      });
+
+      testWidgets('without a lock Open still launches', (t) async {
+        await openConfirm(t);
+        await t.tap(k('open-confirm-open'));
+        await t.pumpAndSettle();
+        expect(launched, hasLength(1));
+      });
+    });
+
     group('the equation dialog of an unlocked box (R-1)', () {
       String equations() => bodyPlaintext(
         'noted.note',

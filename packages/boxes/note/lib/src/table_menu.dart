@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:appflowy_editor/appflowy_editor.dart';
@@ -10,6 +11,7 @@ import 'package:noted_canvas/noted_canvas.dart'
     show NotedMenuDivider, NotedMenuHeading, NotedMenuItem, NotedMetrics;
 
 import 'note_codec.dart';
+import 'note_editor_state.dart';
 import 'note_theme.dart';
 import 'table_formulas.dart';
 
@@ -28,17 +30,68 @@ TableBlockComponentMenuBuilder tableMenuBuilder(
 ) =>
     (node, editor, position, dir, menuShown, menuHidden) => Card(
       elevation: 3,
-      child: _Handle(
-        node: node,
-        editor: editor,
-        formulas: formulas,
-        scheme: scheme,
-        position: position,
-        dir: dir,
-        onOpened: menuShown,
-        onClosed: menuHidden,
+      child: _ClosesOnLock(
+        lockSignal: editor is NoteEditorState ? editor.options?.lockSignal : null,
+        builder: (opened, closed) => _Handle(
+          node: node,
+          editor: editor,
+          formulas: formulas,
+          scheme: scheme,
+          position: position,
+          dir: dir,
+          onOpened: () {
+            opened();
+            menuShown?.call();
+          },
+          onClosed: () {
+            closed();
+            menuHidden?.call();
+          },
+        ),
       ),
     );
+
+/// Closes the handle's open menu when [lockSignal] (an encrypted box's)
+/// fires: the menu's route would otherwise outlive the lock and its choice
+/// would act on the box after it.
+class _ClosesOnLock extends StatefulWidget {
+  const _ClosesOnLock({required this.lockSignal, required this.builder});
+
+  final Listenable? lockSignal;
+  final Widget Function(VoidCallback opened, VoidCallback closed) builder;
+
+  @override
+  State<_ClosesOnLock> createState() => _ClosesOnLockState();
+}
+
+class _ClosesOnLockState extends State<_ClosesOnLock> {
+  bool _open = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.lockSignal?.addListener(_locked);
+  }
+
+  @override
+  void dispose() {
+    widget.lockSignal?.removeListener(_locked);
+    super.dispose();
+  }
+
+  void _locked() {
+    // Not now: the host may be locking from its build or unmounting.
+    scheduleMicrotask(() {
+      if (!mounted || !_open) return;
+      _open = false;
+      Navigator.of(context).pop();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(() => _open = true, () => _open = false);
+}
 
 enum _Action { before, after, delete, duplicate, clear }
 
