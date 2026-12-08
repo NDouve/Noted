@@ -432,7 +432,13 @@ class CanvasController extends ChangeNotifier {
   void commitOpenEditors() {
     if (_disposed || _readOnly) return;
     for (final c in List.of(_editorCommits)) {
-      c();
+      // One module's throwing commit loses only its own draft; it never stops
+      // the others, nor the page switch or exit that asked.
+      try {
+        c();
+      } on Object catch (e) {
+        debugPrint('Editor commit failed: ${e.runtimeType}');
+      }
     }
   }
 

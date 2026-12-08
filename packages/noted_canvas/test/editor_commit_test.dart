@@ -32,6 +32,18 @@ void main() {
     expect((a, b), (1, 2));
   });
 
+  test('a commit that throws loses only its own draft', () {
+    final c = make();
+    addTearDown(c.dispose);
+    var after = 0;
+    void bad() => throw StateError('draft');
+    void good() => after++;
+    c.addEditorCommit(bad);
+    c.addEditorCommit(good);
+    expect(c.commitOpenEditors, returnsNormally);
+    expect(after, 1);
+  });
+
   test(
     'a commit that unregisters itself or another doesn\'t break the walk',
     () {
