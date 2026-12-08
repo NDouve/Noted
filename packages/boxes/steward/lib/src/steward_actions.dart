@@ -37,6 +37,11 @@ abstract interface class StewardActions {
   /// What the steward of [code] may do in box [boxId] on the open page.
   StewardLevel stewardLevelOf(String boxId, String code);
 
+  /// The levels the box menu offers for box [boxId] and [code]: all three on a
+  /// note or flow box; Read and Organize on an AI box that [code] made; none
+  /// on any other box, a user's own AI box included.
+  Set<StewardLevel> stewardLevelsOffered(String boxId, String code);
+
   /// Files (on the open page) or dismisses the inbox entry [entryId].
   Future<void> setEntryStatus(String inboxId, String entryId, String status);
 

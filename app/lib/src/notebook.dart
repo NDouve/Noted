@@ -12205,9 +12205,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final raw = live.codec.boxSettings(live.data);
     final s = BoxSettings.read(raw);
     if (s == null) return null;
-    final level = s.stewardLevel(code);
+    final level = stewardLevelFor(node.typeId, raw, code);
     // A box the code made is confirmed only while no level is stored for it.
-    if (stewardLevelsFor(raw, code, _confirmedLevel(code, pageId, boxId)).confirmed.covers(level)) return null;
+    if (stewardLevelsFor(raw, code, _confirmedLevel(code, pageId, boxId), typeId: node.typeId).confirmed.covers(level)) return null;
     final first = live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
     return (name: first.length > 60 ? '${first.substring(0, 60)}…' : first, level: level);
   }
@@ -12594,7 +12594,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return AiLinkError(AiLinkCode.notWritable, 'This box was set up by a newer version of Noted, so it can only be read.');
     }
     // Organize, confirmed on this machine: today a box the code made.
-    if (stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(code, p.id, b.id)) != null) {
+    if (stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(code, p.id, b.id), typeId: b.typeId) != null) {
       return AiLinkError(AiLinkCode.notPermitted, stewardCodesNotOrganizeText);
     }
     if (b.isConflicted) return AiLinkError(AiLinkCode.conflict);
@@ -13108,7 +13108,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             final b = p.node(boxId)! as BoxRecord;
             final live = _stewardLive(p, boxId, b.typeId);
             final settings = live == null || !live.codec.hasBoxSettings ? null : live.codec.boxSettings(live.data);
-            final why = stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(code, pageId, boxId));
+            final why = stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(code, pageId, boxId), typeId: b.typeId);
             if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
             return why == null ? null : AiLinkResponse.error(AiLinkCode.notPermitted, why);
           }
@@ -13462,22 +13462,46 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final c = _current;
     final box = c?.page.node(boxId);
     final codec = box is BoxRecord ? modules.codecs.codecFor(box.typeId) : null;
-    if (c == null || box is! BoxRecord || codec == null || !codec.hasBoxSettings || !isStewardWritable(box.typeId, box.dataVersion) || c.readOnly) {
+    final isAi = box is BoxRecord && box.typeId == aiBoxTypeId && box.dataVersion == stewardNewAiDataVersion;
+    if (c == null || box is! BoxRecord || codec == null || !codec.hasBoxSettings || !(isStewardWritable(box.typeId, box.dataVersion) || isAi) || c.readOnly) {
       throw const NotebookException('Open the page with that box first.');
     }
     final current = c.boxSettingsOf(boxId);
     if (current != null && !isKnownBoxSettings(current)) {
       throw const NotebookException('This box was set up by a newer version of Noted.');
     }
+    if (isAi) {
+      // Part C: only the code that owns an AI box, and only Read or Organize.
+      if (BoxSettings.read(current)?.ownerCode != code) throw const NotebookException('Only the steward that made this box can be given a level in it.');
+      if (level == StewardLevel.write) throw const NotebookException("An AI box can't be given Write: a steward never writes it.");
+      await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevel(current, code, level, ownerOrganizeImplied: true));
+      // Organize is the owner's implied level: nothing to confirm here. Read is
+      // a restriction, confirmed at once.
+      if (level != StewardLevel.organize) aiAccess?.store.confirmStewardLevel(code, page: c.page.id, box: boxId, level: level);
+      return;
+    }
     await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevel(current, code, level));
     aiAccess?.store.confirmStewardLevel(code, page: c.page.id, box: boxId, level: level);
   }
 
   /// The steward level of the Organize code [code] in box [boxId] on the open
-  /// page (read when there is none).
+  /// page (read when there is none; on an AI box [stewardLevelFor]).
   StewardLevel stewardLevelOf(String boxId, String code) {
     final c = _current;
-    return BoxSettings.read(c?.boxSettingsOf(boxId))?.stewardLevel(code) ?? StewardLevel.read;
+    final box = c?.page.node(boxId);
+    if (box is! BoxRecord) return StewardLevel.read;
+    return stewardLevelFor(box.typeId, c?.boxSettingsOf(boxId), code);
+  }
+
+  /// The levels the box menu offers for box [boxId] and Organize code [code]:
+  /// all on a note or flow box; Read and Organize on an AI box the code made
+  /// (part C); none otherwise.
+  Set<StewardLevel> stewardLevelsOffered(String boxId, String code) {
+    final box = _current?.page.node(boxId);
+    if (box is! BoxRecord) return const {};
+    if (box.typeId != aiBoxTypeId) return isStewardWritable(box.typeId, box.dataVersion) ? StewardLevel.values.toSet() : const {};
+    final mine = box.dataVersion == stewardNewAiDataVersion && BoxSettings.read(_current?.boxSettingsOf(boxId))?.ownerCode == code;
+    return mine ? const {StewardLevel.read, StewardLevel.organize} : const {};
   }
 
   /// The user's inbox actions on the open page (one undo step each): file or

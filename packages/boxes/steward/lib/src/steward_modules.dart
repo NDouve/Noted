@@ -18,9 +18,6 @@ abstract final class StewardCommands {
   static String level(StewardLevel l) => 'noted.steward.level.${l.wire}';
 }
 
-/// The box types whose steward level the box menu sets.
-const Set<String> _levelTypes = {'noted.note', 'noted.flow'};
-
 /// The steward box (0239): the rules the steward follows, its connected
 /// stewards and whether it may write while Noted is closed. Codes are issued
 /// and revoked by the app (they are box settings, never an undo step); this
@@ -53,10 +50,15 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
     String? selected() {
       final id = c.selectedId;
       final n = id == null ? null : c.page.node(id);
-      return n is BoxRecord && _levelTypes.contains(n.typeId) ? n.id : null;
+      return n is BoxRecord ? n.id : null;
     }
 
     String? code() => a.approvedCodes.length == 1 ? a.approvedCodes.keys.single : null;
+
+    bool offered(StewardLevel level) {
+      final id = selected(), k = code();
+      return id != null && k != null && a.stewardLevelsOffered(id, k).contains(level);
+    }
 
     return [
       Command(
@@ -77,7 +79,7 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
             StewardLevel.write => Icons.edit_note_rounded,
             StewardLevel.organize => Icons.account_tree_outlined,
           },
-          enabled: () => !c.readOnly && selected() != null && code() != null,
+          enabled: () => !c.readOnly && offered(level),
           checked: () {
             final id = selected(), k = code();
             return id != null && k != null && a.stewardLevelOf(id, k) == level;
