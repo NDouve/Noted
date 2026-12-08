@@ -475,21 +475,25 @@ Object? boxSettingsForCopy(Object? settings) {
 RawJson rawBoxDataForCopy(RawJson data) {
   if (!data.isObject) return data;
   final text = data.text;
-  final List<(String, int, int)> spans;
-  try {
-    spans = JsonSpanReader.objectEntrySpans(text);
-  } on FormatException {
-    return data;
-  }
-  // The edits, from the last occurrence to the first, so each applies at
-  // offsets the ones after it left alone.
+  // One edit at a time, the text scanned again after each: a dropped member
+  // takes a comma with it, so two edits worked out ahead could overlap. Each
+  // edit makes its member what a copy keeps, which no later edit changes, so
+  // the loop ends.
   var out = text;
-  for (var i = spans.length - 1; i >= 0; i--) {
-    if (spans[i].$1 != boxSettingsKey) continue;
-    final edit = _copyEdit(text, spans[i].$2, spans[i].$3);
-    if (edit != null) out = out.replaceRange(edit.$1, edit.$2, edit.$3);
+  while (true) {
+    final List<(String, int, int)> spans;
+    try {
+      spans = JsonSpanReader.objectEntrySpans(out);
+    } on FormatException {
+      return out == text ? data : RawJson.trusted(out);
+    }
+    (int, int, String)? edit;
+    for (var i = spans.length - 1; i >= 0 && edit == null; i--) {
+      if (spans[i].$1 == boxSettingsKey) edit = _copyEdit(out, spans[i].$2, spans[i].$3);
+    }
+    if (edit == null) return out == text ? data : RawJson.trusted(out);
+    out = out.replaceRange(edit.$1, edit.$2, edit.$3);
   }
-  return out == text ? data : RawJson.trusted(out);
 }
 
 // The edit `(from, to, replacement)` that makes the settings value at

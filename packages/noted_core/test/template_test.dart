@@ -419,6 +419,29 @@ void main() {
       }
     });
 
+    test('adjacent dropped settings members leave the other members byte for byte and valid JSON', () {
+      const doc = '"document":{"type":"page"}';
+      for (final data in [
+        '{"settings":{"v":2},"settings":{"v":2}}',
+        '{$doc,"settings":{"v":2},"settings":{"v":2}}',
+        '{"settings":{"v":2} , "settings":{"v":3}}',
+        '{"a":1,"settings":{"v":2},"settings":{"v":2},"settings":{"v":4},"b":2}',
+        '{$doc,"settings":{"v":2} , "settings":{"v":3},"b":[1, 2] }',
+        '{"settings":{"v":2},"a":1,"settings":{"v":2},"settings":{"v":2}}',
+      ]) {
+        final out = withoutCopiedSettings(pageWith(flowTypeId, data), CodecRegistry(), skipTypes: {flowTypeId});
+        final text = boxOf(out).data!.text;
+        final decoded = jsonDecode(text) as Map;
+        expect(decoded.containsKey('settings'), isFalse, reason: data);
+        final others = (jsonDecode(data) as Map)..remove('settings');
+        expect(decoded, others, reason: data);
+        // The text of every other member is as it was.
+        for (final m in [doc, '"a":1', '"b":2', '"b":[1, 2]']) {
+          if (data.contains(m)) expect(text, contains(m), reason: data);
+        }
+      }
+    });
+
     test('data that is not an object, or has no settings, is not touched', () {
       for (final data in ['[1,2]', '"x"', '{"a":1}', '{"a":1,"settings":null}']) {
         final page = pageWith(flowTypeId, data);

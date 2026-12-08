@@ -605,11 +605,12 @@ final class TemplateStore {
 /// keeps its tombstones ([boxSettingsForCopy]); boxes of the types in
 /// [dropTypes] are left out (chosen by type id, never decoded). Boxes of the
 /// types in [skipTypes] (disallowed on the page, 0166), and boxes the codecs
-/// don't decode (an unknown type, a newer data version, data that doesn't
-/// read), are not decoded either: only their `settings` member is made what a
-/// copy keeps ([rawBoxForCopy]), and every other byte of their data stays. An
-/// owner or a steward level in a copy would grant as soon as the type is
-/// enabled (0244, 0245).
+/// don't decode (data that doesn't read), are not decoded either: a note, AI
+/// or flow box at data version 1 among them has only its `settings` member
+/// made what a copy keeps ([rawBoxForCopy]), every other byte of its data
+/// staying. A box of any other type or data version is left exactly as it
+/// is (invariant 2). An owner or a steward level in a copy would grant as
+/// soon as the type is enabled (0244, 0245).
 NotedPage withoutCopiedSettings(
   NotedPage page,
   CodecRegistry codecs, {
