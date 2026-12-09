@@ -4,6 +4,7 @@
 
 import '../json/raw_json.dart';
 import 'bounds.dart';
+import 'box_layout.dart';
 
 /// The page file format version this build reads and writes.
 const int pageFormatVersion = 1;
@@ -237,6 +238,56 @@ final class BoxRecord extends CanvasNode {
   /// every other byte of the box is kept.
   BoxRecord withoutLanded() =>
       noted.containsKey('landed') ? _withNoted(noted.remove('landed')) : this;
+
+  /// The box's `noted.layout` exactly as stored, or null if absent.
+  RawJson? get rawLayout => noted['layout'];
+
+  /// The box's layout when it is well-formed, else null. A box without a
+  /// well-formed layout is held: the managed layout never moves it. A malformed
+  /// value reads as held and is kept as written.
+  BoxLayout? get layout => BoxLayout.tryRead(noted['layout']);
+
+  /// Returns a copy whose stored `layout` is [value] (null removes the key).
+  /// Neither the revision nor any other field changes: for merges, which take
+  /// a side's layout as it is. A user's or the steward's layout change goes
+  /// through [withLayoutChange].
+  BoxRecord withRawLayout(RawJson? value) {
+    if (noted['layout']?.text == value?.text) return this;
+    return _withNoted(
+      value == null ? noted.remove('layout') : noted.set('layout', value),
+    );
+  }
+
+  /// Returns a copy whose `layout` is [value] (null removes it) under a new
+  /// revision [newRev], with the old one as `baseRev`: every layout change a
+  /// build makes mints a revision, so an older build that has the page open
+  /// takes the whole record instead of reverting it. Content is unchanged.
+  BoxRecord withLayoutChange(RawJson? value, {required String newRev}) =>
+      withLayoutRestored(value, rev: newRev, baseRev: rev);
+
+  /// Returns a copy with [layout] as stored (null: none), [rev] and [baseRev]
+  /// put as given. Content is unchanged. For undo, which puts back what a
+  /// layout step recorded, and the one place [withLayoutChange] builds from.
+  BoxRecord withLayoutRestored(
+    RawJson? layout, {
+    required String? rev,
+    required String? baseRev,
+  }) {
+    var n = layout == null ? noted.remove('layout') : noted.set('layout', layout);
+    n = rev == null ? n.remove('rev') : n.set('rev', RawJson.encode(rev));
+    n = baseRev == null ? n.remove('baseRev') : n.set('baseRev', RawJson.encode(baseRev));
+    return BoxRecord._(
+      fields: fields.set('noted', n.toRaw()),
+      noted: n,
+      id: id,
+      bounds: bounds,
+      typeId: typeId,
+      dataVersion: dataVersion,
+      rev: rev,
+      baseRev: baseRev,
+      snapshotText: snapshotText,
+    );
+  }
 
   /// Returns a copy with another id; nothing else changes.
   BoxRecord withId(String value) {
@@ -627,6 +678,27 @@ final class PageMeta {
   /// included.
   PageMeta withRawBackground(RawJson? raw) => PageMeta.tryRead(
     raw == null ? fields.remove('background') : fields.set('background', raw),
+  )!;
+
+  /// Whether the page uses the managed layout (`"layout": "managed"` in the
+  /// header). Absent or any other value is freeform.
+  bool get isManaged => fields.string('layout') == managedLayoutValue;
+
+  /// The stored `layout` header value exactly as written, or null if absent.
+  RawJson? get rawLayoutMode => fields['layout'];
+
+  /// Returns a copy with the managed layout on or off. Off removes the key.
+  PageMeta withManaged(bool value) {
+    if (value) {
+      return isManaged ? this : withRawLayoutMode(RawJson.encode(managedLayoutValue));
+    }
+    return rawLayoutMode == null ? this : withRawLayoutMode(null);
+  }
+
+  /// Returns a copy whose stored `layout` is [raw] (null removes the key). For
+  /// undo, which restores whatever was stored, unknown values included.
+  PageMeta withRawLayoutMode(RawJson? raw) => PageMeta.tryRead(
+    raw == null ? fields.remove('layout') : fields.set('layout', raw),
   )!;
 
   PageMeta _with(String key, RawJson value) => PageMeta.tryRead(fields.set(key, value))!;
