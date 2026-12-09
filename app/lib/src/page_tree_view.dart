@@ -14,6 +14,7 @@ import 'icloud_folders.dart' show keepInICloudText;
 import 'notebook.dart';
 import 'settings_panel.dart';
 import 'sidebar_row.dart';
+import 'steward_badge.dart';
 import 'template_dialogs.dart';
 
 /// Where on a row a dragged page is dropped.
@@ -695,11 +696,23 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
             () => collapsed ? _collapsed.remove(_binderKey(b)) : _collapsed.add(_binderKey(b)),
           ),
         ),
-        trailing: SidebarMenuButton<String>(
-          key: ValueKey('binder-menu-${b.path}'),
-          tooltip: 'Binder options',
-          onSelected: (v) => binderCommands(_nb, b, this).invoke(v),
-          itemBuilder: (_) => _binderItems(b),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // The steward inbox badge (curator stage 1); opens Binder settings.
+            StewardInboxBadge(
+              key: ValueKey('steward-badge-${b.path}'),
+              count: _nb.stewardBadgeOf(b.path).count,
+              warn: _nb.stewardBadgeOf(b.path).warn,
+              onTap: () => binderSettings(b),
+            ),
+            SidebarMenuButton<String>(
+              key: ValueKey('binder-menu-${b.path}'),
+              tooltip: 'Binder options',
+              onSelected: (v) => binderCommands(_nb, b, this).invoke(v),
+              itemBuilder: (_) => _binderItems(b),
+            ),
+          ],
         ),
     );
   }

@@ -1,0 +1,1077 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:noted_box_ai/noted_box_ai.dart'
+    show AiActivityRow, AiCodeDialog;
+import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_steward/noted_box_steward.dart'
+    show stewardRulesFromText, stewardRulesText;
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'notebook.dart';
+
+/// What the Steward section says while the binder's AI access is Guarded.
+const String stewardGuardedText =
+    "The steward can't see this binder while AI access is Guarded.";
+
+/// The line under "Switch to Privileged".
+const String stewardPrivilegedText =
+    "Privileged: AIs with this binder's code can read and organize its pages; pages set to Guarded stay hidden.";
+
+/// "3 pages are hidden from the steward".
+String stewardHiddenText(int n) => n == 1
+    ? '1 page is hidden from the steward'
+    : '$n pages are hidden from the steward';
+
+/// Binder settings' Steward section (curator stage 1): the connection, closed
+/// writes, the default level, curation, the rules and the inbox.
+class StewardSettingsSection extends StatefulWidget {
+  const StewardSettingsSection({
+    super.key,
+    required this.notebook,
+    required this.binderPath,
+    required this.readOnly,
+    required this.run,
+  });
+
+  final Notebook notebook;
+  final String binderPath;
+  final bool readOnly;
+  final Future<void> Function(Future<void> Function()) run;
+
+  @override
+  State<StewardSettingsSection> createState() => _StewardSettingsSectionState();
+}
+
+class _StewardSettingsSectionState extends State<StewardSettingsSection> {
+  Notebook get nb => widget.notebook;
+  String get path => widget.binderPath;
+  final TextEditingController _rules = TextEditingController();
+  String? _rulesShown;
+  String? _applied;
+
+  @override
+  void dispose() {
+    _rules.dispose();
+    super.dispose();
+  }
+
+  bool get _guarded =>
+      !stewardReaches(nb.binderAiAccess(path) ?? defaultAiAccess);
+
+  Future<void> _connect(BuildContext context) async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => _StewardConnectDialog(
+        notebook: nb,
+        binderPath: path,
+        guarded: _guarded,
+      ),
+    );
+  }
+
+  Future<void> _revoke(BuildContext context, StewardCode c) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Revoke ${c.label}?'),
+        content: const Text('This steward can no longer organize this binder.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          OutlinedButton(
+            key: const ValueKey('steward-revoke-confirm'),
+            style: notedDestructiveButtonStyle(context),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Revoke'),
+          ),
+        ],
+      ),
+    );
+    if (ok ?? false) await widget.run(() => nb.revokeBinderSteward(path, c.id));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = NotedMetrics.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
+    final warn = text.bodySmall?.copyWith(color: scheme.error);
+    final sub = text.labelMedium?.copyWith(color: scheme.onSurfaceVariant);
+    final view = nb.stewardViewOf(path);
+    final ro = widget.readOnly;
+    final children = <Widget>[
+      Text(
+        'Steward',
+        key: const ValueKey('steward-section'),
+        style: text.titleSmall,
+      ),
+      SizedBox(height: m.space1),
+      Text(
+        'An AI with an Organize code can create, move and edit pages and boxes here.',
+        style: muted,
+      ),
+      SizedBox(height: m.space2),
+    ];
+    if (_guarded) {
+      children.addAll([
+        Text(
+          stewardGuardedText,
+          key: const ValueKey('steward-guarded'),
+          style: warn,
+        ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            key: const ValueKey('steward-switch-privileged'),
+            onPressed: ro
+                ? null
+                : () => widget.run(
+                    () => nb.setBinderAiAccess(path, AiAccess.privileged),
+                  ),
+            child: const Text('Switch to Privileged'),
+          ),
+        ),
+        Text(stewardPrivilegedText, style: muted),
+        SizedBox(height: m.space2),
+      ]);
+    } else if ((view?.guardedPages ?? 0) > 0) {
+      children.addAll([
+        Text(
+          stewardHiddenText(view!.guardedPages),
+          key: const ValueKey('steward-hidden'),
+          style: muted,
+        ),
+        SizedBox(height: m.space2),
+      ]);
+    }
+    if (view == null) {
+      children.add(
+        Text('Reading…', key: const ValueKey('steward-reading'), style: muted),
+      );
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      );
+    }
+    final e = view.effective;
+    final inBinder = view.inBinder;
+    final st = view.settings;
+    void notice(String key, String message, [Widget? action]) {
+      children.add(Text(message, key: ValueKey(key), style: warn));
+      if (action != null) {
+        children.add(Align(alignment: Alignment.centerLeft, child: action));
+      }
+      children.add(SizedBox(height: m.space2));
+    }
+
+    if (view.skipped != null) notice('steward-skipped', view.skipped!);
+    if (e is StewardBlocked) notice('steward-blocked', e.reason);
+    if (e is StewardSwitchedOff) {
+      notice(
+        'steward-off',
+        'Steward boxes are not allowed in this binder, so the steward is off.',
+      );
+    }
+    if (inBinder != null && inBinder.deletedByOlder) {
+      notice(
+        'steward-deleted-older',
+        'The steward box was deleted by an older version of Noted.',
+        TextButton(
+          key: const ValueKey('steward-reconnect'),
+          onPressed: ro
+              ? null
+              : () => widget.run(() => nb.reconnectSteward(path)),
+          child: const Text('Reconnect'),
+        ),
+      );
+    }
+    if (inBinder != null && inBinder.rulesChanged) {
+      notice(
+        'steward-rules-changed',
+        'The steward box was changed by an older version of Noted.',
+        TextButton(
+          key: const ValueKey('steward-use-rules'),
+          onPressed: ro
+              ? null
+              : () => widget.run(() => nb.useOlderStewardRules(path)),
+          child: const Text('Use its rules'),
+        ),
+      );
+    }
+    if (inBinder != null && inBinder.mirrorPending) {
+      notice(
+        'steward-mirror-pending',
+        'Older versions of Noted still accept this code.',
+      );
+    }
+
+    // Connection.
+    final codes = st?.data.codes ?? const <StewardCode>[];
+    final binderId = view.binderId;
+    final revoking = nb.stewardRevoking(binderId);
+    final store = nb.aiAccess?.store;
+    children.add(
+      Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text('Codes', style: sub),
+          TextButton.icon(
+            key: const ValueKey('steward-connect'),
+            icon: Icon(
+              Icons.add_link_rounded,
+              size: m.icon,
+              color: scheme.onSurfaceVariant,
+            ),
+            label: const Text('Connect a steward'),
+            onPressed:
+                ro ||
+                    view.skipped != null ||
+                    e is StewardBlocked ||
+                    e is StewardSwitchedOff ||
+                    (inBinder?.deletedByOlder ?? false)
+                ? null
+                : () => _connect(context),
+          ),
+        ],
+      ),
+    );
+    if (codes.isEmpty) {
+      children.add(
+        Text(
+          'No steward is connected.',
+          key: const ValueKey('steward-no-codes'),
+          style: muted,
+        ),
+      );
+    }
+    final now = DateTime.now();
+    for (final c in codes) {
+      final revoked =
+          st!.data.revoked.contains(c.id) ||
+          (inBinder?.deletedByOlder ?? false);
+      StewardApproval? approval;
+      try {
+        approval = store?.read().stewardApproval(c.id);
+      } on Object {
+        approval = null;
+      }
+      final pending = revoking.contains(c.id);
+      final why = nb.stewardNotRevoked(c.id);
+      final expired = c.toAiCode().isExpired(now);
+      final status = pending
+          ? 'Revoking…'
+          : revoked
+          ? 'Revoked'
+          : why != null
+          ? 'Not revoked: $why'
+          : expired
+          ? 'Expired'
+          : (approval?.isApproved ?? false)
+          ? 'Approved on this computer'
+          : 'Not approved on this computer yet';
+      children.add(
+        Padding(
+          padding: EdgeInsets.only(top: m.space2),
+          child: Row(
+            key: ValueKey('steward-code-${c.id}'),
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(c.label.isEmpty ? 'Steward' : c.label),
+                    Text(
+                      status,
+                      key: ValueKey('steward-code-${c.id}-status'),
+                      style: why != null && !pending ? warn : muted,
+                    ),
+                  ],
+                ),
+              ),
+              if (!revoked && !pending)
+                TextButton(
+                  key: ValueKey('steward-revoke-${c.id}'),
+                  onPressed: ro ? null : () => _revoke(context, c),
+                  child: const Text('Revoke'),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+    final service = nb.aiAccess;
+    if (service != null && codes.isNotEmpty) {
+      final known = [
+        for (final c in codes)
+          c.toAiCode(revoked: st!.data.revoked.contains(c.id)),
+      ];
+      final ids = {for (final c in codes) c.id};
+      final activity = [
+        for (final a in service.activityFor(
+          AiCodeTargetKind.binder,
+          binderId,
+          codes: known,
+        ))
+          if (ids.contains(a.code)) a,
+      ].reversed.take(30).toList();
+      children.addAll([
+        SizedBox(height: m.space2),
+        Text('Activity', style: sub),
+        SizedBox(height: m.space1),
+        if (activity.isEmpty)
+          Text(
+            'Nothing yet.',
+            key: const ValueKey('steward-no-activity'),
+            style: muted,
+          )
+        else
+          for (var i = 0; i < activity.length; i++)
+            AiActivityRow(index: i, entry: activity[i], keyPrefix: 'steward'),
+      ]);
+    }
+
+    if (st != null) {
+      // Closed writes.
+      final closingOff = nb.stewardClosingOff(binderId);
+      children.addAll([
+        SizedBox(height: m.space3),
+        SwitchListTile(
+          key: const ValueKey('steward-closed-writes'),
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('Allow writes while Noted is closed'),
+          value: st.data.closedWrites && !closingOff,
+          onChanged: ro
+              ? null
+              : (v) =>
+                    widget.run(() => nb.setBinderStewardClosedWrites(path, v)),
+        ),
+        // Default level.
+        SizedBox(height: m.space2),
+        Text('Default level for your boxes', style: sub),
+        SizedBox(height: m.space1),
+        Wrap(
+          spacing: m.space2,
+          runSpacing: m.space1,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (final l in const [StewardLevel.read, StewardLevel.write])
+              ChoiceChip(
+                key: ValueKey('steward-level-${l.wire}'),
+                label: Text(l.label),
+                selected: st.defaultLevel == l,
+                onSelected: ro
+                    ? null
+                    : (_) =>
+                          widget.run(() => nb.setStewardDefaultLevel(path, l)),
+              ),
+            TextButton(
+              key: const ValueKey('steward-apply-level'),
+              onPressed: ro || st.defaultLevel == StewardLevel.read
+                  ? null
+                  : () => _apply(context),
+              child: const Text('Apply to existing boxes'),
+            ),
+          ],
+        ),
+        if (_applied != null)
+          Text(_applied!, key: const ValueKey('steward-applied'), style: muted),
+        // Curation.
+        SizedBox(height: m.space3),
+        Text('Curation', style: sub),
+        SizedBox(height: m.space1),
+        Text(
+          'Active stage: ${st.curation.stage ?? 'None'}',
+          key: const ValueKey('steward-stage'),
+          style: muted,
+        ),
+        _choices(
+          'stageClose',
+          'Who closes a stage',
+          st.curation.stageClose,
+          const {'user': 'You', 'steward': 'The steward'},
+        ),
+        _choices('layout', 'Layout', st.curation.layout, const {
+          'free': 'Free',
+          'managed': 'Managed',
+        }),
+        _choices('rollover', 'Rollover', st.curation.rollover, const {
+          'steward': 'The steward',
+          'size': 'By size',
+          'off': 'Off',
+        }),
+        // Rules.
+        SizedBox(height: m.space3),
+        Text('Rules', style: sub),
+        SizedBox(height: m.space1),
+        _rulesField(st, ro),
+      ]);
+    }
+
+    // The inbox.
+    children.addAll([
+      SizedBox(height: m.space3),
+      Text('Inbox', key: const ValueKey('steward-inbox'), style: sub),
+      SizedBox(height: m.space1),
+    ]);
+    if (view.inboxes.length > 1) {
+      children.add(
+        Text(
+          'This binder has two inboxes. Keep one; its entries are carried over.',
+          style: warn,
+        ),
+      );
+      for (final (p, b) in view.inboxes) {
+        children.add(
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              key: ValueKey('steward-keep-$b'),
+              onPressed: ro
+                  ? null
+                  : () => widget.run(() => nb.keepStewardInbox(path, p, b)),
+              child: Text(
+                'Keep this one (${nb.pageTitleOf(p) ?? 'Untitled page'})',
+              ),
+            ),
+          ),
+        );
+      }
+    } else if (view.inboxes.isEmpty) {
+      children.add(
+        Text(
+          'No inbox.',
+          key: const ValueKey('steward-no-inbox'),
+          style: muted,
+        ),
+      );
+      children.add(
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            key: const ValueKey('steward-create-inbox'),
+            onPressed: ro
+                ? null
+                : () => widget.run(() => nb.createStewardInbox(path)),
+            child: const Text('Create the inbox'),
+          ),
+        ),
+      );
+    } else if (view.inbox == null) {
+      children.add(Text("The inbox can't be read now.", style: warn));
+    } else {
+      final open = [
+        for (final x in view.inbox!.data.entries)
+          if (x.status == 'open') x,
+      ];
+      if (open.isEmpty) {
+        children.add(
+          Text(
+            'Nothing waiting.',
+            key: const ValueKey('steward-inbox-empty'),
+            style: muted,
+          ),
+        );
+      }
+      for (final x in open) {
+        children.add(
+          _EntryCard(
+            key: ValueKey('steward-entry-${x.id}'),
+            entry: x,
+            notebook: nb,
+            binderPath: path,
+            readOnly: ro,
+            run: widget.run,
+          ),
+        );
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+  }
+
+  Widget _choices(
+    String key,
+    String label,
+    String value,
+    Map<String, String> options,
+  ) {
+    final m = NotedMetrics.of(context);
+    return Padding(
+      padding: EdgeInsets.only(top: m.space1),
+      child: Wrap(
+        spacing: m.space2,
+        runSpacing: m.space1,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          SizedBox(width: 130, child: Text(label)),
+          for (final o in options.entries)
+            ChoiceChip(
+              key: ValueKey('steward-$key-${o.key}'),
+              label: Text(o.value),
+              selected: value == o.key,
+              onSelected: widget.readOnly
+                  ? null
+                  : (_) => widget.run(
+                      () => nb.setStewardCuration(path, key, o.key),
+                    ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _rulesField(StewardSettings st, bool ro) {
+    final saved = stewardRulesText(st.data);
+    // Taken in when the saved rules change and the field holds no edit.
+    if (_rulesShown != saved &&
+        (_rulesShown == null || _rules.text.trimRight() == _rulesShown)) {
+      _rules.text = saved;
+      _rulesShown = saved;
+    }
+    final dirty = _rules.text.trimRight() != saved;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          key: const ValueKey('steward-rules'),
+          controller: _rules,
+          readOnly: ro,
+          minLines: 3,
+          maxLines: 10,
+          decoration: const InputDecoration(
+            hintText: 'What the steward should do, in your words',
+          ),
+          onChanged: (_) => setState(() {}),
+        ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            key: const ValueKey('steward-rules-save'),
+            onPressed: ro || !dirty
+                ? null
+                : () => widget.run(() async {
+                    await nb.setStewardRules(
+                      path,
+                      stewardRulesFromText(_rules.text),
+                    );
+                    _rulesShown = null;
+                  }),
+            child: const Text('Save rules'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _apply(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Apply to existing boxes?'),
+        content: const Text(
+          'Note and flow boxes with no level for a steward code get Write. AI, drawing, image and file boxes are left as they are.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('steward-apply-confirm'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Apply'),
+          ),
+        ],
+      ),
+    );
+    if (!(ok ?? false)) return;
+    await widget.run(() async {
+      final n = await nb.applyStewardDefaultLevel(path);
+      if (mounted) {
+        setState(
+          () => _applied = n == 1 ? '1 box changed.' : '$n boxes changed.',
+        );
+      }
+    });
+  }
+}
+
+/// One open inbox entry: tags, title, the body as a read-only note, source,
+/// who and when, and File, Route, Defer, Mark handled.
+class _EntryCard extends StatelessWidget {
+  const _EntryCard({
+    super.key,
+    required this.entry,
+    required this.notebook,
+    required this.binderPath,
+    required this.readOnly,
+    required this.run,
+  });
+
+  final StewardEntry entry;
+  final Notebook notebook;
+  final String binderPath;
+  final bool readOnly;
+  final Future<void> Function(Future<void> Function()) run;
+
+  Future<({String page, String box})?> _pickBox(
+    BuildContext context,
+    String title,
+  ) async {
+    final targets = await notebook.stewardFileTargets(binderPath);
+    if (!context.mounted) return null;
+    return showDialog<({String page, String box})>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(title),
+        children: [
+          if (targets.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('No note box here can take it.'),
+            ),
+          for (final t in targets)
+            SimpleDialogOption(
+              key: ValueKey('steward-target-${t.box}'),
+              onPressed: () =>
+                  Navigator.pop(context, (page: t.page, box: t.box)),
+              child: Text(t.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _file(BuildContext context) async {
+    if (entry.filing != null) {
+      await run(() => notebook.fileStewardEntry(binderPath, entry.id));
+      return;
+    }
+    final t = await _pickBox(context, 'File into');
+    if (t == null) return;
+    await run(
+      () => notebook.fileStewardEntry(
+        binderPath,
+        entry.id,
+        page: t.page,
+        box: t.box,
+      ),
+    );
+  }
+
+  Future<void> _route(BuildContext context) async {
+    final t = await _pickBox(context, 'Route to');
+    if (t == null) return;
+    await run(
+      () =>
+          notebook.routeStewardEntry(binderPath, entry.id, t.page, box: t.box),
+    );
+  }
+
+  Future<void> _defer(BuildContext context) async {
+    final days = await showDialog<int>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Defer for'),
+        children: [
+          for (final d in const [1, 7, 30])
+            SimpleDialogOption(
+              key: ValueKey('steward-defer-$d'),
+              onPressed: () => Navigator.pop(context, d),
+              child: Text(d == 1 ? '1 day' : '$d days'),
+            ),
+        ],
+      ),
+    );
+    if (days == null) return;
+    await run(
+      () => notebook.deferStewardEntry(
+        binderPath,
+        entry.id,
+        DateTime.now().add(Duration(days: days)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = NotedMetrics.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
+    final by = entry.json['by'] is Map
+        ? '${(entry.json['by']! as Map)['label'] ?? ''}'
+        : '';
+    final created = DateTime.tryParse('${entry.json['created'] ?? ''}')
+        ?.toLocal();
+    final source = '${entry.json['source'] ?? ''}';
+    final commitment = '${entry.json['commitment'] ?? ''}';
+    final deferred = !entry.isOpenAt(DateTime.now());
+    final route = entry.route;
+    final isDelete = entry.type == 'delete_request';
+    return Padding(
+      padding: EdgeInsets.only(top: m.space2),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border.all(color: scheme.outlineVariant),
+          borderRadius: BorderRadius.circular(m.radiusSm),
+        ),
+        child: Padding(
+          padding: EdgeInsets.all(m.space2),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: m.space1,
+                children: [
+                  if (entry.type.isNotEmpty)
+                    Chip(
+                      label: Text(entry.type),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  if (commitment.isNotEmpty)
+                    Chip(
+                      label: Text(commitment),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  if (deferred)
+                    Chip(
+                      label: const Text('Deferred'),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                ],
+              ),
+              if (entry.title.isNotEmpty)
+                Text(
+                  entry.title,
+                  key: ValueKey('steward-entry-${entry.id}-title'),
+                  style: text.titleSmall,
+                ),
+              SizedBox(height: m.space1),
+              StewardEntryBody(
+                key: ValueKey('steward-entry-${entry.id}-body'),
+                entry: entry,
+              ),
+              SizedBox(height: m.space1),
+              Text(
+                [
+                  if (source.isNotEmpty) source,
+                  if (by.isNotEmpty) by,
+                  if (created != null) formatDateTime(created),
+                  if (route != null)
+                    'Routed to ${notebook.pageTitleOf(route.page) ?? 'a page'}',
+                  if (entry.filing != null) 'Being filed',
+                ].join(' · '),
+                style: muted,
+              ),
+              Wrap(
+                spacing: m.space1,
+                children: [
+                  if (isDelete)
+                    TextButton(
+                      key: ValueKey('steward-entry-${entry.id}-delete'),
+                      onPressed: readOnly
+                          ? null
+                          : () => run(
+                              () => notebook.deleteRequestedFromSettings(
+                                binderPath,
+                                entry.id,
+                              ),
+                            ),
+                      child: const Text('Delete…'),
+                    )
+                  else
+                    TextButton(
+                      key: ValueKey('steward-entry-${entry.id}-file'),
+                      onPressed: readOnly ? null : () => _file(context),
+                      child: Text(
+                        entry.filing != null ? 'Finish filing' : 'File',
+                      ),
+                    ),
+                  TextButton(
+                    key: ValueKey('steward-entry-${entry.id}-route'),
+                    onPressed: readOnly ? null : () => _route(context),
+                    child: const Text('Route'),
+                  ),
+                  TextButton(
+                    key: ValueKey('steward-entry-${entry.id}-defer'),
+                    onPressed: readOnly ? null : () => _defer(context),
+                    child: const Text('Defer'),
+                  ),
+                  TextButton(
+                    key: ValueKey('steward-entry-${entry.id}-handled'),
+                    onPressed: readOnly
+                        ? null
+                        : () => run(
+                            () => notebook.markStewardEntryHandled(
+                              binderPath,
+                              entry.id,
+                            ),
+                          ),
+                    child: const Text('Mark handled'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// An inbox entry's body: its markdown through [markdownToNoteBlocks], shown
+/// by the note box's read-only view (never as raw markdown).
+class StewardEntryBody extends StatefulWidget {
+  const StewardEntryBody({super.key, required this.entry});
+
+  final StewardEntry entry;
+
+  @override
+  State<StewardEntryBody> createState() => _StewardEntryBodyState();
+}
+
+class _StewardEntryBodyState extends State<StewardEntryBody> {
+  double _height = 48;
+
+  @override
+  Widget build(BuildContext context) {
+    final blocks = markdownToNoteBlocks(widget.entry.text);
+    final data = NoteData({
+      'document': {'type': 'page', 'children': blocks},
+    });
+    return LayoutBuilder(
+      builder: (context, c) {
+        final width = c.maxWidth.isFinite ? c.maxWidth : 480.0;
+        return SizedBox(
+          height: _height,
+          child: NoteEditorView(
+            editable: false,
+            box: _ReadOnlyNote(
+              boxId: 'steward-entry-${widget.entry.id}',
+              data: data,
+              bounds: Rect.fromLTWH(0, 0, width, _height),
+              onBounds: (r) {
+                final h = r.height.clamp(24.0, 320.0);
+                if (mounted && (h - _height).abs() > 0.5) {
+                  setState(() => _height = h);
+                }
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+// A read-only note for the inbox: nothing is committed.
+final class _ReadOnlyNote implements BoxContext<NoteData> {
+  _ReadOnlyNote({
+    required this.boxId,
+    required this.data,
+    required this.bounds,
+    required this.onBounds,
+  });
+
+  @override
+  final String boxId;
+  @override
+  final NoteData data;
+  @override
+  final Rect bounds;
+  final void Function(Rect) onBounds;
+
+  static final ValueNotifier<BoxFind?> _noFind = ValueNotifier(null);
+
+  @override
+  bool get readOnly => true;
+  @override
+  bool get autoHeight => true;
+  @override
+  bool get autofocus => false;
+  @override
+  bool get offscreen => false;
+  @override
+  AttachmentStore? get attachments => null;
+  @override
+  ValueListenable<BoxFind?> get find => _noFind;
+  @override
+  void commit(NoteData data) {}
+  @override
+  void insertFilesBeside(List<IncomingFile> files) {}
+  @override
+  void requestBounds(Rect bounds) => onBounds(bounds);
+}
+
+/// Connect a steward: a label and an optional expiry, then the Organize code,
+/// shown once.
+class _StewardConnectDialog extends StatefulWidget {
+  const _StewardConnectDialog({
+    required this.notebook,
+    required this.binderPath,
+    required this.guarded,
+  });
+
+  final Notebook notebook;
+  final String binderPath;
+  final bool guarded;
+
+  @override
+  State<_StewardConnectDialog> createState() => _StewardConnectDialogState();
+}
+
+class _StewardConnectDialogState extends State<_StewardConnectDialog> {
+  final TextEditingController _label = TextEditingController();
+  int _days = 0;
+  bool _busy = false;
+  String? _error;
+  String? _code;
+  String _codeLabel = '';
+
+  @override
+  void dispose() {
+    _label.dispose();
+    super.dispose();
+  }
+
+  Future<void> _create() async {
+    final label = _label.text.trim();
+    if (label.isEmpty || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final code = await widget.notebook.connectBinderSteward(
+        widget.binderPath,
+        label,
+        expires: _days == 0 ? null : DateTime.now().add(Duration(days: _days)),
+      );
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _code = code;
+        _codeLabel = label;
+      });
+    } on NotebookException catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = e.message;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = NotedMetrics.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final code = _code;
+    return PopScope(
+      canPop: code == null && !_busy,
+      child: code != null
+          ? AiCodeDialog(
+              label: _codeLabel,
+              code: code,
+              keyPrefix: 'steward-code',
+              copyKey: 'steward-code-copy',
+              onDone: () {
+                _code = null;
+                Navigator.pop(context);
+              },
+            )
+          : AlertDialog(
+              title: const Text('Connect a steward'),
+              content: SizedBox(
+                width: 440,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        'An Organize code lets an AI create, move and edit pages and boxes in this binder.',
+                        style: text.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      if (widget.guarded) ...[
+                        SizedBox(height: m.space2),
+                        Text(
+                          stewardGuardedText,
+                          key: const ValueKey('steward-connect-guarded'),
+                          style: text.bodySmall?.copyWith(color: scheme.error),
+                        ),
+                      ],
+                      SizedBox(height: m.space3),
+                      TextField(
+                        key: const ValueKey('steward-code-label'),
+                        controller: _label,
+                        autofocus: true,
+                        decoration: const InputDecoration(labelText: 'Label'),
+                        onChanged: (_) => setState(() {}),
+                        onSubmitted: (_) => _create(),
+                      ),
+                      SizedBox(height: m.space3),
+                      Wrap(
+                        spacing: m.space2,
+                        children: [
+                          for (final d in const [0, 1, 7, 30])
+                            ChoiceChip(
+                              key: ValueKey('steward-code-expiry-$d'),
+                              label: Text(
+                                d == 0
+                                    ? 'No expiry'
+                                    : d == 1
+                                    ? '1 day'
+                                    : '$d days',
+                              ),
+                              selected: _days == d,
+                              onSelected: (_) => setState(() => _days = d),
+                            ),
+                        ],
+                      ),
+                      if (_error != null) ...[
+                        SizedBox(height: m.space2),
+                        Text(
+                          _error!,
+                          key: const ValueKey('steward-code-error'),
+                          style: TextStyle(color: scheme.error),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: _busy ? null : () => Navigator.pop(context),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  key: const ValueKey('steward-code-create'),
+                  onPressed: _label.text.trim().isEmpty || _busy
+                      ? null
+                      : _create,
+                  child: const Text('Create code'),
+                ),
+              ],
+            ),
+    );
+  }
+}

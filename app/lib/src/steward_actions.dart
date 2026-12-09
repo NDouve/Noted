@@ -36,6 +36,9 @@ class NotebookStewardActions implements StewardActions {
   Future<void> setClosedWrites(String boxId, bool value) => _nb.setStewardClosedWrites(boxId, value);
 
   @override
+  String? movedToBinderSettings(String boxId) => _nb.stewardBoxMovedText(boxId);
+
+  @override
   Map<String, String> get approvedCodes => _nb.stewardCodesApprovedHere();
 
   @override

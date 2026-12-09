@@ -1,0 +1,1642 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+part of 'notebook.dart';
+
+// The steward in Binder settings (curator stage 1; design 2026-12-08-02 task
+// 4, revision 3): the binder file's steward settings, written only through
+// the binder store's change path; migration from a steward box; the effective
+// steward from saved files; Revoke with its pending set and the mirror into
+// the migrated box; the retire before a delete or move; the inbox actions.
+
+/// What Binder settings shows of a binder's steward.
+final class StewardView {
+  const StewardView({
+    required this.binderPath,
+    required this.binderId,
+    required this.effective,
+    this.settings,
+    this.inbox,
+    this.inboxes = const [],
+    this.skipped,
+    this.guardedPages = 0,
+  });
+
+  final String binderPath;
+  final String binderId;
+  final EffectiveSteward effective;
+
+  /// The settings as the binder file stores them, or null.
+  final StewardSettings? settings;
+
+  /// The binder's one inbox: its page, box and saved data. Null: none, or two.
+  final ({String page, String box, StewardInboxData data})? inbox;
+
+  /// Every inbox box of the binder, as (page, box).
+  final List<(String, String)> inboxes;
+
+  /// Why migration was skipped (Connect is refused then), or null.
+  final String? skipped;
+
+  /// Pages tightened to Guarded (the steward can't see them).
+  final int guardedPages;
+
+  StewardInBinder? get inBinder =>
+      effective is StewardInBinder ? effective as StewardInBinder : null;
+}
+
+/// What Binder settings says when the steward box can't be checked before a
+/// delete or move (B4).
+const String stewardRetireRefusedText =
+    "The steward box can't be checked right now.";
+
+/// The text a migrated steward box shows on its page.
+const String stewardMovedBoxText = 'Moved to Binder settings';
+
+/// The text any other steward box of a binder with settings shows (rule 5).
+const String stewardForeignBoxText =
+    "Not used: this binder's steward is in Binder settings";
+
+final RegExp _stewardIdInName = RegExp(r'^([0-9a-f]{16})');
+
+extension NotebookSteward on Notebook {
+  // Reading -------------------------------------------------------------------
+
+  BinderSection? _stewardSection(String binderPath) => _binders[binderPath];
+
+  // The sections listed with binder id [binderId], the first one first.
+  List<BinderSection> _stewardSectionsOf(String binderId) => [
+    for (final s in _binders.values)
+      if ((s.saved ?? s.binder)?.id == binderId) s,
+  ];
+
+  // Every `*.canvas` file of [s]'s folder as saved now (rule 3).
+  Future<List<StewardPageFile>> _stewardFilesOf(
+    BinderSection s,
+    Binder binder,
+  ) async {
+    final out = <StewardPageFile>[];
+    final dir = Directory(s.path);
+    final List<FileSystemEntity> listed;
+    try {
+      listed = await dir.list(followLinks: false).toList();
+    } on FileSystemException {
+      return [StewardPageFile.unreadable(s.path)];
+    }
+    for (final e in listed) {
+      if (e is! File) continue;
+      final name = e.path.split(RegExp(r'[\\/]')).last;
+      final stub = stubTargetName(name);
+      if (stub != null) {
+        if (!stub.endsWith('.canvas')) continue;
+        final m = _stewardIdInName.firstMatch(stub);
+        out.add(
+          StewardPageFile.unreadable(
+            '${s.path}${Platform.pathSeparator}$stub',
+            mayBe: {?m?.group(1)},
+          ),
+        );
+        continue;
+      }
+      if (!name.endsWith('.canvas')) continue;
+      final m = _stewardIdInName.firstMatch(name);
+      switch (await _read(e.path)) {
+        case StoredBytes(:final text):
+          try {
+            final page = readPage(text);
+            final chain = [page.meta, ..._metaChain(page.id).skip(1)];
+            out.add(
+              StewardPageFile.read(
+                e.path,
+                page,
+                stewardTypeAllowed: effectiveBoxTypeAllowed(
+                  stewardBoxTypeId,
+                  chain,
+                  binder: binder,
+                ).allowed,
+              ),
+            );
+          } on Object {
+            out.add(StewardPageFile.unreadable(e.path, mayBe: {?m?.group(1)}));
+          }
+        case StoredMissing():
+          break;
+        default:
+          out.add(StewardPageFile.unreadable(e.path, mayBe: {?m?.group(1)}));
+      }
+    }
+    return out;
+  }
+
+  // The binder file as saved now, the copies rule 2 counts and every page file
+  // of every folder with its id.
+  Future<
+    ({Binder binder, List<StewardCopy> copies, List<StewardPageFile> files})?
+  >
+  _stewardInputs(BinderSection s) async {
+    final read = await _binderStore(Directory(s.path)).read();
+    if (read is! BinderFound) return null;
+    final binder = read.binder;
+    final copies = <StewardCopy>[];
+    final files = <StewardPageFile>[];
+    for (final other in _stewardSectionsOf(binder.id)) {
+      if (!identical(other, s)) {
+        final b = other.saved ?? other.binder;
+        if (b != null) {
+          copies.add(
+            StewardCopy.readable(
+              '${other.path}${Platform.pathSeparator}$binderFileName',
+              b,
+            ),
+          );
+        }
+      }
+      final sw = await _binderStore(Directory(other.path))
+          .sweepLeftovers(restore: false);
+      for (final c in sw.copies) {
+        if (!isStewardCopyName(c.name)) continue;
+        copies.add(
+          c.bytes == null
+              ? StewardCopy.unusable(c.path)
+              : stewardCopyOf(c.path, c.bytes),
+        );
+      }
+      files.addAll(await _stewardFilesOf(other, binder));
+    }
+    return (binder: binder, copies: copies, files: files);
+  }
+
+  /// The binder's steward as its saved files give it now, for Binder settings
+  /// and the badge; null when the binder file can't be read. Also lands what
+  /// the evaluation finds owed (rule 2's merge of counting copies, rule 4's
+  /// clearing of `retired`, pending mirrors), each as its own change.
+  Future<StewardView?> stewardView(
+    String binderPath, {
+    bool settle = true,
+  }) async {
+    final s = _stewardSection(binderPath);
+    if (s == null || !s.available) return null;
+    final inputs = await _stewardInputs(s);
+    if (inputs == null) return null;
+    final effective = effectiveSteward(
+      binder: inputs.binder,
+      copies: inputs.copies,
+      files: inputs.files,
+    );
+    final inboxes = <(String, String, BoxRecord)>[];
+    final seen = <String>{};
+    for (final f in inputs.files) {
+      final p = f.page;
+      if (p == null) continue;
+      for (final n in p.nodes) {
+        if (n is BoxRecord &&
+            n.typeId == stewardInboxTypeId &&
+            seen.add('${p.id}|${n.id}')) {
+          inboxes.add((p.id, n.id, n));
+        }
+      }
+    }
+    ({String page, String box, StewardInboxData data})? inbox;
+    if (inboxes.length == 1) {
+      final (page, box, record) = inboxes.single;
+      try {
+        if (record.dataVersion == stewardInboxVersion && !record.isConflicted) {
+          inbox = (
+            page: page,
+            box: box,
+            data: StewardInboxData.decode(record.data?.decode()),
+          );
+        }
+      } on Object {
+        inbox = null;
+      }
+    }
+    var guarded = 0;
+    for (final id
+        in _loc.entries.where((e) => e.value == binderPath).map((e) => e.key)) {
+      if (!stewardReaches(aiAccessFor(id).value)) guarded++;
+    }
+    final view = StewardView(
+      binderPath: binderPath,
+      binderId: inputs.binder.id,
+      effective: effective,
+      settings: inputs.binder.steward,
+      inbox: inbox,
+      inboxes: [for (final (p, b, _) in inboxes) (p, b)],
+      skipped: _stewardSkipped[binderPath],
+      guardedPages: guarded,
+    );
+    _stewardViews[binderPath] = view;
+    _stewardBadges[binderPath] = (
+      count: inbox?.data.openCountAt(DateTime.now()) ?? 0,
+      warn: _stewardWarns(inputs.binder, effective),
+    );
+    notifyListeners();
+    if (settle) _stewardSettle(binderPath, view);
+    return view;
+  }
+
+  bool _stewardWarns(Binder binder, EffectiveSteward e) {
+    final codes =
+        e is StewardInBinder &&
+        e.data.codes.any((c) => !e.data.revoked.contains(c.id));
+    return codes &&
+        !stewardReaches(effectiveAiAccess(const [], binder: binder).value);
+  }
+
+  /// The badge of binder [binderPath] as last read: the open, undeferred
+  /// entries of its inbox, and whether a connected steward can't reach it
+  /// (Guarded).
+  ({int count, bool warn}) stewardBadgeOf(String binderPath) =>
+      _stewardBadges[binderPath] ?? (count: 0, warn: false);
+
+  /// What the steward box [boxId] on the open page shows instead of its
+  /// settings, or null (see [StewardActions.movedToBinderSettings]).
+  String? stewardBoxMovedText(String boxId) {
+    final c = _current;
+    final loc = c == null ? null : _loc[c.page.id];
+    final s = loc == null ? null : _binders[loc];
+    final b = s?.saved ?? s?.binder;
+    if (b == null || !b.hasStewardMember) return null;
+    return b.steward?.migratedFrom?.box == boxId
+        ? stewardMovedBoxText
+        : stewardForeignBoxText;
+  }
+
+  // What an evaluation finds owed, each its own change, never awaited by the
+  // caller; one at a time per binder.
+  void _stewardSettle(String binderPath, StewardView view) {
+    if (_stewardSettling.contains(binderPath) || _disposed) return;
+    final e = view.effective;
+    final owed =
+        (e is StewardInBinder &&
+            (e.retiredButPresent ||
+                e.notes.isNotEmpty ||
+                (e.mirrorPending && e.box.isNotEmpty))) ||
+        (e is StewardInBox && e.notes.isNotEmpty && view.settings != null);
+    if (!owed) return;
+    _stewardSettling.add(binderPath);
+    _spawnOutside(
+      () => unawaited(
+        _track('steward settle of $binderPath', () async {
+          try {
+            final s = _stewardSection(binderPath);
+            if (s == null) return;
+            if (e is StewardInBinder) {
+              if (e.notes.isNotEmpty) await _stewardMergeCopies(s, e.notes);
+              if (e.retiredButPresent) {
+                await _stewardChange(s, (b) {
+                  final st = b.steward;
+                  final from = st?.migratedFrom;
+                  if (st == null || from == null || !from.retired) return b;
+                  return b.withSteward(
+                    st.withMigratedFrom(from.withRetired(false)).json,
+                  );
+                });
+              }
+              if (e.mirrorPending) await _stewardMirror(binderPath);
+            }
+          } on Object catch (x) {
+            debugPrint('Settling the steward of $binderPath failed: $x');
+          } finally {
+            _stewardSettling.remove(binderPath);
+          }
+        }()),
+      ),
+    );
+  }
+
+  // Writing the binder file ---------------------------------------------------
+
+  // One binder change, under the folder's lock, outside the save chain: the
+  // binder file read, [apply] reapplied to those bytes, published if unchanged
+  // (0131, 0200). Throws a NotebookException with the refusal.
+  Future<Binder> _stewardChangeNow(
+    BinderSection s,
+    Binder Function(Binder onDisk) apply,
+  ) async {
+    final path = s.path;
+    final id = _binderIds[Notebook._key(path)] ?? s.saved?.id;
+    if (id == null || !s.available || _isLocked(path) || _pullOnly(path)) {
+      throw const NotebookException("The binder file can't be written now.");
+    }
+    final delta = BinderDelta(
+      binderId: id,
+      apply: apply,
+      kind: BinderDeltaKind.setting,
+    );
+    Object? outcome;
+    await _lockRunUngated(Directory(path), () async {
+      final store = _binderStore(Directory(path));
+      final r = await store.update(delta);
+      switch (r) {
+        case BinderUpdated():
+          _written(store, r);
+          if (identical(_binders[path], s) && s.available) {
+            s.saved = r.binder;
+            if (r.wrote) s.lastEdited = now();
+            _recompute(s);
+          }
+          outcome = r.binder;
+        case BinderRefused(:final reason):
+          outcome = NotebookException(
+            reason.endsWith('.') ? reason : '$reason.',
+          );
+      }
+      final kept = [
+        ...r.kept,
+        ...await _removeTemps(store, Notebook._key(path), delta),
+      ];
+      if (kept.isNotEmpty || s.copies.isNotEmpty) {
+        await _listCopiesLocked(s, store);
+      }
+    });
+    notifyListeners();
+    final o = outcome;
+    if (o is NotebookException) throw o;
+    return o! as Binder;
+  }
+
+  // [_stewardChangeNow] on the save chain.
+  Future<Binder> _stewardChange(
+    BinderSection s,
+    Binder Function(Binder onDisk) apply,
+  ) => _afterSaves(
+    () => _stewardChangeNow(s, apply),
+    what: 'binder steward change of ${s.path}',
+  );
+
+  // The settings changed by [change] (an absent member is new settings with id
+  // [freshId], when given; else nothing changes).
+  Future<Binder> _stewardSettingsChange(
+    BinderSection s,
+    StewardSettings Function(StewardSettings st) change, {
+    String? freshId,
+  }) => _stewardChange(s, (b) {
+    final st =
+        b.steward ??
+        (freshId == null || b.hasStewardMember
+            ? null
+            : StewardSettings.fresh(freshId));
+    if (st == null) return b;
+    return b.withSteward(change(st).json);
+  });
+
+  BinderSection _stewardWritable(String binderPath) {
+    final s = _stewardSection(binderPath);
+    if (s == null || !s.available || s.binder == null) {
+      throw const NotebookException('That binder is not available.');
+    }
+    if (_pullOnly(binderPath)) {
+      throw NotebookException(pullOnlyMessageFor(binderPath));
+    }
+    if (_isLocked(binderPath)) {
+      throw const NotebookException("The binder file can't be written now.");
+    }
+    return s;
+  }
+
+  // Migration -------------------------------------------------------------------
+
+  /// Migrates binder [binderPath]'s steward box into its binder file (only
+  /// the binder file is written; the box is never written or deleted). Null:
+  /// done, or nothing to migrate; else why it was skipped (Connect is refused
+  /// then). A second run writes nothing.
+  Future<String?> migrateSteward(String binderPath) async {
+    final s = _stewardSection(binderPath);
+    if (s == null ||
+        !s.available ||
+        _pullOnly(binderPath) ||
+        _isLocked(binderPath)) {
+      return null;
+    }
+    String? why;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final inputs = await _stewardInputs(s);
+      if (inputs == null) return null;
+      final binder = inputs.binder;
+      final boxes = stewardBoxesIn(inputs.files);
+      final member = binder.steward;
+      final target = member?.migratedFrom?.box ?? member?.id;
+      final mine = [
+        for (final b in boxes)
+          if (member == null || b.box.id == target) b,
+      ];
+      if (mine.isEmpty) {
+        why = null;
+        break;
+      }
+      if ({for (final b in mine) b.box.id}.length > 1) {
+        why = 'This binder has two steward boxes. Delete one first.';
+        break;
+      }
+      if (mine.any((b) => !b.typeAllowed)) {
+        why = 'Steward boxes are not allowed on the steward box\'s page.';
+        break;
+      }
+      if (mine.any((b) => b.box.isConflicted)) {
+        why = 'The steward box has a conflict. Choose a version first.';
+        break;
+      }
+      if (mine.any((b) => b.box.dataVersion > stewardBoxVersion)) {
+        why = 'The steward box was made by a newer version of Noted.';
+        break;
+      }
+      final versions = <StewardBoxData>[];
+      for (final b in mine) {
+        versions.addAll(stewardBoxVersionsOf(b.box).versions);
+      }
+      if (versions.isEmpty) {
+        why = "The steward box can't be read.";
+        break;
+      }
+      final boxId = mine.first.box.id;
+      try {
+        await _stewardChange(s, (b) {
+          final next = stewardMigration(
+            existing: b.stewardJson,
+            boxId: boxId,
+            versions: versions,
+          );
+          return next == null ? b : b.withSteward(next);
+        });
+        why = null;
+        break;
+      } on NotebookException catch (e) {
+        why = e.message;
+        if (!e.message.contains('keeps changing')) break;
+        if (attempt == 2) why = 'The binder file is busy; try again.';
+      }
+    }
+    if (why == null) {
+      _stewardSkipped.remove(binderPath);
+    } else {
+      _stewardSkipped[binderPath] = why;
+    }
+    notifyListeners();
+    return why;
+  }
+
+  // The open page [id] holds a steward box: its binder migrates (binder file
+  // only), never awaited by the open.
+  void _stewardAfterOpen(String id) {
+    final loc = _loc[id];
+    final c = _current;
+    if (loc == null || _binders[loc] == null || c == null || c.page.id != id) {
+      return;
+    }
+    if (!c.page.nodes.any(
+      (n) =>
+          n is BoxRecord &&
+          (n.typeId == stewardBoxTypeId || n.typeId == stewardInboxTypeId),
+    )) {
+      return;
+    }
+    _spawnOutside(
+      () => unawaited(
+        _track('steward migration of $loc', () async {
+          try {
+            await migrateSteward(loc);
+            await stewardView(loc);
+          } on Object catch (e) {
+            debugPrint('Migrating the steward of $loc failed: $e');
+          }
+        }()),
+      ),
+    );
+  }
+
+  // After a load: each binder whose file has steward settings is read, which
+  // retries pending mirrors, clears `retired` on a present box and fills the
+  // badge; never awaited by the load.
+  void _stewardAfterLoad() {
+    for (final s in _binders.values.toList()) {
+      final b = s.saved ?? s.binder;
+      if (b == null || !b.hasStewardMember || !s.available) continue;
+      final path = s.path;
+      _spawnOutside(
+        () => unawaited(
+          _track('steward check of $path', () async {
+            try {
+              await stewardView(path);
+            } on Object catch (e) {
+              debugPrint('Reading the steward of $path failed: $e');
+            }
+          }()),
+        ),
+      );
+    }
+  }
+
+  /// Binder settings opened: migrate, then read the steward (and land what is
+  /// owed).
+  Future<StewardView?> prepareStewardSettings(String binderPath) =>
+      _track('steward settings of $binderPath', () async {
+        await migrateSteward(binderPath);
+        return stewardView(binderPath);
+      }());
+
+  // Connect, Revoke, closed writes ----------------------------------------------
+
+  /// Connect: issues an Organize code labelled [label] into binder
+  /// [binderPath]'s steward settings (its hash only, bound to `steward.id` and
+  /// the binder), migrating a steward box first; a binder that never had one
+  /// gets a fresh id. Creates the inbox if the binder has none. Returns the
+  /// code, shown once, only after the binder file holds it.
+  Future<String> connectBinderSteward(
+    String binderPath,
+    String label, {
+    DateTime? expires,
+  }) async {
+    final s = _stewardWritable(binderPath);
+    final skipped = await migrateSteward(binderPath);
+    if (skipped != null) throw NotebookException(skipped);
+    final view = await stewardView(binderPath, settle: false);
+    final e = view?.effective;
+    if (e is StewardBlocked) throw NotebookException(e.reason);
+    if (e is StewardSwitchedOff) {
+      throw const NotebookException(
+        'Steward boxes are not allowed in this binder.',
+      );
+    }
+    if (e is StewardInBinder && e.deletedByOlder) {
+      throw const NotebookException(
+        'The steward box was deleted by an older version of Noted. Reconnect first.',
+      );
+    }
+    final token = newAiToken();
+    final name = label.trim().isEmpty ? 'Steward' : label.trim();
+    final binderId = s.binder!.id;
+    await _stewardSettingsChange(
+      s,
+      (st) => st.withCode(
+        StewardCode.entry(
+          id: token.id,
+          label: name,
+          hash: token.hash,
+          created: DateTime.now(),
+          expires: expires,
+          binder: binderId,
+          box: st.id,
+        ),
+      ),
+      freshId: newId(),
+    );
+    final landed = _stewardSection(binderPath)?.saved?.steward?.data
+        .code(token.id);
+    if (landed == null) {
+      throw const NotebookException(
+        "The binder file couldn't be written, so no code was made.",
+      );
+    }
+    if ((view?.inboxes.isEmpty ?? true)) {
+      try {
+        await createStewardInbox(binderPath);
+      } on NotebookException catch (x) {
+        debugPrint('Creating the steward inbox failed: ${x.message}');
+      }
+    }
+    await stewardView(binderPath);
+    return token.token;
+  }
+
+  /// The codes being revoked now in binder [binderId] (refused over the link
+  /// from the click).
+  Set<String> stewardRevoking(String binderId) =>
+      _stewardRevoking[binderId] ?? const {};
+
+  /// Closed writes being turned off now in binder [binderId] (pending).
+  bool stewardClosingOff(String binderId) =>
+      _stewardClosingOff.contains(binderId);
+
+  /// Why Revoke of code [codeId] wasn't saved, if it wasn't.
+  String? stewardNotRevoked(String codeId) => _stewardNotRevoked[codeId];
+
+  /// Revoke: from the click the running app refuses [codeId] over the link
+  /// (pending); the binder change adds the tombstone; then the mirror writes
+  /// it into the migrated box for older builds. A refused change drops the
+  /// pending entry and says why.
+  Future<void> revokeBinderSteward(String binderPath, String codeId) async {
+    final s = _stewardWritable(binderPath);
+    final binderId = s.binder!.id;
+    (_stewardRevoking[binderId] ??= {}).add(codeId);
+    _stewardNotRevoked.remove(codeId);
+    notifyListeners();
+    try {
+      await _stewardSettingsChange(s, (st) => st.withRevoked([codeId]));
+    } on NotebookException catch (e) {
+      _stewardNotRevoked[codeId] = e.message;
+      rethrow;
+    } finally {
+      _stewardRevoking[binderId]?.remove(codeId);
+      notifyListeners();
+    }
+    try {
+      aiAccess?.store.dropStewardApproval(codeId);
+    } on Object {
+      // The tombstone refuses the code already.
+    }
+    await _stewardMirror(binderPath);
+  }
+
+  /// Turns writes while Noted is closed on or off. Off is pending from the
+  /// click and mirrored into the migrated box; on is not mirrored. This
+  /// machine's approved codes count as approved under the new value.
+  Future<void> setBinderStewardClosedWrites(
+    String binderPath,
+    bool value,
+  ) async {
+    final s = _stewardWritable(binderPath);
+    final binderId = s.binder!.id;
+    if (!value) _stewardClosingOff.add(binderId);
+    notifyListeners();
+    try {
+      await _stewardSettingsChange(s, (st) => st.withClosedWrites(value));
+    } finally {
+      _stewardClosingOff.remove(binderId);
+      notifyListeners();
+    }
+    final store = aiAccess?.store;
+    final st = _stewardSection(binderPath)?.saved?.steward;
+    if (store != null && st != null) {
+      for (final code in st.data.codes) {
+        try {
+          if (store.read().stewardApproval(code.id)?.isApproved ?? false) {
+            store.approveSteward(
+              code.id,
+              binder: binderId,
+              box: st.id,
+              closedWrites: value,
+            );
+          }
+        } on Object {
+          // Asked again on the next write: the safe side.
+        }
+      }
+    }
+    if (!value) await _stewardMirror(binderPath);
+  }
+
+  /// Sets the rules the steward follows.
+  Future<void> setStewardRules(
+    String binderPath,
+    Map<String, Object?> rules,
+  ) async {
+    await _stewardSettingsChange(
+      _stewardWritable(binderPath),
+      (st) => st.withRules(rules),
+      freshId: newId(),
+    );
+  }
+
+  /// Sets the default level ("Apply to existing boxes" writes it).
+  Future<void> setStewardDefaultLevel(
+    String binderPath,
+    StewardLevel level,
+  ) async {
+    await _stewardSettingsChange(
+      _stewardWritable(binderPath),
+      (st) => st.withDefaultLevel(level),
+      freshId: newId(),
+    );
+  }
+
+  /// Sets one curation setting (`stage`, `stageClose`, `layout`, `rollover`).
+  Future<void> setStewardCuration(
+    String binderPath,
+    String key,
+    Object? value,
+  ) async {
+    await _stewardSettingsChange(
+      _stewardWritable(binderPath),
+      (st) => st.withCuration(key, value),
+      freshId: newId(),
+    );
+  }
+
+  /// Reconnect after an older build deleted the steward box (B3): one binder
+  /// change revokes every existing code, turns closed writes off and marks the
+  /// box retired; the user then connects anew.
+  Future<void> reconnectSteward(String binderPath) async {
+    await _stewardSettingsChange(_stewardWritable(binderPath), (st) {
+      var next = st
+          .withRevoked([for (final c in st.data.codes) c.id])
+          .withClosedWrites(false);
+      final from = next.migratedFrom;
+      if (from != null) next = next.withMigratedFrom(from.withRetired(true));
+      return next;
+    });
+    await stewardView(binderPath);
+  }
+
+  /// "Use its rules": the rules an older build wrote in the migrated box
+  /// become the settings' rules.
+  Future<void> useOlderStewardRules(String binderPath) async {
+    final view = await stewardView(binderPath, settle: false);
+    final d = view?.inBinder?.boxData;
+    if (d == null) {
+      throw const NotebookException("The steward box can't be read.");
+    }
+    await _stewardSettingsChange(_stewardWritable(binderPath), (st) {
+      final from = st.migratedFrom;
+      var next = st.withRules(d.rules);
+      if (from != null) {
+        next = next.withMigratedFrom(
+          StewardMigratedFrom({
+            ...from.json,
+            'rulesHash': stewardRulesHash(d.rules),
+          }),
+        );
+      }
+      return next;
+    });
+    await stewardView(binderPath);
+  }
+
+  // Copies (rule 2, B7) -----------------------------------------------------------
+
+  Future<void> _stewardMergeCopies(
+    BinderSection s,
+    List<StewardCopyNote> notes,
+  ) async {
+    await _stewardChange(s, (b) {
+      var st = b.steward;
+      if (st == null) return b;
+      for (final n in notes) {
+        if (n.stewardId == st!.id) {
+          st = st.restricted(revoked: n.revoked, closedOff: n.closedOff);
+        }
+      }
+      return b.withSteward(st!.json);
+    });
+  }
+
+  /// What a binder-file copy holds for the steward, for the copies list: a
+  /// sentence, or null.
+  String? stewardCopyNoteOf(BinderSection s, BinderCopyRow row) {
+    if (!isStewardCopyName(row.name)) return null;
+    final copy = stewardCopyOf(row.path, row.bytes);
+    final b = copy.binder;
+    final id = (s.saved ?? s.binder)?.id;
+    if (b == null) {
+      return copy.binderId != null && copy.binderId != id
+          ? null
+          : 'The steward is blocked until this copy can be read or is deleted.';
+    }
+    if (b.id != id) return null;
+    final st = b.steward;
+    if (st == null) {
+      return b.hasStewardMember
+          ? 'The steward is blocked until this copy can be read or is deleted.'
+          : null;
+    }
+    final parts = [
+      if (!st.data.closedWrites) 'This copy turns closed writes off.',
+      if (st.data.revoked.isNotEmpty)
+        'This copy revokes ${st.data.revoked.length == 1 ? 'a code' : '${st.data.revoked.length} codes'}.',
+    ];
+    if (parts.isEmpty) return null;
+    return '${parts.join(' ')} Delete it after the merge to clear it.';
+  }
+
+  // Before a counting copy is deleted its restrictions are merged into the
+  // binder file; the delete is refused until that landed (B7).
+  Future<void> _stewardBeforeCopyDelete(
+    String binderPath,
+    String copyPath,
+    List<int>? bytes,
+  ) async {
+    if (!isStewardCopyName(copyPath.split(RegExp(r'[\\/]')).last)) return;
+    final s = _stewardSection(binderPath);
+    final copy = stewardCopyOf(copyPath, bytes);
+    final b = copy.binder;
+    final id = (s?.saved ?? s?.binder)?.id;
+    if (s == null || b == null || b.id != id || !b.hasStewardMember) return;
+    final st = b.steward;
+    if (st == null) return;
+    final note = StewardCopyNote(
+      copyPath,
+      st.id,
+      st.data.revoked,
+      !st.data.closedWrites,
+    );
+    if (note.revoked.isEmpty && !note.closedOff) return;
+    final saved = s.saved ?? s.binder;
+    if (saved?.hasStewardMember != true) {
+      throw const NotebookException(
+        "Open Binder settings first: this copy's steward settings must be merged before it is deleted.",
+      );
+    }
+    try {
+      await _stewardMergeCopies(s, [note]);
+    } on NotebookException catch (e) {
+      throw NotebookException(
+        "The copy's steward settings couldn't be merged, so it was kept. ${e.message}",
+      );
+    }
+  }
+
+  // The mirror (older builds) -----------------------------------------------------
+
+  // Mirrors the settings' tombstones and closed writes off into the migrated
+  // box (b), then records its switch (c). Never into a conflicted,
+  // newer-version, foreign or type-disallowed box: that waits.
+  Future<void> _stewardMirror(String binderPath) async {
+    final view = await stewardView(binderPath, settle: false);
+    final e = view?.inBinder;
+    final s = _stewardSection(binderPath);
+    if (e == null || s == null || !e.mirrorPending) return;
+    final target = e.box
+        .where(
+          (b) =>
+              b.typeAllowed &&
+              !b.box.isConflicted &&
+              b.box.dataVersion == stewardBoxVersion,
+        )
+        .firstOrNull;
+    if (target == null) return;
+    final pageId = target.pageId;
+    final loc = _loc[pageId];
+    if (loc != s.path) return;
+    final revoked = e.data.revoked;
+    final closedOff = !e.data.closedWrites;
+    await _stewardPublishBox(loc!, pageId, target.box.id, (live) {
+      if (live is! StewardBoxData) return null;
+      var next = live.withRevoked(revoked);
+      if (closedOff && next.closedWrites) next = next.withClosedWrites(false);
+      return stewardJsonEquals(next.json, live.json) ? null : next;
+    });
+    // (c) The box's switch as written.
+    await _stewardSettingsChange(s, (st) {
+      final from = st.migratedFrom;
+      if (from == null || !closedOff || !from.closedWrites) return st;
+      return st.withMigratedFrom(from.withClosedWrites(false));
+    });
+  }
+
+  // A write to box [boxId] on page [pageId] through the publish-first page
+  // write (0249): the page file is changed and published, then a page on
+  // screen takes it in by its three-way merge; never an undo step. [change]
+  // gets the box's decoded data and returns the new data, or null for none.
+  Future<bool> _stewardPublishBox(
+    String loc,
+    String pageId,
+    String boxId,
+    Object? Function(Object? data) change,
+  ) async {
+    if (_current?.page.id == pageId) await flush();
+    var changed = false;
+    final published = await _updateClosedPage(loc, pageId, (p) {
+      final b = p.node(boxId);
+      if (b is! BoxRecord || b.isConflicted) return null;
+      if (!effectiveBoxTypeAllowed(b.typeId, [
+        p.meta,
+        ..._metaChain(p.id).skip(1),
+      ], binder: _binderOf(p.id)).allowed) {
+        return null;
+      }
+      final r = modules.codecs.resolve(b);
+      if (r is! LiveBox) return null;
+      final next = change(r.data);
+      if (next == null) return null;
+      changed = true;
+      return p.replaceNode(
+        commitBox(
+          b,
+          r.codec,
+          next,
+          device: deviceName,
+          at: now().millisecondsSinceEpoch,
+        ),
+      );
+    }, adoptMeta: false);
+    if (published == null || !changed) return false;
+    final c = _current;
+    if (c != null && c.page.id == pageId) {
+      final key = Notebook._key(_storeOf(loc).pathFor(pageId));
+      _known[key] ??= writePage(published);
+      _absorbKnown(key, c);
+    }
+    _touch(loc);
+    return true;
+  }
+
+  // The retire (rule 4, B4) ---------------------------------------------------------
+
+  // Before pages [pageIds] of [loc] are deleted or moved out of the binder:
+  // when one holds the migrated box, one binder change merges its
+  // restrictions and sets `retired`. An unreadable page among those refuses.
+  Future<void> _stewardBeforeRemoving(
+    String loc,
+    Iterable<String> pageIds, {
+    String? onlyBox,
+    bool nowOnChain = false,
+  }) async {
+    final s = _binders[loc];
+    final b = s?.saved ?? s?.binder;
+    final from = b?.steward?.migratedFrom;
+    if (s == null || b == null || from == null || from.retired) return;
+    if (onlyBox != null && onlyBox != from.box) return;
+    final inputs = await _stewardInputs(s);
+    if (inputs == null) throw const NotebookException(stewardRetireRefusedText);
+    final found = [
+      for (final x in stewardBoxesIn(inputs.files))
+        if (x.box.id == from.box) x,
+    ];
+    final ids = pageIds.toSet();
+    if (!found.any((x) => ids.contains(x.pageId))) {
+      // Not on these pages: unless a page that can't be read may hold it.
+      if (found.isEmpty &&
+          inputs.files.any((f) => !f.readable && ids.any(f.mayHold))) {
+        throw const NotebookException(stewardRetireRefusedText);
+      }
+      return;
+    }
+    final pages = {for (final x in found) x.pageId};
+    if (inputs.files.any((f) => !f.readable && pages.any(f.mayHold))) {
+      throw const NotebookException(stewardRetireRefusedText);
+    }
+    final versions = <StewardBoxData>[
+      for (final x in found)
+        if (x.typeAllowed) ...stewardBoxVersionsOf(x.box).versions,
+    ];
+    Binder apply(Binder onDisk) {
+      final st = onDisk.steward;
+      final f = st?.migratedFrom;
+      if (st == null || f == null || f.box != from.box) return onDisk;
+      final r = stewardBoxRestrictions(
+        versions,
+        baselineClosedWrites: f.closedWrites,
+      );
+      return onDisk.withSteward(
+        st
+            .restricted(revoked: r.revoked, closedOff: r.closedOff)
+            .withMigratedFrom(f.withRetired(true))
+            .json,
+      );
+    }
+
+    try {
+      if (nowOnChain) {
+        await _stewardChangeNow(s, apply);
+      } else {
+        await _stewardChange(s, apply);
+      }
+    } on NotebookException {
+      throw const NotebookException(stewardRetireRefusedText);
+    }
+  }
+
+  // The save seam of a box delete on the canvas: the open page's file holds the
+  // migrated box and [toSave] doesn't. Runs inside the save chain.
+  Future<void> _stewardBeforeSave(
+    String loc,
+    NotedPage toSave,
+    String? knownText,
+  ) async {
+    final s = _binders[loc];
+    final from = (s?.saved ?? s?.binder)?.steward?.migratedFrom;
+    if (from == null ||
+        from.retired ||
+        toSave.node(from.box) != null ||
+        knownText == null) {
+      return;
+    }
+    if (!knownText.contains(from.box)) return;
+    final NotedPage known;
+    try {
+      known = readPage(knownText);
+    } on Object {
+      return;
+    }
+    if (known.node(from.box) is! BoxRecord) return;
+    await _stewardBeforeRemoving(
+      loc,
+      [toSave.id],
+      onlyBox: from.box,
+      nowOnChain: true,
+    );
+  }
+
+  // The inbox ---------------------------------------------------------------------
+
+  /// "Create the inbox": an inbox box on the open page when it is in the
+  /// binder and allows the type, else on the first top-level page that does.
+  Future<void> createStewardInbox(String binderPath) async {
+    final s = _stewardWritable(binderPath);
+    final view = await stewardView(binderPath, settle: false);
+    if (view != null && view.inboxes.isNotEmpty) {
+      throw const NotebookException('This binder has an inbox.');
+    }
+    final ic = modules.codecs.codecFor(stewardInboxTypeId);
+    if (ic == null) {
+      throw const NotebookException('No page here allows the steward inbox.');
+    }
+    bool allows(String id) =>
+        !disallowedBoxTypesFor(id).contains(stewardInboxTypeId) &&
+        !isReadOnlyPage(id);
+    String? target;
+    final open = currentId;
+    if (open != null && _loc[open] == binderPath && allows(open)) {
+      target = open;
+    } else {
+      for (final m in s.tree.roots) {
+        if (allows(m.id)) {
+          target = m.id;
+          break;
+        }
+      }
+    }
+    if (target == null) {
+      throw const NotebookException('No page here allows the steward inbox.');
+    }
+    final page = target;
+    if (_current?.page.id == page) await flush();
+    final made = await _updateClosedPage(binderPath, page, (p) {
+      var bottom = 0.0;
+      for (final b in p.nodes.whereType<BoxRecord>()) {
+        if (b.bounds.bottom > bottom) bottom = b.bounds.bottom;
+      }
+      final at = DateTime.now().millisecondsSinceEpoch;
+      return p.insertNode(
+        createBox(
+          ic,
+          Bounds(40, bottom + 24, 360, 120),
+          device: deviceName,
+          at: at,
+        ),
+      );
+    }, adoptMeta: false);
+    if (made == null) {
+      throw const NotebookException("The inbox couldn't be made.");
+    }
+    final c = _current;
+    if (c != null && c.page.id == page) {
+      final key = Notebook._key(_storeOf(binderPath).pathFor(page));
+      _known[key] ??= writePage(made);
+      _absorbKnown(key, c);
+    }
+    _touch(binderPath);
+    for (final n in made.nodes) {
+      if (n is BoxRecord && n.typeId == stewardInboxTypeId) {
+        await _stewardSettingsChange(s, (st) => st.withInbox(page, n.id));
+        break;
+      }
+    }
+    await stewardView(binderPath);
+  }
+
+  // A write to the binder's one inbox: [change] on its saved data. Throws when
+  // there is none or it can't be written.
+  Future<StewardInboxData?> _stewardInboxWrite(
+    String binderPath,
+    StewardInboxData? Function(StewardInboxData d) change,
+  ) async {
+    _stewardWritable(binderPath);
+    final view = await stewardView(binderPath, settle: false);
+    final inbox = view?.inbox;
+    if (inbox == null) {
+      throw const NotebookException('This binder has no inbox.');
+    }
+    StewardInboxData? out;
+    final ok = await _stewardPublishBox(binderPath, inbox.page, inbox.box, (
+      live,
+    ) {
+      if (live is! StewardInboxData) return null;
+      return out = change(live);
+    });
+    if (!ok && out != null) {
+      throw const NotebookException("The inbox couldn't be changed.");
+    }
+    await stewardView(binderPath, settle: false);
+    return out;
+  }
+
+  /// Route: entry [entryId] routed to page [page] (and box [box]); it stays
+  /// open.
+  Future<void> routeStewardEntry(
+    String binderPath,
+    String entryId,
+    String page, {
+    String? box,
+  }) => _stewardInboxWrite(
+    binderPath,
+    (d) => d.findEntry(entryId) == null
+        ? null
+        : d.withRoute(entryId, page, box: box),
+  );
+
+  /// Defer: entry [entryId] hidden from the badge until [until].
+  Future<void> deferStewardEntry(
+    String binderPath,
+    String entryId,
+    DateTime until,
+  ) => _stewardInboxWrite(
+    binderPath,
+    (d) => d.findEntry(entryId) == null ? null : d.withDefer(entryId, until),
+  );
+
+  /// Mark handled: entry [entryId] dismissed with the outcome `handled`.
+  Future<void> markStewardEntryHandled(String binderPath, String entryId) =>
+      _stewardInboxWrite(
+        binderPath,
+        (d) => d.findEntry(entryId) == null ? null : d.markHandled(entryId),
+      );
+
+  /// The note boxes File may target in binder [binderPath]: plain note boxes,
+  /// not encrypted, conflicted or read-only, on pages that aren't locked, as
+  /// (page, box, first line).
+  Future<List<({String page, String box, String name})>> stewardFileTargets(
+    String binderPath,
+  ) async {
+    final s = _stewardSection(binderPath);
+    if (s == null) return const [];
+    final out = <({String page, String box, String name})>[];
+    for (final id
+        in _loc.entries
+            .where((e) => e.value == binderPath)
+            .map((e) => e.key)
+            .toList()) {
+      if (isReadOnlyPage(id) ||
+          disallowedBoxTypesFor(id).contains('noted.note')) {
+        continue;
+      }
+      final c = _current;
+      final NotedPage page;
+      if (c != null && c.page.id == id) {
+        page = c.page;
+      } else {
+        try {
+          page = await _loadPage(_storeOf(binderPath), id);
+        } on Object {
+          continue;
+        }
+      }
+      for (final n in page.nodes) {
+        if (n is! BoxRecord ||
+            n.typeId != 'noted.note' ||
+            n.isConflicted ||
+            isEncryptedBox(n) ||
+            n.dataVersion != 1) {
+          continue;
+        }
+        final first =
+            n.snapshotText
+                .split(RegExp(r'\r?\n'))
+                .where((l) => l.trim().isNotEmpty)
+                .firstOrNull ??
+            '';
+        out.add((
+          page: id,
+          box: n.id,
+          name:
+              '${Notebook._titleOrUntitled(page.meta.title)}: ${first.isEmpty ? 'Note' : first}',
+        ));
+      }
+    }
+    return out;
+  }
+
+  /// Test seam: runs after File step (i) or (ii) lands; a throw stops File
+  /// there (a crash).
+  static Future<void> Function(String step)? fileStepHookForTest;
+
+  /// File entry [entryId] into note box [box] on page [page] (B6 of 0249's
+  /// write, N6): (i) `filing` is set; (ii) every page of the binder is
+  /// searched for a block marked with the entry: found, the append is
+  /// skipped, else the entry's blocks are appended (the first marked); (iii)
+  /// the entry is `filed`. An entry with `filing` finishes into its target;
+  /// a filed one refuses.
+  Future<void> fileStewardEntry(
+    String binderPath,
+    String entryId, {
+    String? page,
+    String? box,
+  }) async {
+    final view = await stewardView(binderPath, settle: false);
+    final entry = view?.inbox?.data.findEntry(entryId);
+    if (entry == null) {
+      throw const NotebookException('That entry is not there any more.');
+    }
+    if (entry.status == 'filed') {
+      final f = entry.filed;
+      throw NotebookException(
+        'Already filed in ${f == null ? 'another page' : Notebook._titleOrUntitled(_metas[f.page]?.title ?? '')}.',
+      );
+    }
+    var target = entry.filing;
+    if (target == null) {
+      if (page == null || box == null) {
+        throw const NotebookException('Pick a note box to file into.');
+      }
+      final valid = (await stewardFileTargets(binderPath))
+          .any((t) => t.page == page && t.box == box);
+      if (!valid) {
+        throw const NotebookException("That box can't take the entry.");
+      }
+      // (i)
+      await _stewardInboxWrite(
+        binderPath,
+        (d) => d.findEntry(entryId)?.filing == null
+            ? d.withFiling(entryId, page, box)
+            : null,
+      );
+      target = (page: page, box: box);
+      await fileStepHookForTest?.call('i');
+    }
+    // (ii) A page that can't be read: wait and retry, never append.
+    final s = _stewardSection(binderPath)!;
+    final inputs = await _stewardInputs(s);
+    if (inputs == null) {
+      throw const NotebookException("The binder can't be read now; try again.");
+    }
+    if (inputs.files.any((f) => !f.readable)) {
+      throw const NotebookException(
+        "A page of this binder can't be read now; try again.",
+      );
+    }
+    var marked = false;
+    var targetThere = false;
+    for (final f in inputs.files) {
+      for (final n in f.page!.nodes) {
+        if (n is! BoxRecord || n.typeId != 'noted.note' || isEncryptedBox(n)) {
+          continue;
+        }
+        if (f.page!.id == target.page && n.id == target.box) targetThere = true;
+        try {
+          final d = n.data?.decode();
+          if (d is Map && noteDocumentHasEntry(d['document'], entryId)) {
+            marked = true;
+          }
+        } on Object {
+          // Not a note it can read.
+        }
+      }
+    }
+    if (!marked) {
+      if (!targetThere) {
+        // The target is gone and no block has the marker: the user picks again.
+        await _stewardInboxWrite(
+          binderPath,
+          (d) => d.findEntry(entryId)?.filing == null
+              ? null
+              : d.withoutFiling(entryId),
+        );
+        throw const NotebookException(
+          'The box it was being filed into is gone. Pick another.',
+        );
+      }
+      final blocks = stewardEntryBlocks(entry);
+      final ok = await _stewardPublishBox(binderPath, target.page, target.box, (
+        live,
+      ) {
+        final codec = modules.codecs.codecFor('noted.note');
+        if (codec == null) return null;
+        final json = codec.encode(live);
+        if (json is! Map) return null;
+        final doc = json['document'] is Map
+            ? Map<String, Object?>.from(json['document']! as Map)
+            : <String, Object?>{'type': 'page'};
+        if (noteDocumentHasEntry(doc, entryId)) return null;
+        final kids = [
+          if (doc['children'] is List) ...(doc['children']! as List),
+        ];
+        doc['children'] = [...kids, ...blocks];
+        return codec.decode({
+          ...json.cast<String, Object?>(),
+          'document': doc,
+        }, 1);
+      });
+      if (!ok) {
+        throw const NotebookException("The note box couldn't be changed.");
+      }
+      await fileStepHookForTest?.call('ii');
+    }
+    // (iii)
+    final t = target;
+    await _stewardInboxWrite(
+      binderPath,
+      (d) => d.findEntry(entryId)?.status == 'filed'
+          ? null
+          : d.finishFiled(entryId, t.page, t.box),
+    );
+  }
+
+  /// "Keep this one" with two inboxes: the other's entries are carried in by
+  /// the inbox merge, and the other box is removed only once the kept box's
+  /// saved file holds every entry (delete-if-unchanged).
+  Future<void> keepStewardInbox(
+    String binderPath,
+    String page,
+    String box,
+  ) async {
+    final view = await stewardView(binderPath, settle: false);
+    if (view == null || view.inboxes.length < 2) return;
+    final s = _stewardSection(binderPath)!;
+    final inputs = await _stewardInputs(s);
+    if (inputs == null) {
+      throw const NotebookException("The binder can't be read now; try again.");
+    }
+    StewardInboxData? dataOf(String p, String b) {
+      for (final f in inputs.files) {
+        if (f.page?.id != p) continue;
+        final n = f.page!.node(b);
+        if (n is BoxRecord && n.typeId == stewardInboxTypeId) {
+          try {
+            return StewardInboxData.decode(n.data?.decode());
+          } on Object {
+            return null;
+          }
+        }
+      }
+      return null;
+    }
+
+    for (final (op, ob) in view.inboxes) {
+      if (op == page && ob == box) continue;
+      final other = dataOf(op, ob);
+      if (other == null) {
+        throw const NotebookException(
+          "The other inbox can't be read, so it was kept.",
+        );
+      }
+      await _stewardPublishBox(binderPath, page, box, (live) {
+        if (live is! StewardInboxData) return null;
+        final merged = mergeStewardInbox(StewardInboxData.empty(), live, other);
+        return stewardJsonEquals(merged.json, live.json) ? null : merged;
+      });
+      // Only once the kept box's saved file holds every entry of the other.
+      final again = await _stewardInputs(s);
+      StewardInboxData? kept;
+      for (final f in again?.files ?? const <StewardPageFile>[]) {
+        final n = f.page?.node(box);
+        if (f.page?.id == page && n is BoxRecord) {
+          try {
+            kept = StewardInboxData.decode(n.data?.decode());
+          } on Object {
+            kept = null;
+          }
+        }
+      }
+      if (kept == null ||
+          other.entries.any((e) => kept!.findEntry(e.id) == null)) {
+        throw const NotebookException(
+          "The entries couldn't be carried over, so both inboxes were kept.",
+        );
+      }
+      final otherRaw = [
+        for (final f in again!.files)
+          if (f.page?.id == op && f.page!.node(ob) is BoxRecord)
+            (f.page!.node(ob)! as BoxRecord).toRaw().text,
+      ].firstOrNull;
+      if (otherRaw == null) continue;
+      if (_current?.page.id == op) await flush();
+      await _updateClosedPage(binderPath, op, (p) {
+        final n = p.node(ob);
+        if (n is! BoxRecord || n.toRaw().text != otherRaw) {
+          return null; // changed meanwhile: kept
+        }
+        return p.removeNode(ob);
+      }, adoptMeta: false);
+      final c = _current;
+      if (c != null && c.page.id == op) {
+        final key = Notebook._key(_storeOf(binderPath).pathFor(op));
+        _absorbKnown(key, c);
+      }
+    }
+    await _stewardSettingsChange(s, (st) => st.withInbox(page, box));
+    await stewardView(binderPath);
+  }
+
+  // Default level (B2) ------------------------------------------------------------
+
+  /// "Apply to existing boxes": the default level written into each note and
+  /// flow box of the binder that stores no level for a live code (never AI,
+  /// drawing, image or file boxes); confirmed on this machine. Returns how
+  /// many boxes changed.
+  Future<int> applyStewardDefaultLevel(String binderPath) async {
+    final s = _stewardWritable(binderPath);
+    final st = s.saved?.steward;
+    if (st == null) return 0;
+    final level = st.defaultLevel;
+    final codes = [
+      for (final c in st.data.codes)
+        if (!st.data.revoked.contains(c.id)) c.id,
+    ];
+    if (codes.isEmpty || level == StewardLevel.read) return 0;
+    var changed = 0;
+    for (final id
+        in _loc.entries
+            .where((e) => e.value == binderPath)
+            .map((e) => e.key)
+            .toList()) {
+      if (isReadOnlyPage(id)) continue;
+      final c = _current;
+      final NotedPage page;
+      if (c != null && c.page.id == id) {
+        page = c.page;
+      } else {
+        try {
+          page = await _loadPage(_storeOf(binderPath), id);
+        } on Object {
+          continue;
+        }
+      }
+      final off = disallowedBoxTypesFor(id);
+      for (final n in page.nodes) {
+        if (n is! BoxRecord ||
+            !isStewardWritable(n.typeId, n.dataVersion) ||
+            off.contains(n.typeId) ||
+            n.isConflicted ||
+            isEncryptedBox(n)) {
+          continue;
+        }
+        final ok = await _stewardPublishBox(binderPath, id, n.id, (live) {
+          final codec = modules.codecs.codecFor(n.typeId);
+          if (codec == null || !codec.hasBoxSettings) return null;
+          final next = boxSettingsWithDefaultLevel(
+            codec.boxSettings(live),
+            codes,
+            level,
+          );
+          return next == null ? null : codec.withBoxSettings(live, next);
+        });
+        if (!ok) continue;
+        changed++;
+        for (final code in codes) {
+          try {
+            aiAccess?.store.confirmStewardLevel(
+              code,
+              page: id,
+              box: n.id,
+              level: level,
+            );
+          } on Object {
+            // Asked on the next write instead.
+          }
+        }
+      }
+    }
+    return changed;
+  }
+
+  // The link (N7, B6) ---------------------------------------------------------------
+
+  // The Organize code [codeId] in the binder file's steward settings of any
+  // listed binder, through the effective steward with the pending revocations;
+  // null when no binder with settings lists it.
+  Future<StewardHit?> _stewardFindInFile(String codeId) async {
+    final done = <String>{};
+    for (final s in _binders.values.toList()) {
+      final b = s.saved ?? s.binder;
+      if (b == null ||
+          !b.hasStewardMember ||
+          !done.add(b.id) ||
+          !s.available ||
+          _isLocked(s.path)) {
+        continue;
+      }
+      final stored = b.steward?.data.code(codeId);
+      if (stored == null) continue;
+      final inputs = await _stewardInputs(s);
+      if (inputs == null) {
+        return StewardHit(
+          binderId: b.id,
+          binderTitle: s.title,
+          stewardId: b.steward!.id,
+          data: b.steward!.data,
+          code: stored,
+          blocked: binderUnreadableNowMessage,
+        );
+      }
+      final e = effectiveSteward(
+        binder: inputs.binder,
+        copies: inputs.copies,
+        files: inputs.files,
+      );
+      switch (e) {
+        case StewardInBinder():
+          final code = e.code(codeId, b.id);
+          if (code == null) return null;
+          var data = e.data.withRevoked(stewardRevoking(b.id));
+          if (_stewardClosingOff.contains(b.id)) {
+            data = data.withClosedWrites(false);
+          }
+          return StewardHit(
+            binderId: b.id,
+            binderTitle: s.title,
+            stewardId: e.id,
+            data: data,
+            code: code,
+            binderPath: s.path,
+          );
+        case StewardBlocked(:final reason):
+          return StewardHit(
+            binderId: b.id,
+            binderTitle: s.title,
+            stewardId: b.steward!.id,
+            data: b.steward!.data,
+            code: stored,
+            blocked: reason,
+          );
+        case StewardSwitchedOff():
+          return StewardHit(
+            binderId: b.id,
+            binderTitle: s.title,
+            stewardId: b.steward!.id,
+            data: b.steward!.data,
+            code: stored,
+            blocked: 'The steward is switched off in this binder.',
+          );
+        case StewardInBox():
+          return null;
+      }
+    }
+    return null;
+  }
+
+  // Right before a change: the code in the saved settings, not revoked there or
+  // pending, the binder still holding the settings.
+  AiLinkCode? _stewardStillHolds(StewardHit hit) {
+    final s = hit.binderPath == null ? null : _binders[hit.binderPath];
+    final st = (s?.saved ?? s?.binder)?.steward;
+    if (s == null || st == null || st.id != hit.stewardId) {
+      return AiLinkCode.badCode;
+    }
+    final c = st.data.code(hit.code.id);
+    if (c == null ||
+        st.data.revoked.contains(hit.code.id) ||
+        stewardRevoking(hit.binderId).contains(hit.code.id)) {
+      return AiLinkCode.badCode;
+    }
+    if (_isLocked(s.path)) return AiLinkCode.locked;
+    return null;
+  }
+
+  // Validity of a steward in the binder file: the binder not locked, the types
+  // allowed at the binder, no two boxes bound to its id, no two inboxes.
+  Future<AiLinkCode?> _stewardInFileValidity(StewardHit hit) async {
+    final s = hit.binderPath == null ? null : _binders[hit.binderPath];
+    if (s == null || _isLocked(s.path)) return AiLinkCode.locked;
+    final b = _aiBinderFor(s);
+    for (final t in [stewardBoxTypeId, stewardInboxTypeId]) {
+      if (!effectiveBoxTypeAllowed(t, const [], binder: b).allowed) {
+        return AiLinkCode.notWritable;
+      }
+    }
+    final boxes = await _binderBoxesOf(hit.binderId, stewardBoxTypeId);
+    if (boxes.where((x) => x.$2 == hit.stewardId).length > 1) {
+      return AiLinkCode.notWritable;
+    }
+    if ((await _binderBoxesOf(hit.binderId, stewardInboxTypeId)).length > 1) {
+      return AiLinkCode.notWritable;
+    }
+    return null;
+  }
+
+  // Delete requests (moved here with the inbox) -------------------------------------
+
+  /// Delete… on a delete request in binder [binderPath]'s inbox: the page
+  /// through the page list's flow; a box after its page is opened, as one undo
+  /// step. The entry is marked handled once the target is gone.
+  Future<void> deleteRequestedFromSettings(
+    String binderPath,
+    String entryId,
+  ) async {
+    final view = await stewardView(binderPath, settle: false);
+    final inbox = view?.inbox;
+    final e = inbox?.data.findEntry(entryId);
+    if (inbox == null ||
+        e == null ||
+        e.type != 'delete_request' ||
+        e.byCode == null) {
+      throw const NotebookException('That entry is not a delete request.');
+    }
+    final source = '${e.json['source'] ?? ''}';
+    final page = RegExp(r'page:([0-9a-zA-Z]+)').firstMatch(source)?.group(1);
+    final box = RegExp(r'box:([0-9a-zA-Z]+)').firstMatch(source)?.group(1);
+    if (page == null || !_stewardReaches(page, view!.binderId)) {
+      throw const NotebookException(
+        'The request names a page this steward does not reach, so nothing was deleted.',
+      );
+    }
+    if (box == null) {
+      final ui = uiDeletePage;
+      if (ui == null) {
+        throw const NotebookException('Show the page list to delete a page.');
+      }
+      await ui(page);
+      if (_loc[page] != null) return;
+    } else {
+      if (currentId != page) await open(page);
+      final c = _current;
+      if (c == null || c.page.id != page || !c.canDelete(box)) {
+        throw const NotebookException('That box is not there any more.');
+      }
+      c.delete(box);
+      await flush();
+    }
+    await markStewardEntryHandled(binderPath, entryId);
+  }
+}
