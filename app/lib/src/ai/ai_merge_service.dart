@@ -364,24 +364,54 @@ class AiMergeService implements PageAiMerge {
   }, linkTarget: linkTarget);
 
   // The server shows a link to a page the AI can't see as its text only, and
-  // the importer drops links it doesn't keep (`noted:`, `file:`, other
-  // schemes): an exact echo of such a block comes back without the link.
+  // the importer keeps only `http:`, `https:`, `mailto:` and Noted page and box
+  // links. Which `noted:` links the AI could see depends on the code, so blocks
+  // are compared with every link that isn't http, https or mailto reduced to
+  // its text ([_blockKey]); a matching block is then the original, verbatim,
+  // hidden links included (see [_sameNotedLinks]).
   static String? _textOnlyInternalLinks(String href) {
     final h = href.toLowerCase();
     return h.startsWith('http://') || h.startsWith('https://') || h.startsWith('mailto:') ? href : null;
   }
 
-  // The markdown a block of the original comes back as: the ways the AI may
-  // have seen it (as saved, or with internal links reduced to their text),
-  // each also taken through the importer as an echo would be.
+  // What two blocks that say the same thing share, whatever internal links
+  // each shows.
+  static String _blockKey(Object? block) => _blockText(block, linkTarget: _textOnlyInternalLinks);
+
+  // The `noted:` addresses in [block] and its children, lowercased.
+  static Set<String> _notedHrefs(Object? block) {
+    final out = <String>{};
+    void walk(Object? n) {
+      if (n is Map) {
+        final h = n['href'];
+        if (h is String && h.trimLeft().toLowerCase().startsWith('noted:')) out.add(h.trim().toLowerCase());
+        for (final v in n.values) {
+          walk(v);
+        }
+      } else if (n is List) {
+        n.forEach(walk);
+      }
+    }
+
+    walk(block);
+    return out;
+  }
+
+  // Whether [back] (from the AI) names no Noted link that [original] lacks: an
+  // echo may lose the links it couldn't see, but a link it adds or changes is
+  // the AI's own content.
+  static bool _sameNotedLinks(Map<String, Object?> back, Map<String, Object?> original) =>
+      _notedHrefs(back).every(_notedHrefs(original).contains);
+
+  // The markdown a block of the original comes back as, also taken through
+  // the importer as an echo would be.
   static Set<String> _echoes(Map<String, Object?> block) {
     final out = <String>{};
-    for (final seen in [_blockText(block), _blockText(block, linkTarget: _textOnlyInternalLinks)]) {
-      if (seen.trim().isEmpty) continue;
-      out.add(seen);
-      final back = markdownToNoteBlocks(seen);
-      if (back.length == 1) out.add(_blockText(back.single));
-    }
+    final seen = _blockKey(block);
+    if (seen.trim().isEmpty) return out;
+    out.add(seen);
+    final back = markdownToNoteBlocks(seen);
+    if (back.length == 1) out.add(_blockKey(back.single));
     return out;
   }
 
@@ -429,9 +459,9 @@ class AiMergeService implements PageAiMerge {
     }
     final blocks = <Map<String, Object?>>[];
     for (final b in markdownToNoteBlocks(markdown)) {
-      final text = _blockText(b);
+      final text = _blockKey(b);
       final same = known[text];
-      if (same != null) {
+      if (same != null && _sameNotedLinks(b, same)) {
         blocks.add(same);
       } else if (known.containsKey(text) && userCandidate[text] == true) {
         // Ambiguous, and possibly the user's: kept as plain text.

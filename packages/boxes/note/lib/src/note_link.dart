@@ -11,6 +11,8 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'note_link_picker.dart';
+
 /// The link at [position], with the range of text it covers in its block,
 /// or null if there is none.
 ({String href, int start, int end})? linkAt(EditorState editor, Position position) {
@@ -76,8 +78,12 @@ sealed class LinkChoice {
 }
 
 final class SetLink extends LinkChoice {
-  const SetLink(this.url);
+  const SetLink(this.url, {this.text});
   final String url;
+
+  /// What a bare caret inserts as the link's text (a picked page's title);
+  /// the address when null.
+  final String? text;
 }
 
 final class RemoveLink extends LinkChoice {
@@ -185,6 +191,7 @@ Future<void> editLinkIn(
   EditorState? Function()? editorNow,
   FutureOr<bool> Function(String text)? copyHandler,
   Listenable? lockSignal,
+  bool privateInput = false,
 }) async {
   linkLog('insert link: started');
   var selection = editor.selection?.normalized;
@@ -212,6 +219,7 @@ Future<void> editLinkIn(
     canRemove: current != null,
     copyHandler: copyHandler,
     lockSignal: lockSignal,
+    privateInput: privateInput,
   );
   linkLog('insert link: dialog closed (${switch (choice) { null => 'cancelled', SetLink() => 'address', RemoveLink() => 'remove' }})');
   if (editor.isDisposed) linkLog('insert link: editor disposed while the dialog was open');
@@ -240,14 +248,15 @@ Future<void> editLinkIn(
   switch (choice) {
     case RemoveLink():
       await target.formatDelta(selection, {AppFlowyRichTextKeys.href: null});
-    case SetLink(:final url):
+    case SetLink(:final url, :final text):
       if (selection.isCollapsed) {
         final node = target.getNodeAtPath(selection.start.path);
         if (node == null || node.delta == null) return notAdded('block not found');
+        final shown = _linkText(text) ?? url;
         final transaction = target.transaction
-          ..insertText(node, selection.startIndex, url, attributes: {AppFlowyRichTextKeys.href: url})
+          ..insertText(node, selection.startIndex, shown, attributes: {AppFlowyRichTextKeys.href: url})
           ..afterSelection = Selection.collapsed(
-            Position(path: selection.start.path, offset: selection.startIndex + url.length),
+            Position(path: selection.start.path, offset: selection.startIndex + shown.length),
           );
         await target.apply(transaction);
         linkLog('insert link: inserted at caret');
@@ -256,6 +265,13 @@ Future<void> editLinkIn(
         linkLog('insert link: applied to selection');
       }
   }
+}
+
+// A picked link's text on one line, without control characters, or null if
+// nothing is left.
+String? _linkText(String? text) {
+  final t = text?.replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]+'), ' ').trim();
+  return t == null || t.isEmpty ? null : t;
 }
 
 /// Opens [url] in the system's browser or default app ([linkOpener]).
@@ -281,6 +297,10 @@ Future<void> _launch(String url) async {
   final uri = Uri.tryParse(text);
   final scheme = uri?.scheme.toLowerCase() ?? '';
   try {
+    // A page or box link opens in Noted itself, without a question (the
+    // address is strictly an id: [parseNotedLink]); other noted: links go on
+    // to the question below.
+    if (await openNotedLink(text, messenger: messenger)) return;
     // Web and mail links go to the system; any other scheme (a program's) asks
     // first. Everything else is a local or network path (a file: link, a
     // drive letter, a share, a bare path): one the system would run is opened
@@ -467,6 +487,7 @@ Future<LinkChoice?> showLinkDialog(
   required bool canRemove,
   FutureOr<bool> Function(String text)? copyHandler,
   Listenable? lockSignal,
+  bool privateInput = false,
 }) => showDialog<LinkChoice>(
   context: context,
   useRootNavigator: true,
@@ -475,6 +496,7 @@ Future<LinkChoice?> showLinkDialog(
     canRemove: canRemove,
     copyHandler: copyHandler,
     lockSignal: lockSignal,
+    privateInput: privateInput,
   ),
 );
 
@@ -494,12 +516,19 @@ const Map<ShortcutActivator, Intent> _secureCopyShortcuts = {
 };
 
 class _LinkDialog extends StatefulWidget {
-  const _LinkDialog({required this.initial, required this.canRemove, this.copyHandler, this.lockSignal});
+  const _LinkDialog({
+    required this.initial,
+    required this.canRemove,
+    this.copyHandler,
+    this.lockSignal,
+    this.privateInput = false,
+  });
 
   final String initial;
   final bool canRemove;
   final FutureOr<bool> Function(String text)? copyHandler;
   final Listenable? lockSignal;
+  final bool privateInput;
 
   @override
   State<_LinkDialog> createState() => _LinkDialogState();
@@ -553,6 +582,30 @@ class _LinkDialogState extends State<_LinkDialog> {
     );
   }
 
+  // The pickers read other pages' titles and boxes: never from a dialog that
+  // has any sign of being an encrypted box's.
+  bool get _pickersOffered =>
+      notedLinkHost != null && widget.lockSignal == null && widget.copyHandler == null && !widget.privateInput;
+
+  // The page and box pickers: a link by id, so it survives a move or rename.
+  Future<void> _pickPage() async {
+    final host = notedLinkHost;
+    if (host == null) return;
+    final page = await pickPage(context, host);
+    if (page == null || !mounted) return;
+    final link = pageLinkFor(page);
+    Navigator.of(context).pop(SetLink(link.href, text: link.text));
+  }
+
+  Future<void> _pickBox() async {
+    final host = notedLinkHost;
+    if (host == null) return;
+    final box = await pickBox(context, host);
+    if (box == null || !mounted) return;
+    final link = boxLinkFor(box);
+    Navigator.of(context).pop(SetLink(link.href, text: link.text));
+  }
+
   void _save() {
     final url = normalizeLink(_controller.text);
     Navigator.of(context).pop(url == null ? (widget.canRemove ? const RemoveLink() : null) : SetLink(url));
@@ -604,7 +657,34 @@ class _LinkDialogState extends State<_LinkDialog> {
                   child: field,
                 ),
               )
-            : field,
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  field,
+                  // Never in an encrypted box: it has a lock signal, a secure copy and private input.
+                  if (_pickersOffered) ...[
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          key: const ValueKey('link-to-page'),
+                          onPressed: _pickPage,
+                          icon: const Icon(Icons.description_outlined),
+                          label: const Text('Link to page'),
+                        ),
+                        OutlinedButton.icon(
+                          key: const ValueKey('link-to-box'),
+                          onPressed: _pickBox,
+                          icon: const Icon(Icons.crop_square),
+                          label: const Text('Link to box'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
       ),
       actions: [
         if (widget.canRemove)

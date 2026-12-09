@@ -4,6 +4,7 @@
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kTouchSlop, ImmediateMultiDragGestureRecognizer, DelayedMultiDragGestureRecognizer, GestureMultiDragStartCallback;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HardwareKeyboard, KeyUpEvent, LogicalKeyboardKey;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -13,7 +14,10 @@ import 'binder_zip/binder_zip_flow.dart';
 import 'icloud_folders.dart' show keepInICloudText;
 import 'notebook.dart';
 import 'settings_panel.dart';
+import 'sidebar_geometry.dart';
+import 'sidebar_palette.dart';
 import 'sidebar_row.dart';
+import 'sidebar_tree_rows.dart';
 import 'steward_badge.dart';
 import 'template_dialogs.dart';
 
@@ -77,11 +81,16 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   void initState() {
     super.initState();
     _nb.uiDeletePage = _deleteForSteward;
+    _focus.addListener(_onFocusChange);
+    FocusManager.instance.addHighlightModeListener(_onHighlightMode);
   }
 
   @override
   void dispose() {
     if (_nb.uiDeletePage == _deleteForSteward) _nb.uiDeletePage = null;
+    _focus.removeListener(_onFocusChange);
+    FocusManager.instance.removeHighlightModeListener(_onHighlightMode);
+    _focus.dispose();
     super.dispose();
   }
 
@@ -90,26 +99,143 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   PopupMenuEntry<String> _item(CommandRegistry registry, String id, {bool destructive = false}) =>
       NotedMenuItem.forCommand(registry[id]!, destructive: destructive);
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final header = pagesHeaderCommands(_nb, this);
-    final rows = <Widget>[];
-    void addTree(PageTree tree, Color? stripe) {
-      void add(PageMeta p, int depth) {
-        rows.add(_row(context, p, depth, stripe));
-        if (_collapsed.contains(p.id)) return;
-        for (final c in tree.childrenOf(p.id)) {
-          add(c, depth + 1);
-        }
-      }
+  final FocusNode _focus = FocusNode(debugLabel: 'Page tree');
 
-      for (final r in tree.roots) {
-        add(r, 0);
+  // The tree's keyboard target (an entry id: a page id or a binder key), kept
+  // apart from the open page. Null until the tree is first focused.
+  String? _focusId;
+
+  // The rows in order, as the keyboard walks them.
+  List<_Entry> _entries = const [];
+
+  @override
+  Widget build(BuildContext context) =>
+      LayoutBuilder(builder: (context, box) => _buildTree(context, box.maxWidth));
+
+  /// The collapsed ancestor, the outermost one, that hides the open page (a
+  /// binder's key or a page id); null when the open page is shown.
+  String? _collapsedHost() {
+    final id = _nb.coverPath == null ? _nb.currentId : null;
+    if (id == null) return null;
+    final tree = _nb.treeOfPage(id);
+    final chain = <String>[];
+    for (var up = tree.parentIdOf(id); up != null; up = tree.parentIdOf(up)) {
+      chain.add(up);
+    }
+    final binder = _nb.binderOfPage(id);
+    if (binder != null && _nb.binders.any((b) => b.path == binder && b.available)) {
+      if (_collapsed.contains('binder:$binder')) return 'binder:$binder';
+    }
+    for (final a in chain.reversed) {
+      if (_collapsed.contains(a)) return a;
+    }
+    return null;
+  }
+
+  // The nearest of [id]'s ancestors that is on screen.
+  String? _visibleAncestor(String id, Set<String> shown) {
+    if (id.startsWith('binder:')) return null;
+    final tree = _nb.treeOfPage(id);
+    for (var up = tree.parentIdOf(id); up != null; up = tree.parentIdOf(up)) {
+      if (shown.contains(up)) return up;
+    }
+    final binder = _nb.binderOfPage(id);
+    return binder != null && shown.contains('binder:$binder') ? 'binder:$binder' : null;
+  }
+
+  // Lists the rows the tree shows, in order: the standalone pages, then each
+  // binder's header and pages.
+  (List<_Entry>, List<_Entry>, Map<String, List<_Entry>>, Map<String, _Entry>) _collectEntries() {
+    final all = <_Entry>[];
+    final standalone = <_Entry>[];
+    final pagesOf = <String, List<_Entry>>{};
+    final headerOf = <String, _Entry>{};
+    void walk(
+      List<_Entry> into,
+      PageTree tree,
+      PageMeta p,
+      int depth,
+      String? parentId,
+      BinderSection? binder,
+      List<_Step> steps,
+    ) {
+      final kids = tree.childrenOf(p.id);
+      final expanded = !_collapsed.contains(p.id);
+      final e = _Entry(
+        id: p.id,
+        page: p,
+        depth: depth,
+        parentId: parentId,
+        inBinder: binder,
+        hasChildren: kids.isNotEmpty,
+        expanded: expanded,
+        steps: steps,
+      );
+      into.add(e);
+      all.add(e);
+      if (!expanded) return;
+      for (var i = 0; i < kids.length; i++) {
+        walk(into, tree, kids[i], depth + 1, p.id, binder, [...steps, _Step(depth, i == kids.length - 1)]);
       }
     }
 
-    addTree(_nb.tree, null);
+    for (final r in _nb.tree.roots) {
+      walk(standalone, _nb.tree, r, 0, null, null, const []);
+    }
+    for (final b in _nb.binders) {
+      final collapsed = _collapsed.contains(_binderKey(b));
+      if (b.available) {
+        final h = _Entry(
+          id: _binderKey(b),
+          binder: b,
+          depth: 0,
+          inBinder: b,
+          hasChildren: b.tree.roots.isNotEmpty,
+          expanded: !collapsed,
+        );
+        headerOf[b.path] = h;
+        all.add(h);
+      }
+      final list = pagesOf[b.path] = <_Entry>[];
+      // A binder whose folder is away keeps its pages listed, greyed.
+      if (!b.available && !b.readOnly && !b.missing) continue;
+      if (collapsed) continue;
+      for (final r in b.tree.roots) {
+        walk(list, b.tree, r, 0, b.available ? _binderKey(b) : null, b.available ? b : null, const []);
+      }
+    }
+    return (all, standalone, pagesOf, headerOf);
+  }
+
+  Widget _buildTree(BuildContext context, double width) {
+    final theme = Theme.of(context);
+    final palette = SidebarPalette.of(theme.brightness);
+    final header = pagesHeaderCommands(_nb, this);
+    final (entries, standalone, pagesOf, headerOf) = _collectEntries();
+    _entries = entries;
+    final shown = {for (final e in entries) e.id};
+    if (_focusId != null && !shown.contains(_focusId)) {
+      // The focused row went away (a collapsed ancestor, a deleted page): its
+      // nearest ancestor on screen takes the focus, and the open page stays.
+      _focusId = _visibleAncestor(_focusId!, shown);
+    }
+    final look = _TreeLook(
+      width: width,
+      palette: palette,
+      // The ring is the keyboard's: not drawn while the pointer is in use.
+      treeFocused: _focus.hasPrimaryFocus && !_pointerFocus && FocusManager.instance.highlightMode == FocusHighlightMode.traditional,
+      hostId: _collapsedHost(),
+      accentRoles: SidebarRoles.of(palette, theme.colorScheme.primary),
+      binderRoles: {
+        for (final b in _nb.binders)
+          if (b.available)
+            b.path: SidebarRoles.of(palette, binderSidebarColor(context, b.color)),
+      },
+    );
+    final rows = <Widget>[];
+    for (final e in standalone) {
+      rows.add(_row(context, e, look));
+    }
     if (!_nb.defaultFolderAvailable) {
       rows.add(
         _unavailableFolder(
@@ -123,6 +249,10 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     for (final f in _nb.standaloneFolders) {
       if (!f.available) rows.add(_folderHeader(context, f));
     }
+    if (_nb.binders.isNotEmpty) {
+      rows.add(SidebarGroupRule(palette: palette));
+      rows.add(SidebarGroupLabel(title: 'Binders', palette: palette, height: 22));
+    }
     final cantOpen = <UnreadablePage>[
       ..._nb.unreadable.where((u) => !_nb.hasLandedNotice(u.path)),
       ..._nb.recoveryDamaged,
@@ -130,8 +260,12 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     ];
     final held = _nb.heldAiWrites;
     final copies = <(BinderSection, BinderCopyRow)>[];
+    var firstBinder = true;
     for (final b in _nb.binders) {
-      rows.add(_binderHeader(context, b));
+      // 8 px between binder groups.
+      if (!firstBinder) rows.add(const SizedBox(height: 8));
+      firstBinder = false;
+      rows.add(_binderHeader(context, b, headerOf[b.path], look));
       if (b.other != null) rows.add(_otherBinderRow(context, b));
       // A held folder's unsaved edits are kept in recovery: said under its reason.
       final kept = b.hold == null ? 0 : _nb.heldPagesFor(b.path);
@@ -140,100 +274,232 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       // A binder whose folder is away keeps its pages listed, greyed.
       if (!b.available && !b.readOnly && !b.missing) continue;
       cantOpen.addAll(b.unreadable.where((u) => !_nb.hasLandedNotice(u.path)));
-      if (!_collapsed.contains(_binderKey(b))) {
-        addTree(b.tree, b.available ? binderSidebarColor(context, b.color) : null);
+      for (final e in pagesOf[b.path] ?? const <_Entry>[]) {
+        rows.add(_row(context, e, look));
       }
     }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        DragTarget<String>(
-          key: const ValueKey('pages-header'),
-          // Dropping a page on the "Pages" header makes it a standalone page.
-          onWillAcceptWithDetails: (d) =>
-          _nb.treeOfPage(d.data)[d.data] != null && !_nb.isReadOnlyPage(d.data),
-          onMove: (_) {
-            if (_hoverHeader != '') setState(() => _hoverHeader = '');
-          },
-          onLeave: (_) {
-            if (_hoverHeader == '') setState(() => _hoverHeader = null);
-          },
-          onAcceptWithDetails: (d) {
-            setState(() => _hoverHeader = null);
-            _guard(() => _nb.moveToLocation(d.data));
-          },
-          builder: (context, _, _) => SidebarGroupHeader(
-            title: 'Pages',
-            fill: _hoverHeader == '' ? theme.colorScheme.primaryContainer : null,
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  tooltip: header[AppCommands.newBinder]!.label,
-                  icon: Icon(header[AppCommands.newBinder]!.icon),
-                  onPressed: () => header.invoke(AppCommands.newBinder),
-                ),
-                // Open binder… is also in the menu; the button makes it findable.
-                if (_nb.pickFolder != null)
-                  IconButton(
-                    key: const ValueKey('open-binder'),
-                    tooltip: header[AppCommands.openBinder]!.label,
-                    icon: Icon(header[AppCommands.openBinder]!.icon),
-                    onPressed: () => header.invoke(AppCommands.openBinder),
-                  ),
-                IconButton(
-                  tooltip: header[AppCommands.newPage]!.label,
-                  icon: Icon(header[AppCommands.newPage]!.icon),
-                  onPressed: () => header.invoke(AppCommands.newPage),
-                ),
-                SidebarMenuButton<String>(
-                  key: const ValueKey('pages-menu'),
-                  tooltip: 'Pages options',
-                  onSelected: (id) => header.invoke(id),
-                  itemBuilder: (_) => [
-                    _item(header, AppCommands.newPage),
-                    _item(header, AppCommands.newPageFromTemplate),
-                    const NotedMenuDivider(),
-                    _item(header, AppCommands.newBinder),
-                    if (_nb.pickFolder != null) ...[
-                      _item(header, AppCommands.newBinderInFolder),
-                      _item(header, AppCommands.newBinderFromTemplate),
-                      _item(header, AppCommands.openBinder),
-                    ],
+    return ColoredBox(
+      color: NotedColors.of(context).bgSidebar,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DragTarget<String>(
+            key: const ValueKey('pages-header'),
+            // Dropping a page on the "Pages" header makes it a standalone page.
+            onWillAcceptWithDetails: (d) =>
+                _nb.treeOfPage(d.data)[d.data] != null && !_nb.isReadOnlyPage(d.data),
+            onMove: (_) {
+              if (_hoverHeader != '') setState(() => _hoverHeader = '');
+            },
+            onLeave: (_) {
+              if (_hoverHeader == '') setState(() => _hoverHeader = null);
+            },
+            onAcceptWithDetails: (d) {
+              setState(() => _hoverHeader = null);
+              _guard(() => _nb.moveToLocation(d.data));
+            },
+            builder: (context, _, _) {
+              final touch = NotedMetrics.of(context).touch;
+              final size = touch ? NotedMetrics.of(context).touchTarget : sidebarSlot;
+              Widget button(Key? key, String id) => IconButton(
+                key: key,
+                tooltip: header[id]!.label,
+                icon: Icon(header[id]!.icon),
+                iconSize: 14,
+                color: palette.muted,
+                padding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+                constraints: BoxConstraints.tightFor(width: size, height: size),
+                onPressed: () => header.invoke(id),
+              );
+              return SidebarGroupLabel(
+                title: 'Pages',
+                palette: palette,
+                height: 24,
+                fill: _hoverHeader == '' ? theme.colorScheme.primaryContainer : null,
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    button(null, AppCommands.newBinder),
+                    // Open binder… is also in the menu; the button makes it findable.
+                    if (_nb.pickFolder != null) button(const ValueKey('open-binder'), AppCommands.openBinder),
+                    button(null, AppCommands.newPage),
+                    SidebarEllipsisMenu<String>(
+                      key: const ValueKey('pages-menu'),
+                      tooltip: 'Pages options',
+                      visible: true,
+                      focusable: true,
+                      color: palette.muted,
+                      onSelected: (id) => header.invoke(id),
+                      itemBuilder: (_) => [
+                        _item(header, AppCommands.newPage),
+                        _item(header, AppCommands.newPageFromTemplate),
+                        const NotedMenuDivider(),
+                        _item(header, AppCommands.newBinder),
+                        if (_nb.pickFolder != null) ...[
+                          _item(header, AppCommands.newBinderInFolder),
+                          _item(header, AppCommands.newBinderFromTemplate),
+                          _item(header, AppCommands.openBinder),
+                        ],
+                      ],
+                    ),
                   ],
                 ),
-              ],
+              );
+            },
+          ),
+          Expanded(
+            child: Focus(
+              focusNode: _focus,
+              onKeyEvent: _onKey,
+              child: CustomScrollView(
+                slivers: [
+                  SliverList(delegate: SliverChildListDelegate(rows)),
+                  if (cantOpen.isNotEmpty)
+                    SliverList(
+                      delegate: SliverChildListDelegate([
+                        SidebarGroupHeader(title: "Can't open", disabled: true),
+                        for (final u in cantOpen) _cantOpenRow(context, u),
+                      ]),
+                    ),
+                  if (copies.isNotEmpty || held.isNotEmpty)
+                    SliverList(
+                      delegate: SliverChildListDelegate([
+                        if (cantOpen.isEmpty) SidebarGroupHeader(title: "Can't open", disabled: true),
+                        for (final (b, r) in copies) _copyRow(context, b, r),
+                        for (final h in held) _heldAiRow(context, h),
+                      ]),
+                    ),
+                  // The empty area below the list: dropping here moves a page to
+                  // the end of the top level of its own location.
+                  SliverFillRemaining(hasScrollBody: false, child: _endTarget(theme)),
+                ],
+              ),
             ),
           ),
-        ),
-        Expanded(
-          child: CustomScrollView(
-            slivers: [
-              SliverList(delegate: SliverChildListDelegate(rows)),
-              if (cantOpen.isNotEmpty)
-                SliverList(
-                  delegate: SliverChildListDelegate([
-                    SidebarGroupHeader(title: "Can't open", disabled: true),
-                    for (final u in cantOpen) _cantOpenRow(context, u),
-                  ]),
-                ),
-              if (copies.isNotEmpty || held.isNotEmpty)
-                SliverList(
-                  delegate: SliverChildListDelegate([
-                    if (cantOpen.isEmpty) SidebarGroupHeader(title: "Can't open", disabled: true),
-                    for (final (b, r) in copies) _copyRow(context, b, r),
-                    for (final h in held) _heldAiRow(context, h),
-                  ]),
-                ),
-              // The empty area below the list: dropping here moves a page to
-              // the end of the top level of its own location.
-              SliverFillRemaining(hasScrollBody: false, child: _endTarget(theme)),
-            ],
-          ),
-        ),
-      ],
+        ],
+      ),
     );
+  }
+
+  void _onHighlightMode(FocusHighlightMode _) {
+    if (mounted) setState(() {});
+  }
+
+  void _onFocusChange() {
+    if (!mounted) return;
+    if (_focus.hasPrimaryFocus) {
+      final shown = {for (final e in _entries) e.id};
+      if (_focusId == null || !shown.contains(_focusId)) {
+        final open = _nb.coverPath == null ? _nb.currentId : null;
+        _focusId = open != null && shown.contains(open) ? open : _entries.firstOrNull?.id;
+      }
+    }
+    setState(() {});
+  }
+
+  // A click put the focus on the tree: no keyboard ring until a key is pressed.
+  bool _pointerFocus = false;
+
+  // Makes [id] the keyboard target and puts the focus on the tree.
+  void _focusRow(String id) {
+    setState(() {
+      _focusId = id;
+      _pointerFocus = true;
+    });
+    _focus.requestFocus();
+  }
+
+  // Opens page [id], as a click on its row does.
+  void _openPage(String id) {
+    _guard(() async {
+      await _nb.open(id);
+      widget.onPageChosen?.call();
+    });
+  }
+
+  void _toggle(String id) =>
+      setState(() => _collapsed.contains(id) ? _collapsed.remove(id) : _collapsed.add(id));
+
+  void _moveFocusTo(String id) {
+    setState(() => _focusId = id);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final c = _rowKeys[id]?.currentContext;
+      // Scrolls only when the row is out of view, and only as far as needed.
+      if (c != null && c.mounted) {
+        Scrollable.ensureVisible(c, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+        Scrollable.ensureVisible(c, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart);
+      }
+    });
+  }
+
+  // The tree is one tab stop; inside it Up and Down walk the visible rows,
+  // Home and End go to the first and last, Right opens or enters, Left closes
+  // or goes to the parent, Enter toggles a binder or opens a page, and
+  // Shift+F10 opens the row's menu. None of it changes the open page except
+  // Enter.
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent || !node.hasPrimaryFocus || _entries.isEmpty) {
+      return KeyEventResult.ignored;
+    }
+    if (_pointerFocus) setState(() => _pointerFocus = false);
+    final key = event.logicalKey;
+    final keys = HardwareKeyboard.instance;
+    final at = _entries.indexWhere((e) => e.id == _focusId);
+    final e = at < 0 ? null : _entries[at];
+    if (e != null &&
+        ((key == LogicalKeyboardKey.f10 && keys.isShiftPressed) || key == LogicalKeyboardKey.contextMenu)) {
+      _openMenuOf(e);
+      return KeyEventResult.handled;
+    }
+    if (keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed || keys.isShiftPressed) {
+      return KeyEventResult.ignored;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      _moveFocusTo(_entries[at < 0 ? 0 : (at + 1).clamp(0, _entries.length - 1)].id);
+    } else if (key == LogicalKeyboardKey.arrowUp) {
+      _moveFocusTo(_entries[at < 0 ? 0 : (at - 1).clamp(0, _entries.length - 1)].id);
+    } else if (key == LogicalKeyboardKey.home) {
+      _moveFocusTo(_entries.first.id);
+    } else if (key == LogicalKeyboardKey.end) {
+      _moveFocusTo(_entries.last.id);
+    } else if (key == LogicalKeyboardKey.arrowRight) {
+      if (e == null || !e.hasChildren) return KeyEventResult.handled;
+      if (!e.expanded) {
+        _toggle(e.id);
+      } else if (at + 1 < _entries.length) {
+        _moveFocusTo(_entries[at + 1].id);
+      }
+    } else if (key == LogicalKeyboardKey.arrowLeft) {
+      if (e == null) return KeyEventResult.handled;
+      if (e.hasChildren && e.expanded) {
+        _toggle(e.id);
+      } else if (e.parentId != null && _entries.any((x) => x.id == e.parentId)) {
+        _moveFocusTo(e.parentId!);
+      }
+    } else if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+      if (e == null) return KeyEventResult.handled;
+      if (e.binder != null) {
+        if (e.hasChildren) _toggle(e.id);
+      } else {
+        _openPage(e.id);
+      }
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  // The menu of the focused row, at its center.
+  void _openMenuOf(_Entry e) {
+    final box = _rowKeys[e.id]?.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached) return;
+    final at = box.localToGlobal(box.size.center(Offset.zero));
+    if (e.binder != null) {
+      _binderContextMenu(context, e.binder!, at);
+    } else if (!_nb.isReadOnlyPage(e.id)) {
+      _contextMenu(context, e.page!, at);
+    }
   }
 
   String _binderKey(BinderSection b) => 'binder:${b.path}';
@@ -622,8 +888,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     );
   }
 
-  Widget _binderHeader(BuildContext context, BinderSection b) {
-    final color = binderSidebarColor(context, b.color);
+  Widget _binderHeader(BuildContext context, BinderSection b, _Entry? e, _TreeLook look) {
     if (!b.available) {
       final unreadable = b.status == BinderStatus.unreadable;
       return Tooltip(
@@ -655,9 +920,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       );
     }
 
-    final collapsed = _collapsed.contains(_binderKey(b));
     final hover = _hoverHeader == b.path;
-    final shown = _nb.coverPath == b.path;
     return DragTarget<String>(
       key: ValueKey('binder-header-${b.path}'),
       // Dropping a page on a binder header moves it (and its subpages) in.
@@ -681,7 +944,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       builder: (context, _, _) => _binderMenuOn(
         context,
         b,
-        _binderGroupHeader(context, b, color, collapsed, hover || shown),
+        _binderGroupHeader(context, b, e!, look, hover),
       ),
     );
   }
@@ -689,41 +952,47 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   Widget _binderGroupHeader(
     BuildContext context,
     BinderSection b,
-    Color color,
-    bool collapsed,
+    _Entry e,
+    _TreeLook look,
     bool filled,
   ) {
-    final theme = Theme.of(context);
-    return SidebarGroupHeader(
-        chipKey: ValueKey('binder-stripe-${b.path}'),
+    final roles = look.rolesFor(e);
+    final key = _rowKeys.putIfAbsent(e.id, () => GlobalKey());
+    return KeyedSubtree(
+      key: key,
+      child: SidebarBinderHeader(
+        iconKey: ValueKey('binder-stripe-${b.path}'),
         title: b.title,
-        chipColor: color,
-        fill: filled ? theme.colorScheme.primaryContainer : null,
-        onTap: () => _nb.showCover(b.path),
-        chevron: SidebarChevron(
-          collapsed: collapsed,
-          onPressed: () => setState(
-            () => collapsed ? _collapsed.remove(_binderKey(b)) : _collapsed.add(_binderKey(b)),
-          ),
+        // The steward inbox badge (curator stage 1); opens Binder settings.
+        badge: StewardInboxBadge(
+          key: ValueKey('steward-badge-${b.path}'),
+          count: _nb.stewardBadgeOf(b.path).count,
+          warn: _nb.stewardBadgeOf(b.path).warn,
+          onTap: () => binderSettings(b),
         ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // The steward inbox badge (curator stage 1); opens Binder settings.
-            StewardInboxBadge(
-              key: ValueKey('steward-badge-${b.path}'),
-              count: _nb.stewardBadgeOf(b.path).count,
-              warn: _nb.stewardBadgeOf(b.path).warn,
-              onTap: () => binderSettings(b),
-            ),
-            SidebarMenuButton<String>(
-              key: ValueKey('binder-menu-${b.path}'),
-              tooltip: 'Binder options',
-              onSelected: (v) => binderCommands(_nb, b, this).invoke(v),
-              itemBuilder: (_) => _binderItems(b),
-            ),
-          ],
+        palette: look.palette,
+        roles: roles,
+        focused: look.treeFocused && _focusId == e.id,
+        shown: _nb.coverPath == b.path,
+        highlight: filled,
+        hasChildren: e.hasChildren,
+        collapsed: !e.expanded,
+        containsCurrent: look.hostId == e.id,
+        markKey: ValueKey('binder-contains-current-${b.path}'),
+        onTap: () {
+          _focusRow(e.id);
+          _nb.showCover(b.path);
+        },
+        onToggle: () => _toggle(e.id),
+        menu: (visible) => SidebarEllipsisMenu<String>(
+          key: ValueKey('binder-menu-${b.path}'),
+          tooltip: 'Binder options',
+          visible: visible,
+          color: look.palette.muted,
+          onSelected: (v) => binderCommands(_nb, b, this).invoke(v),
+          itemBuilder: (_) => _binderItems(b),
         ),
+      ),
     );
   }
 
@@ -868,72 +1137,75 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     }
   }
 
-  Widget _row(BuildContext context, PageMeta p, int depth, Color? stripe) {
+  Widget _row(BuildContext context, _Entry e, _TreeLook look) {
+    final p = e.page!;
     final theme = Theme.of(context);
-    final divider = _nb.treeOfPage(p.id).isDivider(p.id);
-    final collapsed = _collapsed.contains(p.id);
+    final collapsed = !e.expanded;
     final selected = _nb.currentId == p.id && _nb.coverPath == null;
     final title = p.title.isEmpty ? 'Untitled page' : p.title;
     final key = _rowKeys.putIfAbsent(p.id, () => GlobalKey());
     final hover = _hoverRow == p.id ? _hoverZone : null;
-    final indent = NotedMetrics.of(context).space2 + depth * sidebarIndent;
+    final visual = sidebarVisualDepth(e.depth, look.width);
     // Pages of a binder whose file can't be read: greyed, to view only. A
     // pull-only page (OneDrive) is just as unchangeable but is not greyed: it
     // is there to be read, so it has no drag or edit menu and no more.
     final locked = _nb.isReadOnlyPage(p.id);
+    final roles = look.rolesFor(e);
+    final tree = _nb.treeOfPage(p.id);
+    String? path;
+    if (visual < e.depth) {
+      final names = <String>[];
+      for (var up = tree.parentIdOf(p.id); up != null; up = tree.parentIdOf(up)) {
+        final t = tree[up]?.title ?? '';
+        names.insert(0, t.isEmpty ? 'Untitled page' : t);
+      }
+      path = [...names, title].join(' › ');
+    }
 
-    final content = SidebarRow(
+    final content = SidebarPageRow(
       title: title,
-      depth: depth,
+      palette: look.palette,
+      roles: roles,
+      actualDepth: e.depth,
+      visualDepth: visual,
+      level: e.depth + 1 + (e.inBinder == null ? 0 : 1),
+      path: path,
       selected: selected,
+      focused: look.treeFocused && _focusId == e.id,
       highlight: hover == DropZone.into,
       disabled: locked && !_nb.isPullOnlyPage(p.id),
       conflict: _nb.hasConflict(p.id),
       conflictKey: ValueKey('page-conflict-${p.id}'),
-      chevron: divider
-          ? SidebarChevron(
-              collapsed: collapsed,
-              onPressed: () => setState(
-                () => collapsed ? _collapsed.remove(p.id) : _collapsed.add(p.id),
-              ),
-            )
-          : null,
-      trailing: locked
+      hasChildren: e.hasChildren,
+      collapsed: collapsed,
+      containsCurrent: look.hostId == p.id,
+      markKey: ValueKey('page-contains-current-${p.id}'),
+      guides: e.guides(look.width),
+      spine: e.inBinder == null ? null : roles.spine,
+      onToggle: () => _toggle(e.id),
+      menuBuilder: locked
           ? null
-          : SidebarMenuButton<String>(
+          : (visible) => SidebarEllipsisMenu<String>(
               tooltip: 'Page options',
+              visible: visible,
+              color: look.palette.muted,
               onSelected: (v) => pageCommands(_nb, p, this).invoke(v),
               itemBuilder: (_) => _menuItems(p),
             ),
       onTap: () {
-        _guard(() async {
-          await _nb.open(p.id);
-          widget.onPageChosen?.call();
-        });
+        _focusRow(e.id);
+        _openPage(p.id);
       },
       onDoubleTap: locked ? null : () => _guard(() => _rename(context, p)),
     );
 
     final line = Container(
       height: 2,
-      margin: EdgeInsets.only(left: indent, right: NotedMetrics.of(context).space1),
+      margin: EdgeInsets.only(left: sidebarLabelX(visual), right: NotedMetrics.of(context).space1),
       color: theme.colorScheme.primary,
     );
 
-    final draggable = _draggable(
-      p,
-      title,
-      locked,
-      stripe == null
-          ? content
-          : DecoratedBox(
-              key: ValueKey('page-stripe-${p.id}'),
-              decoration: BoxDecoration(
-                border: Border(left: BorderSide(color: stripe, width: 2)),
-              ),
-              child: content,
-            ),
-    );
+    final draggable = _draggable(p, title, locked, content);
 
     return DragTarget<String>(
       key: ValueKey('page-row-${p.id}'),
@@ -1382,4 +1654,94 @@ class _FingerDraggable<T extends Object> extends Draggable<T> {
       allowedButtonsFilter: allowedButtonsFilter,
     )..onStart = onStart;
   }
+}
+
+/// One ancestor of a row, for its branch guide: the ancestor's true depth and
+/// whether the child on the path to the row is the ancestor's last.
+class _Step {
+  const _Step(this.depth, this.childIsLast);
+
+  final int depth;
+  final bool childIsLast;
+}
+
+/// A row the keyboard can reach: a binder's header or a page.
+class _Entry {
+  const _Entry({
+    required this.id,
+    this.page,
+    this.binder,
+    required this.depth,
+    this.parentId,
+    this.inBinder,
+    required this.hasChildren,
+    required this.expanded,
+    this.steps = const [],
+  });
+
+  /// The page id, or the binder's key.
+  final String id;
+  final PageMeta? page;
+  final BinderSection? binder;
+
+  /// The true depth in the tree: 0 for a top-level page and a binder.
+  final int depth;
+
+  /// The entry a Left key goes to (the parent page, or the binder's header).
+  final String? parentId;
+
+  /// The available binder the row belongs to (null for a standalone page).
+  final BinderSection? inBinder;
+  final bool hasChildren;
+  final bool expanded;
+  final List<_Step> steps;
+
+  /// The branch guides through this row at a sidebar [width] wide. Each
+  /// ancestor with children draws a guide under its disclosure that runs to
+  /// the center of its last child; none is drawn where a child and its parent
+  /// share the capped lane.
+  List<SidebarGuide> guides(double width) {
+    final out = <SidebarGuide>[];
+    for (var j = 0; j < steps.length; j++) {
+      final s = steps[j];
+      final parent = sidebarVisualDepth(s.depth, width);
+      final child = sidebarVisualDepth(s.depth + 1, width);
+      if (child <= parent) continue;
+      final own = j == steps.length - 1;
+      if (!s.childIsLast) {
+        out.add(SidebarGuide(sidebarDisclosureX(parent)));
+      } else if (own) {
+        out.add(SidebarGuide(sidebarDisclosureX(parent), toCenter: true));
+      }
+    }
+    return out;
+  }
+}
+
+/// What the rows of one build share.
+class _TreeLook {
+  const _TreeLook({
+    required this.width,
+    required this.palette,
+    required this.treeFocused,
+    required this.hostId,
+    required this.accentRoles,
+    required this.binderRoles,
+  });
+
+  final double width;
+  final SidebarPalette palette;
+  final bool treeFocused;
+
+  /// The collapsed ancestor that holds the open page.
+  final String? hostId;
+
+  /// The roles of a standalone page (from the accent).
+  final SidebarRoles accentRoles;
+
+  /// The roles of each available binder, by path.
+  final Map<String, SidebarRoles> binderRoles;
+
+  SidebarRoles rolesFor(_Entry e) =>
+      e.inBinder == null ? accentRoles : binderRoles[e.inBinder!.path] ?? accentRoles;
 }

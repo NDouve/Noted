@@ -175,6 +175,53 @@ void main() {
     expect(readLog(data).map((e) => e.op), containsAll(['steward_create_box', 'steward_edit_box']));
   });
 
+  test('create_box and edit_box keep page and box links, and drop other noted: forms', () async {
+    install();
+    approve();
+    String hrefs(String boxId) {
+      final box = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync()).node(boxId)! as BoxRecord;
+      final found = <String>[];
+      void walk(Object? n) {
+        if (n is Map) {
+          for (final v in n.values) {
+            walk(v);
+          }
+        } else if (n is List) {
+          n.forEach(walk);
+        } else if (n is String && n.startsWith('noted:')) {
+          found.add(n);
+        }
+      }
+
+      walk(box.data!.decode());
+      return found.join(' ');
+    }
+
+    final created = await call('create_box', {
+      'page_id': Ids.binderPriv,
+      'content': 'See [p](noted:page/a000000000000001), [b](noted:box/b000000000000001) and [x](noted:other/a000000000000001)',
+    });
+    expect(created.isError, isFalse, reason: created.text);
+    final boxId = json(created)['box']! as String;
+    expect(hrefs(boxId), 'noted:page/a000000000000001 noted:box/b000000000000001');
+    final appended = await call('edit_box', {
+      'page_id': Ids.binderPriv,
+      'box_id': boxId,
+      'content': '[more](noted:box/b000000000000002)',
+      'mode': 'append',
+    });
+    expect(appended.isError, isFalse, reason: appended.text);
+    expect(hrefs(boxId), 'noted:page/a000000000000001 noted:box/b000000000000001 noted:box/b000000000000002');
+    final replaced = await call('edit_box', {
+      'page_id': Ids.binderPriv,
+      'box_id': boxId,
+      'content': '[only](noted:page/a000000000000002)',
+      'mode': 'replace',
+    });
+    expect(replaced.isError, isFalse, reason: replaced.text);
+    expect(hrefs(boxId), 'noted:page/a000000000000002');
+  });
+
   test('a settlement that removed steward.text: a closed append adopts nothing and a later replace is refused, the user\'s text kept (R-1)', () async {
     install();
     approve();

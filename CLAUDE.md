@@ -72,6 +72,7 @@ When the maintainer says **curate**, update `docs/decisions.md` and nothing else
 - the MCP server (`packages/noted_mcp`, a separate executable) and page and binder AI access (Open, Privileged, Guarded; Guarded by default; pages inherit and can only tighten)
 - AI boxes, AI writing through the app, and per-box codes (Writer and Reader, with new-connection approval, ask before each write, an activity log and expiry); Privileged pages and binders use Reader codes
 - the steward (one per binder, set up in Binder settings with its inbox and Organize permission; the steward box is retired), which creates AI boxes and, after the user allows it in Noted, gets their Writer codes, and encrypted boxes, designed and built together
+- curator stage 1: managed layout (opt-in per page), box labels (DIGEST, SOURCE, SNAPSHOT), page and box links that open in Noted, and `rollover_box` with a per-box rollover setting (0255)
 - box settings, configuration and permissions stored in the document
 - the Page settings and Binder settings panel (background, images and files, AI access, box types allowed)
 - module availability per page and binder (a disallowed box type behaves like a switched-off module)

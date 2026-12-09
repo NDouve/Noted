@@ -179,7 +179,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0020 — Sync conflict handling, per box
 - **Date:** 2026-10-24
-- **Status:** Active; implemented by 0051–0053; refined by 0120 (how issues are shown and settled) and 0121 (additions on both sides merge)
+- **Status:** Active; implemented by 0051–0053; refined by 0120 (how issues are shown and settled) and 0121 (additions on both sides merge); keeping a version of an encrypted box amended by 0252
 - **Decision:**
   - Each box records its revision and the revision it was edited from. When two devices edit the same box from the same revision, the box is marked conflicted.
   - A conflicted box is highlighted, and so is its page tab. Opening it shows both versions side by side, labeled with device and time.
@@ -1897,7 +1897,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0135 — Opening the verified attachment; other link schemes ask; local link targets; the quit check times out
 - **Date:** 2026-11-04
-- **Status:** Active (other schemes asking, and conversion counting only the page folder, decided by the maintainer; treating `noted:` links like other schemes, asking for local targets with `%` or a short name, and the quit check's timeout decided by the PM and awaiting the maintainer's confirmation; amends 0070, 0098, 0132, 0133 and 0134); amended by 0136 (lenient decoding of link targets)
+- **Status:** Active (other schemes asking, and conversion counting only the page folder, decided by the maintainer; treating `noted:` links like other schemes, asking for local targets with `%` or a short name, and the quit check's timeout decided by the PM and awaiting the maintainer's confirmation; amends 0070, 0098, 0132, 0133 and 0134); amended by 0136 (lenient decoding of link targets); `noted:page` and `noted:box` links amended by 0253
 - **Decision:**
   - **Opening an attachment (amends 0098 and 0132):** a file box opens the copy whose bytes verified against the hash in its name: the page-folder copy, else the recovery copy. A copy that is incomplete, damaged, a link or a folder never hides a good one. If no copy verifies, nothing opens: "This file can't be opened: its saved copy is incomplete or damaged" when every copy was read and didn't match, otherwise "This file can't be opened right now. Try again in a moment." No copy is moved, renamed or deleted. The runnable-file question (0134) still comes first.
   - **Other link schemes (amends 0133 and 0134):** only `http:`, `https:` and `mailto:` links open directly. Every other scheme (`ms-msdt:`, `search-ms:`, `shell:`, `javascript:`, unknown ones) asks "Open this link?" with the scheme on its own line, a warning that it opens another program, and Cancel as the filled default; a long scheme is cut at the end. `noted:` links ask too, because Noted doesn't handle them itself yet and the system would pass them to whatever program registered the scheme. The helpers are in noted_canvas (Box API 0.13, additive).
@@ -2528,7 +2528,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0178 — UI spec follow-up, step 6: the 900 px layout
 - **Date:** 2026-11-15
-- **Status:** Active (the maintainer decided the layout follows the spec; the details by the build team (PM), run 2026-11-15-02, from the reviewed note `2026-11-15-02-ui-followup`); amends 0129 and 0130 (the desktop width of the drawer)
+- **Status:** Active (the maintainer decided the layout follows the spec; the details by the build team (PM), run 2026-11-15-02, from the reviewed note `2026-11-15-02-ui-followup`); amends 0129 and 0130 (the desktop width of the drawer); the 220 px compact tree superseded by 0254 (264 px, resizable 240 to 320 px at every desktop width)
 - **Decision:**
   - **Desktop widths** (not `isMobilePlatform`): from 1120 px the tree is 264 px inline and Details is docked and open by default. From 720 to 1119 px the tree is 220 px inline (`compact-tree-width`, not resizable), the desktop header (breadcrumb and title in the canvas column) and the status strip show, and Details is closed by default. Below 720 px the tree is a drawer and the header row of 0176 shows.
   - **Phones and tablets** keep 0130's rule: a drawer below 1000 px, the full-width tree inline from there, and the header row. The threshold is `NotedMetrics.narrowLayoutBelow` (default 1000), which the app sets to 720 on desktop and 1000 on mobile; `isNarrowLayout` compares against it.
@@ -3243,7 +3243,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0239 — The steward
 - **Date:** 2026-11-09 (recorded 2026-12-06)
-- **Status:** Active (the maintainer, 2026-11-09; in scope since 0240). The build design is pending; each prerequisite below needs its own decision.
+- **Status:** Active (the maintainer, 2026-11-09; in scope since 0240). The build design is pending; each prerequisite below needs its own decision. Amended by 0255 (steward setup and the inbox move into Binder settings; the steward box is retired)
 - **Decision:**
   - **What it is:** the outside-the-box AI module (the "AI module" of earlier notes, renamed). An AI chosen and run by the user that organizes a binder: creates pages and boxes, moves and arranges them, summarizes and edits, works in any box it is allowed to, and writes in boxes it creates. Filing only into AI boxes is an interim starting point, not the intended design.
   - **Scope:** binder-only. One steward per binder, set up by a steward box in the binder that holds all its rules. A standalone page that wants one goes in a binder, even a one-page binder. Page-level and multi-binder stewards are later modules.
@@ -3376,6 +3376,71 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Scope discovery:** a page left out by box types allowed adds no note to the passphrase dialog.
   - **Open file:** the "Open file" command's own checks, before the page opens, keep their messages.
 
+
+## 0251 — The encrypted editor opens its input without keyboard learning
+- **Date:** 2026-12-08
+- **Status:** Active (patching the editor signed off by the maintainer, 2026-12-08; the location and the approach by the build team: the PM, run 2026-12-08-02). Builds on 0247 and 0250.
+- **Decision:**
+  - On every platform the encrypted box's editor attaches its text input with `enableIMEPersonalizedLearning`, `enableSuggestions` and `autocorrect` off, as its link and equation dialogs already did. Plain note boxes keep the editor's default input.
+  - Upstream `appflowy_editor` (checked at `cabdd281`) still builds its own `TextInputConfiguration`, so the pinned commit `01eccc6e` (6.1.0) is vendored as `packages/third_party/appflowy_editor`, used under MPL-2.0. It keeps upstream's licence file and files as they are, without the example, test and documentation folders.
+  - One patch, listed in `packages/third_party/appflowy_editor/PATCHES.md`: an optional `textInputConfigurationBuilder` on `AppFlowyEditor`, passed to the keyboard service. Null keeps the default. The note and encrypted boxes depend on the package by path.
+- **Rationale:** a keyboard that learns from typed text keeps encrypted plaintext outside the editor (invariant 3).
+- **Alternatives considered:** moving the pin (upstream has no such option); forking on a hosted git repository (a second place to maintain); the plain note box also turning learning off (not asked for, and it changes typing everywhere).
+
+## 0252 — Keeping a version of an encrypted box asks to unlock it
+- **Date:** 2026-12-08
+- **Status:** Active (the build team: the PM, run 2026-12-08-02, from the PM chat's answer to report 2026-12-08-01 item 1). Amends 0020.
+- **Decision:** on a conflicted encrypted box, "Keep this version" and "Keep the other version" first ask for the passphrase of the version being kept, unless that version is already unlocked. A cancelled or failed unlock changes nothing. Only the kept side is checked: the discarded version stays as the conflict leaves it.
+- **Rationale:** without the check, a user who can't read either version could replace a version they can read with one they can't, while the box is locked.
+- **Alternatives considered:** asking for both versions (the discarded one may use an old passphrase the user no longer has); refusing to settle encrypted conflicts while locked without offering to unlock (adds a step for no gain).
+
+## 0253 — Page and box links open in Noted
+- **Date:** 2026-12-08
+- **Status:** Active (curator stage 1, the maintainer, 2026-12-08; the details by the build team: the PM, run 2026-12-08-02). Amends 0135. Box API 0.22.
+- **Decision:**
+  - Noted opens `noted:page/<id>` and `noted:box/<id>` itself (16 lowercase hex digits, nothing else). A box link opens the box's page and brings the box into view. A link to a page or box that's gone, or on a binder that isn't available, says so and opens nothing. Every other `noted:` form still gets 0135's question.
+  - The note editor's link dialog (Ctrl+K) has **Link to page** and **Link to box** pickers, not shown in an encrypted box. Links use ids, so they survive moves and renames.
+  - The steward's `create_box` and `edit_box`, AI writes and file imports keep exactly those two forms in markdown and drop every other `noted:` form. An AI read shows a page or box link only when its page is readable, otherwise its text.
+  - Host hooks added in Box API 0.22 (`BOX_API_CHANGELOG.md`), additive; decided by the PM under delegated authority.
+- **Rationale:** curator stage 1 needs the steward and the user to link pages and boxes, and links that hand Noted's own addresses to the system go nowhere.
+- **Alternatives considered:** links by page title (break on rename); opening a gone link's nearest page (hides that it's gone).
+
+## 0254 — Desktop redesign pass 1: the sidebar
+- **Date:** 2026-12-08
+- **Status:** Active (commissioned by the maintainer, 2026-12-08; the mismatches with 0178 decided by the PM chat; the details by the build team: the PM, run 2026-12-08-02). Supersedes 0178's compact 220 px tree and the `sidebar-width` token's 220 to 360 px range.
+- **Decision:**
+  - The sidebar follows `runs/designs/2026-12-08-redesign/01-sidebar/noted-sidebar-spec.md` in the build repository: binder header bands with connected spines, divider and page typography, branch guides, a visual depth cap, the selected, hover, keyboard-focus and collapsed-ancestor states, and keyboard traversal. Standalone pages stay first. Selection and focus stay distinct. Keyboard focus shows only after keyboard use, not after a click.
+  - **Width:** 264 px by default, resizable from 240 to 320 px at every desktop width, stored in the app settings. `sidebar-width-min` and `sidebar-width-max` join `docs/design/tokens.json`; `compact-tree-width` is retired. `bg-sidebar` takes the spec's values.
+  - **Binder colour:** in the sidebar, the spec's `mix()` roles and its 3:1 accent rule replace the HSL lightness lift. The stored binder colour, as shown in dark mode today, is the input.
+  - Moving the keyboard target scrolls the tree only when the row is out of view. Collapsing never changes the open page.
+  - Details at compact widths (0178's 1120 px threshold and 288 px overlay) is unchanged until pass 2.
+  - Host-only; no Box API, format or module change.
+- **Rationale:** the maintainer's redesign package; pass 1 is the sidebar only.
+- **Alternatives considered:** keeping 0178's fixed compact tree (the spec resizes at every width); applying the colour roles everywhere at once (pass 2 covers the workspace).
+
+## 0255 — Curator stage 1
+- **Date:** 2026-12-08
+- **Status:** Active (the maintainer, 2026-12-08). Amends 0239. Built in run 2026-12-08-02: 0253 on `main`; the steward in Binder settings, managed layout, box labels and `rollover_box` on branches awaiting the maintainer's merge decision.
+- **Decision:** in scope for Prototype 1:
+  - **The steward in Binder settings.** Connection, writes while Noted is closed, the default level, curation settings, rules, activity and the inbox move into a Steward section of Binder settings. The binder's AI access shows there, with an offer to switch Guarded to Privileged. The steward box is retired: an existing one's settings move into the binder file, and the box stays, marked "Moved to Binder settings". Nothing is deleted.
+  - **Managed layout**, opt-in per page on desktop: a 12-column grid in 1,152 px, measured rows, pinning; nothing intersects.
+  - **Box labels** DIGEST, SOURCE and SNAPSHOT as box metadata; a sealed SNAPSHOT is read-only for everyone.
+  - **Page and box links** that open in Noted (0253).
+  - **`rollover_box`** by copy, verify and clear, with a per-box rollover setting.
+- **Rationale:** the steward curates binders; these are its first tools.
+- **Alternatives considered:** keeping the steward box as the settings surface (settings in a box on a page are easy to lose and can't badge the binder).
+
+## 0256 — Boxes belong to the steward, not to the code that made them
+- **Date:** 2026-12-08
+- **Status:** Active (the maintainer, 2026-12-08: a priority bug from first use; signs off the format change; design `2026-12-08-02-t4b-steward-ownership` revision 3). Amends 0244, 0246 and 0249. Built in run 2026-12-08-02 on a branch awaiting the maintainer's merge decision.
+- **Decision:**
+  - A binder's steward has a stable `steward.id`. Its codes are credentials. Every right that ownership or a level grants is evaluated for the steward a code belongs to, never for the code.
+  - A box the steward creates records `{"kind":"steward","steward":<id>,"code":<creating code>}`; the `code` key keeps older builds working. An old box owned by a code the steward holds, live or revoked, resolves to the steward when it is read, with no write and no user action.
+  - A steward's level on a box is the lowest stored under its id and its codes. A new level is written under every one of them.
+  - Revoking a code that owns boxes warns first, with **Replace instead** as the default button. Replace adds a new code to the same steward. Revoking the steward's last live code ends it; the next Connect makes a new steward.
+  - Boxes left with no steward can be reassigned from Binder settings and from the box, page and binder menus. Reassigning never deletes anything.
+- **Rationale:** revoking or rotating a code silently orphaned every box it made.
+- **Alternatives considered:** rewriting every box's owner on first open (writes the user didn't ask for, and races sync); keeping per-code ownership with a transfer step at revoke (misses codes revoked elsewhere).
 
 ---
 

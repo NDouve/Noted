@@ -8,6 +8,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/services.dart';
+import 'package:noted_box_encrypted/noted_box_encrypted.dart' show EncryptedModule;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_sync/noted_sync.dart' show GuardQuestion;
 
@@ -25,6 +26,7 @@ import 'import/import_flow.dart';
 import 'load_error_view.dart';
 import 'menu_bar.dart';
 import 'notebook.dart';
+import 'notebook_link_host.dart';
 import 'notebook_search.dart';
 import 'page_title_field.dart';
 import 'save_trouble.dart' show KeptNotice, TroubleKind;
@@ -39,6 +41,7 @@ import 'cloud_sync.dart';
 import 'onedrive_sync.dart';
 import 'webdav_sync.dart' show WebDavScope;
 import 'settings_menu.dart';
+import 'sidebar_geometry.dart';
 import 'window_channel.dart';
 
 /// The snack bar for an attachment notice. A long one (it names a file and
@@ -106,14 +109,17 @@ class _HomeState extends State<Home> {
   // The contextual panel, for this session only (it is not saved). Inline from
   // [_panelInlineWidth] wide, shown unless hidden; narrower it is an overlay
   // that View > Details opens, closed again by a page switch or by widening the
-  // window to the inline width. Desktop only: from there to 720 the tree is
-  // [NotedMetrics.compactTreeWidth] wide.
+  // window to the inline width. Desktop only.
   static const double _panelInlineWidth = DesignMetrics.detailsBreakpoint;
   bool? _panelChoice;
   bool _overlayOpen = false;
   String? _overlayPage;
   final ValueNotifier<bool> _panelShown = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _overlayShown = ValueNotifier<bool>(false);
+
+  // The width of the inline sidebar: [DesignMetrics.sidebarWidth] until the
+  // user drags its edge; always within [clampSidebarWidth]'s range. Saved when a drag ends.
+  late double _sidebarWidth = widget.settings?.sidebarWidth ?? DesignMetrics.sidebarWidth;
 
   // Folded rows; kept here so they outlast the narrow-layout drawer.
   final Set<String> _folded = {};
@@ -126,6 +132,30 @@ class _HomeState extends State<Home> {
 
   /// Asks the open page's canvas to open Find on page (from a search result).
   final ValueNotifier<FindRequest?> _findRequests = ValueNotifier<FindRequest?>(null);
+
+  /// Asks the open page's canvas to select a box and bring it into view (a box
+  /// link was opened).
+  final ValueNotifier<BoxRevealRequest?> _reveals = ValueNotifier<BoxRevealRequest?>(null);
+
+  // The page open when the notebook last changed: a reveal request that waits
+  // for a page is dropped when another page opens.
+  String? _revealPage;
+
+  void _dropStaleReveal() {
+    if (notebook.currentId == _revealPage) return;
+    _revealPage = notebook.currentId;
+    _reveals.value = null;
+  }
+
+  /// What links to pages and boxes open through, while this home is shown.
+  late final NotebookLinkHost _linkHost = NotebookLinkHost(
+    notebook,
+    reveals: _reveals,
+    beforeOpen: _closeDrawer,
+    onProblem: (message) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    },
+  );
 
   // Pages whose issue sequence the user silenced during this run.
   final IssueSilence _issueSilence = IssueSilence();
@@ -148,6 +178,9 @@ class _HomeState extends State<Home> {
   void initState() {
     super.initState();
     _seenFocusTick = _search.focusTick;
+    notedLinkHost = _linkHost;
+    _revealPage = notebook.currentId;
+    notebook.addListener(_dropStaleReveal);
     widget.window?.onNcPointerDown = _ncPointerDown;
     _search.addListener(_searchChanged);
     _notices = notebook.attachmentNotices.listen(_showNotice);
@@ -410,6 +443,9 @@ class _HomeState extends State<Home> {
     unawaited(_keptCleared?.cancel());
     _searchCommands.dispose();
     _findRequests.dispose();
+    notebook.removeListener(_dropStaleReveal);
+    if (identical(notedLinkHost, _linkHost)) notedLinkHost = null;
+    _reveals.dispose();
     _registry.dispose();
     _canvasContextOpen?.removeListener(_syncContextOpen);
     _contextOpen.dispose();
@@ -624,12 +660,37 @@ class _HomeState extends State<Home> {
   // and is left as it was.
   Widget _insetsOnDevice(Widget child) => isMobilePlatform ? SafeArea(child: child) : child;
 
+  // The strip at the sidebar's right edge that is dragged to resize it between
+  // [DesignMetrics.sidebarWidthMin] and [DesignMetrics.sidebarWidthMax].
+  Widget _resizeGrip() {
+    return Positioned(
+      top: 0,
+      bottom: 0,
+      right: 0,
+      width: 6,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.resizeColumn,
+        child: GestureDetector(
+          key: const ValueKey('sidebar-edge'),
+          behavior: HitTestBehavior.translucent,
+          onHorizontalDragUpdate: (d) =>
+              setState(() => _sidebarWidth = clampSidebarWidth(_sidebarWidth + d.delta.dx)),
+          onHorizontalDragEnd: (_) => widget.settings?.sidebarWidth = _sidebarWidth,
+          onHorizontalDragCancel: () => widget.settings?.sidebarWidth = _sidebarWidth,
+        ),
+      ),
+    );
+  }
+
   // The page tree with search and settings; inline, or in the drawer on a
   // narrow window.
-  Widget _sidebar(NotedMetrics m, {bool compact = false}) {
+  Widget _sidebar(NotedMetrics m, {double? width}) {
     return SizedBox(
-      width: compact ? m.compactTreeWidth : m.sidebarWidth,
-      child: ColoredBox(
+      width: width ?? m.sidebarWidth,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ColoredBox(
         color: NotedColors.of(context).bgSidebar,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -668,6 +729,9 @@ class _HomeState extends State<Home> {
               SettingsMenu(settings: widget.settings!, notebook: notebook, microsoft: widget.microsoft),
           ],
         ),
+      ),
+          if (width != null) _resizeGrip(),
+        ],
       ),
     );
   }
@@ -760,6 +824,15 @@ class _HomeState extends State<Home> {
     );
   }
 
+  /// The encrypted module's unlock for keeping one version of an encrypted
+  /// conflict (0020); null when the module is off, which disables those buttons.
+  ConflictUnlock? get _unlockToKeep {
+    for (final m in notebook.modules.enabled) {
+      if (m is EncryptedModule) return ConflictUnlock(blocker: m.keepBlocker, unlock: m.unlockToKeep);
+    }
+    return null;
+  }
+
   Widget _pageCanvas(
     CanvasController current, {
     required bool inline,
@@ -774,9 +847,11 @@ class _HomeState extends State<Home> {
       tools: notebook.tools,
       readOnly: notebook.readOnlyReason != null,
       findRequests: _findRequests,
+      revealRequests: _reveals,
       issueSilence: _issueSilence,
       boxTypeName: boxTypeSingularName,
       aiMerge: notebook.aiMerge,
+      unlockToKeep: _unlockToKeep,
       extraCommands: () => [searchCommand(_search), importCommand(notebook, _runImportCommand)],
       toolbar: (widget.settings?.toolbar ?? ToolbarStyle.tabs).layout,
       contextMenuStyle: widget.settings?.contextMenu ?? ContextMenuStyle.list,
@@ -831,7 +906,6 @@ class _HomeState extends State<Home> {
           _overlayOpen = false;
         }
         final overlay = !wide && !isMobilePlatform && _overlayOpen;
-        final compactTree = !isMobilePlatform && !wide;
         // A cover has no Details, so the toggle does not look open over it.
         _syncPanelShown(notebook.cover == null && (inline || overlay), overlay: notebook.cover == null && overlay);
         _closeDrawerOnChoice();
@@ -839,7 +913,7 @@ class _HomeState extends State<Home> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (!narrow) ...[
-              _sidebar(m, compact: compactTree),
+              _sidebar(m, width: clampSidebarWidth(_sidebarWidth)),
               const VerticalDivider(width: 1),
             ],
             Expanded(

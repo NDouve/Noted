@@ -408,6 +408,7 @@ class _NoteEditorState extends State<_NoteEditor>
       editorNow: () => _liveEditorOf(boxId, canvas),
       copyHandler: widget.options.copyHandler,
       lockSignal: widget.options.lockSignal,
+      privateInput: widget.options.privateInput,
     );
   }
 
