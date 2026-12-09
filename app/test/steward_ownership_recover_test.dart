@@ -504,6 +504,8 @@ void main() {
       await io(t, () => connect('B'));
       await io(t, () => nb.prepareStewardSettings(binderPath));
       await pump(t);
+      await t.tap(find.byKey(const ValueKey('steward-orphans-check')));
+      await t.pump();
       for (var i = 0; i < 200 && find.byKey(const ValueKey('steward-orphans')).evaluate().isEmpty; i++) {
         await t.runAsync(() => realIoPause(50));
         await t.pump(const Duration(milliseconds: 50));

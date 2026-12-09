@@ -412,6 +412,9 @@ void main() {
   });
 
   group('round 2', () {
+    // Task 4b: the level is the steward's. A box where any of the steward's
+    // keys stores a level keeps it (lowest wins), so Apply leaves it alone and
+    // confirms nothing for it; a box with no entry gets the default, confirmed.
     test('Codex R-1: Apply default level confirms only the levels it wrote', () async {
       final a = parseAiToken(await nb.connectBinderSteward(binderPath, 'A'))!.id;
       final b = parseAiToken(await nb.connectBinderSteward(binderPath, 'B'))!.id;
@@ -427,10 +430,15 @@ void main() {
       nb.current!.replaceBoxData({note.id: codec.withBoxSettings(live.data, set)});
       await nb.flush();
       await nb.setStewardDefaultLevel(binderPath, StewardLevel.write);
-      expect(await nb.applyStewardDefaultLevel(binderPath), 1);
-      StewardLevel? confirmed(String code) => service.store.read().stewardApproval(code)?.confirmedLevel(home, note.id);
-      expect(confirmed(a), isNot(StewardLevel.write), reason: 'A stays Read, so a later raise is asked');
-      expect(confirmed(b), StewardLevel.write);
+      final plain = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 700, 300, 40));
+      nb.current!.insertBox(plain);
+      await nb.flush();
+      expect(await nb.applyStewardDefaultLevel(binderPath), 1, reason: 'only the box with no stored level');
+      final hit = (await nb.aiFindStewardCode(a))!;
+      final ref = StewardRef(id: hit.boundId, held: {a, b}, live: {a, b});
+      StewardLevel confirmed(String box) => service.store.confirmedStewardLevel(ref, binderId: hit.binderId, page: home, box: box);
+      expect(confirmed(note.id), isNot(StewardLevel.write), reason: 'the stored Read stays, so a later raise is asked');
+      expect(confirmed(plain.id), StewardLevel.write);
     });
 
     test('Codex R-2: Keep this one with both inboxes on the same page', () async {

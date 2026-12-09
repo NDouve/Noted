@@ -1201,16 +1201,15 @@ class _StewardOrphans extends StatefulWidget {
 }
 
 class _StewardOrphansState extends State<_StewardOrphans> {
-  late Future<({List<StewardOrphan> orphans, int unchecked, String? refusal})> _scan = widget.notebook.stewardOrphans(
-    widget.binderPath,
-  );
+  // Null until the user asks: the scan reads every page of the binder.
+  Future<({List<StewardOrphan> orphans, int unchecked, String? refusal})>? _scan;
   String? _message;
   bool _busy = false;
 
   @override
   void didUpdateWidget(_StewardOrphans old) {
     super.didUpdateWidget(old);
-    if (old.stamp != widget.stamp) {
+    if (old.stamp != widget.stamp && _scan != null) {
       _scan = widget.notebook.stewardOrphans(widget.binderPath);
     }
   }
@@ -1245,8 +1244,21 @@ class _StewardOrphansState extends State<_StewardOrphans> {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
+    final scan = _scan;
+    if (scan == null) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          key: const ValueKey('steward-orphans-check'),
+          onPressed: () => setState(() {
+            _scan = widget.notebook.stewardOrphans(widget.binderPath);
+          }),
+          child: const Text('Check for boxes with no steward'),
+        ),
+      );
+    }
     return FutureBuilder<({List<StewardOrphan> orphans, int unchecked, String? refusal})>(
-      future: _scan,
+      future: scan,
       builder: (context, snap) {
         final o = snap.data;
         if (o == null || (o.orphans.isEmpty && _message == null)) {
