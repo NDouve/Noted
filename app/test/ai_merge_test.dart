@@ -70,6 +70,7 @@ class _FlakyStore extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) async {
     final g = gate;
     if (g != null) await g.future;
@@ -85,7 +86,7 @@ class _FlakyStore extends PageStore {
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
       onPublishStamp: onPublishStamp,
-      stillAllowed: stillAllowed,
+      stillAllowed: stillAllowed, stillRedundant: stillRedundant,
     );
     afterWrite?.call();
     return r;

@@ -137,6 +137,7 @@ class _SyncingStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) async {
     final f = beforeWrite;
     beforeWrite = null;
@@ -157,7 +158,7 @@ class _SyncingStore extends PageStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
-      stillAllowed: stillAllowed,
+      stillAllowed: stillAllowed, stillRedundant: stillRedundant,
     );
   }
 }

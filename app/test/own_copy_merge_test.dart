@@ -58,6 +58,7 @@ class FailingStore extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) async {
     if (fail) {
       throw FileSystemException(

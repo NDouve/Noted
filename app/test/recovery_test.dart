@@ -39,6 +39,7 @@ class _LossyStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) => super.saveIfUnchanged(NotedPage.create(page.meta), expectedText, onPublishStamp: onPublishStamp);
 }
 
@@ -153,6 +154,7 @@ class _OverlapStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) async {
     if (_scanning) overlapped = true;
     _replacing = true;
@@ -199,6 +201,7 @@ class _RacingStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) {
     onPublish(calls++);
     return super.saveIfUnchanged(page, expectedText, onPublishStamp: onPublishStamp);
@@ -252,6 +255,7 @@ class _ToggleStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) {
     if (failWrite) throw const FileSystemException('injected write failure');
     return super.saveIfUnchanged(

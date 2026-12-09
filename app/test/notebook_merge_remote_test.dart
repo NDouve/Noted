@@ -63,6 +63,7 @@ class HookStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) {
     final hook = this.beforeMoveAside;
     this.beforeMoveAside = null;
