@@ -1633,6 +1633,7 @@ class PageCanvasState extends State<PageCanvas>
             disallowed: target.off,
             listenable: c,
             enabledFor: (commandId) => _boxEntryOn(id!, commandId),
+            managed: c.page.meta.isManaged,
           );
     // The point commands the spec didn't take are not needed.
     for (final p in [boxesHere, paste]) {
@@ -1820,6 +1821,20 @@ class PageCanvasState extends State<PageCanvas>
       _ => null,
     };
     if (move != null) return _c.canRestack(id, move);
+    final node = _c.page.node(id);
+    final layout = node is BoxRecord ? node.layout : null;
+    switch (commandId) {
+      case CanvasCommands.layoutPin:
+        return _c.canLayout(id) && layout != null && !layout.pinned;
+      case CanvasCommands.layoutUnpin:
+        return _c.canLayout(id) && layout != null && layout.pinned;
+      case CanvasCommands.layoutFull:
+      case CanvasCommands.layoutMain:
+      case CanvasCommands.layoutSide:
+        return _c.canLayout(id) && layout != null;
+      case CanvasCommands.layoutReturn:
+        return _c.canReturnToLayout(id);
+    }
     return commandId == CanvasCommands.delete && _c.canDelete(id);
   }
 

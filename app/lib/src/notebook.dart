@@ -5370,6 +5370,33 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _rebuildTree();
   }
 
+  /// Whether page [id] (the open page's live one) uses the managed layout, or
+  /// null for an unknown page.
+  bool? managedLayoutOf(String id) =>
+      ((id == currentId ? _current?.page.meta : null) ?? _metas[id])?.isManaged;
+
+  /// Turns the managed layout of page [id] on or off (the page header's
+  /// `layout`). The open page changes through its controller (one undo step,
+  /// autosaved, and reflowed); another page is loaded, changed in its header
+  /// only, and saved: it reflows when it is opened.
+  Future<void> setManagedLayout(String id, bool managed) async {
+    _assertWritable(_loc[id] ?? _standalone);
+    final c = _current;
+    if (c != null && c.page.id == id) {
+      c.setManaged(managed);
+      return;
+    }
+    final loc = _loc[id] ?? _standalone;
+    final next = await _updateClosedPage(loc, id, (page) {
+      final meta = page.meta.withManaged(managed);
+      return identical(meta, page.meta) ? null : page.withMeta(meta);
+    });
+    if (next == null) return;
+    _touch(loc);
+    _metas[id] = next.meta;
+    _rebuildTree();
+  }
+
   /// Deletes a page and all its subpages, and keeps their full content in
   /// memory so [undoDelete] can bring them back. Only the latest delete can
   /// be undone: the previous one is dropped.
@@ -23198,6 +23225,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _attachments = _makeAttachments(id, loc);
     _setTrouble(TroubleState.saved);
     _syncReadOnly();
+    // A managed page settles what a writer that doesn't reflow placed (the
+    // steward through the link, the MCP server): a no-op when nothing moves,
+    // and on a read-only page.
+    controller.reflow();
     _rebuildTree();
     // The page's AI boxes take in the codes an older build kept only here.
     // Outside the job that opens the page: the migration saves through the

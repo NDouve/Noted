@@ -111,6 +111,7 @@ ContextMenuSpec boxContextSpec({
   required bool disallowed,
   required Listenable listenable,
   required bool Function(String commandId) enabledFor,
+  bool managed = false,
 }) {
   final wrappers = <Command>[];
   ContextEntry? reg(String id, {String? label, bool destructive = false}) {
@@ -146,9 +147,21 @@ ContextMenuSpec boxContextSpec({
   final back = reg(CanvasCommands.sendToBack);
   final here = ContextEntry(boxesHere, point: true, short: 'Pick overlapping');
   final more = ContextEntry(_moreCommand(), point: true, more: true);
+  // The managed layout's commands are in the list only (not in the ring).
+  final layout = managed
+      ? [
+          reg(CanvasCommands.layoutPin),
+          reg(CanvasCommands.layoutUnpin),
+          reg(CanvasCommands.layoutFull),
+          reg(CanvasCommands.layoutMain),
+          reg(CanvasCommands.layoutSide),
+          reg(CanvasCommands.layoutReturn),
+        ]
+      : const <ContextEntry?>[];
   return ContextMenuSpec(
     groups: [
       [?front, ?forward, ?backward, ?back],
+      if (layout.isNotEmpty) [for (final e in layout) ?e],
       [here],
       [?delete],
     ],

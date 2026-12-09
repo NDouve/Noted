@@ -332,6 +332,7 @@ NotedPage placeBoth(
       .withId(newId())
       .withoutConflicts()
       .withoutLanded()
+      .withRawLayout(null) // the copy starts held: nothing is moved for it
       .withBounds(place);
   final d = codec != null && codec.hasBoxSettings ? _decoded(added, codec) : null;
   if (codec != null && d != null) {

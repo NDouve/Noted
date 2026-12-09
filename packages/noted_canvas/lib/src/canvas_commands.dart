@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'canvas_controller.dart';
 import 'command_host.dart';
 import 'commands.dart';
 
@@ -30,6 +31,23 @@ abstract final class CanvasCommands {
   static const String bringForward = 'canvas.bringForward';
   static const String sendBackward = 'canvas.sendBackward';
   static const String sendToBack = 'canvas.sendToBack';
+
+  /// The managed layout's box commands (the box menu, on a managed page): pin
+  /// or unpin the selected box, move it to an area, return a held box to the
+  /// layout.
+  static const String layoutPin = 'canvas.layout.pin';
+  static const String layoutUnpin = 'canvas.layout.unpin';
+  static const String layoutFull = 'canvas.layout.full';
+  static const String layoutMain = 'canvas.layout.main';
+  static const String layoutSide = 'canvas.layout.side';
+  static const String layoutReturn = 'canvas.layout.return';
+
+  /// The area command for [a].
+  static String layoutAreaOf(LayoutArea a) => switch (a) {
+    LayoutArea.full => layoutFull,
+    LayoutArea.main => layoutMain,
+    LayoutArea.side => layoutSide,
+  };
 
   /// Export the selected box (the File menu). Registered only while the host
   /// gives the canvas an export handler.
@@ -302,6 +320,9 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
           if (sel != null) c.restack(sel, move);
         },
       ),
+    // The managed layout (box menu only, on a managed page): each is one undo
+    // step on the selected box.
+    ..._layoutCommands(c, t),
     // Export works on a read-only page too; it needs exactly one box.
     if (t.exportBoxHandler case final export?)
       Command(
@@ -335,6 +356,56 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
         listenable: c,
         invoke: () => c.setBackground(b),
       ),
+  ];
+}
+
+List<Command> _layoutCommands(CanvasController c, CanvasCommandTarget t) {
+  bool one() => !t.isReadOnly && c.multiSelection.length < 2 && c.selectedId != null;
+  BoxRecord? sel() {
+    final id = c.selectedId;
+    final n = id == null ? null : c.page.node(id);
+    return n is BoxRecord && c.canLayout(n.id) ? n : null;
+  }
+
+  return [
+    Command(
+      id: CanvasCommands.layoutPin,
+      label: 'Pin',
+      icon: Icons.push_pin_outlined,
+      enabled: () => one() && (sel()?.layout?.pinned == false),
+      listenable: c,
+      invoke: () => c.setPinned(c.selectedId!, true),
+    ),
+    Command(
+      id: CanvasCommands.layoutUnpin,
+      label: 'Unpin',
+      icon: Icons.push_pin_rounded,
+      enabled: () => one() && (sel()?.layout?.pinned == true),
+      listenable: c,
+      invoke: () => c.setPinned(c.selectedId!, false),
+    ),
+    for (final (area, label) in [
+      (LayoutArea.full, 'Area: Full width'),
+      (LayoutArea.main, 'Area: Main'),
+      (LayoutArea.side, 'Area: Side'),
+    ])
+      Command(
+        id: CanvasCommands.layoutAreaOf(area),
+        label: label,
+        icon: Icons.view_column_outlined,
+        enabled: () => one() && sel()?.layout != null,
+        checked: () => sel()?.layout?.area == area,
+        listenable: c,
+        invoke: () => c.setArea(c.selectedId!, area),
+      ),
+    Command(
+      id: CanvasCommands.layoutReturn,
+      label: 'Return to layout',
+      icon: Icons.keyboard_return_rounded,
+      enabled: () => one() && c.canReturnToLayout(c.selectedId!),
+      listenable: c,
+      invoke: () => c.returnToLayout(c.selectedId!),
+    ),
   ];
 }
 

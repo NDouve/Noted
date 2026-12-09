@@ -226,7 +226,14 @@ class _SettingsPanelState extends State<SettingsPanel> {
           ),
           SizedBox(height: m.space3),
         ],
-        if (widget.isPage) ...[_location(context), _divider(m), _background(context), _divider(m)],
+        if (widget.isPage) ...[
+          _location(context),
+          _divider(m),
+          _background(context),
+          _divider(m),
+          _layoutMode(context),
+          _divider(m),
+        ],
         _imagesAndFiles(context),
         _divider(m),
         _aiAccess(context),
@@ -420,6 +427,39 @@ class _SettingsPanelState extends State<SettingsPanel> {
               selected: current == b,
               onTap: _readOnly ? null : () => _run(() => nb.setBackground(id, b)),
             ),
+        ]),
+      ],
+    );
+  }
+
+  // Layout ---------------------------------------------------------------------
+
+  Widget _layoutMode(BuildContext context) {
+    final id = _pid!;
+    final managed = nb.managedLayoutOf(id) ?? false;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _heading(context, 'Layout'),
+        SizedBox(height: NotedMetrics.of(context).space1),
+        _muted(
+          context,
+          'Managed lays boxes out on a 12-column grid: new notes go in the flow, a growing note pushes the ones below it down, and a pinned or dragged box stays where it is.',
+        ),
+        SizedBox(height: NotedMetrics.of(context).space2),
+        _chips(context, [
+          _chip(
+            'settings-layout-freeform',
+            'Freeform',
+            selected: !managed,
+            onTap: _readOnly ? null : () => _run(() => nb.setManagedLayout(id, false)),
+          ),
+          _chip(
+            'settings-layout-managed',
+            'Managed',
+            selected: managed,
+            onTap: _readOnly ? null : () => _run(() => nb.setManagedLayout(id, true)),
+          ),
         ]),
       ],
     );

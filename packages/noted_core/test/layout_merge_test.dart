@@ -254,4 +254,23 @@ void main() {
       expect(back.meta.rawLayoutMode, isNull);
     });
   });
+  group('copies', () {
+    test('Place both gives the other version no layout: it starts held', () {
+      final other = z.withLayoutChange(z.layout!.withOrder('q').toRaw(), newRev: 'other');
+      final conflicted = _box(base, 'z').withConflict(BoxConflict.other(node: other.toRaw(), at: 1));
+      final page = managedPage([a, conflicted]);
+      final r = placeBoth(page, 'z');
+      final added = r.nodes.whereType<BoxRecord>().singleWhere((b) => b.id != 'a' && b.id != 'z');
+      expect(added.rawLayout, isNull);
+      expect(_box(r, 'z').rawLayout, isNotNull);
+    });
+
+    test('a template copies the header setting and each box\'s layout', () {
+      final t = NotedTemplate.forPage(name: 'n', page: base);
+      final p = t.instantiatePage(order: 0);
+      expect(p.meta.isManaged, isTrue);
+      final copied = p.nodes.whereType<BoxRecord>().map((b) => b.rawLayout).toList();
+      expect(copied, [a.rawLayout, z.rawLayout]);
+    });
+  });
 }
