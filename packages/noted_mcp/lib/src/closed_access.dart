@@ -263,11 +263,12 @@ final class ClosedAccess {
 
   // The settings of an AI box as stored, or null for a box the server doesn't
   // read settings from: another type or data version, or an encrypted box
-  // (invariant 3). The gate comes before the decode ([_aiBoxJson]). A sealed
-  // box's settings grant nothing ([grantingSettings]).
+  // (invariant 3). The gate comes before the decode ([_aiBoxJson]). Raw, so a
+  // sealed box's tombstones still refuse (revokedOver); its codes grant
+  // nothing because findDocCode reads them through grantingSettings.
   Object? _settingsOf(BoxRecord box) {
     final json = _aiBoxJson(box);
-    return json == null ? null : grantingSettings(box, settingsOfData(json));
+    return json == null ? null : settingsOfData(json);
   }
 
   // Where the box settings hold the older build's code [legacy]: looked for on

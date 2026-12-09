@@ -330,6 +330,20 @@ void main() {
       expect((await toolbox().readBox('aiA', code: token(_id))).isError, isTrue, reason: 'naming no page');
     });
 
+    test('a sealed box keeps its tombstones: the revoked code still can\'t read it (task 6, R-2)', () async {
+      store();
+      setSettings({
+        'v': 1,
+        'access': {'codes': <Object?>[], 'revoked': [_id]},
+      });
+      final page = readPage(File(path()).readAsStringSync());
+      final box = page.node('aiA')! as BoxRecord;
+      File(path()).writeAsStringSync(writePage(page.replaceNode(box.withSeal(BoxSeal(rev: box.rev, at: 1, by: 'steward')))));
+      expect((await toolbox().readBox('aiA', code: token(_id))).isError, isTrue, reason: 'naming the page');
+      store(page: null);
+      expect((await toolbox().readBox('aiA', code: token(_id))).isError, isTrue, reason: 'naming no page');
+    });
+
     test('settings of an unknown version: not writable; the page the code names being unreadable: busy', () async {
       store();
       setSettings({'v': 9});
