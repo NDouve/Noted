@@ -1740,7 +1740,7 @@ final class ClosedAccess {
         return _error(AiLinkCode.notWritable);
       }
       final view = str('view') ?? FlowView.roadmap.value;
-      final probe = stewardNewFlowData(flowOps, code: c.code.id, view: view);
+      final probe = stewardNewFlowData(flowOps, code: c.code.id, view: view, stewardId: c.stewardId);
       if (probe is FlowOpError) return AiLinkError(AiLinkCode.badRequest, probe.message);
       final id = newId ?? _newRev();
       return _StewardPlan(
@@ -1755,7 +1755,7 @@ final class ClosedAccess {
           if (!effectiveBoxTypeAllowed(flowTypeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
             return _error(AiLinkCode.notWritable);
           }
-          final made = stewardNewFlowData(flowOps, code: c.code.id, view: view);
+          final made = stewardNewFlowData(flowOps, code: c.code.id, view: view, stewardId: c.stewardId);
           if (made is! FlowOpsApplied) return _error(AiLinkCode.saveFailed);
           final record = BoxRecord.create(
             id: id,
@@ -1794,7 +1794,7 @@ final class ClosedAccess {
           if (!effectiveBoxTypeAllowed(aiBoxTypeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
             return _error(AiLinkCode.notWritable);
           }
-          final data = stewardNewAiData(c.code.id);
+          final data = stewardNewAiData(c.code.id, stewardId: c.stewardId);
           final record = BoxRecord.create(
             id: id,
             typeId: aiBoxTypeId,
@@ -1829,7 +1829,7 @@ final class ClosedAccess {
           if (!effectiveBoxTypeAllowed('noted.note', [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
             return _error(AiLinkCode.notWritable);
           }
-          final data = stewardNewNoteData(content, code: c.code.id);
+          final data = stewardNewNoteData(content, code: c.code.id, stewardId: c.stewardId);
           final record = BoxRecord.create(
             id: id,
             typeId: 'noted.note',
@@ -1882,8 +1882,9 @@ final class ClosedAccess {
           final why = stewardMoveRefusal(
             json == null ? null : settingsOfData(json),
             c.code.id,
-            confirmedHere: c.approval.confirmedLevel(page.id, boxId),
+            confirmedHere: c.confirmedAt(page.id, boxId),
             typeId: moved.typeId,
+            steward: c.ref,
           );
           if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
           if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
@@ -1917,7 +1918,7 @@ final class ClosedAccess {
           final bad = stewardFlowOpsError(data, flowOps);
           if (bad != null) return AiLinkError(AiLinkCode.badRequest, bad);
           final write = StewardWrite(content: '', mode: StewardWriteMode.append, code: c.code.id, ops: flowOps);
-          final why = stewardRefusalFor(flowTypeId, json, c.code.id, write, confirmedHere: c.approval.confirmedLevel(page.id, boxId));
+          final why = stewardRefusalFor(flowTypeId, json, c.code.id, write, confirmedHere: c.confirmedAt(page.id, boxId), steward: c.ref);
           if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
           if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
           final next = applyStewardFlowWrite(data, write);
@@ -1951,10 +1952,10 @@ final class ClosedAccess {
         final box = parsed.node(boxId)! as BoxRecord;
         final json = _boxJson(box, 'noted.note', 1);
         if (json == null || json['document'] is! Map) return _error(AiLinkCode.notWritable);
-        final why = stewardEditRefusal(json, c.code.id, mode, confirmedHere: c.approval.confirmedLevel(page.id, boxId));
+        final why = stewardEditRefusal(json, c.code.id, mode, confirmedHere: c.confirmedAt(page.id, boxId), steward: c.ref);
         if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
         if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
-        final next = applyStewardNoteWrite(json, StewardWrite(content: content, mode: mode, code: c.code.id));
+        final next = applyStewardNoteWrite(json, StewardWrite(content: content, mode: mode, code: stewardWriteCode(settingsOfData(json), c.ref, c.code.id)));
         final out = spliceBoxContent(
           text,
           boxId,
@@ -2130,17 +2131,17 @@ final class ClosedAccess {
             if (n is! BoxRecord || !(isStewardWritable(n.typeId, n.dataVersion) || isAi)) continue;
             final json = _boxJson(n, n.typeId, n.dataVersion);
             final s = json == null ? null : BoxSettings.read(settingsOfData(json));
-            if (s == null || (isAi && s.ownerCode != c.code.id)) continue;
+            if (s == null || (isAi && !s.ownedBy(c.ref))) continue;
             final type = n.typeId == flowTypeId ? 'flow' : (isAi ? 'ai' : 'note');
-            final level = stewardLevelFor(n.typeId, settingsOfData(json!), c.code.id);
+            final level = stewardLevelFor(n.typeId, settingsOfData(json!), c.code.id, steward: c.ref);
             if (level == StewardLevel.read) continue;
-            final confirmed = stewardLevelsFor(settingsOfData(json), c.code.id, c.approval.confirmedLevel(p.id, n.id), typeId: n.typeId).confirmed;
+            final confirmed = stewardLevelsFor(settingsOfData(json), c.code.id, c.confirmedAt(p.id, n.id), typeId: n.typeId, steward: c.ref).confirmed;
             own.add({
               'page': p.id,
               'box': n.id,
               'type': type,
               'level': level.wire,
-              if (s.ownerCode == c.code.id) 'owned': true,
+              if (s.ownedBy(c.ref)) 'owned': true,
               if (!confirmed.covers(level)) 'confirmed': false,
             });
           }
@@ -2259,6 +2260,14 @@ class _StewardChecked {
   /// The binder has two steward boxes or two inboxes (only steward_info answers).
   final bool twoBoxes;
   final AiAccessView view;
+
+  /// The steward the code belongs to: its id and the codes it holds (task 4b).
+  /// Ownership and levels are the steward's, never the code's.
+  StewardRef get ref => stewardRefOf(data, stewardId: stewardId, binderId: binder);
+
+  /// The level of box [box] on page [page] confirmed on this machine for the
+  /// steward (its entry, else the lowest of its codes' rows).
+  StewardLevel confirmedAt(String page, String box) => view.confirmedStewardLevel(ref, binderId: binder, page: page, box: box);
 }
 
 // A steward write's target file and how its new bytes are built.
