@@ -12446,6 +12446,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (l.isEmpty) _issuing.remove(k);
   }
 
+  /// Test seam: marks box [box] on [page] as having a Writer code issued for
+  /// it, as a steward job does; the returned mark goes back to
+  /// [releaseIssuingForTest].
+  @visibleForTesting
+  Object? holdIssuingForTest(String page, String box) => _takeIssuing(page, box);
+
+  @visibleForTesting
+  void releaseIssuingForTest(Object? mark) {
+    if (mark is _IssueMark) _releaseIssuing(mark);
+  }
+
   // Whether box [box] on [page] is marked. A kept mark whose page no session
   // shows is let go here (lookups then read the file).
   bool _issuingNow(String page, String box) {

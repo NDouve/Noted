@@ -1623,7 +1623,7 @@ extension NotebookSteward on Notebook {
   _stewardScan(String binderPath, StewardRef ref) async {
     final orphans = <StewardOrphan>[];
     var owned = 0;
-    var unchecked = 0;
+    var unchecked = await _stewardUnreadablePages(binderPath).then((l) => l.length);
     for (final id
         in _loc.entries
             .where((e) => e.value == binderPath)
@@ -1677,6 +1677,17 @@ extension NotebookSteward on Notebook {
       }
     }
     return (orphans: orphans, owned: owned, unchecked: unchecked);
+  }
+
+  // The page files of the binder's folders that can't be read now, by the page
+  // id their name shows (empty: unknown).
+  Future<List<String>> _stewardUnreadablePages(String binderPath) async {
+    final s = _stewardSection(binderPath);
+    final inputs = s == null ? null : await _stewardInputs(s);
+    return [
+      for (final f in inputs?.files ?? const <StewardPageFile>[])
+        if (!f.readable) f.mayBe.firstOrNull ?? '',
+    ];
   }
 
   String? _stewardOrphanSkip(BoxRecord b, StewardOwnership o, String pageId) {
@@ -1770,8 +1781,14 @@ extension NotebookSteward on Notebook {
         skipped,
       );
     }
-    if (page != null && box != null && ids.isEmpty) {
-      skipped.add(StewardSkip(page, box, "couldn't be checked"));
+    if (page == null) {
+      for (final id in await _stewardUnreadablePages(binderPath)) {
+        if (!ids.contains(id)) {
+          skipped.add(StewardSkip(id, '', "couldn't be checked"));
+        }
+      }
+    } else if (ids.isEmpty) {
+      skipped.add(StewardSkip(page, box ?? '', "couldn't be checked"));
     }
     notifyListeners();
     return (assigned: assigned, skipped: skipped);
@@ -1842,6 +1859,9 @@ extension NotebookSteward on Notebook {
       skipped.addAll(skips);
       if (published == null) return 0;
     } on FormatException {
+      skipped.add(StewardSkip(pageId, onlyBox ?? '', "couldn't be checked"));
+      return 0;
+    } on PageFormatException {
       skipped.add(StewardSkip(pageId, onlyBox ?? '', "couldn't be checked"));
       return 0;
     } on Object catch (e) {
