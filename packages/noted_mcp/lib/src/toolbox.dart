@@ -389,21 +389,16 @@ final class NotedToolbox {
     // closed nothing is read, logged or written, and the closed path is never
     // asked (invariant 4: this server mints no codes).
     if (running == null && op == 'request_writer_code') return _error(stewardCodesNeedRunningText);
-    // An edit with a label, Noted running: the label first, so a refused
-    // label (no Organize, an older app) writes no content either.
-    var labelledFirst = false;
-    if (hasLabel && running != null && (op == 'edit_box' || op == 'edit_flow_box')) {
-      final labelArgs = {'page_id': args['page_id'], 'box_id': args['box_id'], 'label': args['label']};
-      final first = await _stewardCall(c, 'set_box_label', labelArgs, running);
-      if (first.response is AiLinkError) {
-        final e = first.response as AiLinkError;
-        if (first.viaApp && _isUnknownOp(e)) return _error(stewardLabelsOlderText);
-        if (e.message != e.code.defaultMessage && e.code != AiLinkCode.notApproved) return _error(e.message);
-        return linkErrorOutput(e);
-      }
-      labelledFirst = true;
+    // An edit with a label that goes to the app: the label first
+    // ([_stewardCall]), so a refused label (no Organize, an older app) writes
+    // no content either.
+    var (:response, :viaApp, :labelRefused, :labelledFirst) = await _stewardCall(c, op, args, running);
+    if (labelRefused) {
+      final e = response as AiLinkError;
+      if (_isUnknownOp(e)) return _error(stewardLabelsOlderText);
+      if (e.message != e.code.defaultMessage && e.code != AiLinkCode.notApproved) return _error(e.message);
+      return linkErrorOutput(e);
     }
-    var (:response, :viaApp) = await _stewardCall(c, op, args, running);
     if (labelledFirst && response is AiLinkError) {
       final e = response;
       final why = e.message != e.code.defaultMessage && e.code != AiLinkCode.notApproved ? e.message : linkErrorOutput(e).text;
@@ -462,7 +457,12 @@ final class NotedToolbox {
   // Sends the steward op [op] to the running app ([running] known), or
   // decides it on the saved files while Noted is closed. The app never gets
   // the `label` argument: it gets the label as its own op, set_box_label.
-  Future<({AiLinkResponse response, bool viaApp})> _stewardCall(
+  //
+  // An edit with a label that goes to the app, whether Noted ran at the start
+  // or turned up in the closed path's fallback, sends set_box_label first, so
+  // a refused label writes no content: [labelRefused] says the response is
+  // that refusal, [labelledFirst] that the label landed before the edit.
+  Future<({AiLinkResponse response, bool viaApp, bool labelRefused, bool labelledFirst})> _stewardCall(
     String code,
     String op,
     Map<String, Object?> args,
@@ -470,10 +470,23 @@ final class NotedToolbox {
   ) async {
     final appArgs = !_labelOps.contains(op) ? args : {for (final e in args.entries) if (e.key != 'label') e.key: e.value};
     final request = AiLinkSteward(code: code, session: session, app: app, stewardOp: op, args: appArgs);
-    if (running != null) return (response: await _sendWrite(request, running), viaApp: true);
+    final labelFirst = args['label'] != null && (op == 'edit_box' || op == 'edit_flow_box');
+    Future<({AiLinkResponse response, bool viaApp, bool labelRefused, bool labelledFirst})> toApp(LockClass r) async {
+      if (labelFirst) {
+        final labelArgs = {'page_id': args['page_id'], 'box_id': args['box_id'], 'label': args['label']};
+        final first = await _sendWrite(
+          AiLinkSteward(code: code, session: session, app: app, stewardOp: 'set_box_label', args: labelArgs),
+          r,
+        );
+        if (first is AiLinkError) return (response: first, viaApp: true, labelRefused: true, labelledFirst: false);
+      }
+      return (response: await _sendWrite(request, r), viaApp: true, labelRefused: false, labelledFirst: labelFirst);
+    }
+
+    if (running != null) return toApp(running);
     final r = await _closed.steward(code, op, args);
-    if (r.runningNow != null) return (response: await _sendWrite(request, r.runningNow!), viaApp: true);
-    return (response: r.response!, viaApp: false);
+    if (r.runningNow != null) return toApp(r.runningNow!);
+    return (response: r.response!, viaApp: false, labelRefused: false, labelledFirst: false);
   }
 
   // ---------------------------------------------------------------------------
