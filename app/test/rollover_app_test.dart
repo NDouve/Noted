@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -372,6 +373,22 @@ void main() {
       expect(r.ok, isFalse);
       expect(texts(saved(p2).node(id)! as BoxRecord), ['ONE', 'two', 'three']);
       expect(copies(p1), hasLength(1));
+    });
+
+    test('Off chosen on screen while the rollover runs stops the clear (R-3)', () async {
+      await nb.open(p2);
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      Future<void>? off;
+      nb.rolloverHookForTest = (step) async {
+        // The controller takes Off now; its save waits behind this job.
+        if (step == 'verified') off = Zone.root.run(() => nb.setBoxRollover(id, 'off'));
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      await off;
+      expect(r.ok, isFalse, reason: r is AiLinkError ? r.message : '$r');
+      await nb.flush();
+      expect(texts(nb.current!.page.node(id)! as BoxRecord), ['one', 'two', 'three']);
+      expect(nb.rolloverModeOf(id), 'off');
     });
 
     test('the level lowered, or rollover turned off, between the copy and the clear', () async {

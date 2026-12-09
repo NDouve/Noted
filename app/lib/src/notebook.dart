@@ -13710,6 +13710,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (a != null) return a;
         final c = _current;
         if (c != null && c.page.id == liveId && c.editingId == boxId) return AiLinkCode.busy;
+        // The box as the screen holds it now: a setting the user changed since (Off,
+        // a lowered level) stops the clear, though its save waits behind this job.
+        final shown = c != null && c.page.id == liveId ? c.page.node(boxId) : null;
+        if (shown is BoxRecord && rolloverRefusal(shown, code, confirmedHere: _confirmedLevel(code, liveId, boxId), reason: reason) != null) return AiLinkCode.busy;
         return holdsNow() ? null : AiLinkCode.busy;
       }
 
