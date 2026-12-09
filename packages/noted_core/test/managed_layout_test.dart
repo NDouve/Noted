@@ -211,28 +211,36 @@ void main() {
       expect(boundsOf(reflowManaged(p, fileDisallowed: {'test.off'}), 'z').y, 0);
     });
 
-    test('two devices with different sets converge within two writes', () {
-      final a = layoutBox('a', 'a', height: 80);
-      final z = layoutBox('z', 'm', y: 104, height: 50, typeId: 'test.off');
-      final c = layoutBox('c', 'z', y: 0, height: 40);
-      var p = managedPage([a, z, c]);
-      p = reflowManaged(p, fileDisallowed: const {}); // device 1: type is movable
-      final disallowing = {'test.off'};
-      var writes = 0;
-      var cur = p;
-      for (var i = 0; i < 6; i++) {
-        final d1 = reflowManaged(cur); // sees it movable
-        final d2 = reflowManaged(cur, fileDisallowed: disallowing); // sees it held
-        for (final next in [d2, d1]) {
-          if (!identical(next, cur) && writePage(next) != writePage(cur)) {
+    test('two devices whose sets disagree converge in one or two writes, from either start', () {
+      // z is stale at y 104 while a is 200 tall: the two views disagree on
+      // who has to move.
+      final start = managedPage([
+        layoutBox('a', 'a', height: 200),
+        layoutBox('z', 'm', y: 104, height: 50, typeId: 'test.off'),
+        layoutBox('c', 'z', y: 300, height: 40),
+      ]);
+      const held = {'test.off'};
+      NotedPage view(NotedPage p, bool device2) => reflowManaged(p, fileDisallowed: device2 ? held : const {});
+      for (final first in [true, false]) {
+        var cur = start;
+        var writes = 0;
+        // Devices alternate on the latest page until neither writes.
+        var d2 = first;
+        var quiet = 0;
+        for (var i = 0; i < 12 && quiet < 2; i++, d2 = !d2) {
+          final next = view(cur, d2);
+          if (writePage(next) != writePage(cur)) {
             cur = next;
             writes++;
+            quiet = 0;
+          } else {
+            quiet++;
           }
         }
+        expect(writes, inInclusiveRange(1, 2), reason: 'first: ${first ? 'device 2' : 'device 1'}');
+        expect(writePage(view(cur, true)), writePage(cur), reason: 'fixed under the disallowing set');
+        expect(writePage(view(cur, false)), writePage(cur), reason: 'fixed under the allowing set');
       }
-      expect(writes, lessThanOrEqualTo(2));
-      final settled = reflowManaged(cur);
-      expect(identical(reflowManaged(settled, fileDisallowed: disallowing), settled), isTrue);
     });
   });
 

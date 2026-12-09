@@ -123,6 +123,8 @@ class CanvasController extends ChangeNotifier {
     if (_disposed || setEquals(_fileDisallowed, value)) return;
     _fileDisallowed = Set.unmodifiable(value);
     _blockedCache = null;
+    // A type allowed again makes its boxes movable: settle them now.
+    reflow();
   }
 
   Set<String>? _blockedCache;
@@ -1124,7 +1126,10 @@ class CanvasController extends ChangeNotifier {
       return page;
     }
     _reflowPending = false;
-    return reflowManaged(page, fileDisallowed: _fileDisallowed);
+    // The notebook's set plus this page's own choices, so a header change that
+    // hasn't reached the notebook yet still holds its boxes.
+    final own = fileDisallowedBoxTypes([page.meta]);
+    return reflowManaged(page, fileDisallowed: own.isEmpty ? _fileDisallowed : {..._fileDisallowed, ...own});
   }
 
   // Runs the reflow that waited for an interaction, once it has ended.

@@ -148,7 +148,8 @@ void main() {
       c.undo();
       final back = _rec(c, 'b');
       expect(back.rawLayout, before.rawLayout);
-      expect(back.rev, before.rev);
+      expect(back.rev, isNot(before.rev), reason: 'undo mints a rev (4.2)');
+      expect(back.baseRev, held.rev);
       expect(back.bounds, before.bounds);
       c.redo();
       expect(_rec(c, 'b').rawLayout, isNull);
@@ -190,7 +191,7 @@ void main() {
       c.undo(); // undoes the edit of a (content step)? the layout step is below
       c.undo();
       expect(_rec(c, 'b').layout!.pinned, isFalse);
-      expect(_rec(c, 'b').rev, orig.rev);
+      expect(_rec(c, 'b').rev, isNot(orig.rev), reason: 'undo mints a fresh rev, never the recorded one');
 
       expect(c.setArea('b', LayoutArea.side), isTrue);
       expect(_rec(c, 'b').bounds.x, 784);
@@ -357,6 +358,31 @@ void rGroup() {
       expect(_rec(c, 'b').layout!.pinned, isTrue);
       c.fileDisallowedTypes = const {};
       expect(c.canUndo, isTrue);
+    });
+  });
+
+  group('undo of a layout step mints a rev (4.2)', () {
+    test('after another device edited the content, undo keeps that content and its lineage', () {
+      final c = _make(_page([_box('a', 'a'), _box('b', 'b', y: 104)])).c;
+      final r0 = _rec(c, 'b').rev;
+      expect(c.setPinned('b', true), isTrue);
+      final r1 = _rec(c, 'b').rev;
+      final edited = _rec(c, 'b').withContent(
+        data: RawJson.encode('edited elsewhere'),
+        dataVersion: 1,
+        snapshotText: 'edited elsewhere',
+        newRev: 'r2',
+      );
+      c.applyExternal(c.page.replaceNode(edited));
+      expect(_rec(c, 'b').rev, 'r2');
+      c.undo();
+      final after = _rec(c, 'b');
+      expect(after.data, edited.data, reason: 'content survives the undo');
+      expect(after.rev, isNot(anyOf(r0, r1, 'r2')));
+      expect(after.baseRev, 'r2', reason: 'the lineage continues from the content revision');
+      c.redo();
+      expect(_rec(c, 'b').baseRev, after.rev);
+      expect(_rec(c, 'b').data, edited.data);
     });
   });
 

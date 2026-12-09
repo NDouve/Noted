@@ -245,6 +245,24 @@ void main() {
     await stop();
   });
 
+  test('a queued re-allow of a box type does not let the reflow move a box the saved binder disallows', () async {
+    await start();
+    await nb.setBinderBoxType(section.path, 'image', false);
+    await idle();
+    await nb.open(pageId);
+    expect(nb.current!.fileDisallowedTypes, contains('image'));
+    final c0 = seams.holdNext();
+    final queued = nb.setBinderBoxType(section.path, 'image', true);
+    expect(nb.binderBoxType(section.path, 'image'), isTrue, reason: 'the screen shows the queued change');
+    nb.notifyListeners();
+    expect(nb.current!.fileDisallowedTypes, contains('image'), reason: 'the reflow uses the saved file');
+    c0.complete();
+    await queued;
+    nb.notifyListeners();
+    expect(nb.current!.fileDisallowedTypes, isNot(contains('image')));
+    await stop();
+  });
+
   group('12. a pending change never loosens what AI may do', () {
     test('a pending loosening leaves AI strict, the screen shows it', () async {
       await start();

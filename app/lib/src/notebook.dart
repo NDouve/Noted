@@ -5193,7 +5193,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (c == null) return;
     final off = disallowedBoxTypesFor(c.page.id);
     if (!setEquals(c.disallowedTypes, off)) c.disallowedTypes = off;
-    c.fileDisallowedTypes = fileDisallowedBoxTypes(_metaChain(c.page.id), binder: _binderOf(c.page.id));
+    c.fileDisallowedTypes = fileDisallowedBoxTypes(
+      _metaChain(c.page.id),
+      // The saved binder file, not what the screen shows with settings queued.
+      binder: _binders[_loc[c.page.id] ?? _standalone]?.saved,
+    );
   }
 
   @override

@@ -194,13 +194,18 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   // from another editor, so the content is compared too (0199).
   bool contentDiffers(BoxRecord x, BoxRecord y) => x.rev != y.rev || !sameBoxContent(x, y);
 
+  // Against the base, a side whose content is the base's is unchanged whatever
+  // its rev: a layout change mints a rev and nothing else, so it must not look
+  // like a content edit that conflicts with a real one.
+  bool changedFromBase(BoxRecord x, BoxRecord base) => !sameBoxContent(x, base);
+
   // A side that changed content but kept base's rev was edited outside Noted
   // (an edit in Noted always mints a rev). The codec sees only `data`, so it
   // must not merge such an edit away (S1).
   bool keptRevChanged(BoxRecord x, BoxRecord base) => x.rev == base.rev && !sameBoxContent(x, base);
 
-  final mineChanged = b == null ? contentDiffers(m, t) : contentDiffers(m, b);
-  final theirsChanged = b == null ? mineChanged : contentDiffers(t, b);
+  final mineChanged = b == null ? contentDiffers(m, t) : changedFromBase(m, b);
+  final theirsChanged = b == null ? mineChanged : changedFromBase(t, b);
 
   BoxRecord r;
   var isConflict = false;
@@ -208,11 +213,6 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     r = m;
   } else if (!mineChanged) {
     r = t;
-  } else if (sameBoxContent(m, t) && b != null && sameBoxContent(m, b)) {
-    // Both only changed the revision (two builds each made a layout change):
-    // the content is the same on all three, so nothing is merged or conflicted.
-    // The layout itself is chosen below.
-    r = m;
   } else {
     final merged = b != null && (keptRevChanged(m, b) || keptRevChanged(t, b)) ? null : _mergeContent(b, m, t, codecs);
     if (merged != null) {
@@ -226,6 +226,16 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   // Geometry and the layout it comes with, and fixed height: last write wins
   // (the layout rules are in [mergeBoxGeometry]).
   r = mergeBoxGeometry(b, m, t, r);
+  if (b != null && !changedFromBase(m, b) && !changedFromBase(t, b)) {
+    // No content changed: the revision goes with the layout that won, since a
+    // layout change is what minted it.
+    for (final x in [m, t]) {
+      if (x.rev != b.rev && x.rawLayout == r.rawLayout) {
+        r = r.withLayoutRestored(r.rawLayout, rev: x.rev, baseRev: x.baseRev);
+        break;
+      }
+    }
+  }
   r = r.withFixedHeight(b != null && m.fixedHeight == b.fixedHeight ? t.fixedHeight : m.fixedHeight);
 
   // The conflicts field is core-owned: a three-way choice like the rest.

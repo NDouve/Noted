@@ -7,6 +7,7 @@ import '../box_api/codec_registry.dart';
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/box_layout.dart';
+import '../model/ids.dart';
 import '../model/page.dart';
 import 'stacking.dart' show hasOwnId;
 
@@ -184,7 +185,10 @@ final class _LayoutChanged extends PageChange {
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
     final n = page.node(id);
     if (n is! BoxRecord) return null;
-    var next = n.withLayoutRestored(layoutBefore, rev: revBefore, baseRev: baseRevBefore);
+    // A fresh revision, never the recorded one (revision 4.2): content synced in
+    // since may have moved on, and a delayed conflict copy based on the old
+    // revision must not look newer than it.
+    var next = n.withLayoutChange(layoutBefore, newRev: newId());
     if (xBefore != null && widthBefore != null) {
       final b = n.bounds;
       next = next.withBounds(Bounds(xBefore!, b.y, widthBefore!, b.height));

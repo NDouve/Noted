@@ -127,6 +127,26 @@ void main() {
     });
   });
 
+  group('layout-only rev against a content edit', () {
+    test('takes the edit with no conflict, whichever side it is on, without a merging codec', () {
+      final pinned = _pin(z, rev: 'rev-mine');
+      final edited = z.withContent(
+        data: RawJson.encode('edited'),
+        dataVersion: 1,
+        snapshotText: 'edited',
+        newRev: 'rev-edit',
+      );
+      for (final (mine, theirs) in [(pinned, edited), (edited, pinned)]) {
+        final r = _merge(base, managedPage([a, mine]), managedPage([a, theirs]));
+        expect(r.conflictedIds, isEmpty);
+        final m = _box(r.page, 'z');
+        expect(m.conflicts, isEmpty);
+        expect(m.data, edited.data, reason: 'the edit is kept');
+        expect(m.layout!.pinned, isTrue, reason: 'and so is the pin');
+      }
+    });
+  });
+
   group('older build (B1)', () {
     test('a pin made on the new side keeps against an untouched old side', () {
       final pinned = _pin(z);
@@ -142,14 +162,13 @@ void main() {
       expect(_box(r, 'z').bounds, const Bounds(5, 500, 200, 80));
     });
 
-    test('an old-side content edit against a new layout change is a merge or a conflict, never a loss', () {
+    test('an old-side content edit against a new layout change keeps both, never a loss', () {
       final pinned = _pin(z);
       final edited = commitBox(z, const PlainCodec(), 'edited');
       final r = _merge(base, managedPage([a, edited]), managedPage([a, pinned]));
       final m = _box(r.page, 'z');
-      expect(r.conflictedIds, contains('z')); // PlainCodec has no merge
+      expect(r.conflictedIds, isEmpty, reason: 'the pin changed no content, so the edit is not in conflict');
       expect(m.data!.decode(), 'edited');
-      expect(m.conflicts.single.node, isNotNull);
       expect(m.layout!.pinned, isTrue); // the layout change is kept too
     });
   });
@@ -237,7 +256,7 @@ void main() {
     PageChange layoutStep(BoxRecord b) =>
         PageChange.layout('z', layoutBefore: b.rawLayout, revBefore: b.rev, baseRevBefore: b.baseRev);
 
-    test('a pin\'s undo after a reflow restores layout and rev and doesn\'t fail (N4)', () {
+    test('a pin\'s undo after a reflow restores the layout, mints a rev and doesn\'t fail (N4, 4.2)', () {
       final history = PageHistory();
       history.record(layoutStep(z));
       var p = managedPage([a, _pin(z)]);
@@ -246,8 +265,9 @@ void main() {
       expect(step.page, isNotNull);
       final m = _box(step.page!, 'z');
       expect(m.rawLayout, z.rawLayout);
-      expect(m.rev, z.rev);
-      expect(m.baseRev, z.baseRev);
+      expect(m.rev, isNot(z.rev), reason: 'undo never restores a recorded rev');
+      expect(m.rev, isNot(_pin(z).rev));
+      expect(m.baseRev, _pin(z).rev);
       expect(history.canRedo, isTrue);
       final redone = history.redo(step.page!, _codecs());
       expect(_box(redone.page!, 'z').layout!.pinned, isTrue);
