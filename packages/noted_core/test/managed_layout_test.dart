@@ -150,7 +150,7 @@ void main() {
       expect(identical(reflowManaged(back), back), isTrue);
     });
 
-    test('a disallowed box is moved only in y; its data is unchanged', () {
+    test('a box whose module is off (not file-disallowed) is moved only in y; its data is unchanged', () {
       // The core knows no modules: any type reflows by its bytes alone.
       final a = layoutBox('a', 'a', height: 200, data: 'one');
       final z = layoutBox('z', 'z', y: 0, height: 50, data: 'two');
@@ -161,6 +161,78 @@ void main() {
       expect(moved.rev, z.rev);
       expect(moved.snapshotText, z.snapshotText);
       expect(moved.fields.remove('y').toRaw(), z.fields.remove('y').toRaw());
+    });
+  });
+
+  group('who moves (B5)', () {
+    NotedPage withTypes(NotedPage p, String type, bool allowed) =>
+        p.withMeta(p.meta.withBoxType(type, allowed));
+    Set<String> off(NotedPage p, {Binder? binder, List<PageMeta> parents = const []}) =>
+        fileDisallowedBoxTypes([p.meta, ...parents], binder: binder);
+
+    test('a box of a type the page disallows is never moved; later boxes flow below it', () {
+      final a = layoutBox('a', 'a', height: 80);
+      final z = layoutBox('z', 'm', y: 200, height: 50, data: 'keep', typeId: 'test.off');
+      final c = layoutBox('c', 'z', height: 40);
+      final p = withTypes(managedPage([a, z, c]), 'test.off', false);
+      final r = reflowManaged(p, fileDisallowed: off(p));
+      expect(r.node('z')!.toRaw(), z.toRaw(), reason: 'bytes unchanged');
+      expect(boundsOf(r, 'z').y, 200);
+      expect(boundsOf(r, 'c').y, 280, reason: 'its turn: below z (200 + 50 + 24)');
+      // Without the set it moves (the old behaviour this fails against).
+      expect(boundsOf(reflowManaged(p), 'z').y, isNot(200));
+    });
+
+    test('a type disallowed only by a parent page or the binder is held too', () {
+      final z = layoutBox('z', 'm', y: 200, height: 50, typeId: 'test.off');
+      final base = managedPage([layoutBox('a', 'a'), z]);
+      final parent = PageMeta.create(id: 'par', title: 'P', order: 0).withBoxType('test.off', false);
+      expect(boundsOf(reflowManaged(base, fileDisallowed: off(base, parents: [parent])), 'z').y, 200);
+      final binder = Binder.create(title: 'B', color: '#fff').withBoxType('test.off', false);
+      expect(boundsOf(reflowManaged(base, fileDisallowed: off(base, binder: binder)), 'z').y, 200);
+    });
+
+    test('the note type is never in the set, and a choice of true is not', () {
+      final p = withTypes(withTypes(managedPage([]), 'noted.note', false), 'x.y', true);
+      expect(off(p), isEmpty);
+    });
+
+    test('a disallowed box with a mismatched x keeps its bytes (no mismatch drop)', () {
+      final z = layoutBox('z', 'a', y: 100, typeId: 'test.off').withBounds(const Bounds(300, 100, 760, 80));
+      final p = withTypes(managedPage([z]), 'test.off', false);
+      final r = reflowManaged(p, fileDisallowed: off(p));
+      expect(r.node('z')!.toRaw(), z.toRaw());
+    });
+
+    test('a pinned or held disallowed box is an obstacle as before', () {
+      final z = layoutBox('z', 'a', y: 0, height: 60, pinned: true, typeId: 'test.off');
+      final b = layoutBox('b', 'b');
+      final p = withTypes(managedPage([z, b]), 'test.off', false);
+      expect(boundsOf(reflowManaged(p, fileDisallowed: {'test.off'}), 'z').y, 0);
+    });
+
+    test('two devices with different sets converge within two writes', () {
+      final a = layoutBox('a', 'a', height: 80);
+      final z = layoutBox('z', 'm', y: 104, height: 50, typeId: 'test.off');
+      final c = layoutBox('c', 'z', y: 0, height: 40);
+      var p = managedPage([a, z, c]);
+      p = reflowManaged(p, fileDisallowed: const {}); // device 1: type is movable
+      final disallowing = {'test.off'};
+      var writes = 0;
+      var cur = p;
+      for (var i = 0; i < 6; i++) {
+        final d1 = reflowManaged(cur); // sees it movable
+        final d2 = reflowManaged(cur, fileDisallowed: disallowing); // sees it held
+        for (final next in [d2, d1]) {
+          if (!identical(next, cur) && writePage(next) != writePage(cur)) {
+            cur = next;
+            writes++;
+          }
+        }
+      }
+      expect(writes, lessThanOrEqualTo(2));
+      final settled = reflowManaged(cur);
+      expect(identical(reflowManaged(settled, fileDisallowed: disallowing), settled), isTrue);
     });
   });
 

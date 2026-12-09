@@ -115,6 +115,18 @@ void main() {
     expect(back.rev, b.rev);
   });
 
+  test('the open canvas gets the file-disallowed set from the page, a parent and the binder', () async {
+    final parent = await nb.createPage(binderPath: binderPath);
+    final child = await nb.createPage(binderPath: binderPath, parentId: parent);
+    await nb.setBoxType(parent, 'x.parent', false);
+    await nb.open(child);
+    expect(nb.current!.fileDisallowedTypes, contains('x.parent'));
+    await nb.setBoxType(child, 'x.own', false);
+    expect(nb.current!.fileDisallowedTypes, containsAll(['x.parent', 'x.own']));
+    await nb.setBoxType(child, 'x.own', null);
+    expect(nb.current!.fileDisallowedTypes, isNot(contains('x.own')));
+  });
+
   test('an area-only move_box on the open page keeps the order, and the same area succeeds too', () async {
     final page = await nb.createPage(binderPath: binderPath);
     await nb.open(page);

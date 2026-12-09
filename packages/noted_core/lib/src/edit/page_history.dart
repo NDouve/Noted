@@ -172,6 +172,14 @@ final class _LayoutChanged extends PageChange {
   @override
   Set<String> get expects => {_layoutKey(id)};
 
+  // A layout step on a box whose type is now disallowed is blocked like a
+  // content step (0166).
+  @override
+  bool _blockedBy(NotedPage page, Set<String> off) {
+    final n = page.node(id);
+    return n is BoxRecord && off.contains(n.typeId);
+  }
+
   @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
     final n = page.node(id);

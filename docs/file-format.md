@@ -237,7 +237,7 @@ Unknown keys inside `layout` are kept.
 - **Mismatch:** a layout box whose `x` or `width` differs from its columns by more than 1 px was moved by something that doesn't know the layout (an older build or another app). The next reflow drops the whole `layout` object, unknown keys included, so the box becomes held instead of being snapped back.
 - A drag or resize of a box that has a `layout` removes it, on any page.
 - Every change to `layout` that a build makes (pin, unpin, a hold by drag or resize, an area change, Return to layout, the steward's move, removing a mismatched layout) also writes a new `rev` with the old one as `baseRev`, so a build that doesn't know the layout takes the whole record. The reflow's own `y` moves write no `rev`.
-- Which boxes the reflow moves depends on the file's bytes only, not on the build, the box's module or the page's `boxTypes`: a box of a disallowed type or with its module off gets only its `y` changed.
+- Which boxes the reflow moves depends on saved bytes only, not on the build or the box's module: a box whose type the page's `boxTypes`, a parent page's or the binder's disallows is never changed (0166); it keeps its turn in the flow at its stored `x`, `y` and height, and later boxes flow below it. A box with its module off, and not disallowed, gets only its `y` changed.
 
 ### 4.2 The snapshot
 

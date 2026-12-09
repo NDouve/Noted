@@ -107,9 +107,27 @@ class CanvasController extends ChangeNotifier {
   set disallowedTypes(Set<String> value) {
     if (_disposed || setEquals(_disallowed, value)) return;
     _disallowed = Set.unmodifiable(value);
+    _blockedCache = null;
     _pruneMulti();
     _notify();
   }
+
+  Set<String> _fileDisallowed = const {};
+
+  /// The box types the saved files disallow for the open page (see
+  /// [fileDisallowedBoxTypes]). The reflow never moves a box of such a type
+  /// and a layout step on one can't be undone or redone (0166). The notebook
+  /// sets it; it doesn't depend on module switches.
+  Set<String> get fileDisallowedTypes => _fileDisallowed;
+  set fileDisallowedTypes(Set<String> value) {
+    if (_disposed || setEquals(_fileDisallowed, value)) return;
+    _fileDisallowed = Set.unmodifiable(value);
+    _blockedCache = null;
+  }
+
+  Set<String>? _blockedCache;
+  // What undo and redo stop at: the disallowed types, whichever way known.
+  Set<String> get _blocked => _blockedCache ??= {..._disallowed, ..._fileDisallowed};
 
   /// A read-only controller shows its page but never changes it: every
   /// mutation (creating, editing, moving, resizing, deleting, undo, conflict
@@ -236,8 +254,8 @@ class CanvasController extends ChangeNotifier {
   /// gesture ends (0016).
   bool get isInteracting => _gestureId != null || _toolSessions > 0;
 
-  bool get canUndo => _history.canUndoOn(_page, blockedTypes: _disallowed);
-  bool get canRedo => _history.canRedoOn(_page, blockedTypes: _disallowed);
+  bool get canUndo => _history.canUndoOn(_page, blockedTypes: _blocked);
+  bool get canRedo => _history.canRedoOn(_page, blockedTypes: _blocked);
 
   /// Returns true once for a box that was just created, so its editor takes
   /// focus.
@@ -713,7 +731,7 @@ class CanvasController extends ChangeNotifier {
   void undo() {
     if (_readOnly) return;
     _applyStep(
-      _history.undo(_page, modules.codecs, blockedTypes: _disallowed),
+      _history.undo(_page, modules.codecs, blockedTypes: _blocked),
       redo: false,
     );
   }
@@ -721,7 +739,7 @@ class CanvasController extends ChangeNotifier {
   void redo() {
     if (_readOnly) return;
     _applyStep(
-      _history.redo(_page, modules.codecs, blockedTypes: _disallowed),
+      _history.redo(_page, modules.codecs, blockedTypes: _blocked),
       redo: true,
     );
   }
@@ -1106,7 +1124,7 @@ class CanvasController extends ChangeNotifier {
       return page;
     }
     _reflowPending = false;
-    return reflowManaged(page);
+    return reflowManaged(page, fileDisallowed: _fileDisallowed);
   }
 
   // Runs the reflow that waited for an interaction, once it has ended.

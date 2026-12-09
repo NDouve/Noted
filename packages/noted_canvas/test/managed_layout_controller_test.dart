@@ -41,11 +41,11 @@ class _Module extends BoxModule<String> {
   Widget buildView(BuildContext context, BoxContext<String> box) => Text(box.data);
 }
 
-BoxRecord _box(String id, String order, {double y = 0, double h = 80, LayoutArea? area = LayoutArea.main, bool pinned = false, String rev = 'r'}) {
+BoxRecord _box(String id, String order, {double y = 0, double h = 80, LayoutArea? area = LayoutArea.main, bool pinned = false, String rev = 'r', String typeId = 'test.text'}) {
   final a = area ?? LayoutArea.main;
   final b = BoxRecord.create(
     id: id,
-    typeId: 'test.text',
+    typeId: typeId,
     dataVersion: 1,
     bounds: Bounds(a.x, y, a.width, h),
     data: RawJson.encode('t'),
@@ -335,6 +335,31 @@ void main() {
 }
 
 void rGroup() {
+  group('who moves (B5)', () {
+    test('a box of a file-disallowed type keeps its place when a box above grows', () {
+      final c = _make(_page([_box('a', 'a', h: 80), _box('b', 'b', y: 104, h: 80, typeId: 'test.other'), _box('c', 'c', y: 208)])).c;
+      c.fileDisallowedTypes = {'test.other'};
+      final before = c.page.node('b')!.toRaw();
+      c.requestBounds('a', const Bounds(0, 0, 760, 200));
+      expect(c.page.node('b')!.toRaw(), before, reason: 'bytes unchanged');
+      expect(_y(c, 'a'), 208, reason: 'a obstacle: a flows around b, not b out of its way');
+      expect(_y(c, 'c'), 432);
+    });
+
+    test('a layout step on a box whose type is now disallowed cannot be undone', () {
+      final r = _make(_page([_box('a', 'a'), _box('b', 'b', y: 104)]));
+      final c = r.c;
+      expect(c.setPinned('b', true), isTrue);
+      expect(c.canUndo, isTrue);
+      c.fileDisallowedTypes = {'test.text'};
+      expect(c.canUndo, isFalse);
+      c.undo();
+      expect(_rec(c, 'b').layout!.pinned, isTrue);
+      c.fileDisallowedTypes = const {};
+      expect(c.canUndo, isTrue);
+    });
+  });
+
   group('review fixes', () {
     test('R-1: undo of Return to layout puts the held box back at its y', () {
       final c = _make(_page([_box('a', 'a', h: 80), _box('h', 'z', area: null, y: 500)])).c;

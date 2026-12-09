@@ -5,9 +5,9 @@
 import 'package:noted_core/noted_core.dart';
 
 /// A box of type `test.plain` with [data], placed at [bounds].
-BoxRecord plainBox(String id, {Bounds? at, String data = 'x', String? rev}) => BoxRecord.create(
+BoxRecord plainBox(String id, {Bounds? at, String data = 'x', String? rev, String typeId = 'test.plain'}) => BoxRecord.create(
   id: id,
-  typeId: 'test.plain',
+  typeId: typeId,
   dataVersion: 1,
   bounds: at ?? const Bounds(0, 0, 100, 50),
   data: RawJson.encode(data),
@@ -23,9 +23,10 @@ BoxRecord layoutBox(
   double y = 0,
   double height = 80,
   bool pinned = false,
+  String typeId = 'test.plain',
   String data = 'x',
 }) {
-  final b = plainBox(id, at: Bounds(area.x, y, area.width, height), data: data);
+  final b = plainBox(id, at: Bounds(area.x, y, area.width, height), data: data, typeId: typeId);
   return b.withRawLayout(BoxLayout(area: area, order: order, pinned: pinned).toRaw());
 }
 

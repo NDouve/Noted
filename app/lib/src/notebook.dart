@@ -5193,6 +5193,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (c == null) return;
     final off = disallowedBoxTypesFor(c.page.id);
     if (!setEquals(c.disallowedTypes, off)) c.disallowedTypes = off;
+    c.fileDisallowedTypes = fileDisallowedBoxTypes(_metaChain(c.page.id), binder: _binderOf(c.page.id));
   }
 
   @override

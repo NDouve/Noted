@@ -4,8 +4,10 @@
 
 import 'dart:math';
 
+import '../binder/binder.dart';
 import 'bounds.dart';
 import 'box_layout.dart';
+import 'box_types.dart';
 import 'ids.dart';
 import 'page.dart';
 
@@ -46,15 +48,39 @@ int _byOrder((BoxRecord, BoxLayout) a, (BoxRecord, BoxLayout) b) {
   return c != 0 ? c : a.$1.id.compareTo(b.$1.id);
 }
 
+/// The box types the saved files disallow for a page: every type whose choice
+/// is `false` in the page's `boxTypes` ([chain]: the page's header, then its
+/// parents'), in a parent page's, or in the saved [binder]'s, whether or not
+/// this device has the module on or this build knows the type. Pure in the
+/// bytes, so every device agrees. The note type is never in it (0111).
+Set<String> fileDisallowedBoxTypes(Iterable<PageMeta> chain, {Binder? binder}) {
+  final out = <String>{};
+  for (final entry in [
+    ...chain.map((m) => m.boxTypeChoices),
+    if (binder != null) binder.boxTypeChoices,
+  ]) {
+    for (final e in entry.entries) {
+      if (!e.value) out.add(e.key);
+    }
+  }
+  out.remove('noted.note');
+  return out;
+}
+
 /// Reflows the boxes the layout owns on a managed page and returns the result;
 /// the same page when it isn't managed or nothing moves.
 ///
-/// A box is movable when this page's own bytes say so: it has a well-formed
-/// `layout` and isn't pinned. Everything else with geometry is an obstacle:
-/// held and pinned boxes and nodes Noted doesn't own. Nothing else is read, so
-/// the same bytes reflow the same on every build and device, and a box whose
-/// module is off or whose type is disallowed is never decoded: only its
-/// core-owned geometry changes.
+/// A box is movable when the saved files say so: it has a well-formed
+/// `layout`, isn't pinned and its type isn't in [fileDisallowed] (see
+/// [fileDisallowedBoxTypes]; 0166). Everything else with geometry is an
+/// obstacle: held and pinned boxes and nodes Noted doesn't own. Nothing else is
+/// read, so the same bytes reflow the same on every build and device, and a box
+/// whose module is off is never decoded: only its core-owned geometry changes.
+///
+/// A disallowed box with a layout keeps its turn: it is taken in `(order, id)`
+/// like a movable box but stays at its file `x`, `y` and height, so later boxes
+/// in its columns flow below it. Its bytes never change, the mismatch rule
+/// included.
 ///
 /// Movable boxes are taken in `(order, id)`. Each gets `x` and `width` from its
 /// columns and the smallest `y` on the 8 px grid that is at least 24 px below
@@ -66,10 +92,11 @@ int _byOrder((BoxRecord, BoxLayout) a, (BoxRecord, BoxLayout) b) {
 /// A layout box whose `x` or `width` no longer fits its columns (moved by an
 /// older build or another app) loses its whole `layout`: the box becomes held
 /// instead of being snapped back, under a new revision.
-NotedPage reflowManaged(NotedPage page) {
+NotedPage reflowManaged(NotedPage page, {Set<String> fileDisallowed = const {}}) {
   if (!page.meta.isManaged) return page;
   final replace = <String, BoxRecord>{};
   final movable = <(BoxRecord, BoxLayout)>[];
+  final heldInFlow = <String>{};
   final obstacles = <Bounds>[];
   for (final n in page.nodes) {
     if (n is! BoxRecord) {
@@ -79,6 +106,14 @@ NotedPage reflowManaged(NotedPage page) {
     }
     var box = n;
     var layout = box.layout;
+    if (layout != null && fileDisallowed.contains(box.typeId)) {
+      if (!layout.pinned) {
+        movable.add((box, layout));
+        heldInFlow.add(box.id);
+      }
+      obstacles.add(box.bounds);
+      continue;
+    }
     if (layout != null && layoutMismatch(box, layout)) {
       box = box.withLayoutChange(null, newRev: newId());
       replace[box.id] = box;
@@ -95,6 +130,10 @@ NotedPage reflowManaged(NotedPage page) {
   final placed = <(BoxLayout, Bounds)>[];
   for (final (box, layout) in movable) {
     final b = box.bounds;
+    if (heldInFlow.contains(box.id)) {
+      placed.add((layout, b));
+      continue;
+    }
     var from = 0.0;
     for (final (pl, pb) in placed) {
       if (pl.sharesColumn(layout)) from = max(from, pb.bottom + layoutRowGap);
