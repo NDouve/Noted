@@ -78,6 +78,11 @@ class CanvasController extends ChangeNotifier {
   bool _disposed = false;
   bool _readOnly;
 
+  // Managed layout: a reflow that waited for an interaction to end, and the
+  // boxes whose next measurement may shrink their height (see requestBounds).
+  bool _reflowPending = false;
+  final Set<String> _mayShrink = {};
+
   NotedPage get page => _page;
 
   /// The host's hold on the editor's focus (an app menu). Host only: the
@@ -247,12 +252,23 @@ class CanvasController extends ChangeNotifier {
   BoxRecord createBoxAt(Bounds at) {
     if (_readOnly) throw StateError('The page is read-only.');
     final codec = modules.defaultModule.codec;
-    final box = createBox(
+    // On a managed page a click-created note gets a layout: the area from the
+    // click's x and its place in the flow from the click's y.
+    final managed = _page.meta.isManaged;
+    final area = LayoutArea.fromX(at.x);
+    var box = createBox(
       codec,
-      Bounds(at.x, at.y, newBoxWidth, newBoxHeight),
+      managed
+          ? Bounds(area.x, at.y, area.width, newBoxHeight)
+          : Bounds(at.x, at.y, newBoxWidth, newBoxHeight),
       device: deviceName,
       at: _stampTime,
     );
+    if (managed) {
+      box = box.withRawLayout(
+        BoxLayout(area: area, order: orderKeyForY(_page, at.y)).toRaw(),
+      );
+    }
     _history.record(PageChange.added(box.id));
     _selectedId = box.id;
     _multi.clear();
@@ -305,6 +321,7 @@ class CanvasController extends ChangeNotifier {
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null) return null;
     final next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
+    _mayShrink.add(id);
     _page = _page.replaceNode(next);
     onChanged?.call(_page);
     return next;
@@ -316,7 +333,19 @@ class CanvasController extends ChangeNotifier {
     if (_disposed || _readOnly || _gestureId == id) return;
     final box = _page.node(id);
     if (box is! BoxRecord) return;
-    final next = box.withBounds(bounds);
+    var wanted = bounds;
+    if (_page.meta.isManaged) {
+      // Heights settle: a measurement may shrink the stored height only as the
+      // first one after a local content edit or a take-in that changed the
+      // box's content. Otherwise the box only grows, so two devices that
+      // measure differently settle at the larger height instead of
+      // trading heights through sync.
+      final may = _mayShrink.remove(id);
+      if (!may && wanted.height < box.bounds.height) {
+        wanted = Bounds(wanted.x, wanted.y, wanted.width, box.bounds.height);
+      }
+    }
+    final next = box.withBounds(wanted);
     if (identical(next, box)) return;
     _set(_page.replaceNode(next));
   }
@@ -379,21 +408,36 @@ class CanvasController extends ChangeNotifier {
     var next = fixes && grows ? box.withFixedHeight(true) : box;
     if (next.bounds != start || next.fixedHeight != startFixed) {
       final change = PageChange.bounds(id, start, fixedHeightBefore: startFixed);
+      final also = <PageChange>[];
       if (next.landed != null) {
         // The first move or resize places a landed box: the marker goes in
         // the same undo step.
-        _history.record(
-          PageChange.group([change, PageChange.landed(id, next.landed)], independent: true),
-          since: mark,
-        );
+        also.add(PageChange.landed(id, next.landed));
         next = next.withoutLanded();
-      } else {
-        _history.record(change, since: mark);
       }
+      if (next.rawLayout != null) {
+        // A drag or resize of a box that has a layout removes it, whatever the
+        // page's mode (the user placed the box), under a new revision, in the
+        // same undo step.
+        also.add(
+          PageChange.layout(
+            id,
+            layoutBefore: next.rawLayout,
+            revBefore: next.rev,
+            baseRevBefore: next.baseRev,
+          ),
+        );
+        next = next.withLayoutChange(null, newRev: newId());
+      }
+      _history.record(
+        also.isEmpty ? change : PageChange.group([change, ...also], independent: true),
+        since: mark,
+      );
       _closeGestureMark();
       _set(_page.replaceNode(next));
     } else {
       _closeGestureMark();
+      _flushReflow();
       _notify();
     }
   }
@@ -510,6 +554,7 @@ class CanvasController extends ChangeNotifier {
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null) return null;
     var next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
+    _mayShrink.add(id);
     if (bounds != null) next = next.withBounds(bounds);
     if (undo != null) {
       _history.record(
@@ -538,6 +583,7 @@ class CanvasController extends ChangeNotifier {
       if (codec == null) return;
       before.add(PageChange.replaced(box));
       page = page.replaceNode(commitBox(box, codec, data, device: deviceName, at: _stampTime));
+      _mayShrink.add(id);
     });
     if (before.isEmpty) return 0;
     _history.record(
@@ -617,6 +663,7 @@ class CanvasController extends ChangeNotifier {
   void endToolSession() {
     if (_toolSessions > 0) _toolSessions--;
     if (_toolSessions == 0) _closeToolMark();
+    _flushReflow();
     _notify();
   }
 
@@ -675,6 +722,13 @@ class CanvasController extends ChangeNotifier {
   void _applyStep(HistoryStep step, {required bool redo}) {
     final next = step.page;
     if (next != null) {
+      // A content step is a local content edit: the box may measure shorter.
+      for (final n in next.nodes) {
+        final was = _page.node(n.id);
+        if (n is BoxRecord && was is BoxRecord && (was.rev != n.rev || was.data != n.data)) {
+          _mayShrink.add(n.id);
+        }
+      }
       _set(next);
     } else if (step.isChangedElsewhere) {
       // The stacks changed (Undo or Redo may now be off): listeners, no save.
@@ -716,7 +770,11 @@ class CanvasController extends ChangeNotifier {
   void applyExternal(NotedPage page, {bool save = true}) {
     if (_disposed) return;
     _history.changedElsewhere(_page, page);
-    _page = page;
+    _noteTakenIn(_page, page);
+    final shown = _reflowed(page);
+    // The reflow moved something the file doesn't have: it is saved too.
+    save = save || !identical(shown, page);
+    _page = shown;
     if (_selectedId != null && _page.node(_selectedId!) == null) {
       _selectedId = null;
     }
@@ -900,6 +958,109 @@ class CanvasController extends ChangeNotifier {
     _set(clearLanded(_page, id));
   }
 
+  // Heights settle (managed layout): a box whose content a take-in changed may
+  // shrink at its next measurement (this also corrects a writer's estimate of
+  // a note's height); a box whose geometry or height alone changed is grow-only.
+  void _noteTakenIn(NotedPage before, NotedPage after) {
+    for (final n in after.nodes) {
+      if (n is! BoxRecord) continue;
+      final was = before.node(n.id);
+      if (was is! BoxRecord || was.rev != n.rev || was.data != n.data) {
+        _mayShrink.add(n.id);
+      } else {
+        _mayShrink.remove(n.id);
+      }
+    }
+  }
+
+  /// Whether the managed layout can be changed for box [id]: the page can be
+  /// changed and the box is one this device runs, whose type the page allows
+  /// (a disallowed box can't be moved by the user, 0166).
+  bool canLayout(String id) {
+    if (_disposed || _readOnly) return false;
+    final box = _page.node(id);
+    return box is BoxRecord &&
+        !_disallowed.contains(box.typeId) &&
+        modules.codecs.codecFor(box.typeId) != null;
+  }
+
+  // One layout command: [change] gives the box's new layout (null: held). The
+  // step records only the box's layout and revision, so undo restores those
+  // and the reflow recomputes `y`.
+  bool _layoutCommand(String id, RawJson? Function(BoxRecord box) change, {Bounds? bounds}) {
+    if (!canLayout(id)) return false;
+    final box = _page.node(id)! as BoxRecord;
+    final next = change(box);
+    if (next == null) return false;
+    var updated = box.withLayoutChange(next, newRev: newId());
+    if (bounds != null) updated = updated.withBounds(bounds);
+    _history.record(
+      PageChange.layout(
+        id,
+        layoutBefore: box.rawLayout,
+        revBefore: box.rev,
+        baseRevBefore: box.baseRev,
+        xBefore: bounds == null ? null : box.bounds.x,
+        widthBefore: bounds == null ? null : box.bounds.width,
+      ),
+    );
+    _set(_page.replaceNode(updated));
+    return true;
+  }
+
+  /// Pins box [id] (keeps its place, never moved by the reflow) or unpins it
+  /// (the reflow places it again, in its column and order). A box without a
+  /// layout can't be pinned. One undo step.
+  bool setPinned(String id, bool pinned) => _layoutCommand(id, (box) {
+    final l = box.layout;
+    if (l == null || l.pinned == pinned) return null;
+    return l.withPinned(pinned).toRaw();
+  });
+
+  /// Moves layout box [id] to [area]; its order and pin are kept. One undo
+  /// step.
+  bool setArea(String id, LayoutArea area) {
+    final box = _page.node(id);
+    final l = box is BoxRecord ? box.layout : null;
+    if (box is! BoxRecord || l == null || l.area == area) return false;
+    return _layoutCommand(
+      id,
+      (box) => l.withArea(area).toRaw(),
+      bounds: Bounds(area.x, box.bounds.y, area.width, box.bounds.height),
+    );
+  }
+
+  /// Whether "Return to layout" applies to box [id]: it has no well-formed
+  /// layout, and the page is managed.
+  bool canReturnToLayout(String id) {
+    final box = _page.node(id);
+    return _page.meta.isManaged && canLayout(id) && box is BoxRecord && box.layout == null;
+  }
+
+  /// Gives a held box a layout again: the area from its `x`, its place in the
+  /// flow from its `y`. One undo step.
+  bool returnToLayout(String id) {
+    if (!canReturnToLayout(id)) return false;
+    final box = _page.node(id)! as BoxRecord;
+    final area = LayoutArea.fromX(box.bounds.x);
+    final order = orderKeyForY(_page, box.bounds.y, exceptId: id);
+    return _layoutCommand(
+      id,
+      (_) => BoxLayout(area: area, order: order).toRaw(),
+      bounds: Bounds(area.x, box.bounds.y, area.width, box.bounds.height),
+    );
+  }
+
+  /// Turns the page's managed layout on or off (the header's `layout`). One
+  /// undo step; the page reflows when it is turned on.
+  void setManaged(bool value) {
+    if (_readOnly) return;
+    final next = _page.meta.withManaged(value);
+    if (identical(next, _page.meta)) return;
+    _history.record(PageChange.pageLayout(_page.meta.rawLayoutMode));
+    _set(_page.withMeta(next));
+  }
+
   bool _isEmpty(String id) {
     final box = _page.node(id);
     if (box is! BoxRecord || _disallowed.contains(box.typeId)) return false;
@@ -907,8 +1068,41 @@ class CanvasController extends ChangeNotifier {
     return r is LiveBox && r.codec.isEmpty(r.data);
   }
 
+  // The page the managed layout gives [page]: reflowed, unless something is
+  // under way (a drag, a resize or a tool session, pen strokes included, 0016),
+  // when the reflow waits until it ends.
+  NotedPage _reflowed(NotedPage page) {
+    if (_readOnly || _disposed || !page.meta.isManaged) return page;
+    if (isInteracting) {
+      _reflowPending = true;
+      return page;
+    }
+    _reflowPending = false;
+    return reflowManaged(page);
+  }
+
+  // Runs the reflow that waited for an interaction, once it has ended.
+  void _flushReflow() {
+    if (_reflowPending) reflow();
+  }
+
+  /// Reflows the page if it uses the managed layout, and saves it if that moved
+  /// anything. The notebook calls it when it opens a page, so boxes a writer
+  /// that doesn't reflow (the steward through the link while the page was
+  /// closed, the MCP server) placed settle. A no-op on a freeform, read-only or
+  /// busy page (a busy page reflows when the interaction ends).
+  void reflow() {
+    if (_disposed || _readOnly) return;
+    final next = _reflowed(_page);
+    if (identical(next, _page)) return;
+    _page = next;
+    onChanged?.call(_page);
+    _notify();
+  }
+
   void _set(NotedPage page) {
     if (_readOnly) return; // safety net: no mutator gets past its own guard
+    page = _reflowed(page);
     _page = page;
     if (_selectedId != null && _page.node(_selectedId!) == null) {
       _selectedId = null;

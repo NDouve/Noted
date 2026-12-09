@@ -92,6 +92,8 @@ sealed class PageChange {
     RawJson? layoutBefore,
     String? revBefore,
     String? baseRevBefore,
+    double? xBefore,
+    double? widthBefore,
   }) = _LayoutChanged;
 
   /// Records that the page's `layout` header (the managed setting) changed
@@ -141,12 +143,24 @@ final class _Order extends PageChange {
 }
 
 final class _LayoutChanged extends PageChange {
-  const _LayoutChanged(this.id, {this.layoutBefore, this.revBefore, this.baseRevBefore});
+  const _LayoutChanged(
+    this.id, {
+    this.layoutBefore,
+    this.revBefore,
+    this.baseRevBefore,
+    this.xBefore,
+    this.widthBefore,
+  });
 
   final String id;
   final RawJson? layoutBefore;
   final String? revBefore;
   final String? baseRevBefore;
+
+  // The `x` and `width` the command changed with the layout (an area change),
+  // put back with it; the `y` is the reflow's.
+  final double? xBefore;
+  final double? widthBefore;
 
   @override
   Set<String> get expects => {_layoutKey(id)};
@@ -155,15 +169,20 @@ final class _LayoutChanged extends PageChange {
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
     final n = page.node(id);
     if (n is! BoxRecord) return null;
+    var next = n.withLayoutRestored(layoutBefore, rev: revBefore, baseRev: baseRevBefore);
+    if (xBefore != null && widthBefore != null) {
+      final b = n.bounds;
+      next = next.withBounds(Bounds(xBefore!, b.y, widthBefore!, b.height));
+    }
     return (
-      page.replaceNode(
-        n.withLayoutRestored(layoutBefore, rev: revBefore, baseRev: baseRevBefore),
-      ),
+      page.replaceNode(next),
       PageChange.layout(
         id,
         layoutBefore: n.rawLayout,
         revBefore: n.rev,
         baseRevBefore: n.baseRev,
+        xBefore: xBefore == null ? null : n.bounds.x,
+        widthBefore: widthBefore == null ? null : n.bounds.width,
       ),
     );
   }

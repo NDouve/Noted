@@ -1,0 +1,334 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The managed layout in the canvas controller: reflow after changes, waiting
+// for interactions, user actions, undo and heights that settle.
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+class _Codec extends BoxCodec<String> {
+  const _Codec();
+  @override
+  String get typeId => 'test.text';
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.growsWithContent;
+  @override
+  String create() => '';
+  @override
+  String decode(Object? json, int storedVersion) => json! as String;
+  @override
+  Object? encode(String data) => data;
+  @override
+  String snapshotText(String data) => data;
+  @override
+  AiExposure aiExposure(String data) => AiText(data);
+}
+
+class _Module extends BoxModule<String> {
+  @override
+  BoxCodec<String> get codec => const _Codec();
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<String> box) => Text(box.data);
+  @override
+  Widget buildView(BuildContext context, BoxContext<String> box) => Text(box.data);
+}
+
+BoxRecord _box(String id, String order, {double y = 0, double h = 80, LayoutArea? area = LayoutArea.main, bool pinned = false, String rev = 'r'}) {
+  final a = area ?? LayoutArea.main;
+  final b = BoxRecord.create(
+    id: id,
+    typeId: 'test.text',
+    dataVersion: 1,
+    bounds: Bounds(a.x, y, a.width, h),
+    data: RawJson.encode('t'),
+    snapshotText: 't',
+    rev: '$rev-$id',
+  );
+  return area == null ? b : b.withRawLayout(BoxLayout(area: a, order: order, pinned: pinned).toRaw());
+}
+
+NotedPage _page(List<CanvasNode> nodes, {bool managed = true}) {
+  var meta = PageMeta.create(id: 'p', title: '', order: 0);
+  if (managed) meta = meta.withManaged(true);
+  var p = NotedPage.create(meta);
+  for (final n in nodes) {
+    p = p.insertNode(n);
+  }
+  return reflowManaged(p);
+}
+
+({CanvasController c, List<NotedPage> saved}) _make(NotedPage page) {
+  final modules = ModuleRegistry()..register(_Module(), isDefault: true);
+  final saved = <NotedPage>[];
+  final c = CanvasController(page, modules, onChanged: saved.add);
+  addTearDown(c.dispose);
+  return (c: c, saved: saved);
+}
+
+double _y(CanvasController c, String id) => (c.page.node(id)! as BoxRecord).bounds.y;
+BoxRecord _rec(CanvasController c, String id) => c.page.node(id)! as BoxRecord;
+
+void main() {
+  group('reflow', () {
+    test('growth pushes later boxes down and saves; shrink and delete let them rise', () {
+      final t = _make(_page([_box('a', 'a'), _box('b', 'b'), _box('c', 'c')]));
+      final c = t.c;
+      expect([_y(c, 'a'), _y(c, 'b'), _y(c, 'c')], [0, 104, 208]);
+      c.editBox('a', 'more'); // a local content edit: the next measurement may shrink
+      c.requestBounds('a', const Bounds(0, 0, 760, 160));
+      expect([_y(c, 'b'), _y(c, 'c')], [184, 288]);
+      expect(t.saved, isNotEmpty);
+      c.editBox('a', 'less');
+      c.requestBounds('a', const Bounds(0, 0, 760, 40));
+      expect(_y(c, 'b'), 64);
+      c.delete('b');
+      expect(_y(c, 'c'), 64);
+    });
+
+    test('a freeform page never reflows', () {
+      final t = _make(_page([_box('a', 'a'), _box('b', 'b', y: 500)], managed: false));
+      t.c.requestBounds('a', const Bounds(0, 0, 760, 400));
+      expect(_y(t.c, 'b'), 500);
+    });
+
+    test('a read-only page is not reflowed', () {
+      final modules = ModuleRegistry()..register(_Module(), isDefault: true);
+      final c = CanvasController(_page([_box('a', 'a'), _box('b', 'b')]), modules, readOnly: true);
+      addTearDown(c.dispose);
+      c.requestBounds('a', const Bounds(0, 0, 760, 400));
+      expect(_y(c, 'b'), 104);
+    });
+
+    test('reflow waits while a tool session runs, then runs once', () {
+      final t = _make(_page([_box('a', 'a'), _box('b', 'b')]));
+      final c = t.c;
+      c.beginToolSession(); // a pen stroke in progress
+      c.editBox('a', 'x');
+      c.requestBounds('a', const Bounds(0, 0, 760, 200));
+      expect(_y(c, 'b'), 104, reason: 'no reflow during the stroke');
+      final before = t.saved.length;
+      c.endToolSession();
+      expect(_y(c, 'b'), 224);
+      expect(t.saved.length, before + 1, reason: 'one reflow, one save');
+    });
+
+    test('reflow waits during a drag of another box and runs when it ends', () {
+      final t = _make(_page([_box('a', 'a'), _box('b', 'b'), _box('c', 'c')]));
+      final c = t.c;
+      c.beginGesture('c');
+      c.requestBounds('a', const Bounds(0, 0, 760, 200));
+      expect(_y(c, 'b'), 104);
+      c.endGesture('c'); // not moved
+      expect(_y(c, 'b'), 224);
+    });
+  });
+
+  group('user actions', () {
+    test('a drag of a layout box removes its layout in the same undo step', () {
+      final t = _make(_page([_box('a', 'a'), _box('b', 'b')]));
+      final c = t.c;
+      final before = _rec(c, 'b');
+      c.beginGesture('b');
+      c.updateGesture('b', const Bounds(30, 500, 300, 80));
+      c.endGesture('b');
+      final held = _rec(c, 'b');
+      expect(held.rawLayout, isNull);
+      expect(held.bounds, const Bounds(30, 500, 300, 80));
+      expect(held.rev, isNot(before.rev));
+      expect(held.baseRev, before.rev);
+      c.undo();
+      final back = _rec(c, 'b');
+      expect(back.rawLayout, before.rawLayout);
+      expect(back.rev, before.rev);
+      expect(back.bounds, before.bounds);
+      c.redo();
+      expect(_rec(c, 'b').rawLayout, isNull);
+    });
+
+    test('a drag on a freeform page removes a layout too, and the box stays put when the page becomes managed', () {
+      final t = _make(_page([_box('a', 'a'), _box('b', 'b')], managed: false));
+      final c = t.c;
+      c.beginGesture('b');
+      c.updateGesture('b', const Bounds(30, 700, 300, 80));
+      c.endGesture('b');
+      expect(_rec(c, 'b').rawLayout, isNull);
+      c.setManaged(true);
+      expect(_rec(c, 'b').bounds, const Bounds(30, 700, 300, 80));
+    });
+
+    test('a click-created note gets a layout on a managed page and none on a freeform one', () {
+      final m = _make(_page([_box('a', 'a')])).c;
+      final left = m.createBoxAt(const Bounds(100, 600, 0, 0));
+      expect(_rec(m, left.id).layout!.area, LayoutArea.main);
+      final right = m.createBoxAt(const Bounds(900, 10, 0, 0));
+      expect(_rec(m, right.id).layout!.area, LayoutArea.side);
+      expect(_rec(m, right.id).bounds.x, 784);
+      final f = _make(_page([], managed: false)).c;
+      expect(_rec(f, f.createBoxAt(const Bounds(100, 600, 0, 0)).id).rawLayout, isNull);
+    });
+
+    test('pin, unpin, area and return to layout mint a rev; undo restores layout and rev', () {
+      final t = _make(_page([_box('a', 'a'), _box('b', 'b')]));
+      final c = t.c;
+      final orig = _rec(c, 'b');
+      expect(c.setPinned('b', true), isTrue);
+      expect(_rec(c, 'b').layout!.pinned, isTrue);
+      expect(_rec(c, 'b').rev, isNot(orig.rev));
+      expect(_rec(c, 'b').baseRev, orig.rev);
+      // a reflow happens (a grows) and the undo doesn't fail
+      c.editBox('a', 'x');
+      c.requestBounds('a', const Bounds(0, 0, 760, 300));
+      c.undo(); // undoes the edit of a (content step)? the layout step is below
+      c.undo();
+      expect(_rec(c, 'b').layout!.pinned, isFalse);
+      expect(_rec(c, 'b').rev, orig.rev);
+
+      expect(c.setArea('b', LayoutArea.side), isTrue);
+      expect(_rec(c, 'b').bounds.x, 784);
+      expect(_rec(c, 'b').rev, isNot(orig.rev));
+      c.undo();
+      expect(_rec(c, 'b').layout!.area, LayoutArea.main);
+
+      c.beginGesture('b');
+      c.updateGesture('b', const Bounds(900, 400, 200, 80));
+      c.endGesture('b');
+      expect(c.canReturnToLayout('b'), isTrue);
+      expect(c.returnToLayout('b'), isTrue);
+      expect(_rec(c, 'b').layout!.area, LayoutArea.side);
+      expect(_rec(c, 'b').bounds.x, 784);
+      expect(c.canReturnToLayout('b'), isFalse);
+    });
+
+    test('a pinned box is never moved by the reflow', () {
+      final t = _make(_page([_box('a', 'a'), _box('b', 'b')]));
+      final c = t.c;
+      c.setPinned('b', true);
+      final y = _y(c, 'b');
+      c.editBox('a', 'x');
+      c.requestBounds('a', const Bounds(0, 0, 760, 400));
+      expect(_y(c, 'b'), y);
+    });
+
+    test('a read-only controller refuses layout commands', () {
+      final modules = ModuleRegistry()..register(_Module(), isDefault: true);
+      final c = CanvasController(_page([_box('a', 'a')]), modules, readOnly: true);
+      addTearDown(c.dispose);
+      expect(c.setPinned('a', true), isFalse);
+      expect(c.canLayout('a'), isFalse);
+    });
+
+    test('the managed setting is one undo step', () {
+      final c = _make(_page([_box('a', 'a')], managed: false)).c;
+      c.setManaged(true);
+      expect(c.page.meta.isManaged, isTrue);
+      c.undo();
+      expect(c.page.meta.isManaged, isFalse);
+    });
+  });
+
+  group('undo with the flow', () {
+    test('z and a in one column: delete z, undo, redo, with save and reload after each', () {
+      final t = _make(_page([_box('a', 'a'), _box('z', 'z')]));
+      final c = t.c;
+      NotedPage reload() => readPage(writePage(c.page));
+      void same() => expect(
+        [for (final n in reload().nodes) n.toRaw().text],
+        [for (final n in c.page.nodes) n.toRaw().text],
+      );
+      same();
+      c.delete('z');
+      same();
+      expect(c.page.node('z'), isNull);
+      c.undo();
+      same();
+      expect(_y(c, 'z'), 104);
+      c.redo();
+      same();
+      expect(c.page.node('z'), isNull);
+    });
+  });
+
+  group('heights settle', () {
+    test('a measurement after a load only grows', () {
+      final c = _make(_page([_box('a', 'a', h: 200)])).c;
+      c.requestBounds('a', const Bounds(0, 0, 760, 100));
+      expect((_rec(c, 'a')).bounds.height, 200);
+      c.requestBounds('a', const Bounds(0, 0, 760, 300));
+      expect(_rec(c, 'a').bounds.height, 300);
+    });
+
+    test('the first measurement after a local content edit may shrink, the next may not', () {
+      final c = _make(_page([_box('a', 'a', h: 200)])).c;
+      c.editBox('a', 'shorter');
+      c.requestBounds('a', const Bounds(0, 0, 760, 100));
+      expect(_rec(c, 'a').bounds.height, 100);
+      c.requestBounds('a', const Bounds(0, 0, 760, 60));
+      expect(_rec(c, 'a').bounds.height, 100);
+    });
+
+    test('a take-in that changed the content allows one shrink; geometry only resets to grow-only', () {
+      final c = _make(_page([_box('a', 'a', h: 200)])).c;
+      final theirs = c.page.replaceNode(
+        _rec(c, 'a').withContent(
+          data: RawJson.encode('new'),
+          dataVersion: 1,
+          snapshotText: 'new',
+          newRev: 'new-rev',
+        ),
+      );
+      c.applyExternal(theirs);
+      c.requestBounds('a', const Bounds(0, 0, 760, 120)); // corrects an estimate
+      expect(_rec(c, 'a').bounds.height, 120);
+
+      c.editBox('a', 'again');
+      final geometry = c.page.replaceNode(_rec(c, 'a').withBounds(const Bounds(0, 0, 760, 150)));
+      c.applyExternal(geometry); // geometry only: grow-only again
+      c.requestBounds('a', const Bounds(0, 0, 760, 90));
+      expect(_rec(c, 'a').bounds.height, 150);
+    });
+
+    test('two devices in rounds end at the larger height and the last round writes nothing', () {
+      // Device A edits the note; device B has the page open and takes it in.
+      final start = _page([_box('a', 'a', h: 200)]);
+      final a = _make(start);
+      final b = _make(start);
+      a.c.editBox('a', 'edit');
+      a.c.requestBounds('a', const Bounds(0, 0, 760, 130)); // A measures: shrinks
+      b.c.applyExternal(a.c.page);
+      b.c.requestBounds('a', const Bounds(0, 0, 760, 140)); // B measures a bit taller
+      expect(_rec(b.c, 'a').bounds.height, 140);
+      a.c.applyExternal(b.c.page); // geometry only: grow-only on A
+      a.c.requestBounds('a', const Bounds(0, 0, 760, 130));
+      expect(_rec(a.c, 'a').bounds.height, 140);
+      final writes = a.saved.length + b.saved.length;
+      b.c.applyExternal(a.c.page, save: false);
+      b.c.requestBounds('a', const Bounds(0, 0, 760, 140));
+      a.c.requestBounds('a', const Bounds(0, 0, 760, 130));
+      expect(a.saved.length + b.saved.length, writes, reason: 'the last round writes nothing');
+      expect(_rec(a.c, 'a').bounds.height, _rec(b.c, 'a').bounds.height);
+    });
+  });
+
+  test('reflow() at open settles boxes a writer that does not reflow placed, and is a no-op after', () {
+    var p = NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0).withManaged(true))
+        .insertNode(_box('a', 'a', h: 200))
+        .insertNode(_box('b', 'b', y: 104)); // placed as if a were 80 high
+    final t = _make(p);
+    expect(t.saved, isEmpty);
+    t.c.reflow();
+    expect(_y(t.c, 'b'), 224);
+    expect(t.saved, hasLength(1));
+    t.c.reflow();
+    expect(t.saved, hasLength(1));
+    p = readPage(writePage(t.c.page));
+    expect(identical(reflowManaged(p), p), isTrue);
+  });
+}
