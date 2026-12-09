@@ -12218,6 +12218,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _stewardJobs.add(writes);
     final failures = {for (final id in writes) id: _saveFailures[id] ?? 0};
     var jobRan = false;
+    // This call's edit_box on the open page, taken inside its job (a field another
+    // queued job could overwrite before the flush below returns).
+    ({String page, String box})? mine;
     try {
       await stewardJobQueuedHook?.call(op);
       // A Writer code (revision 3.2): the box is marked before its job, and the
@@ -12264,6 +12267,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               return AiLinkResponse.error(AiLinkCode.saveFailed, e.message);
             }
           } finally {
+            mine = _dueAfterSave;
+            _dueAfterSave = null;
             _rebaseStewardStamp = null;
             if (writerCode != null) _endIssuing(writerCode);
           }
@@ -12284,9 +12289,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             return AiLinkResponse.error(AiLinkCode.saveFailed, "Noted kept the change on screen but couldn't save it.");
           }
         }
-        final due = _dueAfterSave;
-        _dueAfterSave = null;
-        if (due != null && response is AiLinkStewardDone && await _savedRolloverDue(due.page, due.box)) {
+        final due = mine;
+        if (due != null && response is AiLinkStewardDone && response.result['box'] == due.box && await _savedRolloverDue(due.page, due.box)) {
           return AiLinkStewardDone({...response.result, 'rollover_due': true});
         }
       }

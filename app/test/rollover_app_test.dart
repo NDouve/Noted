@@ -773,6 +773,21 @@ void main() {
       expect((r as AiLinkStewardDone).result['rollover_due'], isTrue);
     });
 
+    test('two queued steward edit_box jobs on the open page: each answer carries only its own box\'s rollover_due', () async {
+      await nb.open(p2);
+      final x = await makeBox(p2, ['seed'], mode: 'size', limitKb: 1);
+      final y = await makeBox(p2, ['seed'], mode: 'size', limitKb: 1);
+      final a = tool('edit_box', {'page_id': p2, 'box_id': x, 'content': 'small', 'mode': 'append'});
+      final b = tool('edit_box', {'page_id': p2, 'box_id': y, 'content': 'y' * 2000, 'mode': 'append'});
+      final ra = await a, rb = await b;
+      expect(ra, isA<AiLinkStewardDone>(), reason: ra is AiLinkError ? ra.message : '$ra');
+      expect(rb, isA<AiLinkStewardDone>(), reason: rb is AiLinkError ? rb.message : '$rb');
+      expect((ra as AiLinkStewardDone).result['box'], x);
+      expect(ra.result.containsKey('rollover_due'), isFalse, reason: 'X is under its limit');
+      expect((rb as AiLinkStewardDone).result['box'], y);
+      expect(rb.result['rollover_due'], isTrue, reason: 'Y is over its limit');
+    });
+
     test('a steward edit_box on the open page: typing past the limit during the save does not set rollover_due', () async {
       await nb.open(p2);
       final id = await makeBox(p2, ['seed'], mode: 'size', limitKb: 1);
