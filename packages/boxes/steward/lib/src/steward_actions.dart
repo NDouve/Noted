@@ -55,4 +55,11 @@ abstract interface class StewardActions {
   /// (a page through the page list's confirmation and Undo; a box, confirmed
   /// by the caller, as one undo step), then dismisses the entry.
   Future<void> deleteRequested(String inboxId, String entryId, String source);
+
+  /// What the steward box [boxId] on the open page shows instead of its
+  /// settings now that the binder's steward is set up in Binder settings
+  /// (curator stage 1): "Moved to Binder settings" for the box the settings
+  /// were migrated from, "Not used: …" for any other steward box of a binder
+  /// with settings there. Null: the box still holds its binder's steward.
+  String? movedToBinderSettings(String boxId);
 }
