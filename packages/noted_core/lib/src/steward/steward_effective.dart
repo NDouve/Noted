@@ -63,17 +63,26 @@ StewardCopy stewardCopyOf(String path, List<int>? bytes) {
 
 /// Whether [name] is a binder-file copy rule 2 counts: `noted-binder*.json`
 /// other than the binder file (temporary files and asides are not).
-bool isStewardCopyName(String name) => name.startsWith('noted-binder') && name.endsWith('.json') && name != binderFileName;
+bool isStewardCopyName(String name) =>
+    name.startsWith('noted-binder') &&
+    name.endsWith('.json') &&
+    name != binderFileName;
 
 /// One page file of the binder, as read from disk.
 final class StewardPageFile {
   /// A file that parsed as [page]. [stewardTypeAllowed]: its page chain (its
   /// own header, the pages above, the binder) allows the steward box type.
-  const StewardPageFile.read(this.path, NotedPage this.page, {required this.stewardTypeAllowed}) : mayBe = const {};
+  const StewardPageFile.read(
+    this.path,
+    NotedPage this.page, {
+    required this.stewardTypeAllowed,
+  }) : mayBe = const {};
 
   /// A file that couldn't be read. [mayBe] are the page ids it may hold (its
   /// name's); empty: it may be any page.
-  const StewardPageFile.unreadable(this.path, {this.mayBe = const {}}) : page = null, stewardTypeAllowed = false;
+  const StewardPageFile.unreadable(this.path, {this.mayBe = const {}})
+    : page = null,
+      stewardTypeAllowed = false;
 
   final String path;
   final NotedPage? page;
@@ -82,7 +91,9 @@ final class StewardPageFile {
 
   bool get readable => page != null;
 
-  bool mayHold(String pageId) => page != null ? page!.id == pageId : (mayBe.isEmpty || mayBe.contains(pageId));
+  bool mayHold(String pageId) => page != null
+      ? page!.id == pageId
+      : (mayBe.isEmpty || mayBe.contains(pageId));
 }
 
 /// A steward box found in a page file.
@@ -101,7 +112,12 @@ final class StewardBoxSeen {
 
 /// What a copy holds that restricts the steward (rule 2).
 final class StewardCopyNote {
-  const StewardCopyNote(this.path, this.stewardId, this.revoked, this.closedOff);
+  const StewardCopyNote(
+    this.path,
+    this.stewardId,
+    this.revoked,
+    this.closedOff,
+  );
 
   final String path;
   final String stewardId;
@@ -217,29 +233,35 @@ final class StewardInBinder extends EffectiveSteward {
   bool get mirrorPending {
     final d = boxData;
     if (d == null) return box.any((b) => b.typeAllowed);
-    return !d.revoked.containsAll(data.revoked) || (d.closedWrites && !data.closedWrites);
+    return !d.revoked.containsAll(data.revoked) ||
+        (d.closedWrites && !data.closedWrites);
   }
 }
 
 /// The text of a block for a copy that can't be read.
-String stewardCopyBlocksText(String name) => 'A copy of the binder file can\'t be read ($name).';
+String stewardCopyBlocksText(String name) =>
+    'A copy of the binder file can\'t be read ($name).';
 
 /// The text of a block for a page that can't be read.
-const String stewardPageUnreadableText = 'A page of this binder can\'t be read.';
+const String stewardPageUnreadableText =
+    'A page of this binder can\'t be read.';
 
 /// The text of a block for steward settings that can't be read.
-const String stewardSettingsUnreadableText = 'The steward settings in the binder file can\'t be read.';
+const String stewardSettingsUnreadableText =
+    'The steward settings in the binder file can\'t be read.';
 
 /// The text of a block when a copy has steward settings and the binder's
 /// steward box can't be told.
-const String stewardIdentityText = 'A copy of the binder file has steward settings, and this binder\'s steward box can\'t be told.';
+const String stewardIdentityText =
+    'A copy of the binder file has steward settings, and this binder\'s steward box can\'t be told.';
 
 /// The steward boxes in [files].
 List<StewardBoxSeen> stewardBoxesIn(Iterable<StewardPageFile> files) => [
   for (final f in files)
     if (f.page != null)
       for (final n in f.page!.nodes)
-        if (n is BoxRecord && n.typeId == stewardBoxTypeId) StewardBoxSeen(f, n, typeAllowed: f.stewardTypeAllowed),
+        if (n is BoxRecord && n.typeId == stewardBoxTypeId)
+          StewardBoxSeen(f, n, typeAllowed: f.stewardTypeAllowed),
 ];
 
 /// The effective steward of binder [binder] (its file as read), given every
@@ -252,7 +274,13 @@ EffectiveSteward effectiveSteward({
 }) {
   final binderId = binder.id;
   // Rule 6.
-  if (!effectiveBoxTypeAllowed(stewardBoxTypeId, const [], binder: binder).allowed) return const StewardSwitchedOff();
+  if (!effectiveBoxTypeAllowed(
+    stewardBoxTypeId,
+    const [],
+    binder: binder,
+  ).allowed) {
+    return const StewardSwitchedOff();
+  }
   // Rule 2: the copies first.
   final notes = <StewardCopyNote>[];
   final blocking = <String>[];
@@ -272,10 +300,15 @@ EffectiveSteward effectiveSteward({
       continue;
     }
     final closedOff = !s.data.closedWrites;
-    if (s.data.revoked.isNotEmpty || closedOff) notes.add(StewardCopyNote(c.path, s.id, s.data.revoked, closedOff));
+    if (s.data.revoked.isNotEmpty || closedOff) {
+      notes.add(StewardCopyNote(c.path, s.id, s.data.revoked, closedOff));
+    }
   }
   if (blocking.isNotEmpty) {
-    return StewardBlocked(stewardCopyBlocksText(blocking.first.split(RegExp(r'[\\/]')).last), copies: blocking);
+    return StewardBlocked(
+      stewardCopyBlocksText(blocking.first.split(RegExp(r'[\\/]')).last),
+      copies: blocking,
+    );
   }
   final boxes = stewardBoxesIn(files);
   final anyUnreadable = files.any((f) => !f.readable);
@@ -283,18 +316,26 @@ EffectiveSteward effectiveSteward({
   if (!binder.hasStewardMember) {
     if (copyHasSteward) {
       final ids = {for (final b in boxes) b.box.id};
-      if (ids.length != 1 || anyUnreadable) return const StewardBlocked(stewardIdentityText);
+      if (ids.length != 1 || anyUnreadable) {
+        return const StewardBlocked(stewardIdentityText);
+      }
     }
     return StewardInBox(notes);
   }
   final stored = binder.steward;
-  if (stored == null) return const StewardBlocked(stewardSettingsUnreadableText);
+  if (stored == null) {
+    return const StewardBlocked(stewardSettingsUnreadableText);
+  }
   var s = stored;
   for (final n in notes) {
-    if (n.stewardId == s.id) s = s.restricted(revoked: n.revoked, closedOff: n.closedOff);
+    if (n.stewardId == s.id) {
+      s = s.restricted(revoked: n.revoked, closedOff: n.closedOff);
+    }
   }
   final from = s.migratedFrom;
-  if (from == null) return StewardInBinder(stored: stored, data: s.data, notes: notes);
+  if (from == null) {
+    return StewardInBinder(stored: stored, data: s.data, notes: notes);
+  }
   // Rule 3.
   final found = [
     for (final b in boxes)
@@ -303,20 +344,32 @@ EffectiveSteward effectiveSteward({
   if (found.isEmpty) {
     // Rule 4: retired by this build (its restrictions were merged then), or
     // missing from every page, with every page readable.
-    if (from.retired) return StewardInBinder(stored: stored, data: s.data, notes: notes);
+    if (from.retired) {
+      return StewardInBinder(stored: stored, data: s.data, notes: notes);
+    }
     if (anyUnreadable) return const StewardBlocked(stewardPageUnreadableText);
-    return StewardInBinder(stored: stored, data: s.data.withClosedWrites(false), notes: notes, deletedByOlder: true);
+    return StewardInBinder(
+      stored: stored,
+      data: s.data.withClosedWrites(false),
+      notes: notes,
+      deletedByOlder: true,
+    );
   }
   final pages = {for (final b in found) b.pageId};
   for (final f in files) {
-    if (!f.readable && pages.any(f.mayHold)) return const StewardBlocked(stewardPageUnreadableText);
+    if (!f.readable && pages.any(f.mayHold)) {
+      return const StewardBlocked(stewardPageUnreadableText);
+    }
   }
   final versions = <StewardBoxData>[];
   for (final b in found) {
     if (!b.typeAllowed) continue;
     versions.addAll(stewardBoxVersionsOf(b.box).versions);
   }
-  final r = stewardBoxRestrictions(versions, baselineClosedWrites: from.closedWrites);
+  final r = stewardBoxRestrictions(
+    versions,
+    baselineClosedWrites: from.closedWrites,
+  );
   s = s.restricted(revoked: r.revoked, closedOff: r.closedOff);
   StewardBoxData? main;
   for (final b in found) {
@@ -333,7 +386,10 @@ EffectiveSteward effectiveSteward({
     notes: notes,
     box: found,
     boxRestrictions: r,
-    rulesChanged: main != null && from.rulesHash != null && stewardRulesHash(main.rules) != from.rulesHash,
+    rulesChanged:
+        main != null &&
+        from.rulesHash != null &&
+        stewardRulesHash(main.rules) != from.rulesHash,
     retiredButPresent: from.retired,
   );
 }

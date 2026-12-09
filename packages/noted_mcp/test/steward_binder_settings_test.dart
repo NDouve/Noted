@@ -31,7 +31,8 @@ void main() {
     root = Directory.systemTemp.createTempSync('noted_mcp_steward_binder');
     data = writeFixture(root);
     trips = '${root.path}/Trips';
-    binderId = Binder.parse(File('$trips/$binderFileName').readAsStringSync()).id;
+    binderId = Binder.parse(File('$trips/$binderFileName').readAsStringSync())
+        .id;
   });
   tearDown(() => root.deleteSync(recursive: true));
 
@@ -55,24 +56,34 @@ void main() {
     box: 'stw',
   );
 
-  StewardBoxData boxData({bool closedWrites = true, List<String> revoked = const []}) =>
-      StewardBoxData.empty().withCode(code(_id)).withClosedWrites(closedWrites).withRevoked(revoked);
+  StewardBoxData boxData({
+    bool closedWrites = true,
+    List<String> revoked = const [],
+  }) => StewardBoxData.empty()
+      .withCode(code(_id))
+      .withClosedWrites(closedWrites)
+      .withRevoked(revoked);
 
-  BoxRecord stewardBox(StewardBoxData d, {String rev = 'r-stw'}) => BoxRecord.create(
-    id: 'stw',
-    typeId: stewardBoxTypeId,
-    dataVersion: 1,
-    bounds: const Bounds(0, 200, 300, 100),
-    data: RawJson.encode(d.json),
-    snapshotText: '',
-    rev: rev,
-  );
+  BoxRecord stewardBox(StewardBoxData d, {String rev = 'r-stw'}) =>
+      BoxRecord.create(
+        id: 'stw',
+        typeId: stewardBoxTypeId,
+        dataVersion: 1,
+        bounds: const Bounds(0, 200, 300, 100),
+        data: RawJson.encode(d.json),
+        snapshotText: '',
+        rev: rev,
+      );
 
   // The box (with [conflict] recorded as another version, when given) and the
   // inbox on the binder's Open page.
   void installBox(StewardBoxData d, {StewardBoxData? conflict}) {
     var box = stewardBox(d);
-    if (conflict != null) box = box.withConflicts([BoxConflict.other(node: stewardBox(conflict, rev: 'r2').toRaw(), at: 1)]);
+    if (conflict != null) {
+      box = box.withConflicts([
+        BoxConflict.other(node: stewardBox(conflict, rev: 'r2').toRaw(), at: 1),
+      ]);
+    }
     final inbox = BoxRecord.create(
       id: 'inb',
       typeId: stewardInboxTypeId,
@@ -83,19 +94,23 @@ void main() {
       rev: 'r-inb',
     );
     final page = readPage(File(pagePath(Ids.binderPage)).readAsStringSync());
-    File(pagePath(Ids.binderPage)).writeAsStringSync(writePage(page.insertNode(box).insertNode(inbox)));
+    File(pagePath(Ids.binderPage))
+        .writeAsStringSync(writePage(page.insertNode(box).insertNode(inbox)));
   }
 
   void removeBox() {
     final page = readPage(File(pagePath(Ids.binderPage)).readAsStringSync());
-    File(pagePath(Ids.binderPage)).writeAsStringSync(writePage(page.removeNode('stw')));
+    File(pagePath(Ids.binderPage))
+        .writeAsStringSync(writePage(page.removeNode('stw')));
   }
 
   // The binder file with the box migrated into its steward member, as the app
   // writes it.
   void migrate(StewardBoxData d, {bool retired = false}) {
     final b = Binder.parse(binderFile().readAsStringSync());
-    var s = StewardSettings.tryRead(stewardMigration(existing: null, boxId: 'stw', versions: [d]))!;
+    var s = StewardSettings.tryRead(
+      stewardMigration(existing: null, boxId: 'stw', versions: [d]),
+    )!;
     if (retired) s = s.withMigratedFrom(s.migratedFrom!.withRetired(true));
     binderFile().writeAsStringSync(b.withSteward(s.json).write());
   }
@@ -119,29 +134,35 @@ void main() {
     );
   }
 
-  Future<ToolOutput> call(String op, [Map<String, Object?> args = const {}, String id = _id]) =>
-      toolbox().steward(op, code: token(id), args: args);
+  Future<ToolOutput> call(
+    String op, [
+    Map<String, Object?> args = const {},
+    String id = _id,
+  ]) => toolbox().steward(op, code: token(id), args: args);
 
-  Map<String, Object?> json(ToolOutput o) => jsonDecode(o.text) as Map<String, Object?>;
+  Map<String, Object?> json(ToolOutput o) =>
+      jsonDecode(o.text) as Map<String, Object?>;
 
   test('a migrated steward is read from the binder file: rules, closed writes, and a write lands; the binder file is never written', () async {
     final d = boxData();
     installBox(d);
-    migrate(d.withRules({
-      'document': {
-        'type': 'page',
-        'children': [
-          {
-            'type': 'paragraph',
-            'data': {
-              'delta': [
-                {'insert': 'Rules from Binder settings'},
-              ],
+    migrate(
+      d.withRules({
+        'document': {
+          'type': 'page',
+          'children': [
+            {
+              'type': 'paragraph',
+              'data': {
+                'delta': [
+                  {'insert': 'Rules from Binder settings'},
+                ],
+              },
             },
-          },
-        ],
-      },
-    }));
+          ],
+        },
+      }),
+    );
     approve();
     final before = binderFile().readAsBytesSync();
     final info = await call('steward_info');
@@ -173,29 +194,48 @@ void main() {
     expect(w.text, contains("doesn't write while Noted is closed"));
   });
 
-  test('rule 3: an older build\'s code in the box after migration is not used', () async {
-    final d = boxData();
-    migrate(d);
-    installBox(d.withCode(StewardCode.entry(
-      id: _old,
-      label: 'Old',
-      hash: aiKeyHash('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'),
-      created: DateTime.utc(2026, 1, 1),
-      binder: binderId,
-      box: 'stw',
-    )));
-    approve();
-    expect((await call('steward_info', const {}, _old)).isError, isTrue);
-    expect((await call('steward_info')).isError, isFalse);
-  });
+  test(
+    'rule 3: an older build\'s code in the box after migration is not used',
+    () async {
+      final d = boxData();
+      migrate(d);
+      installBox(
+        d.withCode(
+          StewardCode.entry(
+            id: _old,
+            label: 'Old',
+            hash: aiKeyHash('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'),
+            created: DateTime.utc(2026, 1, 1),
+            binder: binderId,
+            box: 'stw',
+          ),
+        ),
+      );
+      approve();
+      expect((await call('steward_info', const {}, _old)).isError, isTrue);
+      expect((await call('steward_info')).isError, isFalse);
+    },
+  );
 
   test('rule 2 (R-2): a binder file without steward and a copy with a migrated steward revoking K: K refused before any mirror', () async {
     final d = boxData();
     installBox(d);
     approve();
-    expect((await call('steward_info')).isError, isFalse, reason: 'the unmigrated box grants');
+    expect(
+      (await call('steward_info')).isError,
+      isFalse,
+      reason: 'the unmigrated box grants',
+    );
     final copy = Binder.parse(binderFile().readAsStringSync()).withSteward(
-      StewardSettings.tryRead(stewardMigration(existing: null, boxId: 'stw', versions: [d.withRevoked([_id])]))!.json,
+      StewardSettings.tryRead(
+        stewardMigration(
+          existing: null,
+          boxId: 'stw',
+          versions: [
+            d.withRevoked([_id]),
+          ],
+        ),
+      )!.json,
     );
     File('$trips/noted-binder-LAPTOP.json').writeAsStringSync(copy.write());
     expect((await call('steward_info')).isError, isTrue);
@@ -217,7 +257,11 @@ void main() {
     expect(blocked.isError, isTrue);
     expect((await call('create_page', {'title': 'X'})).isError, isTrue);
     final info = await call('steward_info');
-    expect(json(info)['problem'], contains("can't be read"), reason: 'steward_info says why');
+    expect(
+      json(info)['problem'],
+      contains("can't be read"),
+      reason: 'steward_info says why',
+    );
     File('$trips/.noted-binder-PHONE.json.icloud').deleteSync();
     File(copyPath).writeAsBytesSync(bytes);
     expect((await call('list_binder')).isError, isFalse);
@@ -228,14 +272,21 @@ void main() {
     expect((await call('list_binder')).isError, isFalse);
   });
 
-  test('rule 4: an older-build delete refuses every code; a retired box does not', () async {
-    final d = boxData();
-    installBox(d);
-    migrate(d);
-    approve();
-    removeBox();
-    expect((await call('steward_info')).isError, isTrue);
-    migrate(d, retired: true);
-    expect((await call('steward_info')).isError, isFalse, reason: 'a verify after a retired delete passes');
-  });
+  test(
+    'rule 4: an older-build delete refuses every code; a retired box does not',
+    () async {
+      final d = boxData();
+      installBox(d);
+      migrate(d);
+      approve();
+      removeBox();
+      expect((await call('steward_info')).isError, isTrue);
+      migrate(d, retired: true);
+      expect(
+        (await call('steward_info')).isError,
+        isFalse,
+        reason: 'a verify after a retired delete passes',
+      );
+    },
+  );
 }

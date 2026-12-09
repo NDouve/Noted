@@ -24,7 +24,9 @@ import 'steward_rules.dart';
 /// The binder file's member that holds the steward's settings.
 const String stewardMemberKey = 'steward';
 
-Map<String, Object?> _map(Object? v) => v is Map ? {for (final e in v.entries) '${e.key}': e.value} : <String, Object?>{};
+Map<String, Object?> _map(Object? v) => v is Map
+    ? {for (final e in v.entries) '${e.key}': e.value}
+    : <String, Object?>{};
 
 /// The `steward` member of a binder file.
 extension BinderSteward on Binder {
@@ -57,7 +59,8 @@ extension BinderSteward on Binder {
 
 /// The SHA-256 (lowercase hex) of a rules document's canonical JSON
 /// (`migratedFrom.rulesHash`).
-String stewardRulesHash(Map<String, Object?> rules) => aiKeyHash(stewardCanonicalJson(rules));
+String stewardRulesHash(Map<String, Object?> rules) =>
+    aiKeyHash(stewardCanonicalJson(rules));
 
 /// Where the settings came from: the steward box they were migrated from.
 final class StewardMigratedFrom {
@@ -74,7 +77,8 @@ final class StewardMigratedFrom {
   String get box => json['box']! as String;
 
   /// The hash of the box's rules at the last merge.
-  String? get rulesHash => json['rulesHash'] is String ? json['rulesHash']! as String : null;
+  String? get rulesHash =>
+      json['rulesHash'] is String ? json['rulesHash']! as String : null;
 
   /// The box's closed-writes switch at the last merge or mirror.
   bool get closedWrites => json['closedWrites'] == true;
@@ -82,8 +86,10 @@ final class StewardMigratedFrom {
   /// The box was deleted or moved out of the binder by this build (rule 4).
   bool get retired => json['retired'] == true;
 
-  StewardMigratedFrom withClosedWrites(bool v) => StewardMigratedFrom({...json, 'closedWrites': v});
-  StewardMigratedFrom withRetired(bool v) => StewardMigratedFrom({...json, 'retired': v});
+  StewardMigratedFrom withClosedWrites(bool v) =>
+      StewardMigratedFrom({...json, 'closedWrites': v});
+  StewardMigratedFrom withRetired(bool v) =>
+      StewardMigratedFrom({...json, 'retired': v});
 }
 
 /// The curation settings (`steward.curation`). Unknown keys are kept.
@@ -93,7 +99,8 @@ final class StewardCuration {
   final Map<String, Object?> json;
 
   /// The active stage, or null.
-  String? get stage => json['stage'] is String ? json['stage']! as String : null;
+  String? get stage =>
+      json['stage'] is String ? json['stage']! as String : null;
 
   /// Who may close a stage: `user` or `steward`.
   String get stageClose => json['stageClose'] == 'steward' ? 'steward' : 'user';
@@ -141,7 +148,8 @@ final class StewardSettings {
 
   /// The level written into note and flow boxes by "Apply to existing
   /// boxes". Never read when a code is verified.
-  StewardLevel get defaultLevel => json['defaultLevel'] == 'write' ? StewardLevel.write : StewardLevel.read;
+  StewardLevel get defaultLevel =>
+      json['defaultLevel'] == 'write' ? StewardLevel.write : StewardLevel.read;
 
   StewardCuration get curation => StewardCuration(_map(json['curation']));
 
@@ -152,9 +160,11 @@ final class StewardSettings {
     return (page: i['page']! as String, box: i['box']! as String);
   }
 
-  StewardMigratedFrom? get migratedFrom => StewardMigratedFrom.tryRead(json['migratedFrom']);
+  StewardMigratedFrom? get migratedFrom =>
+      StewardMigratedFrom.tryRead(json['migratedFrom']);
 
-  StewardSettings _with(String key, Object? value) => StewardSettings({...json, key: value});
+  StewardSettings _with(String key, Object? value) =>
+      StewardSettings({...json, key: value});
 
   StewardSettings withData(StewardBoxData d) => StewardSettings({
     ...json,
@@ -164,20 +174,32 @@ final class StewardSettings {
     'closedWrites': d.closedWrites,
   });
 
-  StewardSettings withRules(Map<String, Object?> rules) => _with('rules', rules);
-  StewardSettings withCode(Map<String, Object?> entry) => withData(data.withCode(entry));
-  StewardSettings withRevoked(Iterable<String> ids) => withData(data.withRevoked(ids));
+  StewardSettings withRules(Map<String, Object?> rules) =>
+      _with('rules', rules);
+  StewardSettings withCode(Map<String, Object?> entry) =>
+      withData(data.withCode(entry));
+  StewardSettings withRevoked(Iterable<String> ids) =>
+      withData(data.withRevoked(ids));
   StewardSettings withClosedWrites(bool v) => _with('closedWrites', v);
-  StewardSettings withDefaultLevel(StewardLevel l) => _with('defaultLevel', l == StewardLevel.write ? 'write' : 'read');
-  StewardSettings withCuration(String key, Object? value) => _with('curation', {...curation.json, key: value});
-  StewardSettings withInbox(String page, String box) => _with('inbox', {'page': page, 'box': box});
-  StewardSettings withMigratedFrom(StewardMigratedFrom m) => _with('migratedFrom', m.json);
+  StewardSettings withDefaultLevel(StewardLevel l) =>
+      _with('defaultLevel', l == StewardLevel.write ? 'write' : 'read');
+  StewardSettings withCuration(String key, Object? value) =>
+      _with('curation', {...curation.json, key: value});
+  StewardSettings withInbox(String page, String box) =>
+      _with('inbox', {'page': page, 'box': box});
+  StewardSettings withMigratedFrom(StewardMigratedFrom m) =>
+      _with('migratedFrom', m.json);
 
   /// The settings with [revoked] added and, when [closedOff], closed writes
   /// off: a restriction never loosens anything.
-  StewardSettings restricted({Iterable<String> revoked = const [], bool closedOff = false}) {
+  StewardSettings restricted({
+    Iterable<String> revoked = const [],
+    bool closedOff = false,
+  }) {
     var s = this;
-    if (revoked.any((r) => !data.revoked.contains(r))) s = s.withRevoked(revoked);
+    if (revoked.any((r) => !data.revoked.contains(r))) {
+      s = s.withRevoked(revoked);
+    }
     if (closedOff && data.closedWrites) s = s.withClosedWrites(false);
     return s;
   }
@@ -197,7 +219,9 @@ StewardBoxVersions stewardBoxVersionsOf(BoxRecord box) {
   final out = <StewardBoxData>[];
   var bad = false;
   StewardBoxData? decode(BoxRecord b) {
-    if (b.typeId != stewardBoxTypeId || b.dataVersion != stewardBoxVersion) return null;
+    if (b.typeId != stewardBoxTypeId || b.dataVersion != stewardBoxVersion) {
+      return null;
+    }
     final raw = b.data;
     if (raw == null) return null;
     try {
@@ -235,7 +259,10 @@ StewardBoxVersions stewardBoxVersionsOf(BoxRecord box) {
 /// What the migrated box contributes (rule 3): every tombstone of every
 /// version, and closed writes off when any version has them off while
 /// [baselineClosedWrites] (`migratedFrom.closedWrites`) is on.
-({Set<String> revoked, bool closedOff}) stewardBoxRestrictions(Iterable<StewardBoxData> versions, {required bool baselineClosedWrites}) {
+({Set<String> revoked, bool closedOff}) stewardBoxRestrictions(
+  Iterable<StewardBoxData> versions, {
+  required bool baselineClosedWrites,
+}) {
   final revoked = <String>{};
   var off = false;
   for (final v in versions) {
@@ -271,19 +298,37 @@ Map<String, Object?>? stewardMigration({
       'defaultLevel': 'read',
     });
     // Tombstones in conflict versions count too.
-    next = next.restricted(revoked: stewardBoxRestrictions(versions, baselineClosedWrites: false).revoked);
+    next = next.restricted(
+      revoked: stewardBoxRestrictions(
+        versions,
+        baselineClosedWrites: false,
+      ).revoked,
+    );
     next = next.withMigratedFrom(
-      StewardMigratedFrom({'box': boxId, 'rulesHash': stewardRulesHash(box.rules), 'closedWrites': box.closedWrites, 'retired': false}),
+      StewardMigratedFrom({
+        'box': boxId,
+        'rulesHash': stewardRulesHash(box.rules),
+        'closedWrites': box.closedWrites,
+        'retired': false,
+      }),
     );
   } else {
     final from = current.migratedFrom;
     final same = from != null && from.box == boxId;
-    final r = stewardBoxRestrictions(versions, baselineClosedWrites: same && from.closedWrites);
+    final r = stewardBoxRestrictions(
+      versions,
+      baselineClosedWrites: same && from.closedWrites,
+    );
     next = current.restricted(revoked: r.revoked, closedOff: r.closedOff);
     next = next.withMigratedFrom(
       same
           ? from.withClosedWrites(box.closedWrites)
-          : StewardMigratedFrom({'box': boxId, 'rulesHash': stewardRulesHash(box.rules), 'closedWrites': box.closedWrites, 'retired': false}),
+          : StewardMigratedFrom({
+              'box': boxId,
+              'rulesHash': stewardRulesHash(box.rules),
+              'closedWrites': box.closedWrites,
+              'retired': false,
+            }),
     );
   }
   if (current != null && current.equals(next)) return null;
@@ -294,14 +339,22 @@ Map<String, Object?>? stewardMigration({
 /// stores no level there ("Apply to existing boxes"): a code with an entry in
 /// `steward.access`, in the legacy auto-commit list or owning the box is left
 /// as it is. Null: nothing changes, or settings of an unknown version.
-Map<String, Object?>? boxSettingsWithDefaultLevel(Object? settings, Iterable<String> codes, StewardLevel level) {
+Map<String, Object?>? boxSettingsWithDefaultLevel(
+  Object? settings,
+  Iterable<String> codes,
+  StewardLevel level,
+) {
   if (settings != null && !isKnownBoxSettings(settings)) return null;
   final s = BoxSettings.read(settings ?? {'v': boxSettingsVersion});
   if (s == null) return null;
   Object? out = settings;
   var changed = false;
   for (final code in codes) {
-    if (s.stewardAccess.containsKey(code) || s.autoCommit.contains(code) || s.ownerCode == code) continue;
+    if (s.stewardAccess.containsKey(code) ||
+        s.autoCommit.contains(code) ||
+        s.ownerCode == code) {
+      continue;
+    }
     if (level == StewardLevel.read) continue;
     out = boxSettingsWithStewardLevel(out, code, level);
     changed = true;

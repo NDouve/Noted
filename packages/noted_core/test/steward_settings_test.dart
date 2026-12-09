@@ -15,7 +15,11 @@ const _k1 = '00000000000000a1';
 const _k2 = '00000000000000b2';
 const _k3 = '00000000000000c3';
 
-Map<String, Object?> _code(String id, {String binder = 'bdr', String box = 'stw'}) => StewardCode.entry(
+Map<String, Object?> _code(
+  String id, {
+  String binder = 'bdr',
+  String box = 'stw',
+}) => StewardCode.entry(
   id: id,
   label: 'L$id',
   hash: aiKeyHash('k$id'),
@@ -45,7 +49,12 @@ StewardBoxData _boxData() => StewardBoxData.empty()
     .withRevoked([_k2])
     .withClosedWrites(true);
 
-BoxRecord _stewardBox(StewardBoxData d, {String id = 'stw', String rev = 'r', int version = stewardBoxVersion}) => BoxRecord.create(
+BoxRecord _stewardBox(
+  StewardBoxData d, {
+  String id = 'stw',
+  String rev = 'r',
+  int version = stewardBoxVersion,
+}) => BoxRecord.create(
   id: id,
   typeId: stewardBoxTypeId,
   dataVersion: version,
@@ -63,13 +72,18 @@ NotedPage _page(List<CanvasNode> nodes, {String id = 'p1'}) {
   return p;
 }
 
-Binder _binder() => Binder.create(id: 'bdr', title: 'Work', color: binderPalette.first);
+Binder _binder() =>
+    Binder.create(id: 'bdr', title: 'Work', color: binderPalette.first);
 
 StewardPageFile _file(NotedPage p, {String? path, bool allowed = true}) =>
-    StewardPageFile.read(path ?? '${p.id}.canvas', p, stewardTypeAllowed: allowed);
+    StewardPageFile.read(
+      path ?? '${p.id}.canvas',
+      p,
+      stewardTypeAllowed: allowed,
+    );
 
-Binder _migrated(StewardBoxData d, {String id = 'stw'}) =>
-    _binder().withSteward(stewardMigration(existing: null, boxId: id, versions: [d])!);
+Binder _migrated(StewardBoxData d, {String id = 'stw'}) => _binder()
+    .withSteward(stewardMigration(existing: null, boxId: id, versions: [d])!);
 
 void main() {
   group('migration', () {
@@ -77,7 +91,11 @@ void main() {
       final d = _boxData();
       final box = _stewardBox(d);
       final before = box.toRaw().text;
-      final member = stewardMigration(existing: null, boxId: 'stw', versions: stewardBoxVersionsOf(box).versions)!;
+      final member = stewardMigration(
+        existing: null,
+        boxId: 'stw',
+        versions: stewardBoxVersionsOf(box).versions,
+      )!;
       final s = StewardSettings.tryRead(member)!;
       expect(s.id, 'stw');
       expect(s.data.codes.map((c) => c.id), [_k1, _k2]);
@@ -91,7 +109,14 @@ void main() {
       // The second run writes nothing.
       final binder = _binder().withSteward(member);
       final text = binder.write();
-      expect(stewardMigration(existing: binder.stewardJson, boxId: 'stw', versions: [d]), isNull);
+      expect(
+        stewardMigration(
+          existing: binder.stewardJson,
+          boxId: 'stw',
+          versions: [d],
+        ),
+        isNull,
+      );
       expect(Binder.parse(text).write(), text);
       // The box is never written by migration.
       expect(box.toRaw().text, before);
@@ -101,11 +126,24 @@ void main() {
       final d = _boxData();
       final binder = _migrated(d);
       // An older build revoked K1 and turned closed writes off in the box.
-      final older = d.withRevoked([_k1]).withClosedWrites(false).withCode(_code(_k3));
-      final next = StewardSettings.tryRead(stewardMigration(existing: binder.stewardJson, boxId: 'stw', versions: [older]))!;
+      final older = d
+          .withRevoked([_k1])
+          .withClosedWrites(false)
+          .withCode(_code(_k3));
+      final next = StewardSettings.tryRead(
+        stewardMigration(
+          existing: binder.stewardJson,
+          boxId: 'stw',
+          versions: [older],
+        ),
+      )!;
       expect(next.data.revoked, {_k1, _k2});
       expect(next.data.closedWrites, isFalse);
-      expect(next.data.code(_k3), isNull, reason: 'codes in the box are never used after migration');
+      expect(
+        next.data.code(_k3),
+        isNull,
+        reason: 'codes in the box are never used after migration',
+      );
       expect(next.migratedFrom!.rulesHash, stewardRulesHash(d.rules));
     });
   });
@@ -114,12 +152,26 @@ void main() {
     test('rule 3: a revocation and closed writes off only in a conflict version are honoured (R-1)', () {
       final d = _boxData();
       final binder = _migrated(d);
-      final theirs = _stewardBox(d.withRevoked([_k1]).withClosedWrites(false), rev: 'r2');
-      final box = _stewardBox(d).withConflicts([BoxConflict.other(node: theirs.toRaw(), at: 1)]);
-      final e = effectiveSteward(binder: binder, copies: const [], files: [_file(_page([box]))]) as StewardInBinder;
+      final theirs = _stewardBox(
+        d.withRevoked([_k1]).withClosedWrites(false),
+        rev: 'r2',
+      );
+      final box = _stewardBox(d)
+          .withConflicts([BoxConflict.other(node: theirs.toRaw(), at: 1)]);
+      final e = effectiveSteward(
+        binder: binder,
+        copies: const [],
+        files: [
+          _file(_page([box])),
+        ],
+      ) as StewardInBinder;
       expect(e.data.revoked, containsAll([_k1, _k2]));
       expect(e.data.closedWrites, isFalse);
-      expect(e.code(_k1, 'bdr'), isNotNull, reason: 'found, but its revocation refuses it');
+      expect(
+        e.code(_k1, 'bdr'),
+        isNotNull,
+        reason: 'found, but its revocation refuses it',
+      );
       expect(e.data.revoked.contains(_k1), isTrue);
     });
 
@@ -127,7 +179,13 @@ void main() {
       final d = _boxData();
       final binder = _migrated(d);
       final box = _stewardBox(d.withCode(_code(_k3)));
-      final e = effectiveSteward(binder: binder, copies: const [], files: [_file(_page([box]))]) as StewardInBinder;
+      final e = effectiveSteward(
+        binder: binder,
+        copies: const [],
+        files: [
+          _file(_page([box])),
+        ],
+      ) as StewardInBinder;
       expect(e.code(_k3, 'bdr'), isNull);
     });
 
@@ -135,13 +193,25 @@ void main() {
       final d = _boxData();
       final binder = _migrated(d);
       final first = _file(_page([_stewardBox(d)]));
-      final second = _file(_page([_stewardBox(d.withRevoked([_k1]), rev: 'r9')]), path: 'p1-OTHER.canvas');
-      final e = effectiveSteward(binder: binder, copies: const [], files: [first, second]) as StewardInBinder;
+      final second = _file(
+        _page([
+          _stewardBox(d.withRevoked([_k1]), rev: 'r9'),
+        ]),
+        path: 'p1-OTHER.canvas',
+      );
+      final e = effectiveSteward(
+        binder: binder,
+        copies: const [],
+        files: [first, second],
+      ) as StewardInBinder;
       expect(e.data.revoked, contains(_k1));
       final blocked = effectiveSteward(
         binder: binder,
         copies: const [],
-        files: [first, const StewardPageFile.unreadable('p1-OTHER.canvas', mayBe: {'p1'})],
+        files: [
+          first,
+          const StewardPageFile.unreadable('p1-OTHER.canvas', mayBe: {'p1'}),
+        ],
       );
       expect(blocked, isA<StewardBlocked>());
     });
@@ -152,7 +222,13 @@ void main() {
       final changed = d.withRules({
         'document': {'type': 'page', 'children': <Object?>[]},
       });
-      final e = effectiveSteward(binder: binder, copies: const [], files: [_file(_page([_stewardBox(changed)]))]) as StewardInBinder;
+      final e = effectiveSteward(
+        binder: binder,
+        copies: const [],
+        files: [
+          _file(_page([_stewardBox(changed)])),
+        ],
+      ) as StewardInBinder;
       expect(e.rulesChanged, isTrue);
       expect(stewardJsonEquals(e.data.rules, d.rules), isTrue);
     });
@@ -163,7 +239,9 @@ void main() {
       final e = effectiveSteward(
         binder: _binder(),
         copies: [StewardCopy.readable('noted-binder-PC.json', copy)],
-        files: [_file(_page([_stewardBox(d)]))],
+        files: [
+          _file(_page([_stewardBox(d)])),
+        ],
       ) as StewardInBox;
       expect(e.apply('stw', d).revoked, contains(_k1));
       expect(e.apply('other', d).revoked, isNot(contains(_k1)));
@@ -171,25 +249,64 @@ void main() {
 
     test('rule 2: an unavailable or unparseable copy blocks; one showing another binderId does not', () {
       final binder = _migrated(_boxData());
-      final files = [_file(_page([_stewardBox(_boxData())]))];
-      expect(effectiveSteward(binder: binder, copies: [const StewardCopy.unusable('noted-binder (1).json')], files: files), isA<StewardBlocked>());
+      final files = [
+        _file(_page([_stewardBox(_boxData())])),
+      ];
       expect(
-        effectiveSteward(binder: binder, copies: [stewardCopyOf('noted-binder-x.json', utf8.encode('{"binderId":"bdr", oops'))], files: files),
+        effectiveSteward(
+          binder: binder,
+          copies: [const StewardCopy.unusable('noted-binder (1).json')],
+          files: files,
+        ),
         isA<StewardBlocked>(),
       );
       expect(
-        effectiveSteward(binder: binder, copies: [stewardCopyOf('noted-binder-x.json', utf8.encode('{"binderId":"else", oops'))], files: files),
+        effectiveSteward(
+          binder: binder,
+          copies: [
+            stewardCopyOf(
+              'noted-binder-x.json',
+              utf8.encode('{"binderId":"bdr", oops'),
+            ),
+          ],
+          files: files,
+        ),
+        isA<StewardBlocked>(),
+      );
+      expect(
+        effectiveSteward(
+          binder: binder,
+          copies: [
+            stewardCopyOf(
+              'noted-binder-x.json',
+              utf8.encode('{"binderId":"else", oops'),
+            ),
+          ],
+          files: files,
+        ),
         isA<StewardInBinder>(),
       );
-      final other = Binder.create(id: 'else', title: 'X', color: binderPalette.first).withSteward(StewardSettings.fresh('z').withRevoked([_k1]).json);
-      final e = effectiveSteward(binder: binder, copies: [StewardCopy.readable('noted-binder-y.json', other)], files: files) as StewardInBinder;
+      final other = Binder.create(
+        id: 'else',
+        title: 'X',
+        color: binderPalette.first,
+      ).withSteward(StewardSettings.fresh('z').withRevoked([_k1]).json);
+      final e = effectiveSteward(
+        binder: binder,
+        copies: [StewardCopy.readable('noted-binder-y.json', other)],
+        files: files,
+      ) as StewardInBinder;
       expect(e.data.revoked, isNot(contains(_k1)));
     });
 
     test('rule 2: a copy with steward settings and no box to tell blocks', () {
       final copy = _migrated(_boxData());
       expect(
-        effectiveSteward(binder: _binder(), copies: [StewardCopy.readable('noted-binder-PC.json', copy)], files: const []),
+        effectiveSteward(
+          binder: _binder(),
+          copies: [StewardCopy.readable('noted-binder-PC.json', copy)],
+          files: const [],
+        ),
         isA<StewardBlocked>(),
       );
     });
@@ -197,22 +314,42 @@ void main() {
     test('rule 4: deleted by an older build refuses every code and turns closed writes off; retired does not', () {
       final d = _boxData();
       final binder = _migrated(d);
-      final gone = effectiveSteward(binder: binder, copies: const [], files: [_file(_page(const []))]) as StewardInBinder;
+      final gone = effectiveSteward(
+        binder: binder,
+        copies: const [],
+        files: [_file(_page(const []))],
+      ) as StewardInBinder;
       expect(gone.deletedByOlder, isTrue);
       expect(gone.code(_k1, 'bdr'), isNull);
       expect(gone.data.closedWrites, isFalse);
       final s = binder.steward!;
-      final retired = binder.withSteward(s.withMigratedFrom(s.migratedFrom!.withRetired(true)).json);
-      final ok = effectiveSteward(binder: retired, copies: const [], files: [_file(_page(const []))]) as StewardInBinder;
+      final retired = binder.withSteward(
+        s.withMigratedFrom(s.migratedFrom!.withRetired(true)).json,
+      );
+      final ok = effectiveSteward(
+        binder: retired,
+        copies: const [],
+        files: [_file(_page(const []))],
+      ) as StewardInBinder;
       expect(ok.deletedByOlder, isFalse);
       expect(ok.code(_k1, 'bdr'), isNotNull);
       // Missing with a page that can't be read: blocked.
       expect(
-        effectiveSteward(binder: binder, copies: const [], files: [const StewardPageFile.unreadable('x.canvas')]),
+        effectiveSteward(
+          binder: binder,
+          copies: const [],
+          files: [const StewardPageFile.unreadable('x.canvas')],
+        ),
         isA<StewardBlocked>(),
       );
       // Present while retired: shown so the flag is cleared.
-      final back = effectiveSteward(binder: retired, copies: const [], files: [_file(_page([_stewardBox(d)]))]) as StewardInBinder;
+      final back = effectiveSteward(
+        binder: retired,
+        copies: const [],
+        files: [
+          _file(_page([_stewardBox(d)])),
+        ],
+      ) as StewardInBinder;
       expect(back.retiredButPresent, isTrue);
     });
 
@@ -220,11 +357,24 @@ void main() {
       final d = _boxData();
       final binder = _migrated(d);
       expect(
-        effectiveSteward(binder: binder.withBoxType(stewardBoxTypeId, false), copies: const [], files: const []),
+        effectiveSteward(
+          binder: binder.withBoxType(stewardBoxTypeId, false),
+          copies: const [],
+          files: const [],
+        ),
         isA<StewardSwitchedOff>(),
       );
-      final off = _file(_page([_stewardBox(d.withRevoked([_k1]))]), allowed: false);
-      final e = effectiveSteward(binder: binder, copies: const [], files: [off]) as StewardInBinder;
+      final off = _file(
+        _page([
+          _stewardBox(d.withRevoked([_k1])),
+        ]),
+        allowed: false,
+      );
+      final e = effectiveSteward(
+        binder: binder,
+        copies: const [],
+        files: [off],
+      ) as StewardInBinder;
       expect(e.data.revoked, isNot(contains(_k1)));
       expect(e.deletedByOlder, isFalse, reason: 'it counts as present');
     });
@@ -232,62 +382,108 @@ void main() {
     test('a foreign box grants nothing: its codes are bound elsewhere', () {
       final d = _boxData();
       final binder = _migrated(d);
-      final foreign = _stewardBox(StewardBoxData.empty().withCode(_code(_k3, box: 'f')), id: 'f');
-      final e = effectiveSteward(binder: binder, copies: const [], files: [_file(_page([_stewardBox(d), foreign]))]) as StewardInBinder;
+      final foreign = _stewardBox(
+        StewardBoxData.empty().withCode(_code(_k3, box: 'f')),
+        id: 'f',
+      );
+      final e = effectiveSteward(
+        binder: binder,
+        copies: const [],
+        files: [
+          _file(_page([_stewardBox(d), foreign])),
+        ],
+      ) as StewardInBinder;
       expect(e.code(_k3, 'bdr'), isNull);
     });
 
     test('verification never reads defaultLevel', () {
       final binder = _migrated(_boxData());
-      final w = binder.withSteward(binder.steward!.withDefaultLevel(StewardLevel.write).json);
-      final a = effectiveSteward(binder: binder, copies: const [], files: [_file(_page([_stewardBox(_boxData())]))]) as StewardInBinder;
-      final b = effectiveSteward(binder: w, copies: const [], files: [_file(_page([_stewardBox(_boxData())]))]) as StewardInBinder;
-      expect(stewardJsonEquals(a.data.json['codes'], b.data.json['codes']), isTrue);
+      final w = binder.withSteward(
+        binder.steward!.withDefaultLevel(StewardLevel.write).json,
+      );
+      final a = effectiveSteward(
+        binder: binder,
+        copies: const [],
+        files: [
+          _file(_page([_stewardBox(_boxData())])),
+        ],
+      ) as StewardInBinder;
+      final b = effectiveSteward(
+        binder: w,
+        copies: const [],
+        files: [
+          _file(_page([_stewardBox(_boxData())])),
+        ],
+      ) as StewardInBinder;
+      expect(
+        stewardJsonEquals(a.data.json['codes'], b.data.json['codes']),
+        isTrue,
+      );
       expect(a.data.revoked, b.data.revoked);
       expect(a.data.closedWrites, b.data.closedWrites);
     });
   });
 
-  test('an older binder codec changing the title keeps steward byte for byte', () {
-    final binder = _migrated(_boxData());
-    final raw = binder.fields[stewardMemberKey]!.text;
-    final renamed = Binder.parse(binder.write()).withTitle('Renamed');
-    expect(renamed.fields[stewardMemberKey]!.text, raw);
-    expect(Binder.parse(renamed.write()).fields[stewardMemberKey]!.text, raw);
-  });
+  test(
+    'an older binder codec changing the title keeps steward byte for byte',
+    () {
+      final binder = _migrated(_boxData());
+      final raw = binder.fields[stewardMemberKey]!.text;
+      final renamed = Binder.parse(binder.write()).withTitle('Renamed');
+      expect(renamed.fields[stewardMemberKey]!.text, raw);
+      expect(Binder.parse(renamed.write()).fields[stewardMemberKey]!.text, raw);
+    },
+  );
 
   test('default level: written into boxes with no level for the code, never over a stored one or an owner', () {
-    expect(BoxSettings.read(boxSettingsWithDefaultLevel(null, [_k1], StewardLevel.write))!.stewardLevel(_k1), StewardLevel.write);
+    expect(
+      BoxSettings.read(
+        boxSettingsWithDefaultLevel(null, [_k1], StewardLevel.write),
+      )!.stewardLevel(_k1),
+      StewardLevel.write,
+    );
     final explicitRead = {
       'v': 1,
       'steward': {
         'access': {_k1: 'read'},
       },
     };
-    expect(boxSettingsWithDefaultLevel(explicitRead, [_k1], StewardLevel.write), isNull);
+    expect(
+      boxSettingsWithDefaultLevel(explicitRead, [_k1], StewardLevel.write),
+      isNull,
+    );
     final owned = {
       'v': 1,
       'owner': {'kind': 'steward', 'code': _k1},
     };
-    expect(boxSettingsWithDefaultLevel(owned, [_k1], StewardLevel.write), isNull);
-    expect(boxSettingsWithDefaultLevel({'v': 99}, [_k1], StewardLevel.write), isNull);
+    expect(
+      boxSettingsWithDefaultLevel(owned, [_k1], StewardLevel.write),
+      isNull,
+    );
+    expect(
+      boxSettingsWithDefaultLevel({'v': 99}, [_k1], StewardLevel.write),
+      isNull,
+    );
   });
 
   group('the inbox', () {
-    Map<String, Object?> entry(String id, String text) => StewardEntry.bySteward(
-      id: id,
-      code: _k1,
-      label: 'L',
-      text: text,
-      type: 'decision',
-      commitment: 'decided',
-      reason: 'r',
-      source: 's',
-      created: DateTime.utc(2026, 12, 8),
-    );
+    Map<String, Object?> entry(String id, String text) =>
+        StewardEntry.bySteward(
+          id: id,
+          code: _k1,
+          label: 'L',
+          text: text,
+          type: 'decision',
+          commitment: 'decided',
+          reason: 'r',
+          source: 's',
+          created: DateTime.utc(2026, 12, 8),
+        );
 
     test('route, defer and handled merge per key; handled stays dismissed in an older merge', () {
-      final base = StewardInboxData.empty().withEntry(entry('e1', 'a')).withEntry(entry('e2', 'b'));
+      final base = StewardInboxData.empty()
+          .withEntry(entry('e1', 'a'))
+          .withEntry(entry('e2', 'b'));
       final mine = base.withRoute('e1', 'pg').markHandled('e2');
       final theirs = base.withDefer('e1', DateTime.utc(2027));
       final m = mergeStewardInbox(base, mine, theirs);
@@ -302,7 +498,10 @@ void main() {
 
     test('a filed entry keeps no filing; the badge counts open, undeferred entries', () {
       final now = DateTime.utc(2026, 12, 8, 12);
-      var d = StewardInboxData.empty().withEntry(entry('e1', 'a')).withEntry(entry('e2', 'b')).withEntry(entry('e3', 'c'));
+      var d = StewardInboxData.empty()
+          .withEntry(entry('e1', 'a'))
+          .withEntry(entry('e2', 'b'))
+          .withEntry(entry('e3', 'c'));
       d = d.withFiling('e1', 'p', 'b').finishFiled('e1', 'p', 'b');
       expect(d.findEntry('e1')!.filing, isNull);
       expect(d.findEntry('e1')!.status, 'filed');
@@ -316,7 +515,12 @@ void main() {
       expect(e.title, 'Plan');
       final blocks = stewardEntryBlocks(e);
       expect((blocks.first['data']! as Map)[stewardEntryAttribute], 'e1');
-      expect(blocks.skip(1).every((b) => (b['data'] as Map?)?[stewardEntryAttribute] == null), isTrue);
+      expect(
+        blocks
+            .skip(1)
+            .every((b) => (b['data'] as Map?)?[stewardEntryAttribute] == null),
+        isTrue,
+      );
       final doc = {
         'type': 'page',
         'children': [...blocks],
