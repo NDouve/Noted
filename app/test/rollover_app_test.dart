@@ -62,6 +62,7 @@ void main() {
     nb.rolloverHookForTest = null;
     nb.syncHook = null;
     nb.asideDeleteHookForTest = null;
+    nb.asideFinalReadHookForTest = null;
     await nb.flush();
     nb.dispose();
     service.dispose();
@@ -177,17 +178,28 @@ void main() {
     test('the open live page: the clear lands on screen as an outside edit and Undo of an earlier step is refused', () async {
       await nb.open(p2);
       final id = await makeBox(p2, ['one', 'two']);
+      final steps = <String>[];
+      nb.rolloverHookForTest = (step) async {
+        steps.add(step);
+        // The archive holds the copy, and the live file still its entries, when the clear starts.
+        if (step == 'verified') {
+          expect(texts(copies(p1).single), ['one', 'two']);
+          expect(texts(saved(p2).node(id)! as BoxRecord), ['one', 'two']);
+        }
+      };
       final r = await tool('rollover_box', args(p2, id, p1));
       expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
       await nb.flush();
       expect(texts(nb.current!.page.node(id)! as BoxRecord), ['']);
+      expect(steps, ['copied', 'verified']);
       expect(texts(saved(p2).node(id)! as BoxRecord), ['']);
       expectReload(p2);
       expectReload(p1);
       // An earlier step (the create) can't be undone over the cleared box.
       nb.current!.undo();
       final after = nb.current!.page.node(id);
-      expect(after is BoxRecord ? texts(after) : <String>[], isNot(['one', 'two']));
+      expect(after, isA<BoxRecord>(), reason: 'the box is still there');
+      expect(texts(after! as BoxRecord), [''], reason: 'its text is unchanged by the Undo');
       expect(texts(copies(p1).single), ['one', 'two']);
     });
 
@@ -274,11 +286,13 @@ void main() {
       expect(texts(copies(p1).single), ['one', 'two']);
       final all = jsonEncode(nb.current!.page.node(id)!.toRaw().text);
       expect(all, contains('unsaved'), reason: 'the unsaved entry is on the page, as the box or in its conflict');
-      // And a rollover is refused while the box has a conflict (or is empty).
+      // Both versions are kept in the box's conflict, and a rollover is refused.
       final live = nb.current!.page.node(id)! as BoxRecord;
-      if (live.isConflicted) {
-        expect(err(await tool('rollover_box', args(p2, id, p1))), contains('conflict'));
-      }
+      expect(live.isConflicted, isTrue);
+      final versions = [live.toRaw().text, for (final c in live.conflicts) c.node?.text ?? ''];
+      expect(versions.where((v) => v.contains('unsaved')), hasLength(1), reason: 'the typed version');
+      expect(versions.where((v) => !v.contains('unsaved')), hasLength(1), reason: 'the version the rollover made');
+      expect(err(await tool('rollover_box', args(p2, id, p1))), contains('conflict'));
     });
   });
 
@@ -343,6 +357,24 @@ void main() {
       expect(found, isTrue);
     });
   });
+    test('2c-prime: the archive replaced at the drop\'s final read: the set-aside is kept as a conflict copy', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      final archiveBefore = fileOf(p1).readAsStringSync();
+      nb.asideFinalReadHookForTest = (path) async {
+        if (path.contains(p2)) fileOf(p1).writeAsStringSync(archiveBefore);
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
+      nb.asideFinalReadHookForTest = null;
+      await nb.flush();
+      var found = fileOf(p2).readAsStringSync().contains('"three"');
+      for (final s in strays(p2)) {
+        found = found || File(s).readAsStringSync().contains('"three"');
+      }
+      expect(found, isTrue, reason: 'every removed entry is in a file on disk');
+      expect(strays(p2), isNotEmpty, reason: 'the old bytes are kept');
+    });
+
 
   group('crash and resume', () {
     test('a crash after the copy: the rerun resumes it, one copy, the clear completes', () async {

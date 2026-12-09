@@ -1960,8 +1960,11 @@ final class ClosedAccess {
         }
         // A write to a box now over its size limit says so (task 8).
         final written = out == null ? null : _parse(out)?.node(boxId);
+        // Set from every try, so the one that commits decides.
         if (written is BoxRecord && rolloverDue(written)) {
           noteResult['rollover_due'] = true;
+        } else {
+          noteResult.remove('rollover_due');
         }
         return out == null ? _error(AiLinkCode.saveFailed) : labelOn(out, parsed);
       },

@@ -444,6 +444,8 @@ final class NotedToolbox {
             ? stewardLabelsOlderText
             : op == 'create_ai_box'
             ? 'Noted is older than its AI server and can\'t create AI boxes at a steward\'s request. Update Noted.'
+            : op == 'rollover_box'
+            ? 'Noted is older than its AI server and can\'t roll over boxes. Update Noted.'
             : op.endsWith('_flow_box')
             ? 'Noted is older than its AI server and can\'t take flow box writes. Update Noted.'
             : 'Noted is older than its AI server and has no steward tools. Update Noted.',

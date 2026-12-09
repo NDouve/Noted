@@ -37,7 +37,7 @@ const String _pullPrivate = "the in-app pull's private folder (nothing evicts th
 const String _mcp = 'the MCP server: guarded just before (0190)';
 const String _writeOnly = 'a write-only open (append or write mode, no read)';
 const String _notFile = 'not a file';
-const String _failClosed = 'the rollover archive check: it fails closed on any error, so a file that is not downloaded counts as not holding the copy (0249)';
+const String _failClosed = 'outside the lock; any error counts as not holding (design t8 N1)';
 
 typedef _Allowed = ({int count, String reason});
 
