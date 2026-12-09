@@ -471,6 +471,49 @@ void main() {
       ], isNot(contains(id)));
     });
 
+    test('a sealed flow box refuses edit_flow_box ops and a label', () async {
+      installSteward();
+      final made = await steward('create_box', {
+        'page_id': Ids.binderPriv,
+        'type': 'flow',
+        'ops': <Object?>[],
+      });
+      expect(made.isError, isFalse, reason: made.text);
+      final id = json(made)['box']! as String;
+      final ops = [
+        {'op': 'addItem', 'id': 'i1', 'title': 'One'},
+      ];
+      final ok = await steward('edit_box', {
+        'page_id': Ids.binderPriv,
+        'box_id': id,
+        'ops': ops,
+      });
+      expect(
+        ok.isError,
+        isFalse,
+        reason: 'writable before the seal: ${ok.text}',
+      );
+      edit(tripsPath(Ids.binderPriv), id, sealed);
+      final before = File(tripsPath(Ids.binderPriv)).readAsStringSync();
+      final more = [
+        {'op': 'addItem', 'id': 'i2', 'title': 'Two'},
+      ];
+      final out = await steward('edit_box', {
+        'page_id': Ids.binderPriv,
+        'box_id': id,
+        'ops': more,
+      });
+      expect(out.text, sealedBoxText);
+      final labelled = await steward('edit_box', {
+        'page_id': Ids.binderPriv,
+        'box_id': id,
+        'ops': more,
+        'label': 'digest',
+      });
+      expect(labelled.text, sealedBoxText);
+      expect(File(tripsPath(Ids.binderPriv)).readAsStringSync(), before);
+    });
+
     test('a box sealed between the first check and the publish is refused on the bytes read', () async {
       installSteward();
       final id = await ownedNote();

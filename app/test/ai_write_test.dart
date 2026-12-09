@@ -2825,6 +2825,15 @@ void main() {
       final cases = <String, (String, NotedPage Function(NotedPage disk))>{
         'the box type disallowed on the page': ('type not allowed', (d) => d.withMeta(d.meta.withBoxType('test.ai', false))),
         'the box deleted': ('box deleted', (d) => d.removeNode('ba')),
+        // Task 6: a box sealed in the file (a synced sealed version) holds the
+        // AI write at the replay re-check (0235).
+        'the box sealed in the file': (
+          'box sealed',
+          (d) {
+            final b = d.node('ba')! as BoxRecord;
+            return d.replaceNode(b.withSeal(BoxSeal(rev: b.rev, at: 1, by: 'steward')));
+          },
+        ),
         'the box conflicted in the file': (
           'box changed',
           (d) => d.replaceNode(

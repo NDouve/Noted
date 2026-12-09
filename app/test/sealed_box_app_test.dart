@@ -244,6 +244,49 @@ void main() {
       );
     });
 
+    test(
+      'edit_flow_box on a sealed flow box is refused, closed and open',
+      () async {
+        final code = await connected();
+        final made = await tool(code, 'create_flow_box', {
+          'page_id': p2,
+          'ops': <Object?>[],
+        });
+        final id = (made as AiLinkStewardDone).result['box']! as String;
+        final ops = [
+          {'op': 'addItem', 'id': 'i1', 'title': 'One'},
+        ];
+        sealOnDisk(p2, id);
+        final before = fileOf(p2).readAsStringSync();
+        expect(
+          err(
+            await tool(code, 'edit_flow_box', {
+              'page_id': p2,
+              'box_id': id,
+              'ops': ops,
+            }),
+          ),
+          sealedBoxText,
+        );
+        expect(fileOf(p2).readAsStringSync(), before);
+        await nb.open(p2);
+        expect(
+          err(
+            await tool(code, 'edit_flow_box', {
+              'page_id': p2,
+              'box_id': id,
+              'ops': ops,
+            }),
+          ),
+          sealedBoxText,
+        );
+        expect(
+          nb.current!.page.node(id)!.toRaw().text,
+          readPage(before).node(id)!.toRaw().text,
+        );
+      },
+    );
+
     test('request_writer_code for a sealed AI box is refused', () async {
       final code = await connected();
       final made = await tool(code, 'create_ai_box', {'page_id': p2});
