@@ -1335,7 +1335,14 @@ final class ClosedAccess {
     for (final u in library.unusableBinders) {
       if (u.binderId != null) continue;
       final path = NotedLibrary.binderFilePath(u.path);
-      if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) continue;
+      // Only a cloud stub of it there: not downloaded, so it blocks.
+      final stub = '${u.path}${Platform.pathSeparator}.$binderFileName.icloud';
+      if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
+        if (FileSystemEntity.typeSync(stub, followLinks: false) != FileSystemEntityType.notFound) {
+          copies.add(StewardCopy.unusable(path));
+        }
+        continue;
+      }
       final copy = stewardCopyOf(path, await NotedLibrary.readSource(identity, path));
       final id = copy.binder?.id ?? copy.binderId;
       if (id == null || id == binderId) copies.add(StewardCopy.unusable(path, binderId: id));

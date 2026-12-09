@@ -377,4 +377,21 @@ void main() {
     File(away).renameSync(f.path);
     expect(json(info)['problem'], contains("can't be read"), reason: info.text);
   });
+
+  test('review 3-E: a stray page temporary beside a deleted page is no page being replaced', () async {
+    File('$trips/0123456789abcdef.canvas.1796798159844180-7.tmp').writeAsStringSync('{"partial');
+    final files = await NotedLibrary.stewardPageFiles(await LockIdentity.of(data), trips, (_) => true);
+    expect(files.where((f) => !f.readable), isEmpty);
+  });
+
+  test('review 3-G: an unrecorded folder whose binder file is only a cloud stub blocks', () async {
+    final d = boxData();
+    installBox(d);
+    migrate(d);
+    approve();
+    final dir = secondFolder('{}', record: false);
+    File('$dir/$binderFileName').deleteSync();
+    File('$dir/.$binderFileName.icloud').writeAsStringSync('stub');
+    expect((await call('list_binder')).isError, isTrue);
+  });
 }

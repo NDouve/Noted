@@ -665,11 +665,13 @@ final class NotedLibrary {
   /// reads the files.
   static Future<void> Function(String folder)? filesListedHookForTest;
 
-  /// The `*.canvas` names in [listed] that are absent while a replace's
-  /// temporary file or aside (`.tmp`, `.cas-old`, `.cas-verified`) is there.
+  /// The `*.canvas` names in [listed] that are absent while a replace's aside
+  /// (`.cas-old`, `.cas-verified`) is there. A replace moves the page aside
+  /// before it is absent; a lone `.tmp` is a crashed save's, never swept, and
+  /// says nothing about the page.
   static Set<String> pagesBeingReplaced(List<FileSystemEntity> listed) {
     final names = {for (final e in listed) e.path.split(RegExp(r'[\\/]')).last};
-    final leftover = RegExp(r'^(.+\.canvas)\..+\.(tmp|cas-old|cas-verified)$');
+    final leftover = RegExp(r'^(.+\.canvas)\..+\.(cas-old|cas-verified)$');
     return {
       for (final n in names)
         if (leftover.firstMatch(n)?.group(1) case final page?)
