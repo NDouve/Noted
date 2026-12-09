@@ -215,6 +215,30 @@ void main() {
     expect(jsonEncode(blocks('[a](file:///x)')), contains('"a"'));
   });
 
+  test('Noted page and box links are kept, strictly', () {
+    String? href(String md) {
+      final blocks0 = blocks(md);
+      if (blocks0.isEmpty) return null;
+      final delta = (blocks0.single['data']! as Map)['delta']! as List;
+      for (final op in delta) {
+        final a = (op as Map)['attributes'];
+        if (a is Map && a.containsKey('href')) return a['href'] as String;
+      }
+      return null;
+    }
+
+    const id = '0123456789abcdef';
+    expect(href('[a](noted:page/$id)'), 'noted:page/$id');
+    expect(href('[a](noted:box/$id)'), 'noted:box/$id');
+    expect(href('[a](noted:page/ABCDEF0123456789)'), isNull);
+    expect(href('[a](noted:page/${id}0)'), isNull);
+    expect(href('[a](noted:page/$id/../x)'), isNull);
+    expect(href('[a](noted:page/../$id)'), isNull);
+    expect(href('[a](noted:other/$id)'), isNull);
+    expect(href('[a](noted:$id)'), isNull);
+    expect(jsonEncode(blocks('[a](noted:page/x)')), contains('"a"'));
+  });
+
   test('unsafe links are stripped in table cells and nested list items', () {
     final b = blocks(
       '| [c](file:///C:/x) | ok |\n| --- | --- |\n| [d](https://example.com) | z |\n\n'

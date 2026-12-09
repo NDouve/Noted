@@ -35,6 +35,7 @@ import 'noted_theme.dart';
 import 'page_background.dart';
 import 'issue_tap_target.dart';
 import 'page_ai_merge.dart';
+import 'noted_link_host.dart';
 import 'page_find.dart';
 import 'page_issues_dialog.dart';
 import 'toolbar_layout.dart';
@@ -73,6 +74,7 @@ class PageCanvas extends StatefulWidget {
     this.readOnly = false,
     this.toolbar = contextualToolbarLayout,
     this.findRequests,
+    this.revealRequests,
     this.extraCommands,
     this.attachments,
     this.disallowedTypes = const {},
@@ -158,6 +160,11 @@ class PageCanvas extends StatefulWidget {
   /// a search of all pages). A request for another page is left alone; one
   /// for this page is taken (the notifier is set back to null).
   final ValueNotifier<FindRequest?>? findRequests;
+
+  /// Host only. Asks this canvas to select a box and bring it into view (a
+  /// box link was opened). A request for another page is left alone; one for
+  /// this page is taken (the notifier is set back to null).
+  final ValueNotifier<BoxRevealRequest?>? revealRequests;
 
   /// Commands the app adds to this canvas's registry, so they have shortcuts
   /// and can be placed on the toolbar (for example "Search all pages"). Called
@@ -606,6 +613,20 @@ class PageCanvasState extends State<PageCanvas>
     SchedulerBinding.instance.scheduleFrame();
   }
 
+  void _takeRevealRequest() {
+    final r = widget.revealRequests?.value;
+    if (r == null || r.pageId != _c.page.id) return;
+    widget.revealRequests!.value = null;
+    // After the first layout, so the view can be moved.
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _c.page.node(r.boxId) == null) return;
+      _c.select(r.boxId);
+      _revealBox(r.boxId);
+      _focus.requestFocus();
+    });
+    SchedulerBinding.instance.scheduleFrame();
+  }
+
   /// Brings the box [id] into view: scrolls to it, and zooms out only if it
   /// doesn't fit at the current zoom (never in, so never past where the
   /// user already is). Does nothing if it is already fully in view. The zoom
@@ -800,6 +821,8 @@ class PageCanvasState extends State<PageCanvas>
     _dropDisallowedTool();
     widget.findRequests?.addListener(_takeFindRequest);
     _takeFindRequest();
+    widget.revealRequests?.addListener(_takeRevealRequest);
+    _takeRevealRequest();
     _showIssuesOnOpen();
   }
 
@@ -874,6 +897,11 @@ class PageCanvasState extends State<PageCanvas>
       _checkContextTarget();
     }
     if (oldWidget.onCommandsChanged != widget.onCommandsChanged) _announceCommands();
+    if (oldWidget.revealRequests != widget.revealRequests) {
+      oldWidget.revealRequests?.removeListener(_takeRevealRequest);
+      widget.revealRequests?.addListener(_takeRevealRequest);
+      _takeRevealRequest();
+    }
     if (oldWidget.findRequests != widget.findRequests) {
       oldWidget.findRequests?.removeListener(_takeFindRequest);
       widget.findRequests?.addListener(_takeFindRequest);
@@ -909,6 +937,7 @@ class PageCanvasState extends State<PageCanvas>
     _contextDisposed = true;
     _contextSession?.releaseHold();
     widget.findRequests?.removeListener(_takeFindRequest);
+    widget.revealRequests?.removeListener(_takeRevealRequest);
     _find.dispose();
     _findFocus.dispose();
     // The host may read the registry until the next frame; it is told then
