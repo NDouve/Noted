@@ -236,6 +236,16 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
       }
     }
   }
+  if (b != null && changedFromBase(m, b) != changedFromBase(t, b)) {
+    // One side edited the content, the other only changed the layout: the
+    // result has the editor's rev with the other side's layout, which an older
+    // build (taking a record only when rev or content changed) would not see.
+    // A fresh rev, based on the content's, makes it a change (B1).
+    final editor = changedFromBase(m, b) ? m : t;
+    if (r.rawLayout != editor.rawLayout) {
+      r = r.withLayoutChange(r.rawLayout, newRev: newId());
+    }
+  }
   r = r.withFixedHeight(b != null && m.fixedHeight == b.fixedHeight ? t.fixedHeight : m.fixedHeight);
 
   // The conflicts field is core-owned: a three-way choice like the rest.

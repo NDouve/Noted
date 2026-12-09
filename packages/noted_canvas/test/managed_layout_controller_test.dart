@@ -347,6 +347,26 @@ void rGroup() {
       expect(_y(c, 'c'), 432);
     });
 
+    test('a take-in whose header disallows a type does not move that type\'s box', () {
+      final c = _make(_page([_box('a', 'a', h: 80), _box('b', 'b', y: 104, h: 80, typeId: 'test.other')])).c;
+      var theirs = c.page.withMeta(c.page.meta.withBoxType('test.other', false));
+      theirs = theirs.replaceNode(_rec(c, 'a').withBounds(const Bounds(0, 0, 760, 200)));
+      final before = _rec(c, 'b').toRaw();
+      c.applyExternal(theirs);
+      expect(_rec(c, 'b').toRaw(), before, reason: 'held by the page\'s own header, though the notebook has not told the controller');
+    });
+
+    test('re-allowing a type reflows its box at once', () {
+      final c = _make(_page([_box('a', 'a', h: 200), _box('b', 'b', y: 104, h: 80, typeId: 'test.other')])).c;
+      c.fileDisallowedTypes = {'test.other'};
+      c.applyExternal(c.page.replaceNode(_rec(c, 'b').withBounds(const Bounds(0, 104, 760, 80))));
+      expect(_y(c, 'b'), 104, reason: 'held where the file has it');
+      expect(_y(c, 'a'), 208, reason: 'a flows around the held b');
+      c.fileDisallowedTypes = const {};
+      expect(_y(c, 'a'), 0);
+      expect(_y(c, 'b'), 224);
+    });
+
     test('a layout step on a box whose type is now disallowed cannot be undone', () {
       final r = _make(_page([_box('a', 'a'), _box('b', 'b', y: 104)]));
       final c = r.c;

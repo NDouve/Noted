@@ -5209,7 +5209,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Makes the open page read-only if its location can't be written, and
   // writable again when it can.
   void _syncReadOnly() {
-    _syncDisallowed();
     final c = _current;
     if (_diskBlockId != null && c?.page.id != _diskBlockId) {
       _diskBlockId = null; // another page is open now; the block was this page's
@@ -5243,6 +5242,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (why == null && _leaving > 0) why = 'Noted is saving this page before leaving it.';
       c.readOnly = why != null || _leaving > 0;
     }
+    // After the read-only state, so the set's reflow never runs on a page that
+    // is about to be read-only.
+    _syncDisallowed();
     if (why != _readOnlyReason) {
       _readOnlyReason = why;
       if (!_disposed) notifyListeners();

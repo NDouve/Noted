@@ -143,6 +143,12 @@ void main() {
         expect(m.conflicts, isEmpty);
         expect(m.data, edited.data, reason: 'the edit is kept');
         expect(m.layout!.pinned, isTrue, reason: 'and so is the pin');
+        expect(m.rev, isNot(anyOf(pinned.rev, edited.rev)), reason: 'a fresh rev carries the pin');
+        expect(m.baseRev, edited.rev);
+        // An older build takes a record only when the rev or the content changed.
+        for (final side in [pinned, edited]) {
+          expect(m.rev != side.rev || !sameBoxContent(m, side), isTrue, reason: 'it sees a change from either side');
+        }
       }
     });
   });
