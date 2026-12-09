@@ -99,6 +99,7 @@ The top-level `noted` object. Required to be readable: `format` (integer) and
 | `title` | string | Page title; `""` if absent. |
 | `order` | integer | Position among siblings, ascending; `0` if absent. |
 | `background` | string | `"dots"`, `"graph"` or `"ruled"`. Absent means plain. A missing value, a non-string or an unknown name reads as plain; the stored value is kept as written until the user picks a background. Choosing plain removes the key. |
+| `layout` | string | `"managed"` turns on the managed layout (section 4.1.2). Absent or any other value is freeform; other values are kept as written. Every build that knows it honours it, the phone included. |
 | `attachments` | string | `"folder"` or `"embedded"`: where this page stores images and files (section 5). Absent or unknown means follow the parent page, then the binder, then `"folder"`. |
 | `boxTypes` | object | `{"<type id>": true\|false}`. `false` means the box type is not allowed on this page: its boxes are shown from their snapshot, read-only, and nothing is deleted. Absent types inherit; non-boolean values read as absent and are kept as written. |
 | `ai` | string | Per-page AI access setting (`"open"`, `"privileged"`, `"guarded"`; the older `"page"`, `"off"` and `"box"` are still read). |
@@ -131,6 +132,7 @@ The box's `noted` object:
 | `fixedHeight` | `true` | The user set the box height; a box that normally grows with content scrolls instead. Absent means false. |
 | `conflicts` | array | Other versions recorded by a merge (section 7.3). |
 | `landed` | object | Marker left by a merge (section 7.4). |
+| `layout` | object | The managed layout's place for the box (section 4.1.2). Absent means the box is held. |
 
 Writing a box's content sets `v`, `rev`, `data` and the `text` snapshot, sets
 `baseRev` to the previous `rev` (removing it when there was none), and sets
@@ -206,6 +208,36 @@ a box (keep both, a template) loses its codes, owner, levels and `autoCommit`
 and keeps its tombstones. Approval, the activity log, last use and the steward
 levels confirmed on this machine (`stewardApprovals[].levelsConfirmed`:
 `{page, box, level}`) stay local to each machine in `ai-access.json`.
+
+### 4.1.2 Managed layout
+
+A page with `"layout": "managed"` in its header (section 3) lays out the boxes
+that have a `noted.layout`, on a grid with its origin at (0, 0): 12 columns of
+74 px with 24 px gutters (column `c` starts at `x = 98c`; `span` columns are
+`74*span + 24*(span-1)` wide), a 24 px vertical gap and `y` on an 8 px unit.
+The areas are FULL (column 0, span 12, 1,152 px), MAIN (0, 8, 760 px) and SIDE
+(8, 4, 368 px). Positions are stored: `x`, `y`, `width` and `height` are always
+the box's real place, so the phone, older builds and other JSON Canvas apps
+read them as they are.
+
+```json
+"layout":{"col":0,"span":8,"order":"h3k9xq2z","pinned":true}
+```
+
+| Key | Meaning |
+|---|---|
+| `col`, `span` | Integers: `col` 0 to 11, `span` 1 to 12, `col + span` at most 12. `x` and `width` follow them. |
+| `order` | The box's place in the flow: one or more of `0-9a-z`, compared by UTF-16 code unit, a prefix first, ties by the box id. A new key is a fractional midpoint between its neighbours plus a random four-character suffix. |
+| `pinned` | `true` holds the box where it is while keeping `col`, `span` and `order` for Unpin. |
+
+Unknown keys inside `layout` are kept.
+
+- **Present** (and well-formed): the layout placed the box and owns its position. The reflow gives it `x` and `width` from its columns and `y` from the flow: boxes are taken in `(order, id)` and each gets the smallest `y` on the grid at least 24 px below every such box already placed in a column it shares, keeping a 24 px gap from every other node. Row heights are the stored `height`s.
+- **Absent or malformed** (not an object, `col` or `span` out of range, `col + span` over 12, or `order` not a valid key): the box is held. The layout never moves it, and the value is kept as written. Held boxes, pinned boxes and nodes Noted doesn't own are obstacles to the flow.
+- **Mismatch:** a layout box whose `x` or `width` differs from its columns by more than 1 px was moved by something that doesn't know the layout (an older build or another app). The next reflow drops the whole `layout` object, unknown keys included, so the box becomes held instead of being snapped back.
+- A drag or resize of a box that has a `layout` removes it, on any page.
+- Every change to `layout` that a build makes (pin, unpin, a hold by drag or resize, an area change, Return to layout, the steward's move, removing a mismatched layout) also writes a new `rev` with the old one as `baseRev`, so a build that doesn't know the layout takes the whole record. The reflow's own `y` moves write no `rev`.
+- Which boxes the reflow moves depends on the file's bytes only, not on the build, the box's module or the page's `boxTypes`: a box of a disallowed type or with its module off gets only its `y` changed.
 
 ### 4.2 The snapshot
 
@@ -411,6 +443,15 @@ sides:
 A box only one side has is kept (without a base there is no telling it was
 deleted). The page header and other top-level fields are the original's.
 
+A box's `layout` is chosen apart from its content, with `x`, `y` and `width`
+following the winner: a side without a `layout` (a hold) wins, else a side with
+`pinned`, else the original. With a base (the open page's merge and the
+recovery replay), `layout` is one value that moves with `x` and `width`: the
+side that changed it brings them; if both did, the same order of winners
+applies (original means mine); where `layout` is the same on both sides,
+`x`/`width`, `y` and `height` merge separately, three-way. A box deleted on one
+side and moved only in `y` (by a reflow) on the other stays deleted.
+
 When the same node id differs and one side is a foreign node:
 
 - the original is a box and the copy's node is foreign: the copy's node is
@@ -482,7 +523,8 @@ if either side has it.
   an error and deletes nothing.
 - **Foreign nodes** are kept and written back exactly (4.4).
 - **Missing optional header values** read as their defaults: no parent, empty
-  title, order `0`, plain background, attachments follow the parent. Unknown
+  title, order `0`, plain background, freeform layout, attachments follow the
+  parent. Unknown
   values of `background`, `attachments`, `boxTypes` entries and `ai` are read
   as the default (or, for `ai`, as the strictest value) and are kept as
   written until the user changes them.
