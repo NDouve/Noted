@@ -60,6 +60,9 @@ Iterable<_Drawing> _drawings(DrawingModule module, CanvasController c) sync* {
     final n = nodes[i];
     if (n is! BoxRecord || n.typeId != DrawingCodec.id) continue;
     if (c.disallowedTypes.contains(n.typeId)) continue; // never decoded (0111)
+    // A sealed box takes no strokes and loses none (task 6): a stroke over
+    // it makes a new box.
+    if (n.isSealed) continue;
     final r = c.modules.codecs.resolve(n);
     if (r is! LiveBox) continue;
     final data = r.data! as DrawingData;

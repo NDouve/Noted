@@ -4,7 +4,10 @@
 
 // Task 6 (sealed boxes): every caller of a writer the seal guards, with why
 // it can't change a sealed box. A new caller, or one that went away, fails
-// this test until it is listed here with its guard.
+// this test until it is listed here with its guard. Being listed isn't
+// enough: a caller of a CanvasController writer must also handle its refusal
+// (null or 0 on a sealed box), never take it as done, and a caller of a
+// throwing writer must check or catch SealedBoxError.
 
 import 'dart:io';
 
@@ -19,6 +22,9 @@ final Map<String, RegExp> _writers = {
   'editBox': RegExp(r'\.editBox\('),
   'replaceBoxData': RegExp(r'\.replaceBoxData\('),
   'commitBoxSettings': RegExp(r'\.commitBoxSettings\('),
+  'withLabel': RegExp(r'\.withLabel\('),
+  'withRawLabel': RegExp(r'\.withRawLabel\('),
+  'spliceBoxLabel': RegExp(r'(^|[^A-Za-z_.])spliceBoxLabel\('),
 };
 
 /// Every caller, by file (from the repository root) and writer: how many
@@ -41,6 +47,14 @@ const Map<String, (int, String)> _callers = {
     1,
     'spliceBoxContent: a sealed record throws SealedBoxError before it',
   ),
+  'packages/noted_core/lib/src/format/page_splice.dart|spliceBoxLabel': (
+    1,
+    'the declaration',
+  ),
+  'packages/noted_core/lib/src/format/page_splice.dart|withLabel': (
+    1,
+    'spliceBoxLabel: withLabel throws SealedBoxError for a different label on a sealed record',
+  ),
   'packages/noted_canvas/lib/src/box_module.dart|commit': (
     1,
     'BoxContext.commit: the binding is read-only on a sealed box, and CanvasController.commit refuses it',
@@ -53,6 +67,18 @@ const Map<String, (int, String)> _callers = {
   'packages/noted_core/lib/src/edit/page_history.dart|commitBox': (
     2,
     'a content step on a now sealed box is dropped; the settings graft skips a sealed record',
+  ),
+  'packages/noted_core/lib/src/edit/page_history.dart|withRawLabel': (
+    1,
+    'a label step on a now sealed box is dropped before it',
+  ),
+  'packages/noted_core/lib/src/merge/page_merge.dart|withRawLabel': (
+    1,
+    '_mergeBox: only when the result isn\'t sealed',
+  ),
+  'packages/noted_core/lib/src/merge/conflict_copy.dart|withRawLabel': (
+    2,
+    'recordLostEdits and settledInFile: only when the result isn\'t sealed',
   ),
   'packages/noted_core/lib/src/merge/page_issues.dart|commitBox': (
     3,
@@ -70,6 +96,10 @@ const Map<String, (int, String)> _callers = {
   'packages/noted_canvas/lib/src/canvas_controller.dart|commitBox': (
     4,
     'commit, editBox, replaceBoxData and commitBoxSettings return before it for a sealed record',
+  ),
+  'packages/noted_canvas/lib/src/canvas_controller.dart|withLabel': (
+    1,
+    'setLabel: canSetLabel is false for a sealed record; callers handle the false',
   ),
   'packages/noted_canvas/lib/src/page_canvas.dart|commitBox': (
     2,
@@ -102,7 +132,7 @@ const Map<String, (int, String)> _callers = {
   ),
   'packages/boxes/flow/lib/src/flow_view.dart|editBox': (
     2,
-    'CanvasController.editBox refuses a sealed record (returns null)',
+    'editBox refuses a sealed record (null): commitFlowOps answers it as a FlowOpError; the draft saved at deactivate has no view left to tell, and a sealed box opens no draft (read-only binding)',
   ),
   'packages/boxes/note/lib/src/note_module.dart|commit': (
     1,
@@ -122,12 +152,20 @@ const Map<String, (int, String)> _callers = {
   ),
   'packages/boxes/drawing/lib/src/drawing_tools.dart|editBox': (
     2,
-    'CanvasController.editBox refuses a sealed record (returns null)',
+    '_drawings skips sealed boxes, so a stroke over one makes a new box and the eraser records nothing; editBox refuses one too',
   ),
   // --- noted_mcp -----------------------------------------------------------
   'packages/noted_mcp/lib/src/closed_access.dart|spliceBoxContent': (
     4,
     'sealRefusal on the bytes first (_spliced, boxRefusal, _stewardLastCheck); each call catches SealedBoxError explicitly',
+  ),
+  'packages/noted_mcp/lib/src/closed_access.dart|withLabel': (
+    1,
+    'labelled(): only on a record the steward creates, never sealed',
+  ),
+  'packages/noted_mcp/lib/src/closed_access.dart|spliceBoxLabel': (
+    1,
+    'sealRefusal on the bytes first (boxRefusal, _stewardLastCheck); catches SealedBoxError explicitly',
   ),
   // --- the app -------------------------------------------------------------
   'app/lib/src/notebook.dart|commitBox': (
@@ -137,6 +175,10 @@ const Map<String, (int, String)> _callers = {
   'app/lib/src/notebook.dart|replaceBoxData': (
     6,
     'open-page steward, inbox and AI writes: the same checks first; replaceBoxData returns 0 for a sealed record',
+  ),
+  'app/lib/src/notebook.dart|withLabel': (
+    2,
+    'set_box_label: labelRefusal answers sealRefusal first, open and closed; setLabel\'s false is notWritable',
   ),
   'app/lib/src/notebook.dart|commitBoxSettings': (
     2,
