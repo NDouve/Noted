@@ -12,7 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
-import 'package:noted/src/sidebar_row.dart';
+import 'package:noted/src/sidebar_tree_rows.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/real_io.dart';
@@ -88,7 +88,7 @@ void main() {
           : 'with no read-only roots the same page row has its menu',
       (tester) async {
         await start(tester, pullOnly: pullOnly);
-        final sidebarRow = tester.widget<SidebarRow>(find.descendant(of: row(inBinder), matching: find.byType(SidebarRow)));
+        final sidebarRow = tester.widget<SidebarPageRow>(find.descendant(of: row(inBinder), matching: find.byType(SidebarPageRow)));
         expect(sidebarRow.disabled, isFalse, reason: 'not greyed either way');
         final menu = find.descendant(of: row(inBinder), matching: find.byTooltip('Page options'));
         expect(menu, pullOnly ? findsNothing : findsOneWidget);

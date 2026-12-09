@@ -39,7 +39,8 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
     this.detailsHeaderHeight = DesignMetrics.detailsHeaderHeight,
     this.detailsBreakpoint = DesignMetrics.detailsBreakpoint,
     this.contextRingRadius = DesignMetrics.contextRingRadius,
-    this.compactTreeWidth = DesignMetrics.compactTreeWidth,
+    this.sidebarWidthMin = DesignMetrics.sidebarWidthMin,
+    this.sidebarWidthMax = DesignMetrics.sidebarWidthMax,
     this.statusHeight = DesignMetrics.statusHeight,
     this.narrowLayoutBelow = defaultNarrowLayoutWidth,
     this.shadowSelected = DesignShadows.shadowSelectedLight,
@@ -97,7 +98,8 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
   final double detailsHeaderHeight;
   final double detailsBreakpoint;
   final double contextRingRadius;
-  final double compactTreeWidth;
+  final double sidebarWidthMin;
+  final double sidebarWidthMax;
   final double statusHeight;
 
   /// Windows narrower than this (logical px) use the small-screen layout (the
@@ -158,7 +160,8 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
     double? detailsHeaderHeight,
     double? detailsBreakpoint,
     double? contextRingRadius,
-    double? compactTreeWidth,
+    double? sidebarWidthMin,
+    double? sidebarWidthMax,
     double? statusHeight,
     double? narrowLayoutBelow,
     List<BoxShadow>? shadowSelected,
@@ -190,7 +193,8 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
     detailsHeaderHeight: detailsHeaderHeight ?? this.detailsHeaderHeight,
     detailsBreakpoint: detailsBreakpoint ?? this.detailsBreakpoint,
     contextRingRadius: contextRingRadius ?? this.contextRingRadius,
-    compactTreeWidth: compactTreeWidth ?? this.compactTreeWidth,
+    sidebarWidthMin: sidebarWidthMin ?? this.sidebarWidthMin,
+    sidebarWidthMax: sidebarWidthMax ?? this.sidebarWidthMax,
     statusHeight: statusHeight ?? this.statusHeight,
     narrowLayoutBelow: narrowLayoutBelow ?? this.narrowLayoutBelow,
     shadowSelected: shadowSelected ?? this.shadowSelected,
@@ -227,7 +231,8 @@ class NotedMetrics extends ThemeExtension<NotedMetrics> {
       detailsHeaderHeight: l(detailsHeaderHeight, other.detailsHeaderHeight),
       detailsBreakpoint: l(detailsBreakpoint, other.detailsBreakpoint),
       contextRingRadius: l(contextRingRadius, other.contextRingRadius),
-      compactTreeWidth: l(compactTreeWidth, other.compactTreeWidth),
+      sidebarWidthMin: l(sidebarWidthMin, other.sidebarWidthMin),
+      sidebarWidthMax: l(sidebarWidthMax, other.sidebarWidthMax),
       statusHeight: l(statusHeight, other.statusHeight),
       narrowLayoutBelow: t < 0.5 ? narrowLayoutBelow : other.narrowLayoutBelow,
       shadowSelected: BoxShadow.lerpList(

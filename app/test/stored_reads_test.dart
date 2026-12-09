@@ -151,7 +151,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_core/lib/src/storage/file_stamp.dart::rawFileInfo::open': (count: 1, reason: _notFile),
   'app/lib/src/home.dart::_HomeState._openResult::open': (count: 1, reason: _notFile),
   'app/lib/src/home.dart::_HomeState._showKeptPage::open': (count: 1, reason: _notFile),
-  'app/lib/src/page_tree_view.dart::PageTreeViewState._row::open': (count: 1, reason: _notFile),
+  'app/lib/src/page_tree_view.dart::PageTreeViewState._openPage::open': (count: 1, reason: _notFile),
   'app/lib/src/open_files.dart::openExistingFile::open': (count: 1, reason: _notFile),
   'app/lib/src/import/folder_store.dart::_Forward.open::open': (count: 1, reason: _notFile),
   'app/lib/src/import/import_images.dart::renderPdfPages::open': (count: 1, reason: _notFile),

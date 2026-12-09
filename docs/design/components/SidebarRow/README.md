@@ -1,10 +1,13 @@
 # SidebarRow
 
-One row of the page tree, plus the group header above a binder or the loose pages.
+The page tree: group labels, binder headers, and page and divider rows. Spec: the sidebar redesign (2026-12-08). Width: `sidebar-width` 264, resizable from `sidebar-width-min` 240 to `sidebar-width-max` 320 at every desktop width; a stored width outside the range is clamped.
 
-- Group header: `label` style in `text-muted`, uppercase, with an 8px `radius-sm` chip in the binder's colour (`binder-*`; loose pages use `text-muted`).
-- Row: height `row` (32px; 40px on touch), `radius-md`, padding `space-2`, indent 20px per level, `body` in `text`. Hover fills `surface-hover`.
-- Divider (a page with subpages): a chevron (▾ or ▸) in `text-muted` before the title. It's still a page; only the chevron differs.
-- Active page: `accent-soft` fill, `body-strong` in `accent`.
-- Conflict: an 8px `conflict` dot at the right edge, labelled "Has a conflict" for screen readers.
-- Unavailable ("On another device", damaged binder file): title in `text-disabled`, with a `small` status line, and opens read-only.
+- **Group labels** (Pages, Binders): 11/16 bold, uppercase, +0.7 tracking, from x16. Pages is 24 high and keeps its action strip; Binders is 22 high. A 1 px rule (inset 8, 8 before, 7 after) separates them.
+- **Binder header**: a 30 px band (radius 4, inset 8) tinted from the stored binder colour, joined to a 2 px spine at x8 that runs to the bottom of the binder's last visible row. Chevron (14 px, 24 px target), binder icon in the accent, title 13/18 bold in the stored case, a slot for the steward's inbox badge, and the menu, shown at rest.
+- **Page and divider rows**: 26 px (a minimum, growing with the text scale), 13/18 regular in the stored case, no idle fill and no page glyph. Top-level titles start at x44; each level adds 16. A divider has a disclosure in its own slot and a 1 px guide under it down to its last child. Visual depth is capped at `max(0, floor((width - 192) / 16))` (3, 4, 8 at 240, 264, 320): rows below it keep their true depth in the tooltip path and the announced level, and draw no extra guide.
+- **Menu slot**: 24 px on every row, reserved when hidden. Binder menus show at rest; page menus on hover, keyboard focus or selection. Right-click and Shift+F10 open it regardless.
+- **States**: selected = current-page fill, ink at weight 600 and a 2 px accent mark; hover = neutral fill (binder: hover band), never over the current-page fill; keyboard focus = 2 px inset ring (the mark steps in 3 px when also selected); a collapsed ancestor of the open page shows a 2 x 12 px accent mark before its menu slot.
+- **Colours** (not `NotedColors` tokens; `sidebar_palette.dart`): surface, ink, muted, separator, guide, hover and focus-ring values per theme, and per-binder roles `mix(S, B, 8|12|18)` (light) or `mix(S, B, 12|18|26)` (dark) for band, hover band and current fill; the accent is `mix(T, B, 68|80)`, lowered a point at a time until it has 3:1 on the surface, hover band and current fill. A standalone page uses the `accent` token as B.
+- **Keyboard**: the tree is one tab stop. Up and Down walk the visible rows, Home and End go to the first and last, Right opens a binder or divider or enters its first child, Left closes it or goes to the parent, Enter opens a page or toggles a binder. Moving never changes the open page. A focused row that gets hidden hands the focus to its collapsed ancestor.
+- Conflict: an 8 px `conflict` dot before the menu slot, labelled "Has a conflict".
+- Unavailable ("On another device", damaged binder file) and "Can't open" rows keep the earlier look: group header with a `label` title and a `small` status line, `text-disabled`, opening read-only.

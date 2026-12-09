@@ -37,7 +37,7 @@ Inter is bundled under the SIL Open Font License 1.1, with its licence file (`ap
 
 ## Spacing, radius, size
 
-A 4px base: `space-1` 4, `space-2` 8, `space-3` 12, `space-4` 16, `space-6` 24, `space-8` 32. Radii: `radius-sm` 4 (cells, chips), `radius-md` 6 (buttons, rows, menu items), `radius-lg` 8 (boxes, menus, dialogs), `radius-full` (badges, swatches). Sizes: `toolbar-height` 52, `control` 36, `touch-target` 44, `row` 32, `icon` 18, `handle` 8, `sidebar-width` 264, `paper-pitch` 20, `title-bar-height` 40, `menu-bar-height` 36, `details-width` 288, `details-header-height` 48, `details-breakpoint` 1120, `context-ring-radius` 118, `compact-tree-width` 220, `status-height` 34.
+A 4px base: `space-1` 4, `space-2` 8, `space-3` 12, `space-4` 16, `space-6` 24, `space-8` 32. Radii: `radius-sm` 4 (cells, chips), `radius-md` 6 (buttons, rows, menu items), `radius-lg` 8 (boxes, menus, dialogs), `radius-full` (badges, swatches). Sizes: `toolbar-height` 52, `control` 36, `touch-target` 44, `row` 32, `icon` 18, `handle` 8, `sidebar-width` 264 (resizable `sidebar-width-min` 240 to `sidebar-width-max` 320), `paper-pitch` 20, `title-bar-height` 40, `menu-bar-height` 36, `details-width` 288, `details-header-height` 48, `details-breakpoint` 1120, `context-ring-radius` 118, `status-height` 34.
 
 ## Iconography
 

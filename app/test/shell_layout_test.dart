@@ -369,11 +369,10 @@ void main() {
     );
   });
 
-  // The layout by window width on desktop (0178): the tree is 264 wide from
-  // 1120, 220 from 720 to 1119, and a drawer below 720.
+  // The layout by window width on desktop (0178, amended by the sidebar redesign): the tree is 264 wide at every desktop width, and a drawer below 720.
   group('desktop layout by width', () {
     final tree = find.byType(PageTreeView);
-    for (final (width, treeWidth, docked) in [(1440.0, 264.0, true), (1120.0, 264.0, true), (1119.0, 220.0, false), (1000.0, 220.0, false), (900.0, 220.0, false), (720.0, 220.0, false)]) {
+    for (final (width, treeWidth, docked) in [(1440.0, 264.0, true), (1120.0, 264.0, true), (1119.0, 264.0, false), (1000.0, 264.0, false), (900.0, 264.0, false), (720.0, 264.0, false)]) {
       testWidgets('at ${width.toInt()} the tree is $treeWidth wide inline and the desktop header and strip show', (t) async {
         final w = await ShellWorld.open(t, size: Size(width, 900));
         expect(find.byKey(const ValueKey('sidebar-menu')), findsNothing);
@@ -408,7 +407,7 @@ void main() {
     testWidgets('a window resized across 720 and 1120 changes layout with the same page open', (t) async {
       final w = await ShellWorld.open(t, size: const Size(1440, 900));
       final id = w.nb.currentId;
-      for (final (width, treeWidth) in [(900.0, 220.0), (1440.0, 264.0), (700.0, null)]) {
+      for (final (width, treeWidth) in [(900.0, 264.0), (1440.0, 264.0), (700.0, null)]) {
         t.view.physicalSize = Size(width, 900);
         await w.settle(t);
         if (treeWidth == null) {

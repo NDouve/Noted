@@ -288,8 +288,12 @@ abstract final class DesignMetrics {
   static const double handle = 8;
   /// Default spacing of dot, graph and ruled page backgrounds at 100% zoom.
   static const double paperPitch = 20;
-  /// Default sidebar width (resizable 220–360px).
+  /// Default sidebar width, at every desktop width.
   static const double sidebarWidth = 264;
+  /// Narrowest sidebar; a stored width below it is clamped to it.
+  static const double sidebarWidthMin = 240;
+  /// Widest sidebar; a stored width above it is clamped to it.
+  static const double sidebarWidthMax = 320;
   /// Custom title bar (Windows).
   static const double titleBarHeight = 40;
   /// Menu bar, including its bottom rule.
@@ -302,8 +306,6 @@ abstract final class DesignMetrics {
   static const double detailsBreakpoint = 1120;
   /// Radius to the slot centres of the radial context menu.
   static const double contextRingRadius = 118;
-  /// Page tree width from 720px to the dock breakpoint.
-  static const double compactTreeWidth = 220;
   /// Status strip under the canvas.
   static const double statusHeight = 34;
 }

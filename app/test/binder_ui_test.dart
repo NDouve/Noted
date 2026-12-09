@@ -9,8 +9,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/binder_cover.dart';
+import 'package:noted/src/binder_colors.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/page_tree_view.dart';
+import 'package:noted/src/sidebar_palette.dart';
+import 'package:noted/src/sidebar_tree_rows.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/real_io.dart';
 import 'support/settle_saves.dart';
@@ -99,16 +103,27 @@ void main() {
   testWidgets('the sidebar shows a section per binder, tinted with its color', (tester) async {
     await start(tester);
     expect(find.text('PAGES'), findsOneWidget);
-    expect(find.text('WORK'), findsOneWidget);
+    expect(find.text('Work'), findsOneWidget);
     expect(row(inBinder), findsOneWidget);
     final color = parseBinderColor(binder.binder!.color);
-    final stripe = tester.widget<Container>(find.byKey(ValueKey('binder-stripe-${binder.path}')));
-    expect((stripe.decoration! as BoxDecoration).color, color);
-    final rowStripe = tester.widget<DecoratedBox>(find.byKey(ValueKey('page-stripe-$inBinder')));
-    final border = (rowStripe.decoration as BoxDecoration).border! as Border;
-    expect(border.left.color, color);
-    // Standalone rows are not tinted.
-    expect(find.byKey(ValueKey('page-stripe-$a')), findsNothing);
+    final theme = Theme.of(tester.element(find.byType(PageTreeView)));
+    final roles = SidebarRoles.compute(SidebarPalette.of(theme.brightness), binderSidebarBase(color, theme.brightness));
+    final icon = tester.widget<Icon>(find.byKey(ValueKey('binder-stripe-${binder.path}')));
+    expect(icon.color, roles.accent);
+    // The binder's band is its tinted color, and its pages have the spine.
+    final band = tester.widget<CustomPaint>(
+      find.descendant(of: header(binder.path), matching: find.byType(CustomPaint)).first,
+    );
+    expect((band.foregroundPainter! as SidebarBranchPainter).spine, roles.spine);
+    final rowPaint = tester.widget<CustomPaint>(
+      find.descendant(of: row(inBinder), matching: find.byType(CustomPaint)).first,
+    );
+    expect((rowPaint.painter! as SidebarBranchPainter).spine, roles.spine);
+    // Standalone rows have no spine.
+    final plain = tester.widget<CustomPaint>(
+      find.descendant(of: row(a), matching: find.byType(CustomPaint)).first,
+    );
+    expect((plain.painter! as SidebarBranchPainter).spine, isNull);
 
     // The chevron collapses the section.
     await tester.tap(find.descendant(of: header(binder.path), matching: find.byIcon(Icons.expand_more_rounded)));
@@ -142,7 +157,7 @@ void main() {
 
   testWidgets('clicking a binder header shows its cover; edits are saved', (tester) async {
     await start(tester);
-    await tester.tap(find.text('WORK'));
+    await tester.tap(find.text('Work'));
     await tester.pump();
     expect(find.text('Binder cover'), findsOneWidget);
     expect(find.byKey(const ValueKey('cover-path')), findsOneWidget);
@@ -251,7 +266,7 @@ void main() {
     await tester.runAsync(() => tester.tap(find.text('Remove')));
     await settle(tester);
     expect(nb.binders, isEmpty);
-    expect(find.text('WORK'), findsNothing);
+    expect(find.text('Work'), findsNothing);
     expect(File('${folder.path}/$inBinder.canvas').existsSync(), isTrue);
     await finish(tester);
   });
