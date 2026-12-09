@@ -11,6 +11,7 @@ import '../format/flow/flow_data.dart';
 import '../format/flow/flow_ops.dart';
 import '../format/flow/flow_steward.dart';
 import '../format/note_markdown_import.dart';
+import '../model/box_seal.dart' show BoxLabel;
 
 /// How a steward writes a note box.
 enum StewardWriteMode {
@@ -296,6 +297,33 @@ String? stewardMoveRefusal(Object? settings, String code, {required StewardLevel
   }
   final levels = stewardLevelsFor(settings, code, confirmedHere, typeId: typeId);
   return stewardLevelRefusal(StewardLevel.organize, levels.stored, levels.confirmed, 'Moving this box');
+}
+
+/// Why the steward of [code] may not label the box whose settings are
+/// [settings] (it needs Organize, as a move does), or null. Pass the settings
+/// through [grantingSettings]: a sealed box's levels grant nothing (and a
+/// sealed box refuses a label anyway, [sealRefusal]).
+String? stewardLabelRefusal(Object? settings, String code, {required StewardLevel confirmedHere, String? typeId}) {
+  if (settings != null && !isKnownBoxSettings(settings)) {
+    return 'This box was set up by a newer version of Noted, so it can only be read.';
+  }
+  final levels = stewardLevelsFor(settings, code, confirmedHere, typeId: typeId);
+  return stewardLevelRefusal(StewardLevel.organize, levels.stored, levels.confirmed, 'Labelling this box');
+}
+
+/// What a steward's `label` argument is refused with.
+const String stewardLabelArgText = 'label must be "digest", "source", "snapshot" or "none".';
+
+/// What the server answers when the running app is older than the `set_box_label`
+/// steward op: the label is never dropped silently.
+const String stewardLabelsOlderText = 'Update Noted to set labels.';
+
+/// The label a steward's `label` argument names (`"none"` is no label), or
+/// `ok: false` for anything else.
+({bool ok, BoxLabel? label}) stewardLabelArg(Object? value) {
+  if (value == 'none') return (ok: true, label: null);
+  final l = value is String ? BoxLabel.parse(value) : null;
+  return l == null ? (ok: false, label: null) : (ok: true, label: l);
 }
 
 /// What a bad box position or size is refused with.

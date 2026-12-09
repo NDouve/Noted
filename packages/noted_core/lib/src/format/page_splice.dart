@@ -156,6 +156,37 @@ String? spliceNodeBounds(String pageText, String boxId, Bounds bounds) {
   return null;
 }
 
+/// Labels the box [boxId] in the page file [pageText] [label] (null: no
+/// label) and returns the new file text, or null if there is no such readable
+/// box or the file can't be read. Only that record's `noted.label` changes;
+/// `rev`, `data` and `text` are unchanged, so a box of any type, unsupported
+/// ones included, keeps its data byte for byte (file-format 4.3). A sealed
+/// box is refused with a [SealedBoxError] when the label would change.
+String? spliceBoxLabel(String pageText, String boxId, BoxLabel? label) {
+  final o = _open(pageText);
+  final nodes = o?.nodes;
+  if (o == null || nodes == null) return null;
+  try {
+    final array = o.source.substring(nodes.$2, nodes.$3);
+    for (final (start, end) in JsonSpanReader.arrayItemSpans(array)) {
+      final raw = RawJson.trusted(array.substring(start, end));
+      if (!raw.isObject) continue;
+      final fields = RawObject.parse(raw.text);
+      if (fields.string('id') != boxId) continue;
+      final box = BoxRecord.tryRead(fields, raw);
+      if (box == null) return null;
+      final next = box.withLabel(label);
+      if (identical(next, box)) return pageText;
+      final from = o.bom + nodes.$2 + start;
+      final to = o.bom + nodes.$2 + end;
+      return pageText.replaceRange(from, to, next.toRaw().text);
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
+}
+
 /// Changes the page header of the page file [pageText] with [change] and
 /// returns the new file text, or null if the file can't be read or has no
 /// header object. Only the header's text changes (a steward's rename or move,

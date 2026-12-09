@@ -263,10 +263,11 @@ final class ClosedAccess {
 
   // The settings of an AI box as stored, or null for a box the server doesn't
   // read settings from: another type or data version, or an encrypted box
-  // (invariant 3). The gate comes before the decode ([_aiBoxJson]).
+  // (invariant 3). The gate comes before the decode ([_aiBoxJson]). A sealed
+  // box's settings grant nothing ([grantingSettings]).
   Object? _settingsOf(BoxRecord box) {
     final json = _aiBoxJson(box);
-    return json == null ? null : settingsOfData(json);
+    return json == null ? null : grantingSettings(box, settingsOfData(json));
   }
 
   // Where the box settings hold the older build's code [legacy]: looked for on
@@ -624,6 +625,9 @@ final class ClosedAccess {
     // A box saved by another data version is refused before the hold; _spliced
     // checks again on the exact bytes.
     if (box.dataVersion != aiWriteVersion) return done(AiLinkCode.notWritable, page);
+    // A sealed box is refused before the hold; _spliced checks again on the
+    // exact bytes.
+    if (sealRefusal(box) case final why?) return done(AiLinkCode.notWritable, page, why);
     if (!effectiveBoxTypeAllowed(box.typeId, chain.metas, binder: page.location.binder).allowed ||
         others.any((o) => !effectiveBoxTypeAllowed(box.typeId, o.$1.metas, binder: o.$2).allowed)) {
       return done(AiLinkCode.notWritable, page);
@@ -1004,6 +1008,8 @@ final class ClosedAccess {
         otherViews.any((v) => !effectiveBoxTypeAllowed(box.typeId, [page.meta, ...v.$1], binder: v.$2).allowed)) {
       return AiLinkCode.notWritable;
     }
+    // Sealed in the bytes about to be replaced (sealed since the first check).
+    if (sealRefusal(box) case final why?) return _Deny(AiLinkCode.notWritable, why);
     if (box.isConflicted) return AiLinkCode.conflict;
     // A code in the document: its settings as these bytes hold them.
     final denied = docDenied?.call(page);
@@ -1013,16 +1019,21 @@ final class ClosedAccess {
     // Only `document` changes: the box's settings and every other key stay.
     final next = applyAiWrite(json, AiWrite(connectionId: codeId, content: content, mode: mode));
     final device = _computerName();
-    final spliced = spliceBoxContent(
-      text,
-      boxId,
-      data: RawJson.encode(next),
-      dataVersion: aiWriteVersion,
-      snapshotText: noteToMarkdown(next, markAi: true),
-      newRev: _newRev(),
-      device: device,
-      at: device == null ? null : _clock().millisecondsSinceEpoch,
-    );
+    final String? spliced;
+    try {
+      spliced = spliceBoxContent(
+        text,
+        boxId,
+        data: RawJson.encode(next),
+        dataVersion: aiWriteVersion,
+        snapshotText: noteToMarkdown(next, markAi: true),
+        newRev: _newRev(),
+        device: device,
+        at: device == null ? null : _clock().millisecondsSinceEpoch,
+      );
+    } on SealedBoxError catch (e) {
+      return _Deny(AiLinkCode.notWritable, e.message);
+    }
     if (spliced == null) return AiLinkCode.saveFailed;
     return utf8.encode(spliced);
   }
@@ -1112,6 +1123,9 @@ final class ClosedAccess {
   }
 
   static const Set<String> _stewardReads = {'steward_info', 'list_binder', 'read_inbox'};
+
+  // The steward writes a sealed box refuses (sealRefusal).
+  static const Set<String> _stewardSealedOps = {'edit_box', 'edit_flow_box', 'set_box_label'};
 
   /// A steward read that the running app granted (it checked the code and
   /// its approval): built from the saved files, with the code checked here
@@ -1376,9 +1390,18 @@ final class ClosedAccess {
     final again = _stewardPlan(library, checked, op, args, newId: plan.newId);
     if (again is AiLinkError) return again;
     if ((again as _StewardPlan).path != plan.path) return _error(AiLinkCode.busy);
-    if (bytes == null || !plan.checkReach) return null;
+    if (bytes == null) return null;
     final text = _text(bytes);
     final parsed = text == null ? null : _parse(text);
+    // The box as the exact bytes about to be replaced hold it: one sealed
+    // since the first check refuses its text, ops and label.
+    if (_stewardSealedOps.contains(op) && parsed != null && args['box_id'] is String) {
+      final box = parsed.node(args['box_id']! as String);
+      if (box is BoxRecord) {
+        if (sealRefusal(box) case final why?) return AiLinkError(AiLinkCode.notWritable, why);
+      }
+    }
+    if (!plan.checkReach) return null;
     final entry = parsed == null ? null : _inBinder(library, parsed.id, checked.binder);
     if (parsed == null || entry == null) return _error(AiLinkCode.noBox);
     final chain = [parsed.meta, ..._chain(library, entry).metas.skip(1)];
@@ -1452,16 +1475,21 @@ final class ClosedAccess {
           if (now is! StewardInboxData) return now ?? _error(AiLinkCode.notWritable);
           // Only an added entry is held to the cap; a status change never is.
           if (adds && now.openBytes > stewardInboxMaxBytes) return AiLinkError(AiLinkCode.notWritable, stewardInboxFullText);
-          final out = spliceBoxContent(
-            text,
-            box.id,
-            data: RawJson.encode(now.json),
-            dataVersion: stewardInboxVersion,
-            snapshotText: stewardInboxSnapshot(now),
-            newRev: _newRev(),
-            device: device,
-            at: at,
-          );
+          final String? out;
+          try {
+            out = spliceBoxContent(
+              text,
+              box.id,
+              data: RawJson.encode(now.json),
+              dataVersion: stewardInboxVersion,
+              snapshotText: stewardInboxSnapshot(now),
+              newRev: _newRev(),
+              device: device,
+              at: at,
+            );
+          } on SealedBoxError catch (e) {
+            return AiLinkError(AiLinkCode.notWritable, e.message);
+          }
           return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
         },
       );
@@ -1520,6 +1548,7 @@ final class ClosedAccess {
       case 'create_flow_box':
       case 'edit_flow_box':
       case 'create_ai_box':
+      case 'set_box_label':
         final page = reachable(str('page_id'));
         if (page == null) return notReachable;
         return _boxPlan(library, c, op, page, args, newId: newId, device: device, at: at);
@@ -1598,6 +1627,15 @@ final class ClosedAccess {
       final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
       if (bad != null) return AiLinkError(AiLinkCode.badRequest, bad);
     }
+    // A label (task 6): set with a create or an edit in the same write, or
+    // alone (set_box_label). A new box is the steward's at Organize; an
+    // existing one needs Organize in it, checked on the bytes.
+    final labelArg = args['label'] == null ? null : stewardLabelArg(args['label']);
+    if (labelArg != null && !labelArg.ok) return AiLinkError(AiLinkCode.badRequest, stewardLabelArgText);
+    if (op == 'move_box' && labelArg != null) return AiLinkError(AiLinkCode.badRequest, 'move_box takes no label.');
+    if (op == 'set_box_label' && labelArg == null) return AiLinkError(AiLinkCode.badRequest, stewardLabelArgText);
+    // [record] with the label asked for, if any.
+    BoxRecord labelled(BoxRecord record) => labelArg == null ? record : record.withLabel(labelArg.label);
     final chain = _chain(library, page);
     final rawOps = args['ops'];
     final ops = rawOps is List ? List<Object?>.of(rawOps) : null;
@@ -1642,7 +1680,7 @@ final class ClosedAccess {
             device: device,
             at: at,
           );
-          final out = spliceAppendNode(text, record);
+          final out = spliceAppendNode(text, labelled(record));
           return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
         },
       );
@@ -1680,7 +1718,7 @@ final class ClosedAccess {
             device: device,
             at: at,
           );
-          final out = spliceAppendNode(text, record);
+          final out = spliceAppendNode(text, labelled(record));
           return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
         },
       );
@@ -1715,7 +1753,7 @@ final class ClosedAccess {
             device: device,
             at: at,
           );
-          final out = spliceAppendNode(text, record);
+          final out = spliceAppendNode(text, labelled(record));
           return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
         },
       );
@@ -1729,6 +1767,12 @@ final class ClosedAccess {
       if (!effectiveBoxTypeAllowed(box.typeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
         return _error(AiLinkCode.notWritable);
       }
+      // A sealed box's text, ops and label can't change; a move is geometry,
+      // decided by the steward's level in it (none: its levels are inert).
+      if (op != 'move_box') {
+        if (sealRefusal(box) case final why?) return AiLinkError(AiLinkCode.notWritable, why);
+      }
+      if (op == 'set_box_label') return null;
       if (op == 'edit_box' && box.typeId == flowTypeId) return AiLinkError(AiLinkCode.badRequest, stewardFlowNeedsOpsText);
       if (op == 'edit_flow_box' && box.typeId == 'noted.note') return AiLinkError(AiLinkCode.badRequest, stewardOpsOnNoteText);
       if (op == 'edit_box' && box.typeId != 'noted.note') return _error(AiLinkCode.notWritable);
@@ -1738,6 +1782,44 @@ final class ClosedAccess {
 
     final pre = boxRefusal(page.page);
     if (pre != null) return pre;
+    // The label asked for, on [out] (the page text after the edit, if any),
+    // after the Organize check on the box as [parsed] holds it. Header only:
+    // `rev`, `data` and `text` stay.
+    Object labelOn(String out, NotedPage parsed) {
+      if (labelArg == null) return utf8.encode(out);
+      final box = parsed.node(boxId)! as BoxRecord;
+      final json = _boxJson(box, box.typeId, box.dataVersion);
+      final why = stewardLabelRefusal(
+        json == null ? null : grantingSettings(box, settingsOfData(json)),
+        c.code.id,
+        confirmedHere: c.approval.confirmedLevel(page.id, boxId),
+        typeId: box.typeId,
+      );
+      if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
+      if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
+      final String? next;
+      try {
+        next = spliceBoxLabel(out, boxId, labelArg.label);
+      } on SealedBoxError catch (e) {
+        return AiLinkError(AiLinkCode.notWritable, e.message);
+      }
+      return next == null ? _error(AiLinkCode.saveFailed) : utf8.encode(next);
+    }
+
+    if (op == 'set_box_label') {
+      return _StewardPlan(
+        path: page.path!,
+        result: {'page': page.id, 'box': boxId, 'label': labelArg!.label?.name ?? 'none'},
+        build: (bytes) {
+          final text = _text(bytes);
+          final parsed = text == null ? null : _parse(text);
+          if (text == null || parsed == null) return _error(AiLinkCode.noBox);
+          final refused = boxRefusal(parsed);
+          if (refused != null) return refused;
+          return labelOn(text, parsed);
+        },
+      );
+    }
     if (op == 'move_box') {
       final x = dbl('x'), y = dbl('y');
       if (x == null || y == null) return AiLinkError(AiLinkCode.badRequest, 'move_box needs x and y.');
@@ -1754,7 +1836,7 @@ final class ClosedAccess {
           // Moving or resizing a box needs Organize in it.
           final json = _boxJson(moved, moved.typeId, moved.dataVersion);
           final why = stewardMoveRefusal(
-            json == null ? null : settingsOfData(json),
+            json == null ? null : grantingSettings(moved, settingsOfData(json)),
             c.code.id,
             confirmedHere: c.approval.confirmedLevel(page.id, boxId),
             typeId: moved.typeId,
@@ -1796,17 +1878,22 @@ final class ClosedAccess {
           if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
           final next = applyStewardFlowWrite(data, write);
           if (next is! FlowOpsApplied) return AiLinkError(AiLinkCode.badRequest, (next as FlowOpError).message);
-          final out = spliceBoxContent(
-            text,
-            boxId,
-            data: RawJson.encode(next.data.toJson()),
-            dataVersion: flowDataVersion,
-            snapshotText: flowSnapshot(next.data),
-            newRev: _newRev(),
-            device: device,
-            at: at,
-          );
-          return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+          final String? out;
+          try {
+            out = spliceBoxContent(
+              text,
+              boxId,
+              data: RawJson.encode(next.data.toJson()),
+              dataVersion: flowDataVersion,
+              snapshotText: flowSnapshot(next.data),
+              newRev: _newRev(),
+              device: device,
+              at: at,
+            );
+          } on SealedBoxError catch (e) {
+            return AiLinkError(AiLinkCode.notWritable, e.message);
+          }
+          return out == null ? _error(AiLinkCode.saveFailed) : labelOn(out, parsed);
         },
       );
     }
@@ -1829,17 +1916,22 @@ final class ClosedAccess {
         if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
         if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
         final next = applyStewardNoteWrite(json, StewardWrite(content: content, mode: mode, code: c.code.id));
-        final out = spliceBoxContent(
-          text,
-          boxId,
-          data: RawJson.encode(next),
-          dataVersion: 1,
-          snapshotText: noteSnapshotText(next),
-          newRev: _newRev(),
-          device: device,
-          at: at,
-        );
-        return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+        final String? out;
+        try {
+          out = spliceBoxContent(
+            text,
+            boxId,
+            data: RawJson.encode(next),
+            dataVersion: 1,
+            snapshotText: noteSnapshotText(next),
+            newRev: _newRev(),
+            device: device,
+            at: at,
+          );
+        } on SealedBoxError catch (e) {
+          return AiLinkError(AiLinkCode.notWritable, e.message);
+        }
+        return out == null ? _error(AiLinkCode.saveFailed) : labelOn(out, parsed);
       },
     );
   }
@@ -2003,7 +2095,8 @@ final class ClosedAccess {
             }
             if (n is! BoxRecord || !(isStewardWritable(n.typeId, n.dataVersion) || isAi)) continue;
             final json = _boxJson(n, n.typeId, n.dataVersion);
-            final s = json == null ? null : BoxSettings.read(settingsOfData(json));
+            // A sealed box's levels grant nothing: it isn't listed.
+            final s = json == null ? null : BoxSettings.read(grantingSettings(n, settingsOfData(json)));
             if (s == null || (isAi && s.ownerCode != c.code.id)) continue;
             final type = n.typeId == flowTypeId ? 'flow' : (isAi ? 'ai' : 'note');
             final level = stewardLevelFor(n.typeId, settingsOfData(json!), c.code.id);

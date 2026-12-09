@@ -251,7 +251,54 @@ final class NotedTools {
     return (mine: mine, theirs: theirs);
   }
 
-  String _boxBlock(CanvasNode n, [Set<String> off = const {}]) => '**${boxType(n, off)}** · box `${n.id}`\n\n${boxText(n, off)}';
+  String _boxBlock(CanvasNode n, [Set<String> off = const {}]) =>
+      '**${boxType(n, off)}** · box `${n.id}`${_boxMeta(n)}\n\n${boxText(n, off)}';
+
+  // The box's label and seal from its saved header (an encrypted box's too;
+  // nothing in them is content): ` · label: snapshot · sealed: true`, then a
+  // line with `from`, `to`, `reason` and the source. The reason and the source
+  // title are plain text, escaped; the title is shown only when this caller
+  // can read the source page.
+  String _boxMeta(CanvasNode n) {
+    if (n is! BoxRecord) return '';
+    final b = StringBuffer();
+    final label = n.label;
+    if (label != null) b.write(' · label: ${label.name}');
+    if (!n.isSealed) return b.toString();
+    b.write(' · sealed: true');
+    if (n.changedAfterSealing) b.write(' (changed after sealing)');
+    final s = n.seal;
+    if (s == null) return b.toString();
+    final parts = <String>[
+      if (s.from case final from?) 'from: ${_isoTime(from)}',
+      if (s.to case final to?) 'to: ${_isoTime(to)}',
+      if (s.reason case final reason?) 'reason: ${plainMarkdownText(reason)}',
+    ];
+    final source = s.source;
+    if (source != null && (source.page != null || source.box != null)) {
+      final page = source.page;
+      final title = source.title;
+      parts.add([
+        'source:',
+        if (page != null) 'page `${_idText(page)}`',
+        if (source.box case final box?) 'box `${_idText(box)}`',
+        if (title != null && page != null && _visiblePage(page) != null) 'title: ${plainMarkdownText(title)}',
+      ].join(' '));
+    }
+    if (parts.isNotEmpty) b.write('\n${parts.join(' · ')}');
+    return b.toString();
+  }
+
+  static String _isoTime(int ms) {
+    try {
+      return DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true).toIso8601String();
+    } on Object {
+      return '$ms';
+    }
+  }
+
+  // An id from a file, kept inside its code span.
+  static String _idText(String id) => id.replaceAll(RegExp(r'[`\r\n]'), '');
 
   /// The kind of box [n] is: note, drawing, image, file, ai, flow, encrypted or
   /// unsupported (a type in [off], passed by merge requests only, is
@@ -357,6 +404,13 @@ final class NotedTools {
     return (text: const JsonEncoder.withIndent('  ').convert({'query': query, 'results': results}), isError: false);
   }
 }
+
+/// [text] as plain text inside markdown: on one line, with every character
+/// markdown or HTML gives a meaning escaped by a backslash, so it is never
+/// read as markup.
+String plainMarkdownText(String text) => text
+    .replaceAll(RegExp(r'[\r\n\t]+'), ' ')
+    .replaceAllMapped(RegExp(r'[\\`*_{}\[\]()#+\-.!|<>~&]'), (m) => '\\${m[0]}');
 
 /// [nodes] in reading order: top to bottom, then left to right. Nodes
 /// without a position come last, in file order.

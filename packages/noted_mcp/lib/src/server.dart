@@ -274,6 +274,12 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     items: Schema.object(),
   );
 
+  static final Schema _label = Schema.string(
+    description:
+        'The box\'s label: "digest", "source", "snapshot" or "none" (optional; needs "organize" in the box). '
+        'With label and no content, edit_box only labels. A sealed box can\'t be labelled.',
+  );
+
   static Tool _stewardTool(String name, String description, Map<String, Schema> props, List<String> required, {bool read = false}) =>
       Tool(
         name: name,
@@ -346,6 +352,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'y': _s('Top edge, a number (optional; default below the lowest box).'),
         'width': _s('Width, a number (optional).'),
         'height': _s('Height, a number (optional; a flow or AI box only).'),
+        'label': _label,
       },
       ['page_id'],
     ),
@@ -363,6 +370,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'content': _s('Markdown, for a note box.'),
         'mode': _s('"append" or "replace" for a note box; none (or "ops") for a flow box.'),
         'ops': _ops,
+        'label': _label,
       },
       ['page_id', 'box_id'],
     ),

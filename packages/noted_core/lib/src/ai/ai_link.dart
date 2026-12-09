@@ -529,6 +529,10 @@ const List<String> aiLinkStewardOps = [
   // can answer: the user allows it in Noted, and the app issues the codes.
   'create_ai_box',
   'request_writer_code',
+  // A box label (task 6): its own op, sent after a create or alone, so an app
+  // that doesn't know labels refuses it and the server says so ("Update Noted
+  // to set labels.") instead of dropping the label.
+  'set_box_label',
 ];
 
 /// What the app answers (`bad_request`) to a steward op it doesn't know: an

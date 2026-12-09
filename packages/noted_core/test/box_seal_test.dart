@@ -178,6 +178,28 @@ void main() {
       expect(spliceBoxContent(plain, 's', data: RawJson.encode('x'), dataVersion: 1, snapshotText: 'x', newRev: 'n'), isNotNull);
     });
 
+    test('spliceBoxLabel changes only the label, of any type; a sealed box refuses a change', () {
+      // An unsupported type: its data stays byte for byte, rev and text too.
+      final plain = writePage(_page([_read(_nodeText(data: '{"z":1,  "a":[2]}'))]));
+      final out = spliceBoxLabel(plain, 's', BoxLabel.digest)!;
+      final box = readPage(out).node('s')! as BoxRecord;
+      expect(box.label, BoxLabel.digest);
+      expect(box.rev, 's1');
+      expect(box.data!.text, '{"z":1,  "a":[2]}');
+      expect(out.replaceFirst(',"label":"digest"', ''), plain);
+      expect(spliceBoxLabel(out, 's', BoxLabel.digest), out, reason: 'no change, same text');
+      expect(spliceBoxLabel(plain, 'missing', BoxLabel.digest), isNull);
+      final page = writePage(_page([sealed]));
+      expect(() => spliceBoxLabel(page, 's', BoxLabel.source), throwsA(isA<SealedBoxError>()));
+    });
+
+    test('stewardLabelArg reads the three labels and "none"; anything else is refused', () {
+      expect(stewardLabelArg('digest'), (ok: true, label: BoxLabel.digest));
+      expect(stewardLabelArg('none'), (ok: true, label: null));
+      expect(stewardLabelArg('DIGEST').ok, isFalse);
+      expect(stewardLabelArg(3).ok, isFalse);
+    });
+
     test('sealRefusal gives the refusal text for a sealed box only', () {
       expect(sealRefusal(sealed), 'This box is sealed, so it can only be read.');
       expect(sealRefusal(_read(_nodeText())), isNull);
