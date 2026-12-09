@@ -32,7 +32,7 @@ final class NoteBlockMark {
 
 /// Options for [NoteEditorView]. The defaults are the plain note box.
 final class NoteEditorOptions {
-  const NoteEditorOptions({this.blockMark, this.beforeCommit, this.copyHandler, this.lockSignal});
+  const NoteEditorOptions({this.blockMark, this.beforeCommit, this.copyHandler, this.lockSignal, this.privateInput = false});
 
   /// Marks some top-level blocks, in the editor and in the light view alike.
   /// The mark is drawn beside the block and takes no room.
@@ -59,6 +59,10 @@ final class NoteEditorOptions {
   /// close and clear what they hold: the host locked the box. Null: they
   /// stay until the user closes them.
   final Listenable? lockSignal;
+
+  /// Opens the keyboard with learning, suggestions and autocorrect off (an
+  /// encrypted box's editor; invariant 3). Default: the platform's own.
+  final bool privateInput;
 }
 
 /// Wraps [child], a top-level block, with the mark of [mark] while it is

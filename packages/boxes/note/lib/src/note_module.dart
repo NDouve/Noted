@@ -1026,10 +1026,10 @@ class _NoteEditorState extends State<_NoteEditor>
             null => noteCommandShortcuts,
           },
         ),
-        // An encrypted box (it has a copyHandler) keeps the keyboard from
+        // An encrypted box keeps the keyboard from
         // learning, suggesting or correcting what it types (invariant 3,
         // decision 0247).
-        textInputConfigurationBuilder: widget.options.copyHandler == null
+        textInputConfigurationBuilder: !widget.options.privateInput
             ? null
             : (base) => base.copyWith(
                 enableIMEPersonalizedLearning: false,
