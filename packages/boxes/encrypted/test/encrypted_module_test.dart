@@ -1476,6 +1476,72 @@ void main() {
       expect(await module.unlockToKeep(conflicted, null, keepTheirs: true), isFalse);
     });
 
+    testWidgets('a lock all during the remember write: false, no key held, conflict unchanged', (t) async {
+      final (conflicted, _, _) = await conflict();
+      access.remember = true;
+      access.writeGate = Completer<void>();
+      final c = await pump(t, pageOf([conflicted]), keepGate: true);
+      await t.tap(k('conflict-keep-mine'));
+      await t.pumpAndSettle();
+      await t.enterText(k('enc-passphrase'), _p1);
+      await t.tap(k('enc-remember'));
+      await t.tap(k('enc-ok'));
+      await t.pump(const Duration(milliseconds: 100));
+      await t.pump(const Duration(milliseconds: 100));
+      expect(access.stored, isNotEmpty);
+      access.lockAllNow();
+      access.writeGate!.complete();
+      await t.pumpAndSettle();
+      expect(c.hasConflicts, isTrue);
+      expect(module.session.isEmpty, isTrue);
+    });
+
+    testWidgets('a key that opens only this wrap is neither remembered nor put over a held one', (t) async {
+      final (base, dataKey) = await sealedData(passphrase: _p1, inner: noteInner('base'));
+      final kek2 = await fakeKek('other passphrase', base.kdf);
+      final wrap2 = wrapDataKey(kek2, dataKey.bytes, scope: base.scope, kid: base.kid, kdf: base.kdf);
+      final mine = encryptedRecord('e', base.withBody(sealBodyFor(dataKey, base, 'mine')));
+      final theirs = encryptedRecord(
+        'e',
+        base.withBody(sealBodyFor(dataKey, base, 'theirs')).withWrap(scope: base.scope, kdf: base.kdf, wrap: wrap2),
+      );
+      final conflicted = mine.withConflict(BoxConflict.other(node: theirs.toRaw(), at: 5, device: 'L'));
+      access.remember = true;
+      final c = await pump(t, pageOf([conflicted]), keepGate: true);
+      final held = await fakeKek(_p1, base.kdf);
+      module.session.put(base.scope, base.kdf, held);
+      await t.tap(k('conflict-keep-theirs'));
+      await t.pumpAndSettle();
+      await t.enterText(k('enc-passphrase'), 'other passphrase');
+      await t.tap(k('enc-remember'));
+      await t.tap(k('enc-ok'));
+      await t.pumpAndSettle();
+      expect(c.hasConflicts, isFalse);
+      expect(access.stored, isEmpty);
+      expect(module.session.length, 1);
+      expect(identical(module.session.kek(base.scope, base.kdf), held), isTrue);
+    });
+
+    testWidgets('only the kept side is gated: keeping a plain side asks nothing', (t) async {
+      final (base, dataKey) = await sealedData(passphrase: _p1, inner: noteInner('base'));
+      final mine = encryptedRecord('e', base.withBody(sealBodyFor(dataKey, base, 'mine')));
+      final plain = BoxRecord.create(
+        id: 'e',
+        typeId: 'noted.note',
+        dataVersion: 1,
+        bounds: const Bounds(100, 100, 360, 120),
+        data: RawJson.encode(noteDoc('plain')),
+        snapshotText: 'plain',
+        rev: 'r-plain',
+      );
+      final conflicted = mine.withConflict(BoxConflict.other(node: plain.toRaw(), at: 5, device: 'L'));
+      final c = await pump(t, pageOf([conflicted]), keepGate: true);
+      await t.tap(k('conflict-keep-theirs'));
+      await t.pumpAndSettle();
+      expect(passphraseDialog, findsNothing);
+      expect(c.hasConflicts, isFalse);
+    });
+
     testWidgets('Place both asks for nothing', (t) async {
       final (conflicted, _, _) = await conflict();
       final c = await pump(t, pageOf([conflicted]), keepGate: true);

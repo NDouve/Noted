@@ -230,13 +230,25 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
         return false;
       }
       if (opens(k)) {
+        // Remembered and kept only when no key is held for the scope.
+        if (held != null) {
+          k.destroy();
+          return true;
+        }
         if (r.remember && access.canRemember) {
           final bytes = List<int>.of(k.bytes);
-          await access.writeKek(rememberKeyName(d.scope, d.kdf), bytes);
-          bytes.fillRange(0, bytes.length, 0);
+          try {
+            await access.writeKek(rememberKeyName(d.scope, d.kdf), bytes);
+          } finally {
+            bytes.fillRange(0, bytes.length, 0);
+          }
+          // A lock all during the write: nothing goes back into the session.
+          if (stop()) {
+            k.destroy();
+            return false;
+          }
         }
-        keep(k);
-        if (!identical(session.kek(d.scope, d.kdf), k)) k.destroy();
+        session.put(d.scope, d.kdf, k);
         return true;
       }
       k.destroy();

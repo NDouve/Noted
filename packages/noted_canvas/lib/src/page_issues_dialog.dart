@@ -223,18 +223,25 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     if (to < 0 || to >= issues.length || to == _index) return;
     setState(() {
       _cancelAi();
+      _note = null;
       _index = to;
     });
   }
 
   /// Runs a resolution: whatever the AI was doing is cancelled first.
   void _resolve(void Function() action) {
-    setState(_cancelAi);
+    setState(() {
+      _cancelAi();
+      _note = null;
+    });
     action();
     // The controller notified: the dialog moved on or closed in _changed.
   }
 
   bool _unlocking = false;
+
+  /// Shown under the buttons after an unlock whose box changed meanwhile.
+  String? _note;
 
   void _keepOne({
     required bool gated,
@@ -268,6 +275,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     if (gate == null || _unlocking) return;
     setState(() {
       _unlocking = true;
+      _note = null;
       _cancelAi();
     });
     var ok = false;
@@ -279,9 +287,13 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
       if (mounted) setState(() => _unlocking = false);
     }
     if (!ok || !mounted || _closing || _c.readOnly) return;
-    // Only the very record that was checked is settled.
+    // Only the revision that was checked is settled (a move or resize of the
+    // box doesn't change it).
     final now = _c.page.node(box.id);
-    if (!identical(now, box) || box.conflicts.isEmpty) return;
+    if (now is! BoxRecord || now.rev != box.rev || now.conflicts.isEmpty) {
+      if (mounted) setState(() => _note = 'The box changed. Choose again.');
+      return;
+    }
     _resolve(action);
   }
   void _ask(PageIssue issue) {
@@ -507,7 +519,9 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     // Keeping a version of an encrypted box needs its passphrase first.
     // "Delete it" needs no plaintext, so it stays ungated.
     final gateMine = isEncryptedBox(box);
-    final gateTheirs = encrypted;
+    // Only the kept side is gated: discarding an encrypted version needs no
+    // plaintext, like "Delete it". A plain kept side needs no unlock either.
+    final gateTheirs = otherNode is BoxRecord ? isEncryptedBox(otherNode) : encrypted;
     final blockMine = _blockedReason(gateMine, false, box, otherNode);
     final blockTheirs = placeable ? _blockedReason(gateTheirs, true, box, otherNode) : null;
     final blockedReason = blockTheirs ?? blockMine;
@@ -708,6 +722,11 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
             ],
           ],
         ),
+        if (_note != null)
+          Padding(
+            padding: EdgeInsets.only(top: metrics.space2),
+            child: Text(_note!, key: const ValueKey('conflict-keep-note'), style: theme.textTheme.bodySmall),
+          ),
         if (blockedReason != null)
           Padding(
             padding: EdgeInsets.only(top: metrics.space2),

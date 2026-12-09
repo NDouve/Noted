@@ -489,7 +489,23 @@ void main() {
         expect(t.widget<TextButton>(key('issues-next')).onPressed, isNotNull);
       });
 
-      testWidgets('the box changing during the question settles nothing', (t) async {
+      testWidgets('the box changing (a new revision) during the question settles nothing and says so', (t) async {
+        final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+        final pending = Completer<bool>();
+        await pump(t, c, unlock: gate((mine, theirs, {required keepTheirs}) => pending.future));
+        await t.tap(key('conflict-keep-mine'));
+        await t.pump();
+        c.applyExternal(
+          c.page.replaceNode(_conflicted('a', 'Encrypted box 2', 'Encrypted box', type: 'test.encrypted')),
+        );
+        pending.complete(true);
+        await t.pumpAndSettle();
+        expect(c.hasConflicts, isTrue);
+        expect(t.widget<Text>(key('conflict-keep-note')).data, 'The box changed. Choose again.');
+        expect(t.widget<ButtonStyleButton>(key('conflict-keep-mine')).onPressed, isNotNull);
+      });
+
+      testWidgets('a move during the question doesn\'t stop it settling', (t) async {
         final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
         final pending = Completer<bool>();
         await pump(t, c, unlock: gate((mine, theirs, {required keepTheirs}) => pending.future));
@@ -498,7 +514,41 @@ void main() {
         c.requestBounds('a', const Bounds(110, 110, 200, 60));
         pending.complete(true);
         await t.pumpAndSettle();
-        expect(c.hasConflicts, isTrue);
+        expect(c.hasConflicts, isFalse);
+      });
+
+      testWidgets('only the kept side is gated: a plain kept side asks nothing', (t) async {
+        final plainMine = _box('a', 'plain').withConflict(
+          BoxConflict.other(node: _box('a', 'Encrypted box', type: 'test.encrypted').toRaw(), at: 5, device: 'L'),
+        );
+        var asks = 0;
+        final c = controllerOf([plainMine]);
+        await pump(
+          t,
+          c,
+          unlock: gate((mine, theirs, {required keepTheirs}) async {
+            asks++;
+            return false;
+          }),
+        );
+        await choose(t, 'conflict-keep-mine');
+        expect(asks, 0);
+        expect(c.hasConflicts, isFalse);
+        final plainTheirs = _box('b', 'Encrypted box', type: 'test.encrypted').withConflict(
+          BoxConflict.other(node: _box('b', 'plain').toRaw(), at: 5, device: 'L'),
+        );
+        final c2 = controllerOf([plainTheirs]);
+        await pump(
+          t,
+          c2,
+          unlock: gate((mine, theirs, {required keepTheirs}) async {
+            asks++;
+            return false;
+          }),
+        );
+        await choose(t, 'conflict-keep-theirs');
+        expect(asks, 0);
+        expect(c2.hasConflicts, isFalse);
       });
 
       testWidgets('a gate that can\'t apply disables both Keep buttons and says why', (t) async {
@@ -545,7 +595,6 @@ void main() {
       });
 
       testWidgets('a plain box asks nothing', (t) async {
-        modules.register(const _Module('test.other'));
         final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
         var asks = 0;
         await pump(
@@ -940,6 +989,7 @@ void main() {
       });
 
       testWidgets('the box type changed, everything else kept: refused without a type error', (t) async {
+        modules.register(const _Module('test.other'));
         final c = await proposed(t);
         final retyped = sameButFor(c, type: 'test.other');
         c.applyExternal(c.page.replaceNode(retyped));
