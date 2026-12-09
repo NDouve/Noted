@@ -297,6 +297,7 @@ Describe 'package-windows.ps1' {
       if ($args[2] -eq 'status') { return $null }
       if ($args[2] -eq 'worktree' -and $args[3] -eq 'add') {
         New-Item -ItemType Directory -Force (Join-Path $args[5] $global:FakeAppName) | Out-Null
+        Set-Content (Join-Path $args[5] "$global:FakeAppName\pubspec.yaml") 'version: 9.9.9'
         return
       }
       if ($args[2] -eq 'worktree' -and $args[3] -eq 'remove') { Remove-Item -Recurse -Force $args[5]; return }
@@ -322,6 +323,8 @@ Describe 'package-windows.ps1' {
     $global:FlutterCwd[0].StartsWith($script:app) | Should Be $false
     $tree = ($adds[0] -split ' ')[5]
     Test-Path $tree | Should Be $false
+    # The MCP server was compiled from the worktree, before it was removed.
+    $global:FakeDartArgs[2].StartsWith($tree) | Should Be $true
     Read-Text $exe | Should Be 'app'
     Read-Text (Join-Path $script:app 'build\package\Noted\noted.exe') | Should Be 'new build'
     Test-Path (Join-Path $script:app 'build\Noted-windows-x64.zip') | Should Be $true

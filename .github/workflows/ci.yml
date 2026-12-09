@@ -388,8 +388,8 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/android/gradle.properties') }}
-          restore-keys: gradle-${{ runner.os }}-
+          key: gradle-build-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/android/gradle.properties') }}
+          restore-keys: gradle-build-${{ runner.os }}-
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -459,8 +459,8 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/android/gradle.properties') }}
-          restore-keys: gradle-${{ runner.os }}-
+          key: gradle-emu-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/android/gradle.properties') }}
+          restore-keys: gradle-emu-${{ runner.os }}-
       # The emulator needs /dev/kvm to be usable by the runner user.
       - name: Enable KVM
         run: |

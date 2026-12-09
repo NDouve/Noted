@@ -106,6 +106,8 @@ function Test-FileHeld([string]$Path) {
   try { [IO.File]::Open($Path, 'Open', 'Write', 'None').Dispose(); return $false } catch { return $true }
 }
 
+$mcpDone = $false
+$version = $null
 if (-not $SkipBuild) {
   # A running noted.exe in the build output blocks the build (the linker cannot
   # replace it) and the process must not be killed. Then build HEAD in a
@@ -113,6 +115,7 @@ if (-not $SkipBuild) {
   # exe and the build output it runs from are left alone.
   $tree = $null
   $buildApp = $app.Path
+  $pushed = $false
   $releaseExe = Join-Path $release 'noted.exe'
   if ((Test-Path $releaseExe) -and (Test-FileHeld $releaseExe)) {
     $repoRoot = [IO.Path]::GetFullPath(((git -C $app rev-parse --show-toplevel) | Select-Object -First 1).Trim())
@@ -124,12 +127,15 @@ if (-not $SkipBuild) {
     if (git -C $repoRoot status --porcelain --untracked-files=no) {
       Write-Host 'Note: uncommitted changes are NOT in this package; it is built from the last commit (HEAD).'
     }
-    git -C $repoRoot worktree add --detach $tree HEAD
-    if ($LASTEXITCODE -ne 0) { throw "git worktree add failed ($LASTEXITCODE)" }
-    $buildApp = Join-Path $tree $appRel
   }
-  Push-Location $buildApp
   try {
+    if ($tree) {
+      git -C $repoRoot worktree add --detach $tree HEAD
+      if ($LASTEXITCODE -ne 0) { throw "git worktree add failed ($LASTEXITCODE)" }
+      $buildApp = Join-Path $tree $appRel
+    }
+    Push-Location $buildApp
+    $pushed = $true
     # Microsoft sign-in is built in only when NOTED_MS_CLIENT_ID is set (the
     # id is never committed); without it the build hides sign-in.
     $defines = @()
@@ -144,11 +150,17 @@ if (-not $SkipBuild) {
       New-Item -ItemType Directory -Force $fresh | Out-Null
       Copy-Item (Join-Path $buildApp 'build\windows\x64\runner\Release\*') $fresh -Recurse
       $release = $fresh
+      # Also from the worktree, before it is removed: the MCP server and the version.
+      $mcpSource = Join-Path $buildApp '..\packages\noted_mcp\bin\noted_mcp.dart'
+      dart compile exe $mcpSource -o (Join-Path $fresh 'noted_mcp.exe')
+      if ($LASTEXITCODE -ne 0) { throw "dart compile exe failed ($LASTEXITCODE)" }
+      $mcpDone = $true
+      $version = (Select-String -Path (Join-Path $buildApp 'pubspec.yaml') -Pattern '^version:\s*(.+)$').Matches[0].Groups[1].Value
     }
   } finally {
-    Pop-Location
+    if ($pushed) { Pop-Location }
     if ($tree) {
-      git -C $repoRoot worktree remove --force $tree
+      if (Test-Path $tree) { git -C $repoRoot worktree remove --force $tree }
       if ($LASTEXITCODE -ne 0 -and (Test-Path $tree)) { Write-Host "Could not remove the temporary worktree $tree; remove it with: git worktree remove --force `"$tree`"" }
       git -C $repoRoot worktree prune
     }
@@ -173,8 +185,10 @@ if (Test-Path $mcpRelease) {
     Write-Host "A process holds $mcpRelease (a Claude session registered to it?). Compiling to $mcpBuilt instead. Register the copy in %LOCALAPPDATA%\Noted\mcp (register-mcp.ps1) so sessions stop holding the build output."
   }
 }
-dart compile exe $mcpSource -o $mcpBuilt
-if ($LASTEXITCODE -ne 0) { throw "dart compile exe failed ($LASTEXITCODE)" }
+if (-not $mcpDone) {
+  dart compile exe $mcpSource -o $mcpBuilt
+  if ($LASTEXITCODE -ne 0) { throw "dart compile exe failed ($LASTEXITCODE)" }
+}
 
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
@@ -201,7 +215,7 @@ foreach ($dll in $runtime) {
 Copy-Item (Join-Path $PSScriptRoot 'install-shortcuts.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'register-mcp.ps1') $stage
 
-$version = (Select-String -Path (Join-Path $app 'pubspec.yaml') -Pattern '^version:\s*(.+)$').Matches[0].Groups[1].Value
+if (-not $version) { $version = (Select-String -Path (Join-Path $app 'pubspec.yaml') -Pattern '^version:\s*(.+)$').Matches[0].Groups[1].Value }
 $commit = (git -C $app rev-parse --short HEAD) 2>$null
 @"
 Noted $version ($commit) for Windows x64
