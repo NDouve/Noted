@@ -80,13 +80,15 @@ extension NotebookSteward on Notebook {
         s,
   ];
 
-  // The `*.canvas` names in [listed] that are absent while a replace's
-  // temporary file or aside (`.tmp`, `.cas-old`, `.cas-verified`) is there.
+  // The `*.canvas` names in [listed] that are absent while a replace's aside
+  // (`.cas-old`, `.cas-verified`) is there. A replace moves the page aside
+  // before it is absent; a lone `.tmp` is a crashed save's, never swept, and
+  // says nothing about the page.
   static Set<String> _stewardPagesBeingReplaced(List<FileSystemEntity> listed) {
     final names = {
       for (final e in listed) e.path.split(RegExp(r'[\\/]')).last,
     };
-    final leftover = RegExp(r'^(.+\.canvas)\..+\.(tmp|cas-old|cas-verified)$');
+    final leftover = RegExp(r'^(.+\.canvas)\..+\.(cas-old|cas-verified)$');
     return {
       for (final n in names)
         if (leftover.firstMatch(n)?.group(1) case final page?)
@@ -313,16 +315,19 @@ extension NotebookSteward on Notebook {
       bool inbox(String? t) => t != null && t.contains('"$stewardInboxTypeId"');
       if (!inbox(before) && !inbox(_known[key])) return;
       for (final path in _stewardViews.keys.toList()) {
-        final dir = Notebook._key(path);
-        if (key.length > dir.length && key.startsWith(dir)) {
+        if (key.startsWith('${Notebook._key(path)}/')) {
           _stewardRefreshSoon(path);
         }
       }
     });
   }
 
+  /// Test seam: the binder paths a saved change or deferral asked to read again.
+  static final List<String> refreshedForTest = [];
+
   // Binder [path]'s steward read again shortly, once for a burst of changes.
   void _stewardRefreshSoon(String path, [String? slot]) {
+    refreshedForTest.add(path);
     final k = slot ?? path;
     _stewardRefreshTimers.remove(k)?.cancel();
     _stewardRefreshTimers[k] = Timer(const Duration(milliseconds: 100), () {
@@ -1150,9 +1155,10 @@ extension NotebookSteward on Notebook {
         if (x.box.id == from.box) x,
     ];
     final ids = pageIds.toSet();
-    // A page being removed that can't be read may hold the box, whatever
-    // `retired` says: refused.
-    if (inputs.files.any((f) => !f.readable && ids.any(f.mayHold))) {
+    // Found on no page: a page being removed that can't be read may hold it,
+    // whatever `retired` says, so that is refused.
+    if (found.isEmpty &&
+        inputs.files.any((f) => !f.readable && ids.any(f.mayHold))) {
       throw const NotebookException(stewardRetireRefusedText);
     }
     if (!found.any((x) => ids.contains(x.pageId))) return;

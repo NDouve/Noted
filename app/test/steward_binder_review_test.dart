@@ -591,6 +591,58 @@ void main() {
     });
   });
 
+  group('round 3', () {
+    test('E: a stray page temporary beside a deleted page blocks nothing', () async {
+      final (box, _) = await olderBox();
+      await nb.connectSteward(box, 'New');
+      final gone = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      // A save that crashed left its temporary; the page was deleted later.
+      File('${pageFile(gone).path}.1796798159844180-7.tmp').writeAsStringSync('{"partial');
+      pageFile(gone).deleteSync();
+      // An older build deleted the migrated box: rule 4's state, not blocked.
+      final p = disk(home).removeNode(box);
+      pageFile(home).writeAsStringSync(writePage(p));
+      await nb.reopenForTest(binderPath);
+      final e = (await nb.stewardView(binderPath, settle: false))!.effective;
+      expect(e, isA<StewardInBinder>());
+      expect((e as StewardInBinder).deletedByOlder, isTrue);
+    });
+
+    test('F: deleting a page that can\'t be read succeeds while the box is found elsewhere', () async {
+      await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      final f = pageFile(away);
+      // The steward lists a stub of its name, a file it can't read; the stub
+      // is gone again before the delete itself.
+      final stub = File('$binderPath/.$away.canvas.icloud')..writeAsStringSync('stub');
+      NotebookSteward.filesListedHookForTest = (folder) async {
+        if (stub.existsSync()) stub.deleteSync();
+      };
+      await nb.delete(away);
+      NotebookSteward.filesListedHookForTest = null;
+      expect(f.existsSync(), isFalse, reason: 'deleted');
+    });
+
+    test('H: a change in a sibling folder whose name starts the same reads nothing again', () async {
+      await nb.connectBinderSteward(binderPath, 'Mine');
+      await nb.stewardView(binderPath);
+      final sibling = (await nb.addBinder((await Directory('${binderPath}2').create()).path)).path;
+      await nb.open(await nb.createPage(binderPath: sibling));
+      await settleNotebooks(notebooks: [nb]);
+      NotebookSteward.refreshedForTest.clear();
+      nb.current!.insertBox(createBox(nb.modules.codecs.codecFor(stewardInboxTypeId)!, const Bounds(0, 0, 200, 80)));
+      await nb.flush();
+      await realIoPause(200);
+      await settleNotebooks(notebooks: [nb]);
+      expect(NotebookSteward.refreshedForTest, isNot(contains(binderPath)));
+    });
+  });
+
   group('Codex R-2: Binder settings after a saved change', () {
     Future<T> io<T>(WidgetTester t, Future<T> Function() f) async => (await t.runAsync(f)) as T;
 
