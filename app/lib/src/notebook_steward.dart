@@ -79,6 +79,20 @@ extension NotebookSteward on Notebook {
         s,
   ];
 
+  // The `*.canvas` names in [listed] that are absent while a replace's
+  // temporary file or aside (`.tmp`, `.cas-old`, `.cas-verified`) is there.
+  static Set<String> _stewardPagesBeingReplaced(List<FileSystemEntity> listed) {
+    final names = {
+      for (final e in listed) e.path.split(RegExp(r'[\\/]')).last,
+    };
+    final leftover = RegExp(r'^(.+\.canvas)\..+\.(tmp|cas-old|cas-verified)$');
+    return {
+      for (final n in names)
+        if (leftover.firstMatch(n)?.group(1) case final page?)
+          if (!names.contains(page)) page,
+    };
+  }
+
   // Every `*.canvas` file of [s]'s folder as saved now (rule 3).
   Future<List<StewardPageFile>> _stewardFilesOf(
     BinderSection s,
@@ -86,11 +100,29 @@ extension NotebookSteward on Notebook {
   ) async {
     final out = <StewardPageFile>[];
     final dir = Directory(s.path);
-    final List<FileSystemEntity> listed;
-    try {
-      listed = await dir.list(followLinks: false).toList();
-    } on FileSystemException {
-      return [StewardPageFile.unreadable(s.path)];
+    var listed = <FileSystemEntity>[];
+    // A page being replaced is briefly absent (set aside, its new bytes still
+    // a temporary file): listed again shortly, and if still so it counts as
+    // unreadable, never as a page that lost the migrated box (rule 4).
+    var replacing = <String>{};
+    for (var tries = 0; ; tries++) {
+      try {
+        listed = await dir.list(followLinks: false).toList();
+      } on FileSystemException {
+        return [StewardPageFile.unreadable(s.path)];
+      }
+      replacing = _stewardPagesBeingReplaced(listed);
+      if (replacing.isEmpty || tries == 4) break;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    for (final name in replacing) {
+      final m = _stewardIdInName.firstMatch(name);
+      out.add(
+        StewardPageFile.unreadable(
+          '${s.path}${Platform.pathSeparator}$name',
+          mayBe: {?m?.group(1)},
+        ),
+      );
     }
     for (final e in listed) {
       if (e is! File) continue;

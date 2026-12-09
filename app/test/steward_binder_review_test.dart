@@ -308,6 +308,28 @@ void main() {
   });
 
   group('the rest', () {
+    test('a page mid-replace is not a page that lost the migrated box (rule 4)', () async {
+      final (box, _) = await olderBox();
+      final code = await nb.connectSteward(box, 'New');
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.flush();
+      // As a publish leaves it for a moment: the page set aside, its new bytes
+      // still a temporary file; the publish finishes 30 ms later.
+      final f = pageFile(home);
+      final aside = File('${f.path}.1-00000000-00000000.cas-verified');
+      final tmp = File('${f.path}.1-0.tmp');
+      f.renameSync(aside.path);
+      aside.copySync(tmp.path);
+      final done = Future<void>.delayed(const Duration(milliseconds: 30), () {
+        tmp.renameSync(f.path);
+        aside.deleteSync();
+      });
+      final r = await tool(code, 'steward_info');
+      await done;
+      expect(r.ok, isTrue, reason: '$r');
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+    });
+
     test('10: a crash after (b) leaves (c) owed: it lands at the next reading', () async {
       final (box, _) = await olderBox();
       await nb.prepareStewardSettings(binderPath);
