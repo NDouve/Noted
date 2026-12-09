@@ -1330,6 +1330,16 @@ final class ClosedAccess {
       for (final u in library.unusableBinders)
         if (u.binderId == binderId) StewardCopy.unusable(NotedLibrary.binderFilePath(u.path)),
     ];
+    // One with no id recorded: what its bytes show; another binder's id
+    // doesn't count, anything else blocks. No binder file there: nothing.
+    for (final u in library.unusableBinders) {
+      if (u.binderId != null) continue;
+      final path = NotedLibrary.binderFilePath(u.path);
+      if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) continue;
+      final copy = stewardCopyOf(path, await NotedLibrary.readSource(identity, path));
+      final id = copy.binder?.id ?? copy.binderId;
+      if (id == null || id == binderId) copies.add(StewardCopy.unusable(path, binderId: id));
+    }
     final files = <StewardPageFile>[];
     for (final l in locs) {
       copies.addAll(await NotedLibrary.stewardCopies(identity, l.path));

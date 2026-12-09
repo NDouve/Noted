@@ -618,7 +618,23 @@ final class NotedLibrary {
   ) async {
     final out = <StewardPageFile>[];
     try {
-      await for (final e in Directory(folder).list(followLinks: false)) {
+      // A page being replaced is briefly absent (set aside, its new bytes
+      // still a temporary file): listed again shortly, and if still so it
+      // counts as unreadable, never as a page without the box (rule 4).
+      var listed = <FileSystemEntity>[];
+      var replacing = <String>{};
+      for (var tries = 0; ; tries++) {
+        listed = await Directory(folder).list(followLinks: false).toList();
+        replacing = pagesBeingReplaced(listed);
+        if (replacing.isEmpty || tries == 4) break;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      for (final name in replacing) {
+        final path = '$folder${Platform.pathSeparator}$name';
+        out.add(StewardPageFile.unreadable(path, mayBe: nameIds(path)));
+      }
+      await filesListedHookForTest?.call(folder);
+      for (final e in listed) {
         if (e is! File) continue;
         final real = stubbedPagePath(e.path);
         if (real != null) {
@@ -643,6 +659,22 @@ final class NotedLibrary {
       out.add(StewardPageFile.unreadable(folder));
     }
     return out;
+  }
+
+  /// Test seam: awaited after [stewardPageFiles] lists a folder, before it
+  /// reads the files.
+  static Future<void> Function(String folder)? filesListedHookForTest;
+
+  /// The `*.canvas` names in [listed] that are absent while a replace's
+  /// temporary file or aside (`.tmp`, `.cas-old`, `.cas-verified`) is there.
+  static Set<String> pagesBeingReplaced(List<FileSystemEntity> listed) {
+    final names = {for (final e in listed) e.path.split(RegExp(r'[\\/]')).last};
+    final leftover = RegExp(r'^(.+\.canvas)\..+\.(tmp|cas-old|cas-verified)$');
+    return {
+      for (final n in names)
+        if (leftover.firstMatch(n)?.group(1) case final page?)
+          if (!names.contains(page)) page,
+    };
   }
 
   /// The page path a `.<name>.icloud` stub at [path] stands for, when it is a
