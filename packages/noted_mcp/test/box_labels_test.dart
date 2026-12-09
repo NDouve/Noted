@@ -596,6 +596,35 @@ void main() {
       expect(created.text, endsWith(stewardLabelsOlderText));
     });
 
+    // Reviewer 4: the label is checked before the content is sent.
+    test('edit_box with content and a label: the label first; refused, no content is sent', () async {
+      final f = await fake();
+      var refuse = true;
+      f.answer = (r) => (r as AiLinkSteward).stewardOp == 'set_box_label' && refuse
+          ? AiLinkResponse.error(AiLinkCode.notPermitted, 'Needs Organize in this box.').encode()
+          : AiLinkStewardDone({'page': Ids.binderPriv, 'box': 'b1'}).encode();
+      final args = {'page_id': Ids.binderPriv, 'box_id': 'b1', 'content': 'new', 'label': 'digest'};
+      final out = await steward('edit_box', args);
+      expect(out.isError, isTrue);
+      expect(out.text, 'Needs Organize in this box.');
+      expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['set_box_label']);
+      // Allowed: the label, then the edit without it, and no second label.
+      f.lines.clear();
+      refuse = false;
+      expect((await steward('edit_box', args)).isError, isFalse);
+      final sent = f.requests.cast<AiLinkSteward>();
+      expect(sent.map((r) => r.stewardOp), ['set_box_label', 'edit_box']);
+      expect(sent.last.args.containsKey('label'), isFalse);
+      // An older app: nothing written.
+      f.lines.clear();
+      f.answer = (r) => (r as AiLinkSteward).stewardOp == 'set_box_label'
+          ? AiLinkResponse.error(AiLinkCode.badRequest, aiLinkStewardOpUnknownText).encode()
+          : AiLinkStewardDone({'page': Ids.binderPriv, 'box': 'b1'}).encode();
+      final older = await steward('edit_box', args);
+      expect(older.text, stewardLabelsOlderText);
+      expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['set_box_label']);
+    });
+
     test("request_writer_code's label is the code's: sent as it is", () async {
       final f = await fake();
       f.answer = (_) => AiLinkStewardDone({'codes': <Object?>[]}).encode();

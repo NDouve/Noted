@@ -389,7 +389,26 @@ final class NotedToolbox {
     // closed nothing is read, logged or written, and the closed path is never
     // asked (invariant 4: this server mints no codes).
     if (running == null && op == 'request_writer_code') return _error(stewardCodesNeedRunningText);
+    // An edit with a label, Noted running: the label first, so a refused
+    // label (no Organize, an older app) writes no content either.
+    var labelledFirst = false;
+    if (hasLabel && running != null && (op == 'edit_box' || op == 'edit_flow_box')) {
+      final labelArgs = {'page_id': args['page_id'], 'box_id': args['box_id'], 'label': args['label']};
+      final first = await _stewardCall(c, 'set_box_label', labelArgs, running);
+      if (first.response is AiLinkError) {
+        final e = first.response as AiLinkError;
+        if (first.viaApp && _isUnknownOp(e)) return _error(stewardLabelsOlderText);
+        if (e.message != e.code.defaultMessage && e.code != AiLinkCode.notApproved) return _error(e.message);
+        return linkErrorOutput(e);
+      }
+      labelledFirst = true;
+    }
     var (:response, :viaApp) = await _stewardCall(c, op, args, running);
+    if (labelledFirst && response is AiLinkError) {
+      final e = response;
+      final why = e.message != e.code.defaultMessage && e.code != AiLinkCode.notApproved ? e.message : linkErrorOutput(e).text;
+      return _error('The label was set; the content wasn\'t written. $why');
+    }
     // A read the app granted: built from the saved files here (invariant 4).
     if (viaApp && response is AiLinkStewardDone && response.result['granted'] == true) {
       response = await _closed.stewardReadGranted(c, op, args);
@@ -397,7 +416,7 @@ final class NotedToolbox {
     // The app took the create or the edit without the label: the label is its
     // own op (set_box_label), which an older app refuses. Closed, the server
     // wrote the label in the same write.
-    if (hasLabel && viaApp && op != 'set_box_label' && response is AiLinkStewardDone) {
+    if (hasLabel && viaApp && !labelledFirst && op != 'set_box_label' && response is AiLinkStewardDone) {
       final boxId = op.startsWith('create_') ? response.result['box'] : args['box_id'];
       final pageId = response.result['page'] ?? args['page_id'];
       final labelArgs = {'page_id': pageId, 'box_id': boxId, 'label': args['label']};
