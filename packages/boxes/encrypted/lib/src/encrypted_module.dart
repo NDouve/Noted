@@ -141,6 +141,120 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
 
   /// Whether any box of this module is unlocked.
   bool get anyUnlocked => _unlocked.isNotEmpty;
+
+  /// The data of the version a conflict would keep, or null when it isn't
+  /// encrypted box data.
+  static EncryptedBoxData? _keptData(BoxRecord? kept) {
+    try {
+      return EncryptedBoxData.read(jsonDecode(kept!.data!.text));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Why [kept] (the version a conflict would keep) can't be unlocked on this
+  /// device, in a few words, or null when an unlock can be tried.
+  String? keepBlocker(BoxRecord? kept) {
+    if (!access.canOpen) return 'This device can’t open encrypted boxes.';
+    final d = _keptData(kept);
+    if (d == null || !d.kdf.withinBounds) return 'That version can’t be unlocked here.';
+    return null;
+  }
+
+  /// Asks for the passphrase of the version a conflict would keep: [theirs]
+  /// when [keepTheirs], else [mine] (0020). Each side has its own wrap, scope
+  /// and key setting (a rewrap can change them on one side), so the kept
+  /// side's own wrap must open. True when this run already holds a key that
+  /// opens it (no question), or after the scope's remembered key (after
+  /// biometrics) or a typed passphrase opened it. A wrong passphrase asks
+  /// again. False when the user cancels, a lock all happens during the wait,
+  /// or the kept side can't be read or opened here. Nothing is decrypted or
+  /// shown: a key is only checked against the wrapped data key. A held key
+  /// that doesn't open this wrap is left in the session.
+  Future<bool> unlockToKeep(BoxRecord mine, BoxRecord? theirs, {required bool keepTheirs}) async {
+    final d = _keptData(keepTheirs ? theirs : mine);
+    if (d == null || keepBlocker(keepTheirs ? theirs : mine) != null) return false;
+    final generation = session.generation;
+    bool stop() => session.generation != generation;
+    bool opens(SecretKeyData k) {
+      try {
+        unwrapDataKey(k, d).destroy();
+        return true;
+      } on SealException {
+        return false;
+      } on StateError {
+        return false;
+      }
+    }
+
+    final held = session.kek(d.scope, d.kdf);
+    if (held != null && opens(held)) return true;
+    // Another box's key for the scope is never replaced by one that opens only
+    // this wrap.
+    void keep(SecretKeyData k) {
+      if (held == null) session.put(d.scope, d.kdf, k);
+    }
+
+    if (access.canRemember) {
+      final stored = await access.readKek(rememberKeyName(d.scope, d.kdf));
+      if (stop()) return false;
+      if (stored != null) {
+        final ok = await access.authenticate('Keep a version of the encrypted box');
+        if (stop()) return false;
+        if (ok) {
+          final k = SecretKeyData(Uint8List.fromList(stored), overwriteWhenDestroyed: true);
+          if (opens(k)) {
+            keep(k);
+            if (!identical(session.kek(d.scope, d.kdf), k)) k.destroy();
+            return true;
+          }
+          k.destroy();
+        }
+      }
+    }
+    String? error;
+    while (true) {
+      final context = access.dialogContext;
+      if (context == null || !context.mounted) return false;
+      final r = await showPassphraseDialog(
+        context,
+        title: 'Unlock',
+        message: 'Enter the passphrase for “${access.scopeLabel(d.scope)}”.',
+        canRemember: access.canRemember,
+        error: error,
+      );
+      if (r == null || stop()) return false;
+      final k = await deriveKek(r.passphrase, d.kdf);
+      if (stop()) {
+        k.destroy();
+        return false;
+      }
+      if (opens(k)) {
+        // Remembered and kept only when no key is held for the scope.
+        if (held != null) {
+          k.destroy();
+          return true;
+        }
+        if (r.remember && access.canRemember) {
+          final bytes = List<int>.of(k.bytes);
+          try {
+            await access.writeKek(rememberKeyName(d.scope, d.kdf), bytes);
+          } finally {
+            bytes.fillRange(0, bytes.length, 0);
+          }
+          // A lock all during the write: nothing goes back into the session.
+          if (stop()) {
+            k.destroy();
+            return false;
+          }
+        }
+        session.put(d.scope, d.kdf, k);
+        return true;
+      }
+      k.destroy();
+      error = 'Wrong passphrase';
+    }
+  }
 }
 
 // Creating ---------------------------------------------------------------
@@ -882,7 +996,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
         key: ValueKey(_generation),
         box: _PlainBox(this, plain),
         editable: widget.editable && _inner == _Inner.note,
-        options: NoteEditorOptions(copyHandler: _copy, lockSignal: _auxiliaryLock),
+        options: NoteEditorOptions(copyHandler: _copy, lockSignal: _auxiliaryLock, privateInput: true),
       ),
     );
   }

@@ -4,11 +4,9 @@ packages:
   appflowy_editor:
     dependency: transitive
     description:
-      path: "."
-      ref: "01eccc6ee36bd07698bd80915289fe7070478cd2"
-      resolved-ref: "01eccc6ee36bd07698bd80915289fe7070478cd2"
-      url: "https://github.com/AppFlowy-IO/appflowy-editor.git"
-    source: git
+      path: "packages/third_party/appflowy_editor"
+      relative: true
+    source: path
     version: "6.1.0"
   archive:
     dependency: transitive

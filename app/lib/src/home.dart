@@ -8,6 +8,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/services.dart';
+import 'package:noted_box_encrypted/noted_box_encrypted.dart' show EncryptedModule;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_sync/noted_sync.dart' show GuardQuestion;
 
@@ -779,6 +780,15 @@ class _HomeState extends State<Home> {
     );
   }
 
+  /// The encrypted module's unlock for keeping one version of an encrypted
+  /// conflict (0020); null when the module is off, which disables those buttons.
+  ConflictUnlock? get _unlockToKeep {
+    for (final m in notebook.modules.enabled) {
+      if (m is EncryptedModule) return ConflictUnlock(blocker: m.keepBlocker, unlock: m.unlockToKeep);
+    }
+    return null;
+  }
+
   Widget _pageCanvas(
     CanvasController current, {
     required bool inline,
@@ -797,6 +807,7 @@ class _HomeState extends State<Home> {
       issueSilence: _issueSilence,
       boxTypeName: boxTypeSingularName,
       aiMerge: notebook.aiMerge,
+      unlockToKeep: _unlockToKeep,
       extraCommands: () => [searchCommand(_search), importCommand(notebook, _runImportCommand)],
       toolbar: (widget.settings?.toolbar ?? ToolbarStyle.tabs).layout,
       contextMenuStyle: widget.settings?.contextMenu ?? ContextMenuStyle.list,

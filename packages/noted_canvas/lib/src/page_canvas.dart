@@ -79,6 +79,7 @@ class PageCanvas extends StatefulWidget {
     this.attachments,
     this.disallowedTypes = const {},
     this.aiMerge,
+    this.unlockToKeep,
     this.issueSilence,
     this.boxTypeName,
     this.onCommandsChanged,
@@ -133,6 +134,10 @@ class PageCanvas extends StatefulWidget {
 
   /// The page AI's help with conflicts; null never shows the option.
   final PageAiMerge? aiMerge;
+
+  /// Host only. Unlocks an encrypted box before the issue dialog keeps one of
+  /// its versions (0020); null disables keeping a version of an encrypted box.
+  final ConflictUnlock? unlockToKeep;
 
   /// Which pages' issue sequences the user silenced during this app run. The
   /// app passes one shared object; without it a page opened again shows its
@@ -852,6 +857,7 @@ class PageCanvasState extends State<PageCanvas>
       closeSignal: _issuesClose,
       disallowedTypes: _off,
       aiMerge: widget.aiMerge,
+      unlockToKeep: widget.unlockToKeep,
       onlyBox: onlyBox,
       onPlace: (id) {
         _c.select(id);

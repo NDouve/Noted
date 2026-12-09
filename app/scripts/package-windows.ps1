@@ -22,6 +22,12 @@
   and the zip is still built. If a process holds the exe in the build output,
   the server is compiled to app\build\noted_mcp.new.exe instead and the held
   file is left alone.
+
+  If a running noted.exe holds the release exe in the build output (the build
+  cannot replace it, and the process is never stopped), the build runs in a
+  temporary detached worktree of HEAD (uncommitted changes are not included),
+  its outputs are copied to app\build\package\Release-fresh, and the worktree
+  is removed. The zip is written to the usual path.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File app\scripts\package-windows.ps1
 #>
@@ -94,17 +100,70 @@ $release = Join-Path $app 'build\windows\x64\runner\Release'
 $stage = Join-Path $app 'build\package\Noted'
 $zip = Join-Path $app 'build\Noted-windows-x64.zip'
 
+# True while a process has the file open (a running exe): opening it for write
+# with no sharing fails then.
+function Test-FileHeld([string]$Path) {
+  try { [IO.File]::Open($Path, 'Open', 'Write', 'None').Dispose(); return $false } catch { return $true }
+}
+
+$mcpDone = $false
+$version = $null
 if (-not $SkipBuild) {
-  Push-Location $app
+  # A running noted.exe in the build output blocks the build (the linker cannot
+  # replace it) and the process must not be killed. Then build HEAD in a
+  # temporary detached worktree and take the outputs from there; the running
+  # exe and the build output it runs from are left alone.
+  $tree = $null
+  $buildApp = $app.Path
+  $pushed = $false
+  $releaseExe = Join-Path $release 'noted.exe'
+  if ((Test-Path $releaseExe) -and (Test-FileHeld $releaseExe)) {
+    $repoRoot = [IO.Path]::GetFullPath(((git -C $app rev-parse --show-toplevel) | Select-Object -First 1).Trim())
+    $appFull = [IO.Path]::GetFullPath($app.Path)
+    if (-not $appFull.StartsWith($repoRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "$appFull is not inside the repository at $repoRoot" }
+    $appRel = $appFull.Substring($repoRoot.TrimEnd('\').Length + 1)
+    $tree = Join-Path ([IO.Path]::GetTempPath()) ('noted-pkg-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    Write-Host "A process holds $releaseExe (the app is running). Building HEAD in a temporary worktree at $tree instead; the running app is not touched."
+    if (git -C $repoRoot status --porcelain --untracked-files=no) {
+      Write-Host 'Note: uncommitted changes are NOT in this package; it is built from the last commit (HEAD).'
+    }
+  }
   try {
+    if ($tree) {
+      git -C $repoRoot worktree add --detach $tree HEAD
+      if ($LASTEXITCODE -ne 0) { throw "git worktree add failed ($LASTEXITCODE)" }
+      $buildApp = Join-Path $tree $appRel
+    }
+    Push-Location $buildApp
+    $pushed = $true
     # Microsoft sign-in is built in only when NOTED_MS_CLIENT_ID is set (the
     # id is never committed); without it the build hides sign-in.
     $defines = @()
     if ($env:NOTED_MS_CLIENT_ID) { $defines += "--dart-define=NOTED_MS_CLIENT_ID=$env:NOTED_MS_CLIENT_ID" }
     flutter build windows --release @defines
     if ($LASTEXITCODE -ne 0) { throw "flutter build failed ($LASTEXITCODE)" }
+    if ($tree) {
+      # The outputs go to a folder nothing runs from; the usual release folder
+      # (and the zip below) stay the paths the rest of the script uses.
+      $fresh = Join-Path $app 'build\package\Release-fresh'
+      if (Test-Path $fresh) { Remove-Item $fresh -Recurse -Force }
+      New-Item -ItemType Directory -Force $fresh | Out-Null
+      Copy-Item (Join-Path $buildApp 'build\windows\x64\runner\Release\*') $fresh -Recurse
+      $release = $fresh
+      # Also from the worktree, before it is removed: the MCP server and the version.
+      $mcpSource = Join-Path $buildApp '..\packages\noted_mcp\bin\noted_mcp.dart'
+      dart compile exe $mcpSource -o (Join-Path $fresh 'noted_mcp.exe')
+      if ($LASTEXITCODE -ne 0) { throw "dart compile exe failed ($LASTEXITCODE)" }
+      $mcpDone = $true
+      $version = (Select-String -Path (Join-Path $buildApp 'pubspec.yaml') -Pattern '^version:\s*(.+)$').Matches[0].Groups[1].Value
+    }
   } finally {
-    Pop-Location
+    if ($pushed) { Pop-Location }
+    if ($tree) {
+      if (Test-Path $tree) { git -C $repoRoot worktree remove --force $tree }
+      if ($LASTEXITCODE -ne 0 -and (Test-Path $tree)) { Write-Host "Could not remove the temporary worktree $tree; remove it with: git worktree remove --force `"$tree`"" }
+      git -C $repoRoot worktree prune
+    }
   }
 }
 if (-not (Test-Path (Join-Path $release 'noted.exe'))) {
@@ -126,8 +185,10 @@ if (Test-Path $mcpRelease) {
     Write-Host "A process holds $mcpRelease (a Claude session registered to it?). Compiling to $mcpBuilt instead. Register the copy in %LOCALAPPDATA%\Noted\mcp (register-mcp.ps1) so sessions stop holding the build output."
   }
 }
-dart compile exe $mcpSource -o $mcpBuilt
-if ($LASTEXITCODE -ne 0) { throw "dart compile exe failed ($LASTEXITCODE)" }
+if (-not $mcpDone) {
+  dart compile exe $mcpSource -o $mcpBuilt
+  if ($LASTEXITCODE -ne 0) { throw "dart compile exe failed ($LASTEXITCODE)" }
+}
 
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
@@ -154,7 +215,7 @@ foreach ($dll in $runtime) {
 Copy-Item (Join-Path $PSScriptRoot 'install-shortcuts.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'register-mcp.ps1') $stage
 
-$version = (Select-String -Path (Join-Path $app 'pubspec.yaml') -Pattern '^version:\s*(.+)$').Matches[0].Groups[1].Value
+if (-not $version) { $version = (Select-String -Path (Join-Path $app 'pubspec.yaml') -Pattern '^version:\s*(.+)$').Matches[0].Groups[1].Value }
 $commit = (git -C $app rev-parse --short HEAD) 2>$null
 @"
 Noted $version ($commit) for Windows x64
