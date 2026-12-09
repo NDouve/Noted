@@ -78,7 +78,7 @@ void main() {
     await close(t);
   });
 
-  // 900 px (0178): on desktop the tree is inline (220), so the toolbar is 679
+  // 900 px (0178, tree width per the sidebar redesign): on desktop the tree is inline (264), so the toolbar is 635
   // wide and compact; on a phone or tablet the drawer rule of 1000 holds and
   // the bar is the whole 900.
   for (final style in ToolbarStyle.values) {
@@ -87,7 +87,7 @@ void main() {
         if (mobile) debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
         await open(t, 900, style);
         final bar = t.getRect(find.byType(CommandToolbar));
-        expect(bar.width, mobile ? 900 : 679);
+        expect(bar.width, mobile ? 900 : 635);
         final search = find.byKey(const ValueKey('app.search'));
         final undo = find.byKey(const ValueKey('canvas.undo'));
         final redo = find.byKey(const ValueKey('canvas.redo'));
@@ -119,7 +119,7 @@ void main() {
       await g.up();
       await t.pumpAndSettle();
       final bar = t.getRect(find.byType(CommandToolbar));
-      expect(bar.width, 679);
+      expect(bar.width, 635);
       expect(find.byKey(const ValueKey('toolbar-more')), findsNothing, reason: 'touch wraps instead of More');
       final search = t.getRect(find.byKey(const ValueKey('app.search')));
       expect(search.right, lessThanOrEqualTo(bar.right));

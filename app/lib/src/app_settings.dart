@@ -6,11 +6,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:noted_canvas/noted_canvas.dart' show ContextMenuStyle, ToolbarStyle;
+import 'package:noted_canvas/noted_canvas.dart' show ContextMenuStyle, DesignMetrics, ToolbarStyle;
 import 'package:noted_core/noted_core.dart' show PageStore, binderFileName;
 
 import 'device_storage.dart';
 import 'notebook.dart' show defaultPagesDirectory;
+import 'sidebar_geometry.dart';
 
 /// The settings file format version this build reads and writes.
 const int settingsFormatVersion = 1;
@@ -94,6 +95,21 @@ class AppSettings extends ChangeNotifier {
     if (value == _toolbar && _raw['toolbar'] == value.value) return;
     _toolbar = value;
     _raw = {..._raw, 'toolbar': value.value};
+    notifyListeners();
+    _write();
+  }
+
+  /// The width of the page tree: the optional `"sidebarWidth"` key, clamped
+  /// to the sidebar's range; 264 when it is missing or not a number.
+  double get sidebarWidth {
+    final v = _raw['sidebarWidth'];
+    return v is num && v.isFinite ? clampSidebarWidth(v.toDouble()) : DesignMetrics.sidebarWidth;
+  }
+
+  set sidebarWidth(double value) {
+    final w = clampSidebarWidth(value);
+    if (w == sidebarWidth && _raw['sidebarWidth'] == w) return;
+    _raw = {..._raw, 'sidebarWidth': w};
     notifyListeners();
     _write();
   }

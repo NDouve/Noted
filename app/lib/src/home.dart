@@ -41,6 +41,7 @@ import 'cloud_sync.dart';
 import 'onedrive_sync.dart';
 import 'webdav_sync.dart' show WebDavScope;
 import 'settings_menu.dart';
+import 'sidebar_geometry.dart';
 import 'window_channel.dart';
 
 /// The snack bar for an attachment notice. A long one (it names a file and
@@ -108,14 +109,17 @@ class _HomeState extends State<Home> {
   // The contextual panel, for this session only (it is not saved). Inline from
   // [_panelInlineWidth] wide, shown unless hidden; narrower it is an overlay
   // that View > Details opens, closed again by a page switch or by widening the
-  // window to the inline width. Desktop only: from there to 720 the tree is
-  // [NotedMetrics.compactTreeWidth] wide.
+  // window to the inline width. Desktop only.
   static const double _panelInlineWidth = DesignMetrics.detailsBreakpoint;
   bool? _panelChoice;
   bool _overlayOpen = false;
   String? _overlayPage;
   final ValueNotifier<bool> _panelShown = ValueNotifier<bool>(false);
   final ValueNotifier<bool> _overlayShown = ValueNotifier<bool>(false);
+
+  // The width of the inline sidebar: [DesignMetrics.sidebarWidth] until the
+  // user drags its edge; always within [clampSidebarWidth]'s range. Saved when a drag ends.
+  late double _sidebarWidth = widget.settings?.sidebarWidth ?? DesignMetrics.sidebarWidth;
 
   // Folded rows; kept here so they outlast the narrow-layout drawer.
   final Set<String> _folded = {};
@@ -656,12 +660,37 @@ class _HomeState extends State<Home> {
   // and is left as it was.
   Widget _insetsOnDevice(Widget child) => isMobilePlatform ? SafeArea(child: child) : child;
 
+  // The strip at the sidebar's right edge that is dragged to resize it between
+  // [DesignMetrics.sidebarWidthMin] and [DesignMetrics.sidebarWidthMax].
+  Widget _resizeGrip() {
+    return Positioned(
+      top: 0,
+      bottom: 0,
+      right: 0,
+      width: 6,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.resizeColumn,
+        child: GestureDetector(
+          key: const ValueKey('sidebar-edge'),
+          behavior: HitTestBehavior.translucent,
+          onHorizontalDragUpdate: (d) =>
+              setState(() => _sidebarWidth = clampSidebarWidth(_sidebarWidth + d.delta.dx)),
+          onHorizontalDragEnd: (_) => widget.settings?.sidebarWidth = _sidebarWidth,
+          onHorizontalDragCancel: () => widget.settings?.sidebarWidth = _sidebarWidth,
+        ),
+      ),
+    );
+  }
+
   // The page tree with search and settings; inline, or in the drawer on a
   // narrow window.
-  Widget _sidebar(NotedMetrics m, {bool compact = false}) {
+  Widget _sidebar(NotedMetrics m, {double? width}) {
     return SizedBox(
-      width: compact ? m.compactTreeWidth : m.sidebarWidth,
-      child: ColoredBox(
+      width: width ?? m.sidebarWidth,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ColoredBox(
         color: NotedColors.of(context).bgSidebar,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -700,6 +729,9 @@ class _HomeState extends State<Home> {
               SettingsMenu(settings: widget.settings!, notebook: notebook, microsoft: widget.microsoft),
           ],
         ),
+      ),
+          if (width != null) _resizeGrip(),
+        ],
       ),
     );
   }
@@ -874,7 +906,6 @@ class _HomeState extends State<Home> {
           _overlayOpen = false;
         }
         final overlay = !wide && !isMobilePlatform && _overlayOpen;
-        final compactTree = !isMobilePlatform && !wide;
         // A cover has no Details, so the toggle does not look open over it.
         _syncPanelShown(notebook.cover == null && (inline || overlay), overlay: notebook.cover == null && overlay);
         _closeDrawerOnChoice();
@@ -882,7 +913,7 @@ class _HomeState extends State<Home> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (!narrow) ...[
-              _sidebar(m, compact: compactTree),
+              _sidebar(m, width: clampSidebarWidth(_sidebarWidth)),
               const VerticalDivider(width: 1),
             ],
             Expanded(
