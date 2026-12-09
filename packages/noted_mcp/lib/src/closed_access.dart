@@ -2251,7 +2251,7 @@ final class ClosedAccess {
   // verify it from a fresh read, then clear the verified blocks from the live
   // box, retrying the clear on a changed file (never the copy). The old live
   // bytes are retired only while the archive file still holds the copy.
-  // Null: look again (only before the copy landed).
+  // Null: look again (only before the copy was published).
   Future<Object?> _rolloverHeld({
     required String token,
     required String op,
