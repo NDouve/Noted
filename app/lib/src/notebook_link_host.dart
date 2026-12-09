@@ -52,10 +52,17 @@ class NotebookLinkHost implements NotedLinkHost {
   Future<NotedLinkResult> open(NotedLink link) async {
     switch (link.kind) {
       case NotedLinkKind.page:
-        if (_entry(link.id) == null) return NotedLinkResult.pageGone;
+        if (_entry(link.id) == null) {
+          // Known but out of reach (a binder that is away or locked) is not gone.
+          return notebook.knowsPage(link.id) ? NotedLinkResult.pageUnavailable : NotedLinkResult.pageGone;
+        }
         await _show(link.id);
         return NotedLinkResult.opened;
       case NotedLinkKind.box:
+        // The page the user was on when they clicked: if another opens while the
+        // other pages are read, this click opens nothing (known limit: the read
+        // itself is not cancelled).
+        final startedOn = notebook.currentId;
         final open = notebook.current?.page;
         String? pageId = open != null && open.node(link.id) is BoxRecord ? open.id : null;
         if (pageId == null) {
@@ -68,6 +75,7 @@ class NotebookLinkHost implements NotedLinkHost {
             }
           }
         }
+        if (notebook.currentId != startedOn) return NotedLinkResult.opened;
         if (pageId == null) return NotedLinkResult.boxGone;
         if (await _show(pageId)) reveals.value = BoxRevealRequest(pageId: pageId, boxId: link.id);
         return NotedLinkResult.opened;

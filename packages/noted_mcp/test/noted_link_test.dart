@@ -16,6 +16,8 @@ import 'fixture.dart';
 const _openBox = 'b000000000000001';
 const _hiddenBox = 'b000000000000002';
 const _linker = 'c000000000000001';
+const _dupBox = 'b000000000000009';
+const _dupBox2 = 'b00000000000000a';
 
 Map<String, Object?> _links(List<(String, String)> links) => {
   'document': {
@@ -50,6 +52,10 @@ void main() {
     void save(NotedPage p) => File('${data.path}/pages/${p.id}.canvas').writeAsStringSync(writePage(p));
     save(page('c000000000000002', 'Open target', ai: 'open', nodes: [box(_openBox, 'noted.note', simpleNote('x'), small)]));
     save(page('c000000000000003', 'Hidden target', ai: 'guarded', nodes: [box(_hiddenBox, 'noted.note', simpleNote('y'), small)]));
+    // One box id on two pages (a copied page): readable only when every page with it is.
+    save(page('c000000000000004', 'Dup open', ai: 'open', nodes: [box(_dupBox, 'noted.note', simpleNote('d'), small), box(_dupBox2, 'noted.note', simpleNote('d'), small)]));
+    save(page('c000000000000005', 'Dup hidden', ai: 'guarded', nodes: [box(_dupBox, 'noted.note', simpleNote('d'), small)]));
+    save(page('c000000000000006', 'Dup open too', ai: 'open', nodes: [box(_dupBox2, 'noted.note', simpleNote('d'), small)]));
     save(
       page(
         _linker,
@@ -65,6 +71,8 @@ void main() {
             ('nobox2', 'noted:box/b0000000000000fe'),
             ('upper', 'NOTED:page/c000000000000003'),
             ('other', 'noted:page/c000000000000002/../x'),
+            ('dupbox', 'noted:box/$_dupBox'),
+            ('dupbox2', 'noted:box/$_dupBox2'),
             ('web', 'https://example.com'),
           ]), small),
         ],
@@ -79,6 +87,8 @@ void main() {
     expect(text, contains('[openpage](noted:page/c000000000000002)'));
     expect(text, contains('[openbox](noted:box/$_openBox)'));
     expect(text, contains('[web](https://example.com)'));
+    expect(text, contains('[dupbox2](noted:box/$_dupBox2)'), reason: 'every page with the id is readable');
+    expect(text, isNot(contains('[dupbox]')), reason: 'one page with the id is hidden');
     for (final hidden in ['hiddenpage', 'hiddenbox', 'nobox', 'nobox2', 'upper', 'other']) {
       expect(text, contains(hidden));
       expect(text, isNot(contains('[$hidden]')), reason: hidden);

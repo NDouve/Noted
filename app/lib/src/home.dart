@@ -133,6 +133,16 @@ class _HomeState extends State<Home> {
   /// link was opened).
   final ValueNotifier<BoxRevealRequest?> _reveals = ValueNotifier<BoxRevealRequest?>(null);
 
+  // The page open when the notebook last changed: a reveal request that waits
+  // for a page is dropped when another page opens.
+  String? _revealPage;
+
+  void _dropStaleReveal() {
+    if (notebook.currentId == _revealPage) return;
+    _revealPage = notebook.currentId;
+    _reveals.value = null;
+  }
+
   /// What links to pages and boxes open through, while this home is shown.
   late final NotebookLinkHost _linkHost = NotebookLinkHost(
     notebook,
@@ -165,6 +175,8 @@ class _HomeState extends State<Home> {
     super.initState();
     _seenFocusTick = _search.focusTick;
     notedLinkHost = _linkHost;
+    _revealPage = notebook.currentId;
+    notebook.addListener(_dropStaleReveal);
     widget.window?.onNcPointerDown = _ncPointerDown;
     _search.addListener(_searchChanged);
     _notices = notebook.attachmentNotices.listen(_showNotice);
@@ -280,6 +292,8 @@ class _HomeState extends State<Home> {
     if (_search.focusTick == _seenFocusTick) return;
     _seenFocusTick = _search.focusTick;
     notedLinkHost = _linkHost;
+    _revealPage = notebook.currentId;
+    notebook.addListener(_dropStaleReveal);
     // The search field lives in the drawer on a narrow window: open it, and
     // ask for the focus again once the field exists.
     _openDrawer(then: () {
@@ -428,6 +442,7 @@ class _HomeState extends State<Home> {
     unawaited(_keptCleared?.cancel());
     _searchCommands.dispose();
     _findRequests.dispose();
+    notebook.removeListener(_dropStaleReveal);
     if (identical(notedLinkHost, _linkHost)) notedLinkHost = null;
     _reveals.dispose();
     _registry.dispose();

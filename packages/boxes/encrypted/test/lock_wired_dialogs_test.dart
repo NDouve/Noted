@@ -40,7 +40,7 @@ const Map<String, ({int count, String reason})> exempt = {
   ),
   'note_link_picker.dart:pickPage:showDialog': (
     count: 1,
-    reason: 'the page picker lists page titles and paths only; the link dialog offers it only without a lock signal or secure copy, so never in an encrypted box',
+    reason: 'the page picker lists page titles and paths only; the link dialog offers it only without a lock signal, secure copy or private input, so never in an encrypted box (tested in encrypted_module_test.dart)',
   ),
   'note_link_picker.dart:pickBox:showDialog': (
     count: 1,

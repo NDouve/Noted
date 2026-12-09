@@ -2936,6 +2936,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return SearchScope(pages, skipped);
   }
 
+  /// Whether page [id] is in a folder or binder the notebook has, readable or
+  /// not right now (a locked binder, a folder that is away).
+  bool knowsPage(String id) => _loc.containsKey(id);
+
   /// Where page [id] sits, for showing a search result: the binder's title
   /// (`Pages` for a standalone page), then its parents, then its own title.
   List<String> pagePath(String id) {

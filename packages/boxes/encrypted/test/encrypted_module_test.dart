@@ -851,6 +851,15 @@ void main() {
       EditableText field(WidgetTester t) =>
           t.widget<EditableText>(find.descendant(of: k('link-address'), matching: find.byType(EditableText)));
 
+      testWidgets('offers no page or box picker, even with a link host set', (t) async {
+        notedLinkHost = _LinkHost();
+        addTearDown(() => notedLinkHost = null);
+        await openDialog(t);
+        expect(k('link-address'), findsOneWidget);
+        expect(k('link-to-page'), findsNothing);
+        expect(k('link-to-box'), findsNothing);
+      });
+
       testWidgets('closes on lockAll', (t) async {
         await openDialog(t);
         access.lockAllNow();
@@ -1664,4 +1673,13 @@ class _Store extends ChangeNotifier implements AttachmentStore {
 class _FakeMenu implements SelectionMenuService {
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _LinkHost implements NotedLinkHost {
+  @override
+  Future<NotedLinkResult> open(NotedLink link) async => NotedLinkResult.opened;
+  @override
+  Future<List<LinkablePage>> pages() async => const [LinkablePage('1111111111111111', ['Pages', 'Other'])];
+  @override
+  Future<List<LinkableBox>> boxesOn(String pageId) async => const [];
 }

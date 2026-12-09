@@ -191,6 +191,7 @@ Future<void> editLinkIn(
   EditorState? Function()? editorNow,
   FutureOr<bool> Function(String text)? copyHandler,
   Listenable? lockSignal,
+  bool privateInput = false,
 }) async {
   linkLog('insert link: started');
   var selection = editor.selection?.normalized;
@@ -218,6 +219,7 @@ Future<void> editLinkIn(
     canRemove: current != null,
     copyHandler: copyHandler,
     lockSignal: lockSignal,
+    privateInput: privateInput,
   );
   linkLog('insert link: dialog closed (${switch (choice) { null => 'cancelled', SetLink() => 'address', RemoveLink() => 'remove' }})');
   if (editor.isDisposed) linkLog('insert link: editor disposed while the dialog was open');
@@ -485,6 +487,7 @@ Future<LinkChoice?> showLinkDialog(
   required bool canRemove,
   FutureOr<bool> Function(String text)? copyHandler,
   Listenable? lockSignal,
+  bool privateInput = false,
 }) => showDialog<LinkChoice>(
   context: context,
   useRootNavigator: true,
@@ -493,6 +496,7 @@ Future<LinkChoice?> showLinkDialog(
     canRemove: canRemove,
     copyHandler: copyHandler,
     lockSignal: lockSignal,
+    privateInput: privateInput,
   ),
 );
 
@@ -512,12 +516,19 @@ const Map<ShortcutActivator, Intent> _secureCopyShortcuts = {
 };
 
 class _LinkDialog extends StatefulWidget {
-  const _LinkDialog({required this.initial, required this.canRemove, this.copyHandler, this.lockSignal});
+  const _LinkDialog({
+    required this.initial,
+    required this.canRemove,
+    this.copyHandler,
+    this.lockSignal,
+    this.privateInput = false,
+  });
 
   final String initial;
   final bool canRemove;
   final FutureOr<bool> Function(String text)? copyHandler;
   final Listenable? lockSignal;
+  final bool privateInput;
 
   @override
   State<_LinkDialog> createState() => _LinkDialogState();
@@ -570,6 +581,11 @@ class _LinkDialogState extends State<_LinkDialog> {
       selection: TextSelection.collapsed(offset: selection.start),
     );
   }
+
+  // The pickers read other pages' titles and boxes: never from a dialog that
+  // has any sign of being an encrypted box's.
+  bool get _pickersOffered =>
+      notedLinkHost != null && widget.lockSignal == null && widget.copyHandler == null && !widget.privateInput;
 
   // The page and box pickers: a link by id, so it survives a move or rename.
   Future<void> _pickPage() async {
@@ -646,8 +662,8 @@ class _LinkDialogState extends State<_LinkDialog> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   field,
-                  // Not in an encrypted box (it has a lock signal and a secure copy).
-                  if (notedLinkHost != null && widget.lockSignal == null) ...[
+                  // Never in an encrypted box: it has a lock signal, a secure copy and private input.
+                  if (_pickersOffered) ...[
                     const SizedBox(height: 12),
                     Wrap(
                       spacing: 8,

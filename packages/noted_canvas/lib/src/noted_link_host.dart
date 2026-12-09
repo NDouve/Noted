@@ -31,7 +31,7 @@ final class LinkableBox {
 }
 
 /// What opening a page or box link did.
-enum NotedLinkResult { opened, pageGone, boxGone }
+enum NotedLinkResult { opened, pageGone, pageUnavailable, boxGone }
 
 /// What the app offers for links that open in Noted (Box API 0.22, additive:
 /// a host hook, [notedLinkHost], not a member of `BoxContext`). The app sets
@@ -40,7 +40,7 @@ enum NotedLinkResult { opened, pageGone, boxGone }
 abstract interface class NotedLinkHost {
   /// Opens the page [link] names, or the box's page with the box selected and
   /// in view. A page or box that isn't there (or is in no loaded binder or
-  /// folder) opens nothing and answers `pageGone` or `boxGone`.
+  /// folder) opens nothing and answers `pageGone` or `boxGone`; a page the host has but can't read now (a binder that is away) answers `pageUnavailable`.
   Future<NotedLinkResult> open(NotedLink link);
 
   /// Every page that can be linked, in sidebar order.
@@ -55,6 +55,9 @@ NotedLinkHost? notedLinkHost;
 
 /// What a link to a missing page says.
 const String pageGoneNotice = "That page isn't there.";
+
+/// What a link to a page that exists but can't be read now says.
+const String pageUnavailableNotice = "That page isn't available right now.";
 
 /// What a link to a missing box says.
 const String boxGoneNotice = "That box isn't there.";
@@ -78,6 +81,7 @@ Future<bool> openNotedLink(String href, {ScaffoldMessengerState? messenger}) asy
   final notice = switch (result) {
     NotedLinkResult.opened => null,
     NotedLinkResult.pageGone => pageGoneNotice,
+    NotedLinkResult.pageUnavailable => pageUnavailableNotice,
     NotedLinkResult.boxGone => boxGoneNotice,
   };
   if (notice != null && messenger != null && messenger.mounted) {
