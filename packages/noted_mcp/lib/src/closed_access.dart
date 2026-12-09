@@ -2247,6 +2247,19 @@ final class ClosedAccess {
     return null;
   }
 
+  // The live box's type as the live page [bytes] and the chain above it allow it
+  // now (the header and the ancestors are read again, 0111, 0166).
+  Future<AiLinkError?> _rolloverLiveTypeCheck(_StewardChecked c, _RolloverPlan r, List<int> bytes, String typeId) async {
+    final library = await NotedLibrary.load(dataDir);
+    final text = _text(bytes);
+    final parsed = text == null ? null : _parse(text);
+    final entry = parsed == null ? null : _inBinder(library, parsed.id, c.binder);
+    if (parsed == null || entry == null || parsed.id != r.live.id) return _error(AiLinkCode.noBox);
+    final chain = [parsed.meta, ..._chain(library, entry).metas.skip(1)];
+    if (!effectiveBoxTypeAllowed(typeId, chain, binder: entry.location.binder).allowed) return _error(AiLinkCode.notWritable);
+    return null;
+  }
+
   // The rollover, under one hold of the running lock: copy to the archive page,
   // verify it from a fresh read, then clear the verified blocks from the live
   // box, retrying the clear on a changed file (never the copy). The old live
@@ -2362,6 +2375,8 @@ final class ClosedAccess {
       if (box is! BoxRecord) return _error(AiLinkCode.noBox);
       final again = refusal(box);
       if (again != null) return again;
+      final typeOff = await _rolloverLiveTypeCheck(checked, r, live.bytes, box.typeId);
+      if (typeOff != null) return typeOff;
       final cleared = clearRolledBlocks(
         box,
         blocks,
@@ -2434,6 +2449,10 @@ final class ClosedAccess {
   ) async {
     final live = await _stewardLastCheck(token, op, args, plan, liveBytes);
     if (live != null) return live;
+    if (liveBytes != null) {
+      final typeOff = await _rolloverLiveTypeCheck(checked, r, liveBytes, typeId);
+      if (typeOff != null) return typeOff;
+    }
     if (archiveBytes != null) return _rolloverArchiveCheck(checked, r, archiveBytes, typeId);
     // The live publish: the archive as the file holds it now.
     final arch = await _readPageFile(r.archive.path!);

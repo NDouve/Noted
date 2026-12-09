@@ -428,6 +428,31 @@ void main() {
       expect(texts(liveBox()), ['one', 'two', 'three']);
     });
 
+    test('the box type disallowed by the binder between the copy and the clear: nothing is cleared (R-1)', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'verified') return;
+          final f = File('$trips/$binderFileName');
+          f.writeAsStringSync(Binder.parse(f.readAsStringSync()).withBoxType('noted.note', false).write());
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
+    test('the box type disallowed in the live page header between the copy and the clear: nothing is cleared (R-1)', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'verified') return;
+          final f = File(pagePath(livePage));
+          final p = readPage(f.readAsStringSync());
+          f.writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType('noted.note', false))));
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
     test('rollover turned off between the copy and the clear', () async {
       final out = await roll(
         seam: (step, w) async {
