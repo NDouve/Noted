@@ -291,9 +291,6 @@ class _HomeState extends State<Home> {
     if (!_search.hasQuery) _titleHighlight.value = null;
     if (_search.focusTick == _seenFocusTick) return;
     _seenFocusTick = _search.focusTick;
-    notedLinkHost = _linkHost;
-    _revealPage = notebook.currentId;
-    notebook.addListener(_dropStaleReveal);
     // The search field lives in the drawer on a narrow window: open it, and
     // ask for the focus again once the field exists.
     _openDrawer(then: () {
