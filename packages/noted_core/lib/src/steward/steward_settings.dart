@@ -190,6 +190,33 @@ final class StewardSettings {
   StewardSettings withMigratedFrom(StewardMigratedFrom m) =>
       _with('migratedFrom', m.json);
 
+  /// The ids of the codes entered here (live or tombstoned) and bound to this
+  /// steward in binder [binderId].
+  Set<String> heldCodes(String binderId) => {
+    for (final c in data.codes)
+      if (c.boundTo(box: id, binder: binderId)) c.id,
+  };
+
+  /// Whether a code bound to this steward in [binderId] is live.
+  bool hasLiveCode(String binderId) =>
+      heldCodes(binderId).any((c) => !data.revoked.contains(c));
+
+  /// This steward as ownership and levels see it (task 4b).
+  StewardRef ref(String binderId) {
+    final held = heldCodes(binderId);
+    return StewardRef(id: id, held: held, live: held.difference(data.revoked));
+  }
+
+  /// The settings of a new steward that takes over after the last live code
+  /// was revoked (task 4b): a fresh [newId], `migratedFrom` removed (the old
+  /// box and its codes are foreign now), everything else kept: the rules, the
+  /// tombstones, closed writes, the default level, the curation and the inbox.
+  /// The old codes stay as entries, bound to the old id and revoked.
+  StewardSettings endedFor(String newId) {
+    final j = {...json, 'id': newId}..remove('migratedFrom');
+    return StewardSettings(j);
+  }
+
   /// The settings with [revoked] added and, when [closedOff], closed writes
   /// off: a restriction never loosens anything.
   StewardSettings restricted({
@@ -333,6 +360,27 @@ Map<String, Object?>? stewardMigration({
   }
   if (current != null && current.equals(next)) return null;
   return next.json;
+}
+
+/// [boxSettingsWithDefaultLevel] for the steward [s] (task 4b): [level] is
+/// written by the one write rule ([boxSettingsWithStewardLevelFor]) into a box
+/// where no entry under any of its keys, no held code in the legacy list and no
+/// ownership gives the steward a level. Null: nothing changes, or settings of
+/// an unknown version.
+Map<String, Object?>? boxSettingsWithDefaultLevelFor(
+  Object? settings,
+  StewardRef s,
+  StewardLevel level,
+) {
+  if (settings != null && !isKnownBoxSettings(settings)) return null;
+  final cur = BoxSettings.read(settings ?? {'v': boxSettingsVersion});
+  if (cur == null || level == StewardLevel.read) return null;
+  if (cur.storesLevelFor(s) ||
+      cur.ownedBy(s) ||
+      s.held.any(cur.autoCommit.contains)) {
+    return null;
+  }
+  return boxSettingsWithStewardLevelFor(settings, s, level);
 }
 
 /// The box settings [settings] with [level] stored for each of [codes] that

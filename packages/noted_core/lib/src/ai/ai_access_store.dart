@@ -129,6 +129,11 @@ final class AiAccessDoc {
   /// Every Organize code approval on this machine.
   List<StewardApproval> get stewardApprovals => _view.stewardApprovals;
 
+  /// The level of box [box] on page [page] confirmed here for the steward
+  /// [steward] of binder [binderId] (0244, task 4b).
+  StewardLevel confirmedStewardLevel(StewardRef steward, {required String binderId, required String page, required String box}) =>
+      _view.confirmedStewardLevel(steward, binderId: binderId, page: page, box: box);
+
   /// Changes this machine's row for the code [id]: an older build's entry in
   /// place (only its local fields should change), or a local-only row
   /// (`"local": true`, no hash, which older builds skip), added when there is
@@ -461,6 +466,87 @@ final class AiAccessStore {
       return {...row, 'levelsConfirmed': list};
     }),
   );
+
+  // The `stewardLevelsConfirmed` entry of ([binder], [steward], [page], [box])
+  // set to [level] (added when there is none).
+  void _putStewardLevel(AiAccessDoc d, String binder, String steward, String page, String box, StewardLevel level) {
+    final rows = <Object?>[
+      if (d._json['stewardLevelsConfirmed'] is List)
+        for (final e in d._json['stewardLevelsConfirmed']! as List)
+          if (!(e is Map && e['binder'] == binder && e['steward'] == steward && e['page'] == page && e['box'] == box)) e,
+      {'binder': binder, 'steward': steward, 'page': page, 'box': box, 'level': level.wire},
+    ];
+    d._json['stewardLevelsConfirmed'] = rows;
+  }
+
+  /// Records that steward level [level] of box [box] on page [page] is
+  /// confirmed on this machine for the steward [steward] of binder [binder]
+  /// (task 4b): set in this app, or allowed when asked after it was loosened
+  /// elsewhere. It supersedes every per-code row for the box; a local lowering
+  /// writes it too, so a remote raise above it is asked about.
+  void confirmStewardLevelFor({
+    required String binder,
+    required String steward,
+    required String page,
+    required String box,
+    required StewardLevel level,
+  }) => update((d) => _putStewardLevel(d, binder, steward, page, box, level));
+
+  /// Replace (task 4b): in one write, approves the new code [newCode] of the
+  /// steward [steward] on this machine (as [approveSteward]), copies the
+  /// confirmed levels of the steward's codes ([held], the old one included)
+  /// into `stewardLevelsConfirmed` for every box with no entry (the lowest
+  /// among the rows naming the box), and drops the old code's row
+  /// ([oldCode]). A crash before it leaves the new code unapproved here: it
+  /// asks once.
+  void replaceStewardCode({
+    required String oldCode,
+    required String newCode,
+    required String binder,
+    required StewardRef steward,
+    required bool closedWrites,
+    DateTime? now,
+  }) => update((d) {
+    final rows = d.stewardApprovals;
+    final boxes = <(String, String)>{};
+    for (final a in rows) {
+      if (!steward.held.contains(a.code)) continue;
+      for (final e in [
+        if (a.json['levelsConfirmed'] is List) ...a.json['levelsConfirmed']! as List,
+        if (a.json['autoCommitConfirmed'] is List) ...a.json['autoCommitConfirmed']! as List,
+      ]) {
+        if (e is Map && e['page'] is String && e['box'] is String) boxes.add((e['page']! as String, e['box']! as String));
+      }
+    }
+    final doc = d._view;
+    for (final (page, box) in boxes) {
+      final has = d._json['stewardLevelsConfirmed'] is List &&
+          (d._json['stewardLevelsConfirmed']! as List).any(
+            (e) => e is Map && e['binder'] == binder && e['steward'] == steward.id && e['page'] == page && e['box'] == box,
+          );
+      if (has) continue;
+      final level = doc.confirmedStewardLevel(steward, binderId: binder, page: page, box: box);
+      _putStewardLevel(d, binder, steward.id, page, box, level);
+    }
+    _putSteward(d, newCode, (row) {
+      final approved = row['approved'];
+      return {
+        ...row,
+        'binder': binder,
+        'box': steward.id,
+        if (approved is! String || DateTime.tryParse(approved) == null)
+          'approved': (now ?? DateTime.now()).toUtc().toIso8601String(),
+        'grantedUnder': {'closedWrites': closedWrites},
+      };
+    });
+    final left = d._json['stewardApprovals'];
+    if (left is List) {
+      d._json['stewardApprovals'] = [
+        for (final e in left)
+          if (!(e is Map && e['code'] == oldCode)) e,
+      ];
+    }
+  });
 
   /// Allows [session] to use the code [id]. Sessions no longer decide
   /// anything (approval is per code); kept for old callers.

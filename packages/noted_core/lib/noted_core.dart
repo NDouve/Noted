@@ -58,6 +58,7 @@ export 'src/search/search_index.dart'
 export 'src/search/search_query.dart';
 export 'src/search/text_folding.dart';
 export 'src/steward/steward_inbox.dart';
+export 'src/steward/steward_owner.dart';
 export 'src/steward/steward_effective.dart';
 export 'src/steward/steward_reach.dart';
 export 'src/steward/steward_rules.dart';
