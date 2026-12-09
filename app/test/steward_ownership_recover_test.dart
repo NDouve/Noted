@@ -673,7 +673,7 @@ void main() {
       expect(boxEntry().enabled, isTrue, reason: 'another type is allowed');
     });
 
-    test('the box entry is off in a binder with no steward code, for a conflicted box and for a box the steward already owns', () async {
+    test('the box entry is off in a binder with no steward code and for a box the steward already owns', () async {
       final a = await connect('A');
       final boxes = await made(a);
       await nb.open(p1);

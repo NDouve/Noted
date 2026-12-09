@@ -1281,7 +1281,7 @@ class _StewardOrphansState extends State<_StewardOrphans> {
             children: [
               SizedBox(height: m.space3),
               Text(
-                snap.hasError ? "Couldn't check: ${snap.error}" : 'Checking…',
+                snap.hasError ? "Couldn't check: ${snap.error is NotebookException ? (snap.error as NotebookException).message : 'the binder couldn\'t be read now.'}" : 'Checking…',
                 key: const ValueKey('steward-orphans-state'),
                 style: muted,
               ),
