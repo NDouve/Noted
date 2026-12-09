@@ -190,14 +190,13 @@ void main() {
     expect(ran, isTrue);
     expect(done, isFalse, reason: 'A is still waiting');
     var settled = false;
-    unawaited(settleNotebooks(notebooks: [nb]).then((_) => settled = true));
+    final settle = settleNotebooks(notebooks: [nb]);
+    unawaited(settle.then((_) => settled = true));
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(settled, isFalse);
     File(moved).renameSync(target);
     await open;
-    await settleNotebooks(notebooks: [nb]);
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(settled, isTrue);
+    await settle.timeout(const Duration(seconds: 10));
     expect(nb.currentId, a);
   });
 
