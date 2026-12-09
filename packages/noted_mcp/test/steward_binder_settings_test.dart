@@ -289,4 +289,49 @@ void main() {
       );
     },
   );
+
+  // Another listed folder of the same binder (two folders, one binder id).
+  String secondFolder(String binderText) {
+    final dir = Directory('${root.path}/Trips2')..createSync();
+    File('${dir.path}/$binderFileName').writeAsStringSync(binderText);
+    final f = File('${data.path}/binders.json');
+    final j = jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
+    j['binders'] = [...(j['binders']! as List), dir.path];
+    j['binderIds'] = {dir.path: binderId};
+    f.writeAsStringSync(jsonEncode(j));
+    return dir.path;
+  }
+
+  test('review 5: a listed folder of this binder whose binder file can\'t be used blocks', () async {
+    final d = boxData();
+    installBox(d);
+    migrate(d);
+    approve();
+    expect((await call('steward_info')).isError, isFalse);
+    secondFolder('{"binderId":"$binderId", oops');
+    expect((await call('list_binder')).isError, isTrue);
+  });
+
+  test('review 6: a code revoked in the binder file gets no steward_info while blocked', () async {
+    final d = boxData();
+    installBox(d);
+    final b = Binder.parse(binderFile().readAsStringSync());
+    final s = StewardSettings.tryRead(stewardMigration(existing: null, boxId: 'stw', versions: [d]))!;
+    binderFile().writeAsStringSync(b.withSteward(s.withRevoked([_id]).json).write());
+    approve();
+    File('$trips/noted-binder-PHONE.json').writeAsStringSync('{"binderId":"$binderId", oops');
+    final info = await call('steward_info');
+    expect(info.isError, isTrue, reason: info.text);
+  });
+
+  test('review 9: settings only in a later folder of the binder say so', () async {
+    final d = boxData();
+    installBox(d);
+    final b = Binder.parse(binderFile().readAsStringSync());
+    final s = StewardSettings.tryRead(stewardMigration(existing: null, boxId: 'stw', versions: [d]))!;
+    secondFolder(b.withSteward(s.json).write());
+    approve();
+    final info = await call('steward_info');
+    expect(info.text, contains('another of its folders'));
+  });
 }

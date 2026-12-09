@@ -138,11 +138,15 @@ final class LibrarySources {
 ///
 /// Reading never writes: no folder is created, no file is changed.
 final class NotedLibrary {
-  NotedLibrary._(this.pages, this.folders, this.standalone, this.sources, this.ambiguous, this.allAmbiguous, [this.binders = const []]);
+  NotedLibrary._(this.pages, this.folders, this.standalone, this.sources, this.ambiguous, this.allAmbiguous, [this.binders = const [], this.unusableBinders = const []]);
 
   /// Every listed binder folder whose binder file could be used, in listing
   /// order, with or without readable pages.
   final List<LibraryLocation> binders;
+
+  /// Every listed binder folder whose binder file couldn't be used, with the
+  /// binder id `binders.json` records for it (null: none recorded).
+  final List<({String path, String? binderId})> unusableBinders;
 
   /// The standalone folders (one tree together).
   final List<String> standalone;
@@ -281,6 +285,7 @@ final class NotedLibrary {
     final alsoStandalone = <String, int>{};
     final unusableShared = <String>{};
     final binderLocations = <LibraryLocation>[];
+    final unusableBinders = <({String path, String? binderId})>[];
     for (final path in binderPaths) {
       final binder = await _readBinder(
         identity,
@@ -292,6 +297,7 @@ final class NotedLibrary {
       // whole. A locked one is kept, marked: page AI never sees its pages, but
       // its AI boxes stay reachable by their codes.
       if (binder == null) {
+        unusableBinders.add((path: path, binderId: recorded[await normalizedPath(path)]));
         // Its folder also listed as standalone: the binder's rules are unknown,
         // so those pages are served Guarded and locked (the stricter of the two).
         if (standalone.contains(path)) unusableShared.add(path);
@@ -407,7 +413,7 @@ final class NotedLibrary {
         }
       }
     }
-    return NotedLibrary._(pages, [...standalone, ...binderPaths], standalone, kept, ambiguous, allAmbiguous, binderLocations);
+    return NotedLibrary._(pages, [...standalone, ...binderPaths], standalone, kept, ambiguous, allAmbiguous, binderLocations, unusableBinders);
   }
 
   static List<LibraryPage> _withAccess(
