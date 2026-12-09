@@ -13,7 +13,9 @@ import 'package:noted/src/binder_cover.dart' show parseBinderColor;
 import 'package:noted/main.dart' show buildModules;
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/open_files.dart';
+import 'package:noted/src/page_tree_view.dart' show PageTreeView;
 import 'package:noted/src/recovery_notice.dart';
+import 'package:noted/src/sidebar_palette.dart';
 import 'package:noted_core/noted_core.dart';
 
 import '../support/harness.dart';
@@ -160,10 +162,14 @@ void foldersBindersSuite() {
         await s.flush();
         final saved = (await BinderStore(Directory(b.path)).read() as BinderFound).binder;
         expect([saved.title, saved.owner, saved.description, saved.color], ['Projects', 'Sam', 'All my work', hex]);
-        expect(find.text('PROJECTS'), findsOneWidget);
+        expect(find.descendant(of: find.byType(PageTreeView), matching: find.text('Projects')), findsOneWidget);
         final stripeFinder = find.byKey(ValueKey('binder-stripe-${b.path}'));
-        final stripe = t.widget<Container>(stripeFinder);
-        expect((stripe.decoration! as BoxDecoration).color, binderSidebarColor(t.element(stripeFinder), hex));
+        final shown = Theme.of(t.element(stripeFinder));
+        final roles = SidebarRoles.compute(
+          SidebarPalette.of(shown.brightness),
+          binderSidebarColor(t.element(stripeFinder), hex),
+        );
+        expect(t.widget<Icon>(stripeFinder).color, roles.accent);
         expect(parseBinderColor(hex), isNot(parseBinderColor(binderPalette.first)));
         // 025: last edited is shown.
         expect(find.byKey(const ValueKey('cover-last-edited')), findsOneWidget);

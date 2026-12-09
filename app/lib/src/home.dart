@@ -676,6 +676,7 @@ class _HomeState extends State<Home> {
           onHorizontalDragUpdate: (d) =>
               setState(() => _sidebarWidth = clampSidebarWidth(_sidebarWidth + d.delta.dx)),
           onHorizontalDragEnd: (_) => widget.settings?.sidebarWidth = _sidebarWidth,
+          onHorizontalDragCancel: () => widget.settings?.sidebarWidth = _sidebarWidth,
         ),
       ),
     );

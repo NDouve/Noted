@@ -47,7 +47,11 @@ class SidebarGuide {
 /// Paints a binder spine and branch guides over the full height of its box,
 /// whatever height the row has at this text scale.
 class SidebarBranchPainter extends CustomPainter {
-  const SidebarBranchPainter({this.spine, required this.guideColor, this.guides = const []});
+  const SidebarBranchPainter({
+    this.spine,
+    required this.guideColor,
+    this.guides = const [],
+  });
 
   final Color? spine;
   final Color guideColor;
@@ -58,7 +62,12 @@ class SidebarBranchPainter extends CustomPainter {
     final guidePaint = Paint()..color = guideColor;
     for (final g in guides) {
       canvas.drawRect(
-        Rect.fromLTWH(g.x - 0.5, 0, 1, g.toCenter ? size.height / 2 : size.height),
+        Rect.fromLTWH(
+          g.x - 0.5,
+          0,
+          1,
+          g.toCenter ? size.height / 2 : size.height,
+        ),
         guidePaint,
       );
     }
@@ -147,7 +156,11 @@ class SidebarEllipsisMenu<T> extends StatelessWidget {
           child: SizedBox(
             width: size,
             height: _slotHeight(context),
-            child: Icon(Icons.more_horiz_rounded, size: _kMenuIcon, color: color),
+            child: Icon(
+              Icons.more_horiz_rounded,
+              size: _kMenuIcon,
+              color: color,
+            ),
           ),
         ),
       ),
@@ -157,7 +170,11 @@ class SidebarEllipsisMenu<T> extends StatelessWidget {
 
 /// The disclosure chevron: 14 px in a 24 px target; right when collapsed.
 class _Disclosure extends StatelessWidget {
-  const _Disclosure({required this.collapsed, required this.color, required this.onPressed});
+  const _Disclosure({
+    required this.collapsed,
+    required this.color,
+    required this.onPressed,
+  });
 
   final bool collapsed;
   final Color color;
@@ -188,14 +205,33 @@ class _Disclosure extends StatelessWidget {
 /// the full title when it is clipped, or [path] (the ancestors and the title)
 /// for a row drawn at a capped depth.
 class _RowLabel extends StatelessWidget {
-  const _RowLabel({required this.title, required this.style, this.path});
+  const _RowLabel({
+    required this.title,
+    required this.style,
+    this.path,
+    this.hovered = false,
+  });
 
   final String title;
   final TextStyle style;
   final String? path;
 
+  /// Whether the pointer is on the row: only then is the title measured for
+  /// clipping, as only then can a tooltip show.
+  final bool hovered;
+
   @override
   Widget build(BuildContext context) {
+    if (!hovered && path == null) {
+      return ExcludeSemantics(
+        child: Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: style,
+        ),
+      );
+    }
     return LayoutBuilder(
       builder: (context, box) {
         final painter = TextPainter(
@@ -207,7 +243,12 @@ class _RowLabel extends StatelessWidget {
         final clipped = painter.didExceedMaxLines;
         painter.dispose();
         final text = ExcludeSemantics(
-          child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: style,
+          ),
         );
         final message = path ?? (clipped ? title : null);
         return message == null ? text : Tooltip(message: message, child: text);
@@ -221,7 +262,10 @@ Widget _focusRingBox({
   required Color? ring,
   required double radius,
 }) => DecoratedBox(
-  decoration: BoxDecoration(color: fill, borderRadius: BorderRadius.circular(radius)),
+  decoration: BoxDecoration(
+    color: fill,
+    borderRadius: BorderRadius.circular(radius),
+  ),
   position: DecorationPosition.background,
   child: DecoratedBox(
     decoration: BoxDecoration(
@@ -329,19 +373,33 @@ class _SidebarPageRowState extends State<SidebarPageRow> {
         ? p.hover
         : null;
     final ink = w.disabled ? colors.textDisabled : p.ink;
-    final style = _labelStyle(context, ink, w.selected ? FontWeight.w600 : FontWeight.w400);
+    final style = _labelStyle(
+      context,
+      ink,
+      w.selected ? FontWeight.w600 : FontWeight.w400,
+    );
     final menuVisible = m.touch || _hover || w.focused || w.selected;
     final slot = m.touch ? m.touchTarget : sidebarSlot;
     final row = CustomPaint(
-      painter: SidebarBranchPainter(spine: w.spine, guideColor: p.guide, guides: w.guides),
+      painter: SidebarBranchPainter(
+        spine: w.spine,
+        guideColor: p.guide,
+        guides: w.guides,
+      ),
       child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: _minHeight(context, sidebarRowHeight)),
+        constraints: BoxConstraints(
+          minHeight: _minHeight(context, sidebarRowHeight),
+        ),
         child: Stack(
           children: [
             Positioned.fill(
               left: _kRowLeft,
               right: _kRowRight,
-              child: _focusRingBox(fill: fill, ring: w.focused ? p.focusRing : null, radius: 4),
+              child: _focusRingBox(
+                fill: fill,
+                ring: w.focused ? p.focusRing : null,
+                radius: 4,
+              ),
             ),
             if (w.selected)
               Positioned(
@@ -349,7 +407,10 @@ class _SidebarPageRowState extends State<SidebarPageRow> {
                 top: 5,
                 bottom: 5,
                 width: 2,
-                child: ColoredBox(key: const ValueKey('sidebar-current-mark'), color: w.roles.accent),
+                child: ColoredBox(
+                  key: const ValueKey('sidebar-current-mark'),
+                  color: w.roles.accent,
+                ),
               ),
             Padding(
               padding: EdgeInsets.only(
@@ -368,7 +429,14 @@ class _SidebarPageRowState extends State<SidebarPageRow> {
                     )
                   else
                     const SizedBox(width: sidebarSlot),
-                  Expanded(child: _RowLabel(title: w.title, style: style, path: w.path)),
+                  Expanded(
+                    child: _RowLabel(
+                      title: w.title,
+                      style: style,
+                      path: w.path,
+                      hovered: _hover,
+                    ),
+                  ),
                   const SizedBox(width: 4),
                   if (w.conflict)
                     Padding(
@@ -379,7 +447,10 @@ class _SidebarPageRowState extends State<SidebarPageRow> {
                           key: w.conflictKey,
                           width: 8,
                           height: 8,
-                          decoration: BoxDecoration(color: colors.conflict, shape: BoxShape.circle),
+                          decoration: BoxDecoration(
+                            color: colors.conflict,
+                            shape: BoxShape.circle,
+                          ),
                         ),
                       ),
                     ),
@@ -393,7 +464,9 @@ class _SidebarPageRowState extends State<SidebarPageRow> {
                     ),
                   SizedBox(
                     width: slot,
-                    child: w.menuBuilder == null ? null : w.menuBuilder!(menuVisible),
+                    child: w.menuBuilder == null
+                        ? null
+                        : w.menuBuilder!(menuVisible),
                   ),
                 ],
               ),
@@ -408,6 +481,7 @@ class _SidebarPageRowState extends State<SidebarPageRow> {
       hint: w.level == null ? null : 'Level ${w.level}',
       value: w.containsCurrent ? 'contains current page' : null,
       selected: w.selected,
+      focused: w.focused,
       expanded: w.hasChildren ? !w.collapsed : null,
       child: MouseRegion(
         cursor: w.onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
@@ -494,62 +568,95 @@ class _SidebarBinderHeaderState extends State<SidebarBinderHeader> {
         : w.roles.band;
     final style = _labelStyle(context, p.ink, FontWeight.w700);
     final slot = m.touch ? m.touchTarget : sidebarSlot;
-    final header = CustomPaint(
-      foregroundPainter: SidebarBranchPainter(spine: w.roles.spine, guideColor: p.guide),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: _minHeight(context, sidebarBinderHeight)),
-        child: Stack(
-          children: [
+    final header = ConstrainedBox(
+      constraints: BoxConstraints(
+        minHeight: _minHeight(context, sidebarBinderHeight),
+      ),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            left: _kSpineX,
+            right: _kRowRight,
+            child: _focusRingBox(fill: fill, ring: null, radius: 4),
+          ),
+          Positioned.fill(
+            child: CustomPaint(
+              painter: SidebarBranchPainter(
+                spine: w.roles.spine,
+                guideColor: p.guide,
+              ),
+            ),
+          ),
+          // The ring is over the spine, so it stays whole.
+          if (w.focused)
             Positioned.fill(
               left: _kSpineX,
               right: _kRowRight,
-              child: _focusRingBox(fill: fill, ring: w.focused ? p.focusRing : null, radius: 4),
+              child: _focusRingBox(fill: null, ring: p.focusRing, radius: 4),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(9, 4, _kRowRight + 4, 4),
-              child: Row(
-                children: [
-                  if (w.hasChildren)
-                    _Disclosure(
-                      collapsed: w.collapsed,
-                      color: p.muted,
-                      onPressed: w.onToggle ?? () {},
-                    )
-                  else
-                    const SizedBox(width: sidebarSlot),
-                  const SizedBox(width: 1),
-                  Icon(Icons.book_outlined, key: w.iconKey, size: 14, color: w.roles.accent),
-                  const SizedBox(width: 6),
-                  Expanded(child: _RowLabel(title: w.title, style: style)),
-                  const SizedBox(width: 4),
-                  ?w.badge,
-                  if (w.containsCurrent)
-                    Container(
-                      key: w.markKey,
-                      width: 2,
-                      height: 12,
-                      margin: const EdgeInsets.only(right: 4),
-                      color: w.roles.accent,
-                    ),
-                  SizedBox(width: slot, child: w.menu == null ? null : w.menu!(true)),
-                ],
-              ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(9, 4, _kRowRight + 4, 4),
+            child: Row(
+              children: [
+                if (w.hasChildren)
+                  _Disclosure(
+                    collapsed: w.collapsed,
+                    color: p.muted,
+                    onPressed: w.onToggle ?? () {},
+                  )
+                else
+                  const SizedBox(width: sidebarSlot),
+                const SizedBox(width: 1),
+                Icon(
+                  Icons.book_outlined,
+                  key: w.iconKey,
+                  size: 14,
+                  color: w.roles.accent,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: _RowLabel(
+                    title: w.title,
+                    style: style,
+                    hovered: _hover,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                ?w.badge,
+                if (w.containsCurrent)
+                  Container(
+                    key: w.markKey,
+                    width: 2,
+                    height: 12,
+                    margin: const EdgeInsets.only(right: 4),
+                    color: w.roles.accent,
+                  ),
+                SizedBox(
+                  width: slot,
+                  child: w.menu == null ? null : w.menu!(true),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
     return Semantics(
       container: true,
       label: w.title,
       hint: 'Binder, level 1',
+      focused: w.focused,
       value: w.containsCurrent ? 'contains current page' : null,
       expanded: w.hasChildren ? !w.collapsed : null,
       child: MouseRegion(
         cursor: w.onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
-        child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: w.onTap, child: header),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: w.onTap,
+          child: header,
+        ),
       ),
     );
   }
@@ -595,7 +702,11 @@ class SidebarGroupLabel extends StatelessWidget {
               Expanded(
                 child: Semantics(
                   header: true,
-                  child: Text(title.toUpperCase(), overflow: TextOverflow.ellipsis, style: style),
+                  child: Text(
+                    title.toUpperCase(),
+                    overflow: TextOverflow.ellipsis,
+                    style: style,
+                  ),
                 ),
               ),
               ?trailing,

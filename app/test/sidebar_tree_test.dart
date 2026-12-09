@@ -226,6 +226,10 @@ void main() {
       await t.tap(row(beta));
       await settle(t);
       expect(pageRow(t, beta).selected, isTrue);
+      expect(pageRow(t, beta).focused, isFalse, reason: 'a click draws no keyboard ring');
+      // The keyboard takes over: the ring shows on the row it moves to.
+      await key(t, LogicalKeyboardKey.arrowDown);
+      await key(t, LogicalKeyboardKey.arrowUp);
       expect(pageRow(t, beta).focused, isTrue);
       final marked = t.getTopLeft(find.descendant(of: row(beta), matching: find.byKey(const ValueKey('sidebar-current-mark')))).dx;
       expect(marked, 14 + 3, reason: 'the mark steps in so the focus ring stays whole');
@@ -382,6 +386,8 @@ void main() {
       expect(focused(t), 'D6');
       await t.tap(find.descendant(of: row(chain[1]), matching: find.byIcon(Icons.expand_more_rounded)));
       await t.pump(const Duration(milliseconds: 400));
+      // The click hid the ring; the next key shows where the target is.
+      await key(t, LogicalKeyboardKey.arrowDown);
       expect(focused(t), 'Sec');
       expect(nb.currentId, beta);
       await finish(t);

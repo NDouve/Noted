@@ -122,6 +122,13 @@ class SidebarRoles {
   /// The binder spine.
   final Color spine;
 
+  static final Map<(Color, Color), SidebarRoles> _cache = {};
+
+  /// [compute], remembered by palette surface and [b] (a build asks for the same
+  /// few colors over and over).
+  factory SidebarRoles.of(SidebarPalette palette, Color b) =>
+      _cache.putIfAbsent((palette.surface, b), () => SidebarRoles.compute(palette, b));
+
   /// The roles of [b] on [palette]. `A` starts at `mix(T, B, accentPercent)`
   /// and loses one point of `B` at a time until it has
   /// [sidebarAccentMinContrast] against the surface, the hover band and the

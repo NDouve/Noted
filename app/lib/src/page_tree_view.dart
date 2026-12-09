@@ -81,12 +81,14 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     super.initState();
     _nb.uiDeletePage = _deleteForSteward;
     _focus.addListener(_onFocusChange);
+    FocusManager.instance.addHighlightModeListener(_onHighlightMode);
   }
 
   @override
   void dispose() {
     if (_nb.uiDeletePage == _deleteForSteward) _nb.uiDeletePage = null;
     _focus.removeListener(_onFocusChange);
+    FocusManager.instance.removeHighlightModeListener(_onHighlightMode);
     _focus.dispose();
     super.dispose();
   }
@@ -219,13 +221,14 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     final look = _TreeLook(
       width: width,
       palette: palette,
-      treeFocused: _focus.hasPrimaryFocus,
+      // The ring is the keyboard's: not drawn while the pointer is in use.
+      treeFocused: _focus.hasPrimaryFocus && FocusManager.instance.highlightMode == FocusHighlightMode.traditional,
       hostId: _collapsedHost(),
-      accentRoles: SidebarRoles.compute(palette, theme.colorScheme.primary),
+      accentRoles: SidebarRoles.of(palette, theme.colorScheme.primary),
       binderRoles: {
         for (final b in _nb.binders)
           if (b.available)
-            b.path: SidebarRoles.compute(palette, binderSidebarColor(context, b.color)),
+            b.path: SidebarRoles.of(palette, binderSidebarColor(context, b.color)),
       },
     );
     final rows = <Widget>[];
@@ -376,6 +379,10 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         ],
       ),
     );
+  }
+
+  void _onHighlightMode(FocusHighlightMode _) {
+    if (mounted) setState(() {});
   }
 
   void _onFocusChange() {

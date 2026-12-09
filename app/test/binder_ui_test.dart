@@ -114,7 +114,7 @@ void main() {
     final band = tester.widget<CustomPaint>(
       find.descendant(of: header(binder.path), matching: find.byType(CustomPaint)).first,
     );
-    expect((band.foregroundPainter! as SidebarBranchPainter).spine, roles.spine);
+    expect((band.painter! as SidebarBranchPainter).spine, roles.spine);
     final rowPaint = tester.widget<CustomPaint>(
       find.descendant(of: row(inBinder), matching: find.byType(CustomPaint)).first,
     );
