@@ -48,6 +48,15 @@ class NotebookStewardActions implements StewardActions {
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code) => _nb.stewardLevelsOffered(boxId, code);
 
   @override
+  String? rolloverModeOf(String boxId) => _nb.rolloverModeOf(boxId);
+
+  @override
+  int rolloverLimitKbOf(String boxId) => _nb.rolloverLimitKbOf(boxId);
+
+  @override
+  Future<void> setRolloverMode(String boxId, String mode, {int? limitKb}) => _nb.setBoxRollover(boxId, mode, limitKb: limitKb);
+
+  @override
   Future<void> setEntryStatus(String inboxId, String entryId, String status) => _nb.setInboxEntryStatus(
     inboxId,
     entryId,

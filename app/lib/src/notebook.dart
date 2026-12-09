@@ -14006,6 +14006,36 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return mine ? const {StewardLevel.read, StewardLevel.organize} : const {};
   }
 
+  /// The rollover size limit a box gets when "Size limit" is chosen first (KB).
+  static const int rolloverDefaultLimitKb = 256;
+
+  /// The rollover mode (wire value) of box [boxId] on the open page, or null
+  /// when none is offered: a note or AI box that is not sealed, on a writable
+  /// page (task 8).
+  String? rolloverModeOf(String boxId) {
+    final c = _current;
+    final box = c?.page.node(boxId);
+    if (c == null || c.readOnly || box is! BoxRecord || box.isSealed || box.isConflicted) return null;
+    if (box.typeId != aiBoxTypeId && box.typeId != 'noted.note') return null;
+    final s = c.boxSettingsOf(boxId);
+    if (s != null && !isKnownBoxSettings(s)) return null;
+    return effectiveRolloverMode(box.typeId, s).wire;
+  }
+
+  /// The size limit in KB stored for box [boxId], or the default.
+  int rolloverLimitKbOf(String boxId) => RolloverSettings.read(_current?.boxSettingsOf(boxId)).limitKb ?? rolloverDefaultLimitKb;
+
+  /// Sets the rollover mode of box [boxId] on the open page (a box setting, one
+  /// saved change kept out of undo like the levels). [limitKb] only with `size`.
+  Future<void> setBoxRollover(String boxId, String wire, {int? limitKb}) async {
+    final c = _current;
+    final mode = RolloverMode.fromWire(wire);
+    if (c == null || mode == null || rolloverModeOf(boxId) == null) throw const NotebookException('Open the page with that box first.');
+    if (_boxIssuing(boxId)) throw const NotebookException(aiBoxIssuingText);
+    final current = c.boxSettingsOf(boxId);
+    await _commitStewardSettings(c, boxId, boxSettingsWithRollover(current, mode: mode, limitKb: mode == RolloverMode.size ? (limitKb ?? RolloverSettings.read(current).limitKb ?? rolloverDefaultLimitKb) : null));
+  }
+
   /// The user's inbox actions on the open page (one undo step each): file or
   /// dismiss entry [entryId], or add an entry for the code [to].
   Future<void> setInboxEntryStatus(String boxId, String entryId, String status, {String? filedPage, String? filedBox}) async {

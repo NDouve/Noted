@@ -154,10 +154,18 @@ const Map<String, (int, String)> _callers = {
     2,
     '_drawings skips sealed boxes, so a stroke over one makes a new box and the eraser records nothing; editBox refuses one too',
   ),
+  'packages/noted_core/lib/src/steward/rollover.dart|withLabel': (
+    1,
+    'buildArchiveCopy: a new record, never a sealed one',
+  ),
+  'packages/noted_core/lib/src/steward/rollover.dart|withContent': (
+    1,
+    'clearRolledBlocks: rolloverRefusal (sealed first) runs on the same bytes at the clear, in the app and in the MCP server',
+  ),
   // --- noted_mcp -----------------------------------------------------------
   'packages/noted_mcp/lib/src/closed_access.dart|spliceBoxContent': (
-    4,
-    'sealRefusal on the bytes first (_spliced, boxRefusal, _stewardLastCheck); each call catches SealedBoxError explicitly',
+    5,
+    'sealRefusal on the bytes first (_spliced, boxRefusal, _stewardLastCheck; the rollover clear: rolloverRefusal at the clear); each call catches SealedBoxError explicitly',
   ),
   'packages/noted_mcp/lib/src/closed_access.dart|withLabel': (
     1,

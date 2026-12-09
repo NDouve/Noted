@@ -498,6 +498,32 @@ void main() {
     });
   });
 
+  group('the box setting', () {
+    test('mode and limit are stored in the box, one saved change, and a sealed box is offered none', () async {
+      await nb.open(p2);
+      final id = await makeBox(p2, ['a'], mode: 'off');
+      expect(nb.rolloverModeOf(id), 'off');
+      await nb.setBoxRollover(id, 'size', limitKb: 64);
+      expect(nb.rolloverModeOf(id), 'size');
+      expect(nb.rolloverLimitKbOf(id), 64);
+      final stored = (saved(p2).node(id)! as BoxRecord).data!.text;
+      expect(stored, contains('"limitKb":64'));
+      await nb.setBoxRollover(id, 'steward');
+      expect(nb.rolloverModeOf(id), 'steward');
+      expect((saved(p2).node(id)! as BoxRecord).data!.text, isNot(contains('limitKb')));
+      expectReload(p2);
+    });
+
+    test('a sealed box is offered no rollover setting', () async {
+      final id = await makeBox(p2, ['a']);
+      final p = saved(p2);
+      final b = p.node(id)! as BoxRecord;
+      fileOf(p2).writeAsStringSync(writePage(p.replaceNode(b.withSeal(BoxSeal(rev: b.rev, at: 1, by: 'steward')))));
+      await nb.open(p2);
+      expect(nb.rolloverModeOf(id), isNull);
+    });
+  });
+
   group('size', () {
     test('a write to a box over its limit says rollover_due', () async {
       final id = await makeBox(p2, ['seed'], mode: 'size', limitKb: 1);

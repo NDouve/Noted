@@ -31,6 +31,12 @@ class _Actions implements StewardActions {
   @override
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code) => const {};
   @override
+  String? rolloverModeOf(String boxId) => null;
+  @override
+  int rolloverLimitKbOf(String boxId) => 256;
+  @override
+  Future<void> setRolloverMode(String boxId, String mode, {int? limitKb}) async {}
+  @override
   Future<void> setEntryStatus(String inboxId, String entryId, String status) async {}
   @override
   ({String what, bool isPage}) describeDeleteRequest(String inboxId, String entryId) => (what: '', isPage: false);

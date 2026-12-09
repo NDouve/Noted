@@ -42,6 +42,18 @@ abstract interface class StewardActions {
   /// on any other box, a user's own AI box included.
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code);
 
+  /// The rollover mode of box [boxId] on the open page, as its wire value
+  /// (`off`, `size` or `steward`), or null when the box menu offers none (not a
+  /// note or AI box, sealed, or read-only).
+  String? rolloverModeOf(String boxId);
+
+  /// The size limit in KB of box [boxId] (the default when none is stored).
+  int rolloverLimitKbOf(String boxId);
+
+  /// Sets the rollover mode of box [boxId] (a box setting, kept out of undo);
+  /// [limitKb] only for `size`.
+  Future<void> setRolloverMode(String boxId, String mode, {int? limitKb});
+
   /// Files (on the open page) or dismisses the inbox entry [entryId].
   Future<void> setEntryStatus(String inboxId, String entryId, String status);
 

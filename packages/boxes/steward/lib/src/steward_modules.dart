@@ -16,6 +16,13 @@ abstract final class StewardCommands {
   /// "Steward: Read", "Steward: Write" and "Steward: Organize" on the
   /// selected box: `noted.steward.level.<wire>`.
   static String level(StewardLevel l) => 'noted.steward.level.${l.wire}';
+
+  /// "Rollover: Off / Size limit / Steward-controlled" on the selected note or
+  /// AI box (task 8): `noted.steward.rollover.<mode>`, and the size limit
+  /// presets `noted.steward.rollover.limit.<kb>`.
+  static String rollover(String mode) => 'noted.steward.rollover.$mode';
+  static String rolloverLimit(int kb) => 'noted.steward.rollover.limit.$kb';
+  static const List<int> rolloverLimits = [64, 256, 1024];
 }
 
 /// The steward box (0239): the rules the steward follows, its connected
@@ -90,6 +97,46 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
             final id = selected(), k = code();
             if (id == null || k == null) return;
             await a.setStewardLevel(id, k, level);
+          },
+        ),
+      for (final (mode, label) in const [('off', 'Off'), ('size', 'Size limit'), ('steward', 'Steward-controlled')])
+        Command(
+          id: StewardCommands.rollover(mode),
+          label: 'Rollover: $label',
+          icon: Icons.archive_outlined,
+          enabled: () {
+            final id = selected();
+            return !c.readOnly && id != null && a.rolloverModeOf(id) != null;
+          },
+          checked: () {
+            final id = selected();
+            return id != null && a.rolloverModeOf(id) == mode;
+          },
+          listenable: c,
+          invoke: () async {
+            final id = selected();
+            if (id == null) return;
+            await a.setRolloverMode(id, mode);
+          },
+        ),
+      for (final kb in StewardCommands.rolloverLimits)
+        Command(
+          id: StewardCommands.rolloverLimit(kb),
+          label: 'Rollover limit: ${kb >= 1024 ? "${kb ~/ 1024} MB" : "$kb KB"}',
+          icon: Icons.straighten_rounded,
+          enabled: () {
+            final id = selected();
+            return !c.readOnly && id != null && a.rolloverModeOf(id) == 'size';
+          },
+          checked: () {
+            final id = selected();
+            return id != null && a.rolloverModeOf(id) == 'size' && a.rolloverLimitKbOf(id) == kb;
+          },
+          listenable: c,
+          invoke: () async {
+            final id = selected();
+            if (id == null) return;
+            await a.setRolloverMode(id, 'size', limitKb: kb);
           },
         ),
     ];
