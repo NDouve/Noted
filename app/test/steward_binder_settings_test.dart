@@ -10,6 +10,8 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/settings_panel.dart';
+import 'package:noted/src/sidebar_palette.dart';
+import 'package:noted/src/sidebar_tree_rows.dart';
 import 'package:noted/src/steward_badge.dart';
 import 'package:noted/src/steward_settings_section.dart';
 import 'package:noted_core/noted_core.dart';
@@ -861,6 +863,29 @@ void main() {
       expect(find.byKey(const ValueKey('steward-badge-warn')), findsOneWidget);
       await pump(t, const StewardInboxBadge(count: 0, warn: false));
       expect(find.byKey(const ValueKey('steward-badge')), findsNothing);
+    });
+
+    testWidgets('a tap on the badge in the binder header opens Binder settings, not the cover', (t) async {
+      var badgeTaps = 0;
+      var headerTaps = 0;
+      final palette = SidebarPalette.light;
+      await pump(
+        t,
+        SidebarBinderHeader(
+          title: 'Work',
+          palette: palette,
+          roles: SidebarRoles.compute(palette, const Color(0xFF3B6FD4)),
+          badge: StewardInboxBadge(key: const ValueKey('steward-badge-w'), count: 2, warn: false, onTap: () => badgeTaps++),
+          onTap: () => headerTaps++,
+        ),
+      );
+      await t.tap(find.byKey(const ValueKey('steward-badge-w')));
+      await t.pump();
+      expect(badgeTaps, 1);
+      expect(headerTaps, 0);
+      await t.tap(find.text('Work'));
+      await t.pump();
+      expect(headerTaps, 1);
     });
   });
 }
