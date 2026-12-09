@@ -432,10 +432,14 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     // Both versions are ciphertext: nothing here can show or merge them.
     final encrypted =
         !deleted && (isEncryptedBox(box) || (otherNode is BoxRecord && isEncryptedBox(otherNode)));
+    // A sealed box keeps its record: Keep the other version only for the
+    // certified sealed record, and no AI merge.
+    final keepOtherWhy = deleted ? null : keepOtherRefusal(box, c);
     final canAsk =
         issue.kind == PageIssueKind.conflict &&
         placeable &&
         !encrypted &&
+        !box.isSealed &&
         widget.aiMerge?.available(_c.page.id, id) == true;
     final waiting = _ai == _AiPhase.waiting;
     final otherName = c?.device ?? (otherNode is BoxRecord ? otherNode.device : null);
@@ -579,7 +583,9 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               if (placeable)
                 OutlinedButton(
                   key: const ValueKey('conflict-keep-theirs'),
-                  onPressed: () => _resolve(() => _c.resolveKeepTheirs(id, conflict: c)),
+                  onPressed: keepOtherWhy != null
+                      ? null
+                      : () => _resolve(() => _c.resolveKeepTheirs(id, conflict: c)),
                   child: const Text('Keep the other version'),
                 ),
               if (showProposal || (placeable && encrypted))
@@ -597,6 +603,11 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
             ],
           ],
         ),
+        if (placeable && keepOtherWhy != null)
+          Padding(
+            padding: EdgeInsets.only(top: metrics.space2),
+            child: Text(keepOtherWhy, key: const ValueKey('conflict-keep-theirs-sealed')),
+          ),
       ],
     );
   }

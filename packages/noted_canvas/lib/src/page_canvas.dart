@@ -1785,6 +1785,7 @@ class PageCanvasState extends State<PageCanvas>
       _ => null,
     };
     if (move != null) return _c.canRestack(id, move);
+    if (commandId.startsWith('${CanvasCommands.label}.')) return labelCommandsOn(_c, id);
     return commandId == CanvasCommands.delete && _c.canDelete(id);
   }
 

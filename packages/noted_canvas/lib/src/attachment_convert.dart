@@ -39,7 +39,7 @@ final class AttachmentConversion {
 /// is converted by its own module (`BoxModule.convertAttachments`); files
 /// over [embedLimitBytes] and files that haven't arrived yet stay in the
 /// folder. Boxes whose type is in [skipTypes] (types the page disallows) are
-/// left as they are.
+/// left as they are, and so are sealed boxes.
 Future<AttachmentConversion> convertPageAttachments(
   CanvasController controller,
   AttachmentStore store,
@@ -70,6 +70,8 @@ Future<AttachmentConversion> convertPageAttachments(
       // Read at each box, not once: sync can disallow a type while an earlier
       // box's conversion awaits.
       if (isDisallowed(node.typeId)) continue;
+      // A sealed box is never converted: its record can only be read.
+      if (node.isSealed) continue;
       final module = controller.modules.moduleFor(node.typeId);
       if (module == null) continue;
       final r = controller.modules.codecs.resolve(node);
@@ -111,7 +113,7 @@ Future<AttachmentConversion> convertPageAttachments(
   // A box converted before its type became disallowed is left as it was.
   for (final id in [...next.keys, ...unchanged.keys]) {
     final node = controller.page.node(id);
-    if (node is! BoxRecord || isDisallowed(node.typeId)) {
+    if (node is! BoxRecord || node.isSealed || isDisallowed(node.typeId)) {
       next.remove(id);
       unchanged.remove(id);
     }
