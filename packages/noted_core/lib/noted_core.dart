@@ -58,8 +58,10 @@ export 'src/search/search_index.dart'
 export 'src/search/search_query.dart';
 export 'src/search/text_folding.dart';
 export 'src/steward/steward_inbox.dart';
+export 'src/steward/steward_effective.dart';
 export 'src/steward/steward_reach.dart';
 export 'src/steward/steward_rules.dart';
+export 'src/steward/steward_settings.dart';
 export 'src/steward/steward_write.dart';
 export 'src/storage/coordination.dart' hide folderOf;
 export 'src/storage/dataless.dart'
