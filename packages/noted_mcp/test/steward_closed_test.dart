@@ -964,6 +964,21 @@ void main() {
       expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before);
     });
 
+    test('an area-only move_box (no x, y) keeps the order and changes the area', () async {
+      install();
+      approve();
+      manage();
+      final a = await call('create_box', {'page_id': Ids.binderPriv, 'content': 'one'});
+      final id = json(a)['box']! as String;
+      final before = (readPage(File(pagePath(Ids.binderPriv)).readAsStringSync()).node(id)! as BoxRecord);
+      final out = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': id, 'area': 'side'});
+      expect(out.isError, isFalse, reason: out.text);
+      final after = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync()).node(id)! as BoxRecord;
+      expect(after.layout!.area, LayoutArea.side);
+      expect(after.layout!.order, before.layout!.order);
+      expect(after.bounds.x, 784);
+    });
+
     test('move_box on a layout box sets area and order, keeps the layout, mints a rev and moves nothing else', () async {
       install();
       approve();

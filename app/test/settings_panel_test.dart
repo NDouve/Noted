@@ -760,6 +760,24 @@ void main() {
       expect(selected(t, 'settings-bg-${PageBackground.graph.name}'), isTrue);
     });
 
+    testWidgets('the Layout chips turn the managed layout on and off, an unknown stored value reads as Freeform and Freeform clears it', (t) async {
+      await pumpPanel(t, SettingsPanel.page(notebook: nb, pageId: a));
+      expect(selected(t, 'settings-layout-freeform'), isTrue);
+      await tap(t, 'settings-layout-managed');
+      expect(nb.managedLayoutOf(a), isTrue);
+      expect(nb.current!.page.meta.rawLayoutMode!.text, '"managed"');
+      expect(selected(t, 'settings-layout-managed'), isTrue);
+      await tap(t, 'settings-layout-freeform');
+      expect(nb.managedLayoutOf(a), isFalse);
+      expect(nb.current!.page.meta.rawLayoutMode, isNull);
+      // A value this build doesn't know: freeform, kept until the user chooses.
+      nb.current!.updateMeta(nb.current!.page.meta.withRawLayoutMode(RawJson.encode('columns')));
+      await t.pump();
+      expect(selected(t, 'settings-layout-freeform'), isTrue);
+      await tap(t, 'settings-layout-freeform');
+      expect(nb.current!.page.meta.rawLayoutMode, isNull, reason: 'Freeform clears the unknown value');
+    });
+
     testWidgets('on the open page the chips work', (t) async {
       await pumpPanel(t, SettingsPanel.page(notebook: nb, pageId: a));
       await tap(t, 'settings-bg-${PageBackground.dots.name}');

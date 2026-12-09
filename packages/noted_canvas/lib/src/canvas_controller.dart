@@ -399,6 +399,7 @@ class CanvasController extends ChangeNotifier {
     final box = _page.node(id);
     if (box is! BoxRecord) {
       _closeGestureMark();
+      _flushReflow();
       _notify();
       return;
     }
@@ -450,6 +451,9 @@ class CanvasController extends ChangeNotifier {
       return;
     }
     _history.record(PageChange.bounds(id, box.bounds, fixedHeightBefore: true));
+    // Automatic height again: the first measurement may be shorter than the
+    // height the user had set.
+    _mayShrink.add(id);
     _set(_page.replaceNode(box.withFixedHeight(false)));
   }
 
@@ -492,6 +496,8 @@ class CanvasController extends ChangeNotifier {
   void insertBox(BoxRecord box, {bool autofocus = false}) {
     if (_readOnly || _disallowed.contains(box.typeId)) return;
     _history.record(PageChange.added(box.id));
+    // A box a writer sized by estimate may measure shorter the first time.
+    _mayShrink.add(box.id);
     if (autofocus) {
       _selectedId = box.id;
       _multi.clear();
@@ -510,6 +516,7 @@ class CanvasController extends ChangeNotifier {
       page = page.insertNode(b);
     }
     _history.record(PageChange.group([for (final b in boxes) PageChange.added(b.id)]));
+    _mayShrink.addAll([for (final b in boxes) b.id]);
     _set(page);
   }
 
@@ -1002,6 +1009,7 @@ class CanvasController extends ChangeNotifier {
         baseRevBefore: box.baseRev,
         xBefore: bounds == null ? null : box.bounds.x,
         widthBefore: bounds == null ? null : box.bounds.width,
+        yBefore: box.bounds.y,
       ),
     );
     _set(_page.replaceNode(updated));
@@ -1032,7 +1040,8 @@ class CanvasController extends ChangeNotifier {
 
   /// Moves layout box [id] to [area] (null: its own) and to the place in the
   /// flow that [hintY] gives (a steward's `move_box`): its layout is kept, with
-  /// the new `col`, `span` and `order`. One undo step.
+  /// the new `col`, `span` and `order` (the order only when [hintY] is given).
+  /// One undo step; true also when the box is already there.
   bool moveInFlow(String id, {LayoutArea? area, double? hintY}) {
     final box = _page.node(id);
     final l = box is BoxRecord ? box.layout : null;
@@ -1040,7 +1049,7 @@ class CanvasController extends ChangeNotifier {
     var next = l;
     if (area != null) next = next.withArea(area);
     if (hintY != null) next = next.withOrder(orderKeyForY(_page, hintY, exceptId: id));
-    if (next == l) return false;
+    if (next == l) return true; // already there
     final a = area ?? l.area;
     return _layoutCommand(
       id,

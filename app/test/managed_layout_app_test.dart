@@ -115,6 +115,22 @@ void main() {
     expect(back.rev, b.rev);
   });
 
+  test('an area-only move_box on the open page keeps the order, and the same area succeeds too', () async {
+    final page = await nb.createPage(binderPath: binderPath);
+    await nb.open(page);
+    await nb.setManagedLayout(page, true);
+    final code = await connected();
+    final ra = await tool(code, 'create_box', {'page_id': page, 'content': 'one'});
+    final a = box(nb.current!.page, ra);
+    final r = await tool(code, 'move_box', {'page_id': page, 'box_id': a.id, 'area': 'side'});
+    expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+    final moved = nb.current!.page.node(a.id)! as BoxRecord;
+    expect(moved.layout!.area, LayoutArea.side);
+    expect(moved.layout!.order, a.layout!.order);
+    final again = await tool(code, 'move_box', {'page_id': page, 'box_id': a.id, 'area': 'side'});
+    expect(again, isA<AiLinkStewardDone>(), reason: '$again');
+  });
+
   test('a link create on a page that is not open only places the box; the reflow runs at open', () async {
     final closed = await nb.createPage(binderPath: binderPath);
     final other = await nb.createPage(binderPath: binderPath);

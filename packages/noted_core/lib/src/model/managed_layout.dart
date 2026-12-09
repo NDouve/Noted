@@ -163,7 +163,7 @@ BoxRecord? placeManagedMove(
   final a = area ?? layout.area;
   var next = layout;
   if (area != null) next = next.withArea(area);
-  next = next.withOrder(_orderFor(page, hintY, box.id, nextInt));
+  if (hintY != null) next = next.withOrder(_orderFor(page, hintY, box.id, nextInt));
   final x = a?.x ?? next.x, w = a?.width ?? next.width;
   final others = [
     for (final n in page.nodes)

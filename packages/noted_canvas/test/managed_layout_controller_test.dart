@@ -77,6 +77,7 @@ double _y(CanvasController c, String id) => (c.page.node(id)! as BoxRecord).boun
 BoxRecord _rec(CanvasController c, String id) => c.page.node(id)! as BoxRecord;
 
 void main() {
+  rGroup();
   group('reflow', () {
     test('growth pushes later boxes down and saves; shrink and delete let them rise', () {
       final t = _make(_page([_box('a', 'a'), _box('b', 'b'), _box('c', 'c')]));
@@ -330,5 +331,67 @@ void main() {
     expect(t.saved, hasLength(1));
     p = readPage(writePage(t.c.page));
     expect(identical(reflowManaged(p), p), isTrue);
+  });
+}
+
+void rGroup() {
+  group('review fixes', () {
+    test('R-1: undo of Return to layout puts the held box back at its y', () {
+      final c = _make(_page([_box('a', 'a', h: 80), _box('h', 'z', area: null, y: 500)])).c;
+      // `h` has no layout (held): bring it back, then undo.
+      expect(_rec(c, 'h').rawLayout, isNull);
+      expect(c.returnToLayout('h'), isTrue);
+      expect(_y(c, 'h'), isNot(500));
+      c.undo();
+      expect(_rec(c, 'h').rawLayout, isNull);
+      expect(_y(c, 'h'), 500);
+      expect(_rec(c, 'h').bounds.x, 0);
+      c.redo();
+      expect(_rec(c, 'h').layout, isNotNull);
+    });
+
+    test('R-1: undo of Unpin that moved the box puts it back where it was pinned', () {
+      final c = _make(_page([_box('a', 'a', h: 80), _box('b', 'b', y: 104, h: 80)])).c;
+      c.setPinned('b', true);
+      // Move it away by hand while pinned? Pinned boxes keep y; unpin lets the reflow place it.
+      c.beginGesture('a');
+      c.endGesture('a');
+      c.editBox('a', 'x');
+      c.requestBounds('a', const Bounds(0, 0, 760, 20));
+      final y = _y(c, 'b');
+      c.setPinned('b', false);
+      expect(_y(c, 'b'), isNot(y));
+      c.undo();
+      expect(_rec(c, 'b').layout!.pinned, isTrue);
+      expect(_y(c, 'b'), y);
+    });
+
+    test('an inserted box (a writer\'s estimate) may shrink at its first measurement', () {
+      final c = _make(_page([_box('a', 'a', h: 80)])).c;
+      c.insertBox(_box('n', 'n', y: 104, h: 300));
+      c.requestBounds('n', const Bounds(0, 0, 760, 100));
+      expect(_rec(c, 'n').bounds.height, 100);
+    });
+
+    test('a gesture whose box is gone still runs the reflow that waited', () {
+      final c = _make(_page([_box('a', 'a'), _box('b', 'b'), _box('c', 'c')])).c;
+      c.beginGesture('c');
+      c.requestBounds('a', const Bounds(0, 0, 760, 200));
+      expect(_y(c, 'b'), 104);
+      c.delete('c');
+      c.endGesture('c');
+      expect(_y(c, 'b'), 224);
+    });
+
+    test('R-2: restoring automatic height may shrink at its first measurement', () {
+      final c = _make(_page([_box('a', 'a', h: 400)])).c;
+      c.beginGesture('a');
+      c.updateGesture('a', const Bounds(0, 0, 760, 400), setsHeight: true);
+      c.endGesture('a');
+      expect(_rec(c, 'a').fixedHeight, isTrue);
+      c.setAutoHeight('a');
+      c.requestBounds('a', const Bounds(0, 0, 760, 100));
+      expect(_rec(c, 'a').bounds.height, 100);
+    });
   });
 }

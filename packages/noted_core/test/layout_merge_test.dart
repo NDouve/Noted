@@ -71,6 +71,9 @@ void main() {
       final other = z.withLayoutChange(z.layout!.withOrder('q').toRaw(), newRev: 'o');
       expect(_box(_merge(base, managedPage([a, pinned]), managedPage([a, held])).page, 'z').rawLayout, isNull);
       expect(_box(_merge(base, managedPage([a, held]), managedPage([a, pinned])).page, 'z').rawLayout, isNull);
+      for (final (m, t) in [(pinned, held), (held, pinned), (other, pinned)]) {
+        expect(_merge(base, managedPage([a, m]), managedPage([a, t])).conflictedIds, isEmpty, reason: 'layout-only changes conflict on nothing');
+      }
       expect(_box(_merge(base, managedPage([a, other]), managedPage([a, pinned])).page, 'z').layout!.pinned, isTrue);
       expect(_box(_merge(base, managedPage([a, other]), managedPage([a, _at(z.withLayoutChange(z.layout!.withOrder('r').toRaw(), newRev: 'p'), z.bounds)])).page, 'z').layout!.order, 'q');
     });
@@ -107,6 +110,20 @@ void main() {
       final theirsX = managedPage([a, _at(z, const Bounds(30, 104, 700, 80))]);
       final m = _box(_merge(base, mineY, theirsX).page, 'z');
       expect(m.bounds, const Bounds(30, 200, 700, 80));
+    });
+  });
+
+  group('two new builds', () {
+    test('a layout-only rev on both sides is no content conflict, even without a merging codec', () {
+      final pinned = _pin(z, rev: 'rev-mine');
+      final moved = z.withLayoutChange(z.layout!.withArea(LayoutArea.side).toRaw(), newRev: 'rev-theirs');
+      for (final (mine, theirs) in [(pinned, moved), (moved, pinned)]) {
+        final r = _merge(base, managedPage([a, mine]), managedPage([a, theirs]));
+        expect(r.conflictedIds, isEmpty);
+        final m = _box(r.page, 'z');
+        expect(m.conflicts, isEmpty);
+        expect(m.layout!.pinned, isTrue);
+      }
     });
   });
 
@@ -167,6 +184,14 @@ void main() {
       expect(_box(r.page, 'z').rawLayout, isNull);
       final o2 = managedPage([a, z.withRawLayout(z.layout!.withOrder('q').toRaw())]);
       expect(_box(mergeCopy(o2, top).page, 'z').layout!.order, 'q');
+    });
+
+    test('a malformed layout reads as held in the merge and in the check', () {
+      final malformed = RawJson.trusted('{"col":9,"span":9,"order":"a"}');
+      final badCopy = managedPage([a, z.withRawLayout(malformed)]);
+      final r = mergeCopy(top, badCopy);
+      expect(_box(r.page, 'z').rawLayout, malformed, reason: 'kept as written');
+      expect(verifyConflictCopyMerge(r.page, top, badCopy, topOfChain: true), isNull);
     });
 
     test('a result that would lose the hold keeps the copy (N5)', () {

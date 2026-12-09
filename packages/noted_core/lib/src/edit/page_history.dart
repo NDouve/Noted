@@ -6,6 +6,7 @@ import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
+import '../model/box_layout.dart';
 import '../model/page.dart';
 import 'stacking.dart' show hasOwnId;
 
@@ -94,6 +95,7 @@ sealed class PageChange {
     String? baseRevBefore,
     double? xBefore,
     double? widthBefore,
+    double? yBefore,
   }) = _LayoutChanged;
 
   /// Records that the page's `layout` header (the managed setting) changed
@@ -150,6 +152,7 @@ final class _LayoutChanged extends PageChange {
     this.baseRevBefore,
     this.xBefore,
     this.widthBefore,
+    this.yBefore,
   });
 
   final String id;
@@ -161,6 +164,10 @@ final class _LayoutChanged extends PageChange {
   // put back with it; the `y` is the reflow's.
   final double? xBefore;
   final double? widthBefore;
+
+  // The `y` put back when the restored state is held or pinned, where the
+  // reflow no longer recomputes it.
+  final double? yBefore;
 
   @override
   Set<String> get expects => {_layoutKey(id)};
@@ -174,6 +181,11 @@ final class _LayoutChanged extends PageChange {
       final b = n.bounds;
       next = next.withBounds(Bounds(xBefore!, b.y, widthBefore!, b.height));
     }
+    final restored = BoxLayout.tryRead(layoutBefore);
+    if (yBefore != null && (restored == null || restored.pinned)) {
+      final b = next.bounds;
+      next = next.withBounds(Bounds(b.x, yBefore!, b.width, b.height));
+    }
     return (
       page.replaceNode(next),
       PageChange.layout(
@@ -183,6 +195,7 @@ final class _LayoutChanged extends PageChange {
         baseRevBefore: n.baseRev,
         xBefore: xBefore == null ? null : n.bounds.x,
         widthBefore: widthBefore == null ? null : n.bounds.width,
+        yBefore: yBefore == null ? null : n.bounds.y,
       ),
     );
   }

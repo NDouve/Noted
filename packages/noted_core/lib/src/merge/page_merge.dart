@@ -208,6 +208,11 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
     r = m;
   } else if (!mineChanged) {
     r = t;
+  } else if (sameBoxContent(m, t) && b != null && sameBoxContent(m, b)) {
+    // Both only changed the revision (two builds each made a layout change):
+    // the content is the same on all three, so nothing is merged or conflicted.
+    // The layout itself is chosen below.
+    r = m;
   } else {
     final merged = b != null && (keptRevChanged(m, b) || keptRevChanged(t, b)) ? null : _mergeContent(b, m, t, codecs);
     if (merged != null) {

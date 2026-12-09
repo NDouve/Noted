@@ -217,9 +217,10 @@ BoxRecord _mergeLayout(BoxRecord r, BoxRecord o, BoxRecord c) {
   if (o.rawLayout == c.rawLayout) return r;
   bool pinned(BoxRecord x) => x.layout?.pinned ?? false;
   final BoxRecord w;
-  if (o.rawLayout == null) {
+  // A malformed layout reads as held, as in [verifyConflictCopyMerge].
+  if (o.layout == null) {
     w = o;
-  } else if (c.rawLayout == null) {
+  } else if (c.layout == null) {
     w = c;
   } else if (pinned(o)) {
     w = o;

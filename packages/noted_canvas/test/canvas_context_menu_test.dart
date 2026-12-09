@@ -156,6 +156,37 @@ void main() {
       expect(find.text('Delete'), findsNothing);
     });
 
+    testWidgets('on a managed page a layout box menu lists the layout commands', (t) async {
+      await setUpWorld(t, nodes: [tbox('a', 'test.text', ba, 'alpha')]);
+      w.c.setManaged(true);
+      expect(w.c.returnToLayout('a'), isTrue);
+      await t.pump();
+      final b = (w.c.page.node('a')! as BoxRecord).bounds;
+      await w.rightClick(w.at(Offset(b.x + b.width / 2, b.y + b.height / 2)));
+      expect(w.menu, findsOneWidget);
+      final entries = w.entries();
+      for (final id in [
+        CanvasCommands.layoutPin,
+        CanvasCommands.layoutUnpin,
+        CanvasCommands.layoutFull,
+        CanvasCommands.layoutMain,
+        CanvasCommands.layoutSide,
+        CanvasCommands.layoutReturn,
+      ]) {
+        expect(entries, contains(id));
+      }
+      expect(w.enabled(CanvasCommands.layoutPin), isTrue);
+      expect(w.enabled(CanvasCommands.layoutUnpin), isFalse);
+      expect(w.enabled(CanvasCommands.layoutMain), isTrue);
+      expect(w.enabled(CanvasCommands.layoutReturn), isFalse, reason: 'it has a layout already');
+    });
+
+    testWidgets('a freeform page box menu has no layout entries', (t) async {
+      await setUpWorld(t, nodes: [tbox('a', 'test.text', ba, 'alpha')]);
+      await w.rightClick(w.at(const Offset(200, 200)));
+      expect(w.entries().where((e) => e.startsWith('canvas.layout')), isEmpty);
+    });
+
     testWidgets('on a box\'s grip and on a resize handle the target is the box', (t) async {
       await setUpWorld(t, nodes: [tbox('a', 'test.text', ba, 'alpha')]);
       await w.rightClick(w.at(const Offset(250, 100 - boxGripHeight / 2)));

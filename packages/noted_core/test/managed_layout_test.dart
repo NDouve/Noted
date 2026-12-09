@@ -140,6 +140,16 @@ void main() {
       }
     });
 
+    test('a malformed layout survives a reflow, a save and a reload byte for byte', () {
+      const bad = '{"col":9,"span":9,"order":"a","future":true}';
+      final b = plainBox('m', at: const Bounds(3, 200, 100, 40)).withRawLayout(const RawJson.trusted(bad));
+      final p = reflowManaged(managedPage([layoutBox('a', 'a', height: 400), b]));
+      final back = readPage(writePage(p));
+      expect(back.node('m')!.toRaw(), b.toRaw());
+      expect((back.node('m')! as BoxRecord).rawLayout!.text, bad);
+      expect(identical(reflowManaged(back), back), isTrue);
+    });
+
     test('a disallowed box is moved only in y; its data is unchanged', () {
       // The core knows no modules: any type reflows by its bytes alone.
       final a = layoutBox('a', 'a', height: 200, data: 'one');
@@ -155,6 +165,17 @@ void main() {
   });
 
   group('order keys', () {
+    test('a key ending in 0 still lets a key go between it and its neighbour', () {
+      final rnd = Random(3);
+      for (final (a, b) in [('a', 'a01'), ('a0', 'a01'), ('b0', 'c'), ('a', 'a001'), ('0', '01')]) {
+        for (var i = 0; i < 20; i++) {
+          final k = orderKeyBetween(a, b, nextInt: rnd.nextInt);
+          expect(compareOrderKeys(a, k), lessThan(0), reason: '$a < $k');
+          expect(compareOrderKeys(k, b), lessThan(0), reason: '$k < $b');
+        }
+      }
+    });
+
     test('keys minted in the same gap differ and sort deterministically', () {
       final r1 = Random(1), r2 = Random(2);
       final a = orderKeyBetween('a', 'b', nextInt: r1.nextInt);
@@ -267,6 +288,14 @@ void main() {
       expect(moved.bounds.x, 784);
       expect(moved.bounds.y, 528); // first free y at or after the hint
       expect(placeManagedMove(p, plainBox('q'), area: LayoutArea.main), isNull);
+    });
+
+    test('an area-only placeManagedMove keeps the order', () {
+      final b = layoutBox('b', 'mm', y: 200);
+      final p = managedPage([layoutBox('a', 'a'), b]);
+      final moved = placeManagedMove(p, b, area: LayoutArea.side)!;
+      expect(moved.layout!.order, 'mm');
+      expect(moved.layout!.area, LayoutArea.side);
     });
 
     test('estimateNoteHeight is on the 8 px unit and grows with the text', () {
