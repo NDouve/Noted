@@ -22,3 +22,6 @@ String randomBytesBase64Url(int n) {
   final bytes = List<int>.generate(n, (_) => _random.nextInt(256));
   return base64Url.encode(bytes).replaceAll('=', '');
 }
+
+/// A random integer in `[0, max)` from the secure generator.
+int secureRandomInt(int max) => _random.nextInt(max);

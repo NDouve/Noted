@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:math';
 
 import '../json/raw_json.dart';
+import 'ids.dart';
 
 /// The page header value (`"layout": "managed"`) that turns the managed layout
 /// on. Absent or any other value is freeform.
@@ -185,7 +185,6 @@ bool isValidOrderKey(String key) {
 /// first.
 int compareOrderKeys(String a, String b) => a.compareTo(b);
 
-final Random _orderRandom = Random.secure();
 
 /// A new order key strictly between [before] (null: the start) and [after]
 /// (null: the end).
@@ -193,15 +192,15 @@ final Random _orderRandom = Random.secure();
 /// A fractional midpoint plus a random four-character suffix, so two devices
 /// inserting in the same gap get distinct keys. When [before] does not sort
 /// before [after] (equal keys from a tie) the key follows [before].
-String orderKeyBetween(String? before, String? after, {Random? random}) {
+String orderKeyBetween(String? before, String? after, {int Function(int max)? nextInt}) {
   final a = before ?? '';
   final b = (after != null && compareOrderKeys(a, after) < 0) ? after : null;
-  final rnd = random ?? _orderRandom;
+  final next = nextInt ?? secureRandomInt;
   final core = _midpoint(a, b);
   final suffix = StringBuffer();
   for (var i = 0; i < 4; i++) {
     // The last character is never `0`, so no key ends in the lowest digit.
-    suffix.write(_alphabet[1 + rnd.nextInt(_alphabet.length - 1)]);
+    suffix.write(_alphabet[1 + next(_alphabet.length - 1)]);
   }
   return '$core$suffix';
 }

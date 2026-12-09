@@ -126,9 +126,9 @@ NotedPage reflowManaged(NotedPage page) {
   required LayoutArea area,
   required double height,
   double? hintY,
-  Random? random,
+  int Function(int max)? nextInt,
 }) {
-  final order = _orderFor(page, hintY, null, random);
+  final order = _orderFor(page, hintY, null, nextInt);
   final x = area.x, w = area.width;
   var from = 0.0;
   for (final n in page.nodes) {
@@ -156,14 +156,14 @@ BoxRecord? placeManagedMove(
   BoxRecord box, {
   LayoutArea? area,
   double? hintY,
-  Random? random,
+  int Function(int max)? nextInt,
 }) {
   final layout = box.layout;
   if (layout == null) return null;
   final a = area ?? layout.area;
   var next = layout;
   if (area != null) next = next.withArea(area);
-  next = next.withOrder(_orderFor(page, hintY, box.id, random));
+  next = next.withOrder(_orderFor(page, hintY, box.id, nextInt));
   final x = a?.x ?? next.x, w = a?.width ?? next.width;
   final others = [
     for (final n in page.nodes)
@@ -177,7 +177,7 @@ BoxRecord? placeManagedMove(
 
 // A new order key for a box in [page]'s flow, ignoring [exceptId]: after the
 // last box, or before the first box at or below [hintY].
-String _orderFor(NotedPage page, double? hintY, String? exceptId, Random? random) {
+String _orderFor(NotedPage page, double? hintY, String? exceptId, int Function(int max)? nextInt) {
   final flow = <(BoxRecord, BoxLayout)>[];
   for (final n in page.nodes) {
     if (n is! BoxRecord || n.id == exceptId) continue;
@@ -193,15 +193,15 @@ String _orderFor(NotedPage page, double? hintY, String? exceptId, Random? random
   return orderKeyBetween(
     at == 0 ? null : flow[at - 1].$2.order,
     at == flow.length ? null : flow[at].$2.order,
-    random: random,
+    nextInt: nextInt,
   );
 }
 
 /// The order key for a box whose top is at [y] among the boxes of the flow of
 /// [page], ignoring [exceptId]: before the first one at or below [y], else
 /// after the last. For a click-created box and "Return to layout".
-String orderKeyForY(NotedPage page, double y, {String? exceptId, Random? random}) =>
-    _orderFor(page, y, exceptId, random);
+String orderKeyForY(NotedPage page, double y, {String? exceptId, int Function(int max)? nextInt}) =>
+    _orderFor(page, y, exceptId, nextInt);
 
 /// A guess at the height of a note whose text is [markdown] in a box [width]
 /// wide, for a writer that can't measure (the server while Noted is closed,

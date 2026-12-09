@@ -157,8 +157,8 @@ void main() {
   group('order keys', () {
     test('keys minted in the same gap differ and sort deterministically', () {
       final r1 = Random(1), r2 = Random(2);
-      final a = orderKeyBetween('a', 'b', random: r1);
-      final b = orderKeyBetween('a', 'b', random: r2);
+      final a = orderKeyBetween('a', 'b', nextInt: r1.nextInt);
+      final b = orderKeyBetween('a', 'b', nextInt: r2.nextInt);
       expect(a, isNot(b));
       for (final k in [a, b]) {
         expect(compareOrderKeys('a', k), lessThan(0));
@@ -171,10 +171,10 @@ void main() {
 
     test('keys stay between their neighbours over many insertions', () {
       final rnd = Random(7);
-      final keys = <String>[orderKeyBetween(null, null, random: rnd)];
+      final keys = <String>[orderKeyBetween(null, null, nextInt: rnd.nextInt)];
       for (var i = 0; i < 400; i++) {
         final at = rnd.nextInt(keys.length + 1);
-        final k = orderKeyBetween(at == 0 ? null : keys[at - 1], at == keys.length ? null : keys[at], random: rnd);
+        final k = orderKeyBetween(at == 0 ? null : keys[at - 1], at == keys.length ? null : keys[at], nextInt: rnd.nextInt);
         keys.insert(at, k);
       }
       for (var i = 1; i < keys.length; i++) {
@@ -192,7 +192,7 @@ void main() {
         final kind = rnd.nextInt(5);
         final h = 24.0 + 8 * rnd.nextInt(20);
         final area = LayoutArea.values[rnd.nextInt(3)];
-        final order = orderKeyBetween(null, null, random: rnd);
+        final order = orderKeyBetween(null, null, nextInt: rnd.nextInt);
         if (kind == 0) {
           nodes.add(heldBox('h$i', Bounds(rnd.nextInt(1200).toDouble(), rnd.nextInt(800).toDouble(), 100.0 + rnd.nextInt(300), h)));
         } else if (kind == 1) {
