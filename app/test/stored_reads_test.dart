@@ -37,6 +37,7 @@ const String _pullPrivate = "the in-app pull's private folder (nothing evicts th
 const String _mcp = 'the MCP server: guarded just before (0190)';
 const String _writeOnly = 'a write-only open (append or write mode, no read)';
 const String _notFile = 'not a file';
+const String _failClosed = 'the rollover archive check: it fails closed on any error, so a file that is not downloaded counts as not holding the copy (0249)';
 
 typedef _Allowed = ({int count, String reason});
 
@@ -106,6 +107,8 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_mcp/lib/src/running_probe.dart::LockIdentity.readBytes::readAsBytes': (count: 1, reason: _mcp),
   'packages/noted_mcp/lib/src/running_probe.dart::LockGate.take::open': (count: 1, reason: _mcp),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.replacePage::readAsBytes': (count: 3, reason: _mcp),
+  'packages/noted_core/lib/src/storage/archive_holds.dart::archiveHoldsSync::readAsBytesSync': (count: 1, reason: _failClosed),
+  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.archiveHoldsFileSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.replacePage::readAsBytesSync': (count: 1, reason: _mcp),
 
   // A binder .zip: the zip a share builds in its own temp folder, read back by
@@ -286,6 +289,7 @@ extension E on File {
       _mcp,
       _writeOnly,
       _notFile,
+      _failClosed,
     };
     for (final e in _allowed.entries) {
       expect(classes, contains(e.value.reason), reason: e.key);
