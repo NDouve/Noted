@@ -377,12 +377,14 @@ ArchiveCopy? buildArchiveCopy({
 // ---------------------------------------------------------------------------
 // Verify
 
-/// Whether [page] holds the archive copy: a sealed record [boxId] whose
+/// Whether [page] holds the archive copy: a sealed record [boxId] of type [typeId] whose
 /// top-level blocks deep-equal [blocks] and whose `seal.rollover` is
 /// [rollover].
-bool archiveHolds(NotedPage page, {required String boxId, required List<Object?> blocks, required String rollover}) {
+bool archiveHolds(NotedPage page, {required String boxId, required String typeId, required List<Object?> blocks, required String rollover}) {
   final n = page.node(boxId);
   if (n is! BoxRecord || !n.isSealed) return false;
+  // The type first: a box of another or unsupported type is never read (invariant 2).
+  if (n.typeId != typeId || !_typeOk(n)) return false;
   if (n.seal?.rollover != rollover) return false;
   final held = rolloverBlocksOf(n.data);
   return held != null && _blocksEqual(held, blocks);
@@ -394,6 +396,7 @@ bool archiveHoldsBytes(
   List<int> bytes, {
   required String pageId,
   required String boxId,
+  required String typeId,
   required List<Object?> blocks,
   required String rollover,
 }) {
@@ -401,7 +404,7 @@ bool archiveHoldsBytes(
     var text = utf8.decode(bytes);
     if (text.startsWith('﻿')) text = text.substring(1);
     final page = readPage(text);
-    return page.id == pageId && archiveHolds(page, boxId: boxId, blocks: blocks, rollover: rollover);
+    return page.id == pageId && archiveHolds(page, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
   } on Object {
     return false;
   }
@@ -412,10 +415,17 @@ bool archiveHoldsBytes(
 /// box's current `last.id`), and the live blocks [live] start with its blocks.
 /// Among several, the latest `seal.at`, then the lowest box id. A copy whose
 /// `after` is stale is a duplicate and never picked.
-BoxRecord? unfinishedArchiveCopy(NotedPage archive, {required String sourceBox, required String? after, required List<Object?> live}) {
+BoxRecord? unfinishedArchiveCopy(
+  NotedPage archive, {
+  required String sourceBox,
+  required String typeId,
+  required String? after,
+  required List<Object?> live,
+}) {
   BoxRecord? best;
   for (final n in archive.nodes) {
     if (n is! BoxRecord || !n.isCertifiedSeal) continue;
+    if (n.typeId != typeId || !_typeOk(n)) continue;
     final s = n.seal;
     if (s == null || s.rollover == null || s.source?.box != sourceBox || s.after != after) continue;
     final blocks = rolloverBlocksOf(n.data);

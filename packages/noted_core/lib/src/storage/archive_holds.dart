@@ -15,11 +15,12 @@ bool archiveHoldsSync(
   String path, {
   required String pageId,
   required String boxId,
+  required String typeId,
   required List<Object?> blocks,
   required String rollover,
 }) {
   try {
-    return archiveHoldsBytes(File(path).readAsBytesSync(), pageId: pageId, boxId: boxId, blocks: blocks, rollover: rollover);
+    return archiveHoldsBytes(File(path).readAsBytesSync(), pageId: pageId, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
   } on Object {
     return false;
   }

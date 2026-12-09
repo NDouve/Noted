@@ -130,7 +130,7 @@ void main() {
       final c = _copy(live);
       final page = _page('arch', [c.box]);
       bool holds(NotedPage p, {String id = 'arc', String r = '0123456789abcdef', List<Object?>? blocks}) =>
-          archiveHolds(p, boxId: id, blocks: blocks ?? c.blocks, rollover: r);
+          archiveHolds(p, boxId: id, typeId: 'noted.note', blocks: blocks ?? c.blocks, rollover: r);
       expect(holds(page), isTrue);
       expect(holds(page, id: 'other'), isFalse);
       expect(holds(page, r: 'fedcba9876543210'), isFalse);
@@ -141,12 +141,34 @@ void main() {
       expect(holds(_page('arch', [_box(id: 'arc')])), isFalse, reason: 'an unsealed record is no copy');
     });
 
+    test('a sealed box of another or unsupported type with matching seal fields is no copy and its data is not read (invariant 2)', () {
+      final live = _box();
+      final c = _copy(live);
+      BoxRecord retyped(String type) => BoxRecord.create(
+        id: 'arc',
+        typeId: type,
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 300, 200),
+        data: c.box.data!,
+        snapshotText: c.box.snapshotText,
+        rev: 'arcrev',
+      ).withLabel(BoxLabel.snapshot).withSeal(c.box.seal!);
+      for (final type in ['x.unknown', 'noted.flow']) {
+        final page = _page('arch', [retyped(type)]);
+        expect(archiveHolds(page, boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef'), isFalse, reason: type);
+        expect(unfinishedArchiveCopy(page, sourceBox: 'live', typeId: 'noted.note', after: null, live: rolloverBlocksOf(live.data)!), isNull, reason: type);
+      }
+      // Even when the live box says the same unsupported type, nothing is read.
+      final odd = _page('arch', [retyped('x.unknown')]);
+      expect(archiveHolds(odd, boxId: 'arc', typeId: 'x.unknown', blocks: c.blocks, rollover: '0123456789abcdef'), isFalse);
+    });
+
     test('bytes: an unreadable file, or another page, fails closed', () {
       final live = _box();
       final c = _copy(live);
       final bytes = utf8.encode(writePage(_page('arch', [c.box])));
       bool holds(List<int> b, {String page = 'arch'}) =>
-          archiveHoldsBytes(b, pageId: page, boxId: 'arc', blocks: c.blocks, rollover: '0123456789abcdef');
+          archiveHoldsBytes(b, pageId: page, boxId: 'arc', typeId: 'noted.note', blocks: c.blocks, rollover: '0123456789abcdef');
       expect(holds(bytes), isTrue);
       expect(holds(bytes, page: 'nope'), isFalse);
       expect(holds([1, 2, 3]), isFalse);
@@ -312,10 +334,10 @@ void main() {
       final stale = _copy(small, rollover: '1111111111111111', after: 'older', id: 'stale').box;
       final good = _copy(small, rollover: '2222222222222222', id: 'good').box;
       final page = _page('arch', [stale, good]);
-      final found = unfinishedArchiveCopy(page, sourceBox: 'live', after: null, live: rolloverBlocksOf(live.data)!);
+      final found = unfinishedArchiveCopy(page, sourceBox: 'live', typeId: 'noted.note', after: null, live: rolloverBlocksOf(live.data)!);
       expect(found?.id, 'good');
-      expect(unfinishedArchiveCopy(page, sourceBox: 'other', after: null, live: rolloverBlocksOf(live.data)!), isNull);
-      expect(unfinishedArchiveCopy(page, sourceBox: 'live', after: null, live: rolloverBlocksOf(_box(blocks: const ['z']).data)!), isNull);
+      expect(unfinishedArchiveCopy(page, sourceBox: 'other', typeId: 'noted.note', after: null, live: rolloverBlocksOf(live.data)!), isNull);
+      expect(unfinishedArchiveCopy(page, sourceBox: 'live', typeId: 'noted.note', after: null, live: rolloverBlocksOf(_box(blocks: const ['z']).data)!), isNull);
     });
 
     test('ties: the box that holds more is not preferred; the latest at, then the lowest id', () {
@@ -334,9 +356,9 @@ void main() {
       )!.box;
       // The source box id in the copy is the live box's id ('live').
       final page = _page('arch', [copy('bb', 10), copy('aa', 10), copy('cc', 9)]);
-      expect(unfinishedArchiveCopy(page, sourceBox: 'live', after: null, live: rolloverBlocksOf(live.data)!)?.id, 'aa');
+      expect(unfinishedArchiveCopy(page, sourceBox: 'live', typeId: 'noted.note', after: null, live: rolloverBlocksOf(live.data)!)?.id, 'aa');
       final later = _page('arch', [copy('bb', 10), copy('aa', 9)]);
-      expect(unfinishedArchiveCopy(later, sourceBox: 'live', after: null, live: rolloverBlocksOf(live.data)!)?.id, 'bb');
+      expect(unfinishedArchiveCopy(later, sourceBox: 'live', typeId: 'noted.note', after: null, live: rolloverBlocksOf(live.data)!)?.id, 'bb');
     });
   });
 

@@ -13627,7 +13627,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         fail = AiLinkResponse.error(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.');
         return null;
       }
-      final resume = unfinishedArchiveCopy(p, sourceBox: boxId, after: lastId, live: liveBlocks);
+      final resume = unfinishedArchiveCopy(p, sourceBox: boxId, typeId: box0.typeId, after: lastId, live: liveBlocks);
       if (resume != null) {
         copyId = resume.id;
         rolloverId = resume.seal!.rollover;
@@ -13691,7 +13691,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (rolloverHookForTest != null) await rolloverHookForTest!('copied');
 
       // ---- verify, from the archive file ----
-      bool holdsNow() => archiveHoldsSync(archivePath, pageId: archiveId, boxId: cid, blocks: held, rollover: rid);
+      bool holdsNow() => archiveHoldsSync(archivePath, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
       if (!holdsNow()) {
         return AiLinkResponse.error(
           AiLinkCode.busy,

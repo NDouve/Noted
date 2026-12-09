@@ -2314,7 +2314,7 @@ final class ClosedAccess {
     final lastId = RolloverSettings.ofBox(box0).lastId;
 
     // ---- copy (or resume an unfinished copy of this box) ----
-    final unfinished = unfinishedArchiveCopy(arch0.page, sourceBox: r.boxId, after: lastId, live: liveBlocks);
+    final unfinished = unfinishedArchiveCopy(arch0.page, sourceBox: r.boxId, typeId: box0.typeId, after: lastId, live: liveBlocks);
     final String copyId;
     final String rolloverId;
     final List<Object?> blocks;
@@ -2364,13 +2364,13 @@ final class ClosedAccess {
     // ---- verify, from a fresh read of the archive file ----
     const unverified = 'The archive copy could not be verified, so nothing was removed. It stays on the archive page.';
     final arch1 = await _readPageFile(archivePath);
-    if (arch1 == null || !archiveHolds(arch1.page, boxId: copyId, blocks: blocks, rollover: rolloverId) || arch1.page.id != r.archive.id) {
+    if (arch1 == null || !archiveHolds(arch1.page, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId) || arch1.page.id != r.archive.id) {
       return AiLinkError(AiLinkCode.busy, unverified);
     }
     if (rolloverSeam != null) await rolloverSeam!('verified', writer);
 
     bool archiveHoldsNow() =>
-        ClosedWriter.archiveHoldsFileSync(archivePath, pageId: r.archive.id, boxId: copyId, blocks: blocks, rollover: rolloverId);
+        ClosedWriter.archiveHoldsFileSync(archivePath, pageId: r.archive.id, boxId: copyId, typeId: box0.typeId, blocks: blocks, rollover: rolloverId);
 
     // ---- clear: re-read, check again, publish; retried on a changed file ----
     for (var tries = 0; tries < 3; tries++) {
