@@ -63,38 +63,80 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
   bool get _guarded =>
       !stewardReaches(nb.binderAiAccess(path) ?? defaultAiAccess);
 
-  Future<void> _connect(BuildContext context) async {
+  Future<void> _connect(BuildContext context, {String? replacing}) async {
     await showDialog<void>(
       context: context,
       builder: (context) => _StewardConnectDialog(
         notebook: nb,
         binderPath: path,
         guarded: _guarded,
+        replacing: replacing,
       ),
     );
+    if (mounted) setState(() {});
+  }
+
+  /// Text of the warning for revoking the steward's last live code.
+  static String revokeWarningText(({int count, bool atLeast}) w) {
+    final n = w.atLeast ? 'at least ${w.count}' : '${w.count}';
+    final boxes = !w.atLeast && w.count == 1 ? 'box' : 'boxes';
+    return 'This code owns $n $boxes. Revoking leaves them with no steward.';
   }
 
   Future<void> _revoke(BuildContext context, StewardCode c) async {
-    final ok = await showDialog<bool>(
+    ({int count, bool atLeast})? warning;
+    try {
+      warning = await nb.stewardRevokeWarning(path, c.id);
+    } on Object {
+      warning = null;
+    }
+    if (!context.mounted) return;
+    final choice = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text('Revoke ${c.label}?'),
-        content: const Text('This steward can no longer organize this binder.'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('This steward can no longer organize this binder.'),
+            if (warning != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  revokeWarningText(warning),
+                  key: const ValueKey('steward-revoke-warning'),
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+          ],
+        ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(context),
             child: const Text('Cancel'),
           ),
+          if (warning != null)
+            FilledButton(
+              key: const ValueKey('steward-revoke-replace'),
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, 'replace'),
+              child: const Text('Replace instead'),
+            ),
           OutlinedButton(
             key: const ValueKey('steward-revoke-confirm'),
             style: notedDestructiveButtonStyle(context),
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => Navigator.pop(context, 'revoke'),
             child: const Text('Revoke'),
           ),
         ],
       ),
     );
-    if (ok ?? false) await widget.run(() => nb.revokeBinderSteward(path, c.id));
+    if (choice == 'replace' && context.mounted) {
+      await _connect(context, replacing: c.id);
+    } else if (choice == 'revoke') {
+      await widget.run(() => nb.revokeBinderSteward(path, c.id));
+    }
   }
 
   @override
@@ -299,6 +341,12 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
               ),
               if (!revoked && !pending)
                 TextButton(
+                  key: ValueKey('steward-replace-${c.id}'),
+                  onPressed: ro ? null : () => _connect(context, replacing: c.id),
+                  child: const Text('Replace'),
+                ),
+              if (!revoked && !pending)
+                TextButton(
                   key: ValueKey('steward-revoke-${c.id}'),
                   onPressed: ro ? null : () => _revoke(context, c),
                   child: const Text('Revoke'),
@@ -415,6 +463,17 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
         SizedBox(height: m.space1),
         _rulesField(st, ro),
       ]);
+    }
+
+    if (st != null) {
+      children.add(
+        _StewardOrphans(
+          notebook: nb,
+          binderPath: path,
+          readOnly: ro,
+          stamp: '${st.data.codes.map((c) => c.id).join(',')}|${st.data.revoked.join(',')}|${view.inBinder?.id}',
+        ),
+      );
     }
 
     // The inbox.
@@ -923,11 +982,15 @@ class _StewardConnectDialog extends StatefulWidget {
     required this.notebook,
     required this.binderPath,
     required this.guarded,
+    this.replacing,
   });
 
   final Notebook notebook;
   final String binderPath;
   final bool guarded;
+
+  /// The code this one replaces (same steward, boxes and levels), or null.
+  final String? replacing;
 
   @override
   State<_StewardConnectDialog> createState() => _StewardConnectDialogState();
@@ -955,11 +1018,22 @@ class _StewardConnectDialogState extends State<_StewardConnectDialog> {
       _error = null;
     });
     try {
-      final code = await widget.notebook.connectBinderSteward(
-        widget.binderPath,
-        label,
-        expires: _days == 0 ? null : DateTime.now().add(Duration(days: _days)),
-      );
+      final expires = _days == 0
+          ? null
+          : DateTime.now().add(Duration(days: _days));
+      final from = widget.replacing;
+      final code = from == null
+          ? await widget.notebook.connectBinderSteward(
+              widget.binderPath,
+              label,
+              expires: expires,
+            )
+          : await widget.notebook.replaceBinderSteward(
+              widget.binderPath,
+              from,
+              label,
+              expires: expires,
+            );
       if (!mounted) return;
       setState(() {
         _busy = false;
@@ -996,7 +1070,7 @@ class _StewardConnectDialogState extends State<_StewardConnectDialog> {
               },
             )
           : AlertDialog(
-              title: const Text('Connect a steward'),
+              title: Text(widget.replacing == null ? 'Connect a steward' : 'Replace the code'),
               content: SizedBox(
                 width: 440,
                 child: SingleChildScrollView(
@@ -1072,6 +1146,150 @@ class _StewardConnectDialogState extends State<_StewardConnectDialog> {
                 ),
               ],
             ),
+    );
+  }
+}
+
+/// Boxes and pages the steward made that no longer resolve to it (its code was
+/// revoked and not replaced): each can be assigned to the steward again, one
+/// box, one page or the whole binder (0249).
+class _StewardOrphans extends StatefulWidget {
+  const _StewardOrphans({
+    required this.notebook,
+    required this.binderPath,
+    required this.readOnly,
+    required this.stamp,
+  });
+
+  final Notebook notebook;
+  final String binderPath;
+  final bool readOnly;
+
+  /// What the scan depends on in the settings: a change scans again.
+  final String stamp;
+
+  @override
+  State<_StewardOrphans> createState() => _StewardOrphansState();
+}
+
+class _StewardOrphansState extends State<_StewardOrphans> {
+  late Future<({List<StewardOrphan> orphans, int unchecked, String? refusal})> _scan = widget.notebook.stewardOrphans(
+    widget.binderPath,
+  );
+  String? _message;
+  bool _busy = false;
+
+  @override
+  void didUpdateWidget(_StewardOrphans old) {
+    super.didUpdateWidget(old);
+    if (old.stamp != widget.stamp) {
+      _scan = widget.notebook.stewardOrphans(widget.binderPath);
+    }
+  }
+
+  Future<void> _assign({String? page, String? box}) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    String message;
+    try {
+      final r = await widget.notebook.reassignStewardOrphans(
+        widget.binderPath,
+        page: page,
+        box: box,
+      );
+      message = r.skipped.isEmpty
+          ? 'Assigned ${r.assigned}.'
+          : 'Assigned ${r.assigned}. Skipped: ${[for (final k in r.skipped) '${widget.notebook.pageTitleOf(k.page) ?? k.page}: ${k.reason}'].join('; ')}';
+    } on NotebookException catch (e) {
+      message = e.message;
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _message = message;
+      _scan = widget.notebook.stewardOrphans(widget.binderPath);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = NotedMetrics.of(context);
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final muted = text.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
+    return FutureBuilder<({List<StewardOrphan> orphans, int unchecked, String? refusal})>(
+      future: _scan,
+      builder: (context, snap) {
+        final o = snap.data;
+        if (o == null || (o.orphans.isEmpty && _message == null)) {
+          return const SizedBox.shrink();
+        }
+        final byPage = <String, List<StewardOrphan>>{};
+        for (final x in o.orphans) {
+          byPage.putIfAbsent(x.page, () => []).add(x);
+        }
+        return Column(
+          key: const ValueKey('steward-orphans'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(height: m.space3),
+            Text(
+              'Boxes with no steward',
+              style: text.labelMedium?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            SizedBox(height: m.space1),
+            if (o.orphans.isNotEmpty) ...[
+              Text(
+                'The code that made these was revoked. Assign them to the steward to use them again.',
+                style: muted,
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  key: const ValueKey('steward-assign-all'),
+                  onPressed: widget.readOnly || _busy ? null : () => _assign(),
+                  child: const Text('Assign all to the steward'),
+                ),
+              ),
+              for (final e in byPage.entries) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(e.value.first.pageTitle, style: text.bodyMedium),
+                    ),
+                    TextButton(
+                      key: ValueKey('steward-assign-page-${e.key}'),
+                      onPressed: widget.readOnly || _busy
+                          ? null
+                          : () => _assign(page: e.key),
+                      child: const Text('Assign to the steward'),
+                    ),
+                  ],
+                ),
+                for (final b in e.value)
+                  Row(
+                    children: [
+                      Expanded(child: Text('  ${b.name}', style: muted)),
+                      TextButton(
+                        key: ValueKey('steward-assign-box-${b.box}'),
+                        onPressed: widget.readOnly || _busy
+                            ? null
+                            : () => _assign(page: b.page, box: b.box),
+                        child: const Text('Assign to the steward'),
+                      ),
+                    ],
+                  ),
+              ],
+            ],
+            if (_message != null)
+              Text(
+                _message!,
+                key: const ValueKey('steward-assign-result'),
+                style: muted,
+              ),
+          ],
+        );
+      },
     );
   }
 }

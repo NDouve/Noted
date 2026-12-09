@@ -184,7 +184,7 @@ edit, which removes grants.
 
 ```json
 {"v":1,
- "owner":{"kind":"steward","code":"<code id>"},
+ "owner":{"kind":"steward","steward":"<steward id>","code":"<code id>"},
  "access":{"codes":[{"id":"<16 hex>","role":"writer","label":"Feedback","hash":"<sha256 of the key>",
                      "created":"ISO","expires":"ISO","box":"<box id>","page":"<page id>"}],
            "revoked":["<code id>"],
@@ -194,9 +194,9 @@ edit, which removes grants.
 
 | Field | Meaning |
 |---|---|
-| `owner` | The box's owner (a steward that made it); absent means the user. |
+| `owner` | The box's owner: the binder's steward that made it (`steward`, its `steward.id`; absent in boxes older builds made) and the code that made it (`code`). A reader owns the box when its steward holds `code` (live or revoked, bound to the binder) or is `steward`, so rotating the code keeps ownership; the file is never rewritten for that. A box whose owner no steward resolves to is an orphan: the steward's settings offer to assign it (one box, a page or the binder), which writes the new owner and Organize. Absent means the user. |
 | `access` | An AI box's codes (the key's hash only), tombstones and Writer settings. A code grants only in the record whose box id is `box` on the page whose id is `page`; any other copy holds it inert. Tombstones are never dropped. |
-| `steward` | The box's steward settings: each Organize code's level (`access`: `read`, `write` or `organize`; absent is read, and organize in a box the code owns), the legacy `autoCommit` list (each code in it is `write` until `access` names it; setting a level removes it) and, for a note box, the hash of the document as its owning code last wrote it (`text`). |
+| `steward` | The box's steward settings: each Organize code's level, and the steward's (`access`: keys are code ids or the steward id; values `read`, `write` or `organize`; the lowest entry among the steward's keys applies; with none, the owner has organize and anyone else read), the legacy `autoCommit` list (each code in it is `write` until `access` names it; setting a level removes it) and, for a note box, the hash of the document as its owning code last wrote it (`text`). |
 
 Unknown keys are kept. Merges never conflict over `settings`: codes and
 tombstones merge as sets (a removal or revocation from either side wins), and
@@ -205,7 +205,7 @@ steward level both sides changed (an absent entry counts as read). A copy of
 a box (keep both, a template) loses its codes, owner, levels and `autoCommit`
 and keeps its tombstones. Approval, the activity log, last use and the steward
 levels confirmed on this machine (`stewardApprovals[].levelsConfirmed`:
-`{page, box, level}`) stay local to each machine in `ai-access.json`.
+`{page, box, level}`) and, per steward, `stewardLevelsConfirmed` (`{binder, steward, page, box, level}`, which takes the place of those rows) stay local to each machine in `ai-access.json`. Two merged records whose owners name the same steward or code give each key of the group the same level (the lowest).
 
 ### 4.1.2 Steward inbox entries
 

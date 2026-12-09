@@ -5,15 +5,18 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/settings_panel.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 // Replace, the end of a steward, and reassign (task 4b): what keeps and what
 // recovers the boxes a steward made.
@@ -430,6 +433,81 @@ void main() {
         expect((readPage(pageFile(p1).readAsStringSync()).node(id)! as BoxRecord).rev, revs[id], reason: 'the first page is not written again');
       }
       expect((await nb.stewardOrphans(binderPath)).orphans, isEmpty);
+    });
+  });
+  group('Binder settings', () {
+    Future<T> io<T>(WidgetTester t, Future<T> Function() f) async => (await t.runAsync(f)) as T;
+
+    Future<void> pump(WidgetTester t) async {
+      t.view.physicalSize = const Size(1000, 4000);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: SettingsPanel.binder(notebook: nb, binderPath: binderPath))));
+      // The panel's scan of the binder's boxes runs on real IO between frames.
+      for (var i = 0; i < 8; i++) {
+        await t.runAsync(() => realIoPause(50));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    testWidgets('revoking the last live code warns with the count and defaults to Replace instead; Revoke still revokes; orphans are assigned from the list', (t) async {
+      final a = await io(t, () => connect('A'));
+      final aId = parseAiToken(a)!.id;
+      await io(t, () => made(a));
+      await io(t, () => nb.prepareStewardSettings(binderPath));
+      await pump(t);
+      await t.runAsync(() async {
+        await t.tap(find.byKey(ValueKey('steward-revoke-$aId')));
+        await realIoPause(300);
+      });
+      await t.pumpAndSettle();
+      expect(find.text('This code owns 5 boxes. Revoking leaves them with no steward.'), findsOneWidget);
+      expect(find.byKey(const ValueKey('steward-revoke-replace')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('steward-revoke-confirm')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 400));
+      for (var i = 0; i < 100 && find.text('Revoked').evaluate().isEmpty; i++) {
+        await t.runAsync(() => realIoPause(50));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      await t.pump(const Duration(milliseconds: 100));
+      expect(savedBinder().steward!.data.revoked, contains(aId));
+      // Close the panel and let its scans end (they hold files on real IO).
+      await t.pumpWidget(const SizedBox());
+      for (var i = 0; i < 8; i++) {
+        await t.runAsync(() => realIoPause(50));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      await io(t, () => connect('B'));
+      await io(t, () => nb.prepareStewardSettings(binderPath));
+      await pump(t);
+      for (var i = 0; i < 200 && find.byKey(const ValueKey('steward-orphans')).evaluate().isEmpty; i++) {
+        await t.runAsync(() => realIoPause(50));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byKey(const ValueKey('steward-orphans')), findsOneWidget);
+      await t.runAsync(() async {
+        await t.tap(find.byKey(const ValueKey('steward-assign-all')));
+        await realIoPause(300);
+      });
+      await t.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const ValueKey('steward-assign-result')), findsOneWidget);
+      expect((await io(t, () => nb.stewardOrphans(binderPath))).orphans, isEmpty);
+    });
+
+    testWidgets('one of several codes: no warning', (t) async {
+      final a = await io(t, () => connect('A'));
+      await io(t, () => connect('B'));
+      await io(t, () => made(a));
+      await io(t, () => nb.prepareStewardSettings(binderPath));
+      await pump(t);
+      await t.runAsync(() async {
+        await t.tap(find.byKey(ValueKey('steward-revoke-${parseAiToken(a)!.id}')));
+        await realIoPause(300);
+      });
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('steward-revoke-warning')), findsNothing);
+      expect(find.byKey(const ValueKey('steward-revoke-replace')), findsNothing);
     });
   });
 }
