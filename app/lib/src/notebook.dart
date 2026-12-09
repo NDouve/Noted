@@ -12395,8 +12395,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// Test seam: marks box [box] on [page] as having a Writer code issued; the
   /// result goes back to [releaseIssuingForTest].
+  @visibleForTesting
   Object? takeIssuingForTest(String page, String box) => _takeIssuing(page, box);
 
+  @visibleForTesting
   void releaseIssuingForTest(Object mark) => _releaseIssuing(mark as _IssueMark);
 
   void _releaseIssuing(_IssueMark m) {
@@ -13717,6 +13719,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
       // Asked inside the publish's last check: the steward's authority, the
       // box not being edited, and the archive file holding the copy right now.
+      String? screenWhy;
       AiLinkCode? beforeLivePublish() {
         final a = authorize();
         if (a != null) return a;
@@ -13726,7 +13729,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // The box as the screen holds it now: a setting the user changed since (Off,
         // a lowered level) stops the clear, though its save waits behind this job.
         final shown = c != null && c.page.id == liveId ? c.page.node(boxId) : null;
-        if (shown is BoxRecord && rolloverRefusal(shown, code, confirmedHere: _confirmedLevel(code, liveId, boxId), reason: reason) != null) return AiLinkCode.busy;
+        final why = shown is BoxRecord ? rolloverRefusal(shown, code, confirmedHere: _confirmedLevel(code, liveId, boxId), reason: reason) : null;
+        if (why != null) {
+          screenWhy = why;
+          return AiLinkCode.busy;
+        }
         return holdsNow() ? null : AiLinkCode.busy;
       }
 
@@ -13742,7 +13749,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           onPublishedStamp: liveId == hit.pageId ? _rebaseStewardStamp : null,
         );
       } on _StewardDenied catch (e) {
-        return AiLinkResponse.error(e.code);
+        return AiLinkResponse.error(e.code, screenWhy);
       } on NotebookException catch (e) {
         return AiLinkResponse.error(AiLinkCode.saveFailed, e.message);
       } finally {

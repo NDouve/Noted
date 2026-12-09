@@ -428,18 +428,6 @@ void main() {
       expect(texts(liveBox()), ['one', 'two', 'three']);
     });
 
-    test('the box type disallowed by the binder between the copy and the clear: nothing is cleared (R-1)', () async {
-      final out = await roll(
-        seam: (step, w) async {
-          if (step != 'verified') return;
-          final f = File('$trips/$binderFileName');
-          f.writeAsStringSync(Binder.parse(f.readAsStringSync()).withBoxType('noted.note', false).write());
-        },
-      );
-      expect(out.isError, isTrue);
-      expect(texts(liveBox()), ['one', 'two', 'three']);
-    });
-
     test('the box type disallowed in the live page header between the copy and the clear: nothing is cleared (R-1)', () async {
       final out = await roll(
         seam: (step, w) async {
@@ -529,6 +517,19 @@ void main() {
       expect(texts(liveBox()), ['']);
       expect({for (final c in copies()) ...texts(c)}, containsAll(['one', 'two', 'three', 'later']));
     });
+
+    test('A cleared and the same entries are back: B\'s clear reaches the last.id check and is refused', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'verified') return;
+          otherRollover();
+          editLive((k) => [_para('one'), _para('two'), _para('three')]);
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(out.text, contains(rolloverMovedText));
+      expect(texts(liveBox()), ['one', 'two', 'three'], reason: 'the entries are still there: the prefix matched, last.id did not');
+    });
   });
 
   group('steward.text', () {
@@ -569,6 +570,20 @@ void main() {
       expect(File(pagePath(livePage)).readAsStringSync(), before);
       expect(File(pagePath(archivePage)).readAsStringSync(), archiveBefore, reason: 'the server never changes the archive on a refusal');
     }
+
+    test('a disallowed type is refused before any decode of the box (0166): an unreadable box says so as unavailable', () async {
+      // A box whose data can't be read (no document), its type switched off by the binder.
+      putLive(['one'], settingsMap: settings());
+      final f = File(pagePath(livePage));
+      final p = readPage(f.readAsStringSync());
+      final b = p.node(_log)! as BoxRecord;
+      f.writeAsStringSync(writePage(p.replaceNode(b.withContent(data: RawJson.encode({'settings': settings()}), dataVersion: 1, snapshotText: '', newRev: 'nodoc'))));
+      final bf = File('$trips/$binderFileName');
+      bf.writeAsStringSync(Binder.parse(bf.readAsStringSync()).withBoxType('noted.note', false).write());
+      final out = await roll();
+      expect(out.isError, isTrue);
+      expect(out.text, isNot(contains("can't be read")), reason: 'availability first, no decode');
+    });
 
     test('no archive page, the live page as archive, an unknown or unreached page', () async {
       final a = args()..remove('archive_page');

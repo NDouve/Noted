@@ -356,7 +356,7 @@ void main() {
       }
       expect(found, isTrue);
     });
-  });
+
     test('2c-prime: the archive replaced at the drop\'s final read: the set-aside is kept as a conflict copy', () async {
       final id = await makeBox(p2, ['one', 'two', 'three']);
       final archiveBefore = fileOf(p1).readAsStringSync();
@@ -374,7 +374,7 @@ void main() {
       expect(found, isTrue, reason: 'every removed entry is in a file on disk');
       expect(strays(p2), isNotEmpty, reason: 'the old bytes are kept');
     });
-
+  });
 
   group('crash and resume', () {
     test('a crash after the copy: the rerun resumes it, one copy, the clear completes', () async {
@@ -418,6 +418,7 @@ void main() {
       final r = await tool('rollover_box', args(p2, id, p1));
       await off;
       expect(r.ok, isFalse, reason: r is AiLinkError ? r.message : '$r');
+      expect(err(r), rolloverOffText, reason: 'the answer says why');
       await nb.flush();
       expect(texts(nb.current!.page.node(id)! as BoxRecord), ['one', 'two', 'three']);
       expect(nb.rolloverModeOf(id), 'off');
@@ -606,6 +607,35 @@ void main() {
       expect(texts(saved(p2).node(id)! as BoxRecord), ['']);
       final all = {for (final c in copies(p1)) ...texts(c)};
       expect(all, containsAll(['one', 'two', 'three', 'later']));
+    });
+
+    test('A cleared and the same entries are back: B\'s clear reaches the last.id check and is refused', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      nb.rolloverHookForTest = (step) async {
+        if (step != 'verified') return;
+        otherRollover(id);
+        // The same entries again, in the box the other rollover cleared.
+        final p = saved(p2);
+        final b = p.node(id)! as BoxRecord;
+        final d = (b.data!.decode()! as Map).cast<String, Object?>();
+        final doc = Map<String, Object?>.from(d['document']! as Map);
+        doc['children'] = [
+          for (final t in ['one', 'two', 'three'])
+            {
+              'type': 'paragraph',
+              'data': {
+                'delta': [
+                  {'insert': t},
+                ],
+              },
+            },
+        ];
+        fileOf(p2).writeAsStringSync(writePage(p.replaceNode(b.withContent(data: RawJson.encode({...d, 'document': doc}), dataVersion: 1, snapshotText: b.snapshotText, newRev: 'again'))));
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r.ok, isFalse);
+      expect(err(r), contains(rolloverMovedText));
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['one', 'two', 'three']);
     });
   });
 

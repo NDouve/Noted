@@ -2196,6 +2196,9 @@ final class ClosedAccess {
     }
     final box = page.page.node(boxId);
     if (box is! BoxRecord) return _error(AiLinkCode.noBox);
+    // Availability of the box type on the live page first, before anything of the
+    // box is decoded (0111, 0166).
+    if (!effectiveBoxTypeAllowed(box.typeId, _chain(library, page).metas, binder: page.location.binder).allowed) return _error(AiLinkCode.notWritable);
     final why = rolloverRefusal(box, c.code.id, confirmedHere: c.approval.confirmedLevel(page.id, boxId), reason: reason);
     if (why != null) return _rolloverError(why);
     if (hasConflicts(archive.page)) return AiLinkError(AiLinkCode.notWritable, 'The archive page has a conflict to settle first.');
@@ -2377,10 +2380,10 @@ final class ClosedAccess {
       if (live == null || live.page.id != r.live.id) return _error(AiLinkCode.noBox);
       final box = live.page.node(r.boxId);
       if (box is! BoxRecord) return _error(AiLinkCode.noBox);
-      final again = refusal(box);
-      if (again != null) return again;
       final typeOff = await _rolloverLiveTypeCheck(checked, r, live.bytes, box.typeId);
       if (typeOff != null) return typeOff;
+      final again = refusal(box);
+      if (again != null) return again;
       final cleared = clearRolledBlocks(
         box,
         blocks,
