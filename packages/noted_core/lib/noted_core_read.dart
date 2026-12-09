@@ -19,6 +19,9 @@
 /// attachment or storage-writing code and (later) no encryption code in its
 /// import graph, and its tests check that. Everything here is pure Dart: no
 /// file access at all.
+///
+/// It includes the managed layout's pure geometry (`BoxLayout`, `placeManagedNew`,
+/// `placeManagedMove`, `reflowManaged`): no storage, key or encryption code.
 library;
 
 export 'src/ai/ai_access.dart';
@@ -45,6 +48,8 @@ export 'src/format/page_format.dart';
 export 'src/format/page_splice.dart';
 export 'src/json/raw_json.dart';
 export 'src/model/bounds.dart';
+export 'src/model/box_layout.dart';
+export 'src/model/managed_layout.dart';
 export 'src/model/box_types.dart';
 export 'src/model/config_source.dart';
 export 'src/model/page.dart';

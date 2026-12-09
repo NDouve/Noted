@@ -37,7 +37,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
          responseTimeout: responseTimeout,
        ),
        super.fromStreamChannel(
-         implementation: Implementation(name: 'noted', version: '0.8.0'),
+         implementation: Implementation(name: 'noted', version: '0.9.0'),
          instructions:
              'Access to the user\'s Noted pages. Without a code you see only '
              'pages the user set to Open, and boxes only by their id. If the '
@@ -342,10 +342,11 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'content': _s('Markdown, for a note box.'),
         'ops': _ops,
         'view': _s('A flow box\'s view: "roadmap" (the default), "timeline", "flow" or "org".'),
-        'x': _s('Left edge, a number (optional).'),
-        'y': _s('Top edge, a number (optional; default below the lowest box).'),
-        'width': _s('Width, a number (optional).'),
+        'x': _s('Left edge, a number (optional; ignored on a managed-layout page).'),
+        'y': _s('Top edge, a number (optional; default below the lowest box). On a managed-layout page it only hints at the place in the flow.'),
+        'width': _s('Width, a number (optional; ignored on a managed-layout page).'),
         'height': _s('Height, a number (optional; a flow or AI box only).'),
+        'area': _s('Managed-layout pages only: "main" (the default), "side" or "full".'),
       },
       ['page_id'],
     ),
@@ -366,14 +367,22 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       },
       ['page_id', 'box_id'],
     ),
-    _stewardTool('move_box', 'Moves or resizes a box on its page (needs "organize" in the box).', {
-      'page_id': _s('The page.'),
-      'box_id': _s('The box.'),
-      'x': _s('Left edge, a number.'),
-      'y': _s('Top edge, a number.'),
-      'width': _s('Width, a number (optional).'),
-      'height': _s('Height, a number (optional).'),
-    }, ['page_id', 'box_id', 'x', 'y']),
+    _stewardTool(
+      'move_box',
+      'Moves or resizes a box on its page (needs "organize" in the box). A box the managed layout places '
+          '(a layout page) keeps its layout: "area" sets its column area and "y" its place in the flow, "x", "width" '
+          'and "height" are ignored.',
+      {
+        'page_id': _s('The page.'),
+        'box_id': _s('The box.'),
+        'x': _s('Left edge, a number (not for a box the layout places).'),
+        'y': _s('Top edge, a number; for a box the layout places, its place in the flow.'),
+        'width': _s('Width, a number (optional).'),
+        'height': _s('Height, a number (optional).'),
+        'area': _s('A box the layout places: "main", "side" or "full" (optional).'),
+      },
+      ['page_id', 'box_id'],
+    ),
     _stewardTool(
       'request_writer_code',
       'Asks the user, in Noted, for Writer codes for AI boxes this steward made and may organize (steward_info lists '

@@ -912,4 +912,81 @@ void main() {
       }
     });
   });
+  group('managed layout', () {
+    // Makes the binder's Open page managed, with a pinned box beside the others.
+    void manage() {
+      final p = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+      File(pagePath(Ids.binderPriv)).writeAsStringSync(writePage(p.withMeta(p.meta.withManaged(true))));
+    }
+
+    test('two closed creates: A then B below it, every other node byte for byte, no reflow needed', () async {
+      install();
+      approve();
+      manage();
+      final before = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+      final a = await call('create_box', {'page_id': Ids.binderPriv, 'content': 'one\ntwo\nthree'});
+      expect(a.isError, isFalse, reason: a.text);
+      final b = await call('create_box', {'page_id': Ids.binderPriv, 'content': 'second', 'area': 'main'});
+      expect(b.isError, isFalse, reason: b.text);
+      final after = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+      for (final n in before.nodes) {
+        expect(after.node(n.id)!.toRaw(), n.toRaw(), reason: 'node ${n.id} is as it was');
+      }
+      final ba = after.node(json(a)['box']! as String)! as BoxRecord;
+      final bb = after.node(json(b)['box']! as String)! as BoxRecord;
+      expect(ba.layout!.area, LayoutArea.main);
+      expect(ba.bounds.x, 0);
+      expect(ba.bounds.width, 760);
+      expect(ba.bounds.y % 8, 0);
+      expect(bb.bounds.y, greaterThanOrEqualTo(ba.bounds.bottom + 24), reason: 'B sits below A');
+      expect(compareOrderKeys(ba.layout!.order, bb.layout!.order), lessThan(0));
+      final side = await call('create_box', {'page_id': Ids.binderPriv, 'content': 'side', 'area': 'side'});
+      final bs = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync()).node(json(side)['box']! as String)! as BoxRecord;
+      expect(bs.bounds.x, 784);
+      expect(bs.bounds.width, 368);
+    });
+
+    test('a freeform page keeps today\'s placement and no layout', () async {
+      install();
+      approve();
+      final a = await call('create_box', {'page_id': Ids.binderPriv, 'content': 'x'});
+      final box = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync()).node(json(a)['box']! as String)! as BoxRecord;
+      expect(box.rawLayout, isNull);
+    });
+
+    test('a bad area is a bad request and writes nothing', () async {
+      install();
+      approve();
+      manage();
+      final before = File(pagePath(Ids.binderPriv)).readAsStringSync();
+      final out = await call('create_box', {'page_id': Ids.binderPriv, 'content': 'x', 'area': 'middle'});
+      expect(out.isError, isTrue);
+      expect(File(pagePath(Ids.binderPriv)).readAsStringSync(), before);
+    });
+
+    test('move_box on a layout box sets area and order, keeps the layout, mints a rev and moves nothing else', () async {
+      install();
+      approve();
+      manage();
+      final a = await call('create_box', {'page_id': Ids.binderPriv, 'content': 'one'});
+      final b = await call('create_box', {'page_id': Ids.binderPriv, 'content': 'two'});
+      final idA = json(a)['box']! as String, idB = json(b)['box']! as String;
+      final before = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+      final oldB = before.node(idB)! as BoxRecord;
+      final out = await call('move_box', {'page_id': Ids.binderPriv, 'box_id': idB, 'area': 'side', 'y': 0});
+      expect(out.isError, isFalse, reason: out.text);
+      final after = readPage(File(pagePath(Ids.binderPriv)).readAsStringSync());
+      final moved = after.node(idB)! as BoxRecord;
+      expect(moved.layout!.area, LayoutArea.side);
+      expect(compareOrderKeys(moved.layout!.order, (before.node(idA)! as BoxRecord).layout!.order), lessThan(0),
+          reason: 'the y hint puts it first in the flow');
+      expect(moved.rev, isNot(oldB.rev));
+      expect(moved.baseRev, oldB.rev);
+      expect(moved.bounds.x, 784);
+      for (final n in before.nodes) {
+        if (n.id == idB) continue;
+        expect(after.node(n.id)!.toRaw(), n.toRaw(), reason: 'node ${n.id} is as it was');
+      }
+    });
+  });
 }

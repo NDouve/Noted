@@ -150,6 +150,37 @@ String? spliceNodeBounds(String pageText, String boxId, Bounds bounds) {
   return null;
 }
 
+/// Replaces the record of the box [boxId] in the page file [pageText] with
+/// what [change] returns for it, and returns the new file text, or null if
+/// there is no such readable box, [change] returns null, or the file can't be
+/// read. Only that record's text changes; every other byte is kept. For a
+/// change that is neither a content write nor plain geometry (a closed
+/// `move_box` of a managed-layout box).
+String? spliceBoxRecord(String pageText, String boxId, BoxRecord? Function(BoxRecord box) change) {
+  final o = _open(pageText);
+  final nodes = o?.nodes;
+  if (o == null || nodes == null) return null;
+  try {
+    final array = o.source.substring(nodes.$2, nodes.$3);
+    for (final (start, end) in JsonSpanReader.arrayItemSpans(array)) {
+      final raw = RawJson.trusted(array.substring(start, end));
+      if (!raw.isObject) continue;
+      final fields = RawObject.parse(raw.text);
+      if (fields.string('id') != boxId) continue;
+      final box = BoxRecord.tryRead(fields, raw);
+      if (box == null) return null;
+      final next = change(box);
+      if (next == null) return null;
+      final from = o.bom + nodes.$2 + start;
+      final to = o.bom + nodes.$2 + end;
+      return pageText.replaceRange(from, to, next.toRaw().text);
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
+}
+
 /// Changes the page header of the page file [pageText] with [change] and
 /// returns the new file text, or null if the file can't be read or has no
 /// header object. Only the header's text changes (a steward's rename or move,

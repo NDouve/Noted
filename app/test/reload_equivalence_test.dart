@@ -7252,6 +7252,48 @@ void main() {
     }
   });
 
+  // Managed layout (run 2026-12-08-02, task 5): reflowed positions are stored in
+  // the file, so a page with a growing note and a pinned box reads back the same
+  // nodes after save and reload, and the reflow at open is a no-op.
+  test('a managed page with a growing note and a pinned box reloads to the same nodes, and its first reflow is a no-op', () async {
+    final dir = await Directory.systemTemp.createTemp('noted_managed_reload');
+    addTearDown(() => deleteTestFolder(dir));
+    final pages = await Directory('${dir.path}/pages').create();
+    final settings = File('${dir.path}/binders.json');
+    Notebook make() => Notebook(PageStore(pages), buildModules(), saveDelay: Duration.zero, bindersFile: settings);
+    final nb = make();
+    await nb.load();
+    final id = await nb.createPage();
+    await nb.open(id);
+    await nb.setManagedLayout(id, true);
+    final c = nb.current!;
+    final a = c.createBoxAt(const Bounds(10, 10, 0, 0));
+    final b = c.createBoxAt(const Bounds(10, 400, 0, 0));
+    final side = c.createBoxAt(const Bounds(900, 10, 0, 0));
+    expect(c.setPinned(side.id, true), isTrue);
+    // The note grows: the one below it moves down.
+    c.requestBounds(a.id, Bounds(0, 0, 760, 300));
+    expect(
+      (c.page.node(b.id)! as BoxRecord).bounds.y,
+      greaterThanOrEqualTo((c.page.node(a.id)! as BoxRecord).bounds.bottom + 24),
+    );
+    await nb.flush();
+    final path = PageStore(pages).pathFor(id);
+    final bytes = File(path).readAsBytesSync();
+    final saved = readPage(utf8.decode(bytes));
+    expect([for (final n in saved.nodes) n.toRaw().text], [for (final n in c.page.nodes) n.toRaw().text]);
+    nb.dispose();
+
+    final again = make();
+    await again.load();
+    await again.open(id);
+    expect([for (final n in again.current!.page.nodes) n.toRaw().text], [for (final n in saved.nodes) n.toRaw().text]);
+    expect(identical(reflowManaged(again.current!.page), again.current!.page), isTrue, reason: 'the first reflow after reload moves nothing');
+    await again.flush();
+    expect(File(path).readAsBytesSync(), bytes, reason: 'and writes nothing');
+    again.dispose();
+  });
+
   for (final seed in _seeds) {
     test(
       'seed $seed: the files and a fresh notebook equal the model',

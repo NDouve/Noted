@@ -12459,6 +12459,32 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
 
+  // The refusal for an `area` argument that names no area, or null.
+  AiLinkResponse? _areaError(Map<String, Object?> args) {
+    final a = args['area'];
+    if (a == null || (a is String && LayoutArea.parse(a) != null)) return null;
+    return AiLinkResponse.error(AiLinkCode.badRequest, 'area must be "full", "main" or "side".');
+  }
+
+  // [record], a steward's new box, as the managed layout places it when [p] is a
+  // managed page: in the area the call names (main by default) with its place in
+  // the flow from the `y` hint, `x` and the width ignored. A note's height is an
+  // estimate; the page's reflow follows (the open page at once, a page that
+  // isn't open when it is opened). A freeform page: [record] as it is.
+  BoxRecord _stewardPlaced(NotedPage p, Map<String, Object?> args, BoxRecord record, {String? noteMarkdown}) {
+    if (!p.meta.isManaged) return record;
+    final area = LayoutArea.parse(args['area'] is String ? args['area']! as String : null) ?? LayoutArea.main;
+    final y = args['y'];
+    final hint = y is num ? y.toDouble() : (y is String ? double.tryParse(y) : null);
+    final placed = placeManagedNew(
+      p,
+      area: area,
+      height: noteMarkdown == null ? record.bounds.height : estimateNoteHeight(noteMarkdown, area.width),
+      hintY: hint,
+    );
+    return record.withRawLayout(placed.layout.toRaw()).withBounds(placed.bounds);
+  }
+
   // A steward's flow box create or edit with ops, inside its job. The ops are
   // applied to the box as the open page or the file holds it at the publish
   // step, all or nothing; rights are checked there too ([stewardRefusalFor]).
@@ -12480,6 +12506,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (op == 'create_flow_box') {
       final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
       if (bad != null) return AiLinkResponse.error(AiLinkCode.badRequest, bad);
+      final noArea = _areaError(args);
+      if (noArea != null) return noArea;
     }
     final rawOps = args['ops'];
     if (rawOps is! List) return AiLinkResponse.error(AiLinkCode.badRequest, 'A flow box is written with ops, a list.');
@@ -12504,21 +12532,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (b.bounds.x < left) left = b.bounds.x;
         }
         final decoded = flowCodec.decode(data.toJson(), flowCodec.dataVersion);
-        return BoxRecord.create(
-          id: id,
-          typeId: flowCodec.typeId,
-          dataVersion: flowCodec.dataVersion,
-          bounds: Bounds(
-            dbl('x') ?? (left.isFinite ? left : 40),
-            dbl('y') ?? (boxes.isEmpty ? 40 : bottom + 24),
-            dbl('width') ?? 720,
-            dbl('height') ?? 420,
+        return _stewardPlaced(
+          p,
+          args,
+          BoxRecord.create(
+            id: id,
+            typeId: flowCodec.typeId,
+            dataVersion: flowCodec.dataVersion,
+            bounds: Bounds(
+              dbl('x') ?? (left.isFinite ? left : 40),
+              dbl('y') ?? (boxes.isEmpty ? 40 : bottom + 24),
+              dbl('width') ?? 720,
+              dbl('height') ?? 420,
+            ),
+            data: RawJson.encode(flowCodec.encode(decoded)),
+            snapshotText: flowCodec.snapshotText(decoded),
+            rev: newId(),
+            device: deviceName,
+            at: now,
           ),
-          data: RawJson.encode(flowCodec.encode(decoded)),
-          snapshotText: flowCodec.snapshotText(decoded),
-          rev: newId(),
-          device: deviceName,
-          at: now,
         );
       }
 
@@ -12606,6 +12638,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final pageId = args['page_id'] is String ? args['page_id']! as String : '';
     final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
     if (bad != null) return AiLinkResponse.error(AiLinkCode.badRequest, bad);
+    final noArea = _areaError(args);
+    if (noArea != null) return noArea;
     if (args['content'] != null || args['ops'] != null || args['view'] != null) {
       return AiLinkResponse.error(AiLinkCode.badRequest, stewardAiStartsEmptyText);
     }
@@ -12622,21 +12656,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (b.bounds.x < left) left = b.bounds.x;
       }
       final data = aiCodec.decode(stewardNewAiData(hit.code.id), stewardNewAiDataVersion);
-      return BoxRecord.create(
-        id: id,
-        typeId: aiCodec.typeId,
-        dataVersion: aiCodec.dataVersion,
-        bounds: Bounds(
-          dbl('x') ?? (left.isFinite ? left : 40),
-          dbl('y') ?? (boxes.isEmpty ? 40 : bottom + 24),
-          dbl('width') ?? 360,
-          dbl('height') ?? 160,
+      return _stewardPlaced(
+        p,
+        args,
+        BoxRecord.create(
+          id: id,
+          typeId: aiCodec.typeId,
+          dataVersion: aiCodec.dataVersion,
+          bounds: Bounds(
+            dbl('x') ?? (left.isFinite ? left : 40),
+            dbl('y') ?? (boxes.isEmpty ? 40 : bottom + 24),
+            dbl('width') ?? 360,
+            dbl('height') ?? 160,
+          ),
+          data: RawJson.encode(aiCodec.encode(data)),
+          snapshotText: aiCodec.snapshotText(data),
+          rev: newId(),
+          device: deviceName,
+          at: now,
         ),
-        data: RawJson.encode(aiCodec.encode(data)),
-        snapshotText: aiCodec.snapshotText(data),
-        rev: newId(),
-        device: deviceName,
-        at: now,
       );
     }
 
@@ -13188,6 +13226,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (op != 'edit_box') {
           final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
           if (bad != null) return AiLinkResponse.error(AiLinkCode.badRequest, bad);
+          final noArea = _areaError(args);
+          if (noArea != null) return noArea;
         }
         final noteCodec = modules.codecs.codecFor('noted.note');
         if (noteCodec == null) return AiLinkResponse.error(AiLinkCode.notWritable);
@@ -13203,16 +13243,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               if (b.bounds.x < left) left = b.bounds.x;
             }
             final data = noteCodec.decode(stewardNewNoteData(str('content') ?? '', code: code), 1);
-            return BoxRecord.create(
-              id: id,
-              typeId: noteCodec.typeId,
-              dataVersion: noteCodec.dataVersion,
-              bounds: Bounds(dbl('x') ?? (left.isFinite ? left : 40), dbl('y') ?? (boxes.isEmpty ? 40 : bottom + 24), dbl('width') ?? 360, 40),
-              data: RawJson.encode(noteCodec.encode(data)),
-              snapshotText: noteCodec.snapshotText(data),
-              rev: newId(),
-              device: deviceName,
-              at: now,
+            return _stewardPlaced(
+              p,
+              args,
+              BoxRecord.create(
+                id: id,
+                typeId: noteCodec.typeId,
+                dataVersion: noteCodec.dataVersion,
+                bounds: Bounds(dbl('x') ?? (left.isFinite ? left : 40), dbl('y') ?? (boxes.isEmpty ? 40 : bottom + 24), dbl('width') ?? 360, 40),
+                data: RawJson.encode(noteCodec.encode(data)),
+                snapshotText: noteCodec.snapshotText(data),
+                rev: newId(),
+                device: deviceName,
+                at: now,
+              ),
+              noteMarkdown: str('content') ?? '',
             );
           }
 
@@ -13236,8 +13281,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final boxId = str('box_id') ?? '';
         if (op == 'move_box') {
           final x = dbl('x'), y = dbl('y');
-          if (x == null || y == null) return AiLinkResponse.error(AiLinkCode.badRequest, 'move_box needs x and y.');
-          Bounds to(BoxRecord b) => Bounds(x, y, dbl('width') ?? b.bounds.width, dbl('height') ?? b.bounds.height);
+          final area = LayoutArea.parse(str('area'));
+          if (str('area') != null && area == null) {
+            return AiLinkResponse.error(AiLinkCode.badRequest, 'area must be "full", "main" or "side".');
+          }
+          if (area == null && (x == null || y == null)) {
+            return AiLinkResponse.error(AiLinkCode.badRequest, 'move_box needs x and y, or an area for a box the layout places.');
+          }
+          // A box the managed layout places keeps its layout: the area and the
+          // place in the flow change, nothing else.
+          bool placedByLayout(NotedPage p) => p.meta.isManaged && p.node(boxId) is BoxRecord && (p.node(boxId)! as BoxRecord).layout != null;
+          Bounds to(BoxRecord b) => Bounds(x!, y!, dbl('width') ?? b.bounds.width, dbl('height') ?? b.bounds.height);
           bool movable(NotedPage p) {
             final b = p.node(boxId);
             return b is BoxRecord && !b.isConflicted && !isEncryptedBox(b)
@@ -13268,6 +13322,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                 return AiLinkCode.notPermitted;
               }
               final b = c.page.node(boxId)! as BoxRecord;
+              if (placedByLayout(c.page)) {
+                return c.moveInFlow(boxId, area: area, hintY: y) ? null : AiLinkCode.notWritable;
+              }
+              if (x == null || y == null) {
+                refused = AiLinkResponse.error(AiLinkCode.badRequest, 'move_box needs x and y.');
+                return AiLinkCode.notPermitted;
+              }
               c.beginGesture(boxId);
               c.updateGesture(boxId, to(b), setsHeight: dbl('height') != null);
               c.endGesture(boxId);
@@ -13278,6 +13339,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               final denied = level(p);
               if (denied != null) return refused = denied;
               final b = p.node(boxId)! as BoxRecord;
+              if (placedByLayout(p)) {
+                final placed = placeManagedMove(p, b, area: area, hintY: y);
+                return placed == null ? refused = AiLinkCode.notWritable : p.replaceNode(placed);
+              }
+              if (x == null || y == null) return refused = AiLinkResponse.error(AiLinkCode.badRequest, 'move_box needs x and y.');
               return p.replaceNode(b.withBounds(to(b)));
             },
           );

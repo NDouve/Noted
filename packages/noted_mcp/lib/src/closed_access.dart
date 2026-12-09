@@ -1597,7 +1597,13 @@ final class ClosedAccess {
     if (op == 'create_box' || op == 'create_flow_box' || op == 'create_ai_box' || op == 'move_box') {
       final bad = stewardBoundsError(x: dbl('x'), y: dbl('y'), width: dbl('width'), height: dbl('height'));
       if (bad != null) return AiLinkError(AiLinkCode.badRequest, bad);
+      if (str('area') != null && LayoutArea.parse(str('area')) == null) {
+        return AiLinkError(AiLinkCode.badRequest, 'area must be "full", "main" or "side".');
+      }
     }
+    // On a managed page the new box goes to this area (main by default), and `y`
+    // only hints at its place in the flow (`x` is ignored).
+    final area = LayoutArea.parse(str('area'));
     final chain = _chain(library, page);
     final rawOps = args['ops'];
     final ops = rawOps is List ? List<Object?>.of(rawOps) : null;
@@ -1631,16 +1637,21 @@ final class ClosedAccess {
           }
           final made = stewardNewFlowData(flowOps, code: c.code.id, view: view);
           if (made is! FlowOpsApplied) return _error(AiLinkCode.saveFailed);
-          final record = BoxRecord.create(
-            id: id,
-            typeId: flowTypeId,
-            dataVersion: flowDataVersion,
-            bounds: _newBoxBounds(parsed, x: dbl('x'), y: dbl('y'), width: dbl('width') ?? 720, height: dbl('height') ?? 420),
-            data: RawJson.encode(made.data.toJson()),
-            snapshotText: flowSnapshot(made.data),
-            rev: _newRev(),
-            device: device,
-            at: at,
+          final record = _managedNew(
+            parsed,
+            BoxRecord.create(
+              id: id,
+              typeId: flowTypeId,
+              dataVersion: flowDataVersion,
+              bounds: _newBoxBounds(parsed, x: dbl('x'), y: dbl('y'), width: dbl('width') ?? 720, height: dbl('height') ?? 420),
+              data: RawJson.encode(made.data.toJson()),
+              snapshotText: flowSnapshot(made.data),
+              rev: _newRev(),
+              device: device,
+              at: at,
+            ),
+            area,
+            dbl('y'),
           );
           final out = spliceAppendNode(text, record);
           return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
@@ -1669,16 +1680,21 @@ final class ClosedAccess {
             return _error(AiLinkCode.notWritable);
           }
           final data = stewardNewAiData(c.code.id);
-          final record = BoxRecord.create(
-            id: id,
-            typeId: aiBoxTypeId,
-            dataVersion: stewardNewAiDataVersion,
-            bounds: _newBoxBounds(parsed, x: dbl('x'), y: dbl('y'), width: dbl('width') ?? 360, height: dbl('height') ?? 160),
-            data: RawJson.encode(data),
-            snapshotText: '',
-            rev: _newRev(),
-            device: device,
-            at: at,
+          final record = _managedNew(
+            parsed,
+            BoxRecord.create(
+              id: id,
+              typeId: aiBoxTypeId,
+              dataVersion: stewardNewAiDataVersion,
+              bounds: _newBoxBounds(parsed, x: dbl('x'), y: dbl('y'), width: dbl('width') ?? 360, height: dbl('height') ?? 160),
+              data: RawJson.encode(data),
+              snapshotText: '',
+              rev: _newRev(),
+              device: device,
+              at: at,
+            ),
+            area,
+            dbl('y'),
           );
           final out = spliceAppendNode(text, record);
           return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
@@ -1704,16 +1720,23 @@ final class ClosedAccess {
             return _error(AiLinkCode.notWritable);
           }
           final data = stewardNewNoteData(content, code: c.code.id);
-          final record = BoxRecord.create(
-            id: id,
-            typeId: 'noted.note',
-            dataVersion: 1,
-            bounds: _newBoxBounds(parsed, x: dbl('x'), y: dbl('y'), width: dbl('width') ?? 360, height: 40),
-            data: RawJson.encode(data),
-            snapshotText: noteSnapshotText(data),
-            rev: _newRev(),
-            device: device,
-            at: at,
+          final record = _managedNew(
+            parsed,
+            BoxRecord.create(
+              id: id,
+              typeId: 'noted.note',
+              dataVersion: 1,
+              bounds: _newBoxBounds(parsed, x: dbl('x'), y: dbl('y'), width: dbl('width') ?? 360, height: 40),
+              data: RawJson.encode(data),
+              snapshotText: noteSnapshotText(data),
+              rev: _newRev(),
+              device: device,
+              at: at,
+            ),
+            area,
+            dbl('y'),
+            // The app measures the real height when it opens the page.
+            noteMarkdown: content,
           );
           final out = spliceAppendNode(text, record);
           return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
@@ -1740,7 +1763,9 @@ final class ClosedAccess {
     if (pre != null) return pre;
     if (op == 'move_box') {
       final x = dbl('x'), y = dbl('y');
-      if (x == null || y == null) return AiLinkError(AiLinkCode.badRequest, 'move_box needs x and y.');
+      if (area == null && (x == null || y == null)) {
+        return AiLinkError(AiLinkCode.badRequest, 'move_box needs x and y, or an area for a box the layout places.');
+      }
       return _StewardPlan(
         path: page.path!,
         result: {'page': page.id, 'box': boxId},
@@ -1761,6 +1786,16 @@ final class ClosedAccess {
           );
           if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
           if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
+          // A box the layout places keeps its layout: `area` and the `y` hint set its
+          // column and its place in the flow, nothing else moves, and a new
+          // revision keeps an older build from reverting it. Its x and size are the
+          // layout's.
+          if (parsed.meta.isManaged && moved.layout != null) {
+            final placed = placeManagedMove(parsed, moved, area: area, hintY: y);
+            final out = placed == null ? null : spliceBoxRecord(text, boxId, (_) => placed);
+            return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+          }
+          if (x == null || y == null) return AiLinkError(AiLinkCode.badRequest, 'move_box needs x and y.');
           final old = moved.bounds;
           final out = spliceNodeBounds(text, boxId, Bounds(x, y, dbl('width') ?? old.width, dbl('height') ?? old.height));
           return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
@@ -1846,6 +1881,28 @@ final class ClosedAccess {
 
   // Where a new box goes on [parsed]: at [x], [y] when given, else at the
   // boxes' left edge below the lowest one (40, 40 on an empty page).
+  // [record] as a new box of the managed page [parsed]: its layout (in [area],
+  // main by default, placed by the `y` hint) and the first free place below
+  // every box in its columns, so nothing else moves. A note's height is an
+  // estimate (the app measures it at open). Other pages: [record] as it is.
+  static BoxRecord _managedNew(
+    NotedPage parsed,
+    BoxRecord record,
+    LayoutArea? area,
+    double? hintY, {
+    String? noteMarkdown,
+  }) {
+    if (!parsed.meta.isManaged) return record;
+    final a = area ?? LayoutArea.main;
+    final p = placeManagedNew(
+      parsed,
+      area: a,
+      height: noteMarkdown == null ? record.bounds.height : estimateNoteHeight(noteMarkdown, a.width),
+      hintY: hintY,
+    );
+    return record.withRawLayout(p.layout.toRaw()).withBounds(p.bounds);
+  }
+
   static Bounds _newBoxBounds(NotedPage parsed, {double? x, double? y, required double width, required double height}) {
     var bottom = 0.0;
     var left = double.infinity;

@@ -1030,6 +1030,25 @@ class CanvasController extends ChangeNotifier {
     );
   }
 
+  /// Moves layout box [id] to [area] (null: its own) and to the place in the
+  /// flow that [hintY] gives (a steward's `move_box`): its layout is kept, with
+  /// the new `col`, `span` and `order`. One undo step.
+  bool moveInFlow(String id, {LayoutArea? area, double? hintY}) {
+    final box = _page.node(id);
+    final l = box is BoxRecord ? box.layout : null;
+    if (box is! BoxRecord || l == null) return false;
+    var next = l;
+    if (area != null) next = next.withArea(area);
+    if (hintY != null) next = next.withOrder(orderKeyForY(_page, hintY, exceptId: id));
+    if (next == l) return false;
+    final a = area ?? l.area;
+    return _layoutCommand(
+      id,
+      (_) => next.toRaw(),
+      bounds: a == null ? null : Bounds(a.x, box.bounds.y, a.width, box.bounds.height),
+    );
+  }
+
   /// Whether "Return to layout" applies to box [id]: it has no well-formed
   /// layout, and the page is managed.
   bool canReturnToLayout(String id) {
