@@ -222,8 +222,8 @@ void main() {
 
     testWidgets('selected and keyboard-focused are different states', (t) async {
       await start(t);
-      // Beta is open; clicking it also puts the keyboard target there.
-      await t.tap(row(beta));
+      // Beta is open; a mouse click also puts the keyboard target there.
+      await t.tap(row(beta), kind: PointerDeviceKind.mouse);
       await settle(t);
       expect(pageRow(t, beta).selected, isTrue);
       expect(pageRow(t, beta).focused, isFalse, reason: 'a click draws no keyboard ring');

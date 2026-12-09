@@ -222,7 +222,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       width: width,
       palette: palette,
       // The ring is the keyboard's: not drawn while the pointer is in use.
-      treeFocused: _focus.hasPrimaryFocus && FocusManager.instance.highlightMode == FocusHighlightMode.traditional,
+      treeFocused: _focus.hasPrimaryFocus && !_pointerFocus && FocusManager.instance.highlightMode == FocusHighlightMode.traditional,
       hostId: _collapsedHost(),
       accentRoles: SidebarRoles.of(palette, theme.colorScheme.primary),
       binderRoles: {
@@ -397,9 +397,15 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     setState(() {});
   }
 
+  // A click put the focus on the tree: no keyboard ring until a key is pressed.
+  bool _pointerFocus = false;
+
   // Makes [id] the keyboard target and puts the focus on the tree.
   void _focusRow(String id) {
-    setState(() => _focusId = id);
+    setState(() {
+      _focusId = id;
+      _pointerFocus = true;
+    });
     _focus.requestFocus();
   }
 
@@ -431,6 +437,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     if (event is KeyUpEvent || !node.hasPrimaryFocus || _entries.isEmpty) {
       return KeyEventResult.ignored;
     }
+    if (_pointerFocus) setState(() => _pointerFocus = false);
     final key = event.logicalKey;
     final keys = HardwareKeyboard.instance;
     final at = _entries.indexWhere((e) => e.id == _focusId);
