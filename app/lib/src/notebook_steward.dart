@@ -1984,7 +1984,11 @@ extension NotebookSteward on Notebook {
     if (ref == null || n is! BoxRecord) return false;
     final o = stewardOwnershipOf(n, ref);
     return o == StewardOwnership.orphan &&
-        _stewardOrphanSkip(n, o, c.page.id) == null;
+        _stewardOrphanSkip(n, o, c.page.id) == null &&
+        effectiveBoxTypeAllowed(n.typeId, [
+          c.page.meta,
+          ..._metaChain(c.page.id).skip(1),
+        ], binder: _binderOf(c.page.id)).allowed;
   }
 
   /// A signal that changes when a page file of binder [binderPath] changes

@@ -1261,8 +1261,39 @@ class _StewardOrphansState extends State<_StewardOrphans> {
       future: scan,
       builder: (context, snap) {
         final o = snap.data;
-        if (o == null || (o.orphans.isEmpty && _message == null)) {
-          return const SizedBox.shrink();
+        final check = Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            key: const ValueKey('steward-orphans-again'),
+            onPressed: _busy || snap.connectionState != ConnectionState.done
+                ? null
+                : () => setState(() {
+                    _message = null;
+                    _scan = widget.notebook.stewardOrphans(widget.binderPath);
+                  }),
+            child: const Text('Check again'),
+          ),
+        );
+        if (o == null) {
+          return Column(
+            key: const ValueKey('steward-orphans'),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(height: m.space3),
+              Text(
+                snap.hasError ? "Couldn't check: ${snap.error}" : 'Checking…',
+                key: const ValueKey('steward-orphans-state'),
+                style: muted,
+              ),
+              if (_message != null)
+                Text(
+                  _message!,
+                  key: const ValueKey('steward-assign-result'),
+                  style: muted,
+                ),
+              if (snap.hasError) check,
+            ],
+          );
         }
         final byPage = <String, List<StewardOrphan>>{};
         for (final x in o.orphans) {
@@ -1321,12 +1352,22 @@ class _StewardOrphansState extends State<_StewardOrphans> {
                   ),
               ],
             ],
+            if (o.orphans.isEmpty)
+              Text(
+                o.refusal ??
+                    (o.unchecked > 0
+                        ? "No boxes without a steward found; ${o.unchecked} page(s) couldn't be checked."
+                        : 'No boxes without a steward'),
+                key: const ValueKey('steward-orphans-state'),
+                style: muted,
+              ),
             if (_message != null)
               Text(
                 _message!,
                 key: const ValueKey('steward-assign-result'),
                 style: muted,
               ),
+            check,
           ],
         );
       },

@@ -464,6 +464,14 @@ void main() {
       }
     }
 
+    Future<void> waitFor(WidgetTester t, Finder f) async {
+      for (var i = 0; i < 200 && f.evaluate().isEmpty; i++) {
+        await t.runAsync(() => realIoPause(50));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(f, findsOneWidget);
+    }
+
     // Closes the panel and lets its scans end (they hold files on real IO).
     Future<void> drain(WidgetTester t) async {
       await t.pumpWidget(const SizedBox());
@@ -506,7 +514,7 @@ void main() {
       await pump(t);
       await t.tap(find.byKey(const ValueKey('steward-orphans-check')));
       await t.pump();
-      for (var i = 0; i < 200 && find.byKey(const ValueKey('steward-orphans')).evaluate().isEmpty; i++) {
+      for (var i = 0; i < 200 && find.byKey(const ValueKey('steward-assign-all')).evaluate().isEmpty; i++) {
         await t.runAsync(() => realIoPause(50));
         await t.pump(const Duration(milliseconds: 50));
       }
@@ -516,8 +524,63 @@ void main() {
         await realIoPause(300);
       });
       await t.pump(const Duration(milliseconds: 100));
-      expect(find.byKey(const ValueKey('steward-assign-result')), findsOneWidget);
+      await waitFor(t, find.byKey(const ValueKey('steward-assign-result')));
       expect((await io(t, () => nb.stewardOrphans(binderPath))).orphans, isEmpty);
+      await drain(t);
+    });
+
+    testWidgets('the panel scans only after Check; it then says what it found, offers Check again, and rescans when a page file changes', (t) async {
+      final a = await io(t, () => connect('A'));
+      final boxes = await io(t, () => made(a));
+      await io(t, () => nb.revokeBinderSteward(binderPath, parseAiToken(a)!.id));
+      final b = await io(t, () => connect('B'));
+      await io(t, () => nb.prepareStewardSettings(binderPath));
+      await pump(t);
+      // Before Check: only the button, and a page changing from outside scans nothing.
+      expect(find.byKey(const ValueKey('steward-orphans-check')), findsOneWidget);
+      await io(t, () => rewriteSettings(p2, boxes.note, (s) => {...s, 'owner': {'kind': 'steward', 'code': 'ffffffffffffffff'}}));
+      await io(t, () => nb.watcherLookForTest(pageFile(p2).path));
+      await pump(t);
+      expect(find.byKey(const ValueKey('steward-orphans')), findsNothing, reason: 'no scan before Check');
+      await t.tap(find.byKey(const ValueKey('steward-orphans-check')));
+      await t.pump();
+      expect(find.byKey(const ValueKey('steward-orphans-state')), findsOneWidget, reason: 'a progress line while scanning');
+      await waitFor(t, find.byKey(const ValueKey('steward-assign-all')));
+      expect(find.byKey(ValueKey('steward-assign-box-${boxes.note}')), findsOneWidget);
+      // A page file changed from outside: the panel rescans and the box is gone from the list.
+      final steward = savedBinder().steward!;
+      await io(t, () => rewriteSettings(p2, boxes.note, (s) => {...s, 'owner': {'kind': 'steward', 'steward': steward.id, 'code': parseAiToken(b)!.id}}));
+      await io(t, () => nb.watcherLookForTest(pageFile(p2).path));
+      await pump(t);
+      for (var i = 0; i < 200 && find.byKey(ValueKey('steward-assign-box-${boxes.note}')).evaluate().isNotEmpty; i++) {
+        await t.runAsync(() => realIoPause(50));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byKey(ValueKey('steward-assign-box-${boxes.note}')), findsNothing, reason: 'rescanned after the file changed');
+      expect(find.byKey(ValueKey('steward-assign-box-${boxes.ai3}')), findsOneWidget);
+      // Assign everything: the result stays, the panel says nothing is left, and Check again is on offer.
+      await t.runAsync(() async {
+        await t.tap(find.byKey(const ValueKey('steward-assign-all')));
+        await realIoPause(300);
+      });
+      await t.pump(const Duration(milliseconds: 100));
+      await waitFor(t, find.byKey(const ValueKey('steward-assign-result')));
+      await waitFor(t, find.byKey(const ValueKey('steward-orphans-state')));
+      expect(find.text('No boxes without a steward'), findsOneWidget);
+      expect(find.byKey(const ValueKey('steward-orphans-again')), findsOneWidget);
+      await drain(t);
+    });
+
+    testWidgets('a steward that cannot take boxes says why after Check', (t) async {
+      final a = await io(t, () => connect('A'));
+      await io(t, () => made(a));
+      await io(t, () => nb.revokeBinderSteward(binderPath, parseAiToken(a)!.id));
+      await io(t, () => nb.prepareStewardSettings(binderPath));
+      await pump(t);
+      await t.tap(find.byKey(const ValueKey('steward-orphans-check')));
+      await t.pump();
+      await waitFor(t, find.byKey(const ValueKey('steward-orphans-again')));
+      expect(find.textContaining('Connect the steward first'), findsOneWidget);
       await drain(t);
     });
 
@@ -563,6 +626,53 @@ void main() {
       expect((settingsOnDisk(p1, boxes.flow)['owner']! as Map)['steward'], isNot(savedBinder().steward!.id));
     });
 
+    // The box entry is off for a box reassign would skip, and for a type that
+    // is switched off here; the control box on the same page stays on.
+    Future<void> expectOffButControlOn(String off, String control) async {
+      await nb.open(p1);
+      nb.current!.select(control);
+      expect(boxEntry().enabled, isTrue, reason: 'the control box');
+      nb.current!.select(off);
+      expect(boxEntry().enabled, isFalse);
+    }
+
+    test('the box entry is off for a conflicted box', () async {
+      final (_, boxes) = await orphaned();
+      await nb.flush();
+      final f = pageFile(p1);
+      final page = readPage(f.readAsStringSync());
+      final n = page.node(boxes.flow)! as BoxRecord;
+      f.writeAsStringSync(writePage(page.replaceNode(n.withConflicts([BoxConflict.other(node: n.toRaw(), at: 1)]))));
+      await reload();
+      await expectOffButControlOn(boxes.flow, boxes.ai1);
+    });
+
+    test('the box entry is off for a box a Writer code is being issued for', () async {
+      final (_, boxes) = await orphaned();
+      await nb.open(p1);
+      final hold = nb.holdIssuingForTest(p1, boxes.ai2);
+      addTearDown(() => nb.releaseIssuingForTest(hold));
+      await expectOffButControlOn(boxes.ai2, boxes.ai1);
+    });
+
+    test('the box entry is off for settings of a newer version', () async {
+      final (_, boxes) = await orphaned();
+      await rewriteSettings(p1, boxes.ai2, (s) => {...s, 'v': 2});
+      await reload();
+      await expectOffButControlOn(boxes.ai2, boxes.ai1);
+    });
+
+    test('the box entry is off for a box type switched off on the page', () async {
+      final (_, boxes) = await orphaned();
+      await nb.open(p1);
+      await nb.setBoxType(p1, aiBoxTypeId, false);
+      await nb.flush();
+      nb.current!.select(boxes.ai1);
+      expect(boxEntry().enabled, isFalse, reason: 'reassign would skip it too');
+      nb.current!.select(boxes.flow);
+      expect(boxEntry().enabled, isTrue, reason: 'another type is allowed');
+    });
+
     test('the box entry is off in a binder with no steward code, for a conflicted box and for a box the steward already owns', () async {
       final a = await connect('A');
       final boxes = await made(a);
@@ -596,6 +706,9 @@ void main() {
       expect(await nb.assignStewardOrphansIn(binderPath), 'No box was waiting for the steward.');
       for (final id in [boxes.ai1, boxes.ai2, boxes.flow]) {
         expect((readPage(pageFile(p1).readAsStringSync()).node(id)), isNotNull, reason: 'nothing is deleted');
+      }
+      for (final id in [boxes.note, boxes.ai3]) {
+        expect((readPage(pageFile(p2).readAsStringSync()).node(id)), isNotNull, reason: 'the second page keeps its boxes');
       }
     });
 
