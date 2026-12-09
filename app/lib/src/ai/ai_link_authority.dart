@@ -461,6 +461,8 @@ class StewardHit {
     this.box,
     this.binderPath,
     this.blocked,
+    this.migratedPage,
+    this.migratedBox,
   }) : stewardId = stewardId ?? '';
 
   final String binderId;
@@ -484,6 +486,11 @@ class StewardHit {
 
   /// Why the effective steward authorizes nothing now (rule 2 to 6), or null.
   final String? blocked;
+
+  /// For a steward in the binder file: the page and id of the migrated steward
+  /// box while it is there (its revocations still count, rule 3), else null.
+  final String? migratedPage;
+  final String? migratedBox;
 
   /// The steward is in the binder file.
   bool get inFile => box == null;

@@ -680,7 +680,7 @@ void main() {
     });
   });
 
-  test('an Organize code reads nothing while its binder has two steward boxes or the box is conflicted (B5)', () async {
+  test('in the binder file: a second steward box is foreign and a conflicted migrated box only restricts (curator stage 1)', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);
     final page = nb.currentId!;
@@ -688,14 +688,22 @@ void main() {
         nb.handleAiLink(AiLinkAccess(code: code, session: 's', app: 'Test', action: AiLinkAction.readPage, target: page));
     expect((await read()).ok, isTrue);
     final c = nb.current!;
+    // Rule 5: a box not bound to the settings' id grants and blocks nothing.
     final second = createBox(nb.modules.codecs.codecFor(stewardBoxTypeId)!, const Bounds(40, 900, 300, 100));
     c.insertBox(second);
     await nb.flush();
-    expect((await read()).ok, isFalse);
+    expect((await read()).ok, isTrue);
     c.delete(second.id);
-    // Conflicted: the steward box records another version.
+    await nb.flush();
+    // Rule 3: a conflict on the migrated box doesn't refuse; a revocation in
+    // its other version does.
     final stw = c.page.node(boxOf(stewardBoxTypeId)!)! as BoxRecord;
     c.applyExternal(c.page.replaceNode(stw.withConflicts([BoxConflict.other(node: stw.toRaw(), at: 1)])));
+    await nb.flush();
+    expect((await read()).ok, isTrue);
+    final revoked = StewardBoxData.decode(stw.data!.decode()).withRevoked([parseAiToken(code)!.id]);
+    final other = stw.withContent(data: RawJson.encode(revoked.json), dataVersion: stewardBoxVersion, snapshotText: '', newRev: 'rv');
+    c.applyExternal(c.page.replaceNode(stw.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)])));
     await nb.flush();
     expect((await read()).ok, isFalse);
   });

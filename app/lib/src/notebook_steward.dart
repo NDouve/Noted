@@ -175,6 +175,7 @@ extension NotebookSteward on Notebook {
     String binderPath, {
     bool settle = true,
   }) async {
+    if (_disposed) return null;
     final s = _stewardSection(binderPath);
     if (s == null || !s.available) return null;
     final inputs = await _stewardInputs(s);
@@ -227,6 +228,7 @@ extension NotebookSteward on Notebook {
       skipped: _stewardSkipped[binderPath],
       guardedPages: guarded,
     );
+    if (_disposed) return null;
     _stewardViews[binderPath] = view;
     _stewardBadges[binderPath] = (
       count: inbox?.data.openCountAt(DateTime.now()) ?? 0,
@@ -486,6 +488,10 @@ extension NotebookSteward on Notebook {
     if (loc == null || _binders[loc] == null || c == null || c.page.id != id) {
       return;
     }
+    // Once the binder file has steward settings the box is the migrated one
+    // (its restrictions apply at each reading) or a foreign one: nothing to do.
+    final s = _binders[loc]!;
+    if ((s.saved ?? s.binder)?.hasStewardMember ?? true) return;
     if (!c.page.nodes.any(
       (n) =>
           n is BoxRecord &&
@@ -515,15 +521,18 @@ extension NotebookSteward on Notebook {
       final b = s.saved ?? s.binder;
       if (b == null || !b.hasStewardMember || !s.available) continue;
       final path = s.path;
+      // On the save chain, so a flush waits for the reading; what it finds owed
+      // is landed outside it.
       _spawnOutside(
         () => unawaited(
-          _track('steward check of $path', () async {
+          _afterSaves(() async {
+            if (_disposed) return;
             try {
               await stewardView(path);
             } on Object catch (e) {
               debugPrint('Reading the steward of $path failed: $e');
             }
-          }()),
+          }, what: 'steward check of $path'),
         ),
       );
     }
@@ -1530,6 +1539,8 @@ extension NotebookSteward on Notebook {
             data: data,
             code: code,
             binderPath: s.path,
+            migratedPage: e.box.firstOrNull?.pageId,
+            migratedBox: e.box.firstOrNull?.box.id,
           );
         case StewardBlocked(:final reason):
           return StewardHit(

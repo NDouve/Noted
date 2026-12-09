@@ -12224,8 +12224,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // hold on any page of the job.
     // The steward page's file as the job found it (B2): a closed steward page
     // that changed since (a synced revocation, a conflict, closed writes) refuses.
-    final stewardLoc = hitPage == null ? null : _loc[hitPage];
-    final stewardPath = stewardLoc == null ? null : _storeOf(stewardLoc).pathFor(hitPage!);
+    // A steward in the binder file watches the migrated box's page the same way
+    // (rule 3: a revocation an older build writes there counts).
+    final watchPage = hit.inFile ? hit.migratedPage : hitPage;
+    final watchBox = hit.inFile ? hit.migratedBox : hit.box?.id;
+    final stewardLoc = watchPage == null ? null : _loc[watchPage];
+    final stewardPath = stewardLoc == null ? null : _storeOf(stewardLoc).pathFor(watchPage!);
     FileStamp? stewardStamp;
     AiLinkCode? authorize() {
       final r = recheck();
@@ -12235,10 +12239,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (hit.inFile) {
         final held = _stewardStillHolds(hit);
         if (held != null) return held;
-      } else if (c != null && c.page.id == hitPage) {
-        final live = _stewardLive(c.page, hit.box!.id, stewardBoxTypeId);
+      }
+      if (hit.inFile && watchPage == null) {
+        // No migrated box to watch (retired, or never one).
+      } else if (c != null && c.page.id == watchPage) {
+        final live = _stewardLive(c.page, watchBox!, stewardBoxTypeId);
         final d = live?.data;
-        if (d is! StewardBoxData || d.code(hit.code.id) == null || d.revoked.contains(hit.code.id)) return AiLinkCode.badCode;
+        if (hit.inFile) {
+          if (d is StewardBoxData && d.revoked.contains(hit.code.id)) return AiLinkCode.badCode;
+        } else if (d is! StewardBoxData || d.code(hit.code.id) == null || d.revoked.contains(hit.code.id)) {
+          return AiLinkCode.badCode;
+        }
       } else if (stewardPath == null) {
         return AiLinkCode.busy;
       } else {
@@ -12247,7 +12258,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // replace has moved the file aside, and the publish is over the bytes
         // read (checked when they were moved aside), so a missing file there
         // is this write's own.
-        final ownPublish = now == null && _stewardPublishing == hitPage;
+        final ownPublish = now == null && _stewardPublishing == watchPage;
         if (now != stewardStamp && !ownPublish) return AiLinkCode.busy;
       }
       if (op == 'create_page' && parentArg == null && !topLevelReached()) return AiLinkCode.noBox;
@@ -12284,7 +12295,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               return AiLinkResponse.error(AiLinkCode.badCode);
             }
             // The saved steward box may have changed while it was read.
-            if (stewardPath != null && _current?.page.id != hitPage && fileStamp(stewardPath) != stewardStamp) {
+            if (stewardPath != null && _current?.page.id != watchPage && fileStamp(stewardPath) != stewardStamp) {
               return AiLinkResponse.error(AiLinkCode.busy);
             }
             try {
