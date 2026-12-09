@@ -539,6 +539,16 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
               color: NotedColors.of(context).textDisabled,
             ),
           ),
+          // What the copy holds for the steward (rule 2), if anything.
+          if (_nb.stewardCopyNoteOf(b, r) case final note?)
+            Padding(
+              padding: EdgeInsets.symmetric(horizontal: NotedMetrics.of(context).space2),
+              child: Text(
+                note,
+                key: ValueKey('binder-copy-steward-${r.path}'),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
           // The actions sit below the text, so two of them fit a narrow sidebar.
           if (r.canPutBack || r.canDelete)
             Align(

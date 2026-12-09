@@ -9334,6 +9334,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       await _binderSeam('opened', path);
       _binders[path] = section;
+      _stewardCopiesListed(section); // rule 2: a counting copy is merged
       _recordBinderId(path, section.binder);
       _rebuildTree();
       _syncWatchers();
@@ -11133,7 +11134,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Lists the files beside the binder file whose names start with
   // `noted-binder`, under the folder's lock held by the caller. Never deletes.
-  Future<void> _listCopiesLocked(BinderSection s, BinderStore store) => _inFlight('listCopiesLocked', () => _listCopiesLockedInner(s, store));
+  Future<void> _listCopiesLocked(BinderSection s, BinderStore store) =>
+      _inFlight('listCopiesLocked', () => _listCopiesLockedInner(s, store)).whenComplete(() => _stewardCopiesListed(s)); // rule 2: a counting copy is merged
 
   Future<void> _listCopiesLockedInner(BinderSection s, BinderStore store) async {
     final sw = await store.sweepLeftovers(restore: false);
@@ -19207,6 +19209,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         .._holdReason = old._holdReason;
     }
     _binders[path] = fresh;
+    _stewardCopiesListed(fresh); // rule 2: a counting copy is merged
     final changed = _recordBinderId(path, fresh.binder);
     _syncReadOnly();
     _rebuildTree();
@@ -22409,6 +22412,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return;
     }
     _binders[path] = fresh;
+    _stewardCopiesListed(fresh); // rule 2: a counting copy is merged
     final changed = _recordBinderId(path, fresh.binder);
     _syncReadOnly();
     _rebuildTree();

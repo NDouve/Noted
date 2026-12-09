@@ -415,6 +415,19 @@ void main() {
       File(copyPath).writeAsStringSync(copy.write());
       expect((await tool(code, 'steward_info')).ok, isFalse);
       await nb.reopenForTest(binderPath);
+      // Listing the copies names what it holds and merges it into the file.
+      final row = nb
+          .binderCopyRows(nb.binders.firstWhere((s) => s.path == binderPath))
+          .firstWhere((r) => r.path == copyPath);
+      expect(
+        nb.stewardCopyNoteOf(
+          nb.binders.firstWhere((s) => s.path == binderPath),
+          row,
+        ),
+        contains('revokes a code'),
+      );
+      await settleNotebooks(notebooks: [nb]);
+      expect(savedBinder().steward!.data.revoked, contains(id));
       nb.questioner = (_, _) async => true;
       expect(await nb.deleteBinderCopy(binderPath, copyPath), isTrue);
       expect(savedBinder().steward!.data.revoked, contains(id));

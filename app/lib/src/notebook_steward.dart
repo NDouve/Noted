@@ -268,15 +268,45 @@ extension NotebookSteward on Notebook {
 
   // What an evaluation finds owed, each its own change, never awaited by the
   // caller; one at a time per binder.
+  // Whether the copies' notes restrict [st] further (a merge would change it).
+  bool _stewardNotesRestrict(StewardSettings st, List<StewardCopyNote> notes) {
+    for (final n in notes) {
+      if (n.stewardId != st.id) continue;
+      if (n.revoked.any((r) => !st.data.revoked.contains(r))) return true;
+      if (n.closedOff && st.data.closedWrites) return true;
+    }
+    return false;
+  }
+
+  // Copies were listed: a counting steward copy is merged into the binder file
+  // (rule 2), through a reading that lands what is owed.
+  void _stewardCopiesListed(BinderSection s) {
+    if (_disposed || !s.available) return;
+    final b = s.saved ?? s.binder;
+    if (b == null || !b.hasStewardMember) return;
+    if (!s.copies.any((c) => isStewardCopyName(c.name))) return;
+    final path = s.path;
+    _spawnOutside(
+      () => unawaited(
+        _track('steward copies of $path', () async {
+          try {
+            await stewardView(path);
+          } on Object catch (e) {
+            debugPrint('Reading the steward of $path failed: $e');
+          }
+        }()),
+      ),
+    );
+  }
+
   void _stewardSettle(String binderPath, StewardView view) {
     if (_stewardSettling.contains(binderPath) || _disposed) return;
     final e = view.effective;
+    final merge =
+        e is StewardInBinder && _stewardNotesRestrict(e.stored, e.notes);
     final owed =
-        (e is StewardInBinder &&
-            (e.retiredButPresent ||
-                e.notes.isNotEmpty ||
-                (e.mirrorPending && e.box.isNotEmpty))) ||
-        (e is StewardInBox && e.notes.isNotEmpty && view.settings != null);
+        e is StewardInBinder &&
+        (e.retiredButPresent || merge || (e.mirrorPending && e.box.isNotEmpty));
     if (!owed) return;
     _stewardSettling.add(binderPath);
     _spawnOutside(
@@ -285,20 +315,18 @@ extension NotebookSteward on Notebook {
           try {
             final s = _stewardSection(binderPath);
             if (s == null) return;
-            if (e is StewardInBinder) {
-              if (e.notes.isNotEmpty) await _stewardMergeCopies(s, e.notes);
-              if (e.retiredButPresent) {
-                await _stewardChange(s, (b) {
-                  final st = b.steward;
-                  final from = st?.migratedFrom;
-                  if (st == null || from == null || !from.retired) return b;
-                  return b.withSteward(
-                    st.withMigratedFrom(from.withRetired(false)).json,
-                  );
-                });
-              }
-              if (e.mirrorPending) await _stewardMirror(binderPath);
+            if (merge) await _stewardMergeCopies(s, e.notes);
+            if (e.retiredButPresent) {
+              await _stewardChange(s, (b) {
+                final st = b.steward;
+                final from = st?.migratedFrom;
+                if (st == null || from == null || !from.retired) return b;
+                return b.withSteward(
+                  st.withMigratedFrom(from.withRetired(false)).json,
+                );
+              });
             }
+            if (e.mirrorPending) await _stewardMirror(binderPath);
           } on Object catch (x) {
             debugPrint('Settling the steward of $binderPath failed: $x');
           } finally {
