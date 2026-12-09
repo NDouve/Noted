@@ -493,6 +493,26 @@ void main() {
       await refused(args(p2, (flow as AiLinkStewardDone).result['box']! as String, p1));
     });
 
+    test('a box a Writer code is being issued for is refused busy, before the copy and at the clear', () async {
+      final id = await makeBox(p2, ['one', 'two']);
+      final mark = nb.takeIssuingForTest(p2, id)!;
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r.ok, isFalse);
+      expect(err(r), aiBoxIssuingText);
+      expect(copies(p1), isEmpty);
+      nb.releaseIssuingForTest(mark);
+      // Marked between the copy and the clear: the copy stays, nothing is cleared.
+      Object? late;
+      nb.rolloverHookForTest = (step) async {
+        if (step == 'verified') late = nb.takeIssuingForTest(p2, id);
+      };
+      final r2 = await tool('rollover_box', args(p2, id, p1));
+      expect(r2.ok, isFalse);
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['one', 'two']);
+      expect(copies(p1), hasLength(1));
+      nb.releaseIssuingForTest(late!);
+    });
+
     test('the box being edited, or with unsaved changes on screen, is refused', () async {
       await nb.open(p2);
       final id = await makeBox(p2, ['a', 'b']);
@@ -512,6 +532,48 @@ void main() {
       fileOf(p1).writeAsStringSync(writePage(p.replaceNode(b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))));
       await refused(args(p2, id, p1), text: 'conflict', unchanged: false);
       expect(texts(saved(p2).node(id)! as BoxRecord), ['a', 'b']);
+    });
+  });
+
+  group('two rollovers on stale bytes', () {
+    // Another writer's whole rollover (copy then clear, its own id) lands on disk.
+    void otherRollover(String box) {
+      final live = saved(p2);
+      final b = live.node(box)! as BoxRecord;
+      final c = buildArchiveCopy(
+        live: b,
+        newBoxId: 'aaaaaaaaaaaaaaaa',
+        bounds: const Bounds(40, 900, 360, 200),
+        rolloverId: 'aaaaaaaaaaaaaaaa',
+        after: null,
+        from: null,
+        to: 5000,
+        reason: 'other',
+        sourcePage: p2,
+        rev: 'aaaaaaaaaaaaaaab',
+      )!;
+      fileOf(p1).writeAsStringSync(writePage(saved(p1).insertNode(c.box)));
+      final cleared = clearRolledBlocks(b, c.blocks, rolloverId: 'aaaaaaaaaaaaaaaa', after: null, at: 5000, mode: RolloverMode.steward, newRev: 'aaaaaaaaaaaaaaac');
+      fileOf(p2).writeAsStringSync(writePage(live.replaceNode(cleared.box!)));
+    }
+
+    test('A clears while B holds its copy: B\'s clear is refused, B reruns with a fresh copy, nothing is lost', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      nb.rolloverHookForTest = (step) async {
+        if (step == 'verified') otherRollover(id);
+      };
+      final b1 = await tool('rollover_box', args(p2, id, p1));
+      expect(b1.ok, isFalse, reason: b1 is AiLinkError ? b1.message : '$b1');
+      nb.rolloverHookForTest = null;
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['']);
+      expect(copies(p1), hasLength(2), reason: 'A\'s copy and B\'s unfinished copy');
+      appendOnDisk(p2, id, 'later');
+      final b2 = await tool('rollover_box', args(p2, id, p1));
+      expect(b2, isA<AiLinkStewardDone>(), reason: b2 is AiLinkError ? b2.message : '$b2');
+      expect(copies(p1), hasLength(3), reason: 'a fresh copy, B\'s stale one is not resumed');
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['']);
+      final all = {for (final c in copies(p1)) ...texts(c)};
+      expect(all, containsAll(['one', 'two', 'three', 'later']));
     });
   });
 

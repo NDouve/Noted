@@ -12388,6 +12388,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return m;
   }
 
+  /// Test seam: marks box [box] on [page] as having a Writer code issued; the
+  /// result goes back to [releaseIssuingForTest].
+  Object? takeIssuingForTest(String page, String box) => _takeIssuing(page, box);
+
+  void releaseIssuingForTest(Object mark) => _releaseIssuing(mark as _IssueMark);
+
   void _releaseIssuing(_IssueMark m) {
     final k = _issueKey(m.page, m.box);
     final l = _issuing[k];
@@ -13532,6 +13538,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return null;
     }
 
+    if (_boxIssuing(boxId)) return AiLinkResponse.error(AiLinkCode.busy, aiBoxIssuingText);
     final busy = onScreen();
     if (busy != null) return busy;
 
@@ -13710,6 +13717,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (a != null) return a;
         final c = _current;
         if (c != null && c.page.id == liveId && c.editingId == boxId) return AiLinkCode.busy;
+        if (_boxIssuing(boxId)) return AiLinkCode.busy;
         // The box as the screen holds it now: a setting the user changed since (Off,
         // a lowered level) stops the clear, though its save waits behind this job.
         final shown = c != null && c.page.id == liveId ? c.page.node(boxId) : null;

@@ -491,6 +491,46 @@ void main() {
     });
   });
 
+  group('two rollovers on stale bytes', () {
+    // Another writer's whole rollover (copy, then clear, with its own id).
+    void otherRollover() {
+      final live = read(livePage);
+      final b = live.node(_log)! as BoxRecord;
+      final c = buildArchiveCopy(
+        live: b,
+        newBoxId: 'aaaaaaaaaaaaaaaa',
+        bounds: const Bounds(40, 900, 360, 200),
+        rolloverId: 'aaaaaaaaaaaaaaaa',
+        after: null,
+        from: null,
+        to: 5000,
+        reason: 'other',
+        sourcePage: livePage,
+        rev: 'aaaaaaaaaaaaaaab',
+      )!;
+      File(pagePath(archivePage)).writeAsStringSync(writePage(read(archivePage).insertNode(c.box)));
+      final cleared = clearRolledBlocks(b, c.blocks, rolloverId: 'aaaaaaaaaaaaaaaa', after: null, at: 5000, mode: RolloverMode.steward, newRev: 'aaaaaaaaaaaaaaac');
+      File(pagePath(livePage)).writeAsStringSync(writePage(live.replaceNode(cleared.box!)));
+    }
+
+    test('A clears while B holds its copy: B\'s clear is refused, B reruns with a fresh copy, nothing is lost', () async {
+      final b1 = await roll(
+        seam: (step, w) async {
+          if (step == 'verified') otherRollover();
+        },
+      );
+      expect(b1.isError, isTrue);
+      expect(texts(liveBox()), ['']);
+      expect(copies(), hasLength(2), reason: 'A\'s copy and B\'s unfinished copy');
+      appendLive('later');
+      final b2 = await roll();
+      expect(b2.isError, isFalse, reason: b2.text);
+      expect(copies(), hasLength(3), reason: 'a fresh copy: B\'s stale one is not resumed');
+      expect(texts(liveBox()), ['']);
+      expect({for (final c in copies()) ...texts(c)}, containsAll(['one', 'two', 'three', 'later']));
+    });
+  });
+
   group('steward.text', () {
     String hashOf(List<String> t) => stewardDocumentHash({'type': 'page', 'children': [for (final b in t) _para(b)]});
 
