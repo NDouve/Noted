@@ -92,7 +92,7 @@ void main() {
     expect((bad as AiLinkError).code, AiLinkCode.badRequest);
   });
 
-  test('move_box on a layout box sets area and order, keeps the layout and mints a rev; undo restores the layout, () async {
+  test('move_box on a layout box sets area and order, keeps the layout and mints a rev; undo restores the layout', () async {
     final page = await nb.createPage(binderPath: binderPath);
     await nb.open(page);
     await nb.setManagedLayout(page, true);
