@@ -98,7 +98,15 @@ void main() {
     expect(find.textContaining('Loading took more than'), findsOneWidget);
 
     hang.complete();
-    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+    // The finished load clears the error. Poll instead of one fixed wait: a CI
+    // runner can take seconds, a local run only a few milliseconds.
+    final limit = Platform.environment['CI'] == null ? const Duration(seconds: 5) : const Duration(seconds: 30);
+    await t.runAsync(() async {
+      final end = DateTime.now().add(limit);
+      while ((nb.loadError != null || nb.currentId == null) && DateTime.now().isBefore(end)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    });
     await t.pump();
     expect(nb.loadError, isNull);
     expect(nb.currentId, isNotNull);

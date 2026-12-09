@@ -22,6 +22,12 @@
   and the zip is still built. If a process holds the exe in the build output,
   the server is compiled to app\build\noted_mcp.new.exe instead and the held
   file is left alone.
+
+  If a running noted.exe holds the release exe in the build output (the build
+  cannot replace it, and the process is never stopped), the build runs in a
+  temporary detached worktree of HEAD (uncommitted changes are not included),
+  its outputs are copied to app\build\package\Release-fresh, and the worktree
+  is removed. The zip is written to the usual path.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File app\scripts\package-windows.ps1
 #>
@@ -94,8 +100,35 @@ $release = Join-Path $app 'build\windows\x64\runner\Release'
 $stage = Join-Path $app 'build\package\Noted'
 $zip = Join-Path $app 'build\Noted-windows-x64.zip'
 
+# True while a process has the file open (a running exe): opening it for write
+# with no sharing fails then.
+function Test-FileHeld([string]$Path) {
+  try { [IO.File]::Open($Path, 'Open', 'Write', 'None').Dispose(); return $false } catch { return $true }
+}
+
 if (-not $SkipBuild) {
-  Push-Location $app
+  # A running noted.exe in the build output blocks the build (the linker cannot
+  # replace it) and the process must not be killed. Then build HEAD in a
+  # temporary detached worktree and take the outputs from there; the running
+  # exe and the build output it runs from are left alone.
+  $tree = $null
+  $buildApp = $app.Path
+  $releaseExe = Join-Path $release 'noted.exe'
+  if ((Test-Path $releaseExe) -and (Test-FileHeld $releaseExe)) {
+    $repoRoot = [IO.Path]::GetFullPath(((git -C $app rev-parse --show-toplevel) | Select-Object -First 1).Trim())
+    $appFull = [IO.Path]::GetFullPath($app.Path)
+    if (-not $appFull.StartsWith($repoRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "$appFull is not inside the repository at $repoRoot" }
+    $appRel = $appFull.Substring($repoRoot.TrimEnd('\').Length + 1)
+    $tree = Join-Path ([IO.Path]::GetTempPath()) ('noted-pkg-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    Write-Host "A process holds $releaseExe (the app is running). Building HEAD in a temporary worktree at $tree instead; the running app is not touched."
+    if (git -C $repoRoot status --porcelain --untracked-files=no) {
+      Write-Host 'Note: uncommitted changes are NOT in this package; it is built from the last commit (HEAD).'
+    }
+    git -C $repoRoot worktree add --detach $tree HEAD
+    if ($LASTEXITCODE -ne 0) { throw "git worktree add failed ($LASTEXITCODE)" }
+    $buildApp = Join-Path $tree $appRel
+  }
+  Push-Location $buildApp
   try {
     # Microsoft sign-in is built in only when NOTED_MS_CLIENT_ID is set (the
     # id is never committed); without it the build hides sign-in.
@@ -103,8 +136,22 @@ if (-not $SkipBuild) {
     if ($env:NOTED_MS_CLIENT_ID) { $defines += "--dart-define=NOTED_MS_CLIENT_ID=$env:NOTED_MS_CLIENT_ID" }
     flutter build windows --release @defines
     if ($LASTEXITCODE -ne 0) { throw "flutter build failed ($LASTEXITCODE)" }
+    if ($tree) {
+      # The outputs go to a folder nothing runs from; the usual release folder
+      # (and the zip below) stay the paths the rest of the script uses.
+      $fresh = Join-Path $app 'build\package\Release-fresh'
+      if (Test-Path $fresh) { Remove-Item $fresh -Recurse -Force }
+      New-Item -ItemType Directory -Force $fresh | Out-Null
+      Copy-Item (Join-Path $buildApp 'build\windows\x64\runner\Release\*') $fresh -Recurse
+      $release = $fresh
+    }
   } finally {
     Pop-Location
+    if ($tree) {
+      git -C $repoRoot worktree remove --force $tree
+      if ($LASTEXITCODE -ne 0 -and (Test-Path $tree)) { Write-Host "Could not remove the temporary worktree $tree; remove it with: git worktree remove --force `"$tree`"" }
+      git -C $repoRoot worktree prune
+    }
   }
 }
 if (-not (Test-Path (Join-Path $release 'noted.exe'))) {

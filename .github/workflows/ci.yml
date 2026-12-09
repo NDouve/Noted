@@ -381,6 +381,15 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # Gradle's downloaded dependencies and wrapper, so a build does not fetch
+      # them again. Keyed on the Gradle files; an older cache is a fallback.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/android/gradle.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -443,6 +452,15 @@ jobs:
       - name: Get dependencies (workspace root)
         run: flutter pub get
 
+      # Gradle's downloaded dependencies and wrapper, so a build does not fetch
+      # them again. Keyed on the Gradle files; an older cache is a fallback.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/android/gradle.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
       # The emulator needs /dev/kvm to be usable by the runner user.
       - name: Enable KVM
         run: |
