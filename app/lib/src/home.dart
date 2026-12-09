@@ -117,8 +117,8 @@ class _HomeState extends State<Home> {
   final ValueNotifier<bool> _overlayShown = ValueNotifier<bool>(false);
 
   // The width of the inline sidebar: [DesignMetrics.sidebarWidth] until the
-  // user drags its edge; always within [clampSidebarWidth]'s range. Not saved.
-  double _sidebarWidth = DesignMetrics.sidebarWidth;
+  // user drags its edge; always within [clampSidebarWidth]'s range. Saved when a drag ends.
+  late double _sidebarWidth = widget.settings?.sidebarWidth ?? DesignMetrics.sidebarWidth;
 
   // Folded rows; kept here so they outlast the narrow-layout drawer.
   final Set<String> _folded = {};
@@ -644,6 +644,7 @@ class _HomeState extends State<Home> {
           behavior: HitTestBehavior.translucent,
           onHorizontalDragUpdate: (d) =>
               setState(() => _sidebarWidth = clampSidebarWidth(_sidebarWidth + d.delta.dx)),
+          onHorizontalDragEnd: (_) => widget.settings?.sidebarWidth = _sidebarWidth,
         ),
       ),
     );

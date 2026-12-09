@@ -275,7 +275,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       }
     }
     return ColoredBox(
-      color: palette.surface,
+      color: NotedColors.of(context).bgSidebar,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

@@ -52,7 +52,7 @@ class DesignColors {
 
   static const DesignColors light = DesignColors(
     bgApp: Color(0xFFF4F5F7),
-    bgSidebar: Color(0xFFF4F5F7),
+    bgSidebar: Color(0xFFF7F8FA),
     bgCanvas: Color(0xFFFFFFFF),
     surface: Color(0xFFFFFFFF),
     surfaceHover: Color(0xFFEEF0F3),
@@ -90,7 +90,7 @@ class DesignColors {
 
   static const DesignColors dark = DesignColors(
     bgApp: Color(0xFF16181C),
-    bgSidebar: Color(0xFF1A1D21),
+    bgSidebar: Color(0xFF1B1D21),
     bgCanvas: Color(0xFF1E2126),
     surface: Color(0xFF24282E),
     surfaceHover: Color(0xFF2C3138),

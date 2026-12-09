@@ -6,6 +6,7 @@
 // depth cap, width, the row states, the collapsed ancestor mark and keyboard
 // traversal.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -13,6 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
+import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/binder_colors.dart';
 import 'package:noted/src/home.dart';
 import 'package:noted/src/notebook.dart';
@@ -20,7 +22,7 @@ import 'package:noted/src/page_tree_view.dart';
 import 'package:noted/src/sidebar_geometry.dart';
 import 'package:noted/src/sidebar_palette.dart';
 import 'package:noted/src/sidebar_tree_rows.dart';
-import 'package:noted_canvas/noted_canvas.dart' show DesignMetrics, contrastRatio;
+import 'package:noted_canvas/noted_canvas.dart' show DesignColors, DesignMetrics, contrastRatio;
 import 'package:noted_core/noted_core.dart';
 
 import 'support/notebook_folder.dart';
@@ -88,6 +90,11 @@ void main() {
       expect(clampSidebarWidth(500), 320);
     });
 
+    test('the surface S is the bg-sidebar token in both themes', () {
+      expect(SidebarPalette.light.surface, DesignColors.light.bgSidebar);
+      expect(SidebarPalette.dark.surface, DesignColors.dark.bgSidebar);
+    });
+
     test('the cap is 3, 4 and 8 at 240, 264 and 320', () {
       expect(sidebarDepthCap(240), 3);
       expect(sidebarDepthCap(264), 4);
@@ -115,7 +122,7 @@ void main() {
       await t.pumpAndSettle();
     }
 
-    Future<void> start(WidgetTester t, {Size size = const Size(1200, 800)}) async {
+    Future<void> start(WidgetTester t, {Size size = const Size(1200, 800), AppSettings? settings}) async {
       t.view.physicalSize = size;
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
@@ -145,7 +152,7 @@ void main() {
         }
         await nb.open(beta);
       });
-      await t.pumpWidget(MaterialApp(home: Home(notebook: nb)));
+      await t.pumpWidget(MaterialApp(home: Home(notebook: nb, settings: settings)));
       await settle(t);
     }
 
@@ -425,6 +432,27 @@ void main() {
       await finish(t);
     });
 
+    testWidgets('a stored width is applied, and a drag end saves the new one', (t) async {
+      final f = File('${Directory.systemTemp.createTempSync('noted_sidebar_w').path}/settings.json')
+        ..writeAsStringSync('{"theme":"light","sidebarWidth":1000}');
+      addTearDown(() => f.parent.deleteSync(recursive: true));
+      final settings = AppSettings(f);
+      await start(t, settings: settings);
+      expect(t.getSize(find.byType(PageTreeView)).width, 320);
+      final edge = find.byKey(const ValueKey('sidebar-edge'));
+      final gesture = await t.startGesture(t.getCenter(edge));
+      await gesture.moveBy(const Offset(-30, 0));
+      await gesture.moveBy(const Offset(-30, 0));
+      await t.pump();
+      expect(settings.sidebarWidth, 320, reason: 'nothing is saved while the drag goes on');
+      await gesture.up();
+      await t.pump();
+      expect(t.getSize(find.byType(PageTreeView)).width, 260);
+      expect(settings.sidebarWidth, 260);
+      expect((jsonDecode(f.readAsStringSync()) as Map)['sidebarWidth'], 260);
+      await finish(t);
+    });
+
     testWidgets('the sidebar is 264 wide and its edge resizes it within 240 to 320', (t) async {
       await start(t);
       expect(t.getSize(find.byType(PageTreeView)).width, 264);
@@ -438,6 +466,31 @@ void main() {
       expect(t.getSize(find.byType(PageTreeView)).width, 320);
       expect(pageRow(t, chain[5]).visualDepth, 5);
       await finish(t);
+    });
+  });
+
+  group('the stored width', () {
+    late Directory dir;
+    setUp(() => dir = Directory.systemTemp.createTempSync('noted_sidebar_width'));
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    File settingsWith(String body) =>
+        File('${dir.path}/settings.json')..writeAsStringSync(body);
+
+    test('is read clamped to 240..320, and 264 when absent or invalid', () {
+      expect(AppSettings(settingsWith('{"theme":"light","sidebarWidth":300}')).sidebarWidth, 300);
+      expect(AppSettings(settingsWith('{"theme":"light","sidebarWidth":100}')).sidebarWidth, 240);
+      expect(AppSettings(settingsWith('{"theme":"light","sidebarWidth":900}')).sidebarWidth, 320);
+      expect(AppSettings(settingsWith('{"theme":"light","sidebarWidth":"wide"}')).sidebarWidth, 264);
+      expect(AppSettings(settingsWith('{"theme":"light"}')).sidebarWidth, 264);
+    });
+
+    test('is saved, clamped, with the other settings kept', () {
+      final f = settingsWith('{"theme":"light","other":1}');
+      AppSettings(f).sidebarWidth = 500;
+      final json = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+      expect(json['sidebarWidth'], 320);
+      expect(json['other'], 1);
     });
   });
 }
