@@ -1,0 +1,454 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted/src/settings_panel.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
+
+// The steward in Binder settings, review round of run 2026-12-08-02 task 4:
+// Keep this one against a source that changes (Codex R-1), the controls after
+// a saved change (R-2), disallowed types never decoded (R-3), a binder file
+// replaced during a write (R-4), the Delete… confirmation, the retire after
+// Undo, a stale binder in memory, the bounded settle, and the missing cases.
+
+void main() {
+  late Directory root;
+  late Directory data;
+  late Notebook nb;
+  late AiAccessService service;
+  late String binderPath;
+  late String home;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('noted_steward_review');
+    data = await Directory('${root.path}/data').create();
+    service = AiAccessService(dataFolder: data);
+    nb = Notebook(
+      PageStore(await Directory('${data.path}/pages').create()),
+      buildModules(aiAccess: service),
+      saveDelay: Duration.zero,
+      bindersFile: File('${data.path}/binders.json'),
+      aiAccess: service,
+    );
+    nb.aiApprover = (r) async => true;
+    await nb.load();
+    final folder = await Directory('${root.path}/Work').create();
+    binderPath = (await nb.addBinder(folder.path)).path;
+    await nb.setBinderAiAccess(binderPath, AiAccess.open);
+    home = await nb.createPage(binderPath: binderPath);
+    await nb.open(home);
+  });
+  tearDown(() async {
+    NotebookSteward.mirrorRefusedForTest = null;
+    nb.syncHook = null;
+    await nb.flush();
+    nb.dispose();
+    service.dispose();
+    await deleteTestFolder(root);
+  });
+
+  File binderFile() => File('$binderPath${Platform.pathSeparator}$binderFileName');
+  Binder savedBinder() => Binder.parse(binderFile().readAsStringSync());
+  File pageFile(String id) => File('$binderPath/$id.canvas');
+  NotedPage disk(String id) => readPage(pageFile(id).readAsStringSync());
+
+  String? boxOf(String typeId) {
+    for (final n in nb.current!.page.nodes) {
+      if (n is BoxRecord && n.typeId == typeId) return n.id;
+    }
+    return null;
+  }
+
+  Future<AiLinkResponse> tool(String code, String op, [Map<String, Object?> args = const {}]) =>
+      nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: op, args: args));
+
+  // A steward box as an older build left it, with one live code; its token.
+  Future<(String box, String token)> olderBox() async {
+    await nb.insertSteward();
+    final box = boxOf(stewardBoxTypeId)!;
+    final codec = nb.modules.codecs.codecFor(stewardBoxTypeId)!;
+    final t = newAiToken();
+    final d = StewardBoxData.empty()
+        .withCode(
+          StewardCode.entry(
+            id: t.id,
+            label: 'Old',
+            hash: t.hash,
+            created: DateTime.utc(2026, 12, 8),
+            binder: savedBinder().id,
+            box: box,
+          ),
+        )
+        .withClosedWrites(true);
+    nb.current!.replaceBoxData({box: codec.decode(d.json, stewardBoxVersion)});
+    await nb.flush();
+    return (box, t.token);
+  }
+
+  StewardBoxData boxData(String pageId, String boxId) =>
+      StewardBoxData.decode((disk(pageId).node(boxId)! as BoxRecord).data!.decode());
+
+  BoxRecord rawBox(String typeId, int version, Map<String, Object?> data, {String? id}) => BoxRecord.create(
+    id: id ?? newId(),
+    typeId: typeId,
+    dataVersion: version,
+    bounds: const Bounds(0, 400, 200, 80),
+    data: RawJson.encode(data),
+    snapshotText: '',
+    rev: 'r',
+  );
+
+  StewardInboxData oneEntry(String text) => StewardInboxData.empty().withEntry(
+    StewardEntry.bySteward(
+      id: newId(),
+      code: 'c',
+      label: 'L',
+      text: text,
+      type: 'finding',
+      commitment: 'note',
+      reason: '',
+      source: '',
+      created: DateTime.utc(2026, 12, 8),
+    ),
+  );
+
+  void writeInto(String pageId, List<BoxRecord> boxes, {PageMeta Function(PageMeta m)? meta}) {
+    var p = disk(pageId);
+    for (final b in boxes) {
+      p = p.insertNode(b);
+    }
+    if (meta != null) p = p.withMeta(meta(p.meta));
+    pageFile(pageId).writeAsStringSync(writePage(p));
+  }
+
+  group('Codex R-1: Keep this one', () {
+    test('the other inbox changing during the kept box\'s write keeps both, and the new entry', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'add_inbox_entry', {'text': 'First', 'type': 'finding'})).ok, isTrue);
+      final kept = boxOf(stewardInboxTypeId)!;
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      final other = rawBox(stewardInboxTypeId, stewardInboxVersion, oneEntry('Other').json);
+      writeInto(away, [other]);
+      // While the kept box's page is written, sync adds an entry to the other.
+      final late = oneEntry('Synced meanwhile').entries.single.json;
+      var once = false;
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.endsWith('$home.canvas') || once) return;
+        once = true;
+        final p = disk(away);
+        final b = p.node(other.id)! as BoxRecord;
+        final d = StewardInboxData.decode(b.data!.decode()).withEntry(late);
+        pageFile(away).writeAsStringSync(
+          writePage(p.replaceNode(b.withContent(data: RawJson.encode(d.json), dataVersion: stewardInboxVersion, snapshotText: '', newRev: 'r2'))),
+        );
+      };
+      await expectLater(nb.keepStewardInbox(binderPath, home, kept), throwsA(isA<NotebookException>()));
+      final left = disk(away).node(other.id);
+      expect(left, isA<BoxRecord>(), reason: 'the changed inbox is never deleted');
+      expect(StewardInboxData.decode((left! as BoxRecord).data!.decode()).findEntry('${late['id']}'), isNotNull);
+    });
+  });
+
+  group('Codex R-3: disallowed types are never decoded', () {
+    test('an inbox whose type is off on its page shows no entries; Keep this one won\'t read it', () async {
+      await nb.connectBinderSteward(binderPath, 'Mine');
+      final kept = boxOf(stewardInboxTypeId)!;
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      final other = rawBox(stewardInboxTypeId, stewardInboxVersion, oneEntry('Hidden').json);
+      writeInto(away, [other], meta: (m) => m.withBoxType(stewardInboxTypeId, false));
+      await nb.reopenForTest(binderPath);
+      await expectLater(nb.keepStewardInbox(binderPath, home, kept), throwsA(isA<NotebookException>()));
+      expect(disk(away).node(other.id), isA<BoxRecord>());
+      // The kept one switched off too: Binder settings shows no entries.
+      await nb.setBoxType(home, stewardInboxTypeId, false);
+      await nb.flush();
+      final view = (await nb.stewardView(binderPath, settle: false))!;
+      expect(view.inbox, isNull);
+    });
+
+    test('File\'s marker search skips note boxes where notes are off', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'add_inbox_entry', {'text': 'Entry', 'type': 'finding'})).ok, isTrue);
+      final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single;
+      final target = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(target);
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      // A marked block in a note box on a page where notes are off: not read.
+      final marked = rawBox('noted.note', 1, {
+        'document': {'type': 'page', 'children': stewardEntryBlocks(entry)},
+      });
+      writeInto(away, [marked], meta: (m) => m.withBoxType('noted.note', false));
+      await nb.reopenForTest(binderPath);
+      await nb.fileStewardEntry(binderPath, entry.id, page: home, box: target.id);
+      final doc = ((nb.current!.page.node(target.id)! as BoxRecord).data!.decode()! as Map)['document']! as Map;
+      expect('$doc', contains(entry.id), reason: 'appended: the disallowed box was never decoded');
+    });
+  });
+
+  group('Codex R-4: the binder file during a write', () {
+    for (final migrated in [false, true]) {
+      test('a revocation synced into the binder file during a write refuses it (${migrated ? 'migrated box' : 'new steward'})', () async {
+        final String code;
+        if (migrated) {
+          final (box, _) = await olderBox();
+          code = await nb.connectSteward(box, 'New');
+        } else {
+          code = await nb.connectBinderSteward(binderPath, 'Mine');
+        }
+        expect((await tool(code, 'steward_info')).ok, isTrue);
+        final target = await nb.createPage(binderPath: binderPath);
+        await nb.createPage(binderPath: binderPath); // the target is closed
+        await nb.flush();
+        final before = pageFile(target).readAsStringSync();
+        final id = parseAiToken(code)!.id;
+        nb.syncHook = (point, path) async {
+          if (point != 'closed-update-read' || !path.endsWith('$target.canvas')) return;
+          final b = savedBinder();
+          binderFile().writeAsStringSync(b.withSteward(b.steward!.withRevoked([id]).json).write());
+        };
+        final r = await tool(code, 'rename_page', {'page_id': target, 'title': 'X'});
+        expect(r.ok, isFalse);
+        expect(pageFile(target).readAsStringSync(), before);
+      });
+    }
+  });
+
+  group('reviewer', () {
+    test('1: Delete… on a box request asks first, naming the box; No keeps the box and the entry', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(note);
+      await nb.flush();
+      final r = await tool(code, 'request_delete', {'page_id': home, 'box_id': note.id, 'reason': 'old'});
+      expect(r.ok, isTrue, reason: '$r');
+      final entry = (await nb.stewardView(binderPath, settle: false))!.inbox!.data.entries.single.id;
+      final asked = <String>[];
+      await nb.deleteRequestedFromSettings(binderPath, entry, confirmBox: (what) async {
+        asked.add(what);
+        return false;
+      });
+      expect(asked.single, startsWith('a box on'));
+      expect(nb.current!.page.node(note.id), isNotNull);
+      expect((await nb.stewardView(binderPath, settle: false))!.inbox!.data.findEntry(entry)!.status, 'open');
+      await nb.deleteRequestedFromSettings(binderPath, entry, confirmBox: (_) async => true);
+      expect(nb.current!.page.node(note.id), isNull);
+    });
+
+    test('2: delete, Undo, delete again still merges what only the box holds', () async {
+      final (box, _) = await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      final c = nb.current!;
+      c.delete(box);
+      await nb.flush();
+      expect(savedBinder().steward!.migratedFrom!.retired, isTrue);
+      c.undo();
+      await nb.flush();
+      // An older build revokes a code in the box meanwhile.
+      final k = newAiToken().id;
+      final codec = nb.modules.codecs.codecFor(stewardBoxTypeId)!;
+      final d = boxData(home, box).withRevoked([k]);
+      c.replaceBoxData({box: codec.decode(d.json, stewardBoxVersion)});
+      await nb.flush();
+      c.delete(box);
+      await nb.flush();
+      expect(savedBinder().steward!.data.revoked, contains(k));
+    });
+
+    test('3: a binder file migrated on disk while memory has no settings: the box\'s old code grants nothing', () async {
+      final (box, token) = await olderBox();
+      // Another device migrated it; this app hasn't read the binder file yet.
+      final versions = stewardBoxVersionsOf(nb.current!.page.node(box)! as BoxRecord).versions;
+      final b = savedBinder();
+      binderFile().writeAsStringSync(b.withSteward(stewardMigration(existing: null, boxId: box, versions: versions)!).write());
+      final r = await tool(token, 'steward_info');
+      expect(r.ok, isFalse, reason: 'codes in a migrated box are not used (rule 3)');
+    });
+
+    test('4: a mirror that can\'t land runs a bounded number of times, and step (c) waits for (b)', () async {
+      final (box, _) = await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      await nb.setBinderStewardClosedWrites(binderPath, true);
+      // A counting copy is listed, and a revocation waits to be mirrored.
+      final b = savedBinder();
+      final k = newAiToken().id;
+      File('$binderPath${Platform.pathSeparator}noted-binder (conflict).json').writeAsStringSync(b.write());
+      binderFile().writeAsStringSync(b.withSteward(b.steward!.withRevoked([k]).withClosedWrites(false).json).write());
+      NotebookSteward.mirrorRefusedForTest = () => true;
+      NotebookSteward.settleRunsForTest = 0;
+      await nb.reopenForTest(binderPath);
+      await nb.stewardView(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      expect(NotebookSteward.settleRunsForTest, lessThanOrEqualTo(3));
+      expect(savedBinder().steward!.migratedFrom!.closedWrites, isTrue, reason: '(c) waits for (b)');
+      expect(boxData(home, box).revoked, isNot(contains(k)));
+      // The steward's own changes re-list the same copies: no settle again.
+      NotebookSteward.settleRunsForTest = 0;
+      for (final on in [true, false, true]) {
+        await nb.setBinderStewardClosedWrites(binderPath, on);
+      }
+      await settleNotebooks(notebooks: [nb]);
+      expect(NotebookSteward.settleRunsForTest, 0);
+    });
+  });
+
+  group('the rest', () {
+    test('10: a crash after (b) leaves (c) owed: it lands at the next reading', () async {
+      final (box, _) = await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      // (a) and (b) landed: closed writes off in the file and in the box.
+      final b = savedBinder();
+      binderFile().writeAsStringSync(b.withSteward(b.steward!.withClosedWrites(false).json).write());
+      final codec = nb.modules.codecs.codecFor(stewardBoxTypeId)!;
+      nb.current!.replaceBoxData({box: codec.decode(boxData(home, box).withClosedWrites(false).json, stewardBoxVersion)});
+      await nb.flush();
+      await nb.reopenForTest(binderPath);
+      expect(savedBinder().steward!.migratedFrom!.closedWrites, isTrue);
+      await nb.stewardView(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      expect(savedBinder().steward!.migratedFrom!.closedWrites, isFalse);
+    });
+
+    test('14: a subtree delete retires the box on a child page', () async {
+      final parent = await nb.createPage(binderPath: binderPath);
+      final child = await nb.createPage(binderPath: binderPath, parentId: parent);
+      await nb.open(child);
+      final (box, _) = await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      expect(box, isNotEmpty);
+      await nb.open(home);
+      await nb.delete(parent);
+      expect(savedBinder().steward!.migratedFrom!.retired, isTrue);
+    });
+
+    test('14: a move into another binder retires the box first', () async {
+      await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      final page = nb.currentId!;
+      final other = await Directory('${root.path}/Other').create();
+      final to = (await nb.addBinder(other.path)).path;
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.moveToLocation(page, binderPath: to);
+      expect(savedBinder().steward!.migratedFrom!.retired, isTrue);
+    });
+
+    test('14: the File picker leaves out encrypted and conflicted note boxes', () async {
+      await nb.connectBinderSteward(binderPath, 'Mine');
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      await nb.flush();
+      final doc = {
+        'document': {'type': 'page', 'children': <Object?>[]},
+      };
+      final plain = rawBox('noted.note', 1, doc);
+      final conflicted = rawBox('noted.note', 1, doc);
+      final enc = rawBox('noted.note', 1, doc, id: newId());
+      writeInto(away, [plain, conflicted.withConflicts([BoxConflict.other(node: conflicted.toRaw(), at: 1)]), enc]);
+      // Marked encrypted in its record.
+      final text = pageFile(away).readAsStringSync();
+      final at = text.indexOf('"id":"${enc.id}"');
+      final rev = text.indexOf('"rev":"r"', at);
+      pageFile(away).writeAsStringSync('${text.substring(0, rev)}"encrypted":true,${text.substring(rev)}');
+      await nb.reopenForTest(binderPath);
+      final targets = (await nb.stewardFileTargets(binderPath)).map((t) => t.box).toSet();
+      expect(targets, contains(plain.id));
+      expect(targets, isNot(contains(conflicted.id)));
+      expect(targets, isNot(contains(enc.id)));
+    });
+
+    test('14: the mirror never writes a steward box whose type is off', () async {
+      final (box, _) = await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      await nb.setBoxType(home, stewardBoxTypeId, false);
+      await nb.flush();
+      final before = (disk(home).node(box)! as BoxRecord).toRaw().text;
+      final b = savedBinder();
+      binderFile().writeAsStringSync(b.withSteward(b.steward!.withRevoked([newAiToken().id]).json).write());
+      await nb.reopenForTest(binderPath);
+      await nb.stewardView(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      expect((disk(home).node(box)! as BoxRecord).toRaw().text, before);
+    });
+  });
+
+  group('Codex R-2: Binder settings after a saved change', () {
+    Future<T> io<T>(WidgetTester t, Future<T> Function() f) async => (await t.runAsync(f)) as T;
+
+    Future<void> tap(WidgetTester t, Key key) async {
+      await t.runAsync(() async {
+        await t.tap(find.byKey(key));
+        await realIoPause(80);
+        await settleNotebooks(notebooks: [nb]);
+      });
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 50));
+    }
+
+    testWidgets('default level, curation, rules and closed writes show what was saved', (t) async {
+      t.view.physicalSize = const Size(1000, 4000);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await io(t, () => nb.connectBinderSteward(binderPath, 'Mine'));
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: SettingsPanel.binder(notebook: nb, binderPath: binderPath))));
+      await t.pump();
+      bool chip(String k) => t.widget<ChoiceChip>(find.byKey(ValueKey(k))).selected;
+      expect(t.widget<TextButton>(find.byKey(const ValueKey('steward-apply-level'))).onPressed, isNull);
+      await tap(t, const ValueKey('steward-level-write'));
+      expect(chip('steward-level-write'), isTrue);
+      expect(t.widget<TextButton>(find.byKey(const ValueKey('steward-apply-level'))).onPressed, isNotNull);
+      await tap(t, const ValueKey('steward-layout-managed'));
+      expect(chip('steward-layout-managed'), isTrue);
+      final closed = t.widget<SwitchListTile>(find.byKey(const ValueKey('steward-closed-writes'))).value;
+      await tap(t, const ValueKey('steward-closed-writes'));
+      expect(t.widget<SwitchListTile>(find.byKey(const ValueKey('steward-closed-writes'))).value, !closed);
+      await t.enterText(find.byKey(const ValueKey('steward-rules')), 'File decisions under Plans.');
+      await t.pump();
+      await tap(t, const ValueKey('steward-rules-save'));
+      expect(t.widget<TextButton>(find.byKey(const ValueKey('steward-rules-save'))).onPressed, isNull, reason: 'saved: nothing to save');
+      expect(savedBinder().steward!.defaultLevel, StewardLevel.write);
+    });
+
+    testWidgets('Delete… shows the box it names; Cancel keeps it', (t) async {
+      t.view.physicalSize = const Size(1000, 4000);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final code = await io(t, () => nb.connectBinderSteward(binderPath, 'Mine'));
+      final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(note);
+      await io(t, () => nb.flush());
+      await io(t, () => tool(code, 'request_delete', {'page_id': home, 'box_id': note.id, 'reason': 'old'}));
+      final view = (await io(t, () => nb.stewardView(binderPath, settle: false)))!;
+      final entry = view.inbox!.data.entries.single.id;
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: SettingsPanel.binder(notebook: nb, binderPath: binderPath))));
+      await t.pump();
+      await t.runAsync(() async {
+        await t.tap(find.byKey(ValueKey('steward-entry-$entry-delete')));
+        await realIoPause(80);
+      });
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('The steward asks to delete'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('steward-delete-cancel')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 300));
+      await t.runAsync(() => realIoPause(50));
+      expect(nb.current!.page.node(note.id), isNotNull);
+      await io(t, () => settleNotebooks(notebooks: [nb]));
+    });
+  });
+}

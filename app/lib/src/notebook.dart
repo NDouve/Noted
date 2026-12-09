@@ -11134,8 +11134,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Lists the files beside the binder file whose names start with
   // `noted-binder`, under the folder's lock held by the caller. Never deletes.
-  Future<void> _listCopiesLocked(BinderSection s, BinderStore store) =>
-      _inFlight('listCopiesLocked', () => _listCopiesLockedInner(s, store)).whenComplete(() => _stewardCopiesListed(s)); // rule 2: a counting copy is merged
+  Future<void> _listCopiesLocked(BinderSection s, BinderStore store) {
+    // Rule 2: a counting copy is merged, only when the copies changed (a
+    // re-list after the steward's own change runs nothing again).
+    final before = _stewardCopiesSig(s.copies);
+    return _inFlight('listCopiesLocked', () => _listCopiesLockedInner(s, store)).whenComplete(() {
+      if (_stewardCopiesSig(s.copies) != before) _stewardCopiesListed(s);
+    });
+  }
 
   Future<void> _listCopiesLockedInner(BinderSection s, BinderStore store) async {
     final sw = await store.sweepLeftovers(restore: false);
@@ -12006,12 +12012,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (code == null || !code.boundTo(box: n.id, binder: binder.id)) continue;
         // Rule 2: the binder-file copies' restrictions for this box; a copy
         // that can't be read blocks.
+        // The saved files decide, not the section in memory: settings saved in
+        // the binder file make this box foreign (rule 5), so it grants nothing.
         String? blocked;
         final inputs = await _stewardInputs(section);
-        if (inputs != null) {
-          final effective = effectiveSteward(binder: inputs.binder, copies: inputs.copies, files: inputs.files);
-          if (effective is StewardInBox) data = effective.apply(n.id, data);
-          if (effective is StewardBlocked) blocked = effective.reason;
+        if (inputs == null) {
+          blocked = binderUnreadableNowMessage;
+        } else {
+          switch (effectiveSteward(binder: inputs.binder, copies: inputs.copies, files: inputs.files)) {
+            case StewardInBox(:final apply):
+              data = apply(n.id, data);
+            case StewardBlocked(:final reason):
+              blocked = reason;
+            case StewardInBinder():
+              return null;
+            case StewardSwitchedOff():
+              break; // the type is off at the binder: its validity refuses
+          }
         }
         return StewardHit(
           binderId: binder.id,
@@ -12233,6 +12250,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final stewardLoc = watchPage == null ? null : _loc[watchPage];
     final stewardPath = stewardLoc == null ? null : _storeOf(stewardLoc).pathFor(watchPage!);
     FileStamp? stewardStamp;
+    final binderFilePath = hit.inFile && hit.binderPath != null ? '${hit.binderPath}${Platform.pathSeparator}$binderFileName' : null;
+    FileStamp? binderStamp;
     AiLinkCode? authorize() {
       final r = recheck();
       if (r != null) return r;
@@ -12240,6 +12259,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final c = _current;
       if (hit.inFile) {
         final held = _stewardStillHolds(hit);
+        // The binder file as the job found it: one replaced since (a synced
+        // revocation) refuses (Codex R-4).
+        if (binderFilePath != null && fileStamp(binderFilePath) != binderStamp) return AiLinkCode.busy;
         if (held != null) return held;
       }
       if (hit.inFile && watchPage == null) {
@@ -12292,6 +12314,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               if (_isBusy(id) || _deleteHolds(id)) return AiLinkResponse.error(AiLinkCode.noBox, _stewardBusyText);
             }
             if (stewardPath != null) stewardStamp = fileStamp(stewardPath);
+            if (binderFilePath != null) binderStamp = fileStamp(binderFilePath);
             final again = await aiFindStewardCode(hit.code.id);
             if (again == null || again.blocked != null || again.data.revoked.contains(hit.code.id) || (again.box?.isConflicted ?? false)) {
               return AiLinkResponse.error(AiLinkCode.badCode);
