@@ -634,7 +634,8 @@ void main() {
       final sibling = (await nb.addBinder((await Directory('${binderPath}2').create()).path)).path;
       await nb.open(await nb.createPage(binderPath: sibling));
       await settleNotebooks(notebooks: [nb]);
-      NotebookSteward.refreshedForTest.clear();
+      NotebookSteward.refreshedForTest = [];
+      addTearDown(() => NotebookSteward.refreshedForTest = null);
       nb.current!.insertBox(createBox(nb.modules.codecs.codecFor(stewardInboxTypeId)!, const Bounds(0, 0, 200, 80)));
       await nb.flush();
       await realIoPause(200);

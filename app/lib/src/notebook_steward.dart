@@ -322,12 +322,12 @@ extension NotebookSteward on Notebook {
     });
   }
 
-  /// Test seam: the binder paths a saved change or deferral asked to read again.
-  static final List<String> refreshedForTest = [];
+  /// Test seam: when a test sets it, the binder paths a saved change or deferral asked to read again.
+  static List<String>? refreshedForTest;
 
   // Binder [path]'s steward read again shortly, once for a burst of changes.
   void _stewardRefreshSoon(String path, [String? slot]) {
-    refreshedForTest.add(path);
+    refreshedForTest?.add(path);
     final k = slot ?? path;
     _stewardRefreshTimers.remove(k)?.cancel();
     _stewardRefreshTimers[k] = Timer(const Duration(milliseconds: 100), () {
