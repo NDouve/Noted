@@ -287,6 +287,24 @@ bool onlyReflowMoved(CanvasNode a, CanvasNode b) {
 ///
 /// An unpinned layout result takes `y` three-way: the reflow recomputes it.
 BoxRecord mergeBoxGeometry(BoxRecord? b, BoxRecord m, BoxRecord t, BoxRecord r) {
+  // The `estimated` marker is the measurement's, not a layout choice: a side
+  // that only removed it has not changed the layout. Merge without it, then the
+  // marker stays only if the base had it and neither side removed it.
+  if (b != null && b.layout?.estimated == true) {
+    BoxRecord bare(BoxRecord x) {
+      final l = x.layout;
+      return l == null ? x : x.withRawLayout(l.withEstimated(false).toRaw());
+    }
+
+    final merged = _mergeGeometry(bare(b), bare(m), bare(t), r);
+    final l = merged.layout;
+    final both = (m.layout?.estimated ?? false) && (t.layout?.estimated ?? false);
+    return l == null || !both ? merged : merged.withRawLayout(l.withEstimated(true).toRaw());
+  }
+  return _mergeGeometry(b, m, t, r);
+}
+
+BoxRecord _mergeGeometry(BoxRecord? b, BoxRecord m, BoxRecord t, BoxRecord r) {
   final ml = m.rawLayout, tl = t.rawLayout, bl = b?.rawLayout;
   final bb = b?.bounds;
   if (ml == null && tl == null && bl == null) {

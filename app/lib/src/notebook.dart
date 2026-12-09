@@ -12476,9 +12476,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [record], a steward's new box, as the managed layout places it when [p] is a
   // managed page: in the area the call names (main by default) with its place in
   // the flow from the `y` hint, `x` and the width ignored. A note's height is an
-  // estimate; the page's reflow follows (the open page at once, a page that
+  // estimate ([estimated]: the write is to a page that isn't open, where nobody
+  // can measure it); the page's reflow follows (the open page at once, a page that
   // isn't open when it is opened). A freeform page: [record] as it is.
-  BoxRecord _stewardPlaced(NotedPage p, Map<String, Object?> args, BoxRecord record, {String? noteMarkdown}) {
+  BoxRecord _stewardPlaced(
+    NotedPage p,
+    Map<String, Object?> args,
+    BoxRecord record, {
+    String? noteMarkdown,
+    bool estimated = false,
+  }) {
     if (!p.meta.isManaged) return record;
     final area = LayoutArea.parse(args['area'] is String ? args['area']! as String : null) ?? LayoutArea.main;
     final y = args['y'];
@@ -12488,8 +12495,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       area: area,
       height: noteMarkdown == null ? record.bounds.height : estimateNoteHeight(noteMarkdown, area.width),
       hintY: hint,
-      // Only where nobody can measure it: a page that is not open.
-      estimated: noteMarkdown != null && _current?.page.id != p.id,
+      estimated: estimated,
     );
     return record.withRawLayout(placed.layout.toRaw()).withBounds(placed.bounds);
   }
@@ -13243,7 +13249,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         Object? refused;
         if (op == 'create_box') {
           final id = newId();
-          BoxRecord record(NotedPage p) {
+          BoxRecord record(NotedPage p, {required bool closed}) {
             var bottom = 0.0;
             var left = double.infinity;
             final boxes = p.nodes.whereType<BoxRecord>().toList();
@@ -13267,6 +13273,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                 at: now,
               ),
               noteMarkdown: str('content') ?? '',
+              estimated: closed,
             );
           }
 
@@ -13279,10 +13286,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             authorize,
             open: (c) {
               if (!allowed(c.page)) return AiLinkCode.notWritable;
-              c.insertBox(record(c.page));
+              c.insertBox(record(c.page, closed: false));
               return c.page.node(id) == null ? AiLinkCode.notWritable : null;
             },
-            closed: (p) => allowed(p) ? p.insertNode(record(p)) : refused = AiLinkCode.notWritable,
+            closed: (p) => allowed(p) ? p.insertNode(record(p, closed: true)) : refused = AiLinkCode.notWritable,
           );
           if (refused is AiLinkCode) return AiLinkResponse.error(refused! as AiLinkCode);
           return r ?? AiLinkStewardDone({'page': pageId, 'box': id});

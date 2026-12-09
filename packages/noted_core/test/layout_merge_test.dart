@@ -164,6 +164,21 @@ void main() {
       }
     });
 
+    test('a marker removal on one side against an area change on the other keeps the area change and no marker', () {
+      final marked = z.withRawLayout(BoxLayout(area: LayoutArea.main, order: z.layout!.order).withEstimated(true).toRaw());
+      final measured = marked.withLayoutChange(marked.layout!.withEstimated(false).toRaw(), newRev: 'measured');
+      final moved = marked
+          .withLayoutChange(marked.layout!.withArea(LayoutArea.side).toRaw(), newRev: 'moved')
+          .withBounds(const Bounds(784, 0, 368, 80));
+      for (final (m, t) in [(measured, moved), (moved, measured)]) {
+        final r = _merge(managedPage([a, marked]), managedPage([a, m]), managedPage([a, t]));
+        final out = _box(r.page, 'z');
+        expect(out.layout!.area, LayoutArea.side, reason: 'the area change wins');
+        expect(out.layout!.estimated, isFalse, reason: 'the marker stays removed');
+        expect(out.bounds.x, 784);
+      }
+    });
+
     test('a measurement that removed the marker (fresh rev) beats an untouched side', () {
       final marked = z.withRawLayout(BoxLayout(area: LayoutArea.main, order: z.layout!.order).withEstimated(true).toRaw());
       final measured = marked.withLayoutChange(marked.layout!.withEstimated(false).toRaw(), newRev: 'measured');
