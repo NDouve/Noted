@@ -165,6 +165,8 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/notebook.dart::Notebook.pagesThatLostAiAccess::open': (count: 1, reason: _notFile),
   'app/lib/src/notebook.dart::HeldAiWrite.tooltip::copy': (count: 1, reason: _notFile),
   'packages/noted_mcp/lib/src/tools.dart::NotedTools._canRead::open': (count: 1, reason: _notFile),
+  'app/lib/src/notebook_link_host.dart::NotebookLinkHost._show::open': (count: 1, reason: _notFile),
+  'packages/noted_canvas/lib/src/noted_link_host.dart::openNotedLink::open': (count: 1, reason: _notFile),
 
 };
 
