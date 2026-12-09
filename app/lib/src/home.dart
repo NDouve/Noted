@@ -765,7 +765,7 @@ class _HomeState extends State<Home> {
   /// conflict (0020); null when the module is off, which disables those buttons.
   ConflictUnlock? get _unlockToKeep {
     for (final m in notebook.modules.enabled) {
-      if (m is EncryptedModule) return m.unlockToKeep;
+      if (m is EncryptedModule) return ConflictUnlock(blocker: m.keepBlocker, unlock: m.unlockToKeep);
     }
     return null;
   }

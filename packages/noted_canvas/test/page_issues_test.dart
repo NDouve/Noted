@@ -417,23 +417,29 @@ void main() {
     group('an encrypted box asks to unlock before a version is kept (0020)', () {
       setUp(() => modules.register(const _Module('test.encrypted')));
 
-      for (final button in ['conflict-keep-mine', 'conflict-keep-theirs']) {
-        testWidgets('$button: unlock asked; cancelled changes nothing; success settles', (t) async {
+      ConflictUnlock gate(
+        Future<bool> Function(BoxRecord mine, BoxRecord? theirs, {required bool keepTheirs}) unlock, {
+        String? blocker,
+      }) => ConflictUnlock(blocker: (_) => blocker, unlock: unlock);
+
+      for (final entry in {'conflict-keep-mine': false, 'conflict-keep-theirs': true}.entries) {
+        final button = entry.key;
+        testWidgets('$button: unlock asked for that side; cancelled changes nothing; success settles', (t) async {
           final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
           final asked = <String>[];
           var answer = false;
           await pump(
             t,
             c,
-            unlock: (mine, theirs) async {
-              asked.add('${mine.id}/${theirs?.id}');
+            unlock: gate((mine, theirs, {required keepTheirs}) async {
+              asked.add('${mine.id}/${theirs?.id}/$keepTheirs');
               return answer;
-            },
+            }),
           );
           final before = c.page;
           saved.clear();
           await choose(t, button);
-          expect(asked, ['a/a']);
+          expect(asked, ['a/a/${entry.value}']);
           expect(dialog, findsOneWidget);
           expect(c.hasConflicts, isTrue);
           expect(identical(c.page, before), isTrue);
@@ -452,10 +458,10 @@ void main() {
         await pump(
           t,
           c,
-          unlock: (mine, theirs) async {
+          unlock: gate((mine, theirs, {required keepTheirs}) async {
             asks++;
             throw StateError('key destroyed');
-          },
+          }),
         );
         await choose(t, 'conflict-keep-mine');
         expect(c.hasConflicts, isTrue);
@@ -465,16 +471,90 @@ void main() {
         expect(c.page.nodes, hasLength(2));
       });
 
+      testWidgets('while the question is open Previous, Next, Place both and Keep are off', (t) async {
+        final c = controllerOf([
+          _conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted'),
+          _conflicted('b', 'Encrypted box', 'Encrypted box', type: 'test.encrypted', y: 400),
+        ]);
+        final pending = Completer<bool>();
+        await pump(t, c, unlock: gate((mine, theirs, {required keepTheirs}) => pending.future));
+        await t.tap(key('conflict-keep-mine'));
+        await t.pump();
+        expect(t.widget<TextButton>(key('issues-next')).onPressed, isNull);
+        expect(t.widget<ButtonStyleButton>(key('conflict-place-both')).onPressed, isNull);
+        expect(t.widget<ButtonStyleButton>(key('conflict-keep-mine')).onPressed, isNull);
+        expect(t.widget<ButtonStyleButton>(key('conflict-keep-theirs')).onPressed, isNull);
+        pending.complete(false);
+        await t.pumpAndSettle();
+        expect(t.widget<TextButton>(key('issues-next')).onPressed, isNotNull);
+      });
+
+      testWidgets('the box changing during the question settles nothing', (t) async {
+        final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+        final pending = Completer<bool>();
+        await pump(t, c, unlock: gate((mine, theirs, {required keepTheirs}) => pending.future));
+        await t.tap(key('conflict-keep-mine'));
+        await t.pump();
+        c.requestBounds('a', const Bounds(110, 110, 200, 60));
+        pending.complete(true);
+        await t.pumpAndSettle();
+        expect(c.hasConflicts, isTrue);
+      });
+
+      testWidgets('a gate that can\'t apply disables both Keep buttons and says why', (t) async {
+        final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+        await pump(
+          t,
+          c,
+          unlock: gate((mine, theirs, {required keepTheirs}) async => true, blocker: 'This device can’t open it.'),
+        );
+        expect(t.widget<ButtonStyleButton>(key('conflict-keep-mine')).onPressed, isNull);
+        expect(t.widget<ButtonStyleButton>(key('conflict-keep-theirs')).onPressed, isNull);
+        expect(t.widget<Text>(key('conflict-keep-blocked')).data, 'This device can’t open it.');
+        expect(t.widget<ButtonStyleButton>(key('conflict-place-both')).onPressed, isNotNull);
+      });
+
+      testWidgets('no gate at all: both Keep buttons are off, with a reason; Place both stays', (t) async {
+        final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+        await pump(t, c);
+        expect(t.widget<ButtonStyleButton>(key('conflict-keep-mine')).onPressed, isNull);
+        expect(t.widget<ButtonStyleButton>(key('conflict-keep-theirs')).onPressed, isNull);
+        expect(key('conflict-keep-blocked'), findsOneWidget);
+        await choose(t, 'conflict-place-both');
+        expect(c.page.nodes, hasLength(2));
+      });
+
+      testWidgets('deleted on the other side: Keep the box asks, Delete it does not', (t) async {
+        final box = _box('a', 'Encrypted box', type: 'test.encrypted').withConflict(BoxConflict.deleted(at: 5));
+        var asks = 0;
+        final c = controllerOf([box]);
+        await pump(
+          t,
+          c,
+          unlock: gate((mine, theirs, {required keepTheirs}) async {
+            asks++;
+            return false;
+          }),
+        );
+        await choose(t, 'conflict-keep-mine');
+        expect(asks, 1);
+        expect(c.hasConflicts, isTrue);
+        await choose(t, 'conflict-delete');
+        expect(asks, 1);
+        expect(c.page.nodes, isEmpty);
+      });
+
       testWidgets('a plain box asks nothing', (t) async {
+        modules.register(const _Module('test.other'));
         final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
         var asks = 0;
         await pump(
           t,
           c,
-          unlock: (mine, theirs) async {
+          unlock: gate((mine, theirs, {required keepTheirs}) async {
             asks++;
             return false;
-          },
+          }),
         );
         await choose(t, 'conflict-keep-theirs');
         expect(asks, 0);

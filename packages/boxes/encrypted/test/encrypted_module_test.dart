@@ -71,7 +71,9 @@ void main() {
             controller: c,
             readOnly: readOnly,
             attachments: attachments,
-            unlockToKeep: keepGate ? module.unlockToKeep : null,
+            unlockToKeep: keepGate
+                ? ConflictUnlock(blocker: module.keepBlocker, unlock: module.unlockToKeep)
+                : null,
           ),
         ),
       ),
@@ -1379,6 +1381,99 @@ void main() {
       expect(passphraseDialog, findsNothing);
       expect(c.hasConflicts, isFalse);
       expect(module.session.length, 1);
+    });
+
+    // Theirs rewrapped into another scope with its own passphrase (a move
+    // rewraps only the data key, 0029): the same body, a different wrap.
+    Future<(BoxRecord, Object, EncryptedBoxData)> rewrappedTheirs() async {
+      final (base, dataKey) = await sealedData(passphrase: _p1, inner: noteInner('base'));
+      final kdf2 = KdfParams.create(salt: newSalt(), memory: 64, iterations: 1);
+      final kek2 = await fakeKek('second passphrase', kdf2);
+      final wrap2 = wrapDataKey(kek2, dataKey.bytes, scope: 'binder:other', kid: base.kid, kdf: kdf2);
+      final theirsData = base
+          .withBody(sealBodyFor(dataKey, base, 'theirs'))
+          .withWrap(scope: 'binder:other', kdf: kdf2, wrap: wrap2);
+      final mine = encryptedRecord('e', base.withBody(sealBodyFor(dataKey, base, 'mine')));
+      return (
+        mine.withConflict(BoxConflict.other(node: encryptedRecord('e', theirsData).toRaw(), at: 5, device: 'L')),
+        dataKey,
+        base,
+      );
+    }
+
+    testWidgets('keeping a rewrapped other version asks for its scope; mine\'s key or passphrase is not enough', (
+      t,
+    ) async {
+      final (conflicted, _, base) = await rewrappedTheirs();
+      final c = await pump(t, pageOf([conflicted]), keepGate: true);
+      // Mine's scope is already unlocked in this run.
+      module.session.put(base.scope, base.kdf, await fakeKek(_p1, base.kdf));
+      await t.tap(k('conflict-keep-theirs'));
+      await t.pumpAndSettle();
+      expect(passphraseDialog, findsOneWidget);
+      await answer(t, _p1);
+      expect(find.text('Wrong passphrase'), findsOneWidget);
+      expect(c.hasConflicts, isTrue);
+      await answer(t, 'second passphrase');
+      expect(c.hasConflicts, isFalse);
+      expect(module.session.length, 2);
+    });
+
+    testWidgets('keeping this version of a rewrapped conflict asks for mine\'s scope only', (t) async {
+      final (conflicted, _, _) = await rewrappedTheirs();
+      final c = await pump(t, pageOf([conflicted]), keepGate: true);
+      await t.tap(k('conflict-keep-mine'));
+      await t.pumpAndSettle();
+      await answer(t, 'second passphrase');
+      expect(find.text('Wrong passphrase'), findsOneWidget);
+      await answer(t, _p1);
+      expect(c.hasConflicts, isFalse);
+    });
+
+    testWidgets('a forged wrap on the other version never opens; the held key stays; Keep this version works', (
+      t,
+    ) async {
+      final (base, dataKey) = await sealedData(passphrase: _p1, inner: noteInner('base'));
+      // A wrap that opens under the same passphrase but for another kid.
+      final (other, _) = await sealedData(passphrase: _p1, kdf: base.kdf, inner: noteInner('x'));
+      final forged = base.withBody(sealBodyFor(dataKey, base, 'theirs')).withWrap(
+        scope: base.scope,
+        kdf: base.kdf,
+        wrap: other.wrap,
+      );
+      final mine = encryptedRecord('e', base.withBody(sealBodyFor(dataKey, base, 'mine')));
+      final conflicted = mine.withConflict(
+        BoxConflict.other(node: encryptedRecord('e', forged).toRaw(), at: 5, device: 'L'),
+      );
+      final c = await pump(t, pageOf([conflicted]), keepGate: true);
+      module.session.put(base.scope, base.kdf, await fakeKek(_p1, base.kdf));
+      await t.tap(k('conflict-keep-theirs'));
+      await t.pumpAndSettle();
+      expect(passphraseDialog, findsOneWidget);
+      await answer(t, _p1);
+      expect(find.text('Wrong passphrase'), findsOneWidget);
+      await t.tap(k('enc-cancel'));
+      await t.pumpAndSettle();
+      expect(c.hasConflicts, isTrue);
+      expect(module.session.length, 1);
+      expect(module.session.kek(base.scope, base.kdf), isNotNull);
+      await t.tap(k('conflict-keep-mine'));
+      await t.pumpAndSettle();
+      expect(c.hasConflicts, isFalse);
+    });
+
+    testWidgets('a kept side that isn\'t encrypted box data, or a build that can\'t open: disabled with a reason', (
+      t,
+    ) async {
+      final (conflicted, _, _) = await conflict();
+      access.openAvailable = false;
+      await pump(t, pageOf([conflicted]), keepGate: true);
+      expect(t.widget<ButtonStyleButton>(k('conflict-keep-mine')).onPressed, isNull);
+      expect(find.text('This device can’t open encrypted boxes.'), findsOneWidget);
+      expect(module.keepBlocker(null), isNotNull);
+      access.openAvailable = true;
+      expect(module.keepBlocker(null), 'That version can’t be unlocked here.');
+      expect(await module.unlockToKeep(conflicted, null, keepTheirs: true), isFalse);
     });
 
     testWidgets('Place both asks for nothing', (t) async {

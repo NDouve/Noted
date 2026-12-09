@@ -142,22 +142,38 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
   /// Whether any box of this module is unlocked.
   bool get anyUnlocked => _unlocked.isNotEmpty;
 
-  /// Asks for [mine]'s passphrase before one version of a conflicted box is
-  /// kept (0020). True when this run already holds a key that opens it (no
-  /// question), or after the scope's key of this run, a remembered one (after
-  /// biometrics) or a typed passphrase opened it; the key then stays in the
-  /// session. A wrong passphrase asks again. False when the user cancels, a
-  /// lock all happens during the wait, or the box can't be opened here.
-  /// Nothing is decrypted or shown: the key is only checked against the box's
-  /// wrapped data key. [theirs] shares the box's scope and key setting.
-  Future<bool> unlockToKeep(BoxRecord mine, BoxRecord? theirs) async {
-    final EncryptedBoxData d;
+  /// The data of the version a conflict would keep, or null when it isn't
+  /// encrypted box data.
+  static EncryptedBoxData? _keptData(BoxRecord? kept) {
     try {
-      d = EncryptedBoxData.read(jsonDecode(mine.data!.text));
+      return EncryptedBoxData.read(jsonDecode(kept!.data!.text));
     } catch (_) {
-      return false;
+      return null;
     }
-    if (!access.canOpen || !d.kdf.withinBounds) return false;
+  }
+
+  /// Why [kept] (the version a conflict would keep) can't be unlocked on this
+  /// device, in a few words, or null when an unlock can be tried.
+  String? keepBlocker(BoxRecord? kept) {
+    if (!access.canOpen) return 'This device can’t open encrypted boxes.';
+    final d = _keptData(kept);
+    if (d == null || !d.kdf.withinBounds) return 'That version can’t be unlocked here.';
+    return null;
+  }
+
+  /// Asks for the passphrase of the version a conflict would keep: [theirs]
+  /// when [keepTheirs], else [mine] (0020). Each side has its own wrap, scope
+  /// and key setting (a rewrap can change them on one side), so the kept
+  /// side's own wrap must open. True when this run already holds a key that
+  /// opens it (no question), or after the scope's remembered key (after
+  /// biometrics) or a typed passphrase opened it. A wrong passphrase asks
+  /// again. False when the user cancels, a lock all happens during the wait,
+  /// or the kept side can't be read or opened here. Nothing is decrypted or
+  /// shown: a key is only checked against the wrapped data key. A held key
+  /// that doesn't open this wrap is left in the session.
+  Future<bool> unlockToKeep(BoxRecord mine, BoxRecord? theirs, {required bool keepTheirs}) async {
+    final d = _keptData(keepTheirs ? theirs : mine);
+    if (d == null || keepBlocker(keepTheirs ? theirs : mine) != null) return false;
     final generation = session.generation;
     bool stop() => session.generation != generation;
     bool opens(SecretKeyData k) {
@@ -172,10 +188,13 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
     }
 
     final held = session.kek(d.scope, d.kdf);
-    if (held != null) {
-      if (opens(held)) return true;
-      session.remove(d.scope, d.kdf);
+    if (held != null && opens(held)) return true;
+    // Another box's key for the scope is never replaced by one that opens only
+    // this wrap.
+    void keep(SecretKeyData k) {
+      if (held == null) session.put(d.scope, d.kdf, k);
     }
+
     if (access.canRemember) {
       final stored = await access.readKek(rememberKeyName(d.scope, d.kdf));
       if (stop()) return false;
@@ -185,7 +204,8 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
         if (ok) {
           final k = SecretKeyData(Uint8List.fromList(stored), overwriteWhenDestroyed: true);
           if (opens(k)) {
-            session.put(d.scope, d.kdf, k);
+            keep(k);
+            if (!identical(session.kek(d.scope, d.kdf), k)) k.destroy();
             return true;
           }
           k.destroy();
@@ -210,12 +230,13 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
         return false;
       }
       if (opens(k)) {
-        session.put(d.scope, d.kdf, k);
         if (r.remember && access.canRemember) {
           final bytes = List<int>.of(k.bytes);
           await access.writeKek(rememberKeyName(d.scope, d.kdf), bytes);
           bytes.fillRange(0, bytes.length, 0);
         }
+        keep(k);
+        if (!identical(session.kek(d.scope, d.kdf), k)) k.destroy();
         return true;
       }
       k.destroy();
