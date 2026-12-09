@@ -882,7 +882,7 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
         key: ValueKey(_generation),
         box: _PlainBox(this, plain),
         editable: widget.editable && _inner == _Inner.note,
-        options: NoteEditorOptions(copyHandler: _copy, lockSignal: _auxiliaryLock),
+        options: NoteEditorOptions(copyHandler: _copy, lockSignal: _auxiliaryLock, privateInput: true),
       ),
     );
   }
