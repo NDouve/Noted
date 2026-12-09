@@ -60,6 +60,49 @@ const String stewardForeignBoxText =
 
 final RegExp _stewardIdInName = RegExp(r'^([0-9a-f]{16})');
 
+/// A note, flow or AI box a steward made (its owner is a steward) that no
+/// steward of the binder resolves to now (task 4b): reassign recovers it.
+final class StewardOrphan {
+  const StewardOrphan({
+    required this.page,
+    required this.pageTitle,
+    required this.box,
+    required this.typeId,
+    required this.name,
+    this.skip,
+  });
+
+  final String page;
+  final String pageTitle;
+  final String box;
+  final String typeId;
+
+  /// The first line of the box.
+  final String name;
+
+  /// Why reassign skips it now, or null.
+  final String? skip;
+}
+
+/// A box (or a whole page, [box] empty) reassign did not assign, and why.
+final class StewardSkip {
+  const StewardSkip(this.page, this.box, this.reason);
+
+  final String page;
+  final String box;
+  final String reason;
+}
+
+/// What reassign did.
+typedef StewardReassignResult = ({int assigned, List<StewardSkip> skipped});
+
+/// Why reassign skips a box a Writer code is being issued for (0249).
+const String stewardReassignBusyText =
+    'busy: a Writer code is being issued';
+
+/// Reassign's refusal text while the steward has no live code.
+const String stewardReassignNeedsCodeText = 'Connect the steward first.';
+
 extension NotebookSteward on Notebook {
   // Reading -------------------------------------------------------------------
 
@@ -605,9 +648,15 @@ extension NotebookSteward on Notebook {
     final token = newAiToken();
     final name = label.trim().isEmpty ? 'Steward' : label.trim();
     final binderId = s.binder!.id;
-    await _stewardSettingsChange(
-      s,
-      (st) => st.withCode(
+    // A steward whose every code was revoked has ended (task 4b): the next
+    // Connect makes a new steward in the same binder change, with a fresh id
+    // and no `migratedFrom`; its boxes are orphans until reassigned.
+    final fresh = newId();
+    await _stewardSettingsChange(s, (st) {
+      final next = st.heldCodes(binderId).isNotEmpty && !st.hasLiveCode(binderId)
+          ? st.endedFor(fresh)
+          : st;
+      return next.withCode(
         StewardCode.entry(
           id: token.id,
           label: name,
@@ -615,11 +664,10 @@ extension NotebookSteward on Notebook {
           created: DateTime.now(),
           expires: expires,
           binder: binderId,
-          box: st.id,
+          box: next.id,
         ),
-      ),
-      freshId: newId(),
-    );
+      );
+    }, freshId: newId());
     final landed = _stewardSection(binderPath)?.saved?.steward?.data
         .code(token.id);
     if (landed == null) {
@@ -634,6 +682,79 @@ extension NotebookSteward on Notebook {
         debugPrint('Creating the steward inbox failed: ${x.message}');
       }
     }
+    await stewardView(binderPath);
+    return token.token;
+  }
+
+  /// Replace (task 4b): one binder change adds a code for the steward that
+  /// holds [codeId] and tombstones [codeId]; then one write of this machine's
+  /// store approves the new code, copies the confirmed levels and drops the old
+  /// row. The steward, its boxes and their levels are unchanged, and the old
+  /// code is refused everywhere. Returns the new code, shown once, only after
+  /// the binder file holds it.
+  Future<String> replaceBinderSteward(
+    String binderPath,
+    String codeId,
+    String label, {
+    DateTime? expires,
+  }) async {
+    final s = _stewardWritable(binderPath);
+    final binderId = s.binder!.id;
+    final before = s.saved?.steward;
+    if (before == null || !before.ref(binderId).live.contains(codeId)) {
+      throw const NotebookException('That code is not a live code of the steward.');
+    }
+    final token = newAiToken();
+    final name = label.trim().isEmpty ? 'Steward' : label.trim();
+    (_stewardRevoking[binderId] ??= {}).add(codeId);
+    _stewardNotRevoked.remove(codeId);
+    notifyListeners();
+    try {
+      await _stewardSettingsChange(s, (st) {
+        if (!st.ref(binderId).live.contains(codeId)) return st;
+        return st
+            .withCode(
+              StewardCode.entry(
+                id: token.id,
+                label: name,
+                hash: token.hash,
+                created: DateTime.now(),
+                expires: expires,
+                binder: binderId,
+                box: st.id,
+              ),
+            )
+            .withRevoked([codeId]);
+      });
+    } on NotebookException catch (e) {
+      _stewardNotRevoked[codeId] = e.message;
+      rethrow;
+    } finally {
+      _stewardRevoking[binderId]?.remove(codeId);
+      notifyListeners();
+    }
+    final landed = _stewardSection(binderPath)?.saved?.steward;
+    if (landed == null ||
+        !landed.data.revoked.contains(codeId) ||
+        landed.data.code(token.id) == null) {
+      throw const NotebookException(
+        "The binder file couldn't be written, so no code was made.",
+      );
+    }
+    // The new code needs this machine's approval, which a crash before this
+    // write leaves to be asked once; the old code is already refused.
+    try {
+      aiAccess?.store.replaceStewardCode(
+        oldCode: codeId,
+        newCode: token.id,
+        binder: binderId,
+        steward: landed.ref(binderId),
+        closedWrites: landed.data.closedWrites,
+      );
+    } on Object {
+      // The new code asks once.
+    }
+    await _stewardMirror(binderPath);
     await stewardView(binderPath);
     return token.token;
   }
@@ -924,7 +1045,8 @@ extension NotebookSteward on Notebook {
   ) async {
     if (_current?.page.id == pageId) await flush();
     var changed = false;
-    final published = await _updateClosedPage(loc, pageId, (p) {
+    final published = await _stewardPublishPage(loc, pageId, (p) {
+      changed = false;
       final b = p.node(boxId);
       if (b is! BoxRecord || b.isConflicted) return null;
       if (!effectiveBoxTypeAllowed(b.typeId, [
@@ -947,8 +1069,27 @@ extension NotebookSteward on Notebook {
           at: now().millisecondsSinceEpoch,
         ),
       );
-    }, adoptMeta: false);
-    if (published == null || !changed) return false;
+    });
+    return published != null && changed;
+  }
+
+  // The page [pageId] changed by [change] through the publish-first page write
+  // (0249): the file is read, changed and published if unchanged, then a page
+  // on screen takes it in by its three-way merge; never an undo step. Null:
+  // [change] made none.
+  Future<NotedPage?> _stewardPublishPage(
+    String loc,
+    String pageId,
+    NotedPage? Function(NotedPage p) change,
+  ) async {
+    if (_current?.page.id == pageId) await flush();
+    final published = await _updateClosedPage(
+      loc,
+      pageId,
+      change,
+      adoptMeta: false,
+    );
+    if (published == null) return null;
     final c = _current;
     if (c != null && c.page.id == pageId) {
       final key = Notebook._key(_storeOf(loc).pathFor(pageId));
@@ -956,7 +1097,7 @@ extension NotebookSteward on Notebook {
       _absorbKnown(key, c);
     }
     _touch(loc);
-    return true;
+    return published;
   }
 
   // The retire (rule 4, B4) ---------------------------------------------------------
@@ -1446,6 +1587,288 @@ extension NotebookSteward on Notebook {
     await stewardView(binderPath);
   }
 
+  // Ownership (task 4b) ------------------------------------------------------------
+
+  // The steward of binder [view] as ownership sees it: settings in the binder
+  // file with every restriction applied, or null (none, blocked, off).
+  StewardRef? _stewardOwnerRef(StewardView? view) {
+    final e = view?.inBinder;
+    if (e == null || e.deletedByOlder) return null;
+    return stewardRefOf(e.data, stewardId: e.id, binderId: view!.binderId);
+  }
+
+  // Why reassign (or its list) can't run now, or null.
+  String? _stewardReassignRefusal(StewardView? view) {
+    final e = view?.effective;
+    if (view == null) return "The binder file can't be read now.";
+    if (e is StewardBlocked) return e.reason;
+    if (e is StewardSwitchedOff) {
+      return 'Steward boxes are not allowed in this binder.';
+    }
+    if (e is! StewardInBinder) {
+      return 'Set up the steward in Binder settings first.';
+    }
+    if (e.deletedByOlder) {
+      return 'The steward box was deleted by an older version of Noted. Reconnect first.';
+    }
+    final ref = _stewardOwnerRef(view);
+    if (ref == null || ref.live.isEmpty) return stewardReassignNeedsCodeText;
+    return null;
+  }
+
+  // Every page of the binder as the notebook holds it (the open page as it is
+  // on screen, a closed page as its file says) and what the boxes' owners say
+  // about [ref].
+  Future<({List<StewardOrphan> orphans, int owned, int unchecked})>
+  _stewardScan(String binderPath, StewardRef ref) async {
+    final orphans = <StewardOrphan>[];
+    var owned = 0;
+    var unchecked = 0;
+    for (final id
+        in _loc.entries
+            .where((e) => e.value == binderPath)
+            .map((e) => e.key)
+            .toList()) {
+      if (_isLocked(binderPath)) {
+        unchecked++;
+        continue;
+      }
+      final c = _current;
+      final NotedPage page;
+      if (c != null && c.page.id == id) {
+        page = c.page;
+      } else {
+        try {
+          page = await _loadPage(_storeOf(binderPath), id);
+        } on Object {
+          unchecked++;
+          continue;
+        }
+      }
+      for (final n in page.nodes) {
+        if (n is! BoxRecord) continue;
+        switch (stewardOwnershipOf(n, ref)) {
+          case StewardOwnership.none:
+            break;
+          case StewardOwnership.resolves:
+            owned++;
+          case StewardOwnership.orphan || StewardOwnership.orphanUnreadable:
+            final first =
+                n.snapshotText
+                    .split(RegExp(r'\r?\n'))
+                    .where((l) => l.trim().isNotEmpty)
+                    .firstOrNull ??
+                '';
+            orphans.add(
+              StewardOrphan(
+                page: id,
+                pageTitle: pageTitleOf(id) ?? '',
+                box: n.id,
+                typeId: n.typeId,
+                name: first.length > 60 ? '${first.substring(0, 60)}…' : first,
+                skip: _stewardOrphanSkip(
+                  n,
+                  stewardOwnershipOf(n, ref),
+                  id,
+                ),
+              ),
+            );
+        }
+      }
+    }
+    return (orphans: orphans, owned: owned, unchecked: unchecked);
+  }
+
+  String? _stewardOrphanSkip(BoxRecord b, StewardOwnership o, String pageId) {
+    if (o == StewardOwnership.orphanUnreadable) {
+      return 'set up by a newer version of Noted';
+    }
+    if (b.isConflicted) return 'settle the conflict first';
+    if (_issuingNow(pageId, b.id)) return stewardReassignBusyText;
+    return null;
+  }
+
+  /// The boxes a steward owned that the binder's steward no longer resolves
+  /// to, per page, with why one would be skipped; and why reassign can't run
+  /// now ([refusal]), if so.
+  Future<({List<StewardOrphan> orphans, int unchecked, String? refusal})>
+  stewardOrphans(String binderPath) async {
+    final view = await stewardView(binderPath, settle: false);
+    final ref = _stewardOwnerRef(view);
+    if (ref == null) {
+      return (
+        orphans: const <StewardOrphan>[],
+        unchecked: 0,
+        refusal: _stewardReassignRefusal(view),
+      );
+    }
+    final scan = await _stewardScan(binderPath, ref);
+    return (
+      orphans: scan.orphans,
+      unchecked: scan.unchecked,
+      refusal: _stewardReassignRefusal(view),
+    );
+  }
+
+  /// The warning before revoking [codeId] of binder [binderPath]: how many
+  /// note, flow and AI boxes resolve to the steward ([atLeast] when a page
+  /// couldn't be checked). Null when no warning is due: the code is not the
+  /// steward's last live one (revoking one of several orphans nothing), or
+  /// the steward owns nothing.
+  Future<({int count, bool atLeast})?> stewardRevokeWarning(
+    String binderPath,
+    String codeId,
+  ) async {
+    final view = await stewardView(binderPath, settle: false);
+    final ref = _stewardOwnerRef(view);
+    if (ref == null || ref.live.length != 1 || !ref.live.contains(codeId)) {
+      return null;
+    }
+    final scan = await _stewardScan(binderPath, ref);
+    final atLeast = scan.unchecked > 0;
+    if (scan.owned == 0 && !atLeast) return null;
+    return (count: scan.owned, atLeast: atLeast);
+  }
+
+  /// Assigns the orphans to the binder's steward (task 4b), for one box
+  /// ([page] and [box]), a page ([page]) or the binder: per page file one
+  /// publish-first compare-and-swap that sets the owner to the steward with
+  /// its live code of the lowest id and writes Organize explicitly. It is not
+  /// an undo step and deletes nothing. Boxes it can't assign are skipped with
+  /// the reason; a rerun picks them up. Throws when the steward can't be used
+  /// now (blocked, off, no live code).
+  Future<StewardReassignResult> reassignStewardOrphans(
+    String binderPath, {
+    String? page,
+    String? box,
+  }) async {
+    _stewardWritable(binderPath);
+    final view = await stewardView(binderPath, settle: false);
+    final why = _stewardReassignRefusal(view);
+    if (why != null) throw NotebookException(why);
+    final ref = _stewardOwnerRef(view)!;
+    final code = (ref.live.toList()..sort()).first;
+    final binderId = view!.binderId;
+    final skipped = <StewardSkip>[];
+    var assigned = 0;
+    final ids = [
+      for (final e in _loc.entries)
+        if (e.value == binderPath && (page == null || e.key == page)) e.key,
+    ];
+    for (final id in ids) {
+      if (_isLocked(binderPath)) {
+        skipped.add(StewardSkip(id, '', "couldn't be checked"));
+        continue;
+      }
+      assigned += await _stewardReassignPage(
+        binderPath,
+        id,
+        ref,
+        code,
+        binderId,
+        box,
+        skipped,
+      );
+    }
+    if (page != null && box != null && ids.isEmpty) {
+      skipped.add(StewardSkip(page, box, "couldn't be checked"));
+    }
+    notifyListeners();
+    return (assigned: assigned, skipped: skipped);
+  }
+
+  // One page of the reassign: one compare-and-swap of its file. The number of
+  // boxes assigned.
+  Future<int> _stewardReassignPage(
+    String loc,
+    String pageId,
+    StewardRef ref,
+    String code,
+    String binderId,
+    String? onlyBox,
+    List<StewardSkip> skipped,
+  ) async {
+    if (_current?.page.id == pageId) await flush();
+    final done = <String>[];
+    final skips = <StewardSkip>[];
+    try {
+      final published = await _stewardPublishPage(loc, pageId, (p) {
+        done.clear();
+        skips.clear();
+        var next = p;
+        for (final b in p.nodes.whereType<BoxRecord>()) {
+          if (onlyBox != null && b.id != onlyBox) continue;
+          final o = stewardOwnershipOf(b, ref);
+          if (o == StewardOwnership.none || o == StewardOwnership.resolves) {
+            continue;
+          }
+          final skip = _stewardOrphanSkip(b, o, pageId);
+          if (skip != null) {
+            skips.add(StewardSkip(pageId, b.id, skip));
+            continue;
+          }
+          if (!effectiveBoxTypeAllowed(b.typeId, [
+            p.meta,
+            ..._metaChain(p.id).skip(1),
+          ], binder: _binderOf(p.id)).allowed) {
+            skips.add(
+              StewardSkip(pageId, b.id, 'this box type is switched off here'),
+            );
+            continue;
+          }
+          final r = modules.codecs.resolve(b);
+          if (r is! LiveBox || !r.codec.hasBoxSettings) {
+            skips.add(StewardSkip(pageId, b.id, "couldn't be read"));
+            continue;
+          }
+          final settings = boxSettingsReassigned(
+            r.codec.boxSettings(r.data),
+            ref,
+            code,
+          );
+          next = next.replaceNode(
+            commitBox(
+              b,
+              r.codec,
+              r.codec.withBoxSettings(r.data, settings),
+              device: deviceName,
+              at: now().millisecondsSinceEpoch,
+            ),
+          );
+          done.add(b.id);
+        }
+        return done.isEmpty ? null : next;
+      });
+      skipped.addAll(skips);
+      if (published == null) return 0;
+    } on FormatException {
+      skipped.add(StewardSkip(pageId, onlyBox ?? '', "couldn't be checked"));
+      return 0;
+    } on Object catch (e) {
+      final reason = e is NotebookException ? e.message : '$e';
+      for (final b in done.isEmpty ? [onlyBox ?? ''] : done) {
+        skipped.add(StewardSkip(pageId, b, "couldn't be written: $reason"));
+      }
+      skipped.addAll(skips);
+      return 0;
+    }
+    // This machine confirms what the user just assigned (0244).
+    for (final b in done) {
+      try {
+        aiAccess?.store.confirmStewardLevelFor(
+          binder: binderId,
+          steward: ref.id,
+          page: pageId,
+          box: b,
+          level: StewardLevel.organize,
+        );
+      } on Object {
+        // Asked on the next write instead.
+      }
+    }
+    return done.length;
+  }
+
   // Default level (B2) ------------------------------------------------------------
 
   /// "Apply to existing boxes": the default level written into each note and
@@ -1457,11 +1880,8 @@ extension NotebookSteward on Notebook {
     final st = s.saved?.steward;
     if (st == null) return 0;
     final level = st.defaultLevel;
-    final codes = [
-      for (final c in st.data.codes)
-        if (!st.data.revoked.contains(c.id)) c.id,
-    ];
-    if (codes.isEmpty || level == StewardLevel.read) return 0;
+    final ref = st.ref(s.binder!.id);
+    if (ref.live.isEmpty || level == StewardLevel.read) return 0;
     var changed = 0;
     for (final id
         in _loc.entries
@@ -1492,26 +1912,25 @@ extension NotebookSteward on Notebook {
         final ok = await _stewardPublishBox(binderPath, id, n.id, (live) {
           final codec = modules.codecs.codecFor(n.typeId);
           if (codec == null || !codec.hasBoxSettings) return null;
-          final next = boxSettingsWithDefaultLevel(
+          final next = boxSettingsWithDefaultLevelFor(
             codec.boxSettings(live),
-            codes,
+            ref,
             level,
           );
           return next == null ? null : codec.withBoxSettings(live, next);
         });
         if (!ok) continue;
         changed++;
-        for (final code in codes) {
-          try {
-            aiAccess?.store.confirmStewardLevel(
-              code,
-              page: id,
-              box: n.id,
-              level: level,
-            );
-          } on Object {
-            // Asked on the next write instead.
-          }
+        try {
+          aiAccess?.store.confirmStewardLevelFor(
+            binder: s.binder!.id,
+            steward: st.id,
+            page: id,
+            box: n.id,
+            level: level,
+          );
+        } on Object {
+          // Asked on the next write instead.
         }
       }
     }

@@ -110,6 +110,12 @@ void main() {
       },
   };
 
+  // This machine's confirmed level of [box] for the steward [code] belongs to.
+  Future<void> confirmHere(String code, String box, StewardLevel level) async {
+    final hit = (await nb.aiFindStewardCode(code))!;
+    service.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: p1, box: box, level: level);
+  }
+
   BoxSettings settingsOf(String box) => BoxSettings.read(nb.current!.boxSettingsOf(box))!;
 
   Future<AiLinkResponse> move(String code, String box) => tool(code, 'move_box', {'page_id': p1, 'box_id': box, 'x': 5, 'y': 6});
@@ -207,14 +213,16 @@ void main() {
       final id = parseAiToken(code)!.id;
       final box = await makeAi(code);
       await nb.setStewardLevel(box, id, StewardLevel.read);
-      expect(settingsOf(box).stewardAccess, {id: StewardLevel.read});
+      expect(settingsOf(box).stewardAccess[id], StewardLevel.read);
+      expect(settingsOf(box).stewardAccess.values.toSet(), {StewardLevel.read}, reason: 'one value under every key of the steward (task 4b)');
       expect(nb.stewardLevelOf(box, id), StewardLevel.read);
       expectCode(await move(code, box), AiLinkCode.notPermitted);
       expectCode(await ask(code, box), AiLinkCode.notPermitted);
       expect(asked, isEmpty);
 
       await nb.setStewardLevel(box, id, StewardLevel.organize);
-      expect(settingsOf(box).stewardAccess, {id: StewardLevel.organize}, reason: 'a level the user sets is stored (0244)');
+      expect(settingsOf(box).stewardAccess[id], StewardLevel.organize, reason: 'a level the user sets is stored (0244)');
+      expect(settingsOf(box).stewardAccess.values.toSet(), {StewardLevel.organize});
       expect(nb.stewardLevelOf(box, id), StewardLevel.organize);
       expect((await move(code, box)).ok, isTrue);
       final r = await ask(code, box);
@@ -231,7 +239,7 @@ void main() {
       await nb.setStewardLevel(box, id, StewardLevel.read);
       await nb.setStewardLevel(box, id, StewardLevel.organize);
       // This machine as machine B: it confirmed Read, and the merged file stores organize.
-      service.store.confirmStewardLevel(id, page: p1, box: box, level: StewardLevel.read);
+      await confirmHere(id, box, StewardLevel.read);
       asked.clear();
 
       decide = (_) async => false;
@@ -247,7 +255,7 @@ void main() {
       decide = (_) async => true;
       expect((await move(code, box)).ok, isTrue);
       expect(asked.single.autoCommitName, isNotNull);
-      service.store.confirmStewardLevel(id, page: p1, box: box, level: StewardLevel.read);
+      await confirmHere(id, box, StewardLevel.read);
       asked.clear();
       final r = await ask(code, box);
       expect(r, isA<AiLinkStewardDone>(), reason: '$r');
@@ -266,9 +274,10 @@ void main() {
       final code = await connected();
       final id = parseAiToken(code)!.id;
       final box = insertAi('mineAi', settingsFor(id, level: 'write'));
+      await nb.flush();
       expect(nb.stewardLevelOf(box, id), StewardLevel.read);
       expect(nb.stewardLevelsOffered(box, id), {StewardLevel.read, StewardLevel.organize});
-      expect(await nb.aiUnconfirmedAutoCommits(id), isEmpty, reason: 'nothing for B8 to confirm');
+      expect(await nb.aiUnconfirmedAutoCommits((await nb.aiFindStewardCode(id))!), isEmpty, reason: 'nothing for B8 to confirm');
       expectCode(await move(code, box), AiLinkCode.notPermitted);
       expectCode(await ask(code, box), AiLinkCode.notPermitted);
       expectCode(
@@ -284,9 +293,9 @@ void main() {
       final id = parseAiToken(code)!.id;
       final box = insertAi('theirsAi', settingsFor(id, level: 'organize', ownerCode: '00000000000000b2'));
       await nb.flush();
-      service.store.confirmStewardLevel(id, page: p1, box: box, level: StewardLevel.organize);
+      await confirmHere(id, box, StewardLevel.organize);
       expect(nb.stewardLevelOf(box, id), StewardLevel.read);
-      expect(await nb.aiUnconfirmedAutoCommits(id), isEmpty);
+      expect(await nb.aiUnconfirmedAutoCommits((await nb.aiFindStewardCode(id))!), isEmpty);
       expectCode(await ask(code, box), AiLinkCode.notPermitted);
       expectCode(await move(code, box), AiLinkCode.notPermitted);
       expect(asked, isEmpty);
@@ -300,8 +309,8 @@ void main() {
       nb.current!.insertBox(note);
       await nb.flush();
       await nb.setStewardLevel(note.id, id, StewardLevel.organize);
-      service.store.confirmStewardLevel(id, page: p1, box: note.id, level: StewardLevel.read);
-      expect(await nb.aiUnconfirmedAutoCommits(id), hasLength(1));
+      await confirmHere(id, note.id, StewardLevel.read);
+      expect(await nb.aiUnconfirmedAutoCommits((await nb.aiFindStewardCode(id))!), hasLength(1));
     });
   });
 }

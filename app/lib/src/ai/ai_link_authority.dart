@@ -425,10 +425,10 @@ abstract interface class AiLinkHost {
   /// the whole request (its index). Reads only.
   Future<AiWriterCodeCheck> aiCheckWriterCodes(StewardHit hit, List<AiWriterCodeAsk> asks);
 
-  /// The boxes whose steward level for the Organize code [code] is above what
+  /// The boxes whose steward level for the steward of [hit] is above what
   /// this machine confirmed (loosened on another computer), with each box's
   /// first line and that level (B8).
-  Future<List<({String page, String box, String name, StewardLevel level})>> aiUnconfirmedAutoCommits(String code);
+  Future<List<({String page, String box, String name, StewardLevel level})>> aiUnconfirmedAutoCommits(StewardHit hit);
 
   /// Applies a write (the 0106 rules without ownership and the page setting).
   /// [recheck] says whether the code still holds and the client is still
@@ -1296,10 +1296,10 @@ class AiLinkAuthority {
           continue;
         }
       }
-      for (final b in await host.aiUnconfirmedAutoCommits(id)) {
+      for (final b in await host.aiUnconfirmedAutoCommits(hit)) {
         if (await _askAutoCommit(app, code, b.name, b.level, DateTime.now().add(timings.deadline), closedApp: true)) {
           try {
-            service.store.confirmStewardLevel(id, page: b.page, box: b.box, level: b.level);
+            service.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: b.page, box: b.box, level: b.level);
           } on Object {
             // Asked again next start.
           }

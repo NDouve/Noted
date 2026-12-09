@@ -277,6 +277,11 @@ final class AiAccessStore {
   /// This machine's approval of the Organize code [code] (0239), or null.
   StewardApproval? stewardApproval(String code) => read().stewardApproval(code);
 
+  /// The level of box [box] on page [page] confirmed here for the steward
+  /// [steward] of binder [binderId] (task 4b). Throws [AiAccessUnreadable].
+  StewardLevel confirmedStewardLevel(StewardRef steward, {required String binderId, required String page, required String box}) =>
+      read().confirmedStewardLevel(steward, binderId: binderId, page: page, box: box);
+
   /// Issues a code. See [AiAccessDoc.issue].
   AiIssuedCode issue({
     required AiCodeTarget target,
