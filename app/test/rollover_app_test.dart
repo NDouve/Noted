@@ -609,6 +609,45 @@ void main() {
     });
   });
 
+  group('an AI Writer write reports rollover_due', () {
+    Future<(String, String)> aiBoxOn(String page) async {
+      await nb.open(page);
+      final codec = nb.modules.codecs.codecFor(aiBoxTypeId)!;
+      nb.current!.insertBox(createBox(codec, const Bounds(10, 300, 200, 80)).withId('aiW'));
+      await nb.flush();
+      final w = await service.issue(AiCodeTarget.box('aiW'), role: AiCodeRole.writer, label: 'Chat');
+      await service.setWriterPermission('aiW', AiWriterPermission.append);
+      service.store.approveCode(parseAiToken(w)!.id);
+      service.store.recordUse(parseAiToken(w)!.id);
+      final c = nb.current!;
+      c.commitBoxSettings('aiW', boxSettingsWithRollover(c.boxSettingsOf('aiW'), mode: RolloverMode.size, limitKb: 1));
+      await nb.flush();
+      return (w, 'aiW');
+    }
+
+    Future<AiLinkResponse> write(String w, String box, String text) =>
+        nb.handleAiLink(AiLinkWriteBox(code: w, session: 's2', app: 'Chat', box: box, mode: AiLinkMode.append, content: text));
+
+    test('open page: false while under the limit, true once over', () async {
+      final (w, box) = await aiBoxOn(p2);
+      final small = await write(w, box, 'x');
+      expect(small, isA<AiLinkWritten>(), reason: small is AiLinkError ? small.message : '$small');
+      expect((small as AiLinkWritten).rolloverDue, isFalse);
+      final big = await write(w, box, 'y' * 2000);
+      expect(big, isA<AiLinkWritten>());
+      expect((big as AiLinkWritten).rolloverDue, isTrue);
+      expect(jsonDecode(big.encode())['rollover_due'], isTrue);
+    });
+
+    test('closed page: true once over', () async {
+      final (w, box) = await aiBoxOn(p2);
+      await nb.open(p1);
+      final big = await write(w, box, 'y' * 2000);
+      expect(big, isA<AiLinkWritten>(), reason: big is AiLinkError ? big.message : '$big');
+      expect((big as AiLinkWritten).rolloverDue, isTrue);
+    });
+  });
+
   group('the steward page as the archive page', () {
     test('a revocation synced into the steward page during the archive publish stops the clear (R-2)', () async {
       await nb.open(p2);

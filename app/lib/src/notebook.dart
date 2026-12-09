@@ -14569,7 +14569,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if ((_saveFailures[pageId] ?? 0) != failures) {
       return AiLinkResponse.error(AiLinkCode.saveFailed, _keptMessage);
     }
-    return AiLinkResponse.written(box: req.box);
+    final shown = c.page.node(req.box);
+    return AiLinkWritten(box: req.box, rolloverDue: shown is BoxRecord && rolloverDue(shown));
   }
 
   // The page is closed: load it, commit the box as an edit does, and save it
@@ -14629,7 +14630,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _metas[pageId] = saved.meta;
     _touch(loc);
     if (metaChanged) _rebuildTree();
-    return AiLinkResponse.written(box: req.box);
+    final wrote = saved.node(req.box);
+    return AiLinkWritten(box: req.box, rolloverDue: wrote is BoxRecord && rolloverDue(wrote));
   }
 
   // The answer to an AI write whose page could not be saved: "kept" only if

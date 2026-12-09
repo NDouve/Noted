@@ -346,7 +346,10 @@ final class NotedToolbox {
       response = r.runningNow != null ? await _sendWrite(request, r.runningNow!) : r.response!;
     }
     return switch (response) {
-      AiLinkWritten(:final box) => (text: 'Written to box $box.', isError: false),
+      AiLinkWritten(:final box, :final rolloverDue) => (
+        text: rolloverDue ? 'Written to box $box. rollover_due: it is over its size limit, so a steward can roll it over.' : 'Written to box $box.',
+        isError: false,
+      ),
       AiLinkError() => linkErrorOutput(response),
       _ => _error("Noted's answer wasn't understood."),
     };

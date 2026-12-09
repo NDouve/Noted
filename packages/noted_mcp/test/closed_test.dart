@@ -418,6 +418,24 @@ void main() {
       await expectNothingChanged(path, after);
     });
 
+    test('a write that takes a Size-limit box over its limit says rollover_due (task 8)', () async {
+      writeStore(data, [writer(box: 'aiB')], allowClosed('append', 'aiB'));
+      final path = aiOpenPath();
+      final p = readPage(File(path).readAsStringSync());
+      final b = p.node('aiB')! as BoxRecord;
+      final d = (b.data!.decode()! as Map).cast<String, Object?>();
+      final s = Map<String, Object?>.from((d['settings'] ?? <String, Object?>{'v': 1}) as Map)..['rollover'] = {'mode': 'size', 'limitKb': 1};
+      File(path).writeAsStringSync(
+        writePage(p.replaceNode(b.withContent(data: RawJson.encode({...d, 'settings': s}), dataVersion: b.dataVersion, snapshotText: b.snapshotText, newRev: 'sz'))),
+      );
+      final small = await toolbox().writeBox(boxId: 'aiB', code: token(idWriter), mode: 'append', content: 'x');
+      expect(small.isError, isFalse, reason: small.text);
+      expect(small.text, isNot(contains('rollover_due')));
+      final big = await toolbox().writeBox(boxId: 'aiB', code: token(idWriter), mode: 'append', content: 'y' * 2000);
+      expect(big.isError, isFalse, reason: big.text);
+      expect(big.text, contains('rollover_due'));
+    });
+
     test('the owner and the box\'s other pages are kept; a page with a BOM keeps it', () async {
       writeStore(data, [writer(box: 'aiB')], allowClosed('append', 'aiB'));
       final path = aiOpenPath();

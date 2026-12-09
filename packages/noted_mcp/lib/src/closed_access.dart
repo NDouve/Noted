@@ -769,7 +769,8 @@ final class ClosedAccess {
         mayCommit: mayCommit,
       )) {
         case PageReplace.done:
-          return _Written();
+          final wrote = _pageOf(next)?.node(boxId);
+          return _Written(wrote is BoxRecord && rolloverDue(wrote));
         case PageReplace.changed:
           return attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
         case PageReplace.busy:
@@ -796,7 +797,7 @@ final class ClosedAccess {
         return done(outcome.code, outcome.page, outcome.message, outcome.result);
       case _Written():
         await _log(writer, code, AiCodeTarget.box(boxId, page: page.id), op, aiMcpResultOk);
-        return ClosedWriteResult.response(AiLinkWritten(box: boxId));
+        return ClosedWriteResult.response(AiLinkWritten(box: boxId, rolloverDue: outcome.due));
       default:
         throw StateError('unreachable');
     }
@@ -2531,7 +2532,12 @@ class _Checked {
   final AiLinkError? error;
 }
 
-class _Written {}
+class _Written {
+  const _Written(this.due);
+
+  /// The box is over its Size-limit rollover limit now (task 8).
+  final bool due;
+}
 
 // What [ClosedAccess._stewardCheck] found for an Organize code.
 class _StewardChecked {
