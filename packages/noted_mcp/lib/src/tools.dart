@@ -322,13 +322,27 @@ final class NotedTools {
     }
   }
 
-  // A link to a page (`noted:` address with a page id) to a page AI can't
-  // see keeps only its text; other addresses are written as they are.
+  // A Noted link (`noted:page/<id>`, `noted:box/<id>`) to a page AI can't see
+  // keeps only its text, and so does one to a box on such a page (the box id
+  // is resolved to its page; a box id on several pages needs all of them
+  // readable) or on no page; any other `noted:` form too. Other addresses are
+  // written as they are.
   String? _linkTarget(String href) {
-    if (!href.startsWith('noted:')) return href;
-    final id = RegExp(r'[0-9a-f]{16}').firstMatch(href)?.group(0);
-    if (id == null || _visiblePage(id) == null) return null;
-    return href;
+    if (!href.trimLeft().toLowerCase().startsWith('noted:')) return href;
+    final link = parseNotedLink(href);
+    if (link == null) return null;
+    switch (link.kind) {
+      case NotedLinkKind.page:
+        return _visiblePage(link.id) == null ? null : href;
+      case NotedLinkKind.box:
+        var found = false;
+        for (final p in library.pages) {
+          if (p.page.node(link.id) is! BoxRecord) continue;
+          if (!_canRead(p)) return null;
+          found = true;
+        }
+        return found ? href : null;
+    }
   }
 
   // ---------------------------------------------------------------------------

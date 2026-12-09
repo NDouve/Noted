@@ -25,6 +25,7 @@ import 'import/import_flow.dart';
 import 'load_error_view.dart';
 import 'menu_bar.dart';
 import 'notebook.dart';
+import 'notebook_link_host.dart';
 import 'notebook_search.dart';
 import 'page_title_field.dart';
 import 'save_trouble.dart' show KeptNotice, TroubleKind;
@@ -127,6 +128,20 @@ class _HomeState extends State<Home> {
   /// Asks the open page's canvas to open Find on page (from a search result).
   final ValueNotifier<FindRequest?> _findRequests = ValueNotifier<FindRequest?>(null);
 
+  /// Asks the open page's canvas to select a box and bring it into view (a box
+  /// link was opened).
+  final ValueNotifier<BoxRevealRequest?> _reveals = ValueNotifier<BoxRevealRequest?>(null);
+
+  /// What links to pages and boxes open through, while this home is shown.
+  late final NotebookLinkHost _linkHost = NotebookLinkHost(
+    notebook,
+    reveals: _reveals,
+    beforeOpen: _closeDrawer,
+    onProblem: (message) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    },
+  );
+
   // Pages whose issue sequence the user silenced during this run.
   final IssueSilence _issueSilence = IssueSilence();
 
@@ -148,6 +163,7 @@ class _HomeState extends State<Home> {
   void initState() {
     super.initState();
     _seenFocusTick = _search.focusTick;
+    notedLinkHost = _linkHost;
     widget.window?.onNcPointerDown = _ncPointerDown;
     _search.addListener(_searchChanged);
     _notices = notebook.attachmentNotices.listen(_showNotice);
@@ -262,6 +278,7 @@ class _HomeState extends State<Home> {
     if (!_search.hasQuery) _titleHighlight.value = null;
     if (_search.focusTick == _seenFocusTick) return;
     _seenFocusTick = _search.focusTick;
+    notedLinkHost = _linkHost;
     // The search field lives in the drawer on a narrow window: open it, and
     // ask for the focus again once the field exists.
     _openDrawer(then: () {
@@ -410,6 +427,8 @@ class _HomeState extends State<Home> {
     unawaited(_keptCleared?.cancel());
     _searchCommands.dispose();
     _findRequests.dispose();
+    if (identical(notedLinkHost, _linkHost)) notedLinkHost = null;
+    _reveals.dispose();
     _registry.dispose();
     _canvasContextOpen?.removeListener(_syncContextOpen);
     _contextOpen.dispose();
@@ -774,6 +793,7 @@ class _HomeState extends State<Home> {
       tools: notebook.tools,
       readOnly: notebook.readOnlyReason != null,
       findRequests: _findRequests,
+      revealRequests: _reveals,
       issueSilence: _issueSilence,
       boxTypeName: boxTypeSingularName,
       aiMerge: notebook.aiMerge,

@@ -678,6 +678,109 @@ void main() {
     expect(opened, ['https://open.example']);
   });
 
+  group('the link dialog pickers', () {
+    late _FakeLinkHost host;
+    setUp(() {
+      host = _FakeLinkHost()
+        ..pageList = const [
+          LinkablePage('1111111111111111', ['Pages', 'Trips', 'Packing']),
+          LinkablePage('2222222222222222', ['Work', 'Plan']),
+        ]
+        ..boxList = const {
+          '2222222222222222': [LinkableBox('aaaaaaaaaaaaaaaa', 'Budget'), LinkableBox('bbbbbbbbbbbbbbbb', 'Drawing')],
+        };
+      notedLinkHost = host;
+    });
+    tearDown(() => notedLinkHost = null);
+
+    testWidgets('Link to page: search the list, pick one, the selection links by id', (t) async {
+      await pump(t, [
+        {'insert': 'see the plan here'},
+      ]);
+      final editor = await focusNote(t);
+      editor.selection = Selection.single(path: [0], startOffset: 8, endOffset: 12);
+      await frames(t);
+      await ctrlK(t);
+      await t.tap(find.byKey(const ValueKey('link-to-page')));
+      await frames(t);
+      expect(find.text('Packing'), findsOneWidget);
+      expect(find.text('Pages / Trips'), findsOneWidget, reason: 'the path');
+      await t.enterText(find.byKey(const ValueKey('link-picker-search')), 'work plan');
+      await frames(t);
+      expect(find.text('Packing'), findsNothing);
+      await t.tap(find.byKey(const ValueKey('link-picker-item-2222222222222222')));
+      await frames(t);
+      expect(delta(editor), [
+        {'insert': 'see the '},
+        {
+          'insert': 'plan',
+          'attributes': {'href': 'noted:page/2222222222222222'},
+        },
+        {'insert': ' here'},
+      ]);
+      expect((c.page.node('n')! as BoxRecord).data!.text, contains('noted:page/2222222222222222'));
+    });
+
+    testWidgets('Link to box: pick a page, then a box; a bare caret inserts the label', (t) async {
+      await pump(t, [
+        {'insert': 'go: '},
+      ]);
+      final editor = await focusNote(t);
+      editor.selection = Selection.collapsed(Position(path: [0], offset: 4));
+      await frames(t);
+      await ctrlK(t);
+      await t.tap(find.byKey(const ValueKey('link-to-box')));
+      await frames(t);
+      await t.tap(find.byKey(const ValueKey('link-picker-item-2222222222222222')));
+      await frames(t);
+      expect(find.text('Budget'), findsOneWidget);
+      expect(find.text('Drawing'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('link-picker-item-bbbbbbbbbbbbbbbb')));
+      await frames(t);
+      expect(delta(editor).last, {
+        'insert': 'Drawing',
+        'attributes': {'href': 'noted:box/bbbbbbbbbbbbbbbb'},
+      });
+    });
+
+    testWidgets('cancelling a picker changes nothing', (t) async {
+      await pump(t, [
+        {'insert': 'go: '},
+      ]);
+      final editor = await focusNote(t);
+      editor.selection = Selection.collapsed(Position(path: [0], offset: 4));
+      await frames(t);
+      await ctrlK(t);
+      await t.tap(find.byKey(const ValueKey('link-to-page')));
+      await frames(t);
+      await t.tap(find.text('Cancel').last);
+      await frames(t);
+      expect(find.text('Insert link'), findsOneWidget, reason: 'back in the link dialog');
+      expect(delta(editor), [
+        {'insert': 'go: '},
+      ]);
+    });
+
+    testWidgets('the pickers are offered only while the app has a link host', (t) async {
+      notedLinkHost = null;
+      await pump(t, [
+        {'insert': 'go: '},
+      ]);
+      final editor = await focusNote(t);
+      editor.selection = Selection.collapsed(Position(path: [0], offset: 4));
+      await frames(t);
+      await ctrlK(t);
+      expect(find.byKey(const ValueKey('link-to-page')), findsNothing);
+      await t.tap(find.text('Cancel'));
+      await frames(t);
+      notedLinkHost = host;
+      editor.selection = Selection.collapsed(Position(path: [0], offset: 4));
+      await frames(t);
+      await ctrlK(t);
+      expect(find.byKey(const ValueKey('link-to-page')), findsOneWidget);
+    });
+  });
+
   group('opening a link with the real opener', () {
     final launched = <String>[];
 
@@ -874,6 +977,63 @@ void main() {
       await ctrlClick(t, 'noted:page/1');
       expect(find.text('Open this link?'), findsOneWidget);
       expect(launched, isEmpty);
+    });
+
+    group('page and box links open in Noted', () {
+      const pageId = '0123456789abcdef';
+      late _FakeLinkHost host;
+      setUp(() {
+        host = _FakeLinkHost();
+        notedLinkHost = host;
+      });
+      tearDown(() => notedLinkHost = null);
+
+      testWidgets('a page link opens through the host: no question, nothing for the system', (t) async {
+        await ctrlClick(t, 'noted:page/$pageId');
+        expect(host.opened, [const NotedLink(NotedLinkKind.page, pageId)]);
+        expect(find.byKey(const ValueKey('open-confirm-dialog')), findsNothing);
+        expect(launched, isEmpty);
+      });
+
+      testWidgets('a box link opens through the host too', (t) async {
+        await ctrlClick(t, 'noted:box/$pageId');
+        expect(host.opened, [const NotedLink(NotedLinkKind.box, pageId)]);
+        expect(launched, isEmpty);
+      });
+
+      testWidgets('a page or box that is gone says so and opens nothing', (t) async {
+        host.result = NotedLinkResult.pageGone;
+        await ctrlClick(t, 'noted:page/$pageId');
+        expect(find.text("That page isn't there."), findsOneWidget);
+        expect(launched, isEmpty);
+      });
+
+      testWidgets('a box that is gone says so', (t) async {
+        host.result = NotedLinkResult.boxGone;
+        await ctrlClick(t, 'noted:box/$pageId');
+        expect(find.text("That box isn't there."), findsOneWidget);
+      });
+
+      testWidgets('the light view opens it too', (t) async {
+        await lightCtrlClick(t, 'noted:page/$pageId');
+        expect(host.opened, hasLength(1));
+        expect(find.byKey(const ValueKey('open-confirm-dialog')), findsNothing);
+      });
+
+      for (final other in ['noted:other/$pageId', 'noted:page/$pageId/..', 'noted:page/abc', 'noted:$pageId']) {
+        testWidgets('$other keeps asking and never reaches the host', (t) async {
+          await ctrlClick(t, other);
+          expect(find.text('Open this link?'), findsOneWidget);
+          expect(host.opened, isEmpty);
+          expect(launched, isEmpty);
+        });
+      }
+
+      testWidgets('without a host a page link keeps asking', (t) async {
+        notedLinkHost = null;
+        await ctrlClick(t, 'noted:page/$pageId');
+        expect(find.text('Open this link?'), findsOneWidget);
+      });
     });
 
     // Relative text with a backslash is no path: never handed to the system.
@@ -1116,4 +1276,21 @@ void main() {
       expect(find.text("This link can't be opened."), findsOneWidget);
     });
   });
+}
+
+class _FakeLinkHost implements NotedLinkHost {
+  NotedLinkResult result = NotedLinkResult.opened;
+  final List<NotedLink> opened = [];
+  List<LinkablePage> pageList = const [];
+  Map<String, List<LinkableBox>> boxList = const {};
+  @override
+  Future<NotedLinkResult> open(NotedLink link) async {
+    opened.add(link);
+    return result;
+  }
+
+  @override
+  Future<List<LinkablePage>> pages() async => pageList;
+  @override
+  Future<List<LinkableBox>> boxesOn(String pageId) async => boxList[pageId] ?? const [];
 }

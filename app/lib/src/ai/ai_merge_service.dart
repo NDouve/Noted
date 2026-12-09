@@ -364,7 +364,7 @@ class AiMergeService implements PageAiMerge {
   }, linkTarget: linkTarget);
 
   // The server shows a link to a page the AI can't see as its text only, and
-  // the importer drops links it doesn't keep (`noted:`, `file:`, other
+  // the importer drops links it doesn't keep (`file:`, other `noted:` forms, other
   // schemes): an exact echo of such a block comes back without the link.
   static String? _textOnlyInternalLinks(String href) {
     final h = href.toLowerCase();
