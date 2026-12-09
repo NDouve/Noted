@@ -464,6 +464,15 @@ void main() {
       }
     }
 
+    // Closes the panel and lets its scans end (they hold files on real IO).
+    Future<void> drain(WidgetTester t) async {
+      await t.pumpWidget(const SizedBox());
+      for (var i = 0; i < 8; i++) {
+        await t.runAsync(() => realIoPause(50));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+    }
+
     testWidgets('revoking the last live code warns with the count and defaults to Replace instead; Revoke still revokes; orphans are assigned from the list', (t) async {
       final a = await io(t, () => connect('A'));
       final aId = parseAiToken(a)!.id;
@@ -507,6 +516,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 100));
       expect(find.byKey(const ValueKey('steward-assign-result')), findsOneWidget);
       expect((await io(t, () => nb.stewardOrphans(binderPath))).orphans, isEmpty);
+      await drain(t);
     });
 
     testWidgets('one of several codes: no warning', (t) async {
