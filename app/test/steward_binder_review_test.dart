@@ -50,6 +50,7 @@ void main() {
   });
   tearDown(() async {
     NotebookSteward.mirrorRefusedForTest = null;
+    NotebookSteward.filesListedHookForTest = null;
     nb.syncHook = null;
     await nb.flush();
     nb.dispose();
@@ -121,6 +122,8 @@ void main() {
       created: DateTime.utc(2026, 12, 8),
     ),
   );
+
+  Map<String, Object?> entryJson(String text) => oneEntry(text).entries.single.json;
 
   void writeInto(String pageId, List<BoxRecord> boxes, {PageMeta Function(PageMeta m)? meta}) {
     var p = disk(pageId);
@@ -408,6 +411,183 @@ void main() {
     });
   });
 
+  group('round 2', () {
+    test('Codex R-1: Apply default level confirms only the levels it wrote', () async {
+      final a = parseAiToken(await nb.connectBinderSteward(binderPath, 'A'))!.id;
+      final b = parseAiToken(await nb.connectBinderSteward(binderPath, 'B'))!.id;
+      final note = createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(note);
+      await nb.flush();
+      // A: an explicit Read in the box.
+      final codec = nb.modules.codecs.codecFor('noted.note')!;
+      final live = nb.modules.codecs.resolve(nb.current!.page.node(note.id)! as BoxRecord) as LiveBox;
+      final set = boxSettingsWith(codec.boxSettings(live.data), (m) => m['steward'] = {
+        'access': {a: 'read'},
+      });
+      nb.current!.replaceBoxData({note.id: codec.withBoxSettings(live.data, set)});
+      await nb.flush();
+      await nb.setStewardDefaultLevel(binderPath, StewardLevel.write);
+      expect(await nb.applyStewardDefaultLevel(binderPath), 1);
+      StewardLevel? confirmed(String code) => service.store.read().stewardApproval(code)?.confirmedLevel(home, note.id);
+      expect(confirmed(a), isNot(StewardLevel.write), reason: 'A stays Read, so a later raise is asked');
+      expect(confirmed(b), StewardLevel.write);
+    });
+
+    test('Codex R-2: Keep this one with both inboxes on the same page', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'add_inbox_entry', {'text': 'First', 'type': 'finding'})).ok, isTrue);
+      final kept = boxOf(stewardInboxTypeId)!;
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+      final other = rawBox(stewardInboxTypeId, stewardInboxVersion, oneEntry('Other').json);
+      writeInto(home, [other]);
+      await nb.reopenForTest(binderPath);
+      await nb.keepStewardInbox(binderPath, home, kept);
+      expect(disk(home).node(other.id), isNull);
+      final d = StewardInboxData.decode((disk(home).node(kept)! as BoxRecord).data!.decode());
+      expect(d.entries.map((e) => e.text), containsAll(['First', 'Other']));
+    });
+
+    test('re-reported: an entry kept with older text doesn\'t let the only newer text be deleted', () async {
+      final code = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(code, 'add_inbox_entry', {'text': 'First', 'type': 'finding'})).ok, isTrue);
+      final kept = boxOf(stewardInboxTypeId)!;
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+      final entry = entryJson('Newer text');
+      final other = rawBox(stewardInboxTypeId, stewardInboxVersion, StewardInboxData.empty().withEntry(entry).json);
+      writeInto(away, [other]);
+      await nb.reopenForTest(binderPath);
+      // Right before the other inbox is deleted, the kept one has the entry's
+      // id only, with older text.
+      nb.syncHook = (point, path) async {
+        if (point != 'closed-update-read' || !path.endsWith('$away.canvas')) return;
+        final p = disk(home);
+        final b = p.node(kept)! as BoxRecord;
+        final d = StewardInboxData.decode(b.data!.decode());
+        final back = StewardInboxData({
+          ...d.json,
+          'entries': [
+            for (final e in d.entries)
+              if (!e.id.startsWith('${entry['id']}')) e.json,
+            {...entry, 'text': 'Older text'},
+          ],
+        });
+        pageFile(home).writeAsStringSync(
+          writePage(p.replaceNode(b.withContent(data: RawJson.encode(back.json), dataVersion: stewardInboxVersion, snapshotText: '', newRev: 'r3'))),
+        );
+      };
+      await expectLater(nb.keepStewardInbox(binderPath, home, kept), throwsA(isA<NotebookException>()));
+      expect(disk(away).node(other.id), isA<BoxRecord>(), reason: 'the only newer text is kept');
+    });
+
+    test('A: a listed page that vanishes before its read is not a page that lost the box', () async {
+      final (box, _) = await olderBox();
+      final code = await nb.connectSteward(box, 'New');
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.flush();
+      final f = pageFile(home);
+      final away = '${root.path}/away.bin';
+      NotebookSteward.filesListedHookForTest = (folder) async {
+        if (f.existsSync()) f.renameSync(away);
+      };
+      final r = await tool(code, 'steward_info');
+      NotebookSteward.filesListedHookForTest = null;
+      File(away).renameSync(f.path);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, isNot(AiLinkCode.badCode), reason: 'blocked while unreadable, never every code refused');
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+    });
+
+    test('D: a page being removed that can\'t be read refuses, even after the box was retired', () async {
+      final (box, _) = await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      final away = await nb.createPage(binderPath: binderPath);
+      await nb.open(home);
+      nb.current!.delete(box);
+      await nb.flush();
+      expect(savedBinder().steward!.migratedFrom!.retired, isTrue);
+      final f = pageFile(away);
+      final bytes = f.readAsBytesSync();
+      NotebookSteward.filesListedHookForTest = (folder) async {
+        f.writeAsStringSync('{ not a page');
+      };
+      await expectLater(nb.delete(away), throwsA(isA<NotebookException>()));
+      NotebookSteward.filesListedHookForTest = null;
+      f.writeAsBytesSync(bytes);
+    });
+
+    test('the switch owed is never read from a box whose type is off', () async {
+      final (box, _) = await olderBox();
+      await nb.prepareStewardSettings(binderPath);
+      final b = savedBinder();
+      binderFile().writeAsStringSync(b.withSteward(b.steward!.withClosedWrites(false).json).write());
+      final codec = nb.modules.codecs.codecFor(stewardBoxTypeId)!;
+      nb.current!.replaceBoxData({box: codec.decode(boxData(home, box).withClosedWrites(false).json, stewardBoxVersion)});
+      await nb.flush();
+      await nb.setBoxType(home, stewardBoxTypeId, false);
+      await nb.flush();
+      await nb.reopenForTest(binderPath);
+      await nb.stewardView(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      expect(savedBinder().steward!.migratedFrom!.closedWrites, isTrue, reason: 'nothing read from the switched-off box');
+    });
+
+    group('Codex R-3: the badge follows the saved inbox', () {
+      Future<String> withInbox() async {
+        final code = await nb.connectBinderSteward(binderPath, 'Mine');
+        await nb.stewardView(binderPath);
+        await settleNotebooks(notebooks: [nb]);
+        expect(nb.stewardBadgeOf(binderPath).count, 0);
+        return code;
+      }
+
+      Future<void> until(bool Function() ok) async {
+        for (var i = 0; i < 100 && !ok(); i++) {
+          await realIoPause(20);
+          await settleNotebooks(notebooks: [nb]);
+        }
+      }
+
+      test('an entry added over the link', () async {
+        final code = await withInbox();
+        expect((await tool(code, 'add_inbox_entry', {'text': 'Linked', 'type': 'finding'})).ok, isTrue);
+        await until(() => nb.stewardBadgeOf(binderPath).count == 1);
+        expect(nb.stewardBadgeOf(binderPath).count, 1);
+      });
+
+      test('an entry that arrives by sync', () async {
+        await withInbox();
+        final kept = boxOf(stewardInboxTypeId)!;
+        await nb.open(await nb.createPage(binderPath: binderPath));
+        await nb.flush();
+        final p = disk(home);
+        final b = p.node(kept)! as BoxRecord;
+        final d = StewardInboxData.decode(b.data!.decode()).withEntry(entryJson('Synced'));
+        pageFile(home).writeAsStringSync(
+          writePage(p.replaceNode(b.withContent(data: RawJson.encode(d.json), dataVersion: stewardInboxVersion, snapshotText: '', newRev: 'r9'))),
+        );
+        await nb.checkFile(pageFile(home).path);
+        await until(() => nb.stewardBadgeOf(binderPath).count == 1);
+        expect(nb.stewardBadgeOf(binderPath).count, 1);
+        expect(nb.stewardViewOf(binderPath)!.inbox!.data.entries.map((e) => e.text), contains('Synced'));
+      });
+
+      test('a deferral that runs out', () async {
+        final code = await withInbox();
+        expect((await tool(code, 'add_inbox_entry', {'text': 'Later', 'type': 'finding'})).ok, isTrue);
+        await nb.stewardView(binderPath);
+        final id = nb.stewardViewOf(binderPath)!.inbox!.data.entries.single.id;
+        await nb.deferStewardEntry(binderPath, id, DateTime.now().add(const Duration(milliseconds: 600)));
+        await nb.stewardView(binderPath);
+        expect(nb.stewardBadgeOf(binderPath).count, 0);
+        await until(() => nb.stewardBadgeOf(binderPath).count == 1);
+        expect(nb.stewardBadgeOf(binderPath).count, 1);
+      });
+    });
+  });
+
   group('Codex R-2: Binder settings after a saved change', () {
     Future<T> io<T>(WidgetTester t, Future<T> Function() f) async => (await t.runAsync(f)) as T;
 
@@ -443,6 +623,27 @@ void main() {
       await tap(t, const ValueKey('steward-rules-save'));
       expect(t.widget<TextButton>(find.byKey(const ValueKey('steward-rules-save'))).onPressed, isNull, reason: 'saved: nothing to save');
       expect(savedBinder().steward!.defaultLevel, StewardLevel.write);
+    });
+
+    testWidgets('round 2, Codex R-3: an entry that arrives shows in the open panel', (t) async {
+      t.view.physicalSize = const Size(1000, 4000);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final code = await io(t, () => nb.connectBinderSteward(binderPath, 'Mine'));
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: SettingsPanel.binder(notebook: nb, binderPath: binderPath))));
+      await t.pump();
+      await io(t, () => nb.stewardView(binderPath));
+      await t.pump();
+      expect(find.text('Arrived over the link'), findsNothing);
+      await io(t, () => tool(code, 'add_inbox_entry', {'text': 'Arrived over the link', 'type': 'finding'}));
+      for (var i = 0; i < 50 && find.text('Arrived over the link').evaluate().isEmpty; i++) {
+        await t.runAsync(() async {
+          await realIoPause(20);
+          await settleNotebooks(notebooks: [nb]);
+        });
+        await t.pump();
+      }
+      expect(find.text('Arrived over the link'), findsOneWidget);
     });
 
     testWidgets('Delete… shows the box it names; Cancel keeps it', (t) async {

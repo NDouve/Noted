@@ -2548,6 +2548,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   late final Map<String, String> _known = _TrackedMap((k) {
     _fileStamps.remove(k);
     _baseText.remove(k);
+    _stewardFileChanged(k);
   });
   // The text a moved page's file held when it was moved, for a page whose stamp
   // didn't match (2b): `_known` is dropped so the file is read, and this is
@@ -11970,6 +11971,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // the binders being settled, and what is pending from a click.
   final Map<String, StewardView> _stewardViews = {};
   final Map<String, ({int count, bool warn})> _stewardBadges = {};
+  // Pending re-readings of a binder's steward (a saved inbox change, a
+  // deferral running out), by binder path or `defer:` and the path.
+  final Map<String, Timer> _stewardRefreshTimers = {};
   final Map<String, String> _stewardSkipped = {};
   final Set<String> _stewardSettling = {};
   final Map<String, Set<String>> _stewardRevoking = {};
@@ -24080,6 +24084,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @override
   void dispose() {
     _disposed = true;
+    for (final t in _stewardRefreshTimers.values) {
+      t.cancel();
+    }
+    _stewardRefreshTimers.clear();
     aiAccess?.removeListener(_aiCodesChanged);
     _ownCopyRefused.clear();
     _pending.clear();

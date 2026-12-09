@@ -72,10 +72,11 @@ extension NotebookSteward on Notebook {
   // The sections listed with binder id [binderId], the first one first.
   List<BinderSection> _stewardSectionsOf(String binderId) => [
     for (final s in _binders.values)
-      // Or one whose binder file isn't usable now, by the id last recorded.
+      // Or one whose binder file isn't usable now, by the id last recorded
+      // (none recorded: its bytes decide in [_stewardInputs]).
       if ((s.saved ?? s.binder)?.id == binderId ||
           ((s.saved ?? s.binder) == null &&
-              _binderIds[Notebook._key(s.path)] == binderId))
+              (_binderIds[Notebook._key(s.path)] ?? binderId) == binderId))
         s,
   ];
 
@@ -92,6 +93,10 @@ extension NotebookSteward on Notebook {
           if (!names.contains(page)) page,
     };
   }
+
+  /// Test seam: awaited after a folder's page files are listed for the
+  /// steward and before they are read.
+  static Future<void> Function(String folder)? filesListedHookForTest;
 
   // Every `*.canvas` file of [s]'s folder as saved now (rule 3).
   Future<List<StewardPageFile>> _stewardFilesOf(
@@ -115,6 +120,7 @@ extension NotebookSteward on Notebook {
       if (replacing.isEmpty || tries == 4) break;
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
+    await filesListedHookForTest?.call(s.path);
     for (final name in replacing) {
       final m = _stewardIdInName.firstMatch(name);
       out.add(
@@ -160,9 +166,9 @@ extension NotebookSteward on Notebook {
           } on Object {
             out.add(StewardPageFile.unreadable(e.path, mayBe: {?m?.group(1)}));
           }
-        case StoredMissing():
-          break;
         default:
+          // Listed, then gone before the read (set aside mid-replace) or not
+          // readable: it may hold the box.
           out.add(StewardPageFile.unreadable(e.path, mayBe: {?m?.group(1)}));
       }
     }
@@ -195,7 +201,18 @@ extension NotebookSteward on Notebook {
           if (r.binder.id != binder.id) continue; // another binder now
           copies.add(StewardCopy.readable(path, r.binder));
         } else {
-          copies.add(StewardCopy.unusable(path));
+          // Not usable: what its bytes show; another binder's id doesn't
+          // count, anything else blocks.
+          final got = await _read(path);
+          // No binder file there and no id recorded: nothing to count.
+          if (got is StoredMissing &&
+              _binderIds[Notebook._key(other.path)] == null) {
+            continue;
+          }
+          final copy = stewardCopyOf(path, got is StoredBytes ? got.bytes : null);
+          final id = copy.binder?.id ?? copy.binderId;
+          if (id != null && id != binder.id) continue;
+          copies.add(StewardCopy.unusable(path, binderId: id));
           continue;
         }
       }
@@ -279,9 +296,69 @@ extension NotebookSteward on Notebook {
       count: inbox?.data.openCountAt(DateTime.now()) ?? 0,
       warn: _stewardWarns(inputs.binder, effective),
     );
+    _stewardDeferTimer(binderPath, inbox?.data);
     notifyListeners();
     if (settle) _stewardSettle(binderPath, view);
     return view;
+  }
+
+  // A page file's known text changed (a save, a publish, a link write, a
+  // reading after sync): when it held or holds an inbox, a binder whose steward
+  // was read is read again, so the badge and Binder settings follow it.
+  void _stewardFileChanged(String key) {
+    if (_disposed || _stewardViews.isEmpty) return;
+    final before = _known[key];
+    scheduleMicrotask(() {
+      if (_disposed) return;
+      bool inbox(String? t) => t != null && t.contains('"$stewardInboxTypeId"');
+      if (!inbox(before) && !inbox(_known[key])) return;
+      for (final path in _stewardViews.keys.toList()) {
+        final dir = Notebook._key(path);
+        if (key.length > dir.length && key.startsWith(dir)) {
+          _stewardRefreshSoon(path);
+        }
+      }
+    });
+  }
+
+  // Binder [path]'s steward read again shortly, once for a burst of changes.
+  void _stewardRefreshSoon(String path, [String? slot]) {
+    final k = slot ?? path;
+    _stewardRefreshTimers.remove(k)?.cancel();
+    _stewardRefreshTimers[k] = Timer(const Duration(milliseconds: 100), () {
+      _stewardRefreshTimers.remove(k);
+      if (_disposed) return;
+      _spawnOutside(
+        () => unawaited(
+          _track('steward reading of $path', () async {
+            try {
+              await stewardView(path, settle: false);
+            } on Object catch (e) {
+              debugPrint('Reading the steward of $path failed: $e');
+            }
+          }()),
+        ),
+      );
+    });
+  }
+
+  // The badge counts an entry again once its deferral runs out: read again
+  // then.
+  void _stewardDeferTimer(String path, StewardInboxData? inbox) {
+    final k = 'defer:$path';
+    _stewardRefreshTimers.remove(k)?.cancel();
+    final now = DateTime.now().toUtc();
+    DateTime? next;
+    for (final e in inbox?.entries ?? const <StewardEntry>[]) {
+      final until = e.deferUntil;
+      if (e.status != 'open' || until == null || !until.isAfter(now)) continue;
+      if (next == null || until.isBefore(next)) next = until;
+    }
+    if (next == null) return;
+    _stewardRefreshTimers[k] = Timer(next.difference(now) + const Duration(milliseconds: 20), () {
+      _stewardRefreshTimers.remove(k);
+      if (!_disposed) _stewardRefreshSoon(path, k);
+    });
   }
 
   bool _stewardWarns(Binder binder, EffectiveSteward e) {
@@ -939,8 +1016,13 @@ extension NotebookSteward on Notebook {
   bool _stewardSwitchOwed(StewardInBinder e) {
     final from = e.stored.migratedFrom;
     if (from == null || !from.closedWrites || e.data.closedWrites) return false;
-    if (e.box.isEmpty) return false;
-    for (final b in e.box) {
+    // Only boxes whose type is allowed are decoded; none such: not owed.
+    final allowed = [
+      for (final b in e.box)
+        if (b.typeAllowed) b,
+    ];
+    if (allowed.isEmpty) return false;
+    for (final b in allowed) {
       final main = stewardBoxVersionsOf(b.box).versions.firstOrNull;
       if (main == null || main.closedWrites) return false;
     }
@@ -1068,15 +1150,12 @@ extension NotebookSteward on Notebook {
         if (x.box.id == from.box) x,
     ];
     final ids = pageIds.toSet();
-    if (!found.any((x) => ids.contains(x.pageId))) {
-      // Not on these pages: unless a page that can't be read may hold it.
-      if (found.isEmpty &&
-          !from.retired &&
-          inputs.files.any((f) => !f.readable && ids.any(f.mayHold))) {
-        throw const NotebookException(stewardRetireRefusedText);
-      }
-      return;
+    // A page being removed that can't be read may hold the box, whatever
+    // `retired` says: refused.
+    if (inputs.files.any((f) => !f.readable && ids.any(f.mayHold))) {
+      throw const NotebookException(stewardRetireRefusedText);
     }
+    if (!found.any((x) => ids.contains(x.pageId))) return;
     final pages = {for (final x in found) x.pageId};
     if (inputs.files.any((f) => !f.readable && pages.any(f.mayHold))) {
       throw const NotebookException(stewardRetireRefusedText);
@@ -1497,15 +1576,21 @@ extension NotebookSteward on Notebook {
       throw const NotebookException("The binder can't be read now; try again.");
     }
     final destPath = _storeOf(binderPath).pathFor(page);
-    // The kept box's saved file holds every entry of [source].
+    // The kept box in [p] holds all of [source]: merging it in changes
+    // nothing, so no entry, and no newer text or status, is only in [source].
+    bool holdsIn(NotedPage p, StewardInboxData source) {
+      final kept = _stewardInboxIn(p, box);
+      if (kept == null) return false;
+      final merged = mergeStewardInbox(StewardInboxData.empty(), kept.data, source);
+      return stewardJsonEquals(merged.json, kept.data.json);
+    }
+
+    // The kept box's saved file holds all of [source].
     bool destHolds(StewardInboxData source) {
       try {
         final r = _readSync(destPath);
         if (r is! StoredBytes) return false;
-        final p = readPage(r.text);
-        final kept = _stewardInboxIn(p, box);
-        return kept != null &&
-            source.entries.every((e) => kept.data.findEntry(e.id) != null);
+        return holdsIn(readPage(r.text), source);
       } on Object {
         return false;
       }
@@ -1541,6 +1626,8 @@ extension NotebookSteward on Notebook {
       }
       if (_current?.page.id == op) await flush();
       var changed = false;
+      var notHeld = false;
+      final samePage = op == page;
       try {
         final removed = await _updateClosedPage(
           binderPath,
@@ -1551,12 +1638,24 @@ extension NotebookSteward on Notebook {
               changed = true;
               return null; // changed since the merge: kept
             }
+            // Both on this page: the page published is the one checked.
+            if (samePage && !holdsIn(p, source)) {
+              notHeld = true;
+              return null;
+            }
             return p.removeNode(ob);
           },
           adoptMeta: false,
           // Right before the delete publishes: the kept box still holds them.
-          authorize: () => destHolds(source) ? null : AiLinkCode.busy,
+          authorize: samePage
+              ? null
+              : () => destHolds(source) ? null : AiLinkCode.busy,
         );
+        if (removed == null && notHeld) {
+          throw const NotebookException(
+            "The entries couldn't be carried over, so both inboxes were kept.",
+          );
+        }
         if (removed == null && changed) {
           throw const NotebookException(
             'The other inbox changed, so both inboxes were kept. Try again.',
@@ -1620,19 +1719,30 @@ extension NotebookSteward on Notebook {
             isEncryptedBox(n)) {
           continue;
         }
+        // The codes whose level this write sets; a code with a level of its
+        // own keeps it, unconfirmed.
+        var applied = const <String>[];
         final ok = await _stewardPublishBox(binderPath, id, n.id, (live) {
           final codec = modules.codecs.codecFor(n.typeId);
           if (codec == null || !codec.hasBoxSettings) return null;
-          final next = boxSettingsWithDefaultLevel(
-            codec.boxSettings(live),
-            codes,
-            level,
-          );
-          return next == null ? null : codec.withBoxSettings(live, next);
+          final before = codec.boxSettings(live);
+          final next = boxSettingsWithDefaultLevel(before, codes, level);
+          if (next == null) return null;
+          final had = before == null
+              ? const <String, StewardLevel>{}
+              : BoxSettings.read(before)?.stewardAccess ??
+                    const <String, StewardLevel>{};
+          final now = BoxSettings.read(next)?.stewardAccess ??
+              const <String, StewardLevel>{};
+          applied = [
+            for (final c in codes)
+              if (!had.containsKey(c) && now[c] == level) c,
+          ];
+          return codec.withBoxSettings(live, next);
         });
         if (!ok) continue;
         changed++;
-        for (final code in codes) {
+        for (final code in applied) {
           try {
             aiAccess?.store.confirmStewardLevel(
               code,
