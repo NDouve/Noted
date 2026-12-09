@@ -159,12 +159,15 @@ NotedPage reflowManaged(NotedPage page, {Set<String> fileDisallowed = const {}})
 /// `order` follows the last box of the flow, or goes by [hintY]: before the
 /// first box that sits at or below it. `y` is the first on the grid below
 /// every box in its columns, so nothing else moves; the reflow settles it when
-/// the app opens the page.
+/// the app opens the page. With [estimated] the layout carries the marker for
+/// a height nobody measured (a note's estimate): the first measurement on open
+/// may shrink it.
 ({BoxLayout layout, Bounds bounds}) placeManagedNew(
   NotedPage page, {
   required LayoutArea area,
   required double height,
   double? hintY,
+  bool estimated = false,
   int Function(int max)? nextInt,
 }) {
   final order = _orderFor(page, hintY, null, nextInt);
@@ -178,7 +181,7 @@ NotedPage reflowManaged(NotedPage page, {Set<String> fileDisallowed = const {}})
     }
   }
   return (
-    layout: BoxLayout(area: area, order: order),
+    layout: BoxLayout(area: area, order: order).withEstimated(estimated),
     bounds: Bounds(x, _ceilUnit(from), w, height),
   );
 }

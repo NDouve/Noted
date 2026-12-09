@@ -935,6 +935,8 @@ void main() {
       final ba = after.node(json(a)['box']! as String)! as BoxRecord;
       final bb = after.node(json(b)['box']! as String)! as BoxRecord;
       expect(ba.layout!.area, LayoutArea.main);
+      expect(ba.layout!.estimated, isTrue, reason: 'a closed write cannot measure the note');
+      expect(bb.layout!.estimated, isTrue);
       expect(ba.bounds.x, 0);
       expect(ba.bounds.width, 760);
       expect(ba.bounds.y % 8, 0);

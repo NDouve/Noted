@@ -360,9 +360,19 @@ class CanvasController extends ChangeNotifier {
       // box's content. Otherwise the box only grows, so two devices that
       // measure differently settle at the larger height instead of
       // trading heights through sync.
-      final may = _mayShrink.remove(id);
+      // A height a writer estimated (the layout's `estimated` marker) may shrink
+      // at its first measurement too.
+      final marked = box.layout?.estimated ?? false;
+      final may = _mayShrink.remove(id) || marked;
       if (!may && wanted.height < box.bounds.height) {
         wanted = Bounds(wanted.x, wanted.y, wanted.width, box.bounds.height);
+      }
+      if (marked) {
+        // The measurement settles it: the marker goes, as a layout change
+        // under a fresh rev (B1). Not an undo step, like the height.
+        final cleared = box.withLayoutChange(box.layout!.withEstimated(false).toRaw(), newRev: newId());
+        _set(_page.replaceNode(cleared.withBounds(wanted)));
+        return;
       }
     }
     final next = box.withBounds(wanted);

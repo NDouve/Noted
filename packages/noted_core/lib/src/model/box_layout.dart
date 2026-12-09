@@ -147,6 +147,15 @@ final class BoxLayout {
     raw.set('col', RawJson.encode(area.col)).set('span', RawJson.encode(area.span)),
   );
 
+  /// Whether the box's height is a writer's estimate, not a measurement
+  /// (`"estimated": true`): the first measurement on open may shrink it and
+  /// removes the marker.
+  bool get estimated => raw['estimated']?.text == 'true';
+
+  BoxLayout withEstimated(bool value) => _with(
+    value ? raw.set('estimated', const RawJson.trusted('true')) : raw.remove('estimated'),
+  );
+
   BoxLayout withOrder(String key) => _with(raw.set('order', RawJson.encode(key)));
 
   BoxLayout withPinned(bool value) => _with(

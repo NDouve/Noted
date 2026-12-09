@@ -244,6 +244,29 @@ void main() {
     });
   });
 
+  group('estimated height marker (4.2)', () {
+    test('placeManagedNew marks an estimate, and the marker is kept by every layout edit and a reload', () {
+      final p = managedPage([layoutBox('a', 'a')]);
+      final placed = placeManagedNew(p, area: LayoutArea.main, height: 300, estimated: true);
+      expect(placed.layout.estimated, isTrue);
+      expect(placed.layout.toRaw().text, contains('"estimated":true'));
+      expect(placeManagedNew(p, area: LayoutArea.main, height: 300).layout.estimated, isFalse);
+      final box = plainBox('n', at: placed.bounds).withRawLayout(placed.layout.toRaw());
+      final back = readPage(writePage(p.insertNode(box))).node('n')! as BoxRecord;
+      expect(back.toRaw(), box.toRaw());
+      expect(back.layout!.estimated, isTrue);
+      expect(back.layout!.withArea(LayoutArea.side).withPinned(true).withOrder('zz').estimated, isTrue);
+      expect(back.layout!.withEstimated(false).toRaw().text, isNot(contains('estimated')));
+    });
+
+    test('the reflow keeps a marked box\'s layout bytes', () {
+      final marked = layoutBox('m', 'm', height: 300)
+          .withRawLayout(BoxLayout(area: LayoutArea.main, order: 'm').withEstimated(true).toRaw());
+      final r = reflowManaged(managedPage([layoutBox('a', 'a', height: 80), marked]));
+      expect((r.node('m')! as BoxRecord).rawLayout, marked.rawLayout);
+    });
+  });
+
   group('order keys', () {
     test('a key ending in 0 still lets a key go between it and its neighbour', () {
       final rnd = Random(3);

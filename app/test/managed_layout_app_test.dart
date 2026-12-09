@@ -158,6 +158,7 @@ void main() {
     final p = nb.current!.page;
     final ba = box(p, a), bb = box(p, b);
     expect(ba.layout, isNotNull);
+    expect(ba.layout!.estimated, isTrue, reason: 'the height is an estimate until the canvas measures it');
     expect(near(ba.bounds, bb.bounds), isFalse);
     expect(identical(reflowManaged(p), p), isTrue);
   });

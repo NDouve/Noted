@@ -153,6 +153,26 @@ void main() {
     });
   });
 
+  group('estimated marker', () {
+    test('survives a merge against a reflow (y only) and against an older build\'s untouched copy', () {
+      final marked = z.withRawLayout(BoxLayout(area: LayoutArea.main, order: z.layout!.order).withEstimated(true).toRaw());
+      final moved = marked.withBounds(Bounds(marked.bounds.x, marked.bounds.y + 80, marked.bounds.width, marked.bounds.height));
+      for (final (m, t) in [(marked, moved), (moved, marked)]) {
+        final r = _merge(managedPage([a, marked]), managedPage([a, m]), managedPage([a, t]));
+        expect(_box(r.page, 'z').layout!.estimated, isTrue);
+        expect(r.conflictedIds, isEmpty);
+      }
+    });
+
+    test('a measurement that removed the marker (fresh rev) beats an untouched side', () {
+      final marked = z.withRawLayout(BoxLayout(area: LayoutArea.main, order: z.layout!.order).withEstimated(true).toRaw());
+      final measured = marked.withLayoutChange(marked.layout!.withEstimated(false).toRaw(), newRev: 'measured');
+      final r = _merge(managedPage([a, marked]), managedPage([a, marked]), managedPage([a, measured]));
+      expect(_box(r.page, 'z').layout!.estimated, isFalse);
+      expect(_box(r.page, 'z').rev, 'measured');
+    });
+  });
+
   group('older build (B1)', () {
     test('a pin made on the new side keeps against an untouched old side', () {
       final pinned = _pin(z);

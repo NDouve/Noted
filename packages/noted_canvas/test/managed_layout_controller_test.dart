@@ -406,6 +406,44 @@ void rGroup() {
     });
   });
 
+  group('estimated height marker (4.2)', () {
+    BoxRecord marked(String id, String order, {double y = 0, double h = 300, bool on = true}) {
+      final b = _box(id, order, y: y, h: h);
+      return on ? b.withRawLayout(b.layout!.withEstimated(true).toRaw()) : b;
+    }
+
+    test('a marked note shrinks at its first measurement, loses the marker under a fresh rev, and reloads the same', () {
+      final c = _make(_page([marked('n', 'n', h: 300), _box('c', 'z', y: 324)])).c;
+      final before = _rec(c, 'n');
+      expect(before.layout!.estimated, isTrue);
+      c.requestBounds('n', const Bounds(0, 0, 760, 100));
+      final after = _rec(c, 'n');
+      expect(after.bounds.height, 100);
+      expect(after.layout!.estimated, isFalse);
+      expect(after.rev, isNot(before.rev));
+      expect(after.baseRev, before.rev);
+      expect(_y(c, 'c'), 128, reason: 'the rest rises');
+      final back = readPage(writePage(c.page));
+      expect([for (final n in back.nodes) n.toRaw().text], [for (final n in c.page.nodes) n.toRaw().text]);
+      // A later, smaller measurement is grow-only again.
+      c.requestBounds('n', const Bounds(0, 0, 760, 50));
+      expect(_rec(c, 'n').bounds.height, 100);
+    });
+
+    test('the same note without the marker does not shrink', () {
+      final c = _make(_page([marked('n', 'n', on: false)])).c;
+      c.requestBounds('n', const Bounds(0, 0, 760, 100));
+      expect(_rec(c, 'n').bounds.height, 300);
+    });
+
+    test('a marked note that measures taller grows and loses the marker', () {
+      final c = _make(_page([marked('n', 'n', h: 100)])).c;
+      c.requestBounds('n', const Bounds(0, 0, 760, 250));
+      expect(_rec(c, 'n').bounds.height, 250);
+      expect(_rec(c, 'n').layout!.estimated, isFalse);
+    });
+  });
+
   group('review fixes', () {
     test('R-1: undo of Return to layout puts the held box back at its y', () {
       final c = _make(_page([_box('a', 'a', h: 80), _box('h', 'z', area: null, y: 500)])).c;

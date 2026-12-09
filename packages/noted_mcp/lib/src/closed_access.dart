@@ -1899,6 +1899,7 @@ final class ClosedAccess {
       area: a,
       height: noteMarkdown == null ? record.bounds.height : estimateNoteHeight(noteMarkdown, a.width),
       hintY: hintY,
+      estimated: noteMarkdown != null,
     );
     return record.withRawLayout(p.layout.toRaw()).withBounds(p.bounds);
   }

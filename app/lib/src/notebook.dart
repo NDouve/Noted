@@ -12488,6 +12488,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       area: area,
       height: noteMarkdown == null ? record.bounds.height : estimateNoteHeight(noteMarkdown, area.width),
       hintY: hint,
+      estimated: noteMarkdown != null,
     );
     return record.withRawLayout(placed.layout.toRaw()).withBounds(placed.bounds);
   }
