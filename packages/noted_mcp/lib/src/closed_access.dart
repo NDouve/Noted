@@ -1120,7 +1120,7 @@ final class ClosedAccess {
     if (!_stewardReads.contains(op)) return AiLinkError(AiLinkCode.badRequest);
     final library = await NotedLibrary.load(dataDir);
     final checked = await _stewardCheck(token, op, library);
-    if (checked is AiLinkError) return checked;
+    if (checked is AiLinkResponse) return checked;
     return _stewardRead(library, checked as _StewardChecked, op, args);
   }
 
@@ -1136,11 +1136,42 @@ final class ClosedAccess {
           ? AiLinkError(AiLinkCode.busy, storeUnreadableText)
           : AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
     }
+    // Binders whose steward is in the binder file (curator stage 1): the code
+    // is looked up there, through the effective steward, never in a box.
+    final approval = view.stewardApproval(parsed.id);
+    final writer = ClosedWriter(dataDir: dataDir, folders: const []);
+    final inFile = <String>{};
+    for (final loc in library.binders) {
+      final b = loc.binder!;
+      if (!b.hasStewardMember || !inFile.add(b.id)) continue;
+      final stored = b.steward?.data.code(parsed.id);
+      final effective = await _effectiveSteward(library, b.id);
+      if (effective is StewardInBinder) {
+        final code = effective.code(parsed.id, b.id);
+        if (code == null) continue;
+        return _stewardVerified(token, op, library, parsed.id, code, effective.data, approval, writer, binderLoc: loc, stewardId: effective.id, view: view);
+      }
+      if (stored == null || !stored.boundTo(box: b.steward!.id, binder: b.id)) continue;
+      // Blocked or switched off: nothing is granted. steward_info says why,
+      // once the code's key matches.
+      final ai = stored.toAiCode(local: approval?.asLocalRow);
+      if (!verifyAiCode(token, [ai], _clock()).ok) return _error(AiLinkCode.badCode);
+      final why = switch (effective) {
+        StewardBlocked(:final reason) => AiLinkError(AiLinkCode.busy, reason),
+        _ => AiLinkError(AiLinkCode.notWritable, stewardTypeOffText),
+      };
+      await _log(writer, ai, AiCodeTarget.binder(b.id), 'steward_$op', why.wireCode);
+      if (op == 'steward_info' && approval != null && approval.isApproved) {
+        return AiLinkStewardDone({'label': stored.label, 'problem': why.message, 'boxes': const <Object?>[]});
+      }
+      return why;
+    }
     final boxes = _stewardBoxes(library);
     ({LibraryPage page, BoxRecord box, StewardBoxData data, StewardCode code})? hit;
     for (final b in boxes) {
       final c = b.data?.code(parsed.id);
       final binder = b.page.location.binder!.id;
+      if (inFile.contains(binder)) continue; // foreign: the binder's steward is in its file
       if (c != null && c.boundTo(box: b.box.id, binder: binder)) {
         hit = (page: b.page, box: b.box, data: b.data!, code: c);
         break;
@@ -1153,11 +1184,14 @@ final class ClosedAccess {
       }
       return _error(AiLinkCode.badCode);
     }
-    final approval = view.stewardApproval(parsed.id);
-    final ai = hit.code.toAiCode(local: approval?.asLocalRow, revoked: hit.data.revoked.contains(parsed.id));
-    final verdict = verifyAiCode(token, [ai], _clock());
-    final writer = ClosedWriter(dataDir: dataDir, folders: const []);
     final binderId = hit.page.location.binder!.id;
+    // Rule 2: the copies' restrictions for this box apply; a copy that can't
+    // be read blocks.
+    final effective = await _effectiveSteward(library, binderId);
+    var data = hit.data;
+    if (effective is StewardInBox) data = effective.apply(hit.box.id, data);
+    final ai = hit.code.toAiCode(local: approval?.asLocalRow, revoked: data.revoked.contains(parsed.id));
+    final verdict = verifyAiCode(token, [ai], _clock());
     final target = AiCodeTarget.binder(binderId);
     Future<AiLinkError> refuse(AiLinkError e, [String? result]) async {
       await _log(writer, ai, target, 'steward_$op', result ?? e.wireCode);
@@ -1168,6 +1202,7 @@ final class ClosedAccess {
       if (verdict.failure == AiCodeFailure.expired) return refuse(_error(AiLinkCode.expired));
       return _error(AiLinkCode.badCode);
     }
+    if (effective is StewardBlocked) return refuse(AiLinkError(AiLinkCode.busy, effective.reason));
     if (approval == null || !approval.isApproved) {
       return refuse(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst), aiMcpResultPendingApproval);
     }
@@ -1196,15 +1231,106 @@ final class ClosedAccess {
       code: hit.code,
       ai: ai,
       approval: approval,
-      page: hit.page,
-      box: hit.box,
-      data: hit.data,
+      location: hit.page.location,
+      stewardId: hit.box.id,
+      data: data,
       binder: binderId,
       inboxPage: inbox?.page,
       inbox: inbox?.box,
       twoBoxes: two,
       view: view,
     );
+  }
+
+  // The rest of the check for an Organize code found in the binder file's
+  // steward settings ([effective] has every restriction applied): its key and
+  // expiry, its approval, and validity. Conflicts, locks and ambiguity count
+  // only for the inbox, when a tool touches it (_inboxOf).
+  Future<Object> _stewardVerified(
+    String token,
+    String op,
+    NotedLibrary library,
+    String codeId,
+    StewardCode code,
+    StewardBoxData effective,
+    StewardApproval? approval,
+    ClosedWriter writer, {
+    required LibraryLocation binderLoc,
+    required String stewardId,
+    required AiAccessView view,
+  }) async {
+    final binder = binderLoc.binder!;
+    final ai = code.toAiCode(local: approval?.asLocalRow, revoked: effective.revoked.contains(codeId));
+    final verdict = verifyAiCode(token, [ai], _clock());
+    final target = AiCodeTarget.binder(binder.id);
+    Future<AiLinkError> refuse(AiLinkError e, [String? result]) async {
+      await _log(writer, ai, target, 'steward_$op', result ?? e.wireCode);
+      return e;
+    }
+
+    if (!verdict.ok) {
+      if (verdict.failure == AiCodeFailure.expired) return refuse(_error(AiLinkCode.expired));
+      return _error(AiLinkCode.badCode);
+    }
+    if (approval == null || !approval.isApproved) {
+      return refuse(AiLinkError(AiLinkCode.notApproved, approveInNotedFirst), aiMcpResultPendingApproval);
+    }
+    if (isLockedBinder(binder)) return refuse(_error(AiLinkCode.locked));
+    // Two boxes bound to the settings' id (a foreign box doesn't count), or two
+    // inboxes.
+    final two = _binderBoxes(library, binder.id, stewardBoxTypeId).where((b) => b.box.id == stewardId).length > 1 ||
+        _binderBoxes(library, binder.id, stewardInboxTypeId).length > 1;
+    if (two && op != 'steward_info') return refuse(AiLinkError(AiLinkCode.notWritable, stewardTwoBoxesText));
+    for (final t in [stewardBoxTypeId, stewardInboxTypeId]) {
+      if (!effectiveBoxTypeAllowed(t, const [], binder: binder).allowed) {
+        return refuse(AiLinkError(AiLinkCode.notWritable, stewardTypeOffText));
+      }
+    }
+    final inboxes = _binderBoxes(library, binder.id, stewardInboxTypeId);
+    final inbox = inboxes.length == 1 ? inboxes.single : null;
+    return _StewardChecked(
+      code: code,
+      ai: ai,
+      approval: approval,
+      location: binderLoc,
+      stewardId: stewardId,
+      data: effective,
+      binder: binder.id,
+      inboxPage: inbox?.page,
+      inbox: inbox?.box,
+      twoBoxes: two,
+      view: view,
+    );
+  }
+
+  // The effective steward of binder [binderId] (rules 1 to 6), from the saved
+  // files as they are now: the first listed folder's binder file, every
+  // `noted-binder*.json` beside it and the binder file of every other listed
+  // folder with that id (rule 2), and every page file of every such folder
+  // (rule 3, conflict copies included).
+  Future<EffectiveSteward> _effectiveSteward(NotedLibrary library, String binderId) async {
+    final identity = await LockIdentity.of(dataDir);
+    final locs = [
+      for (final l in library.binders)
+        if (l.binder!.id == binderId) l,
+    ];
+    if (locs.isEmpty) return const StewardBlocked(stewardPageUnreadableText);
+    final main = locs.first;
+    final copies = <StewardCopy>[
+      for (final l in locs.skip(1)) StewardCopy.readable(NotedLibrary.binderFilePath(l.path), l.binder!),
+    ];
+    final files = <StewardPageFile>[];
+    for (final l in locs) {
+      copies.addAll(await NotedLibrary.stewardCopies(identity, l.path));
+      files.addAll(
+        await NotedLibrary.stewardPageFiles(identity, l.path, (page) {
+          final listed = library.page(page.id);
+          final chain = [page.meta, if (listed != null) ..._chain(library, listed).metas.skip(1)];
+          return effectiveBoxTypeAllowed(stewardBoxTypeId, chain, binder: l.binder).allowed;
+        }),
+      );
+    }
+    return effectiveSteward(binder: main.binder!, copies: copies, files: files);
   }
 
   // Whether the inbox type is allowed on [page] with [header] as its own
@@ -1235,7 +1361,7 @@ final class ClosedAccess {
   Future<ClosedWriteResult?> _stewardOnce(int attempt, String token, String op, Map<String, Object?> args) async {
     final library = await NotedLibrary.load(dataDir);
     final checked = await _stewardCheck(token, op, library);
-    if (checked is AiLinkError) return ClosedWriteResult.response(checked);
+    if (checked is AiLinkResponse) return ClosedWriteResult.response(checked);
     final c = checked as _StewardChecked;
     final writer0 = ClosedWriter(dataDir: dataDir, folders: const []);
     Future<ClosedWriteResult> done(AiLinkResponse r) async {
@@ -1293,7 +1419,7 @@ final class ClosedAccess {
       final again = await NotedLibrary.load(dataDir);
       if (expired) return _error(AiLinkCode.busy);
       final c2 = await _stewardCheck(token, op, again);
-      if (c2 is AiLinkError) return c2;
+      if (c2 is AiLinkResponse) return c2 is AiLinkError ? c2 : _error(AiLinkCode.busy);
       final checked2 = c2 as _StewardChecked;
       if (!checked2.data.closedWrites) return AiLinkError(AiLinkCode.notWritable, stewardClosedOffText);
       if (!checked2.approval.grantedClosedWrites) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
@@ -1369,7 +1495,7 @@ final class ClosedAccess {
   ) async {
     final library = await NotedLibrary.load(dataDir);
     final c = await _stewardCheck(token, op, library);
-    if (c is AiLinkError) return c;
+    if (c is AiLinkResponse) return c is AiLinkError ? c : _error(AiLinkCode.busy);
     final checked = c as _StewardChecked;
     if (!checked.data.closedWrites) return AiLinkError(AiLinkCode.notWritable, stewardClosedOffText);
     if (!checked.approval.grantedClosedWrites) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
@@ -1548,10 +1674,10 @@ final class ClosedAccess {
         if (parentId != null && parent == null) return notReachable;
         // A top-level page inherits the binder's access: never in a Guarded
         // binder (B6).
-        if (parentId == null && !stewardReaches(effectiveAiAccess(const [], binder: c.page.location.binder).value)) {
+        if (parentId == null && !stewardReaches(effectiveAiAccess(const [], binder: c.location.binder).value)) {
           return notReachable;
         }
-        final folder = (parent ?? c.page).location.path;
+        final folder = (parent?.location ?? c.location).path;
         final id = newId ?? newPageIdForTest?.call() ?? _newRev();
         final order = stewardNextOrder([
           for (final p in library.pages)
@@ -2023,7 +2149,7 @@ final class ClosedAccess {
           'label': c.code.label,
           'rules': noteToMarkdown(c.data.rules),
           'closedWrites': c.data.closedWrites,
-          'stewardBox': c.box.id,
+          'stewardBox': c.stewardId,
           'inbox': c.inbox?.id,
           if (c.twoBoxes) 'problem': stewardTwoBoxesText,
           'boxes': own,
@@ -2107,8 +2233,8 @@ class _StewardChecked {
     required this.code,
     required this.ai,
     required this.approval,
-    required this.page,
-    required this.box,
+    required this.location,
+    required this.stewardId,
     required this.data,
     required this.binder,
     required this.inboxPage,
@@ -2120,8 +2246,11 @@ class _StewardChecked {
   final StewardCode code;
   final AiCode ai;
   final StewardApproval approval;
-  final LibraryPage page;
-  final BoxRecord box;
+  /// The binder folder the steward organizes.
+  final LibraryLocation location;
+  /// The id its codes are bound to: the steward box, or the binder file's
+  /// `steward.id`.
+  final String stewardId;
   final StewardBoxData data;
   final String binder;
   final LibraryPage? inboxPage;

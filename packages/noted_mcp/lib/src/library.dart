@@ -138,7 +138,11 @@ final class LibrarySources {
 ///
 /// Reading never writes: no folder is created, no file is changed.
 final class NotedLibrary {
-  NotedLibrary._(this.pages, this.folders, this.standalone, this.sources, this.ambiguous, this.allAmbiguous);
+  NotedLibrary._(this.pages, this.folders, this.standalone, this.sources, this.ambiguous, this.allAmbiguous, [this.binders = const []]);
+
+  /// Every listed binder folder whose binder file could be used, in listing
+  /// order, with or without readable pages.
+  final List<LibraryLocation> binders;
 
   /// The standalone folders (one tree together).
   final List<String> standalone;
@@ -276,6 +280,7 @@ final class NotedLibrary {
     // The binder entries of a folder that is listed as standalone too.
     final alsoStandalone = <String, int>{};
     final unusableShared = <String>{};
+    final binderLocations = <LibraryLocation>[];
     for (final path in binderPaths) {
       final binder = await _readBinder(
         identity,
@@ -293,6 +298,7 @@ final class NotedLibrary {
         continue;
       }
       final loc = LibraryLocation(path, binder: binder);
+      binderLocations.add(loc);
       final own = [for (final (p, file) in choosePages(scanOf(path).found)) (p, loc, file)];
       final made = _withAccess(
         own,
@@ -401,7 +407,7 @@ final class NotedLibrary {
         }
       }
     }
-    return NotedLibrary._(pages, [...standalone, ...binderPaths], standalone, kept, ambiguous, allAmbiguous);
+    return NotedLibrary._(pages, [...standalone, ...binderPaths], standalone, kept, ambiguous, allAmbiguous, binderLocations);
   }
 
   static List<LibraryPage> _withAccess(
@@ -564,6 +570,74 @@ final class NotedLibrary {
 
   /// The binder file of the binder folder [folder].
   static String binderFilePath(String folder) => '$folder${Platform.pathSeparator}$binderFileName';
+
+  /// The binder-file copies beside [folder]'s binder file that the steward
+  /// counts (rule 2 of the curator stage 1 design): each `noted-binder*.json`
+  /// other than the binder file, read now. One not downloaded, or that can't
+  /// be read, is unusable; a folder that can't be listed gives one unusable
+  /// entry for itself.
+  static Future<List<StewardCopy>> stewardCopies(LockIdentity identity, String folder) async {
+    final out = <StewardCopy>[];
+    try {
+      await for (final e in Directory(folder).list(followLinks: false)) {
+        if (e is! File) continue;
+        final name = e.path.split(RegExp(r'[\\/]')).last;
+        final target = stubTargetName(name);
+        if (target != null) {
+          if (!isStewardCopyName(target)) continue;
+          final real = '$folder${Platform.pathSeparator}$target';
+          if (FileSystemEntity.typeSync(real, followLinks: false) != FileSystemEntityType.notFound) continue;
+          out.add(StewardCopy.unusable(real));
+          continue;
+        }
+        if (!isStewardCopyName(name)) continue;
+        out.add(stewardCopyOf(e.path, await readSource(identity, e.path)));
+      }
+    } on FileSystemException {
+      out.add(StewardCopy.unusable(folder));
+    }
+    out.sort((a, b) => a.path.compareTo(b.path));
+    return out;
+  }
+
+  /// Every `*.canvas` file in [folder] as the steward reads it (rule 3), read
+  /// now: parsed pages, and files that can't be read with the page ids their
+  /// names carry. [typeAllowed] says whether a parsed page's chain allows the
+  /// steward box type. A folder that can't be listed gives one unreadable
+  /// entry that may hold any page.
+  static Future<List<StewardPageFile>> stewardPageFiles(
+    LockIdentity identity,
+    String folder,
+    bool Function(NotedPage page) typeAllowed,
+  ) async {
+    final out = <StewardPageFile>[];
+    try {
+      await for (final e in Directory(folder).list(followLinks: false)) {
+        if (e is! File) continue;
+        final real = stubbedPagePath(e.path);
+        if (real != null) {
+          out.add(StewardPageFile.unreadable(real, mayBe: nameIds(real)));
+          continue;
+        }
+        if (!e.path.endsWith('.canvas')) continue;
+        final bytes = await readSource(identity, e.path);
+        if (bytes == null) {
+          if (await identity.isLockFile(e.path)) continue;
+          out.add(StewardPageFile.unreadable(e.path, mayBe: nameIds(e.path)));
+          continue;
+        }
+        try {
+          final page = readPage(_decode(bytes));
+          out.add(StewardPageFile.read(e.path, page, stewardTypeAllowed: typeAllowed(page)));
+        } on Object {
+          out.add(StewardPageFile.unreadable(e.path, mayBe: fileIdsOf(e.path, bytes).ids));
+        }
+      }
+    } on FileSystemException {
+      out.add(StewardPageFile.unreadable(folder));
+    }
+    return out;
+  }
 
   /// The page path a `.<name>.icloud` stub at [path] stands for, when it is a
   /// page's stub and the page file itself is not there; else null. The library
