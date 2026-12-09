@@ -378,6 +378,28 @@ void main() {
       await finish(t);
     });
 
+    testWidgets('moving to a row already in view does not scroll the tree', (t) async {
+      await start(t, size: const Size(1200, 300));
+      final scroll = find.descendant(of: find.byType(PageTreeView), matching: find.byType(Scrollable)).first;
+      double offset() => t.state<ScrollableState>(scroll).position.pixels;
+      await t.tap(row(alpha), kind: PointerDeviceKind.mouse);
+      await settle(t);
+      expect(t.state<ScrollableState>(scroll).position.maxScrollExtent, greaterThan(0), reason: 'the tree must overflow');
+      final before = offset();
+      await key(t, LogicalKeyboardKey.arrowDown);
+      await t.pumpAndSettle();
+      expect(offset(), before);
+      // A row out of view is scrolled to, and only as far as needed.
+      await key(t, LogicalKeyboardKey.end);
+      await t.pumpAndSettle();
+      expect(offset(), greaterThan(before));
+      final atEnd = offset();
+      await key(t, LogicalKeyboardKey.arrowUp);
+      await t.pumpAndSettle();
+      expect(offset(), atEnd);
+      await finish(t);
+    });
+
     testWidgets('a focused row that gets hidden hands the focus to its collapsed ancestor', (t) async {
       await start(t);
       await t.tap(row(beta));

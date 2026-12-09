@@ -424,7 +424,11 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     setState(() => _focusId = id);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final c = _rowKeys[id]?.currentContext;
-      if (c != null && c.mounted) Scrollable.ensureVisible(c);
+      // Scrolls only when the row is out of view, and only as far as needed.
+      if (c != null && c.mounted) {
+        Scrollable.ensureVisible(c, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+        Scrollable.ensureVisible(c, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart);
+      }
     });
   }
 
