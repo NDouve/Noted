@@ -207,6 +207,16 @@ and keeps its tombstones. Approval, the activity log, last use and the steward
 levels confirmed on this machine (`stewardApprovals[].levelsConfirmed`:
 `{page, box, level}`) stay local to each machine in `ai-access.json`.
 
+### 4.1.2 Steward inbox entries
+
+An entry in a steward inbox box (`noted.steward.inbox`) may also hold
+`filing` (`{page, box}`: a File in progress), `route` (`{page, box?}`),
+`deferUntil` (an ISO time; hidden from the badge until then) and `outcome`
+(`handled`, with `status` `dismissed`). Merges take each of these keys
+three-way; a filed entry drops `filing`. A block that File appended to a note
+box carries `"stewardEntry":"<entry id>"` in its `data`, so a File that is
+resumed never appends twice.
+
 ### 4.2 The snapshot
 
 `text` holds a read-only text rendering of the box's content, written by the
@@ -328,6 +338,26 @@ by `\n`.
 | `attachments` | string | `"folder"` or `"embedded"`: the default for pages in the binder (section 5). |
 | `boxTypes` | object | `{"<type id>": true\|false}`, as in the page header. Only `false` restricts a type; `true` is stored but has no effect. |
 | `ai` | string | The binder's AI access setting, as in the page header. |
+| `steward` | object | The binder's steward settings, below. Absent until a steward is connected or a steward box is migrated. |
+
+`steward` holds `id` (the id codes are bound to: a migrated box's id, or a
+fresh id), `rules` (a note document), `codes` and `revoked` (as in the steward
+box: each code stores its hash only, bound to `id` and `binderId`),
+`closedWrites`, `defaultLevel` (`read` or `write`; written into boxes only by
+"Apply to existing boxes", never read when a code is verified), `curation`
+(`stage`, `stageClose` `user`\|`steward`, `layout` `free`\|`managed`,
+`rollover` `steward`\|`size`\|`off`), `inbox` (`{page, box}`) and, after a
+migration, `migratedFrom` (`box`, `rulesHash`, `closedWrites`, `retired`).
+Unknown keys in `steward` and `curation` are kept. The steward box named by
+`migratedFrom.box` is never written by migration; its revocations and
+closed-writes-off (in any version) still restrict the settings, its codes and
+rules are not used. Copies of the binder file beside it (`noted-binder*.json`)
+with the same `binderId` restrict the settings too; one that can't be read
+blocks every Organize code until it is readable or deleted.
+
+```json
+"steward":{"id":"<16 hex>","rules":{"type":"page","children":[]},"codes":[],"revoked":[],"closedWrites":false,"defaultLevel":"read","curation":{"stage":null,"stageClose":"user","layout":"free","rollover":"steward"},"inbox":{"page":"<page id>","box":"<box id>"},"migratedFrom":{"box":"<box id>","rulesHash":"<sha256>","closedWrites":false,"retired":false}}
+```
 
 Other fields are kept in order and written back unchanged. A binder with
 `"locked":true`, or an `encryption` or `password` field, is hidden from page AI.
