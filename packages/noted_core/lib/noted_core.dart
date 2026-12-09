@@ -58,6 +58,7 @@ export 'src/search/search_index.dart'
     hide searchBoxesExamined, resetSearchBoxesExamined;
 export 'src/search/search_query.dart';
 export 'src/search/text_folding.dart';
+export 'src/steward/rollover.dart';
 export 'src/steward/steward_inbox.dart';
 export 'src/steward/steward_reach.dart';
 export 'src/steward/steward_rules.dart';

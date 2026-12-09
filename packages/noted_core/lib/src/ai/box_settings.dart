@@ -473,7 +473,7 @@ Object? boxSettingsForCopy(Object? settings) {
 /// as [boxSettingsForCopy] drops it. A key written twice is edited at every
 /// occurrence (a reader takes the last one). Returns [data] itself when
 /// nothing changes.
-RawJson rawBoxDataForCopy(RawJson data) {
+RawJson rawBoxDataForCopy(RawJson data, {bool dropRollover = false}) {
   if (!data.isObject) return data;
   final text = data.text;
   final List<(String, int, int)> spans;
@@ -491,7 +491,7 @@ RawJson rawBoxDataForCopy(RawJson data) {
   var out = text;
   for (var i = spans.length - 1; i >= 0; i--) {
     if (spans[i].$1 != boxSettingsKey) continue;
-    final edit = _copyEdit(out, spans[i].$2, spans[i].$3);
+    final edit = _copyEdit(out, spans[i].$2, spans[i].$3, dropRollover);
     if (edit != null) out = out.replaceRange(edit.$1, edit.$2, edit.$3);
   }
   return out == text ? data : RawJson.trusted(out);
@@ -499,7 +499,7 @@ RawJson rawBoxDataForCopy(RawJson data) {
 
 // The edit `(from, to, replacement)` that makes the settings value at
 // [start]..[end] of [text] what a copy keeps, or null for none.
-(int, int, String)? _copyEdit(String text, int start, int end) {
+(int, int, String)? _copyEdit(String text, int start, int end, bool dropRollover) {
   final Object? value;
   try {
     value = jsonDecode(text.substring(start, end));
@@ -508,6 +508,8 @@ RawJson rawBoxDataForCopy(RawJson data) {
   }
   if (value is! Map || !value.containsKey('v')) return null;
   final copy = boxSettingsForCopy(value);
+  // The archive copy of a rollover (task 8) keeps no rollover setting.
+  if (copy is Map && dropRollover) copy.remove('rollover');
   if (copy != null) {
     try {
       final encoded = jsonEncode(copy);
@@ -880,8 +882,52 @@ BoxSettingsMerge mergeBoxSettings(Object? base, Object? mine, Object? theirs) {
     final st = _mergeSteward(_map(b['steward']), _map(m['steward']), _map(t['steward']), owners);
     if (st.isNotEmpty) out['steward'] = st;
   }
-  _others(out, b, m, t, const {'v', 'owner', 'access', 'steward'});
+  if (m.containsKey('rollover') || t.containsKey('rollover') || b.containsKey('rollover')) {
+    _put(out, 'rollover', _mergeRollover(_get(b, 'rollover'), _get(m, 'rollover'), _get(t, 'rollover')));
+  }
+  _others(out, b, m, t, const {'v', 'owner', 'access', 'steward', 'rollover'});
   return (ok: true, value: out);
+}
+
+// The rank of a rollover mode: the side that rolls over less wins a merge
+// (off < size < steward). An absent or unknown mode reads as off.
+int _modeRank(Object? v) => switch (v) {
+  'size' => 1,
+  'steward' => 2,
+  _ => 0,
+};
+
+// The later of two `rollover.last` values by `at`, a tie by id.
+Object? _laterLast(Object? x, Object? y) {
+  if (identical(x, _absent) || x is! Map) return y;
+  if (identical(y, _absent) || y is! Map) return x;
+  final ax = x['at'] is num ? (x['at'] as num) : -1, ay = y['at'] is num ? (y['at'] as num) : -1;
+  if (ax != ay) return ax > ay ? x : y;
+  return '${x['id']}'.compareTo('${y['id']}') >= 0 ? x : y;
+}
+
+// Task 8: the `rollover` setting merges per key. `mode` and `limitKb`: the side
+// that changed it wins; when both did, the side that rolls over less (off <
+// size < steward; the larger limit). `last` takes the later `at` (a tie by id).
+// Other keys take the side that changed them; a tie is broken canonically.
+Object? _mergeRollover(Object? b, Object? m, Object? t) {
+  if (_eq(m, t)) return m;
+  if (_eq(b, m)) return t;
+  if (_eq(b, t)) return m;
+  final bm = _map(b), mm = _map(m), tm = _map(t);
+  final out = <String, Object?>{};
+  _put(out, 'mode', _three(_get(bm, 'mode'), _get(mm, 'mode'), _get(tm, 'mode'), (x, y) => _modeRank(x) <= _modeRank(y) ? x : y));
+  _put(
+    out,
+    'limitKb',
+    _three(_get(bm, 'limitKb'), _get(mm, 'limitKb'), _get(tm, 'limitKb'), (x, y) {
+      final nx = x is num ? x : 0, ny = y is num ? y : 0;
+      return nx >= ny ? x : y;
+    }),
+  );
+  _put(out, 'last', _three(_get(bm, 'last'), _get(mm, 'last'), _get(tm, 'last'), _laterLast));
+  _others(out, bm, mm, tm, const {'mode', 'limitKb', 'last'});
+  return out.isEmpty ? _absent : out;
 }
 
 Map<String, Object?> _mergeAccess(Map<String, Object?> b, Map<String, Object?> m, Map<String, Object?> t) {
@@ -1091,8 +1137,11 @@ BoxSettingsMerge mergeBoxSettingsTwoWay(Object? mine, Object? theirs) {
     }
     if (s.isNotEmpty) out['steward'] = s;
   }
+  if (m.containsKey('rollover') || t.containsKey('rollover')) {
+    _put(out, 'rollover', _mergeRollover(_absent, _get(m, 'rollover'), _get(t, 'rollover')));
+  }
   for (final k in ({...m.keys, ...t.keys}.toList()..sort())) {
-    if (const {'v', 'owner', 'access', 'steward'}.contains(k)) continue;
+    if (const {'v', 'owner', 'access', 'steward', 'rollover'}.contains(k)) continue;
     _put(out, k, pick(_get(m, k), _get(t, k), _lower));
   }
   return (ok: true, value: out);

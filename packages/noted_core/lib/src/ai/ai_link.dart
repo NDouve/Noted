@@ -533,6 +533,10 @@ const List<String> aiLinkStewardOps = [
   // that doesn't know labels refuses it and the server says so ("Update Noted
   // to set labels.") instead of dropping the label.
   'set_box_label',
+  // Rollover (task 8): copy a box's entries to a sealed archive copy, verify,
+  // then clear them from the live box. An app that doesn't know it answers
+  // "unknown op", which the server reports as "Update Noted."
+  'rollover_box',
 ];
 
 /// What the app answers (`bad_request`) to a steward op it doesn't know: an
