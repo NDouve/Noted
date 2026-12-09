@@ -255,9 +255,9 @@ Future<bool> confirmOpenRunnable(
 
 /// Whether a link with [scheme] (any case, no colon) asks before it opens:
 /// every scheme but `http`, `https` and `mailto`. (`file:` and paths have
-/// their own question, [confirmOpenRunnable]. `noted:` asks too until the app
-/// handles it itself: otherwise it goes to the system, where any program can
-/// register it.)
+/// their own question, [confirmOpenRunnable]. `noted:` asks too, except the
+/// page and box links the app opens itself ([openNotedLink]): otherwise it
+/// goes to the system, where any program can register it.)
 bool linkSchemeNeedsConfirmation(String scheme) =>
     !const {'http', 'https', 'mailto'}.contains(scheme.toLowerCase());
 
