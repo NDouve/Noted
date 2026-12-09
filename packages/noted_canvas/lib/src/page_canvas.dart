@@ -134,7 +134,7 @@ class PageCanvas extends StatefulWidget {
   final PageAiMerge? aiMerge;
 
   /// Host only. Unlocks an encrypted box before the issue dialog keeps one of
-  /// its versions (0020); null asks nothing.
+  /// its versions (0020); null disables keeping a version of an encrypted box.
   final ConflictUnlock? unlockToKeep;
 
   /// Which pages' issue sequences the user silenced during this app run. The

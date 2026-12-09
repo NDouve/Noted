@@ -50,6 +50,7 @@ void main() {
     NotedPage page, {
     bool readOnly = false,
     AttachmentStore? attachments,
+    bool keepGate = false,
   }) async {
     t.view.physicalSize = const Size(1400, 900);
     t.view.devicePixelRatio = 1;
@@ -65,7 +66,13 @@ void main() {
         theme: notedThemeData(Brightness.light),
         localizationsDelegates: noteLocalizationsDelegates,
         home: Scaffold(
-          body: PageCanvas(key: key, controller: c, readOnly: readOnly, attachments: attachments),
+          body: PageCanvas(
+            key: key,
+            controller: c,
+            readOnly: readOnly,
+            attachments: attachments,
+            unlockToKeep: keepGate ? module.unlockToKeep : null,
+          ),
         ),
       ),
     );
@@ -1263,6 +1270,126 @@ void main() {
   });
 
   group('merge', () {
+    testWidgets('Keep this version is not offered without the unlock (fail closed)', (t) async {
+      final (base, dataKey) = await sealedData(passphrase: _p1, inner: noteInner('base'));
+      final mine = encryptedRecord('e', base.withBody(sealBodyFor(dataKey, base, 'mine')));
+      final theirs = encryptedRecord('e', base.withBody(sealBodyFor(dataKey, base, 'theirs')));
+      final conflicted = mine.withConflict(BoxConflict.other(node: theirs.toRaw(), at: 5, device: 'Laptop'));
+      final c = await pump(t, pageOf([conflicted]));
+      await t.tap(k('conflict-keep-mine'), warnIfMissed: false);
+      await t.pumpAndSettle();
+      expect(c.hasConflicts, isTrue);
+      await t.tap(k('conflict-keep-theirs'), warnIfMissed: false);
+      await t.pumpAndSettle();
+      expect(c.hasConflicts, isTrue);
+    });
+
+    // A conflicted encrypted box sealed with _p1.
+    Future<(BoxRecord, BoxRecord, EncryptedBoxData)> conflict() async {
+      final (base, dataKey) = await sealedData(passphrase: _p1, inner: noteInner('base'));
+      final mine = encryptedRecord('e', base.withBody(sealBodyFor(dataKey, base, 'mine')));
+      final theirs = encryptedRecord('e', base.withBody(sealBodyFor(dataKey, base, 'theirs')));
+      return (
+        mine.withConflict(BoxConflict.other(node: theirs.toRaw(), at: 5, device: 'Laptop')),
+        theirs,
+        base,
+      );
+    }
+
+    final passphraseDialog = find.byKey(const ValueKey('enc-passphrase-dialog'));
+
+    for (final button in ['conflict-keep-mine', 'conflict-keep-theirs']) {
+      testWidgets('$button asks for the passphrase; cancel changes nothing; the answer settles it', (t) async {
+        final (conflicted, _, _) = await conflict();
+        final c = await pump(t, pageOf([conflicted]), keepGate: true);
+        await t.tap(k(button));
+        await t.pumpAndSettle();
+        expect(passphraseDialog, findsOneWidget);
+        expect(c.hasConflicts, isTrue);
+        await t.tap(k('enc-cancel'));
+        await t.pumpAndSettle();
+        expect(c.hasConflicts, isTrue);
+        expect(find.byKey(const ValueKey('issues-dialog')), findsOneWidget);
+        expect(module.session.isEmpty, isTrue);
+        saved.clear();
+        await t.tap(k(button));
+        await t.pumpAndSettle();
+        await answer(t, _p1);
+        expect(c.hasConflicts, isFalse);
+        expect(module.session.length, 1);
+      });
+    }
+
+    testWidgets('a held key proceeds without asking', (t) async {
+      final (conflicted, _, base) = await conflict();
+      final c = await pump(t, pageOf([conflicted]), keepGate: true);
+      module.session.put(base.scope, base.kdf, await fakeKek(_p1, base.kdf));
+      await t.tap(k('conflict-keep-mine'));
+      await t.pumpAndSettle();
+      expect(passphraseDialog, findsNothing);
+      expect(access.authentications, 0);
+      expect(c.hasConflicts, isFalse);
+    });
+
+    testWidgets('a wrong passphrase asks again and keeps nothing', (t) async {
+      final (conflicted, _, _) = await conflict();
+      final c = await pump(t, pageOf([conflicted]), keepGate: true);
+      await t.tap(k('conflict-keep-theirs'));
+      await t.pumpAndSettle();
+      await answer(t, 'not the passphrase');
+      expect(passphraseDialog, findsOneWidget);
+      expect(find.text('Wrong passphrase'), findsOneWidget);
+      expect(module.session.isEmpty, isTrue);
+      expect(c.hasConflicts, isTrue);
+      await answer(t, _p1);
+      expect(c.hasConflicts, isFalse);
+      expect(module.session.length, 1);
+    });
+
+    testWidgets('a lock all during the question settles nothing and keeps no key', (t) async {
+      final (conflicted, _, _) = await conflict();
+      final c = await pump(t, pageOf([conflicted]), keepGate: true);
+      await t.tap(k('conflict-keep-mine'));
+      await t.pumpAndSettle();
+      access.lockAllNow();
+      await t.pumpAndSettle();
+      await answer(t, _p1);
+      expect(c.hasConflicts, isTrue);
+      expect(module.session.isEmpty, isTrue);
+    });
+
+    testWidgets('a remembered key is used after biometrics; refused biometrics fall back to the passphrase', (
+      t,
+    ) async {
+      final (conflicted, _, base) = await conflict();
+      access.remember = true;
+      access.stored[rememberKeyName(base.scope, base.kdf)] = List<int>.of((await fakeKek(_p1, base.kdf)).bytes);
+      final c = await pump(t, pageOf([conflicted]), keepGate: true);
+      access.authResult = false;
+      await t.tap(k('conflict-keep-mine'));
+      await t.pumpAndSettle();
+      expect(access.authentications, 1);
+      expect(passphraseDialog, findsOneWidget);
+      await t.tap(k('enc-cancel'));
+      await t.pumpAndSettle();
+      expect(c.hasConflicts, isTrue);
+      access.authResult = true;
+      await t.tap(k('conflict-keep-mine'));
+      await t.pumpAndSettle();
+      expect(passphraseDialog, findsNothing);
+      expect(c.hasConflicts, isFalse);
+      expect(module.session.length, 1);
+    });
+
+    testWidgets('Place both asks for nothing', (t) async {
+      final (conflicted, _, _) = await conflict();
+      final c = await pump(t, pageOf([conflicted]), keepGate: true);
+      await t.tap(k('conflict-place-both'));
+      await t.pumpAndSettle();
+      expect(passphraseDialog, findsNothing);
+      expect(c.page.nodes, hasLength(2));
+    });
+
     testWidgets('Place both gives two boxes that unlock with one passphrase', (t) async {
       final (base, dataKey) = await sealedData(passphrase: _p1, inner: noteInner('base'));
       final mine = encryptedRecord('e', base.withBody(sealBodyFor(dataKey, base, 'mine')));

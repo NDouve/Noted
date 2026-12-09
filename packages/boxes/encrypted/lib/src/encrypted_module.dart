@@ -141,6 +141,87 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
 
   /// Whether any box of this module is unlocked.
   bool get anyUnlocked => _unlocked.isNotEmpty;
+
+  /// Asks for [mine]'s passphrase before one version of a conflicted box is
+  /// kept (0020). True when this run already holds a key that opens it (no
+  /// question), or after the scope's key of this run, a remembered one (after
+  /// biometrics) or a typed passphrase opened it; the key then stays in the
+  /// session. A wrong passphrase asks again. False when the user cancels, a
+  /// lock all happens during the wait, or the box can't be opened here.
+  /// Nothing is decrypted or shown: the key is only checked against the box's
+  /// wrapped data key. [theirs] shares the box's scope and key setting.
+  Future<bool> unlockToKeep(BoxRecord mine, BoxRecord? theirs) async {
+    final EncryptedBoxData d;
+    try {
+      d = EncryptedBoxData.read(jsonDecode(mine.data!.text));
+    } catch (_) {
+      return false;
+    }
+    if (!access.canOpen || !d.kdf.withinBounds) return false;
+    final generation = session.generation;
+    bool stop() => session.generation != generation;
+    bool opens(SecretKeyData k) {
+      try {
+        unwrapDataKey(k, d).destroy();
+        return true;
+      } on SealException {
+        return false;
+      } on StateError {
+        return false;
+      }
+    }
+
+    final held = session.kek(d.scope, d.kdf);
+    if (held != null) {
+      if (opens(held)) return true;
+      session.remove(d.scope, d.kdf);
+    }
+    if (access.canRemember) {
+      final stored = await access.readKek(rememberKeyName(d.scope, d.kdf));
+      if (stop()) return false;
+      if (stored != null) {
+        final ok = await access.authenticate('Keep a version of the encrypted box');
+        if (stop()) return false;
+        if (ok) {
+          final k = SecretKeyData(Uint8List.fromList(stored), overwriteWhenDestroyed: true);
+          if (opens(k)) {
+            session.put(d.scope, d.kdf, k);
+            return true;
+          }
+          k.destroy();
+        }
+      }
+    }
+    String? error;
+    while (true) {
+      final context = access.dialogContext;
+      if (context == null || !context.mounted) return false;
+      final r = await showPassphraseDialog(
+        context,
+        title: 'Unlock',
+        message: 'Enter the passphrase for “${access.scopeLabel(d.scope)}”.',
+        canRemember: access.canRemember,
+        error: error,
+      );
+      if (r == null || stop()) return false;
+      final k = await deriveKek(r.passphrase, d.kdf);
+      if (stop()) {
+        k.destroy();
+        return false;
+      }
+      if (opens(k)) {
+        session.put(d.scope, d.kdf, k);
+        if (r.remember && access.canRemember) {
+          final bytes = List<int>.of(k.bytes);
+          await access.writeKek(rememberKeyName(d.scope, d.kdf), bytes);
+          bytes.fillRange(0, bytes.length, 0);
+        }
+        return true;
+      }
+      k.destroy();
+      error = 'Wrong passphrase';
+    }
+  }
 }
 
 // Creating ---------------------------------------------------------------

@@ -100,8 +100,8 @@ class PageIssuesDialog extends StatefulWidget {
   });
 
   /// Asks for the passphrase before an encrypted box's "Keep this version" or
-  /// "Keep the other version" settles. Null asks nothing (a host with no
-  /// encrypted module).
+  /// "Keep the other version" settles. Null refuses both for an encrypted box
+  /// (they are disabled); Place both stays.
   final ConflictUnlock? unlockToKeep;
 
   /// When it turns true the dialog closes (the canvas was disposed).
@@ -241,7 +241,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
   /// changes nothing.
   Future<void> _keepEncrypted(BoxRecord box, CanvasNode? other, void Function() action) async {
     final unlock = widget.unlockToKeep;
-    if (unlock == null) return _resolve(action);
+    if (unlock == null) return;
     if (_unlocking) return;
     setState(() {
       _unlocking = true;
@@ -628,7 +628,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               if (placeable)
                 OutlinedButton(
                   key: const ValueKey('conflict-keep-theirs'),
-                  onPressed: _unlocking
+                  onPressed: _unlocking || (encrypted && widget.unlockToKeep == null)
                       ? null
                       : () => _keepOne(encrypted, box, otherNode, () => _c.resolveKeepTheirs(id, conflict: c)),
                   child: const Text('Keep the other version'),
@@ -636,7 +636,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               if (showProposal || (placeable && encrypted))
                 OutlinedButton(
                   key: const ValueKey('conflict-keep-mine'),
-                  onPressed: _unlocking
+                  onPressed: _unlocking || (encrypted && widget.unlockToKeep == null)
                       ? null
                       : () => _keepOne(encrypted, box, otherNode, () => _c.resolveKeepMine(id, conflict: c)),
                   child: const Text('Keep this version'),
@@ -644,7 +644,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               else
                 FilledButton(
                   key: const ValueKey('conflict-keep-mine'),
-                  onPressed: _unlocking
+                  onPressed: _unlocking || (encrypted && widget.unlockToKeep == null)
                       ? null
                       : () => _keepOne(encrypted, box, otherNode, () => _c.resolveKeepMine(id, conflict: c)),
                   child: const Text('Keep this version'),
