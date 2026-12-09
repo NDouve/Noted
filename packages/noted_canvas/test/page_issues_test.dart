@@ -107,6 +107,7 @@ void main() {
     PageAiMerge? merge,
     IssueSilence? silence,
     bool settle = true,
+    ConflictUnlock? unlock,
   }) async {
     t.view.physicalSize = const Size(1400, 900);
     t.view.devicePixelRatio = 1;
@@ -115,7 +116,7 @@ void main() {
       MaterialApp(
         theme: notedThemeData(Brightness.light),
         home: Scaffold(
-          body: PageCanvas(controller: c, aiMerge: merge, issueSilence: silence),
+          body: PageCanvas(controller: c, aiMerge: merge, issueSilence: silence, unlockToKeep: unlock),
         ),
       ),
     );
@@ -411,6 +412,74 @@ void main() {
       expect(key('conflict-keep-theirs'), findsOneWidget);
       await choose(t, 'conflict-place-both');
       expect(c.page.nodes, hasLength(2));
+    });
+
+    group('an encrypted box asks to unlock before a version is kept (0020)', () {
+      setUp(() => modules.register(const _Module('test.encrypted')));
+
+      for (final button in ['conflict-keep-mine', 'conflict-keep-theirs']) {
+        testWidgets('$button: unlock asked; cancelled changes nothing; success settles', (t) async {
+          final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+          final asked = <String>[];
+          var answer = false;
+          await pump(
+            t,
+            c,
+            unlock: (mine, theirs) async {
+              asked.add('${mine.id}/${theirs?.id}');
+              return answer;
+            },
+          );
+          final before = c.page;
+          saved.clear();
+          await choose(t, button);
+          expect(asked, ['a/a']);
+          expect(dialog, findsOneWidget);
+          expect(c.hasConflicts, isTrue);
+          expect(identical(c.page, before), isTrue);
+          expect(saved, isEmpty);
+          answer = true;
+          await choose(t, button);
+          expect(asked, hasLength(2));
+          expect(c.hasConflicts, isFalse);
+          expect(dialog, findsNothing);
+        });
+      }
+
+      testWidgets('a throwing unlock settles nothing; Place both asks nothing', (t) async {
+        final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+        var asks = 0;
+        await pump(
+          t,
+          c,
+          unlock: (mine, theirs) async {
+            asks++;
+            throw StateError('key destroyed');
+          },
+        );
+        await choose(t, 'conflict-keep-mine');
+        expect(c.hasConflicts, isTrue);
+        expect(dialog, findsOneWidget);
+        await choose(t, 'conflict-place-both');
+        expect(asks, 1);
+        expect(c.page.nodes, hasLength(2));
+      });
+
+      testWidgets('a plain box asks nothing', (t) async {
+        final c = controllerOf([_conflicted('a', 'mine', 'theirs')]);
+        var asks = 0;
+        await pump(
+          t,
+          c,
+          unlock: (mine, theirs) async {
+            asks++;
+            return false;
+          },
+        );
+        await choose(t, 'conflict-keep-theirs');
+        expect(asks, 0);
+        expect(c.hasConflicts, isFalse);
+      });
     });
 
     testWidgets('deleted on the other side: keep the box, or delete it, both undoable', (t) async {
@@ -791,7 +860,6 @@ void main() {
       });
 
       testWidgets('the box type changed, everything else kept: refused without a type error', (t) async {
-        modules.register(const _Module('test.other'));
         final c = await proposed(t);
         final retyped = sameButFor(c, type: 'test.other');
         c.applyExternal(c.page.replaceNode(retyped));
