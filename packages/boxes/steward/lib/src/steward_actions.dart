@@ -42,6 +42,16 @@ abstract interface class StewardActions {
   /// on any other box, a user's own AI box included.
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code);
 
+  /// Whether box [boxId] on the open page is an orphan the binder's steward
+  /// could take: its owner no steward resolves to (its code was revoked, not
+  /// replaced).
+  bool isStewardOrphan(String boxId);
+
+  /// "Assign to the steward": makes the binder's steward the owner of box
+  /// [boxId] on the open page, with Organize. Deletes nothing. Throws an
+  /// exception fit to show when nothing was changed.
+  Future<void> assignToSteward(String boxId);
+
   /// Files (on the open page) or dismisses the inbox entry [entryId].
   Future<void> setEntryStatus(String inboxId, String entryId, String status);
 

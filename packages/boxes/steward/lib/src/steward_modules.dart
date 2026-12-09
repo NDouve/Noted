@@ -18,6 +18,9 @@ abstract final class StewardCommands {
   /// "Steward: Read", "Steward: Write" and "Steward: Organize" on the
   /// selected box: `noted.steward.level.<wire>`.
   static String level(StewardLevel l) => 'noted.steward.level.${l.wire}';
+
+  /// "Assign to the steward" on the selected box that no steward owns now.
+  static const String assign = 'noted.steward.assign';
 }
 
 /// The steward box (0239): the rules the steward follows, its connected
@@ -66,6 +69,20 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
     }
 
     return [
+      Command(
+        id: StewardCommands.assign,
+        label: 'Assign to the steward',
+        icon: Icons.assignment_ind_outlined,
+        enabled: () {
+          final id = selected();
+          return !c.readOnly && id != null && a.isStewardOrphan(id);
+        },
+        listenable: c,
+        invoke: () async {
+          final id = selected();
+          if (id != null) await a.assignToSteward(id);
+        },
+      ),
       for (final level in StewardLevel.values)
         Command(
           id: StewardCommands.level(level),

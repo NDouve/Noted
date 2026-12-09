@@ -10,8 +10,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
+import 'package:noted/src/app_commands.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/steward_actions.dart';
 import 'package:noted/src/settings_panel.dart';
+import 'package:noted_box_steward/noted_box_steward.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'support/gate_store.dart';
@@ -20,6 +24,16 @@ import 'support/real_io.dart';
 
 // Replace, the end of a steward, and reassign (task 4b): what keeps and what
 // recovers the boxes a steward made.
+
+class _Host implements CommandHost {
+  _Host(this.controller);
+
+  @override
+  final CanvasController controller;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
 
 typedef Made = ({String ai1, String ai2, String flow, String note, String ai3});
 
@@ -510,4 +524,91 @@ void main() {
       expect(find.byKey(const ValueKey('steward-revoke-replace')), findsNothing);
     });
   });
+  group('the menu entries', () {
+    Future<(String, Made)> orphaned() async {
+      final a = await connect('A');
+      final boxes = await made(a);
+      await nb.revokeBinderSteward(binderPath, parseAiToken(a)!.id);
+      await connect('B');
+      return (binderPath, boxes);
+    }
+
+    Command boxEntry() => StewardBoxModule(actions: NotebookStewardActions(() => nb)).commands(_Host(nb.current!)).firstWhere((c) => c.id == StewardCommands.assign);
+
+    test('Assign to the steward is on only for an orphaned box, assigns it, and a second use finds nothing to do', () async {
+      final (_, boxes) = await orphaned();
+      await nb.open(p1);
+      nb.current!.select(boxes.flow);
+      expect(boxEntry().enabled, isTrue);
+      nb.current!.select(boxes.ai1);
+      expect(boxEntry().enabled, isTrue);
+      await boxEntry().run();
+      await nb.flush();
+      expect((settingsOnDisk(p1, boxes.ai1)['owner']! as Map)['steward'], savedBinder().steward!.id);
+      expect(boxEntry().enabled, isFalse, reason: 'the steward owns it now');
+      nb.current!.select(boxes.flow);
+      expect(boxEntry().enabled, isTrue, reason: 'only the one box was assigned');
+      expect((settingsOnDisk(p1, boxes.flow)['owner']! as Map)['steward'], isNot(savedBinder().steward!.id));
+    });
+
+    test('the box entry is off in a binder with no steward code, for a conflicted box and for a box the steward already owns', () async {
+      final a = await connect('A');
+      final boxes = await made(a);
+      await nb.open(p1);
+      nb.current!.select(boxes.ai1);
+      expect(boxEntry().enabled, isFalse, reason: 'its owner resolves');
+      await nb.revokeBinderSteward(binderPath, parseAiToken(a)!.id);
+      nb.current!.select(boxes.ai1);
+      expect(boxEntry().enabled, isFalse, reason: 'the steward has no live code to assign to');
+    });
+
+    test('the page and binder entries exist only with a live steward; they assign the page, then the rest of the binder, and delete nothing', () async {
+      PageMeta meta(String id) => nb.treeOfPage(id)[id]!;
+      final fake = _Calls();
+      expect(pageCommands(nb, meta(p1), fake)[AppCommands.pageAssignToSteward], isNull, reason: 'no steward');
+      final a = await connect('A');
+      final boxes = await made(a);
+      await nb.revokeBinderSteward(binderPath, parseAiToken(a)!.id);
+      expect(pageCommands(nb, meta(p1), fake)[AppCommands.pageAssignToSteward], isNull, reason: 'no live code');
+      await connect('B');
+      final section = nb.binders.single;
+      expect(pageCommands(nb, meta(p1), fake)[AppCommands.pageAssignToSteward], isNotNull);
+      expect(binderCommands(nb, section, fake)[AppCommands.binderAssignToSteward], isNotNull);
+      await pageCommands(nb, meta(p1), fake)[AppCommands.pageAssignToSteward]!.run();
+      expect(fake.calls, ['page $p1']);
+      final page = await nb.assignStewardOrphansIn(binderPath, pageId: p1);
+      expect(page, 'Assigned 3 to the steward.');
+      expect((await nb.stewardOrphans(binderPath)).orphans.map((o) => o.page).toSet(), {p2});
+      final all = await nb.assignStewardOrphansIn(binderPath);
+      expect(all, 'Assigned 2 to the steward.');
+      expect(await nb.assignStewardOrphansIn(binderPath), 'No box was waiting for the steward.');
+      for (final id in [boxes.ai1, boxes.ai2, boxes.flow]) {
+        expect((readPage(pageFile(p1).readAsStringSync()).node(id)), isNotNull, reason: 'nothing is deleted');
+      }
+    });
+
+    test('the pages stamp of the panel changes when a page file changes', () async {
+      final a = await connect('A');
+      await made(a);
+      await nb.revokeBinderSteward(binderPath, parseAiToken(a)!.id);
+      await connect('B');
+      await nb.flush();
+      final before = nb.stewardPagesStamp(binderPath);
+      await nb.assignStewardOrphansIn(binderPath, pageId: p2);
+      expect(nb.stewardPagesStamp(binderPath), isNot(before));
+    });
+  });
+}
+
+class _Calls extends _NoActions {
+  final List<String> calls = [];
+  @override
+  Future<void> assignOrphansOnPage(PageMeta page) async => calls.add('page ${page.id}');
+  @override
+  Future<void> assignOrphansInBinder(BinderSection binder) async => calls.add('binder ${binder.path}');
+}
+
+class _NoActions implements PageTreeActions {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => Future<void>.value();
 }

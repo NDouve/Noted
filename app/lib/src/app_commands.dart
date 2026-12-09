@@ -28,6 +28,7 @@ abstract final class AppCommands {
   static const String delete = 'app.page.delete';
   static const String moveToFolder = 'app.page.moveToFolder';
   static const String pageSettings = 'app.page.settings';
+  static const String pageAssignToSteward = 'app.page.assignToSteward';
 
   // Binders (the "Pages" header, and a binder header's menu).
   static const String newBinder = 'app.binder.new';
@@ -41,6 +42,7 @@ abstract final class AppCommands {
   static const String binderSaveAsTemplate = 'app.binder.saveAsTemplate';
   static const String binderRemove = 'app.binder.remove';
   static const String binderSettings = 'app.binder.settings';
+  static const String binderAssignToSteward = 'app.binder.assignToSteward';
   static const String binderSaveZip = 'app.binder.saveZip';
   static const String openBinderZip = 'app.binder.openZip';
 
@@ -95,11 +97,18 @@ abstract interface class PageTreeActions {
   Future<void> delete(PageMeta page);
   Future<void> moveToFolder(PageMeta page);
   Future<void> pageSettings(PageMeta page);
+
+  /// Assigns every orphaned box of [page] to its binder's steward (the box
+  /// owners no steward resolves to), and says what it did.
+  Future<void> assignOrphansOnPage(PageMeta page);
   Future<void> binderNewPage(BinderSection binder);
   Future<void> binderNewPageFromTemplate(BinderSection binder);
   Future<void> binderSaveAsTemplate(BinderSection binder);
   Future<void> binderRemove(BinderSection binder);
   Future<void> binderSettings(BinderSection binder);
+
+  /// The same for every page of [binder].
+  Future<void> assignOrphansInBinder(BinderSection binder);
   Future<void> binderSaveZip(BinderSection binder);
   Future<void> openBinderZip();
 }
@@ -235,6 +244,13 @@ CommandRegistry pageCommands(Notebook nb, PageMeta p, PageTreeActions a) {
       icon: Icons.tune_rounded,
       invoke: () => a.pageSettings(p),
     ),
+    if (nb.binderOfPage(p.id) case final binder? when nb.stewardCanAssign(binder) && !nb.isReadOnlyPage(p.id))
+      Command(
+        id: AppCommands.pageAssignToSteward,
+        label: 'Assign its boxes to the steward',
+        icon: Icons.assignment_ind_outlined,
+        invoke: () => a.assignOrphansOnPage(p),
+      ),
     Command(
       id: AppCommands.delete,
       label: 'Delete',
@@ -278,6 +294,13 @@ CommandRegistry binderCommands(
         icon: Icons.tune_rounded,
         invoke: () => a.binderSettings(b),
       ),
+      if (nb.stewardCanAssign(b.path))
+        Command(
+          id: AppCommands.binderAssignToSteward,
+          label: 'Assign its boxes to the steward',
+          icon: Icons.assignment_ind_outlined,
+          invoke: () => a.assignOrphansInBinder(b),
+        ),
       Command(
         id: AppCommands.binderSaveAsTemplate,
         label: 'Save as template…',

@@ -1721,6 +1721,86 @@ extension NotebookSteward on Notebook {
     );
   }
 
+  // The binder's steward as the menus see it, from the binder file the
+  // notebook holds (no restrictions of copies): null when none or no live code.
+  StewardRef? _stewardMenuRef(String binderPath) {
+    final sec = _binders[binderPath];
+    final b = sec?.saved ?? sec?.binder;
+    final st = b?.steward;
+    if (b == null || st == null || !st.hasLiveCode(b.id)) return null;
+    return st.ref(b.id);
+  }
+
+  /// Whether assigning orphaned boxes to binder [binderPath]'s steward is on
+  /// offer now: its settings are in the binder file and it holds a live code.
+  bool stewardCanAssign(String binderPath) =>
+      _stewardMenuRef(binderPath) != null && !_isLocked(binderPath);
+
+  /// Whether box [boxId] on the open page is an orphan the binder's steward
+  /// could take (its owner no steward resolves to, and not conflicted, busy or
+  /// of a newer version): what the box menu's "Assign to the steward" needs.
+  bool stewardBoxIsOrphan(String boxId) {
+    final c = _current;
+    if (c == null || c.readOnly) return false;
+    final path = binderOfPage(c.page.id);
+    final ref = path == null ? null : _stewardMenuRef(path);
+    final n = c.page.node(boxId);
+    if (ref == null || n is! BoxRecord) return false;
+    final o = stewardOwnershipOf(n, ref);
+    return o == StewardOwnership.orphan &&
+        _stewardOrphanSkip(n, o, c.page.id) == null;
+  }
+
+  /// A signal that changes when a page file of binder [binderPath] changes
+  /// (a sync, another program): the file stamps the notebook last classified.
+  String stewardPagesStamp(String binderPath) {
+    final store = _storeOf(binderPath);
+    final out = StringBuffer();
+    for (final e in _loc.entries) {
+      if (e.value != binderPath) continue;
+      out
+        ..write(e.key)
+        ..write('=')
+        ..write(_fileStamps[Notebook._key(store.pathFor(e.key))])
+        ..write(';');
+    }
+    return out.toString();
+  }
+
+  /// "Assign to the steward" on box [boxId] of the open page. Throws a
+  /// [NotebookException] saying why when it could not be assigned.
+  Future<void> assignStewardOrphan(String boxId) async {
+    final c = _current;
+    final path = c == null ? null : binderOfPage(c.page.id);
+    if (c == null || path == null) {
+      throw const NotebookException("This box isn't in a binder.");
+    }
+    final r = await reassignStewardOrphans(path, page: c.page.id, box: boxId);
+    if (r.assigned == 0) {
+      throw NotebookException(
+        r.skipped.isEmpty
+            ? 'The steward already holds this box.'
+            : "Couldn't assign it: ${r.skipped.first.reason}.",
+      );
+    }
+  }
+
+  /// Assigns every orphaned box of page [pageId] (null: of binder
+  /// [binderPath]) to the steward; the text to show for what it did.
+  Future<String> assignStewardOrphansIn(
+    String binderPath, {
+    String? pageId,
+  }) async {
+    final r = await reassignStewardOrphans(binderPath, page: pageId);
+    if (r.assigned == 0 && r.skipped.isEmpty) {
+      return 'No box was waiting for the steward.';
+    }
+    final left = r.skipped.length;
+    return left == 0
+        ? 'Assigned ${r.assigned} to the steward.'
+        : 'Assigned ${r.assigned} to the steward. $left skipped: ${r.skipped.map((k) => k.reason).toSet().join('; ')}.';
+  }
+
   /// The warning before revoking [codeId] of binder [binderPath]: how many
   /// note, flow and AI boxes resolve to the steward ([atLeast] when a page
   /// couldn't be checked). Null when no warning is due: the code is not the

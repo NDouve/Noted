@@ -35,6 +35,10 @@ class _Actions implements StewardActions {
   @override
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code) => const {};
   @override
+  bool isStewardOrphan(String boxId) => false;
+  @override
+  Future<void> assignToSteward(String boxId) async {}
+  @override
   Future<void> setEntryStatus(String inboxId, String entryId, String status) async {}
   @override
   ({String what, bool isPage}) describeDeleteRequest(String inboxId, String entryId) => (what: '', isPage: false);

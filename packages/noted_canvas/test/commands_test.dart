@@ -330,6 +330,7 @@ void main() {
         'noted.steward.level.read',
         'noted.steward.level.write',
         'noted.steward.level.organize',
+        'noted.steward.assign',
       ]);
       expect(ids('draw'), [
         'canvas.select',

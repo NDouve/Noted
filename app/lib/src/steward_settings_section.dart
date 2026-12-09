@@ -471,7 +471,7 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
           notebook: nb,
           binderPath: path,
           readOnly: ro,
-          stamp: '${st.data.codes.map((c) => c.id).join(',')}|${st.data.revoked.join(',')}|${view.inBinder?.id}',
+          stamp: '${st.data.codes.map((c) => c.id).join(',')}|${st.data.revoked.join(',')}|${view.inBinder?.id}|${nb.stewardPagesStamp(path)}',
         ),
       );
     }

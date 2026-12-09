@@ -51,6 +51,12 @@ class NotebookStewardActions implements StewardActions {
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code) => _nb.stewardLevelsOffered(boxId, code);
 
   @override
+  bool isStewardOrphan(String boxId) => _nb.stewardBoxIsOrphan(boxId);
+
+  @override
+  Future<void> assignToSteward(String boxId) => _nb.assignStewardOrphan(boxId);
+
+  @override
   Future<void> setEntryStatus(String inboxId, String entryId, String status) => _nb.setInboxEntryStatus(
     inboxId,
     entryId,

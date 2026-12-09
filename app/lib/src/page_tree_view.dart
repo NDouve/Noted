@@ -735,6 +735,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         _item(r, AppCommands.binderNewPageFromTemplate),
         _item(r, AppCommands.binderCover),
         _item(r, AppCommands.binderSettings),
+        if (r[AppCommands.binderAssignToSteward] != null) _item(r, AppCommands.binderAssignToSteward),
         const NotedMenuDivider(),
         _item(r, AppCommands.binderSaveAsTemplate),
         if (r[AppCommands.binderSaveZip] != null) _item(r, AppCommands.binderSaveZip),
@@ -749,6 +750,25 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
 
   @override
   Future<void> pageSettings(PageMeta p) => showPageSettings(context, _nb, p.id);
+
+  @override
+  Future<void> assignOrphansOnPage(PageMeta p) => _assignOrphans(_nb.binderOfPage(p.id), pageId: p.id);
+
+  @override
+  Future<void> assignOrphansInBinder(BinderSection b) => _assignOrphans(b.path);
+
+  Future<void> _assignOrphans(String? binderPath, {String? pageId}) async {
+    if (binderPath == null) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      final text = await _nb.assignStewardOrphansIn(binderPath, pageId: pageId);
+      messenger
+        ?..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text(text)));
+    } on NotebookException catch (e) {
+      _report(messenger, e);
+    }
+  }
 
   @override
   Future<void> binderNewPage(BinderSection b) async {
@@ -1071,6 +1091,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       _item(r, AppCommands.rename),
       _item(r, AppCommands.moveToFolder),
       _item(r, AppCommands.pageSettings),
+      if (r[AppCommands.pageAssignToSteward] != null) _item(r, AppCommands.pageAssignToSteward),
       const NotedMenuDivider(),
       _item(r, AppCommands.moveUp),
       _item(r, AppCommands.moveDown),
