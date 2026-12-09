@@ -217,7 +217,7 @@ dart compile exe packages\noted_mcp\bin\noted_mcp.dart -o noted_mcp.exe
 - **`binder_identity_test.dart`** checks that a folder holding another binder than `binders.json` records is left out or Guarded and locked, and refuses closed writes.
 - **`no_noted_auth_test.dart`** and **`no_noted_sync_test.dart`** fail if sign-in or sync code is reachable from the server.
 
-## Steward tools (server 0.8.0)
+## Steward tools (server 0.9.0)
 
 A binder's steward (0239) uses its Organize code, issued from the binder's steward box. Every tool needs it as `code`.
 
@@ -234,6 +234,7 @@ Each box gives each steward a level, set in the box's menu ("Steward: Read / Wri
 | `request_writer_code(page_id, box_id, label, permission, closed_writes)` or `request_writer_code(boxes)` | Asks the user, in Noted, to issue Writer codes for AI boxes the steward made (up to 12 in one request). `permission` (`append`, `edit` or `full`) and `closed_writes` (true or false) are required, per box. The user sees each box, label and setting and answers Allow or Deny. Each code replaces the box's earlier Writer codes and is approved on this machine. Needs Noted running |
 | `edit_box(content, mode \| ops)` | A note box (Write): `append`, or `replace` only while its text is what the steward last wrote. A flow box: its ops, all or none; Write adds items, links, statuses and lanes and changes item fields, Organize also moves items and changes links, statuses and lanes; every change to an existing item carries `expect` with the values read; a removal is refused |
 | `move_box` | Moves or resizes a box (Organize) |
+| `rollover_box(page_id, box_id, reason, archive_page)` | Organize, on a note or AI box whose rollover setting allows it (`steward`, or `size` once over its limit; the user sets it in the box's menu; default: Steward-controlled for an AI box whose Writer is append-only, else Off). Copies the box's entries to a sealed SNAPSHOT box on the archive page (same binder), checks the copy from a fresh read, then removes exactly those entries from the live box. Entries added meanwhile stay; the box's id, codes and settings don't change. A crash leaves at worst a duplicate copy. `steward_info` marks boxes over their size limit with `rollover_due`, and so does a write to one. Needs Noted 0.9 or later while Noted runs |
 
 `create_box` and `edit_box` take `label` (`digest`, `source`, `snapshot` or `none`), which needs Organize in the box; `edit_box` with a label and no `content` or `mode` only labels. Only the box's `noted.label` changes (file-format 4.1). While Noted runs, the label goes over the link as its own op, `set_box_label`: before an edit, so a refused label writes no content (a failed edit after it says "The label was set; the content wasn't written."), and after a create, so a refused label leaves the new box without it. An app without the op answers that it doesn't know it, and the server says "Update Noted to set labels." While Noted is closed, the server writes the label in the same write.
 

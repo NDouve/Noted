@@ -37,7 +37,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
          responseTimeout: responseTimeout,
        ),
        super.fromStreamChannel(
-         implementation: Implementation(name: 'noted', version: '0.8.0'),
+         implementation: Implementation(name: 'noted', version: '0.9.0'),
          instructions:
              'Access to the user\'s Noted pages. Without a code you see only '
              'pages the user set to Open, and boxes only by their id. If the '
@@ -382,6 +382,20 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       'width': _s('Width, a number (optional).'),
       'height': _s('Height, a number (optional).'),
     }, ['page_id', 'box_id', 'x', 'y']),
+    _stewardTool(
+      'rollover_box',
+      'Moves a box\'s entries to a sealed SNAPSHOT copy on an archive page, checks the copy, then clears them from the '
+          'live box (needs "organize" in the box, and rollover on in its settings: "steward", or "size" once it is over '
+          'its limit; steward_info lists boxes with "rollover_due"). The box\'s id, codes and settings stay; entries '
+          'added meanwhile stay. A lost answer may mean it was done: check with read_page before asking again.',
+      {
+        'page_id': _s('The page of the box.'),
+        'box_id': _s('The note or AI box.'),
+        'reason': _s('Why now, at most 200 characters (a stage closed, an "archive here" block, a natural break).'),
+        'archive_page': _s('The archive page, in this binder.'),
+      },
+      ['page_id', 'box_id', 'reason', 'archive_page'],
+    ),
     _stewardTool(
       'request_writer_code',
       'Asks the user, in Noted, for Writer codes for AI boxes this steward made and may organize (steward_info lists '

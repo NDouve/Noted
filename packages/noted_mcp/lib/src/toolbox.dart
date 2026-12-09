@@ -9,6 +9,7 @@ import 'dart:math';
 import 'package:noted_core/noted_core_read.dart';
 
 import 'closed_access.dart';
+import 'closed_writer.dart' show ClosedWriter;
 import 'library.dart';
 import 'link_client.dart';
 import 'running_probe.dart';
@@ -112,6 +113,7 @@ final class NotedToolbox {
     this.beforeClosedReplace,
     this.beforeClosedRead,
     this.beforeClosedHold,
+    this.closedRolloverSeam,
     this.beforeClosedRecheck,
     this.closedHoldLimit,
     this.closedClock,
@@ -131,6 +133,9 @@ final class NotedToolbox {
 
   /// Test hook: see [ClosedAccess.beforeHold].
   final Future<void> Function(int attempt)? beforeClosedHold;
+
+  /// Test hook: see [ClosedAccess.rolloverSeam].
+  final Future<void> Function(String step, ClosedWriter writer)? closedRolloverSeam;
 
   /// Test seam: the clock of the closed-app checks (default: the real one).
   final DateTime Function()? closedClock;
@@ -185,7 +190,7 @@ final class NotedToolbox {
     holdLimit: closedHoldLimit ?? defaultClosedHoldLimit,
     greets: () => _client.greets(),
     decode: boxDecode,
-  );
+  )..rolloverSeam = closedRolloverSeam;
 
   // Why Noted counts as running for a write: its lock is held (or can't be used), or
   // its link greets. Null: closed.

@@ -81,6 +81,9 @@ final class RolloverSettings {
     return RolloverSettings._(r is Map ? {for (final e in r.entries) '${e.key}': e.value} : const {});
   }
 
+  /// The rollover setting of the note or AI box [box] (empty when it has none).
+  factory RolloverSettings.ofBox(BoxRecord box) => RolloverSettings.read(rolloverBoxSettings(box));
+
   final Map<String, Object?> json;
 
   /// Whether a `mode` is stored (known or not).
@@ -229,6 +232,10 @@ int rolloverDocumentBytes(RawJson? data) {
 
 bool _typeOk(BoxRecord box) =>
     (box.typeId == 'noted.note' || box.typeId == aiBoxTypeId) && box.dataVersion == 1 && !isEncryptedBox(box);
+
+/// The top-level `settings` of the note or AI box [box]'s data, decoded (null
+/// when none or the data doesn't read).
+Object? rolloverBoxSettings(BoxRecord box) => _settingsOf(box);
 
 Object? _settingsOf(BoxRecord box) {
   final d = box.data;

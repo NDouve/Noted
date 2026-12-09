@@ -96,6 +96,7 @@ export 'src/storage/file_stamp.dart' show FileStamp, fileStamp, noFileStampsForT
 export 'src/storage/folder_locks.dart';
 export 'src/storage/folder_walk.dart' hide debugAppleMode, debugListDir;
 export 'src/storage/local_change.dart';
+export 'src/storage/archive_holds.dart';
 export 'src/storage/page_store.dart';
 export 'src/storage/quick_xor_hash.dart';
 export 'src/storage/replace_if_unchanged.dart';

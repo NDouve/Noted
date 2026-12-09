@@ -146,6 +146,11 @@ final class ClosedAccess {
   /// loaded. Tests use it to change the page between the two.
   final Future<void> Function(int attempt)? beforeRead;
 
+  /// A test seam, null in production: called at each step of a closed
+  /// `rollover_box` (`copied`, `verified`, `beforeClear`, `live-writer` with the
+  /// writer of a try of the live publish, so a test can set its seams).
+  Future<void> Function(String step, ClosedWriter writer)? rolloverSeam;
+
   static AiLinkError _error(AiLinkCode c) => AiLinkError(c);
 
   Future<AiAccessView?> _store() async {
@@ -1318,6 +1323,22 @@ final class ClosedAccess {
       if (plan2.path != first.path) return null;
       codeExpires = checked2.ai.expires;
       final writer = ClosedWriter(dataDir: dataDir, folders: again.folders);
+      final roll = plan2.rollover;
+      if (roll != null) {
+        // The archive page is the same one the first plan named.
+        if (roll.archive.path != first.rollover?.archive.path) return null;
+        return _rolloverHeld(
+          token: token,
+          op: op,
+          args: args,
+          library: again,
+          checked: checked2,
+          plan: plan2,
+          attempt: attempt,
+          alive: () => !expired,
+          mayCommit: mayCommit,
+        );
+      }
       if (plan2.create) {
         if (beforeReplace != null) await beforeReplace!(attempt);
         final bytes = plan2.build(const []);
@@ -1553,6 +1574,10 @@ final class ClosedAccess {
         final page = reachable(str('page_id'));
         if (page == null) return notReachable;
         return _boxPlan(library, c, op, page, args, newId: newId, device: device, at: at);
+      case 'rollover_box':
+        final page = reachable(str('page_id'));
+        if (page == null) return notReachable;
+        return _rolloverPlan(library, c, page, args, reachable, device: device);
       case 'rename_page':
         final page = reachable(str('page_id'));
         final title = str('title');
@@ -1901,9 +1926,10 @@ final class ClosedAccess {
     final mode = StewardWriteMode.fromWire(str('mode'));
     if (mode == null) return AiLinkError(AiLinkCode.badRequest, 'mode must be "append" or "replace".');
     final content = str('content') ?? '';
+    final noteResult = <String, Object?>{'page': page.id, 'box': boxId};
     return _StewardPlan(
       path: page.path!,
-      result: {'page': page.id, 'box': boxId},
+      result: noteResult,
       build: (bytes) {
         final text = _text(bytes);
         final parsed = text == null ? null : _parse(text);
@@ -1931,6 +1957,11 @@ final class ClosedAccess {
           );
         } on SealedBoxError catch (e) {
           return AiLinkError(AiLinkCode.notWritable, e.message);
+        }
+        // A write to a box now over its size limit says so (task 8).
+        final written = out == null ? null : _parse(out)?.node(boxId);
+        if (written is BoxRecord && rolloverDue(written)) {
+          noteResult['rollover_due'] = true;
         }
         return out == null ? _error(AiLinkCode.saveFailed) : labelOn(out, parsed);
       },
@@ -2110,6 +2141,8 @@ final class ClosedAccess {
               'level': level.wire,
               if (s.ownerCode == c.code.id) 'owned': true,
               if (!confirmed.covers(level)) 'confirmed': false,
+              // A box over its size limit: roll it over before the next write.
+              if (rolloverDue(n)) 'rollover_due': true,
             });
           }
         }
@@ -2123,6 +2156,289 @@ final class ClosedAccess {
           'boxes': own,
         });
     }
+  }
+
+  // ---- rollover_box (task 8) -------------------------------------------------
+
+  // The AI-facing refusal for [why] from [rolloverRefusal].
+  AiLinkError _rolloverError(String why) {
+    if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
+    if (why.startsWith('Rolling over this box needs')) return AiLinkError(AiLinkCode.notPermitted, why);
+    if (why == 'A reason is required.' || why.startsWith('The reason is longer')) return AiLinkError(AiLinkCode.badRequest, why);
+    return AiLinkError(AiLinkCode.notWritable, why);
+  }
+
+  // The plan of a rollover of box `box_id` on [page] into `archive_page`, from
+  // the library as loaded; every check runs again on the bytes in
+  // [_rolloverHeld].
+  Object _rolloverPlan(
+    NotedLibrary library,
+    _StewardChecked c,
+    LibraryPage page,
+    Map<String, Object?> args,
+    LibraryPage? Function(String? id) reachable, {
+    String? device,
+  }) {
+    String? str(String k) => args[k] is String ? args[k]! as String : null;
+    final boxId = str('box_id');
+    if (boxId == null) return AiLinkError(AiLinkCode.badRequest, 'The tool needs box_id.');
+    final reason = (str('reason') ?? '').trim();
+    final archiveId = str('archive_page');
+    if (archiveId == null || archiveId.isEmpty) return AiLinkError(AiLinkCode.badRequest, rolloverNoArchiveText);
+    final archive = reachable(archiveId);
+    if (archive == null || archive.path == null) return AiLinkError(AiLinkCode.noBox, stewardNotReachableText);
+    if (archive.id == page.id) {
+      return AiLinkError(AiLinkCode.badRequest, "The archive page can't be the page of the box.");
+    }
+    final box = page.page.node(boxId);
+    if (box is! BoxRecord) return _error(AiLinkCode.noBox);
+    final why = rolloverRefusal(box, c.code.id, confirmedHere: c.approval.confirmedLevel(page.id, boxId), reason: reason);
+    if (why != null) return _rolloverError(why);
+    if (hasConflicts(archive.page)) return AiLinkError(AiLinkCode.notWritable, 'The archive page has a conflict to settle first.');
+    final chainA = _chain(library, archive);
+    if (!effectiveBoxTypeAllowed(box.typeId, chainA.metas, binder: archive.location.binder).allowed) {
+      return AiLinkError(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.');
+    }
+    return _StewardPlan(
+      path: page.path!,
+      result: {'page': page.id, 'box': boxId, 'archive_page': archive.id},
+      build: (_) => _error(AiLinkCode.saveFailed),
+      rollover: _RolloverPlan(
+        live: page,
+        archive: archive,
+        boxId: boxId,
+        reason: reason,
+        rolloverId: _newRev(),
+        copyId: _newRev(),
+      ),
+    );
+  }
+
+  // Reads the page file [path] as the running lock's identity reads it: the
+  // bytes, the text and the page, or null.
+  Future<({List<int> bytes, String text, NotedPage page})?> _readPageFile(String path) async {
+    try {
+      final bytes = await NotedLibrary.readSource(await LockIdentity.of(dataDir), path);
+      if (bytes == null) return null;
+      final text = _text(bytes);
+      final page = text == null ? null : _parse(text);
+      return page == null ? null : (bytes: bytes, text: text!, page: page);
+    } on Object {
+      return null;
+    }
+  }
+
+  // The archive page as [bytes] hold it: still reached by this binder's steward
+  // with the chain as it is now, and still allowing the box's type.
+  Future<AiLinkError?> _rolloverArchiveCheck(_StewardChecked c, _RolloverPlan r, List<int> bytes, String typeId) async {
+    final library = await NotedLibrary.load(dataDir);
+    final text = _text(bytes);
+    final parsed = text == null ? null : _parse(text);
+    final entry = parsed == null ? null : _inBinder(library, parsed.id, c.binder);
+    if (parsed == null || entry == null || parsed.id != r.archive.id) return _error(AiLinkCode.noBox);
+    final chain = [parsed.meta, ..._chain(library, entry).metas.skip(1)];
+    if (!stewardReaches(effectiveAiAccess(chain, binder: entry.location.binder).value) || library.isAmbiguous(parsed.id)) {
+      return AiLinkError(AiLinkCode.noBox, stewardNotReachableText);
+    }
+    if (!effectiveBoxTypeAllowed(typeId, chain, binder: entry.location.binder).allowed) {
+      return AiLinkError(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.');
+    }
+    if (hasConflicts(parsed)) return AiLinkError(AiLinkCode.notWritable, 'The archive page has a conflict to settle first.');
+    return null;
+  }
+
+  // The rollover, under one hold of the running lock: copy to the archive page,
+  // verify it from a fresh read, then clear the verified blocks from the live
+  // box, retrying the clear on a changed file (never the copy). The old live
+  // bytes are retired only while the archive file still holds the copy.
+  // Null: look again (only before the copy landed).
+  Future<Object?> _rolloverHeld({
+    required String token,
+    required String op,
+    required Map<String, Object?> args,
+    required NotedLibrary library,
+    required _StewardChecked checked,
+    required _StewardPlan plan,
+    required int attempt,
+    required bool Function() alive,
+    required bool Function() mayCommit,
+  }) async {
+    final r = plan.rollover!;
+    final device = _computerName();
+    final code = checked.code.id;
+    final writer = ClosedWriter(dataDir: dataDir, folders: library.folders);
+    final archivePath = r.archive.path!;
+    final livePath = plan.path;
+    if (beforeRead != null) await beforeRead!(attempt);
+    final live0 = await _readPageFile(livePath);
+    final arch0 = await _readPageFile(archivePath);
+    if (live0 == null || arch0 == null || live0.page.id != r.live.id || arch0.page.id != r.archive.id) {
+      return _error(AiLinkCode.noBox);
+    }
+    final box0 = live0.page.node(r.boxId);
+    if (box0 is! BoxRecord) return _error(AiLinkCode.noBox);
+    final chainLive = _chain(library, r.live);
+    if (!effectiveBoxTypeAllowed(box0.typeId, [live0.page.meta, ...chainLive.metas.skip(1)], binder: r.live.location.binder).allowed) {
+      return _error(AiLinkCode.notWritable);
+    }
+    AiLinkError? refusal(BoxRecord b) {
+      final why = rolloverRefusal(b, code, confirmedHere: checked.approval.confirmedLevel(r.live.id, r.boxId), reason: r.reason);
+      return why == null ? null : _rolloverError(why);
+    }
+
+    final first = refusal(box0);
+    if (first != null) return first;
+    final archiveCheck = await _rolloverArchiveCheck(checked, r, arch0.bytes, box0.typeId);
+    if (archiveCheck != null) return archiveCheck;
+    final liveBlocks = rolloverBlocksOf(box0.data)!;
+    final lastId = RolloverSettings.ofBox(box0).lastId;
+
+    // ---- copy (or resume an unfinished copy of this box) ----
+    final unfinished = unfinishedArchiveCopy(arch0.page, sourceBox: r.boxId, after: lastId, live: liveBlocks);
+    final String copyId;
+    final String rolloverId;
+    final List<Object?> blocks;
+    final int to;
+    if (unfinished != null) {
+      copyId = unfinished.id;
+      rolloverId = unfinished.seal!.rollover!;
+      blocks = rolloverBlocksOf(unfinished.data)!;
+      to = unfinished.seal!.to ?? _clock().millisecondsSinceEpoch;
+    } else {
+      to = _clock().millisecondsSinceEpoch;
+      final built = buildArchiveCopy(
+        live: box0,
+        newBoxId: r.copyId,
+        bounds: _newBoxBounds(arch0.page, width: box0.bounds.width, height: box0.bounds.height),
+        rolloverId: r.rolloverId,
+        after: lastId,
+        from: RolloverSettings.ofBox(box0).lastAt,
+        to: to,
+        reason: r.reason,
+        sourcePage: r.live.id,
+        sourceTitle: r.live.title,
+        rev: _newRev(),
+        device: device,
+      );
+      final out = built == null ? null : spliceAppendNode(arch0.text, built.box);
+      if (built == null || out == null) return _error(AiLinkCode.saveFailed);
+      copyId = built.box.id;
+      rolloverId = r.rolloverId;
+      blocks = built.blocks;
+      final lastCopy = await _rolloverLastCheck(token, op, args, plan, null, checked, r, arch0.bytes, box0.typeId);
+      if (lastCopy != null) return lastCopy;
+      final copied = await writer.replacePage(archivePath, expected: arch0.bytes, text: utf8.encode(out), alive: alive, mayCommit: mayCommit);
+      switch (copied) {
+        case PageReplace.done:
+          break;
+        case PageReplace.changed:
+          return attempt == 0 ? null : _error(AiLinkCode.busy);
+        case PageReplace.busy:
+          return _error(AiLinkCode.busy);
+        case PageReplace.refused:
+          return _error(AiLinkCode.saveFailed);
+      }
+    }
+    if (rolloverSeam != null) await rolloverSeam!('copied', writer);
+
+    // ---- verify, from a fresh read of the archive file ----
+    const unverified = 'The archive copy could not be verified, so nothing was removed. It stays on the archive page.';
+    final arch1 = await _readPageFile(archivePath);
+    if (arch1 == null || !archiveHolds(arch1.page, boxId: copyId, blocks: blocks, rollover: rolloverId) || arch1.page.id != r.archive.id) {
+      return AiLinkError(AiLinkCode.busy, unverified);
+    }
+    if (rolloverSeam != null) await rolloverSeam!('verified', writer);
+
+    bool archiveHoldsNow() =>
+        ClosedWriter.archiveHoldsFileSync(archivePath, pageId: r.archive.id, boxId: copyId, blocks: blocks, rollover: rolloverId);
+
+    // ---- clear: re-read, check again, publish; retried on a changed file ----
+    for (var tries = 0; tries < 3; tries++) {
+      if (rolloverSeam != null) await rolloverSeam!('beforeClear', writer);
+      if (!alive()) return _error(AiLinkCode.busy);
+      final live = await _readPageFile(livePath);
+      if (live == null || live.page.id != r.live.id) return _error(AiLinkCode.noBox);
+      final box = live.page.node(r.boxId);
+      if (box is! BoxRecord) return _error(AiLinkCode.noBox);
+      final again = refusal(box);
+      if (again != null) return again;
+      final cleared = clearRolledBlocks(
+        box,
+        blocks,
+        rolloverId: rolloverId,
+        after: lastId,
+        at: to,
+        mode: effectiveRolloverMode(box.typeId, rolloverBoxSettings(box)),
+        newRev: _newRev(),
+        device: device,
+      );
+      if (cleared.box == null) return AiLinkError(AiLinkCode.busy, cleared.why);
+      final next = cleared.box!;
+      final String? out;
+      try {
+        out = spliceBoxContent(
+          live.text,
+          r.boxId,
+          data: next.data!,
+          dataVersion: next.dataVersion,
+          snapshotText: next.snapshotText,
+          newRev: next.rev!,
+          device: device,
+          at: to,
+        );
+      } on SealedBoxError catch (e) {
+        return AiLinkError(AiLinkCode.notWritable, e.message);
+      }
+      if (out == null) return _error(AiLinkCode.saveFailed);
+      final last = await _rolloverLastCheck(token, op, args, plan, live.bytes, checked, r, null, box.typeId);
+      if (last != null) return last;
+      // The archive file read once more, right before the live file moves, and
+      // again right before the old bytes are retired.
+      final w = ClosedWriter(dataDir: dataDir, folders: library.folders);
+      if (rolloverSeam != null) await rolloverSeam!('live-writer', w);
+      final res = await w.replacePage(
+        livePath,
+        expected: live.bytes,
+        text: utf8.encode(out),
+        alive: alive,
+        mayCommit: () => archiveHoldsNow() && mayCommit(),
+        stillRedundant: archiveHoldsNow,
+      );
+      switch (res) {
+        case PageReplace.done:
+          return AiLinkStewardDone({...plan.result, 'archive_box': copyId, 'rollover': rolloverId});
+        case PageReplace.changed:
+          continue;
+        case PageReplace.busy:
+          return _error(AiLinkCode.busy);
+        case PageReplace.refused:
+          return _error(AiLinkCode.saveFailed);
+      }
+    }
+    return AiLinkError(AiLinkCode.busy, 'The page keeps changing. The archive copy stays; try again.');
+  }
+
+  // The last check before a rollover publish: the code, its approval and the
+  // steward box again, reach on the live bytes ([liveBytes]) or on the archive
+  // bytes ([archiveBytes]).
+  Future<AiLinkError?> _rolloverLastCheck(
+    String token,
+    String op,
+    Map<String, Object?> args,
+    _StewardPlan plan,
+    List<int>? liveBytes,
+    _StewardChecked checked,
+    _RolloverPlan r,
+    List<int>? archiveBytes,
+    String typeId,
+  ) async {
+    final live = await _stewardLastCheck(token, op, args, plan, liveBytes);
+    if (live != null) return live;
+    if (archiveBytes != null) return _rolloverArchiveCheck(checked, r, archiveBytes, typeId);
+    // The live publish: the archive as the file holds it now.
+    final arch = await _readPageFile(r.archive.path!);
+    if (arch == null) return _error(AiLinkCode.noBox);
+    return _rolloverArchiveCheck(checked, r, arch.bytes, typeId);
   }
 
   // The computer's name, as the app stamps it on an edit.
@@ -2236,7 +2552,11 @@ class _StewardPlan {
     this.create = false,
     this.newId,
     this.checkReach = true,
+    this.rollover,
   });
+
+  /// Set for `rollover_box`: the two-file operation ([ClosedAccess._rolloverHeld]).
+  final _RolloverPlan? rollover;
 
   /// Whether the target page must still be reached on the bytes about to be
   /// published (false for the inbox, reached through the code whatever its
@@ -2253,4 +2573,26 @@ class _StewardPlan {
 
   /// The new bytes from the bytes read under the hold, or an [AiLinkError].
   final Object Function(List<int> bytes) build;
+}
+
+// What a closed rollover_box works on (task 8).
+class _RolloverPlan {
+  _RolloverPlan({
+    required this.live,
+    required this.archive,
+    required this.boxId,
+    required this.reason,
+    required this.rolloverId,
+    required this.copyId,
+  });
+
+  final LibraryPage live;
+  final LibraryPage archive;
+  final String boxId;
+  final String reason;
+
+  /// The fresh id of this invocation (`seal.rollover`), and the new archive
+  /// box's id.
+  final String rolloverId;
+  final String copyId;
 }
