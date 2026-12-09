@@ -78,6 +78,8 @@ void main() {
     final p = nb.current!.page;
     final ba = box(p, a), bb = box(p, b), bs = box(p, s);
     expect(ba.layout!.area, LayoutArea.main);
+    expect(ba.layout!.estimated, isFalse, reason: 'a note created on an open page is measured, so no marker');
+    expect(bb.layout!.estimated, isFalse);
     expect(bb.layout!.area, LayoutArea.main);
     expect(bs.layout!.area, LayoutArea.side);
     expect(bs.bounds.x, 784);
