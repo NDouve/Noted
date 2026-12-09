@@ -498,6 +498,31 @@ void main() {
     });
   });
 
+  group('the steward page as the archive page', () {
+    test('a revocation synced into the steward page during the archive publish stops the clear (R-2)', () async {
+      await nb.open(p2);
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      var done = false;
+      nb.asideDeleteHookForTest = (path) async {
+        if (done || !path.contains(p1) || copies(p1).isEmpty) return;
+        done = true;
+        // A sync client replaces the steward page: the snapshot stays, the code is revoked.
+        final p = saved(p1);
+        var next = p;
+        for (final b in p.nodes.whereType<BoxRecord>()) {
+          if (b.typeId != stewardBoxTypeId || b.isSealed) continue;
+          final d = (b.data!.decode()! as Map).cast<String, Object?>();
+          next = next.replaceNode(b.withContent(data: RawJson.encode({...d, 'revoked': [codeId]}), dataVersion: b.dataVersion, snapshotText: b.snapshotText, newRev: 'revoked'));
+        }
+        fileOf(p1).writeAsStringSync(writePage(next));
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(done, isTrue, reason: 'the hook ran');
+      expect(r.ok, isFalse, reason: r is AiLinkError ? r.message : '$r');
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['one', 'two', 'three']);
+    });
+  });
+
   group('the box setting', () {
     test('mode and limit are stored in the box, one saved change, and a sealed box is offered none', () async {
       await nb.open(p2);

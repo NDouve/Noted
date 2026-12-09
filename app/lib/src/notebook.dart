@@ -12239,8 +12239,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               if (_isBusy(id) || _deleteHolds(id)) return AiLinkResponse.error(AiLinkCode.noBox, _stewardBusyText);
             }
             if (stewardPath != null) stewardStamp = fileStamp(stewardPath);
-            _rebaseStewardStamp = () {
-              if (stewardPath != null) stewardStamp = fileStamp(stewardPath);
+            _rebaseStewardStamp = (s) {
+              if (s != null) stewardStamp = s;
             };
             final again = await aiFindStewardCode(hit.code.id);
             if (again == null || again.data.revoked.contains(hit.code.id) || again.box.isConflicted) {
@@ -12360,10 +12360,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // it (jobs run one at a time on the save chain); null otherwise.
   String? _stewardPublishing;
 
-  // Set while a steward job runs: takes the steward page file as it is now as the
-  // one the job found, after the job itself published that page (rollover_box
+  // Set while a steward job runs: takes the stamp of a steward-page publish this job made as
+  // the one the job found (the stamp of the publish itself, never of whatever file is there later; rollover_box
   // publishes two pages, one of which can be the steward's own).
-  void Function()? _rebaseStewardStamp;
+  void Function(FileStamp?)? _rebaseStewardStamp;
 
   // The issuing marks (revision 3.2): the AI boxes a Writer code is being
   // issued for at a steward's request, by page and box id, one mark per job.
@@ -13654,7 +13654,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       try {
         _stewardPublishing = archiveId == hit.pageId ? archiveId : null;
-        published[archiveId] = await _updateClosedPage(archiveLoc, archiveId, archiveChange, authorize: authorize, adoptMeta: false);
+        published[archiveId] = await _updateClosedPage(archiveLoc, archiveId, archiveChange, authorize: authorize, adoptMeta: false, onPublishedStamp: archiveId == hit.pageId ? _rebaseStewardStamp : null);
       } on _StewardDenied catch (e) {
         return AiLinkResponse.error(e.code);
       } on NotebookException catch (e) {
@@ -13662,7 +13662,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       } finally {
         _stewardPublishing = null;
       }
-      if (archiveId == hit.pageId) _rebaseStewardStamp?.call();
       if (fail != null) return fail!;
       if (copyId == null || rolloverId == null || blocks == null) return AiLinkResponse.error(AiLinkCode.saveFailed);
       final cid = copyId!, rid = rolloverId!, held = blocks!;
@@ -13723,6 +13722,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           authorize: beforeLivePublish,
           adoptMeta: false,
           stillRedundant: holdsNow,
+          onPublishedStamp: liveId == hit.pageId ? _rebaseStewardStamp : null,
         );
       } on _StewardDenied catch (e) {
         return AiLinkResponse.error(e.code);
@@ -17890,7 +17890,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool adoptMeta = true,
     void Function(bool allowed)? onLastCheck,
     bool Function()? stillRedundant,
-  }) => _track('change of page $id', _updateClosedPageNow(loc, id, change, authorize: authorize, adoptMeta: adoptMeta, onLastCheck: onLastCheck, stillRedundant: stillRedundant));
+    void Function(FileStamp?)? onPublishedStamp,
+  }) => _track('change of page $id', _updateClosedPageNow(loc, id, change, authorize: authorize, adoptMeta: adoptMeta, onLastCheck: onLastCheck, stillRedundant: stillRedundant, onPublishedStamp: onPublishedStamp));
 
   Future<NotedPage?> _updateClosedPageNow(
     String loc,
@@ -17900,6 +17901,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool adoptMeta = true,
     void Function(bool allowed)? onLastCheck,
     bool Function()? stillRedundant,
+    void Function(FileStamp?)? onPublishedStamp,
   }) async {
     final st = _storeOf(loc);
     // A page whose open waits for its missing file has nothing to change yet.
@@ -17932,7 +17934,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // A steward's change (0239): its authority is asked again inside the
         // lock job and right before the replace (B2), and a delete hold that
         // began meanwhile writes nothing.
-        final w = await _writeIfUnchangedFull(loc, next, text, authorize: authorize, holdFor: id, adoptMeta: adoptMeta, onLastCheck: onLastCheck, stillRedundant: stillRedundant);
+        final w = await _writeIfUnchangedFull(loc, next, text, authorize: authorize, holdFor: id, adoptMeta: adoptMeta, onLastCheck: onLastCheck, stillRedundant: stillRedundant, onPublishedStamp: onPublishedStamp);
         if (w.denied != null) throw _StewardDenied(w.denied!);
         if (w.held) throw const NotebookException(_heldNotSaved);
         if (!w.landed) {
@@ -18280,6 +18282,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool adoptMeta = true,
     void Function(bool allowed)? onLastCheck,
     bool Function()? stillRedundant,
+    void Function(FileStamp?)? onPublishedStamp,
   }) async {
     assert(atPath == null || expectedText != null, 'a write at a path is over the text read there');
     _assertWritable(loc);
@@ -18343,6 +18346,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (held || (result?.refused ?? false)) return const _WriteOutcome(landed: false, held: true);
     if (pathMoved) return const _WriteOutcome(landed: false, pathMoved: true);
     if (!result!.replaced) return const _WriteOutcome(landed: false);
+    onPublishedStamp?.call(pubStamp);
     if (atPath == null) {
       final key = _key(publishedAt ?? st.pathFor(page.id));
       _noteAiBoxes(page);
