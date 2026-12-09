@@ -12136,6 +12136,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         targets.add(pageArg);
         if (parentArg != null) targets.add(parentArg);
         declared = {...targets};
+      case 'rollover_box':
+        // Two pages: the box's and the archive page's (task 8).
+        final archiveArg = str('archive_page');
+        if (pageArg == null) return notReachable;
+        if (archiveArg == null || archiveArg.isEmpty) return AiLinkResponse.error(AiLinkCode.badRequest, rolloverNoArchiveText);
+        if (archiveArg == pageArg) return AiLinkResponse.error(AiLinkCode.badRequest, "The archive page can't be the page of the box.");
+        targets.addAll([pageArg, archiveArg]);
+        declared = {...targets};
       default:
         if (pageArg == null) return notReachable;
         targets.add(pageArg);
@@ -12152,7 +12160,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // computer: asked here first, outside the job (B8).
     // A write to a box whose steward level was loosened on another computer:
     // asked here first, outside the job (B8).
-    if ((op == 'edit_box' || op == 'edit_flow_box' || op == 'move_box' || op == 'set_box_label') && confirmAutoCommit != null) {
+    if ((op == 'edit_box' || op == 'edit_flow_box' || op == 'move_box' || op == 'set_box_label' || op == 'rollover_box') && confirmAutoCommit != null) {
       final b = await _unconfirmedLevel(pageArg!, str('box_id') ?? '', hit.code.id);
       if (b != null) {
         if (!await confirmAutoCommit(b.name, b.level)) return AiLinkResponse.error(AiLinkCode.notApproved);
@@ -12213,6 +12221,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final early = await _beginIssuing(writerCode);
         if (early != null) return early;
       }
+      // A rollover works on the saved files: what is on screen is saved first,
+      // outside the job (no save is awaited inside it). Typing after this is
+      // refused by the job.
+      if (op == 'rollover_box' && writes.contains(_current?.page.id)) {
+        try {
+          await flush();
+        } on Object {
+          // A save that failed leaves the page in trouble, which the job sees.
+        }
+      }
       final response = await _afterSaves(
         () async {
           jobRan = true;
@@ -12221,6 +12239,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               if (_isBusy(id) || _deleteHolds(id)) return AiLinkResponse.error(AiLinkCode.noBox, _stewardBusyText);
             }
             if (stewardPath != null) stewardStamp = fileStamp(stewardPath);
+            _rebaseStewardStamp = () {
+              if (stewardPath != null) stewardStamp = fileStamp(stewardPath);
+            };
             final again = await aiFindStewardCode(hit.code.id);
             if (again == null || again.data.revoked.contains(hit.code.id) || again.box.isConflicted) {
               return AiLinkResponse.error(AiLinkCode.badCode);
@@ -12237,6 +12258,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               return AiLinkResponse.error(AiLinkCode.saveFailed, e.message);
             }
           } finally {
+            _rebaseStewardStamp = null;
             if (writerCode != null) _endIssuing(writerCode);
           }
         },
@@ -12337,6 +12359,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The page a steward job is writing through [_stewardEdit] while it writes
   // it (jobs run one at a time on the save chain); null otherwise.
   String? _stewardPublishing;
+
+  // Set while a steward job runs: takes the steward page file as it is now as the
+  // one the job found, after the job itself published that page (rollover_box
+  // publishes two pages, one of which can be the steward's own).
+  void Function()? _rebaseStewardStamp;
 
   // The issuing marks (revision 3.2): the AI boxes a Writer code is being
   // issued for at a steward's request, by page and box id, one mark per job.
@@ -13280,6 +13307,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           return next == null ? AiLinkCode.notWritable : (live, next);
         }
 
+        var rolloverIsDue = false;
         final r = await _stewardEdit(
           pageId,
           authorize,
@@ -13292,17 +13320,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               return AiLinkCode.notPermitted;
             }
             final (_, next) = w as (({BoxRecord box, BoxCodec<Object?> codec, Object? data}), Object?);
-            return c.replaceBoxData({boxId: next}) == 0 ? AiLinkCode.notWritable : null;
+            if (c.replaceBoxData({boxId: next}) == 0) return AiLinkCode.notWritable;
+            final n = c.page.node(boxId);
+            rolloverIsDue = n is BoxRecord && rolloverDue(n);
+            return null;
           },
           closed: (p) {
             final w = written(p);
             if (w is AiLinkCode || w is AiLinkResponse) return refused = w;
             final (live, next) = w as (({BoxRecord box, BoxCodec<Object?> codec, Object? data}), Object?);
-            return p.replaceNode(commitBox(live.box, live.codec, next, device: deviceName, at: now));
+            final committed = commitBox(live.box, live.codec, next, device: deviceName, at: now);
+            rolloverIsDue = rolloverDue(committed);
+            return p.replaceNode(committed);
           },
         );
         if (refused is AiLinkResponse) return refused! as AiLinkResponse;
-        return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'page': pageId, 'box': boxId}));
+        return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'page': pageId, 'box': boxId, if (rolloverIsDue) 'rollover_due': true}));
+      case 'rollover_box':
+        return _stewardRollover(args, hit, authorize);
       case 'set_box_label':
         // A box label (task 6): Organize in the box, never on a sealed box.
         // Only the header's `label` changes (an undo step on the open page).
@@ -13447,6 +13482,299 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     return AiLinkResponse.error(AiLinkCode.badRequest, 'Unknown steward tool.');
   }
+
+  // The answer to a refusal [why] from [rolloverRefusal].
+  AiLinkResponse _rolloverAnswer(String why) {
+    if (why == stewardAutoCommitUnconfirmed) return AiLinkResponse.error(AiLinkCode.notApproved);
+    if (why.startsWith('Rolling over this box needs')) return AiLinkResponse.error(AiLinkCode.notPermitted, why);
+    if (why == 'A reason is required.' || why.startsWith('The reason is longer')) return AiLinkResponse.error(AiLinkCode.badRequest, why);
+    return AiLinkResponse.error(AiLinkCode.notWritable, why);
+  }
+
+  // rollover_box (task 8), inside one steward job: copy the box's entries to a
+  // sealed SNAPSHOT box on the archive page, verify the copy from the archive
+  // file, then clear exactly those entries from the live box. Each page is
+  // published by compare-and-swap on its file, open or not (0249), the change
+  // decided in the callback on the file's bytes; an open page takes the
+  // published file in as an outside edit. The old live bytes are retired only
+  // while the archive file still holds the copy ([archiveHoldsSync] as the
+  // publish's `stillAllowed` and `stillRedundant`). No save is awaited here.
+  Future<AiLinkResponse> _stewardRollover(Map<String, Object?> args, StewardHit hit, AiLinkCode? Function() authorize) async {
+    String? str(String k) => args[k] is String ? args[k]! as String : null;
+    final liveId = str('page_id')!;
+    final boxId = str('box_id') ?? '';
+    final archiveId = str('archive_page')!;
+    final reason = (str('reason') ?? '').trim();
+    final code = hit.code.id;
+    final liveLoc = _loc[liveId];
+    final archiveLoc = _loc[archiveId];
+    if (liveLoc == null || archiveLoc == null) return AiLinkResponse.error(AiLinkCode.noBox);
+    final liveStore = _storeOf(liveLoc);
+    final archiveStore = _storeOf(archiveLoc);
+    final archivePath = archiveStore.pathFor(archiveId);
+    AiLinkResponse? fail;
+
+    // What is on screen: not editable while it is being edited or unsaved.
+    AiLinkResponse? onScreen() {
+      final c = _current;
+      if (c == null) return null;
+      for (final id in [liveId, archiveId]) {
+        if (c.page.id != id) continue;
+        if (c.readOnly) return AiLinkResponse.error(AiLinkCode.locked);
+        if (_trouble.isTrouble && _trouble.pageId == id) return _aiTroubled();
+      }
+      if (c.page.id == liveId) {
+        if (c.editingId == boxId) return AiLinkResponse.error(AiLinkCode.busy, 'This box is being edited, so it was not rolled over.');
+        if (_openUnsaved(liveId) || _screenAheadOfFile(liveId)) {
+          return AiLinkResponse.error(AiLinkCode.busy, 'This box has unsaved changes on screen, so it was not rolled over.');
+        }
+      }
+      return null;
+    }
+
+    final busy = onScreen();
+    if (busy != null) return busy;
+
+    // The live box as its file holds it now.
+    Future<NotedPage?> fileOf(PageStore st, String id) async {
+      try {
+        return readPage(await st.readText(id));
+      } on Object {
+        return null;
+      }
+    }
+
+    // Everything about the live box that the steward alone decides, on [p]
+    // (the file's bytes): the page's reach and types, then [rolloverRefusal].
+    BoxRecord? liveBoxOn(NotedPage p) {
+      if (p.id != liveId) {
+        fail = AiLinkResponse.error(AiLinkCode.noBox);
+        return null;
+      }
+      if (!stewardReaches(effectiveAiAccess([p.meta, ..._metaChain(p.id).skip(1)], binder: _aiBinderOf(p.id)).value)) {
+        fail = AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
+        return null;
+      }
+      final b = p.node(boxId);
+      if (b is! BoxRecord) {
+        fail = AiLinkResponse.error(AiLinkCode.noBox);
+        return null;
+      }
+      if (disallowedBoxTypesFor(p.id).contains(b.typeId) ||
+          !effectiveBoxTypeAllowed(b.typeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed) {
+        fail = AiLinkResponse.error(AiLinkCode.notWritable);
+        return null;
+      }
+      final why = rolloverRefusal(b, code, confirmedHere: _confirmedLevel(code, liveId, boxId), reason: reason);
+      if (why != null) {
+        fail = _rolloverAnswer(why);
+        return null;
+      }
+      return b;
+    }
+
+    final live0 = await fileOf(liveStore, liveId);
+    if (live0 == null) return AiLinkResponse.error(AiLinkCode.noBox);
+    final box0 = liveBoxOn(live0);
+    if (box0 == null) return fail ?? AiLinkResponse.error(AiLinkCode.noBox);
+    final liveBlocks = rolloverBlocksOf(box0.data)!;
+    final lastId = RolloverSettings.ofBox(box0).lastId;
+    final lastAt = RolloverSettings.ofBox(box0).lastAt;
+
+    // ---- copy, or resume an unfinished copy of this box ----
+    String? copyId;
+    String? rolloverId;
+    List<Object?>? blocks;
+    var to = DateTime.now().millisecondsSinceEpoch;
+    NotedPage? archiveChange(NotedPage p) {
+      if (p.id != archiveId) {
+        fail = AiLinkResponse.error(AiLinkCode.noBox);
+        return null;
+      }
+      final chain = [p.meta, ..._metaChain(p.id).skip(1)];
+      if (!stewardReaches(effectiveAiAccess(chain, binder: _aiBinderOf(p.id)).value)) {
+        fail = AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
+        return null;
+      }
+      if (hasConflicts(p)) {
+        fail = AiLinkResponse.error(AiLinkCode.notWritable, 'The archive page has a conflict to settle first.');
+        return null;
+      }
+      if (disallowedBoxTypesFor(p.id).contains(box0.typeId) || !effectiveBoxTypeAllowed(box0.typeId, chain, binder: _binderOf(p.id)).allowed) {
+        fail = AiLinkResponse.error(AiLinkCode.notWritable, 'The archive page does not allow this kind of box.');
+        return null;
+      }
+      final resume = unfinishedArchiveCopy(p, sourceBox: boxId, after: lastId, live: liveBlocks);
+      if (resume != null) {
+        copyId = resume.id;
+        rolloverId = resume.seal!.rollover;
+        blocks = rolloverBlocksOf(resume.data);
+        to = resume.seal!.to ?? to;
+        return null;
+      }
+      var bottom = 0.0;
+      var left = double.infinity;
+      for (final b in p.nodes.whereType<BoxRecord>()) {
+        if (b.bounds.bottom > bottom) bottom = b.bounds.bottom;
+        if (b.bounds.x < left) left = b.bounds.x;
+      }
+      final built = buildArchiveCopy(
+        live: box0,
+        newBoxId: newId(),
+        bounds: Bounds(left.isFinite ? left : 40, p.nodes.whereType<BoxRecord>().isEmpty ? 40 : bottom + 24, box0.bounds.width, box0.bounds.height),
+        rolloverId: newId(),
+        after: lastId,
+        from: lastAt,
+        to: to,
+        reason: reason,
+        sourcePage: liveId,
+        sourceTitle: live0.meta.title.trim().isEmpty ? null : live0.meta.title.trim(),
+        rev: newId(),
+        device: deviceName,
+      );
+      if (built == null) {
+        fail = AiLinkResponse.error(AiLinkCode.notWritable);
+        return null;
+      }
+      copyId = built.box.id;
+      rolloverId = built.box.seal!.rollover;
+      blocks = built.blocks;
+      return p.insertNode(built.box);
+    }
+
+    // The pages the job published: an open one takes its file in after.
+    final published = <String, NotedPage?>{};
+    Future<void> takeIn() async {
+      for (final e in published.entries) {
+        final loc = _loc[e.key];
+        if (loc != null) await _takeInPublished(loc, e.key, e.value);
+      }
+    }
+
+    try {
+      try {
+        _stewardPublishing = archiveId == hit.pageId ? archiveId : null;
+        published[archiveId] = await _updateClosedPage(archiveLoc, archiveId, archiveChange, authorize: authorize, adoptMeta: false);
+      } on _StewardDenied catch (e) {
+        return AiLinkResponse.error(e.code);
+      } on NotebookException catch (e) {
+        return AiLinkResponse.error(AiLinkCode.saveFailed, e.message);
+      } finally {
+        _stewardPublishing = null;
+      }
+      if (archiveId == hit.pageId) _rebaseStewardStamp?.call();
+      if (fail != null) return fail!;
+      if (copyId == null || rolloverId == null || blocks == null) return AiLinkResponse.error(AiLinkCode.saveFailed);
+      final cid = copyId!, rid = rolloverId!, held = blocks!;
+      if (rolloverHookForTest != null) await rolloverHookForTest!('copied');
+
+      // ---- verify, from the archive file ----
+      bool holdsNow() => archiveHoldsSync(archivePath, pageId: archiveId, boxId: cid, blocks: held, rollover: rid);
+      if (!holdsNow()) {
+        return AiLinkResponse.error(
+          AiLinkCode.busy,
+          'The archive copy could not be verified, so nothing was removed. It stays on the archive page.',
+        );
+      }
+      if (rolloverHookForTest != null) await rolloverHookForTest!('verified');
+
+      // ---- clear: every check again on the bytes being replaced ----
+      var tries = 0;
+      NotedPage? clearChange(NotedPage p) {
+        if (++tries > 3) {
+          fail = AiLinkResponse.error(AiLinkCode.busy, 'The page keeps changing. The archive copy stays; try again.');
+          return null;
+        }
+        final b = liveBoxOn(p);
+        if (b == null) return null;
+        final cleared = clearRolledBlocks(
+          b,
+          held,
+          rolloverId: rid,
+          after: lastId,
+          at: to,
+          mode: effectiveRolloverMode(b.typeId, rolloverBoxSettings(b)),
+          newRev: newId(),
+          device: deviceName,
+        );
+        if (cleared.box == null) {
+          fail = AiLinkResponse.error(AiLinkCode.busy, cleared.why);
+          return null;
+        }
+        return p.replaceNode(cleared.box!);
+      }
+
+      // Asked inside the publish's last check: the steward's authority, the
+      // box not being edited, and the archive file holding the copy right now.
+      AiLinkCode? beforeLivePublish() {
+        final a = authorize();
+        if (a != null) return a;
+        final c = _current;
+        if (c != null && c.page.id == liveId && c.editingId == boxId) return AiLinkCode.busy;
+        return holdsNow() ? null : AiLinkCode.busy;
+      }
+
+      try {
+        _stewardPublishing = liveId == hit.pageId ? liveId : null;
+        published[liveId] = await _updateClosedPage(
+          liveLoc,
+          liveId,
+          clearChange,
+          authorize: beforeLivePublish,
+          adoptMeta: false,
+          stillRedundant: holdsNow,
+        );
+      } on _StewardDenied catch (e) {
+        return AiLinkResponse.error(e.code);
+      } on NotebookException catch (e) {
+        return AiLinkResponse.error(AiLinkCode.saveFailed, e.message);
+      } finally {
+        _stewardPublishing = null;
+      }
+      if (fail != null) return fail!;
+      if (published[liveId] == null) return AiLinkResponse.error(AiLinkCode.noBox);
+      return AiLinkStewardDone({'page': liveId, 'box': boxId, 'archive_page': archiveId, 'archive_box': cid, 'rollover': rid});
+    } finally {
+      await takeIn();
+    }
+  }
+
+  // A page a steward job published by compare-and-swap: when a session shows
+  // it, the session takes the published file in (a three-way merge against its
+  // base, so what the user typed stays, as an outside edit that is not an undo
+  // step). A page that can't take it in is put in save trouble.
+  Future<void> _takeInPublished(String loc, String pageId, NotedPage? published) async {
+    final c = _current;
+    if (c == null || c.page.id != pageId) return;
+    final key = _key(_storeOf(loc).pathFor(pageId));
+    var ok = false;
+    try {
+      final text = published != null ? (_known[key] ?? writePage(published)) : await _readForIssue(loc, pageId);
+      if (text != null) {
+        _known[key] = text;
+        ok = _absorbKnown(key, c);
+        final b = _base;
+        ok = ok && b != null && _baseWritten(b) == text;
+      }
+    } on Object catch (e) {
+      debugPrint('Taking in a rolled-over page $pageId failed: ${e.runtimeType}');
+      ok = false;
+    }
+    if (ok) return;
+    _setTrouble(
+      TroubleState(
+        TroubleKind.failing,
+        pageId: pageId,
+        title: _titleOrUntitled(c.page.meta.title),
+        reason: "the page couldn't take in a change a steward made",
+        canSaveCopy: pickFolder != null,
+      ),
+    );
+  }
+
+  /// A test seam: called at the steps of a running `rollover_box` (`copied`,
+  /// `verified`), inside the job. Null in production.
+  Future<void> Function(String step)? rolloverHookForTest;
 
   // Applies a steward change to page [pageId]: on the open page through
   // [open] (the gate and the change in one synchronous step, then saved), on a
@@ -17531,7 +17859,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     AiLinkCode? Function()? authorize,
     bool adoptMeta = true,
     void Function(bool allowed)? onLastCheck,
-  }) => _track('change of page $id', _updateClosedPageNow(loc, id, change, authorize: authorize, adoptMeta: adoptMeta, onLastCheck: onLastCheck));
+    bool Function()? stillRedundant,
+  }) => _track('change of page $id', _updateClosedPageNow(loc, id, change, authorize: authorize, adoptMeta: adoptMeta, onLastCheck: onLastCheck, stillRedundant: stillRedundant));
 
   Future<NotedPage?> _updateClosedPageNow(
     String loc,
@@ -17540,6 +17869,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     AiLinkCode? Function()? authorize,
     bool adoptMeta = true,
     void Function(bool allowed)? onLastCheck,
+    bool Function()? stillRedundant,
   }) async {
     final st = _storeOf(loc);
     // A page whose open waits for its missing file has nothing to change yet.
@@ -17572,7 +17902,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // A steward's change (0239): its authority is asked again inside the
         // lock job and right before the replace (B2), and a delete hold that
         // began meanwhile writes nothing.
-        final w = await _writeIfUnchangedFull(loc, next, text, authorize: authorize, holdFor: id, adoptMeta: adoptMeta, onLastCheck: onLastCheck);
+        final w = await _writeIfUnchangedFull(loc, next, text, authorize: authorize, holdFor: id, adoptMeta: adoptMeta, onLastCheck: onLastCheck, stillRedundant: stillRedundant);
         if (w.denied != null) throw _StewardDenied(w.denied!);
         if (w.held) throw const NotebookException(_heldNotSaved);
         if (!w.landed) {
@@ -17919,6 +18249,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     AiLinkCode? Function()? authorize,
     bool adoptMeta = true,
     void Function(bool allowed)? onLastCheck,
+    bool Function()? stillRedundant,
   }) async {
     assert(atPath == null || expectedText != null, 'a write at a path is over the text read there');
     _assertWritable(loc);
@@ -17968,8 +18299,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               return ok;
             };
       final r = atPath != null
-          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, beforeAsideDelete: asideDeleteHookForTest)
-          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, beforeAsideDelete: asideDeleteHookForTest);
+          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest)
+          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest);
       if (r.replaced) {
         publishedAt = path;
         // A listener that subscribed after the check above: hashed inside the

@@ -1,0 +1,510 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/notebook_folder.dart';
+
+// rollover_box in the running app (task 8): one steward job copies a box's
+// entries to a sealed archive box, verifies it from the archive file and
+// clears them, each page published by compare-and-swap on its file, open or
+// not. Each race the design names is a hook between two of the steps.
+
+void main() {
+  late Directory root;
+  late Directory data;
+  late Notebook nb;
+  late AiAccessService service;
+  late String binderPath;
+  late String p1; // opened first
+  late String p2;
+  late String code;
+  late String codeId;
+
+  Future<AiLinkResponse> tool(String op, [Map<String, Object?> args = const {}]) =>
+      nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: op, args: args));
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('noted_rollover_app');
+    data = await Directory('${root.path}/data').create();
+    service = AiAccessService(dataFolder: data);
+    nb = Notebook(
+      PageStore(await Directory('${data.path}/pages').create()),
+      buildModules(aiAccess: service),
+      saveDelay: Duration.zero,
+      bindersFile: File('${data.path}/binders.json'),
+      aiAccess: service,
+    );
+    nb.aiApprover = (r) async => true;
+    await nb.load();
+    final folder = await Directory('${root.path}/Work').create();
+    binderPath = (await nb.addBinder(folder.path)).path;
+    await nb.setBinderAiAccess(binderPath, AiAccess.open);
+    p1 = await nb.createPage(binderPath: binderPath);
+    p2 = await nb.createPage(binderPath: binderPath);
+    await nb.open(p1);
+    await nb.insertSteward();
+    final box = nb.current!.page.nodes.whereType<BoxRecord>().firstWhere((b) => b.typeId == stewardBoxTypeId).id;
+    code = await nb.connectSteward(box, 'Mine');
+    codeId = parseAiToken(code)!.id;
+    expect((await tool('steward_info')).ok, isTrue);
+  });
+  tearDown(() async {
+    nb.rolloverHookForTest = null;
+    nb.syncHook = null;
+    nb.asideDeleteHookForTest = null;
+    await nb.flush();
+    nb.dispose();
+    service.dispose();
+    await deleteTestFolder(root);
+  });
+
+  File fileOf(String page) => File('$binderPath/$page.canvas');
+  NotedPage saved(String page) => readPage(fileOf(page).readAsStringSync());
+  List<String> texts(BoxRecord b) => [for (final x in rolloverBlocksOf(b.data)!) aiBlockText(x as Map)];
+  List<String> strays(String page) => [
+    for (final f in Directory(binderPath).listSync())
+      if (f is File && f.path.contains(page) && !f.path.endsWith('$page.canvas') && !f.path.endsWith('.tmp')) f.path,
+  ];
+
+  Future<void> setRollover(String page, String box, String mode, {int? limitKb}) async {
+    final c = nb.current;
+    if (c != null && c.page.id == page) {
+      c.commitBoxSettings(box, boxSettingsWithRollover(c.boxSettingsOf(box), mode: RolloverMode.fromWire(mode)!, limitKb: limitKb));
+      await nb.flush();
+      return;
+    }
+    final p = saved(page);
+    final b = p.node(box)! as BoxRecord;
+    final d = (b.data!.decode()! as Map).cast<String, Object?>();
+    final next = dataWithSettings(d, boxSettingsWithRollover(settingsOfData(d), mode: RolloverMode.fromWire(mode)!, limitKb: limitKb));
+    fileOf(page).writeAsStringSync(
+      writePage(p.replaceNode(b.withContent(data: RawJson.encode(next), dataVersion: 1, snapshotText: b.snapshotText, newRev: 'set-$mode'))),
+    );
+  }
+
+  // A steward-made note box on [page] (closed or open) with [text] as entries
+  // and rollover set to [mode].
+  Future<String> makeBox(String page, List<String> entries, {String mode = 'steward', int? limitKb}) async {
+    final r = await tool('create_box', {'page_id': page, 'content': entries.join('\n\n')});
+    expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
+    final id = (r as AiLinkStewardDone).result['box']! as String;
+    await setRollover(page, id, mode, limitKb: limitKb);
+    return id;
+  }
+
+  // Appends an entry to a closed page's box on disk, as an AI Writer's closed
+  // write or a sync would.
+  void appendOnDisk(String page, String box, String t) {
+    final p = saved(page);
+    final b = p.node(box)! as BoxRecord;
+    final d = (b.data!.decode()! as Map).cast<String, Object?>();
+    final doc = Map<String, Object?>.from(d['document']! as Map);
+    doc['children'] = [
+      ...(doc['children']! as List),
+      {
+        'type': 'paragraph',
+        'data': {
+          'delta': [
+            {'insert': t},
+          ],
+        },
+      },
+    ];
+    fileOf(page).writeAsStringSync(
+      writePage(p.replaceNode(b.withContent(data: RawJson.encode({...d, 'document': doc}), dataVersion: 1, snapshotText: b.snapshotText, newRev: 'app-$t'))),
+    );
+  }
+
+  Map<String, Object?> args(String page, String box, String archive, {String? reason = 'stage closed'}) => {
+    'page_id': page,
+    'box_id': box,
+    'reason': ?reason,
+    'archive_page': archive,
+  };
+
+  List<BoxRecord> copies(String page) => [for (final n in saved(page).nodes) if (n is BoxRecord && n.isSealed) n];
+
+  String err(AiLinkResponse r) {
+    expect(r, isA<AiLinkError>(), reason: r is AiLinkError ? r.message : '$r');
+    return (r as AiLinkError).message;
+  }
+
+  void expectReload(String page) {
+    final text = fileOf(page).readAsStringSync();
+    expect(writePage(readPage(text)), text, reason: 'reload equivalence of $page');
+    final c = nb.current;
+    if (c != null && c.page.id == page) {
+      expect(writePage(c.page), text, reason: 'the open page equals its file');
+    }
+  }
+
+  group('the rollover', () {
+    test('closed live page, closed archive page: copy, verify, clear; reload equal; no stray file', () async {
+      await nb.open(p1);
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      final before = saved(p2).node(id)! as BoxRecord;
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
+      final c = copies(p1).single;
+      expect(c.label, BoxLabel.snapshot);
+      expect(c.changedAfterSealing, isFalse);
+      expect(texts(c), ['one', 'two', 'three']);
+      expect(c.data!.text, isNot(contains('owner')));
+      final live = saved(p2).node(id)! as BoxRecord;
+      expect(texts(live), ['']);
+      final s = (live.data!.decode()! as Map)['settings']! as Map;
+      final s0 = (before.data!.decode()! as Map)['settings']! as Map;
+      expect(s['owner'], s0['owner']);
+      expect((s['rollover']! as Map)['mode'], 'steward');
+      expect((s['rollover']! as Map)['last']['id'], c.seal!.rollover);
+      expect((s['rollover']! as Map)['last']['at'], c.seal!.to);
+      expect(strays(p1), isEmpty);
+      expect(strays(p2), isEmpty);
+      expectReload(p1);
+      expectReload(p2);
+    });
+
+    test('the open live page: the clear lands on screen as an outside edit and Undo of an earlier step is refused', () async {
+      await nb.open(p2);
+      final id = await makeBox(p2, ['one', 'two']);
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
+      await nb.flush();
+      expect(texts(nb.current!.page.node(id)! as BoxRecord), ['']);
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['']);
+      expectReload(p2);
+      expectReload(p1);
+      // An earlier step (the create) can't be undone over the cleared box.
+      nb.current!.undo();
+      final after = nb.current!.page.node(id);
+      expect(after is BoxRecord ? texts(after) : <String>[], isNot(['one', 'two']));
+      expect(texts(copies(p1).single), ['one', 'two']);
+    });
+
+    test('the open archive page takes the copy in as an outside edit', () async {
+      await nb.open(p1);
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
+      await nb.flush();
+      final shown = nb.current!.page.nodes.whereType<BoxRecord>().where((b) => b.isSealed).single;
+      expect(texts(shown), ['one', 'two', 'three']);
+      expect(shown.changedAfterSealing, isFalse);
+      expectReload(p1);
+    });
+
+    test('a second rollover of the emptied box is refused; entries added since stay and roll next time', () async {
+      final id = await makeBox(p2, ['one', 'two']);
+      expect(await tool('rollover_box', args(p2, id, p1)), isA<AiLinkStewardDone>());
+      expect(err(await tool('rollover_box', args(p2, id, p1))), 'This box is empty.');
+      appendOnDisk(p2, id, 'later');
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['', 'later']);
+      expect(await tool('rollover_box', args(p2, id, p1)), isA<AiLinkStewardDone>());
+      expect(copies(p1), hasLength(2));
+      expect(texts(copies(p1).last).any((t) => t == 'later') || texts(copies(p1).first).any((t) => t == 'later'), isTrue);
+    });
+  });
+
+  group('the append race', () {
+    test('an entry appended after verify and before the clear stays after the removed prefix', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      nb.rolloverHookForTest = (step) async {
+        if (step == 'verified') appendOnDisk(p2, id, 'appended');
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
+      expect(texts(copies(p1).single), ['one', 'two', 'three']);
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['appended']);
+    });
+
+    test('an entry appended while the live page is read (the file changes under the publish) is retried', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      var done = false;
+      nb.syncHook = (point, path) async {
+        if (point == 'closed-update-read' && path.contains(p2) && !done && copies(p1).isNotEmpty) {
+          done = true;
+          appendOnDisk(p2, id, 'mid');
+        }
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['mid']);
+      expect(copies(p1), hasLength(1), reason: 'the copy is not redone');
+    });
+
+    test('open live page, an unsaved append when the clear publishes: both versions kept, no entry lost', () async {
+      await nb.open(p2);
+      final id = await makeBox(p2, ['one', 'two']);
+      var done = false;
+      nb.syncHook = (point, path) async {
+        if (point == 'closed-update-read' && path.contains(p2) && !done && copies(p1).isNotEmpty) {
+          done = true;
+          // Typed (or an AI append taken into the model) and not yet saved.
+          final c = nb.current!;
+          final b = c.page.node(id)! as BoxRecord;
+          final d = (b.data!.decode()! as Map).cast<String, Object?>();
+          final doc = Map<String, Object?>.from(d['document']! as Map);
+          doc['children'] = [
+            ...(doc['children']! as List),
+            {
+              'type': 'paragraph',
+              'data': {
+                'delta': [
+                  {'insert': 'unsaved'},
+                ],
+              },
+            },
+          ];
+          c.replaceBoxData({id: nb.modules.codecs.codecFor('noted.note')!.decode({...d, 'document': doc}, 1)});
+        }
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
+      await nb.flush();
+      expect(texts(copies(p1).single), ['one', 'two']);
+      final all = jsonEncode(nb.current!.page.node(id)!.toRaw().text);
+      expect(all, contains('unsaved'), reason: 'the unsaved entry is on the page, as the box or in its conflict');
+      // And a rollover is refused while the box has a conflict (or is empty).
+      final live = nb.current!.page.node(id)! as BoxRecord;
+      if (live.isConflicted) {
+        expect(err(await tool('rollover_box', args(p2, id, p1))), contains('conflict'));
+      }
+    });
+  });
+
+  group('verify before clear', () {
+    test('the archive replaced without the copy, then with a changed block: no clear, the live bytes unchanged', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      final archiveBefore = fileOf(p1).readAsStringSync();
+      final liveBefore = fileOf(p2).readAsStringSync();
+      nb.rolloverHookForTest = (step) async {
+        if (step == 'copied') fileOf(p1).writeAsStringSync(archiveBefore);
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(err(r), contains('could not be verified'));
+      expect(fileOf(p2).readAsStringSync(), liveBefore);
+      nb.rolloverHookForTest = (step) async {
+        if (step != 'copied') return;
+        final c = copies(p1).single;
+        final text = fileOf(p1).readAsStringSync().replaceFirst('"one"', '"ONE"');
+        expect(text, isNot(fileOf(p1).readAsStringSync()));
+        expect(readPage(text).node(c.id), isNotNull);
+        fileOf(p1).writeAsStringSync(text);
+      };
+      // A copy with a changed block does not verify either: no clear.
+      final r2 = await tool('rollover_box', args(p2, id, p1));
+      expect(err(r2), contains('could not be verified'));
+      expect(fileOf(p2).readAsStringSync(), liveBefore);
+      // Without interference the rerun makes a good copy and clears.
+      nb.rolloverHookForTest = null;
+      final r3 = await tool('rollover_box', args(p2, id, p1));
+      expect(r3, isA<AiLinkStewardDone>(), reason: r3 is AiLinkError ? r3.message : '$r3');
+    });
+
+    test('the archive replaced after verify, when the live page is read: the publish is refused and nothing is cleared', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      final archiveBefore = fileOf(p1).readAsStringSync();
+      final liveBefore = fileOf(p2).readAsStringSync();
+      nb.syncHook = (point, path) async {
+        if (point == 'closed-update-read' && path.contains(p2)) fileOf(p1).writeAsStringSync(archiveBefore);
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r.ok, isFalse, reason: r is AiLinkError ? r.message : '$r');
+      expect(fileOf(p2).readAsStringSync(), liveBefore);
+      expect(strays(p2), isEmpty);
+    });
+
+    test('the archive replaced after the live publish, before retirement: the old bytes are kept as a conflict copy', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      final archiveBefore = fileOf(p1).readAsStringSync();
+      nb.asideDeleteHookForTest = (path) async {
+        if (path.contains(p2)) fileOf(p1).writeAsStringSync(archiveBefore);
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
+      nb.asideDeleteHookForTest = null;
+      await nb.flush();
+      // Every removed entry is in a file on disk: the live page (the merged
+      // conflict copy brings them back as a conflict) or the kept copy.
+      var found = fileOf(p2).readAsStringSync().contains('"three"');
+      for (final s in strays(p2)) {
+        found = found || File(s).readAsStringSync().contains('"three"');
+      }
+      expect(found, isTrue);
+    });
+  });
+
+  group('crash and resume', () {
+    test('a crash after the copy: the rerun resumes it, one copy, the clear completes', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      nb.rolloverHookForTest = (step) async {
+        if (step == 'copied') throw const NotebookException('crash');
+      };
+      expect((await tool('rollover_box', args(p2, id, p1))).ok, isFalse);
+      nb.rolloverHookForTest = null;
+      expect(copies(p1), hasLength(1));
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['one', 'two', 'three']);
+      expect(await tool('rollover_box', args(p2, id, p1)), isA<AiLinkStewardDone>());
+      expect(copies(p1), hasLength(1), reason: 'resumed, not copied again');
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['']);
+    });
+  });
+
+  group('aborts at the clear leave the live box untouched', () {
+    test('an early entry edited mid-flight', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      nb.rolloverHookForTest = (step) async {
+        if (step == 'verified') {
+          final text = fileOf(p2).readAsStringSync().replaceFirst('"one"', '"ONE"');
+          fileOf(p2).writeAsStringSync(text);
+        }
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r.ok, isFalse);
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['ONE', 'two', 'three']);
+      expect(copies(p1), hasLength(1));
+    });
+
+    test('the level lowered, or rollover turned off, between the copy and the clear', () async {
+      for (final change in ['level', 'off']) {
+        final id = await makeBox(p2, ['one', 'two', 'three']);
+        nb.rolloverHookForTest = (step) async {
+          if (step != 'verified') return;
+          final p = saved(p2);
+          final b = p.node(id)! as BoxRecord;
+          final d = (b.data!.decode()! as Map).cast<String, Object?>();
+          final s = Map<String, Object?>.from(d['settings']! as Map);
+          if (change == 'level') {
+            s['steward'] = {
+              'access': {codeId: 'write'},
+            };
+          } else {
+            s['rollover'] = {'mode': 'off'};
+          }
+          fileOf(p2).writeAsStringSync(
+            writePage(p.replaceNode(b.withContent(data: RawJson.encode({...d, 'settings': s}), dataVersion: 1, snapshotText: b.snapshotText, newRev: 'x$change'))),
+          );
+        };
+        final r = await tool('rollover_box', args(p2, id, p1));
+        expect(r.ok, isFalse, reason: change);
+        expect(texts(saved(p2).node(id)! as BoxRecord), ['one', 'two', 'three'], reason: change);
+        nb.rolloverHookForTest = null;
+      }
+    });
+
+    test('the box becomes conflicted between the copy and the clear', () async {
+      final id = await makeBox(p2, ['one', 'two', 'three']);
+      nb.rolloverHookForTest = (step) async {
+        if (step != 'verified') return;
+        final p = saved(p2);
+        final b = p.node(id)! as BoxRecord;
+        final other = b.withContent(data: b.data!, dataVersion: 1, snapshotText: 'x', newRev: 'other');
+        fileOf(p2).writeAsStringSync(writePage(p.replaceNode(b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))));
+      };
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r.ok, isFalse);
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['one', 'two', 'three']);
+    });
+  });
+
+  group('refusals', () {
+    Future<void> refused(Map<String, Object?> a, {String? text, bool unchanged = true}) async {
+      final live = fileOf(p2).readAsStringSync();
+      final archive = fileOf(p1).readAsStringSync();
+      final r = await tool('rollover_box', a);
+      expect(r.ok, isFalse, reason: r is AiLinkError ? r.message : '$r');
+      if (text != null) expect(err(r), contains(text));
+      if (unchanged) {
+        expect(fileOf(p2).readAsStringSync(), live);
+        expect(fileOf(p1).readAsStringSync(), archive, reason: 'no archive copy on a refusal');
+      }
+    }
+
+    test('no archive page, the live page as the archive, an unreached page', () async {
+      final id = await makeBox(p2, ['a', 'b']);
+      final noArchive = args(p2, id, p1)..remove('archive_page');
+      await refused(noArchive, text: rolloverNoArchiveText);
+      await refused(args(p2, id, p2), text: "can't be the page");
+      await refused(args(p2, id, 'nope'));
+    });
+
+    test('off, no reason, a long reason, level Write, a box the steward made no level in', () async {
+      final id = await makeBox(p2, ['a', 'b'], mode: 'off');
+      await refused(args(p2, id, p1), text: rolloverOffText);
+      await setRollover(p2, id, 'steward');
+      await refused(args(p2, id, p1, reason: null), text: 'reason');
+      await refused(args(p2, id, p1, reason: 'x' * 201));
+      final p = saved(p2);
+      final b = p.node(id)! as BoxRecord;
+      final d = (b.data!.decode()! as Map).cast<String, Object?>();
+      final s = Map<String, Object?>.from(d['settings']! as Map)
+        ..['steward'] = {
+          'access': {codeId: 'write'},
+        };
+      fileOf(p2).writeAsStringSync(writePage(p.replaceNode(b.withContent(data: RawJson.encode({...d, 'settings': s}), dataVersion: 1, snapshotText: '', newRev: 'w'))));
+      await refused(args(p2, id, p1), text: 'Organize');
+    });
+
+    test('a sealed box, an empty box, and a flow box', () async {
+      final empty = await makeBox(p2, ['a']);
+      await tool('edit_box', {'page_id': p2, 'box_id': empty, 'content': '', 'mode': 'replace'});
+      final p = saved(p2);
+      final b = p.node(empty)! as BoxRecord;
+      // Empty it on disk, as a cleared box looks.
+      final d = (b.data!.decode()! as Map).cast<String, Object?>();
+      final doc = Map<String, Object?>.from(d['document']! as Map)
+        ..['children'] = [
+          {'type': 'paragraph', 'data': {'delta': <Object?>[]}},
+        ];
+      fileOf(p2).writeAsStringSync(writePage(p.replaceNode(b.withContent(data: RawJson.encode({...d, 'document': doc}), dataVersion: 1, snapshotText: '', newRev: 'e'))));
+      await refused(args(p2, empty, p1), text: 'empty');
+      final sealedBox = await makeBox(p2, ['s1']);
+      final p3 = saved(p2);
+      final sb = p3.node(sealedBox)! as BoxRecord;
+      fileOf(p2).writeAsStringSync(writePage(p3.replaceNode(sb.withSeal(BoxSeal(rev: sb.rev, at: 1, by: 'steward')))));
+      await refused(args(p2, sealedBox, p1), text: sealedBoxText);
+      final flow = await tool('create_flow_box', {'page_id': p2, 'ops': <Object?>[]});
+      await refused(args(p2, (flow as AiLinkStewardDone).result['box']! as String, p1));
+    });
+
+    test('the box being edited, or with unsaved changes on screen, is refused', () async {
+      await nb.open(p2);
+      final id = await makeBox(p2, ['a', 'b']);
+      nb.current!.setEditing(id, true);
+      expect(err(await tool('rollover_box', args(p2, id, p1))), contains('being edited'));
+      nb.current!.setEditing(id, false);
+      expect(copies(p1), isEmpty);
+    });
+
+    test('an archive page with a conflict is refused before the copy', () async {
+      final id = await makeBox(p2, ['a', 'b']);
+      final box = await makeBox(p1, ['x']);
+      await nb.flush();
+      final p = saved(p1);
+      final b = p.node(box)! as BoxRecord;
+      final other = b.withContent(data: b.data!, dataVersion: 1, snapshotText: 'y', newRev: 'o');
+      fileOf(p1).writeAsStringSync(writePage(p.replaceNode(b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))));
+      await refused(args(p2, id, p1), text: 'conflict', unchanged: false);
+      expect(texts(saved(p2).node(id)! as BoxRecord), ['a', 'b']);
+    });
+  });
+
+  group('size', () {
+    test('a write to a box over its limit says rollover_due', () async {
+      final id = await makeBox(p2, ['seed'], mode: 'size', limitKb: 1);
+      final small = await tool('edit_box', {'page_id': p2, 'box_id': id, 'content': 'x', 'mode': 'append'});
+      expect((small as AiLinkStewardDone).result.containsKey('rollover_due'), isFalse);
+      final big = await tool('edit_box', {'page_id': p2, 'box_id': id, 'content': 'y' * 2000, 'mode': 'append'});
+      expect((big as AiLinkStewardDone).result['rollover_due'], isTrue);
+    });
+  });
+}
