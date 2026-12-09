@@ -23296,8 +23296,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     };
     _current = controller;
     _attachments = _makeAttachments(id, loc);
-    _setTrouble(TroubleState.saved);
+    // Read-only first: the trouble notify can sync the disallowed set, whose reflow must find the page read-only.
     _syncReadOnly();
+    _setTrouble(TroubleState.saved);
     // A managed page settles what a writer that doesn't reflow placed (the
     // steward through the link, the MCP server): a no-op when nothing moves,
     // and on a read-only page.
