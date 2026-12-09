@@ -8,7 +8,9 @@ import '../ai/ai_access.dart';
 import '../box_api/codec_registry.dart';
 import '../format/conflict_names.dart';
 import '../json/raw_json.dart';
+import '../model/bounds.dart';
 import '../model/ids.dart';
+import '../model/managed_layout.dart';
 import '../model/page.dart';
 import 'merge_rules.dart';
 import 'page_issues.dart';
@@ -204,7 +206,30 @@ RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
     final l = loser.landed;
     if (l != null) r = r.withLanded(l);
   }
-  return (r, isConflict);
+  return (_mergeLayout(r, o, c), isConflict);
+}
+
+// The layout of a box both sides have, with no base, whatever the content rule
+// chose (also at the same revision and content): a hold beats the layout (absent
+// beats present), a pin beats an unpinned layout, else the original. The side
+// that wins brings `layout`, `x`, `y` and `width` together.
+BoxRecord _mergeLayout(BoxRecord r, BoxRecord o, BoxRecord c) {
+  if (o.rawLayout == c.rawLayout) return r;
+  bool pinned(BoxRecord x) => x.layout?.pinned ?? false;
+  final BoxRecord w;
+  if (o.rawLayout == null) {
+    w = o;
+  } else if (c.rawLayout == null) {
+    w = c;
+  } else if (pinned(o)) {
+    w = o;
+  } else if (pinned(c)) {
+    w = c;
+  } else {
+    w = o;
+  }
+  final b = w.bounds;
+  return r.withRawLayout(w.rawLayout).withBounds(Bounds(b.x, b.y, b.width, r.bounds.height));
 }
 
 /// Whether [n] has an id the page reader made up (from its position, or
@@ -384,6 +409,11 @@ String? verifyConflictCopyMerge(
         isVersion(x) ||
         d.conflicts.any((k) => k.node == _recordedForm(x, forRecovery)) ||
         (x.rev != null && d.baseRev == x.rev);
+    // A hold the copy has (held or pinned) must still be a hold in the result
+    // (N5): otherwise the copy is kept.
+    if ((c.layout == null || c.layout!.pinned) && d.layout != null && !d.layout!.pinned) {
+      return 'the hold of box ${o.id} was lost';
+    }
     if (!isVersion(o) && !isVersion(c)) return 'box ${o.id} holds neither version';
     if (!covered(o) || !covered(c)) return 'a version of box ${o.id} was lost';
   }
@@ -632,7 +662,7 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
     final mn = mine.node(m.id) ?? reid[m.id];
     if (mn == null) continue;
     final b = base.node(mn.id);
-    if (b != null && b.toRaw() == mn.toRaw()) continue; // not [mine]'s edit
+    if (b != null && (b.toRaw() == mn.toRaw() || onlyReflowMoved(b, mn))) continue; // not [mine]'s edit (a reflow is none)
     final x = now.node(m.id);
     switch (m) {
       case BoxRecord():
@@ -668,7 +698,9 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
           var r = _withRecords(xx, add);
           if (structure && mn is BoxRecord) {
             final bb = b is BoxRecord ? b : null;
-            if (bb == null || mn.bounds != bb.bounds) r = r.withBounds(m.bounds);
+            if (bb == null || mn.bounds != bb.bounds || mn.rawLayout != bb.rawLayout) {
+              r = r.withBounds(m.bounds).withRawLayout(m.rawLayout); // a layout goes with its bounds
+            }
             if (bb == null || mn.fixedHeight != bb.fixedHeight) r = r.withFixedHeight(m.fixedHeight);
           }
           if (!identical(r, x)) repl[m.id] = r;
@@ -820,7 +852,9 @@ NotedPage settledInFile(NotedPage base, NotedPage mine, NotedPage theirs) {
     if (!match) continue;
     var r = _withRecords(t, _missingRecords(t, m));
     final bb = b is BoxRecord ? b : null;
-    if (bb == null || m.bounds != bb.bounds) r = r.withBounds(m.bounds);
+    if (bb == null || m.bounds != bb.bounds || m.rawLayout != bb.rawLayout) {
+      r = r.withBounds(m.bounds).withRawLayout(m.rawLayout); // a layout goes with its bounds
+    }
     if (bb == null || m.fixedHeight != bb.fixedHeight) r = r.withFixedHeight(m.fixedHeight);
     repl[m.id] = r;
   }

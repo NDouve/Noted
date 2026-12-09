@@ -5,6 +5,7 @@
 import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
 import '../model/ids.dart';
+import '../model/managed_layout.dart';
 import '../model/page.dart';
 import 'conflict_copy.dart' show sameBoxContent;
 import 'merge_rules.dart';
@@ -71,7 +72,7 @@ PageMerge mergePage(
         out.add(m); // added here
         continue;
       }
-      if (_same(b, m)) continue; // removed there, unchanged here
+      if (_unchanged(b, m)) continue; // removed there, unchanged here
       if (m is BoxRecord) {
         out.add(m.withConflict(BoxConflict.deleted(at: theirsTime)));
         conflicted.add(m.id);
@@ -124,7 +125,7 @@ PageMerge mergePage(
       add = markLandedIfOverlapping(t, existing, mergeTime: theirsTime);
     }
     if (b != null) {
-      if (_same(b, t)) continue; // removed here, unchanged there
+      if (_unchanged(b, t)) continue; // removed here, unchanged there
       if (t is BoxRecord) {
         add = t.withConflict(BoxConflict.deleted(at: theirsTime));
         conflicted.add(t.id);
@@ -177,6 +178,9 @@ void _takeTheirOrder(NotedPage base, NotedPage mine, NotedPage theirs, List<Canv
 
 bool _same(CanvasNode a, CanvasNode b) => a.toRaw() == b.toRaw();
 
+// Unchanged for the delete rule: the same, or moved only by a reflow (N1).
+bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a, b);
+
 (CanvasNode, bool) _mergeBox(
   BoxRecord? b,
   BoxRecord m,
@@ -214,9 +218,9 @@ bool _same(CanvasNode a, CanvasNode b) => a.toRaw() == b.toRaw();
     }
   }
 
-  // Geometry and fixed height: last write wins.
-  final bb = b?.bounds;
-  r = r.withBounds(bb != null && m.bounds == bb ? t.bounds : m.bounds);
+  // Geometry and the layout it comes with, and fixed height: last write wins
+  // (the layout rules are in [mergeBoxGeometry]).
+  r = mergeBoxGeometry(b, m, t, r);
   r = r.withFixedHeight(b != null && m.fixedHeight == b.fixedHeight ? t.fixedHeight : m.fixedHeight);
 
   // The conflicts field is core-owned: a three-way choice like the rest.

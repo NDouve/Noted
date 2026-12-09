@@ -217,3 +217,71 @@ double estimateNoteHeight(String markdown, double width) {
   }
   return _ceilUnit(max(1, lines) * lineHeight + padding);
 }
+
+/// Whether [a] and [b] are the same box but for the `y` of an unpinned layout
+/// box, which the reflow recomputes. A reflow isn't an edit: it never brings
+/// back a box the other side deleted and isn't a lost edit.
+bool onlyReflowMoved(CanvasNode a, CanvasNode b) {
+  if (a is! BoxRecord || b is! BoxRecord) return false;
+  final l = a.layout;
+  if (l == null || l.pinned || a.rawLayout != b.rawLayout) return false;
+  return a.fields.remove('y').toRaw() == b.fields.remove('y').toRaw();
+}
+
+/// The merge of the layout of one box that both sides still have (a core-owned
+/// choice, with its geometry; the content is chosen apart): [r] with the
+/// bounds and `layout` the merge gives. [b] is the base, null when there is
+/// none.
+///
+/// - No layout anywhere: the box is a freeform one and its bounds are last
+///   write wins as a whole.
+/// - `layout` equal on both sides: `x`/`width`, `y` and `height` merge apart,
+///   each three-way, so an older build's horizontal drag against a reflow
+///   reaches the mismatch rule.
+/// - Only one side changed `layout`: that side brings `layout`, `x` and `width`
+///   together, and `y` when the result is held or pinned.
+/// - Both changed it differently: the side that removed it, else a side with
+///   `pinned`, else mine, supplies the same.
+///
+/// An unpinned layout result takes `y` three-way: the reflow recomputes it.
+BoxRecord mergeBoxGeometry(BoxRecord? b, BoxRecord m, BoxRecord t, BoxRecord r) {
+  final ml = m.rawLayout, tl = t.rawLayout, bl = b?.rawLayout;
+  final bb = b?.bounds;
+  if (ml == null && tl == null && bl == null) {
+    return r.withBounds(bb != null && m.bounds == bb ? t.bounds : m.bounds);
+  }
+  final mb = m.bounds, tb = t.bounds;
+  double pick(double Function(Bounds) f) => bb != null && f(mb) == f(bb) ? f(tb) : f(mb);
+  final height = pick((x) => x.height);
+  if (ml == tl) {
+    final unchangedX = bb != null && mb.x == bb.x && mb.width == bb.width;
+    final from = unchangedX ? tb : mb;
+    return r
+        .withRawLayout(ml)
+        .withBounds(Bounds(from.x, pick((x) => x.y), from.width, height));
+  }
+  final mineChanged = b == null || ml != bl;
+  final theirsChanged = b == null || tl != bl;
+  bool pinned(BoxRecord x) => x.layout?.pinned ?? false;
+  final BoxRecord winner;
+  if (mineChanged && !theirsChanged) {
+    winner = m;
+  } else if (theirsChanged && !mineChanged) {
+    winner = t;
+  } else if (ml == null) {
+    winner = m;
+  } else if (tl == null) {
+    winner = t;
+  } else if (pinned(m)) {
+    winner = m;
+  } else if (pinned(t)) {
+    winner = t;
+  } else {
+    winner = m;
+  }
+  final heldOrPinned = winner.layout == null || pinned(winner);
+  final y = heldOrPinned ? winner.bounds.y : pick((x) => x.y);
+  return r
+      .withRawLayout(winner.rawLayout)
+      .withBounds(Bounds(winner.bounds.x, y, winner.bounds.width, height));
+}

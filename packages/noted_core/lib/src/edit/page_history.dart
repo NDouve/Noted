@@ -16,6 +16,8 @@ String _boundsKey(String id) => 'bounds:$id';
 String _landedKey(String id) => 'landed:$id';
 String _order(String id) => 'order:$id';
 const _backgroundKey = 'background';
+const _pageLayoutKey = 'pageLayout';
+String _layoutKey(String id) => 'layout:$id';
 
 /// One undoable page-level change: a box moved, resized, added or removed,
 /// or a module's own edit to a box's content.
@@ -81,13 +83,28 @@ sealed class PageChange {
   /// the other header fields are kept as they are now.
   const factory PageChange.background(RawJson? before) = _BackgroundChanged;
 
+  /// Records that a box's `layout` and revision changed from the stored
+  /// [layoutBefore] (null: none), [revBefore] and [baseRevBefore]. Reverting
+  /// puts exactly those back and nothing else: the reflow recomputes `y`, so
+  /// the step doesn't fail on a `y` it changed.
+  const factory PageChange.layout(
+    String id, {
+    RawJson? layoutBefore,
+    String? revBefore,
+    String? baseRevBefore,
+  }) = _LayoutChanged;
+
+  /// Records that the page's `layout` header (the managed setting) changed
+  /// from the stored [before] (null: none).
+  const factory PageChange.pageLayout(RawJson? before) = _PageLayoutChanged;
+
   /// Reverts this change on [page]. Returns null if the change no longer
   /// applies, for example because its box is gone.
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs);
 
   /// The values this change expects the page to still hold, as keys:
   /// `node:<id>`, `content:<id>`, `bounds:<id>`, `landed:<id>`, `order:<id>`
-  /// and `background`. An outside change to one of them makes this change
+  /// `layout:<id>`, `pageLayout` and `background`. An outside change to one of them makes this change
   /// stale ([PageHistory.changedElsewhere]).
   Set<String> get expects;
 
@@ -121,6 +138,50 @@ final class _Order extends PageChange {
     final to = p >= 0 ? p + 1 : index;
     return (page.moveNode(id, to), inverse);
   }
+}
+
+final class _LayoutChanged extends PageChange {
+  const _LayoutChanged(this.id, {this.layoutBefore, this.revBefore, this.baseRevBefore});
+
+  final String id;
+  final RawJson? layoutBefore;
+  final String? revBefore;
+  final String? baseRevBefore;
+
+  @override
+  Set<String> get expects => {_layoutKey(id)};
+
+  @override
+  (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
+    final n = page.node(id);
+    if (n is! BoxRecord) return null;
+    return (
+      page.replaceNode(
+        n.withLayoutRestored(layoutBefore, rev: revBefore, baseRev: baseRevBefore),
+      ),
+      PageChange.layout(
+        id,
+        layoutBefore: n.rawLayout,
+        revBefore: n.rev,
+        baseRevBefore: n.baseRev,
+      ),
+    );
+  }
+}
+
+final class _PageLayoutChanged extends PageChange {
+  const _PageLayoutChanged(this.before);
+
+  final RawJson? before;
+
+  @override
+  Set<String> get expects => const {_pageLayoutKey};
+
+  @override
+  (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) => (
+    page.withMeta(page.meta.withRawLayoutMode(before)),
+    PageChange.pageLayout(page.meta.rawLayoutMode),
+  );
 }
 
 final class _BackgroundChanged extends PageChange {
@@ -542,6 +603,7 @@ final class PageHistory {
         _BoundsChanged(id: final x) => x == id,
         _ContentChanged(id: final x) => x == id,
         _Order(id: final x) => x == id,
+        _LayoutChanged(id: final x) => x == id,
         _ => false,
       },
     );
@@ -646,10 +708,13 @@ Set<String> _changedKeys(NotedPage a, NotedPage b, BoxSettingsGraft? settings) {
   if (a.meta.rawBackground?.text != b.meta.rawBackground?.text) {
     keys.add(_backgroundKey);
   }
+  if (a.meta.rawLayoutMode?.text != b.meta.rawLayoutMode?.text) {
+    keys.add(_pageLayoutKey);
+  }
   return keys;
 }
 
-const _keyNames = ['node', 'content', 'bounds', 'landed', 'order'];
+const _keyNames = ['node', 'content', 'bounds', 'landed', 'order', 'layout'];
 
 Iterable<String> _allKeys(String id) => [for (final n in _keyNames) '$n:$id'];
 
@@ -669,6 +734,7 @@ Map<String, List<String?>> _signatures(NotedPage page) {
       if (n is BoxRecord) '${n.bounds.x},${n.bounds.y},${n.bounds.width},${n.bounds.height},${n.fixedHeight}' else null,
       if (n is BoxRecord) n.noted['landed']?.text else null,
       after,
+      if (n is BoxRecord) n.rawLayout?.text else null,
     ];
   }
   return out;
