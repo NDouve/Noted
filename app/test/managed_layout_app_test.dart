@@ -92,7 +92,7 @@ void main() {
     expect((bad as AiLinkError).code, AiLinkCode.badRequest);
   });
 
-  test('move_box on a layout box sets area and order, keeps the layout and mints a rev; undo restores it', () async {
+  test('move_box on a layout box sets area and order, keeps the layout and mints a rev; undo restores the layout, () async {
     final page = await nb.createPage(binderPath: binderPath);
     await nb.open(page);
     await nb.setManagedLayout(page, true);
@@ -112,7 +112,8 @@ void main() {
     nb.current!.undo();
     final back = nb.current!.page.node(b.id)! as BoxRecord;
     expect(back.layout!.area, LayoutArea.main);
-    expect(back.rev, b.rev);
+    expect(back.rev, isNot(b.rev), reason: 'undo mints a rev (4.2)');
+    expect(back.baseRev, moved.rev);
   });
 
   test('the open canvas gets the file-disallowed set from the page, a parent and the binder', () async {
