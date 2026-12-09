@@ -4,6 +4,7 @@ analyzer:
   exclude:
     - "**/build/**"
     - "app/windows/**"
+    - "packages/third_party/**"
   language:
     strict-casts: true
     strict-raw-types: true

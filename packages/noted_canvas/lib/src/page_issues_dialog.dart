@@ -46,6 +46,20 @@ enum IssueDialogEnd {
   silenced,
 }
 
+/// The host's unlock for an encrypted box, asked before one of its versions is
+/// kept (0020). Host-only: not part of the Box API.
+final class ConflictUnlock {
+  const ConflictUnlock({required this.blocker, required this.unlock});
+
+  /// Why [kept] (the version about to be kept; null when it isn't a Noted box)
+  /// can't be unlocked here, in a few words, or null when it can be tried.
+  final String? Function(BoxRecord? kept) blocker;
+
+  /// Asks for the kept side's passphrase: [keepTheirs] is the other version,
+  /// else this device's. True once a key that opens the kept side is held, or
+  /// already was; false when cancelled or failed: nothing is then settled.
+  final Future<bool> Function(BoxRecord mine, BoxRecord? theirs, {required bool keepTheirs}) unlock;
+}
 /// Shows the page's issues one after another (Next / Previous, "n of m"), or,
 /// with [onlyBox], just that box's (run 2026-11-01-04). Each issue has its
 /// explanation and its choices; each choice is one undo step.
@@ -60,6 +74,7 @@ Future<IssueDialogEnd> showPageIssues(
   String? onlyBox,
   void Function(String boxId)? onPlace,
   ValueListenable<bool>? closeSignal,
+  ConflictUnlock? unlockToKeep,
 }) async {
   final end = await showDialog<IssueDialogEnd>(
     context: context,
@@ -71,6 +86,7 @@ Future<IssueDialogEnd> showPageIssues(
       onlyBox: onlyBox,
       onPlace: onPlace,
       closeSignal: closeSignal,
+      unlockToKeep: unlockToKeep,
     ),
   );
   return end ?? IssueDialogEnd.silenced;
@@ -88,7 +104,13 @@ class PageIssuesDialog extends StatefulWidget {
     this.onlyBox,
     this.onPlace,
     this.closeSignal,
+    this.unlockToKeep,
   });
+
+  /// Asks for the passphrase before an encrypted box's "Keep this version" or
+  /// "Keep the other version" settles. Null refuses both for an encrypted box
+  /// (they are disabled); Place both stays.
+  final ConflictUnlock? unlockToKeep;
 
   /// When it turns true the dialog closes (the canvas was disposed).
   final ValueListenable<bool>? closeSignal;
@@ -201,17 +223,79 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     if (to < 0 || to >= issues.length || to == _index) return;
     setState(() {
       _cancelAi();
+      _note = null;
       _index = to;
     });
   }
 
   /// Runs a resolution: whatever the AI was doing is cancelled first.
   void _resolve(void Function() action) {
-    setState(_cancelAi);
+    setState(() {
+      _cancelAi();
+      _note = null;
+    });
     action();
     // The controller notified: the dialog moved on or closed in _changed.
   }
 
+  bool _unlocking = false;
+
+  /// Shown under the buttons after an unlock whose box changed meanwhile.
+  String? _note;
+
+  void _keepOne({
+    required bool gated,
+    required bool keepTheirs,
+    required BoxRecord box,
+    required CanvasNode? other,
+    required void Function() action,
+  }) {
+    if (gated) {
+      unawaited(_keepEncrypted(box, other, keepTheirs, action));
+    } else {
+      _resolve(action);
+    }
+  }
+
+  /// Why keeping the [keepTheirs] side of an encrypted conflict can't be
+  /// tried, or null when it can (or needs no unlock: [gated] false).
+  String? _blockedReason(bool gated, bool keepTheirs, BoxRecord box, CanvasNode? other) {
+    if (!gated) return null;
+    final gate = widget.unlockToKeep;
+    if (gate == null) return 'Keeping a version of an encrypted box needs the encrypted box module.';
+    final kept = keepTheirs ? (other is BoxRecord ? other : null) : box;
+    return gate.blocker(kept);
+  }
+
+  /// Settles an encrypted box by keeping one version, only after the kept
+  /// side unlocks. A cancelled or failed unlock, or a box that changed
+  /// meanwhile, changes nothing.
+  Future<void> _keepEncrypted(BoxRecord box, CanvasNode? other, bool keepTheirs, void Function() action) async {
+    final gate = widget.unlockToKeep;
+    if (gate == null || _unlocking) return;
+    setState(() {
+      _unlocking = true;
+      _note = null;
+      _cancelAi();
+    });
+    var ok = false;
+    try {
+      ok = await gate.unlock(box, other is BoxRecord ? other : null, keepTheirs: keepTheirs);
+    } catch (_) {
+      ok = false;
+    } finally {
+      if (mounted) setState(() => _unlocking = false);
+    }
+    if (!ok || !mounted || _closing || _c.readOnly) return;
+    // Only the revision that was checked is settled (a move or resize of the
+    // box doesn't change it).
+    final now = _c.page.node(box.id);
+    if (now is! BoxRecord || now.rev != box.rev || now.conflicts.isEmpty) {
+      if (mounted) setState(() => _note = 'The box changed. Choose again.');
+      return;
+    }
+    _resolve(action);
+  }
   void _ask(PageIssue issue) {
     final merge = widget.aiMerge;
     if (merge == null) return;
@@ -351,12 +435,12 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
             if (issues.length > 1) ...[
               TextButton(
                 key: const ValueKey('issues-previous'),
-                onPressed: index > 0 ? () => _go(index - 1, issues) : null,
+                onPressed: index > 0 && !_unlocking ? () => _go(index - 1, issues) : null,
                 child: const Text('Previous'),
               ),
               TextButton(
                 key: const ValueKey('issues-next'),
-                onPressed: index < issues.length - 1 ? () => _go(index + 1, issues) : null,
+                onPressed: index < issues.length - 1 && !_unlocking ? () => _go(index + 1, issues) : null,
                 child: const Text('Next'),
               ),
             ],
@@ -432,6 +516,15 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     // Both versions are ciphertext: nothing here can show or merge them.
     final encrypted =
         !deleted && (isEncryptedBox(box) || (otherNode is BoxRecord && isEncryptedBox(otherNode)));
+    // Keeping a version of an encrypted box needs its passphrase first.
+    // "Delete it" needs no plaintext, so it stays ungated.
+    final gateMine = isEncryptedBox(box);
+    // Only the kept side is gated: discarding an encrypted version needs no
+    // plaintext, like "Delete it". A plain kept side needs no unlock either.
+    final gateTheirs = otherNode is BoxRecord ? isEncryptedBox(otherNode) : encrypted;
+    final blockMine = _blockedReason(gateMine, false, box, otherNode);
+    final blockTheirs = placeable ? _blockedReason(gateTheirs, true, box, otherNode) : null;
+    final blockedReason = blockTheirs ?? blockMine;
     final canAsk =
         issue.kind == PageIssueKind.conflict &&
         placeable &&
@@ -540,7 +633,15 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               ),
               FilledButton(
                 key: const ValueKey('conflict-keep-mine'),
-                onPressed: () => _resolve(() => _c.resolveKeepMine(id, conflict: c)),
+                onPressed: _unlocking || blockMine != null
+                    ? null
+                    : () => _keepOne(
+                        gated: gateMine,
+                        keepTheirs: false,
+                        box: box,
+                        other: null,
+                        action: () => _c.resolveKeepMine(id, conflict: c),
+                      ),
                 child: const Text('Keep the box'),
               ),
             ] else ...[
@@ -567,36 +668,74 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               if (placeable && encrypted)
                 FilledButton(
                   key: const ValueKey('conflict-place-both'),
-                  onPressed: () => _resolve(() => _c.resolveKeepBoth(id, conflict: c)),
+                  onPressed: _unlocking ? null : () => _resolve(() => _c.resolveKeepBoth(id, conflict: c)),
                   child: const Text('Place both'),
                 )
               else if (placeable)
                 OutlinedButton(
                   key: const ValueKey('conflict-place-both'),
-                  onPressed: () => _resolve(() => _c.resolveKeepBoth(id, conflict: c)),
+                  onPressed: _unlocking ? null : () => _resolve(() => _c.resolveKeepBoth(id, conflict: c)),
                   child: const Text('Place both'),
                 ),
               if (placeable)
                 OutlinedButton(
                   key: const ValueKey('conflict-keep-theirs'),
-                  onPressed: () => _resolve(() => _c.resolveKeepTheirs(id, conflict: c)),
+                  onPressed: _unlocking || blockTheirs != null
+                      ? null
+                      : () => _keepOne(
+                          gated: gateTheirs,
+                          keepTheirs: true,
+                          box: box,
+                          other: otherNode,
+                          action: () => _c.resolveKeepTheirs(id, conflict: c),
+                        ),
                   child: const Text('Keep the other version'),
                 ),
               if (showProposal || (placeable && encrypted))
                 OutlinedButton(
                   key: const ValueKey('conflict-keep-mine'),
-                  onPressed: () => _resolve(() => _c.resolveKeepMine(id, conflict: c)),
+                  onPressed: _unlocking || blockMine != null
+                      ? null
+                      : () => _keepOne(
+                          gated: gateMine,
+                          keepTheirs: false,
+                          box: box,
+                          other: otherNode,
+                          action: () => _c.resolveKeepMine(id, conflict: c),
+                        ),
                   child: const Text('Keep this version'),
                 )
               else
                 FilledButton(
                   key: const ValueKey('conflict-keep-mine'),
-                  onPressed: () => _resolve(() => _c.resolveKeepMine(id, conflict: c)),
+                  onPressed: _unlocking || blockMine != null
+                      ? null
+                      : () => _keepOne(
+                          gated: gateMine,
+                          keepTheirs: false,
+                          box: box,
+                          other: otherNode,
+                          action: () => _c.resolveKeepMine(id, conflict: c),
+                        ),
                   child: const Text('Keep this version'),
                 ),
             ],
           ],
         ),
+        if (_note != null)
+          Padding(
+            padding: EdgeInsets.only(top: metrics.space2),
+            child: Text(_note!, key: const ValueKey('conflict-keep-note'), style: theme.textTheme.bodySmall),
+          ),
+        if (blockedReason != null)
+          Padding(
+            padding: EdgeInsets.only(top: metrics.space2),
+            child: Text(
+              blockedReason,
+              key: const ValueKey('conflict-keep-blocked'),
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
       ],
     );
   }

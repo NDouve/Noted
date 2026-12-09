@@ -26,6 +26,4 @@ dev_dependencies:
   # The tests build an editor and press keys in it; same pinned ref as the
   # note box (an existing dependency).
   appflowy_editor:
-    git:
-      url: https://github.com/AppFlowy-IO/appflowy-editor.git
-      ref: 01eccc6ee36bd07698bd80915289fe7070478cd2
+    path: ../../third_party/appflowy_editor
