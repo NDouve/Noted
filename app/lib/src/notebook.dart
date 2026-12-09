@@ -12239,6 +12239,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final response = await _afterSaves(
         () async {
           jobRan = true;
+          _dueAfterSave = null;
           try {
             for (final id in writes) {
               if (_isBusy(id) || _deleteHolds(id)) return AiLinkResponse.error(AiLinkCode.noBox, _stewardBusyText);
@@ -12282,6 +12283,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if ((_saveFailures[e.key] ?? 0) != e.value) {
             return AiLinkResponse.error(AiLinkCode.saveFailed, "Noted kept the change on screen but couldn't save it.");
           }
+        }
+        final due = _dueAfterSave;
+        _dueAfterSave = null;
+        if (due != null && response is AiLinkStewardDone && await _savedRolloverDue(due.page, due.box)) {
+          return AiLinkStewardDone({...response.result, 'rollover_due': true});
         }
       }
       return response;
@@ -12364,6 +12370,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The page a steward job is writing through [_stewardEdit] while it writes
   // it (jobs run one at a time on the save chain); null otherwise.
   String? _stewardPublishing;
+
+  // Set by an edit_box on the open page: rollover_due is read from the saved
+  // file after the page's save, in [aiStewardWrite] (never from the screen).
+  ({String page, String box})? _dueAfterSave;
 
   // Set while a steward job runs: takes the stamp of a steward-page publish this job made as
   // the one the job found (the stamp of the publish itself, never of whatever file is there later; rollover_box
@@ -13334,8 +13344,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             }
             final (_, next) = w as (({BoxRecord box, BoxCodec<Object?> codec, Object? data}), Object?);
             if (c.replaceBoxData({boxId: next}) == 0) return AiLinkCode.notWritable;
-            final n = c.page.node(boxId);
-            rolloverIsDue = n is BoxRecord && rolloverDue(n);
+            _dueAfterSave = (page: pageId, box: boxId);
             return null;
           },
           closed: (p) {
@@ -14553,6 +14562,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     "The page has changes that couldn't be saved, so nothing was written.",
   );
 
+  // Whether box [boxId] on page [pageId] is over its Size-limit rollover limit in
+  // the file as saved now (never the screen: invariant 4). False when the file
+  // can't be read.
+  Future<bool> _savedRolloverDue(String pageId, String boxId) async {
+    final loc = _loc[pageId];
+    if (loc == null) return false;
+    try {
+      final box = readPage(await _storeOf(loc).readText(pageId)).node(boxId);
+      return box is BoxRecord && rolloverDue(box);
+    } on Object {
+      return false;
+    }
+  }
+
   // The page is open: change it through its controller, as one undo step the
   // user sees at once, and let the normal save write it.
   Future<AiLinkResponse> _aiWriteOpen(
@@ -14576,8 +14599,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if ((_saveFailures[pageId] ?? 0) != failures) {
       return AiLinkResponse.error(AiLinkCode.saveFailed, _keptMessage);
     }
-    final shown = c.page.node(req.box);
-    return AiLinkWritten(box: req.box, rolloverDue: shown is BoxRecord && rolloverDue(shown));
+    return AiLinkWritten(box: req.box, rolloverDue: await _savedRolloverDue(pageId, req.box));
   }
 
   // The page is closed: load it, commit the box as an edit does, and save it

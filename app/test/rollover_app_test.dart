@@ -669,6 +669,42 @@ void main() {
       expect(jsonDecode(big.encode())['rollover_due'], isTrue);
     });
 
+    // The user types past the limit on screen while the save of the write is in
+    // flight: the answer reflects the saved bytes only (invariant 4).
+    void typeOnScreen(String id, String text) {
+      final c = nb.current!;
+      final b = c.page.node(id)! as BoxRecord;
+      final d = (b.data!.decode()! as Map).cast<String, Object?>();
+      final doc = Map<String, Object?>.from(d['document']! as Map);
+      doc['children'] = [
+        ...(doc['children']! as List),
+        {
+          'type': 'paragraph',
+          'data': {
+            'delta': [
+              {'insert': text},
+            ],
+          },
+        },
+      ];
+      c.replaceBoxData({id: nb.modules.codecs.codecFor(b.typeId)!.decode({...d, 'document': doc}, b.dataVersion)});
+    }
+
+    test('open page: unsaved typing past the limit during the save does not set rollover_due (saved bytes only)', () async {
+      final (w, box) = await aiBoxOn(p2);
+      var typed = false;
+      nb.asideDeleteHookForTest = (path) async {
+        if (typed || !path.contains(p2)) return;
+        typed = true;
+        typeOnScreen(box, 'z' * 3000);
+      };
+      final r = await write(w, box, 'x');
+      nb.asideDeleteHookForTest = null;
+      expect(typed, isTrue, reason: 'the typing happened during the save');
+      expect(r, isA<AiLinkWritten>(), reason: r is AiLinkError ? r.message : '$r');
+      expect((r as AiLinkWritten).rolloverDue, isFalse);
+    });
+
     test('closed page: true once over', () async {
       final (w, box) = await aiBoxOn(p2);
       await nb.open(p1);
@@ -730,6 +766,44 @@ void main() {
   });
 
   group('size', () {
+    test('a steward edit_box on the open page over the limit says rollover_due, from the saved file', () async {
+      await nb.open(p2);
+      final id = await makeBox(p2, ['seed'], mode: 'size', limitKb: 1);
+      final r = await tool('edit_box', {'page_id': p2, 'box_id': id, 'content': 'y' * 2000, 'mode': 'append'});
+      expect((r as AiLinkStewardDone).result['rollover_due'], isTrue);
+    });
+
+    test('a steward edit_box on the open page: typing past the limit during the save does not set rollover_due', () async {
+      await nb.open(p2);
+      final id = await makeBox(p2, ['seed'], mode: 'size', limitKb: 1);
+      var typed = false;
+      nb.asideDeleteHookForTest = (path) async {
+        if (typed || !path.contains(p2)) return;
+        typed = true;
+        final c = nb.current!;
+        final b = c.page.node(id)! as BoxRecord;
+        final d = (b.data!.decode()! as Map).cast<String, Object?>();
+        final doc = Map<String, Object?>.from(d['document']! as Map);
+        doc['children'] = [
+          ...(doc['children']! as List),
+          {
+            'type': 'paragraph',
+            'data': {
+              'delta': [
+                {'insert': 'z' * 3000},
+              ],
+            },
+          },
+        ];
+        c.replaceBoxData({id: nb.modules.codecs.codecFor(b.typeId)!.decode({...d, 'document': doc}, b.dataVersion)});
+      };
+      final r = await tool('edit_box', {'page_id': p2, 'box_id': id, 'content': 'x', 'mode': 'append'});
+      nb.asideDeleteHookForTest = null;
+      expect(typed, isTrue);
+      expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
+      expect((r as AiLinkStewardDone).result.containsKey('rollover_due'), isFalse);
+    });
+
     test('a write to a box over its limit says rollover_due', () async {
       final id = await makeBox(p2, ['seed'], mode: 'size', limitKb: 1);
       final small = await tool('edit_box', {'page_id': p2, 'box_id': id, 'content': 'x', 'mode': 'append'});
