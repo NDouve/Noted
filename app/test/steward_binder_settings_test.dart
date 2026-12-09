@@ -844,6 +844,12 @@ void main() {
           find.byKey(ValueKey('steward-code-${parseAiToken(code)!.id}')),
           findsOneWidget,
         );
+        // The panel's scan of the binder's boxes (orphans) runs on real IO between frames.
+        await t.pumpWidget(const SizedBox());
+        for (var i = 0; i < 8; i++) {
+          await t.runAsync(() => realIoPause(50));
+          await t.pump(const Duration(milliseconds: 50));
+        }
       },
     );
 
