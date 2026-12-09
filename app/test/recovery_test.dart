@@ -427,6 +427,51 @@ void main() {
     expect(recFiles(), isEmpty);
   });
 
+  // Task 6, Codex run-diff 2026-12-09 R-1: a label-only change kept in
+  // recovery, replayed over a file that kept the content and learned a
+  // conflict record, keeps the label through retirement and reload.
+  test('a label-only recovery entry over a file with a new conflict record keeps the label after retirement and reload', () async {
+    final nb = make();
+    await nb.load();
+    final x = await nb.createPage(folderPath: extra.path);
+    await nb.flush();
+    await nb.open(x);
+    nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    await nb.flush();
+    final saved = nb.current!.page.nodes.whereType<BoxRecord>().single;
+    expect(nb.current!.setLabel(saved.id, BoxLabel.digest), isTrue);
+    await vanish(nb);
+    expect((await nb.pendingRecovery()).entries, hasLength(1));
+    quit(nb);
+    // Sync delivers the original content with a conflict record it learned.
+    final file = pageFile(away, x);
+    final onDisk = readPage(file.readAsStringSync());
+    final box = onDisk.node(saved.id)! as BoxRecord;
+    final other = BoxRecord.create(
+      id: box.id,
+      typeId: box.typeId,
+      dataVersion: box.dataVersion,
+      bounds: box.bounds,
+      data: box.data!,
+      snapshotText: 'other',
+      rev: 'r-other',
+    );
+    file.writeAsStringSync(writePage(onDisk.replaceNode(box.withConflict(BoxConflict.other(node: other.toRaw(), at: 5, device: 'PC-B')))));
+    await restore();
+
+    final again = make();
+    await again.load();
+    await again.checkFolders();
+    await again.recoverNowForTest();
+    expect(recFiles().where((f) => f.endsWith('.entry')), isEmpty, reason: 'the entry is retired');
+    expect((readPage(pageFile(extra, x).readAsStringSync()).node(saved.id)! as BoxRecord).label, BoxLabel.digest);
+    quit(again);
+    final third = make();
+    await third.load();
+    await third.open(x);
+    expect((third.current!.page.node(saved.id)! as BoxRecord).label, BoxLabel.digest, reason: 'after reload');
+  });
+
   group('R-1 an old pair whose page is published as an entry with no base', () {
     // The name an entry's two files had before the single-file layout.
     String legacyName(String folder, String id) {

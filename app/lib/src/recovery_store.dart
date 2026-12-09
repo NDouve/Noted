@@ -2184,6 +2184,12 @@ String? verifyRecoveredPage({
       return 'box ${m.id} is missing';
     }
     if (!changed || x.toRaw() == m.toRaw()) continue;
+    // A label [mine] changed is kept (the label merge rule keeps a changed
+    // mine, task 6), also in a conflicted result; a sealed result keeps its
+    // own.
+    if (m is BoxRecord && b is BoxRecord && x is BoxRecord && !x.isSealed && m.rawLabel?.text != b.rawLabel?.text) {
+      if (x.rawLabel?.text != m.rawLabel?.text) return 'the label of box ${m.id} was lost';
+    }
     if (x is BoxRecord && x.isConflicted) continue;
     final t = theirsById[m.id];
     if (t != null && x.toRaw() == t.toRaw()) return 'the edit of box ${m.id} was lost';

@@ -692,6 +692,11 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
             if (bb == null || mn.bounds != bb.bounds) r = r.withBounds(m.bounds);
             if (bb == null || mn.fixedHeight != bb.fixedHeight) r = r.withFixedHeight(m.fixedHeight);
           }
+          // [mine]'s label change, lost to the other writer's file, by the
+          // label merge rule (task 6); a sealed result keeps its own.
+          if (mn is BoxRecord && b is BoxRecord && mn.rawLabel?.text != b.rawLabel?.text && !r.isSealed) {
+            r = r.withRawLabel(mergedLabel(b, mn, xx));
+          }
           if (!identical(r, x)) repl[m.id] = r;
         } else if (!held.contains(m)) {
           beside[m.id] = [m.withId(newId())]; // kept beside the foreign node
@@ -846,6 +851,9 @@ NotedPage settledInFile(NotedPage base, NotedPage mine, NotedPage theirs) {
     final bb = b is BoxRecord ? b : null;
     if (bb == null || m.bounds != bb.bounds) r = r.withBounds(m.bounds);
     if (bb == null || m.fixedHeight != bb.fixedHeight) r = r.withFixedHeight(m.fixedHeight);
+    // [mine]'s label change too, by the label merge rule (task 6); a sealed
+    // result keeps its own.
+    if (!r.isSealed) r = r.withRawLabel(mergedLabel(bb, m, t));
     repl[m.id] = r;
   }
 

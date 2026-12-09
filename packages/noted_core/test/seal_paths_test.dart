@@ -278,6 +278,31 @@ void main() {
       ]);
       expect(identical(settledInFile(base, mine, theirs), mine), isTrue);
     });
+
+    // Codex run-diff 2026-12-09 R-1: a label-only change replayed over a file
+    // that kept the content and learned a conflict record.
+    test('settledInFile keeps mine\'s label change on the file\'s record', () {
+      final base = _page([_node('a')]);
+      final mine = _page([_node('a', label: '"digest"')]);
+      final other = _node('a', data: '"two"', text: 'snap:two', rev: 'r9').toRaw();
+      final theirs = _page([_node('a', conflicts: '[{"node":${other.text},"at":5}]')]);
+      final out = _box(settledInFile(base, mine, theirs), 'a');
+      expect(_label(out), '"digest"');
+      expect(out.isConflicted, isTrue, reason: 'the file\'s record is taken');
+    });
+
+    test('recordLostEdits puts back mine\'s label change the other writer\'s file lost', () {
+      final base = _page([_node('a')]);
+      final mine = _page([_node('a', label: '"digest"')]);
+      final other = _node('a', data: '"two"', text: 'snap:two', rev: 'r9').toRaw();
+      final now = _page([_node('a', conflicts: '[{"node":${other.text},"at":5}]')]);
+      final out = _box(recordLostEdits(base, mine, mine, now, at: 7).page, 'a');
+      expect(_label(out), '"digest"');
+      // Theirs changed the label too and mine didn't: theirs stands.
+      final mineSame = _page([_node('a', data: '"one"', x: 9)]);
+      final nowLabelled = _page([_node('a', label: '"source"')]);
+      expect(_label(_box(recordLostEdits(base, mineSame, mineSame, nowLabelled, at: 7).page, 'a')), '"source"');
+    });
   });
 
   group('copies', () {
@@ -295,6 +320,21 @@ void main() {
       expect(boxes[0].data!.text, '"one"');
       expect(boxes[1].data!.text, '{"keep":[1, 2]}');
       expect(boxes[1].snapshotText, 'snap:one');
+    });
+
+    test('a template\'s edge naming a sealed box follows its new id', () {
+      final note = _node('s', rev: 's1', seal: _sealS1, label: '"snapshot"');
+      final other = _node('o', rev: 'o1', x: 200);
+      final p = _page([note, other]);
+      final page = NotedPage.fromParts(
+        p.top.set('edges', RawJson.trusted('[{"id":"e1","fromNode":"s","toNode":"o"}]')),
+        p.meta,
+        p.nodes,
+      );
+      final out = withoutCopiedSettings(page, _codecs());
+      final copy = out.nodes.whereType<BoxRecord>().firstWhere((b) => b.id != 'o');
+      expect(copy.id, isNot('s'));
+      expect(out.top['edges']!.text, '[{"id":"e1","fromNode":"${copy.id}","toNode":"o"}]');
     });
 
     test('a page made from a template holds no seal, even one without "box"', () {
