@@ -529,8 +529,11 @@ void main() {
       await nb.setBoxType(home, stewardBoxTypeId, false);
       await nb.flush();
       await nb.reopenForTest(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      NotebookSteward.settleRunsForTest = 0;
       await nb.stewardView(binderPath);
       await settleNotebooks(notebooks: [nb]);
+      expect(NotebookSteward.settleRunsForTest, 0, reason: 'no switch is owed from a box that is not decoded');
       expect(savedBinder().steward!.migratedFrom!.closedWrites, isTrue, reason: 'nothing read from the switched-off box');
     });
 
