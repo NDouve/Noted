@@ -297,8 +297,9 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
     }
     final now = DateTime.now();
     for (final c in codes) {
+      // The effective record: copies' and the migrated box's revocations count.
       final revoked =
-          st!.data.revoked.contains(c.id) ||
+          (inBinder?.data.revoked ?? st!.data.revoked).contains(c.id) ||
           (inBinder?.deletedByOlder ?? false);
       StewardApproval? approval;
       try {
@@ -739,6 +740,32 @@ class _EntryCard extends StatelessWidget {
     );
   }
 
+  // The box a delete request names, confirmed before it is deleted.
+  Future<bool> _confirmBoxDelete(BuildContext context, String what) async {
+    if (!context.mounted) return false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete box?'),
+        content: Text('The steward asks to delete $what.'),
+        actions: [
+          TextButton(
+            key: const ValueKey('steward-delete-cancel'),
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          OutlinedButton(
+            key: const ValueKey('steward-delete-confirm'),
+            style: notedDestructiveButtonStyle(context),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
   Future<void> _defer(BuildContext context) async {
     final days = await showDialog<int>(
       context: context,
@@ -847,6 +874,7 @@ class _EntryCard extends StatelessWidget {
                               () => notebook.deleteRequestedFromSettings(
                                 binderPath,
                                 entry.id,
+                                confirmBox: (what) => _confirmBoxDelete(context, what),
                               ),
                             ),
                       child: const Text('Delete…'),

@@ -253,7 +253,7 @@ const String stewardSettingsUnreadableText =
 /// The text of a block when a copy has steward settings and the binder's
 /// steward box can't be told.
 const String stewardIdentityText =
-    'A copy of the binder file has steward settings, and this binder\'s steward box can\'t be told.';
+    'A copy of the binder file has steward settings, and this binder\'s steward box can\'t be identified.';
 
 /// The steward boxes in [files].
 List<StewardBoxSeen> stewardBoxesIn(Iterable<StewardPageFile> files) => [

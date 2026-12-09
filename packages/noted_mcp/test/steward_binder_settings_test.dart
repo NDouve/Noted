@@ -289,4 +289,109 @@ void main() {
       );
     },
   );
+
+  // Another listed folder of the same binder (two folders, one binder id).
+  String secondFolder(String binderText, {bool record = true}) {
+    final dir = Directory('${root.path}/Trips2')..createSync();
+    File('${dir.path}/$binderFileName').writeAsStringSync(binderText);
+    final f = File('${data.path}/binders.json');
+    final j = jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
+    j['binders'] = [...(j['binders']! as List), dir.path];
+    if (record) j['binderIds'] = {dir.path: binderId};
+    f.writeAsStringSync(jsonEncode(j));
+    return dir.path;
+  }
+
+  test('review 5: a listed folder of this binder whose binder file can\'t be used blocks', () async {
+    final d = boxData();
+    installBox(d);
+    migrate(d);
+    approve();
+    expect((await call('steward_info')).isError, isFalse);
+    secondFolder('{"binderId":"$binderId", oops');
+    expect((await call('list_binder')).isError, isTrue);
+  });
+
+  test('review 6: a code revoked in the binder file gets no steward_info while blocked', () async {
+    final d = boxData();
+    installBox(d);
+    final b = Binder.parse(binderFile().readAsStringSync());
+    final s = StewardSettings.tryRead(stewardMigration(existing: null, boxId: 'stw', versions: [d]))!;
+    binderFile().writeAsStringSync(b.withSteward(s.withRevoked([_id]).json).write());
+    approve();
+    File('$trips/noted-binder-PHONE.json').writeAsStringSync('{"binderId":"$binderId", oops');
+    final info = await call('steward_info');
+    expect(info.isError, isTrue, reason: info.text);
+  });
+
+  test('review 9: settings only in a later folder of the binder say so', () async {
+    final d = boxData();
+    installBox(d);
+    final b = Binder.parse(binderFile().readAsStringSync());
+    final s = StewardSettings.tryRead(stewardMigration(existing: null, boxId: 'stw', versions: [d]))!;
+    secondFolder(b.withSteward(s.json).write());
+    approve();
+    final info = await call('steward_info');
+    expect(info.text, contains('another of its folders'));
+  });
+
+  test('review 2-C: a listed folder whose binder file can\'t be used and has no recorded id: its bytes decide', () async {
+    final d = boxData();
+    installBox(d);
+    migrate(d);
+    approve();
+    final dir = secondFolder('{"binderId":"0000000000000fff", oops', record: false);
+    expect((await call('list_binder')).isError, isFalse, reason: 'another binder\'s id does not count');
+    File('$dir/$binderFileName').writeAsStringSync('{"binderId":"$binderId", oops');
+    expect((await call('list_binder')).isError, isTrue);
+    File('$dir/$binderFileName').writeAsStringSync('not json at all');
+    expect((await call('list_binder')).isError, isTrue, reason: 'no id shown: blocks');
+  });
+
+  test('review 2-B: a page mid-replace is unreadable, not a page that lost the migrated box', () async {
+    final d = boxData();
+    installBox(d);
+    migrate(d);
+    approve();
+    expect((await call('steward_info')).isError, isFalse);
+    final f = File(pagePath(Ids.binderPage));
+    f.renameSync('${f.path}.1-00000000-00000000.cas-verified');
+    File('${f.path}.1-00000000-00000000.cas-verified').copySync('${f.path}.1-0.tmp');
+    final info = await call('steward_info');
+    expect(json(info)['problem'], contains("can't be read"), reason: info.text);
+  });
+
+  test('review 2-B: a listed page that vanishes before its read is unreadable', () async {
+    final d = boxData();
+    installBox(d);
+    migrate(d);
+    approve();
+    final f = File(pagePath(Ids.binderPage));
+    final away = '${root.path}/away.bin';
+    NotedLibrary.filesListedHookForTest = (folder) async {
+      if (f.existsSync()) f.renameSync(away);
+    };
+    addTearDown(() => NotedLibrary.filesListedHookForTest = null);
+    final info = await call('steward_info');
+    NotedLibrary.filesListedHookForTest = null;
+    File(away).renameSync(f.path);
+    expect(json(info)['problem'], contains("can't be read"), reason: info.text);
+  });
+
+  test('review 3-E: a stray page temporary beside a deleted page is no page being replaced', () async {
+    File('$trips/0123456789abcdef.canvas.1796798159844180-7.tmp').writeAsStringSync('{"partial');
+    final files = await NotedLibrary.stewardPageFiles(await LockIdentity.of(data), trips, (_) => true);
+    expect(files.where((f) => !f.readable), isEmpty);
+  });
+
+  test('review 3-G: an unrecorded folder whose binder file is only a cloud stub blocks', () async {
+    final d = boxData();
+    installBox(d);
+    migrate(d);
+    approve();
+    final dir = secondFolder('{}', record: false);
+    File('$dir/$binderFileName').deleteSync();
+    File('$dir/.$binderFileName.icloud').writeAsStringSync('stub');
+    expect((await call('list_binder')).isError, isTrue);
+  });
 }

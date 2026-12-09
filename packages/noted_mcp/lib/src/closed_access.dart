@@ -43,6 +43,9 @@ const String stewardNotReachableText = 'No such page, or this steward does not r
 /// its boxes are.
 const String stewardTypeOffText = 'The steward is switched off on its page or binder.';
 
+/// A binder listed in two folders whose steward settings are in the second.
+const String stewardOtherFolderText = "This binder's steward settings are in another of its folders; open Noted to settle them.";
+
 /// What a steward is told when its binder has no inbox box.
 const String stewardNoInboxText = 'This binder has no steward inbox. Insert the steward again in Noted.';
 
@@ -1145,20 +1148,24 @@ final class ClosedAccess {
       final b = loc.binder!;
       if (!b.hasStewardMember || !inFile.add(b.id)) continue;
       final stored = b.steward?.data.code(parsed.id);
+      // Only a binder that lists the code is evaluated.
+      if (stored == null) continue;
       final effective = await _effectiveSteward(library, b.id);
       if (effective is StewardInBinder) {
         final code = effective.code(parsed.id, b.id);
         if (code == null) continue;
         return _stewardVerified(token, op, library, parsed.id, code, effective.data, approval, writer, binderLoc: loc, stewardId: effective.id, view: view);
       }
-      if (stored == null || !stored.boundTo(box: b.steward!.id, binder: b.id)) continue;
+      if (!stored.boundTo(box: b.steward!.id, binder: b.id)) continue;
       // Blocked or switched off: nothing is granted. steward_info says why,
       // once the code's key matches.
-      final ai = stored.toAiCode(local: approval?.asLocalRow);
+      final ai = stored.toAiCode(local: approval?.asLocalRow, revoked: b.steward!.data.revoked.contains(parsed.id));
       if (!verifyAiCode(token, [ai], _clock()).ok) return _error(AiLinkCode.badCode);
       final why = switch (effective) {
         StewardBlocked(:final reason) => AiLinkError(AiLinkCode.busy, reason),
-        _ => AiLinkError(AiLinkCode.notWritable, stewardTypeOffText),
+        StewardSwitchedOff() => AiLinkError(AiLinkCode.notWritable, stewardTypeOffText),
+        // The settings are in a later folder of this binder, not its first.
+        _ => AiLinkError(AiLinkCode.busy, stewardOtherFolderText),
       };
       await _log(writer, ai, AiCodeTarget.binder(b.id), 'steward_$op', why.wireCode);
       if (op == 'steward_info' && approval != null && approval.isApproved) {
@@ -1318,7 +1325,28 @@ final class ClosedAccess {
     final main = locs.first;
     final copies = <StewardCopy>[
       for (final l in locs.skip(1)) StewardCopy.readable(NotedLibrary.binderFilePath(l.path), l.binder!),
+      // A listed folder of this binder whose binder file can't be used blocks
+      // (rule 2).
+      for (final u in library.unusableBinders)
+        if (u.binderId == binderId) StewardCopy.unusable(NotedLibrary.binderFilePath(u.path)),
     ];
+    // One with no id recorded: what its bytes show; another binder's id
+    // doesn't count, anything else blocks. No binder file there: nothing.
+    for (final u in library.unusableBinders) {
+      if (u.binderId != null) continue;
+      final path = NotedLibrary.binderFilePath(u.path);
+      // Only a cloud stub of it there: not downloaded, so it blocks.
+      final stub = '${u.path}${Platform.pathSeparator}.$binderFileName.icloud';
+      if (FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
+        if (FileSystemEntity.typeSync(stub, followLinks: false) != FileSystemEntityType.notFound) {
+          copies.add(StewardCopy.unusable(path));
+        }
+        continue;
+      }
+      final copy = stewardCopyOf(path, await NotedLibrary.readSource(identity, path));
+      final id = copy.binder?.id ?? copy.binderId;
+      if (id == null || id == binderId) copies.add(StewardCopy.unusable(path, binderId: id));
+    }
     final files = <StewardPageFile>[];
     for (final l in locs) {
       copies.addAll(await NotedLibrary.stewardCopies(identity, l.path));

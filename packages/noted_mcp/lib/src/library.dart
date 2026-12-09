@@ -138,11 +138,15 @@ final class LibrarySources {
 ///
 /// Reading never writes: no folder is created, no file is changed.
 final class NotedLibrary {
-  NotedLibrary._(this.pages, this.folders, this.standalone, this.sources, this.ambiguous, this.allAmbiguous, [this.binders = const []]);
+  NotedLibrary._(this.pages, this.folders, this.standalone, this.sources, this.ambiguous, this.allAmbiguous, [this.binders = const [], this.unusableBinders = const []]);
 
   /// Every listed binder folder whose binder file could be used, in listing
   /// order, with or without readable pages.
   final List<LibraryLocation> binders;
+
+  /// Every listed binder folder whose binder file couldn't be used, with the
+  /// binder id `binders.json` records for it (null: none recorded).
+  final List<({String path, String? binderId})> unusableBinders;
 
   /// The standalone folders (one tree together).
   final List<String> standalone;
@@ -281,6 +285,7 @@ final class NotedLibrary {
     final alsoStandalone = <String, int>{};
     final unusableShared = <String>{};
     final binderLocations = <LibraryLocation>[];
+    final unusableBinders = <({String path, String? binderId})>[];
     for (final path in binderPaths) {
       final binder = await _readBinder(
         identity,
@@ -292,6 +297,7 @@ final class NotedLibrary {
       // whole. A locked one is kept, marked: page AI never sees its pages, but
       // its AI boxes stay reachable by their codes.
       if (binder == null) {
+        unusableBinders.add((path: path, binderId: recorded[await normalizedPath(path)]));
         // Its folder also listed as standalone: the binder's rules are unknown,
         // so those pages are served Guarded and locked (the stricter of the two).
         if (standalone.contains(path)) unusableShared.add(path);
@@ -407,7 +413,7 @@ final class NotedLibrary {
         }
       }
     }
-    return NotedLibrary._(pages, [...standalone, ...binderPaths], standalone, kept, ambiguous, allAmbiguous, binderLocations);
+    return NotedLibrary._(pages, [...standalone, ...binderPaths], standalone, kept, ambiguous, allAmbiguous, binderLocations, unusableBinders);
   }
 
   static List<LibraryPage> _withAccess(
@@ -612,7 +618,23 @@ final class NotedLibrary {
   ) async {
     final out = <StewardPageFile>[];
     try {
-      await for (final e in Directory(folder).list(followLinks: false)) {
+      // A page being replaced is briefly absent (set aside, its new bytes
+      // still a temporary file): listed again shortly, and if still so it
+      // counts as unreadable, never as a page without the box (rule 4).
+      var listed = <FileSystemEntity>[];
+      var replacing = <String>{};
+      for (var tries = 0; ; tries++) {
+        listed = await Directory(folder).list(followLinks: false).toList();
+        replacing = pagesBeingReplaced(listed);
+        if (replacing.isEmpty || tries == 4) break;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      for (final name in replacing) {
+        final path = '$folder${Platform.pathSeparator}$name';
+        out.add(StewardPageFile.unreadable(path, mayBe: nameIds(path)));
+      }
+      await filesListedHookForTest?.call(folder);
+      for (final e in listed) {
         if (e is! File) continue;
         final real = stubbedPagePath(e.path);
         if (real != null) {
@@ -637,6 +659,24 @@ final class NotedLibrary {
       out.add(StewardPageFile.unreadable(folder));
     }
     return out;
+  }
+
+  /// Test seam: awaited after [stewardPageFiles] lists a folder, before it
+  /// reads the files.
+  static Future<void> Function(String folder)? filesListedHookForTest;
+
+  /// The `*.canvas` names in [listed] that are absent while a replace's aside
+  /// (`.cas-old`, `.cas-verified`) is there. A replace moves the page aside
+  /// before it is absent; a lone `.tmp` is a crashed save's, never swept, and
+  /// says nothing about the page.
+  static Set<String> pagesBeingReplaced(List<FileSystemEntity> listed) {
+    final names = {for (final e in listed) e.path.split(RegExp(r'[\\/]')).last};
+    final leftover = RegExp(r'^(.+\.canvas)\..+\.(cas-old|cas-verified)$');
+    return {
+      for (final n in names)
+        if (leftover.firstMatch(n)?.group(1) case final page?)
+          if (!names.contains(page)) page,
+    };
   }
 
   /// The page path a `.<name>.icloud` stub at [path] stands for, when it is a
