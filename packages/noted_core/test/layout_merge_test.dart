@@ -176,6 +176,7 @@ void main() {
         expect(out.layout!.area, LayoutArea.side, reason: 'the area change wins');
         expect(out.layout!.estimated, isFalse, reason: 'the marker stays removed');
         expect(out.bounds.x, 784);
+        expect(out.rev, isNot(anyOf('measured', 'moved')), reason: 'a layout neither side had gets a fresh rev (B1)');
       }
     });
 

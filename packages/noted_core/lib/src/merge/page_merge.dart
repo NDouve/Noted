@@ -229,11 +229,18 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   if (b != null && !changedFromBase(m, b) && !changedFromBase(t, b)) {
     // No content changed: the revision goes with the layout that won, since a
     // layout change is what minted it.
+    var taken = false;
     for (final x in [m, t]) {
       if (x.rev != b.rev && x.rawLayout == r.rawLayout) {
         r = r.withLayoutRestored(r.rawLayout, rev: x.rev, baseRev: x.baseRev);
+        taken = true;
         break;
       }
+    }
+    // A layout neither side had (a marker stripped in the merge): a fresh rev,
+    // so an older build sees the change (B1).
+    if (!taken && r.rawLayout != m.rawLayout && r.rawLayout != t.rawLayout) {
+      r = r.withLayoutChange(r.rawLayout, newRev: newId());
     }
   }
   if (b != null && changedFromBase(m, b) != changedFromBase(t, b)) {
