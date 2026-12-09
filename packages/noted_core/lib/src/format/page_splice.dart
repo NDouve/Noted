@@ -4,6 +4,7 @@
 
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
+import '../model/box_seal.dart';
 import '../model/page.dart';
 import 'page_format.dart';
 
@@ -20,6 +21,10 @@ import 'page_format.dart';
 /// `baseRev`, and the edited-by [device] and edited-at [at] stamps (a stamp
 /// left null is removed). Geometry and every field the core doesn't know are
 /// kept.
+///
+/// A sealed box record is refused with a [SealedBoxError] (its [message] is
+/// the refusal), never with null: the caller's handler catches it explicitly
+/// and answers the seal refusal, not an unreadable page.
 String? spliceBoxContent(
   String pageText,
   String boxId, {
@@ -54,6 +59,7 @@ String? spliceBoxContent(
       if (fields.string('id') != boxId) continue;
       final box = BoxRecord.tryRead(fields, raw);
       if (box == null) return null;
+      if (box.isSealed) throw SealedBoxError(box.id);
       final next = box.withContent(
         data: data,
         dataVersion: dataVersion,

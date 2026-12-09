@@ -221,8 +221,10 @@ Object? _decoded(BoxRecord? box, BoxCodec<Object?> codec) {
 }
 
 // [kept] with the settled settings of it and [other], committed through
-// [codec] as an edit; [kept] itself when nothing changes.
+// [codec] as an edit; [kept] itself when nothing changes. A sealed [kept] is
+// returned unchanged: no settings write reaches a sealed box.
 BoxRecord _withSettled(BoxRecord kept, BoxRecord? other, BoxCodec<Object?>? codec, {String? device, int? at}) {
+  if (kept.isSealed) return kept;
   final s = _settledSettings(kept, other, codec);
   if (s == null) return kept;
   final cc = codec!;
@@ -236,6 +238,28 @@ BoxRecord? _otherOf(BoxConflict c, String boxId) {
   if (raw == null) return null;
   final n = readNode(raw, fallbackId: boxId);
   return n is BoxRecord ? n : null;
+}
+
+// The recorded other version of [c] as box [boxId] would hold it, or null
+// when it isn't a Noted box.
+BoxRecord? _otherAs(BoxConflict c, String boxId) {
+  final other = _otherOf(c, boxId);
+  if (other == null) return null;
+  return other.id == boxId ? other : other.withId(boxId);
+}
+
+/// What Keep the other version answers on a sealed box.
+const String keepOtherSealedText = 'Place both to keep the other version.';
+
+/// Why Keep the other version may not settle [conflict] (the box's first
+/// recorded one if null) on [box], or null: refused whenever [box] is sealed,
+/// unless the other version is the certified sealed record (sealed, as box
+/// [box]'s id, and its `rev` is the one sealed).
+String? keepOtherRefusal(BoxRecord box, BoxConflict? conflict) {
+  if (!box.isSealed) return null;
+  final c = _pick(box, conflict);
+  final other = c == null ? null : _otherAs(c, box.id);
+  return other != null && other.isCertifiedSeal ? null : keepOtherSealedText;
 }
 
 /// Keep this version: the recorded other version is dropped. With [codec]
@@ -264,7 +288,8 @@ NotedPage keepMine(
 /// replaced box (apart from the resolved one) stay; a `landed` marker on this
 /// box stays. Returns [page] if the record is a deletion or the other node is
 /// not a Noted box. With [codec] the kept version's settings become the
-/// merge of both versions' settings (see [keepMine]).
+/// merge of both versions' settings (see [keepMine]). Also returns [page]
+/// when [keepOtherRefusal] refuses (a sealed box).
 NotedPage keepOther(
   NotedPage page,
   String boxId, {
@@ -278,10 +303,9 @@ NotedPage keepOther(
   final c = _pick(box, conflict);
   final raw = c?.node;
   if (c == null || raw == null) return page;
-  final other = readNode(raw, fallbackId: boxId);
-  if (other is! BoxRecord) return page;
-  var r = other.id == boxId ? other : other.withId(boxId);
-  r = _withSettled(r, box, codec, device: device, at: at);
+  final r0 = _otherAs(c, boxId);
+  if (r0 == null || keepOtherRefusal(box, c) != null) return page;
+  var r = _withSettled(r0, box, codec, device: device, at: at);
   // Only the content comes from the other node; where the box is and its
   // fixed height stay as this device has them.
   r = r.withBounds(box.bounds).withFixedHeight(box.fixedHeight);
@@ -328,8 +352,9 @@ NotedPage placeBoth(
   if (place.right > maxRight) {
     place = Bounds(mine.x, mine.bottom + placeBothGap, size.width, size.height);
   }
-  var added = other
-      .withId(newId())
+  // Every copy is unsealed, decoded or not, before the codec branch; its
+  // label is kept.
+  var added = BoxRecord.unsealedCopy(other, newId: newId())
       .withoutConflicts()
       .withoutLanded()
       .withBounds(place);
@@ -369,8 +394,8 @@ NotedPage deleteBox(NotedPage page, String boxId) {
 
 /// Accept merged content: commits [data] to the box through [codec] (a new
 /// revision, as an edit) and drops the resolved conflict record. Returns
-/// [page] if the box or record isn't there, the codec is for another type or
-/// the box's data version is newer than the codec's.
+/// [page] if the box or record isn't there, the box is sealed, the codec is
+/// for another type or the box's data version is newer than the codec's.
 NotedPage acceptMerged(
   NotedPage page,
   String boxId,
@@ -381,7 +406,7 @@ NotedPage acceptMerged(
   int? at,
 }) {
   final box = _box(page, boxId);
-  if (box == null || box.typeId != codec.typeId) return page;
+  if (box == null || box.isSealed || box.typeId != codec.typeId) return page;
   // Newer data than the codec reads: committing would rewrite it through the
   // older codec and downgrade it.
   if (box.dataVersion > codec.dataVersion) return page;

@@ -44,6 +44,7 @@ export 'src/format/page_format.dart';
 export 'src/format/page_splice.dart';
 export 'src/json/raw_json.dart';
 export 'src/model/bounds.dart';
+export 'src/model/box_seal.dart';
 export 'src/model/box_types.dart';
 export 'src/model/config_source.dart';
 export 'src/model/page.dart';

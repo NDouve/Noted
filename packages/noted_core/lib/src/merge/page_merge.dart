@@ -32,9 +32,13 @@ final class PageMerge {
 ///   both changed, the box's codec merges them when this device can run it,
 ///   otherwise the box is conflicted: mine is kept and the other version is
 ///   recorded in its `conflicts`.
-/// - Geometry and fixed height: last write wins. Theirs is taken when mine is
-///   unchanged; if both changed, mine is kept (the next save is the later
-///   write).
+/// - A box sealed on either side: the result is sealed and never
+///   codec-merged; the side whose `rev` is its seal's is kept (mine if both or
+///   neither), and the other, when its content differs, is recorded in its
+///   `conflicts` ([sealedKeep]).
+/// - Geometry, fixed height and the label: last write wins. Theirs is taken
+///   when mine is unchanged; if both changed, mine is kept (the next save is
+///   the later write). A sealed result keeps its own label.
 /// - Added on one side: kept. Removed on one side: removed if the other side
 ///   is unchanged, otherwise the changed box is kept and flagged `deleted`.
 /// - Order of the nodes (stacking): theirs if only theirs reordered the nodes
@@ -200,7 +204,20 @@ bool _same(CanvasNode a, CanvasNode b) => a.toRaw() == b.toRaw();
 
   BoxRecord r;
   var isConflict = false;
-  if (!theirsChanged) {
+  // Either side sealed: the result is sealed (the seal is sticky) and is
+  // never codec-merged. The certified side is kept whole, label included; a
+  // differing other side is recorded as a conflict, never dropped.
+  final sealed = m.isSealed || t.isSealed;
+  BoxRecord? recordOther;
+  if (sealed) {
+    final keep = sealedKeep(m, t);
+    final other = identical(keep, m) ? t : m;
+    r = withStickySeal(keep, other);
+    if (contentDiffers(keep, other)) {
+      isConflict = true;
+      recordOther = other;
+    }
+  } else if (!theirsChanged) {
     r = m;
   } else if (!mineChanged) {
     r = t;
@@ -218,6 +235,9 @@ bool _same(CanvasNode a, CanvasNode b) => a.toRaw() == b.toRaw();
   final bb = b?.bounds;
   r = r.withBounds(bb != null && m.bounds == bb ? t.bounds : m.bounds);
   r = r.withFixedHeight(b != null && m.fixedHeight == b.fixedHeight ? t.fixedHeight : m.fixedHeight);
+
+  // The label: three-way like fixed height; a sealed result keeps its own.
+  if (!sealed) r = r.withRawLabel(mergedLabel(b, m, t));
 
   // The conflicts field is core-owned: a three-way choice like the rest.
   final mc = m.conflicts;
@@ -249,7 +269,8 @@ bool _same(CanvasNode a, CanvasNode b) => a.toRaw() == b.toRaw();
   }
 
   if (isConflict) {
-    final other = BoxConflict.other(node: t.toRaw(), at: theirsTime, device: t.device);
+    final o = recordOther ?? t;
+    final other = BoxConflict.other(node: o.toRaw(), at: theirsTime, device: o.device);
     if (!r.conflicts.any((c) => c.node == other.node)) r = r.withConflict(other);
   }
   return (r, isConflict);

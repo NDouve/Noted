@@ -399,9 +399,11 @@ CanvasNode _freshNode(CanvasNode n, Map<String, String> ids) {
     case BoxRecord():
       final nid = newId();
       ids[n.id] = nid;
-      var noted = n.noted.remove('baseRev').remove('conflicts');
-      if (n.rev != null) noted = noted.set('rev', RawJson.encode(newId()));
-      final fields = n.fields.set('id', RawJson.encode(nid)).set('noted', noted.toRaw());
+      // A copy never carries a seal (an older build's template may hold one).
+      final c = BoxRecord.unsealedCopy(n, newId: nid);
+      var noted = c.noted.remove('baseRev').remove('conflicts');
+      if (c.rev != null) noted = noted.set('rev', RawJson.encode(newId()));
+      final fields = c.fields.set('noted', noted.toRaw());
       return BoxRecord.tryRead(fields, fields.toRaw()) ?? n;
     case ForeignNode():
       // Only a node that really has an id gets a new one.
@@ -611,30 +613,45 @@ final class TemplateStore {
 /// staying. A box of any other type or data version is left exactly as it
 /// is (invariant 2). An owner or a steward level in a copy would grant as
 /// soon as the type is enabled (0244, 0245).
+///
+/// A box holding a `seal` is first made an unsealed copy under a new id
+/// ([BoxRecord.unsealedCopy], header only, label kept), decoded or not; the
+/// page's edges follow the new id.
 NotedPage withoutCopiedSettings(
   NotedPage page,
   CodecRegistry codecs, {
   Set<String> skipTypes = const {},
   Set<String> dropTypes = const {},
 }) {
-  var out = page;
+  final ids = <String, String>{};
+  final nodes = <CanvasNode>[];
+  var changed = false;
   for (final n in page.nodes) {
-    if (n is! BoxRecord) continue;
+    if (n is! BoxRecord) {
+      nodes.add(n);
+      continue;
+    }
     if (dropTypes.contains(n.typeId)) {
-      out = out.removeNode(n.id);
+      changed = true;
       continue;
     }
-    final live = skipTypes.contains(n.typeId) ? null : codecs.resolve(n);
+    var b = n;
+    if (b.noted.containsKey('seal')) {
+      final nid = newId();
+      ids[b.id] = nid;
+      b = BoxRecord.unsealedCopy(b, newId: nid);
+    }
+    final live = skipTypes.contains(b.typeId) ? null : codecs.resolve(b);
     if (live is! LiveBox) {
-      final raw = rawBoxForCopy(n);
-      if (!identical(raw, n)) out = out.replaceNode(raw);
-      continue;
+      b = rawBoxForCopy(b);
+    } else {
+      final settings = live.codec.boxSettings(live.data);
+      final next = settings == null ? null : live.codec.withBoxSettings(live.data, boxSettingsForCopy(settings));
+      if (next != null) b = commitBox(b, live.codec, next);
     }
-    final settings = live.codec.boxSettings(live.data);
-    if (settings == null) continue;
-    final next = live.codec.withBoxSettings(live.data, boxSettingsForCopy(settings));
-    if (next == null) continue;
-    out = out.replaceNode(commitBox(n, live.codec, next));
+    if (!identical(b, n)) changed = true;
+    nodes.add(b);
   }
-  return out;
+  if (!changed) return page;
+  return NotedPage.fromParts(_remapEdges(page.top, ids), page.meta, nodes);
 }

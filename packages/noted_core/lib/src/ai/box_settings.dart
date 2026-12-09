@@ -207,7 +207,8 @@ List<DocCodeHit> findDocCode(NotedPage page, String id, Object? Function(BoxReco
   final out = <DocCodeHit>[];
   for (final n in page.nodes) {
     if (n is! BoxRecord || n.typeId != aiBoxTypeId) continue;
-    final access = BoxSettings.read(settingsOf(n))?.access;
+    // A sealed box's codes are inert ([grantingSettings]).
+    final access = BoxSettings.read(grantingSettings(n, settingsOf(n)))?.access;
     final code = access?.code(id);
     if (access == null || code == null) continue;
     out.add(

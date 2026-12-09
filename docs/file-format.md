@@ -131,6 +131,30 @@ The box's `noted` object:
 | `fixedHeight` | `true` | The user set the box height; a box that normally grows with content scrolls instead. Absent means false. |
 | `conflicts` | array | Other versions recorded by a merge (section 7.3). |
 | `landed` | object | Marker left by a merge (section 7.4). |
+| `label` | string | The box label: `"digest"`, `"source"` or `"snapshot"`. An unknown value shows no label and is kept as written until the user picks one. Absent: no label. |
+| `seal` | object | The box is sealed (below). |
+
+`seal` is `{"box", "rev", "at", "by", "source"?, "from"?, "to"?, "reason"?,
+"rollover"?, "after"?}`: `box` is the sealed box's own id, `rev` the content
+revision sealed, `at` when (ms), `by` `"steward"` or `"user"`, `source`
+`{"page", "box", "title"?}` the live box it was copied from (its `box` never
+equals `seal.box`), `from` and `to` the period covered (ms), `reason` why, and
+`rollover` (16 hex) and `after` (16 hex or null) the resume keys of the
+rollover that made it. Every key reads as optional and the value is kept byte
+for byte, unknown keys included. A box record is sealed when it has a `seal`
+whose `box` is absent, unreadable or the record's own `id`; a `seal` of any
+other shape seals too. A record whose `seal.box` names another id (a copy
+under a new id) is not sealed and shows only its label. No writer changes a
+sealed box's record other than its geometry, `fixedHeight`, `conflicts` and
+`landed`: not its content, `settings`, `label` or `seal`. Codes, owner and
+steward levels in a sealed box's `settings` grant nothing. A `rev` other than
+`seal.rev` (an older build's edit) shows as "changed after sealing", and the
+box stays read-only. In a merge the seal is kept if either side has it, and a
+sealed box is never merged by its type: the version whose `rev` equals its
+`seal.rev` is kept and the other recorded in `conflicts` (7.2). A copy of a
+box (Place both, a template) drops `seal` and keeps `label`; Save a copy
+elsewhere keeps both. Older builds keep both fields but don't enforce the
+seal.
 
 Writing a box's content sets `v`, `rev`, `data` and the `text` snapshot, sets
 `baseRev` to the previous `rev` (removing it when there was none), and sets
@@ -195,7 +219,7 @@ edit, which removes grants.
 | Field | Meaning |
 |---|---|
 | `owner` | The box's owner (a steward that made it); absent means the user. |
-| `access` | An AI box's codes (the key's hash only), tombstones and Writer settings. A code grants only in the record whose box id is `box` on the page whose id is `page`; any other copy holds it inert. Tombstones are never dropped. |
+| `access` | An AI box's codes (the key's hash only), tombstones and Writer settings. A code grants only in the record whose box id is `box` on the page whose id is `page`; any other copy holds it inert, and so does a sealed box (4.1), whose `owner` and `steward` levels grant nothing either. Tombstones are never dropped. |
 | `steward` | The box's steward settings: each Organize code's level (`access`: `read`, `write` or `organize`; absent is read, and organize in a box the code owns), the legacy `autoCommit` list (each code in it is `write` until `access` names it; setting a level removes it) and, for a note box, the hash of the document as its owning code last wrote it (`text`). |
 
 Unknown keys are kept. Merges never conflict over `settings`: codes and
@@ -223,7 +247,7 @@ type is not allowed on the page (`boxTypes`), `v` is newer than the module
 understands, or the module's decoder throws on `data`, the box is shown from
 `text` read-only. Its `data` and `text` are written back byte for byte. Other
 parts of the node can still change while it is unsupported: geometry,
-`fixedHeight`, `conflicts` and `landed`.
+`fixedHeight`, `conflicts`, `landed` and `label`.
 
 Not every bad `data` makes a box unsupported. The image and file modules
 return nothing for a missing or malformed reference and the box is still run
@@ -408,6 +432,11 @@ sides:
 - otherwise both changed it: the original is kept and the copy's version is
   recorded in `conflicts`.
 
+A box sealed on either side (4.1) is decided before these rules: the side
+whose `rev` equals its `seal.rev` is kept (the original if both or neither),
+the other is recorded in `conflicts` when it differs, and the result keeps a
+seal.
+
 A box only one side has is kept (without a base there is no telling it was
 deleted). The page header and other top-level fields are the original's.
 
@@ -481,6 +510,10 @@ if either side has it.
   being switched off, not allowed on the page, or newer than the app is not
   an error and deletes nothing.
 - **Foreign nodes** are kept and written back exactly (4.4).
+- **Labels and seals** (4.1) are optional `noted` fields, so the page format
+  stays 1. Older builds keep them on every save, move and content write but
+  don't enforce a seal; a content write they make leaves `rev` other than
+  `seal.rev`, which a newer build shows as changed after sealing.
 - **Missing optional header values** read as their defaults: no parent, empty
   title, order `0`, plain background, attachments follow the parent. Unknown
   values of `background`, `attachments`, `boxTypes` entries and `ai` are read
