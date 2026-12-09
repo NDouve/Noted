@@ -243,6 +243,8 @@ class AiMergeService implements PageAiMerge {
     if (box is! BoxRecord) return null;
     final typeId = box.typeId;
     if (typeId != _noteTypeId && typeId != aiBoxTypeId) return null;
+    // A sealed box is never merged (task 6).
+    if (box.isSealed) return null;
     // Before the box's JSON is parsed: a type the saved page's header
     // disallows is not read (invariant 2).
     if (!host.aiMergeTypeAllowed(pageId, typeId) || !host.aiMergeTypeAllowed(pageId, typeId, page: page)) return null;
@@ -297,7 +299,7 @@ class AiMergeService implements PageAiMerge {
     final out = <AiLinkMergeItem>[];
     for (final a in _asks.values) {
       final r = a.request;
-      if (r == null || !_reaches(code, r)) continue;
+      if (r == null || !_reaches(code, r) || _sealedNow(r)) continue;
       out.add(
         AiLinkMergeItem(
           id: r.id,
@@ -322,6 +324,12 @@ class AiMergeService implements PageAiMerge {
     }
     final r = ask?.request;
     if (ask == null || r == null || !_reaches(code, r)) return AiLinkResponse.error(AiLinkCode.noRequest);
+    // Sealed since the request was sent (a synced version): refused, and the
+    // ask is over. Accepting checks again (CanvasController.canResolveWith).
+    if (_sealedNow(r)) {
+      _end(ask, const AiMergeException(sealedBoxText));
+      return AiLinkResponse.error(AiLinkCode.notWritable, sealedBoxText);
+    }
     if (utf8.encode(markdown).length > 2 * aiMergeMaxVersionBytes) {
       return AiLinkResponse.error(AiLinkCode.badRequest, 'The merge is too long. Send the merged box only.');
     }
@@ -348,6 +356,9 @@ class AiMergeService implements PageAiMerge {
     if (!ask.done.isCompleted) ask.done.complete(proposal);
     return AiLinkResponse.proposed(request: r.id);
   }
+
+  // Whether [r]'s box on the open page is sealed now.
+  bool _sealedNow(_Request r) => host.aiOpenBox(r.pageId, r.boxId)?.isSealed ?? false;
 
   static final RegExp _marker = RegExp(r'^\s*</?ai-written>\s*$');
 

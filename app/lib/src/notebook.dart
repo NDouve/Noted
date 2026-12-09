@@ -12060,6 +12060,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   ({BoxRecord box, BoxCodec<Object?> codec, Object? data})? _stewardLive(NotedPage page, String boxId, String typeId) {
     final b = page.node(boxId);
     if (b is! BoxRecord || b.typeId != typeId || b.isConflicted || isEncryptedBox(b)) return null;
+    // A sealed box is never written by the steward, and its settings grant
+    // nothing (task 6): callers that answer why check sealRefusal first.
+    if (b.isSealed) return null;
     if (disallowedBoxTypesFor(page.id).contains(typeId)) return null;
     // The header of the page as supplied too: a closed page just read may
     // disallow the type before the notebook's metadata has caught up.
@@ -12149,7 +12152,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // computer: asked here first, outside the job (B8).
     // A write to a box whose steward level was loosened on another computer:
     // asked here first, outside the job (B8).
-    if ((op == 'edit_box' || op == 'edit_flow_box' || op == 'move_box') && confirmAutoCommit != null) {
+    if ((op == 'edit_box' || op == 'edit_flow_box' || op == 'move_box' || op == 'set_box_label') && confirmAutoCommit != null) {
       final b = await _unconfirmedLevel(pageArg!, str('box_id') ?? '', hit.code.id);
       if (b != null) {
         if (!await confirmAutoCommit(b.name, b.level)) return AiLinkResponse.error(AiLinkCode.notApproved);
@@ -12294,7 +12297,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (node is! BoxRecord) return null;
     final live = _stewardLive(page, boxId, node.typeId);
     if (live == null || !live.codec.hasBoxSettings) return null;
-    final raw = live.codec.boxSettings(live.data);
+    // A sealed box's levels grant nothing, so there is nothing to confirm.
+    final raw = grantingSettings(node, live.codec.boxSettings(live.data));
     final s = BoxSettings.read(raw);
     if (s == null) return null;
     final level = stewardLevelFor(node.typeId, raw, code);
@@ -12515,6 +12519,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // then the rights.
     Object written(NotedPage p) {
       final node = p.node(boxId);
+      // Sealed as the box is now (task 6): its ops are refused, with why.
+      if (node is BoxRecord && sealRefusal(node) != null) return AiLinkResponse.error(AiLinkCode.notWritable, sealRefusal(node));
       if (node is BoxRecord && node.typeId == 'noted.note') return AiLinkResponse.error(AiLinkCode.badRequest, stewardOpsOnNoteText);
       final live = _stewardLive(p, boxId, flowTypeId);
       if (live == null || live.box.dataVersion != flowDataVersion) return AiLinkCode.notWritable;
@@ -12674,6 +12680,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Object _writerCodeBox(NotedPage p, AiWriterCodeAsk ask, String code, {bool allowUnconfirmed = false}) {
     final b = p.node(ask.box);
     if (b is! BoxRecord || b.typeId != aiBoxTypeId) return AiLinkError(AiLinkCode.noBox, 'No such box, or this steward does not reach it.');
+    // A sealed box holds no codes and takes none (task 6).
+    if (sealRefusal(b) case final why?) return AiLinkError(AiLinkCode.notWritable, why);
     // Before the box is decoded: a type the page or binder disallows is never read (0111, 0166).
     if (disallowedBoxTypesFor(p.id).contains(aiBoxTypeId) ||
         !effectiveBoxTypeAllowed(aiBoxTypeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed) {
@@ -13219,7 +13227,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           Object? level(NotedPage p) {
             final b = p.node(boxId)! as BoxRecord;
             final live = _stewardLive(p, boxId, b.typeId);
-            final settings = live == null || !live.codec.hasBoxSettings ? null : live.codec.boxSettings(live.data);
+            // A sealed box's levels grant nothing (task 6).
+            final settings = live == null || !live.codec.hasBoxSettings ? null : grantingSettings(b, live.codec.boxSettings(live.data));
             final why = stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(code, pageId, boxId), typeId: b.typeId);
             if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
             return why == null ? null : AiLinkResponse.error(AiLinkCode.notPermitted, why);
@@ -13257,6 +13266,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (mode == null) return AiLinkResponse.error(AiLinkCode.badRequest, 'mode must be "append" or "replace".');
         // The new data of the note box on [p], or the refusal.
         Object written(NotedPage p) {
+          // Sealed as the box is now (task 6): its text is refused, with why.
+          final node = p.node(boxId);
+          if (node is BoxRecord && sealRefusal(node) != null) return AiLinkResponse.error(AiLinkCode.notWritable, sealRefusal(node));
           final live = _stewardLive(p, boxId, noteCodec.typeId);
           if (live == null) return AiLinkCode.notWritable;
           final json = live.codec.encode(live.data);
@@ -13291,6 +13303,54 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
         if (refused is AiLinkResponse) return refused! as AiLinkResponse;
         return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'page': pageId, 'box': boxId}));
+      case 'set_box_label':
+        // A box label (task 6): Organize in the box, never on a sealed box.
+        // Only the header's `label` changes (an undo step on the open page).
+        final pageId = str('page_id')!;
+        final boxId = str('box_id') ?? '';
+        final arg = stewardLabelArg(args['label']);
+        if (!arg.ok) return AiLinkResponse.error(AiLinkCode.badRequest, stewardLabelArgText);
+        Object? refused;
+        // Why the label can't be set on [p] as it is now, or null.
+        Object? labelRefusal(NotedPage p) {
+          final b = p.node(boxId);
+          if (b is! BoxRecord) return AiLinkCode.noBox;
+          if (sealRefusal(b) case final why?) return AiLinkResponse.error(AiLinkCode.notWritable, why);
+          final live = _stewardLive(p, boxId, b.typeId);
+          if (live == null) return AiLinkCode.notWritable;
+          final settings = live.codec.hasBoxSettings ? grantingSettings(b, live.codec.boxSettings(live.data)) : null;
+          final why = stewardLabelRefusal(settings, code, confirmedHere: _confirmedLevel(code, pageId, boxId), typeId: b.typeId);
+          if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
+          return why == null ? null : AiLinkResponse.error(AiLinkCode.notPermitted, why);
+        }
+
+        final r = await _stewardEdit(
+          pageId,
+          authorize,
+          open: (c) {
+            if (c.editingId == boxId) return AiLinkCode.busy;
+            final denied = labelRefusal(c.page);
+            if (denied is AiLinkCode) return denied;
+            if (denied is AiLinkResponse) {
+              refused = denied;
+              return AiLinkCode.notPermitted;
+            }
+            // Already that label: nothing to change.
+            final b = c.page.node(boxId)! as BoxRecord;
+            if (identical(b.withLabel(arg.label), b)) return null;
+            return c.setLabel(boxId, arg.label) ? null : AiLinkCode.notWritable;
+          },
+          closed: (p) {
+            final denied = labelRefusal(p);
+            if (denied != null) return refused = denied;
+            return p.replaceNode((p.node(boxId)! as BoxRecord).withLabel(arg.label));
+          },
+        );
+        if (refused is AiLinkResponse) return refused! as AiLinkResponse;
+        return r ??
+            (refused is AiLinkCode
+                ? AiLinkResponse.error(refused! as AiLinkCode)
+                : AiLinkStewardDone({'page': pageId, 'box': boxId, 'label': arg.label?.name ?? 'none'}));
       case 'rename_page':
         final pageId = str('page_id')!;
         final title = str('title');
@@ -13602,7 +13662,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final c = _current;
     final box = c?.page.node(boxId);
     if (box is! BoxRecord) return StewardLevel.read;
-    return stewardLevelFor(box.typeId, c?.boxSettingsOf(boxId), code);
+    // A sealed box's levels grant nothing (task 6).
+    return stewardLevelFor(box.typeId, grantingSettings(box, c?.boxSettingsOf(boxId)), code);
   }
 
   /// The levels the box menu offers for box [boxId] and Organize code [code]:
@@ -13610,7 +13671,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// (part C); none otherwise.
   Set<StewardLevel> stewardLevelsOffered(String boxId, String code) {
     final box = _current?.page.node(boxId);
-    if (box is! BoxRecord) return const {};
+    // A sealed box's settings can't change (task 6).
+    if (box is! BoxRecord || box.isSealed) return const {};
     if (box.typeId != aiBoxTypeId) return isStewardWritable(box.typeId, box.dataVersion) ? StewardLevel.values.toSet() : const {};
     final mine = box.dataVersion == stewardNewAiDataVersion && BoxSettings.read(_current?.boxSettingsOf(boxId))?.ownerCode == code;
     return mine ? const {StewardLevel.read, StewardLevel.organize} : const {};
@@ -13899,7 +13961,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (box is! BoxRecord || box.typeId != aiBoxTypeId || c.disallowedTypes.contains(box.typeId)) return null;
     final r = modules.codecs.resolve(box);
     if (r is! LiveBox) return null;
-    return (page: c.page.id, settings: r.codec.boxSettings(r.data));
+    // A sealed box's codes grant nothing (task 6).
+    return (page: c.page.id, settings: grantingSettings(box, r.codec.boxSettings(r.data)));
   }
 
   @override
@@ -14047,10 +14110,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // merged page). The box exists; its type is allowed on the page (a type the
   // page doesn't allow behaves as switched off, and its box is not decoded to
   // find that out, invariant 2); its codec resolves it as a live box at its
-  // data version; it is not conflicted; the location is not locked.
+  // data version; it is not conflicted; the location is not locked. A sealed
+  // box is refused (task 6; [_aiRefusal] says why).
   AiLinkCode? _aiTargetRefusal(NotedPage page, String loc, String boxId) {
     final box = page.node(boxId);
     if (box is! BoxRecord) return AiLinkCode.noBox;
+    if (sealRefusal(box) != null) return AiLinkCode.notWritable;
     final chain = [page.meta, ..._metaChain(page.id).skip(1)];
     if (!effectiveBoxTypeAllowed(box.typeId, chain, binder: _aiBinderOf(page.id)).allowed) {
       return AiLinkCode.notWritable;
@@ -14073,7 +14138,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     AiLinkCode? Function() recheck,
   ) {
     ({AiLinkResponse? error, BoxCodec<Object?>? codec, Object? data}) no(AiLinkCode c) =>
-        (error: AiLinkResponse.error(c), codec: null, data: null);
+        (error: _aiRefusal(page, req.box, c), codec: null, data: null);
     final refused = _aiGate(page, loc, readOnly, code, req, recheck);
     if (refused != null) return no(refused);
     final r = modules.codecs.resolve(page.node(req.box)! as BoxRecord) as LiveBox;
@@ -14091,6 +14156,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     );
     if (next == null) return no(AiLinkCode.notWritable);
     return (error: null, codec: r.codec, data: next);
+  }
+
+  // The answer to an AI write to box [boxId] refused with [c] on [page]: a
+  // sealed box says why (task 6), never "written".
+  static AiLinkResponse _aiRefusal(NotedPage page, String boxId, AiLinkCode c) {
+    final b = page.node(boxId);
+    return AiLinkResponse.error(c, c == AiLinkCode.notWritable && b is BoxRecord ? sealRefusal(b) : null);
   }
 
   // The open page has changes that couldn't be saved: nothing is written to it.
@@ -14293,7 +14365,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // The rules are run on what is about to be written, every round, with
       // nothing awaited between this and the write.
       final refused = check(toSave);
-      if (refused != null) throw _SaveRefused(AiLinkResponse.error(refused));
+      if (refused != null) throw _SaveRefused(_aiRefusal(toSave, origin.box, refused));
       if (_loc[id] != loc && !folderGone) throw _SaveRefused(AiLinkResponse.error(AiLinkCode.noBox));
       try {
         // Over exactly the file that was read and merged, checked at the
@@ -14302,7 +14374,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // lock and the temporary file were awaited: the code or the Writer
         // permission may have been withdrawn while this waited.
         final w = await _writeIfUnchangedFull(loc, toSave, again.text, authorize: () => check(toSave));
-        if (w.denied != null) throw _SaveRefused(AiLinkResponse.error(w.denied!));
+        if (w.denied != null) throw _SaveRefused(_aiRefusal(toSave, origin.box, w.denied!));
         if (!w.landed) continue;
       } on FolderUnavailableException {
         throw _SaveRefused(await _keptAnswer(loc, st, toSave, recoveryBase, origin));
@@ -16481,7 +16553,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (r == AiLinkCode.locked) {
       throw _ReplayFailure("the AI write kept for \"${_titleOrUntitled(e.page.meta.title)}\" waits: its folder can't be written to now", transient: true);
     }
-    _aiHold(e, _aiTargetWhy(r));
+    final b = page.node(e.ai!.box);
+    _aiHold(e, r == AiLinkCode.notWritable && b is BoxRecord && b.isSealed ? 'box sealed' : _aiTargetWhy(r));
   }
 
   // The operating system's own reason, in brackets, when [e] has one (for
