@@ -111,19 +111,30 @@ void main() {
       nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: op, args: args));
 
   Map<String, Object?> result(AiLinkResponse r) {
-    expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+    expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? '${r.code}: ${r.message}' : '$r');
     return (r as AiLinkStewardDone).result;
   }
 
   Future<String> connect(String label) async {
     final token = await nb.connectBinderSteward(binderPath, label);
     result(await tool(token, 'steward_info'));
+    await settleNotebooks(notebooks: [nb]);
     return token;
   }
 
   // Boxes code [code] made: AI boxes and a flow box on p1, a note and an AI box on p2.
   Future<Made> made(String code) async {
-    Future<String> make(String op, Map<String, Object?> args) async => result(await tool(code, op, args))['box']! as String;
+    // A busy answer (a save or a refresh of the steward under way, as on a
+    // slow CI runner) is the link's "try again": retried a few times.
+    Future<String> make(String op, Map<String, Object?> args) async {
+      var r = await tool(code, op, args);
+      for (var i = 0; i < 20 && r is AiLinkError && r.code == AiLinkCode.busy; i++) {
+        await realIoPause(50);
+        r = await tool(code, op, args);
+      }
+      return result(r)['box']! as String;
+    }
+
     return (
       ai1: await make('create_ai_box', {'page_id': p1}),
       ai2: await make('create_ai_box', {'page_id': p1}),

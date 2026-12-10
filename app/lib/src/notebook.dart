@@ -11377,17 +11377,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     // B7: a copy whose steward settings count merges them first.
     await _stewardBeforeCopyDelete(path, copyPath, bytes);
-    await _stewardReadingsIdle();
-    await _lockRunUngated(Directory(path), () async {
-      final r = await deleteFileIfMatches(copyPath, bytes: bytes);
-      if (!r.deleted && r.outcome != DeleteOutcome.absent) {
-        throw const NotebookException('That copy changed, so it was kept.');
-      }
-      final kept = _ownKeptTemps[key];
-      kept?.removeWhere((t) => t.path == copyPath);
-      if (kept != null && kept.isEmpty) _ownKeptTemps.remove(key);
-      await _listCopiesLocked(s, store);
-    });
+    _copyDeletes++;
+    try {
+      await _stewardReadingsIdle();
+      await NotebookSteward.copyDeleteStartedHookForTest?.call();
+      await _lockRunUngated(Directory(path), () async {
+        final r = await deleteFileIfMatches(copyPath, bytes: bytes);
+        if (!r.deleted && r.outcome != DeleteOutcome.absent) {
+          throw const NotebookException('That copy changed, so it was kept.');
+        }
+        final kept = _ownKeptTemps[key];
+        kept?.removeWhere((t) => t.path == copyPath);
+        if (kept != null && kept.isEmpty) _ownKeptTemps.remove(key);
+        await _listCopiesLocked(s, store);
+      });
+    } finally {
+      _copyDeletes--;
+    }
     return true;
   }
 
@@ -14536,6 +14542,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Readings of a steward's files running now (not counted in
   // [inFlightForTest]); a delete of a binder copy waits for them.
   int _stewardReads = 0;
+
+  // Deletes of a binder copy running now; steward readings wait for them.
+  int _copyDeletes = 0;
 
   Future<T> _inFlight<T>(String what, Future<T> Function() job) {
     _flights[what] = (_flights[what] ?? 0) + 1;

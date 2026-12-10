@@ -143,6 +143,11 @@ extension NotebookSteward on Notebook {
   /// steward and before they are read.
   static Future<void> Function(String folder)? filesListedHookForTest;
 
+  /// Test seam: runs once a copy delete has waited for the readings under way
+  /// and is about to unlink.
+  @visibleForTesting
+  static Future<void> Function()? copyDeleteStartedHookForTest;
+
   // Every `*.canvas` file of [s]'s folder as saved now (rule 3).
   Future<List<StewardPageFile>> _stewardFilesOf(
     BinderSection s,
@@ -225,9 +230,23 @@ extension NotebookSteward on Notebook {
   Future<
     ({Binder binder, List<StewardCopy> copies, List<StewardPageFile> files})?
   >
-  _stewardInputs(BinderSection s) {
+  _stewardInputs(BinderSection s) async {
+    // A copy delete in progress goes first (the gate is two-way): a reading
+    // would hold the copy's aside open.
+    await _stewardCopyDeletesIdle();
     _stewardReads++;
-    return _stewardInputsRead(s).whenComplete(() => _stewardReads--);
+    try {
+      return await _stewardInputsRead(s);
+    } finally {
+      _stewardReads--;
+    }
+  }
+
+  Future<void> _stewardCopyDeletesIdle() async {
+    final end = DateTime.now().add(const Duration(seconds: 10));
+    while (_copyDeletes > 0 && DateTime.now().isBefore(end)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
   }
 
   /// Waits until no reading of a steward's files is under way. A reading lists

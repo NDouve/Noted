@@ -464,6 +464,36 @@ void main() {
       expect(File(copyPath).existsSync(), isFalse);
     });
 
+    test('a reading that starts while a copy is being deleted waits for the delete (the gate is two-way)', () async {
+      await connected();
+      final copyPath = '$binderPath${Platform.pathSeparator}noted-binder (conflict).json';
+      File(copyPath).writeAsStringSync(savedBinder().write());
+      await nb.reopenForTest(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      bool? copyThereAtListing;
+      Future<StewardView?>? late;
+      // After the delete has waited for the readings under way, before it unlinks.
+      NotebookSteward.copyDeleteStartedHookForTest = () async {
+        NotebookSteward.copyDeleteStartedHookForTest = null;
+        NotebookSteward.filesListedHookForTest = (_) async {
+          NotebookSteward.filesListedHookForTest = null;
+          copyThereAtListing = File(copyPath).existsSync();
+        };
+        late = nb.stewardView(binderPath, settle: false);
+        // Time for a reading that is not held back to list the folder.
+        await realIoPause(150);
+      };
+      addTearDown(() {
+        NotebookSteward.copyDeleteStartedHookForTest = null;
+        NotebookSteward.filesListedHookForTest = null;
+      });
+      nb.questioner = (_, _) async => true;
+      expect(await nb.deleteBinderCopy(binderPath, copyPath), isTrue);
+      expect(late, isNotNull);
+      await late;
+      expect(copyThereAtListing, isFalse, reason: 'the reading began after the copy was gone');
+    });
+
     test('a copy that can\'t be read blocks every code; one of another binder doesn\'t count', () async {
       final code = await connected();
       final copyPath =
