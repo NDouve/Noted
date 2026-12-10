@@ -158,6 +158,10 @@ class _TreeProxy implements PageTreeActions {
   @override
   Future<void> pageSettings(PageMeta page) => _go((a) => a.pageSettings(page));
   @override
+  Future<void> assignOrphansOnPage(PageMeta page) => _go((a) => a.assignOrphansOnPage(page));
+  @override
+  Future<void> assignOrphansInBinder(BinderSection binder) => _go((a) => a.assignOrphansInBinder(binder));
+  @override
   Future<void> binderNewPage(BinderSection binder) => _go((a) => a.binderNewPage(binder));
   @override
   Future<void> binderNewPageFromTemplate(BinderSection binder) =>

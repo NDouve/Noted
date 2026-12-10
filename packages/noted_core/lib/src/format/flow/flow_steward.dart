@@ -102,12 +102,14 @@ String? stewardLevelRefusal(StewardLevel needed, StewardLevel stored, StewardLev
   String code,
   StewardLevel confirmedHere, {
   String? typeId,
+  StewardRef? steward,
 }) {
   final s = BoxSettings.read(settings);
   if (s == null) return (stored: StewardLevel.read, confirmed: confirmedHere);
-  final implied = s.ownerCode == code && !s.stewardAccess.containsKey(code);
+  final ref = steward ?? StewardRef.forCode(code);
+  final implied = s.ownedBy(ref) && !s.storesLevelFor(ref);
   // [typeId] given: the type's cap applies ([stewardLevelFor]).
-  final stored = typeId == null ? s.stewardLevel(code) : stewardLevelFor(typeId, settings, code);
+  final stored = typeId == null ? s.levelFor(ref) : stewardLevelFor(typeId, settings, code, steward: steward);
   return (stored: stored, confirmed: implied ? StewardLevel.organize : confirmedHere);
 }
 
@@ -126,13 +128,14 @@ String? stewardFlowRefusal(
   String code,
   List<FlowWireOp> ops, {
   required StewardLevel confirmedHere,
+  StewardRef? steward,
 }) {
   final raw = data.top[flowSettingsKey];
   if (raw != null && !isKnownBoxSettings(raw)) {
     return 'This box was set up by a newer version of Noted, so it can only be read.';
   }
   if (ops.isEmpty) return 'There are no ops to apply.';
-  final levels = stewardLevelsFor(raw, code, confirmedHere);
+  final levels = stewardLevelsFor(raw, code, confirmedHere, steward: steward);
   String? pending;
   for (final o in ops) {
     final needed = stewardFlowLevelFor(o);
@@ -174,14 +177,14 @@ FlowOpsResult applyStewardFlowWrite(FlowData data, StewardWrite write) {
 /// [ops] applied. Ops may name ids supplied by earlier ops, so a roadmap's
 /// phases and steps go in one list. A [FlowOpError] when [view] is unknown,
 /// the ops are over 1 MiB, or an op is refused.
-FlowOpsResult stewardNewFlowData(List<Object?> ops, {required String code, String view = 'roadmap'}) {
+FlowOpsResult stewardNewFlowData(List<Object?> ops, {required String code, String view = 'roadmap', String? stewardId}) {
   if (!FlowView.values.any((v) => v.value == view)) return FlowOpError('unknown view "$view"');
   if (utf8.encode(jsonEncode(ops)).length > FlowLimits.bytes) return const FlowOpError('The ops are larger than 1 MiB.');
   final base = FlowData.empty().withTop({
     'view': view,
     flowSettingsKey: {
       'v': boxSettingsVersion,
-      'owner': {'kind': 'steward', 'code': code},
+      'owner': stewardOwnerOf(code, stewardId),
     },
   });
   final List<FlowWireOp> parsed;

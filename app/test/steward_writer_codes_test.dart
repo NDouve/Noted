@@ -154,7 +154,7 @@ void main() {
         expect(b.typeId, aiBoxTypeId, reason: page);
         expect(b.dataVersion, 1);
         expect((b.bounds.width, b.bounds.height), (360, 160));
-        expect((b.data!.decode()! as Map).cast<String, Object?>(), stewardNewAiData(id), reason: 'one empty paragraph, owner in the settings, no legacy owner');
+        expect((b.data!.decode()! as Map).cast<String, Object?>(), stewardNewAiData(id, stewardId: (await nb.stewardView(binderPath, settle: false))!.inBinder!.id), reason: 'one empty paragraph, the steward as owner with the creating code, no legacy owner');
         final s = await settingsOf(page, box);
         expect(s.ownerCode, id);
         expect(s.stewardLevel(id), StewardLevel.organize);

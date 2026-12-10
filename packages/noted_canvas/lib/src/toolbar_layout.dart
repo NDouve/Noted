@@ -276,6 +276,8 @@ const ToolbarLayout _insertTools = [
     'noted.steward.level.read',
     'noted.steward.level.write',
     'noted.steward.level.organize',
+    // On a box no steward owns now (its code was revoked): the steward takes it.
+    'noted.steward.assign',
   ],
 ];
 

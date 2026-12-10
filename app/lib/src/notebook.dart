@@ -29,6 +29,8 @@ import 'save_trouble.dart';
 import 'search_scope.dart';
 import 'storage_check.dart';
 
+part 'notebook_steward.dart';
+
 /// Where page files live in Prototype 1: one local folder (0007).
 ///
 /// Override with `--dart-define=NOTED_PAGES_DIR=<path>`. The default avoids
@@ -2546,6 +2548,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   late final Map<String, String> _known = _TrackedMap((k) {
     _fileStamps.remove(k);
     _baseText.remove(k);
+    _stewardFileChanged(k);
   });
   // The text a moved page's file held when it was moved, for a page whose stamp
   // didn't match (2b): `_known` is dropped so the file is read, and this is
@@ -3204,6 +3207,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await _load();
       await _strayCheck(); // O: a folder left behind by a move that stopped
       await _scanAside(); // kept attachments of pages that are listed again
+      _stewardAfterLoad(); // pending mirrors, `retired` cleared, the badge
     } finally {
       // A load that stopped before the list was read leaves it locked; one
       // that stopped after leaves it pending, until a load succeeds.
@@ -4106,6 +4110,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on _OpenSuperseded {
       return; // a newer open owns the screen
     }
+    // A page holding a steward box migrates its binder's steward (binder file
+    // only; curator stage 1).
+    _stewardAfterOpen(id);
     // Only once the page is open: a failed open leaves the notice for the next
     // look.
     if (_landedProblems.remove(id) != null) notifyListeners();
@@ -5396,6 +5403,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // counts as the open page (its fallback runs).
     openId ??= _supersedeOpenUnder(id);
     try {
+      // Rule 4 (curator stage 1): deleting the migrated steward box's page
+      // retires it first; refused when that can't be checked.
+      await _stewardBeforeRemoving(loc, ids);
       result = await _deleteGuarded(id, loc, st, ids, openId, asked);
     } finally {
       // On every exit path: the in-flight record goes, a page no entry holds loses its
@@ -8803,6 +8813,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
 
     collect(id);
+    // Rule 4 (curator stage 1): moving the migrated steward box out of its
+    // binder retires it first; refused when that can't be checked.
+    if (fromLoc != toLoc) await _stewardBeforeRemoving(fromLoc, ids);
     var reopen = ids.contains(currentId) ? currentId : null;
     // The pages are busy until each has settled (3.7).
     await _guardKept(
@@ -9326,6 +9339,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       await _binderSeam('opened', path);
       _binders[path] = section;
+      _stewardCopiesListed(section); // rule 2: a counting copy is merged
       _recordBinderId(path, section.binder);
       _rebuildTree();
       _syncWatchers();
@@ -11125,7 +11139,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Lists the files beside the binder file whose names start with
   // `noted-binder`, under the folder's lock held by the caller. Never deletes.
-  Future<void> _listCopiesLocked(BinderSection s, BinderStore store) => _inFlight('listCopiesLocked', () => _listCopiesLockedInner(s, store));
+  Future<void> _listCopiesLocked(BinderSection s, BinderStore store) {
+    // Rule 2: a counting copy is merged, only when the copies changed (a
+    // re-list after the steward's own change runs nothing again).
+    final before = _stewardCopiesSig(s.copies);
+    return _inFlight('listCopiesLocked', () => _listCopiesLockedInner(s, store)).whenComplete(() {
+      if (_stewardCopiesSig(s.copies) != before) _stewardCopiesListed(s);
+    });
+  }
 
   Future<void> _listCopiesLockedInner(BinderSection s, BinderStore store) async {
     final sw = await store.sweepLeftovers(restore: false);
@@ -11354,16 +11375,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!await _ask(onlyReadable ? UserQuestion.deleteOnlyBinderCopy : UserQuestion.deleteBinderCopy, row.name)) {
       return false;
     }
-    await _lockRunUngated(Directory(path), () async {
-      final r = await deleteFileIfMatches(copyPath, bytes: bytes);
-      if (!r.deleted && r.outcome != DeleteOutcome.absent) {
-        throw const NotebookException('That copy changed, so it was kept.');
-      }
-      final kept = _ownKeptTemps[key];
-      kept?.removeWhere((t) => t.path == copyPath);
-      if (kept != null && kept.isEmpty) _ownKeptTemps.remove(key);
-      await _listCopiesLocked(s, store);
-    });
+    // B7: a copy whose steward settings count merges them first.
+    await _stewardBeforeCopyDelete(path, copyPath, bytes);
+    _copyDeletes++;
+    try {
+      await _stewardReadingsIdle();
+      await NotebookSteward.copyDeleteStartedHookForTest?.call();
+      await _lockRunUngated(Directory(path), () async {
+        final r = await deleteFileIfMatches(copyPath, bytes: bytes);
+        if (!r.deleted && r.outcome != DeleteOutcome.absent) {
+          throw const NotebookException('That copy changed, so it was kept.');
+        }
+        final kept = _ownKeptTemps[key];
+        kept?.removeWhere((t) => t.path == copyPath);
+        if (kept != null && kept.isEmpty) _ownKeptTemps.remove(key);
+        await _listCopiesLocked(s, store);
+      });
+    } finally {
+      _copyDeletes--;
+    }
     return true;
   }
 
@@ -11947,12 +11977,34 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The steward (0239) ---------------------------------------------------------
 
+  // The steward in Binder settings (curator stage 1, notebook_steward.dart):
+  // the last reading per binder folder, the badge, why migration was skipped,
+  // the binders being settled, and what is pending from a click.
+  final Map<String, StewardView> _stewardViews = {};
+  final Map<String, ({int count, bool warn})> _stewardBadges = {};
+  // Pending re-readings of a binder's steward (a saved inbox change, a
+  // deferral running out), by binder path or `defer:` and the path.
+  final Map<String, Timer> _stewardRefreshTimers = {};
+  final Map<String, String> _stewardSkipped = {};
+  final Set<String> _stewardSettling = {};
+  final Map<String, Set<String>> _stewardRevoking = {};
+  final Map<String, String> _stewardNotRevoked = {};
+  final Set<String> _stewardClosingOff = {};
+
+  /// The last reading of binder [binderPath]'s steward, if any.
+  StewardView? stewardViewOf(String binderPath) => _stewardViews[binderPath];
+
   @override
   Future<StewardHit?> aiFindStewardCode(String codeId) async {
+    // A binder whose steward is in its file: only there (curator stage 1).
+    final inFile = await _stewardFindInFile(codeId);
+    if (inFile != null) return inFile;
     for (final e in _loc.entries.toList()) {
       final section = _binders[e.value];
       final binder = section?.binder;
       if (binder == null || _isLocked(e.value)) continue;
+      // Its steward boxes are foreign once the settings are in the file.
+      if ((section!.saved ?? binder).hasStewardMember) continue;
       final c = _current;
       final NotedPage page;
       if (c != null && c.page.id == e.key) {
@@ -11970,16 +12022,38 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (disallowedBoxTypesFor(page.id).contains(n.typeId)) continue;
         final r = modules.codecs.resolve(n);
         if (r is! LiveBox || r.data is! StewardBoxData) continue;
-        final data = r.data! as StewardBoxData;
+        var data = r.data! as StewardBoxData;
         final code = data.code(codeId);
         if (code == null || !code.boundTo(box: n.id, binder: binder.id)) continue;
+        // Rule 2: the binder-file copies' restrictions for this box; a copy
+        // that can't be read blocks.
+        // The saved files decide, not the section in memory: settings saved in
+        // the binder file make this box foreign (rule 5), so it grants nothing.
+        String? blocked;
+        final inputs = await _stewardInputs(section);
+        if (inputs == null) {
+          blocked = binderUnreadableNowMessage;
+        } else {
+          switch (effectiveSteward(binder: inputs.binder, copies: inputs.copies, files: inputs.files)) {
+            case StewardInBox(:final apply):
+              data = apply(n.id, data);
+            case StewardBlocked(:final reason):
+              blocked = reason;
+            case StewardInBinder():
+              return null;
+            case StewardSwitchedOff():
+              break; // the type is off at the binder: its validity refuses
+          }
+        }
         return StewardHit(
           binderId: binder.id,
-          binderTitle: section!.title,
+          binderTitle: section.title,
+          stewardId: n.id,
           pageId: page.id,
           box: n,
           data: data,
           code: code,
+          blocked: blocked,
         );
       }
     }
@@ -12075,14 +12149,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   @override
   Future<AiLinkCode?> aiStewardValidity(StewardHit hit) async {
-    if (hit.box.isConflicted) return AiLinkCode.conflict;
+    if (hit.inFile) return _stewardInFileValidity(hit);
+    final box = hit.box!, pageId = hit.pageId!;
+    if (box.isConflicted) return AiLinkCode.conflict;
     if ((await _binderBoxesOf(hit.binderId, stewardBoxTypeId)).length > 1 ||
         (await _binderBoxesOf(hit.binderId, stewardInboxTypeId)).length > 1) {
       return AiLinkCode.notWritable;
     }
-    final off = disallowedBoxTypesFor(hit.pageId);
+    final off = disallowedBoxTypesFor(pageId);
     if (off.contains(stewardBoxTypeId) || off.contains(stewardInboxTypeId)) return AiLinkCode.notWritable;
-    final loc = _loc[hit.pageId];
+    final loc = _loc[pageId];
     if (loc == null || _isLocked(loc)) return AiLinkCode.locked;
     return null;
   }
@@ -12107,14 +12183,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String? str(String k) => args[k] is String ? args[k]! as String : null;
     final binder = hit.binderId;
     final notReachable = AiLinkResponse.error(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
-    if ((await _binderBoxesOf(binder, stewardBoxTypeId)).length > 1 ||
-        (await _binderBoxesOf(binder, stewardInboxTypeId)).length > 1) {
-      return AiLinkResponse.error(AiLinkCode.notWritable, 'This binder has two steward (or inbox) boxes. Delete one in Noted.');
+    final hitPage = hit.pageId;
+    if (hit.inFile) {
+      // The steward in the binder file: its own validity (curator stage 1).
+      final why = await _stewardInFileValidity(hit);
+      if (why == AiLinkCode.notWritable) {
+        return AiLinkResponse.error(AiLinkCode.notWritable, 'This binder has two steward (or inbox) boxes, or the steward is switched off.');
+      }
+      if (why != null) return AiLinkResponse.error(why);
+    } else {
+      if ((await _binderBoxesOf(binder, stewardBoxTypeId)).length > 1 ||
+          (await _binderBoxesOf(binder, stewardInboxTypeId)).length > 1) {
+        return AiLinkResponse.error(AiLinkCode.notWritable, 'This binder has two steward (or inbox) boxes. Delete one in Noted.');
+      }
+      final off = disallowedBoxTypesFor(hitPage!);
+      if (off.contains(stewardBoxTypeId) || off.contains(stewardInboxTypeId)) {
+        return AiLinkResponse.error(AiLinkCode.notWritable, 'The steward is switched off on its page or binder.');
+      }
     }
-    final off = disallowedBoxTypesFor(hit.pageId);
-    if (off.contains(stewardBoxTypeId) || off.contains(stewardInboxTypeId)) {
-      return AiLinkResponse.error(AiLinkCode.notWritable, 'The steward is switched off on its page or binder.');
-    }
+    final hitSection = hit.binderPath == null ? null : _binders[hit.binderPath];
+    Binder? topBinder() => hitPage != null ? _aiBinderOf(hitPage) : (hitSection == null ? null : _aiBinderFor(hitSection));
     final inboxes = await _binderBoxesOf(binder, stewardInboxTypeId);
     final inbox = inboxes.isEmpty ? null : inboxes.single;
     final pageArg = str('page_id');
@@ -12147,41 +12235,60 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     // A top-level page inherits the binder's access: never in a Guarded binder
     // (B6).
-    bool topLevelReached() => stewardReaches(effectiveAiAccess(const [], binder: _aiBinderOf(hit.pageId)).value);
+    bool topLevelReached() => stewardReaches(effectiveAiAccess(const [], binder: topBinder()).value);
     if (op == 'create_page' && parentArg == null && !topLevelReached()) return notReachable;
     // An append to a box whose auto-commit for this code was set on another
     // computer: asked here first, outside the job (B8).
     // A write to a box whose steward level was loosened on another computer:
     // asked here first, outside the job (B8).
     if ((op == 'edit_box' || op == 'edit_flow_box' || op == 'move_box') && confirmAutoCommit != null) {
-      final b = await _unconfirmedLevel(pageArg!, str('box_id') ?? '', hit.code.id);
+      final b = await _unconfirmedLevel(pageArg!, str('box_id') ?? '', hit);
       if (b != null) {
         if (!await confirmAutoCommit(b.name, b.level)) return AiLinkResponse.error(AiLinkCode.notApproved);
         try {
-          aiAccess?.store.confirmStewardLevel(hit.code.id, page: pageArg, box: str('box_id')!, level: b.level);
+          aiAccess?.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: pageArg, box: str('box_id')!, level: b.level);
         } on Object {
           return AiLinkResponse.error(AiLinkCode.busy);
         }
       }
     }
-    final writes = {...declared, hit.pageId};
+    final writes = {...declared, ?hitPage};
     // The authority right before a change: the code and its approval, the
     // steward box as the open page holds it now, its expiry, reach and no delete
     // hold on any page of the job.
     // The steward page's file as the job found it (B2): a closed steward page
     // that changed since (a synced revocation, a conflict, closed writes) refuses.
-    final stewardLoc = _loc[hit.pageId];
-    final stewardPath = stewardLoc == null ? null : _storeOf(stewardLoc).pathFor(hit.pageId);
+    // A steward in the binder file watches the migrated box's page the same way
+    // (rule 3: a revocation an older build writes there counts).
+    final watchPage = hit.inFile ? hit.migratedPage : hitPage;
+    final watchBox = hit.inFile ? hit.migratedBox : hit.box?.id;
+    final stewardLoc = watchPage == null ? null : _loc[watchPage];
+    final stewardPath = stewardLoc == null ? null : _storeOf(stewardLoc).pathFor(watchPage!);
     FileStamp? stewardStamp;
+    final binderFilePath = hit.inFile && hit.binderPath != null ? '${hit.binderPath}${Platform.pathSeparator}$binderFileName' : null;
+    FileStamp? binderStamp;
     AiLinkCode? authorize() {
       final r = recheck();
       if (r != null) return r;
       if (hit.code.toAiCode().isExpired(DateTime.now())) return AiLinkCode.expired;
       final c = _current;
-      if (c != null && c.page.id == hit.pageId) {
-        final live = _stewardLive(c.page, hit.box.id, stewardBoxTypeId);
+      if (hit.inFile) {
+        final held = _stewardStillHolds(hit);
+        // The binder file as the job found it: one replaced since (a synced
+        // revocation) refuses (Codex R-4).
+        if (binderFilePath != null && fileStamp(binderFilePath) != binderStamp) return AiLinkCode.busy;
+        if (held != null) return held;
+      }
+      if (hit.inFile && watchPage == null) {
+        // No migrated box to watch (retired, or never one).
+      } else if (c != null && c.page.id == watchPage) {
+        final live = _stewardLive(c.page, watchBox!, stewardBoxTypeId);
         final d = live?.data;
-        if (d is! StewardBoxData || d.code(hit.code.id) == null || d.revoked.contains(hit.code.id)) return AiLinkCode.badCode;
+        if (hit.inFile) {
+          if (d is StewardBoxData && d.revoked.contains(hit.code.id)) return AiLinkCode.badCode;
+        } else if (d is! StewardBoxData || d.code(hit.code.id) == null || d.revoked.contains(hit.code.id)) {
+          return AiLinkCode.badCode;
+        }
       } else if (stewardPath == null) {
         return AiLinkCode.busy;
       } else {
@@ -12190,7 +12297,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // replace has moved the file aside, and the publish is over the bytes
         // read (checked when they were moved aside), so a missing file there
         // is this write's own.
-        final ownPublish = now == null && _stewardPublishing == hit.pageId;
+        final ownPublish = now == null && _stewardPublishing == watchPage;
         if (now != stewardStamp && !ownPublish) return AiLinkCode.busy;
       }
       if (op == 'create_page' && parentArg == null && !topLevelReached()) return AiLinkCode.noBox;
@@ -12222,12 +12329,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               if (_isBusy(id) || _deleteHolds(id)) return AiLinkResponse.error(AiLinkCode.noBox, _stewardBusyText);
             }
             if (stewardPath != null) stewardStamp = fileStamp(stewardPath);
+            if (binderFilePath != null) binderStamp = fileStamp(binderFilePath);
             final again = await aiFindStewardCode(hit.code.id);
-            if (again == null || again.data.revoked.contains(hit.code.id) || again.box.isConflicted) {
+            if (again == null || again.blocked != null || again.data.revoked.contains(hit.code.id) || (again.box?.isConflicted ?? false)) {
               return AiLinkResponse.error(AiLinkCode.badCode);
             }
             // The saved steward box may have changed while it was read.
-            if (stewardPath != null && _current?.page.id != hit.pageId && fileStamp(stewardPath) != stewardStamp) {
+            if (stewardPath != null && _current?.page.id != watchPage && fileStamp(stewardPath) != stewardStamp) {
               return AiLinkResponse.error(AiLinkCode.busy);
             }
             try {
@@ -12266,11 +12374,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  // The steward level of box [boxId] on page [pageId] for [code] confirmed on
-  // this machine (read when none, or when the store can't be read).
-  StewardLevel _confirmedLevel(String code, String pageId, String boxId) {
+  // The steward the caller of [hit] belongs to (task 4b): its id and every code
+  // it holds, live or tombstoned. Ownership and levels are evaluated for it,
+  // never for the code.
+  StewardRef _stewardRef(StewardHit hit) => stewardRefOf(hit.data, stewardId: hit.boundId, binderId: hit.binderId);
+
+  // The steward level of box [boxId] on page [pageId] for the steward of [hit]
+  // confirmed on this machine: its entry, else the lowest of its codes' rows
+  // (read when none, or when the store can't be read).
+  StewardLevel _confirmedLevel(StewardHit hit, String pageId, String boxId) {
     try {
-      return aiAccess?.store.read().stewardApproval(code)?.confirmedLevel(pageId, boxId) ?? StewardLevel.read;
+      return aiAccess?.store.confirmedStewardLevel(_stewardRef(hit), binderId: hit.binderId, page: pageId, box: boxId) ?? StewardLevel.read;
     } on Object {
       return StewardLevel.read;
     }
@@ -12280,7 +12394,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [code], when that level is above what this machine confirmed (a loosening
   // from another computer; a level stored in the box, not the owner's implied
   // Organize); else null.
-  Future<({String name, StewardLevel level})?> _unconfirmedLevel(String pageId, String boxId, String code) async {
+  Future<({String name, StewardLevel level})?> _unconfirmedLevel(String pageId, String boxId, StewardHit hit) async {
     final loc = _loc[pageId];
     if (loc == null) return null;
     final c = _current;
@@ -12301,15 +12415,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final raw = live.codec.boxSettings(live.data);
     final s = BoxSettings.read(raw);
     if (s == null) return null;
-    final level = stewardLevelFor(node.typeId, raw, code);
+    final ref = _stewardRef(hit);
+    final level = stewardLevelFor(node.typeId, raw, hit.code.id, steward: ref);
     // The owner's implied Organize (no stored level) is confirmed; a stored level is confirmed only if it was confirmed here.
-    if (stewardLevelsFor(raw, code, _confirmedLevel(code, pageId, boxId), typeId: node.typeId).confirmed.covers(level)) return null;
+    if (stewardLevelsFor(raw, hit.code.id, _confirmedLevel(hit, pageId, boxId), typeId: node.typeId, steward: ref).confirmed.covers(level)) return null;
     final first = live.box.snapshotText.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).firstOrNull ?? '';
     return (name: first.length > 60 ? '${first.substring(0, 60)}…' : first, level: level);
   }
 
   @override
-  Future<List<({String page, String box, String name, StewardLevel level})>> aiUnconfirmedAutoCommits(String code) async {
+  Future<List<({String page, String box, String name, StewardLevel level})>> aiUnconfirmedAutoCommits(StewardHit hit) async {
     final out = <({String page, String box, String name, StewardLevel level})>[];
     for (final id in _loc.keys.toList()) {
       final loc = _loc[id];
@@ -12327,7 +12442,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       for (final n in page.nodes) {
         if (n is! BoxRecord) continue;
-        final b = await _unconfirmedLevel(id, n.id, code);
+        final b = await _unconfirmedLevel(id, n.id, hit);
         if (b != null) out.add((page: id, box: n.id, name: b.name, level: b.level));
       }
     }
@@ -12367,6 +12482,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (l == null) return;
     l.remove(m);
     if (l.isEmpty) _issuing.remove(k);
+  }
+
+  /// Test seam: marks box [box] on [page] as having a Writer code issued for
+  /// it, as a steward job does; the returned mark goes back to
+  /// [releaseIssuingForTest].
+  @visibleForTesting
+  Object? holdIssuingForTest(String page, String box) => _takeIssuing(page, box);
+
+  @visibleForTesting
+  void releaseIssuingForTest(Object? mark) {
+    if (mark is _IssueMark) _releaseIssuing(mark);
   }
 
   // Whether box [box] on [page] is marked. A kept mark whose page no session
@@ -12464,7 +12590,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (flowCodec == null || disallowedBoxTypesFor(pageId).contains(flowTypeId)) return AiLinkResponse.error(AiLinkCode.notWritable);
     Object? refused;
     if (op == 'create_flow_box') {
-      final made = stewardNewFlowData(ops, code: code, view: str('view') ?? FlowView.roadmap.value);
+      final made = stewardNewFlowData(ops, code: code, view: str('view') ?? FlowView.roadmap.value, stewardId: hit.boundId);
       if (made is FlowOpError) return AiLinkResponse.error(AiLinkCode.badRequest, made.message);
       final data = (made as FlowOpsApplied).data;
       final id = newId();
@@ -12533,7 +12659,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final bad = stewardFlowOpsError(data, ops);
       if (bad != null) return AiLinkResponse.error(AiLinkCode.badRequest, bad);
       // The box's level as it is now, and the level confirmed here now.
-      final why = stewardRefusalFor(flowTypeId, json, code, write, confirmedHere: _confirmedLevel(code, pageId, boxId));
+      final why = stewardRefusalFor(flowTypeId, json, code, write, confirmedHere: _confirmedLevel(hit, pageId, boxId), steward: _stewardRef(hit));
       if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
       if (why != null) return AiLinkResponse.error(AiLinkCode.notPermitted, why);
       final next = live.codec.stewardWrite(live.data, write);
@@ -12594,7 +12720,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (b.bounds.bottom > bottom) bottom = b.bounds.bottom;
         if (b.bounds.x < left) left = b.bounds.x;
       }
-      final data = aiCodec.decode(stewardNewAiData(hit.code.id), stewardNewAiDataVersion);
+      final data = aiCodec.decode(stewardNewAiData(hit.code.id, stewardId: hit.boundId), stewardNewAiDataVersion);
       return BoxRecord.create(
         id: id,
         typeId: aiCodec.typeId,
@@ -12675,7 +12801,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // each write when closed writes are asked for. A missing box and one on a
   // page not reached answer alike. The same checks run at the question and at
   // the commit.
-  Object _writerCodeBox(NotedPage p, AiWriterCodeAsk ask, String code, {bool allowUnconfirmed = false}) {
+  Object _writerCodeBox(NotedPage p, AiWriterCodeAsk ask, StewardHit hit, {bool allowUnconfirmed = false}) {
     final b = p.node(ask.box);
     if (b is! BoxRecord || b.typeId != aiBoxTypeId) return AiLinkError(AiLinkCode.noBox, 'No such box, or this steward does not reach it.');
     // Before the box is decoded: a type the page or binder disallows is never read (0111, 0166).
@@ -12692,7 +12818,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Organize: the owner's implied one, or a stored level confirmed here.
     // At the question an unconfirmed (loosened elsewhere) Organize passes: the
     // user is asked to confirm it first (B8). At the commit it must be confirmed.
-    final why = stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(code, p.id, b.id), typeId: b.typeId);
+    final why = stewardMoveRefusal(settings, hit.code.id, confirmedHere: _confirmedLevel(hit, p.id, b.id), typeId: b.typeId, steward: _stewardRef(hit));
     if (why != null && !(allowUnconfirmed && why == stewardAutoCommitUnconfirmed)) {
       return AiLinkError(AiLinkCode.notPermitted, stewardCodesNotOrganizeText);
     }
@@ -12727,7 +12853,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       }
       if (page == null) return refuse(i, AiLinkError(AiLinkCode.noBox, 'No such box, or this steward does not reach it.'));
-      final r = _writerCodeBox(page, ask, hit.code.id, allowUnconfirmed: true);
+      final r = _writerCodeBox(page, ask, hit, allowUnconfirmed: true);
       if (r is AiLinkError) return refuse(i, r);
       final live = r as ({BoxRecord box, BoxCodec<Object?> codec, Object? data, Object? settings});
       final access = BoxSettings.read(live.settings)?.access;
@@ -12743,13 +12869,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // A stored Organize loosened on another computer and not confirmed here
       // (B8): the authority asks before the issue question.
       final box = live.box;
-      if (stewardMoveRefusal(live.settings, hit.code.id, confirmedHere: _confirmedLevel(hit.code.id, ask.page, ask.box), typeId: box.typeId) ==
+      if (stewardMoveRefusal(live.settings, hit.code.id, confirmedHere: _confirmedLevel(hit, ask.page, ask.box), typeId: box.typeId, steward: _stewardRef(hit)) ==
           stewardAutoCommitUnconfirmed) {
         plan.needsConfirm = true;
         plan.confirmHere = () {
           final f = confirmLevelFailsForTest;
           if (f != null) throw f;
-          aiAccess?.store.confirmStewardLevel(hit.code.id, page: ask.page, box: ask.box, level: StewardLevel.organize);
+          aiAccess?.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: ask.page, box: ask.box, level: StewardLevel.organize);
         };
       }
       plans.add(plan);
@@ -12851,7 +12977,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         why = AiLinkError(AiLinkCode.noBox, 'No such page, or this steward does not reach it.');
         return null;
       }
-      final r = _writerCodeBox(p, ask, hit.code.id);
+      final r = _writerCodeBox(p, ask, hit);
       if (r is AiLinkError) {
         why = r;
         return null;
@@ -13175,7 +13301,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               if (b.bounds.bottom > bottom) bottom = b.bounds.bottom;
               if (b.bounds.x < left) left = b.bounds.x;
             }
-            final data = noteCodec.decode(stewardNewNoteData(str('content') ?? '', code: code), 1);
+            final data = noteCodec.decode(stewardNewNoteData(str('content') ?? '', code: code, stewardId: hit.boundId), 1);
             return BoxRecord.create(
               id: id,
               typeId: noteCodec.typeId,
@@ -13224,7 +13350,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             final b = p.node(boxId)! as BoxRecord;
             final live = _stewardLive(p, boxId, b.typeId);
             final settings = live == null || !live.codec.hasBoxSettings ? null : live.codec.boxSettings(live.data);
-            final why = stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(code, pageId, boxId), typeId: b.typeId);
+            final why = stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(hit, pageId, boxId), typeId: b.typeId, steward: _stewardRef(hit));
             if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
             return why == null ? null : AiLinkResponse.error(AiLinkCode.notPermitted, why);
           }
@@ -13265,10 +13391,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (live == null) return AiLinkCode.notWritable;
           final json = live.codec.encode(live.data);
           if (json is! Map<String, Object?>) return AiLinkCode.notWritable;
-          final why = stewardEditRefusal(json, code, mode, confirmedHere: _confirmedLevel(code, pageId, boxId));
+          final why = stewardEditRefusal(json, code, mode, confirmedHere: _confirmedLevel(hit, pageId, boxId), steward: _stewardRef(hit));
           if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
           if (why != null) return AiLinkResponse.error(AiLinkCode.notPermitted, why);
-          final next = live.codec.stewardWrite(live.data, StewardWrite(content: str('content') ?? '', mode: mode, code: code));
+          final next = live.codec.stewardWrite(live.data, StewardWrite(content: str('content') ?? '', mode: mode, code: stewardWriteCode(live.codec.hasBoxSettings ? live.codec.boxSettings(live.data) : null, _stewardRef(hit), code)));
           return next == null ? AiLinkCode.notWritable : (live, next);
         }
 
@@ -13367,7 +13493,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return r ?? AiLinkStewardDone({'page': pageId});
       case 'create_page':
         final parent = str('parent_id');
-        final loc = parent == null ? _loc[hit.pageId]! : _loc[parent]!;
+        final loc = parent != null ? _loc[parent]! : (hit.pageId != null ? _loc[hit.pageId]! : hit.binderPath!);
         final meta = PageMeta.create(id: newId(), parentId: parent, title: str('title') ?? '', order: _treeOf(loc).nextOrder(parent));
         final page = NotedPage.create(meta);
         if (authorize() case final denied?) return AiLinkResponse.error(denied);
@@ -13520,6 +13646,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// binder, B5), outside undo. Returns the code, shown once, only after the
   /// page was saved.
   Future<String> connectSteward(String boxId, String label, {DateTime? expires}) async {
+    // Since curator stage 1 Connect writes the binder file's steward settings,
+    // migrating this box first.
+    final at = currentId == null ? null : _loc[currentId!];
+    if (at != null && _binders[at] != null) {
+      _openStewardBox(boxId, stewardBoxTypeId);
+      return connectBinderSteward(at, label, expires: expires);
+    }
     final o = _openStewardBox(boxId, stewardBoxTypeId);
     final token = newAiToken();
     final name = label.trim().isEmpty ? 'Steward' : label.trim();
@@ -13539,6 +13672,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Revokes the Organize code [codeId] of the steward box [boxId]: a
   /// tombstone in the box, outside undo.
   Future<void> revokeSteward(String boxId, String codeId) async {
+    // A binder whose steward is in its file: Revoke there (curator stage 1).
+    final at = currentId == null ? null : _loc[currentId!];
+    if (at != null && (_binders[at]?.saved?.hasStewardMember ?? false)) return revokeBinderSteward(at, codeId);
     final o = _openStewardBox(boxId, stewardBoxTypeId);
     await _commitStewardSettings(o.c, boxId, boxSettingsRevoke(o.c.boxSettingsOf(boxId), [codeId]));
     // The tombstone is saved: this machine's approval goes too (N5).
@@ -13553,6 +13689,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// outside undo. This machine's approved codes count as approved under the
   /// new value (only a change from another computer asks again, B8).
   Future<void> setStewardClosedWrites(String boxId, bool value) async {
+    // A binder whose steward is in its file: the switch is there (curator stage 1).
+    final at = currentId == null ? null : _loc[currentId!];
+    if (at != null && (_binders[at]?.saved?.hasStewardMember ?? false)) return setBinderStewardClosedWrites(at, value);
     final o = _openStewardBox(boxId, stewardBoxTypeId);
     await _commitStewardSettings(o.c, boxId, boxSettingsSetAccess(o.c.boxSettingsOf(boxId), 'closedWrites', value));
     final store = aiAccess?.store;
@@ -13575,6 +13714,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// time (B8).
   Future<void> setStewardLevel(String boxId, String code, StewardLevel level) async {
     if (_boxIssuing(boxId)) throw const NotebookException(aiBoxIssuingText);
+    final who = _stewardRefForCode(code);
     final c = _current;
     final box = c?.page.node(boxId);
     final codec = box is BoxRecord ? modules.codecs.codecFor(box.typeId) : null;
@@ -13588,16 +13728,40 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     if (isAi) {
       // Part C: only the code that owns an AI box, and only Read or Organize.
-      if (BoxSettings.read(current)?.ownerCode != code) throw const NotebookException('Only the steward that made this box can be given a level in it.');
+      if (!(BoxSettings.read(current)?.ownedBy(who.ref) ?? false)) throw const NotebookException('Only the steward that made this box can be given a level in it.');
       if (level == StewardLevel.write) throw const NotebookException("An AI box can't be given Write: a steward never writes it.");
       // A level the user sets is stored and confirmed here (0244): an owner's
       // Organize too, so another machine that confirmed Read asks first (B8).
-      await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevel(current, code, level));
-      aiAccess?.store.confirmStewardLevel(code, page: c.page.id, box: boxId, level: level);
+      await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevelFor(current, who.ref, level));
+      aiAccess?.store.confirmStewardLevelFor(binder: who.binderId, steward: who.ref.id, page: c.page.id, box: boxId, level: level);
       return;
     }
-    await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevel(current, code, level));
-    aiAccess?.store.confirmStewardLevel(code, page: c.page.id, box: boxId, level: level);
+    await _commitStewardSettings(c, boxId, boxSettingsWithStewardLevelFor(current, who.ref, level));
+    aiAccess?.store.confirmStewardLevelFor(binder: who.binderId, steward: who.ref.id, page: c.page.id, box: boxId, level: level);
+  }
+
+  // The steward the Organize code [code] belongs to in the open page's binder,
+  // from the binder file's steward settings or a steward box on the page
+  // (task 4b); the code alone when neither holds it.
+  ({StewardRef ref, String binderId}) _stewardRefForCode(String code) {
+    final c = _current;
+    final loc = c == null ? null : _loc[c.page.id];
+    final section = loc == null ? null : _binders[loc];
+    final binder = section?.saved ?? section?.binder;
+    if (c == null || binder == null) return (ref: StewardRef.forCode(code), binderId: '');
+    final st = binder.steward;
+    if (st != null) {
+      final ref = st.ref(binder.id);
+      if (ref.held.contains(code)) return (ref: ref, binderId: binder.id);
+    }
+    for (final n in c.page.nodes) {
+      if (n is! BoxRecord || n.typeId != stewardBoxTypeId) continue;
+      final d = _stewardLive(c.page, n.id, stewardBoxTypeId)?.data;
+      if (d is! StewardBoxData) continue;
+      final ref = stewardRefOf(d, stewardId: n.id, binderId: binder.id);
+      if (ref.held.contains(code)) return (ref: ref, binderId: binder.id);
+    }
+    return (ref: StewardRef.forCode(code), binderId: binder.id);
   }
 
   /// The steward level of the Organize code [code] in box [boxId] on the open
@@ -13606,7 +13770,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final c = _current;
     final box = c?.page.node(boxId);
     if (box is! BoxRecord) return StewardLevel.read;
-    return stewardLevelFor(box.typeId, c?.boxSettingsOf(boxId), code);
+    return stewardLevelFor(box.typeId, c?.boxSettingsOf(boxId), code, steward: _stewardRefForCode(code).ref);
   }
 
   /// The levels the box menu offers for box [boxId] and Organize code [code]:
@@ -13616,7 +13780,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final box = _current?.page.node(boxId);
     if (box is! BoxRecord) return const {};
     if (box.typeId != aiBoxTypeId) return isStewardWritable(box.typeId, box.dataVersion) ? StewardLevel.values.toSet() : const {};
-    final mine = box.dataVersion == stewardNewAiDataVersion && BoxSettings.read(_current?.boxSettingsOf(boxId))?.ownerCode == code;
+    final mine = box.dataVersion == stewardNewAiDataVersion && (BoxSettings.read(_current?.boxSettingsOf(boxId))?.ownedBy(_stewardRefForCode(code).ref) ?? false);
     return mine ? const {StewardLevel.read, StewardLevel.organize} : const {};
   }
 
@@ -13667,7 +13831,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object {
       return const {};
     }
-    final labels = <String, String>{};
+    final labels = <String, String>{
+      for (final code in (_binders[loc]?.saved ?? binder).steward?.data.codes ?? const <StewardCode>[]) code.id: code.label,
+    };
     for (final n in c.page.nodes) {
       if (n is! BoxRecord || n.typeId != stewardBoxTypeId) continue;
       final d = _stewardLive(c.page, n.id, stewardBoxTypeId)?.data;
@@ -13677,9 +13843,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       }
     }
+    // One code per steward: the menu's level belongs to the steward (task 4b).
+    final seen = <String>{};
     return {
-      for (final a in approvals)
-        if (a.isApproved && a.binder == binder.id) a.code: labels[a.code] ?? a.code,
+      for (final a in approvals.toList()..sort((x, y) => x.code.compareTo(y.code)))
+        if (a.isApproved && a.binder == binder.id && seen.add(_stewardRefForCode(a.code).ref.id)) a.code: labels[a.code] ?? a.code,
     };
   }
 
@@ -14371,6 +14539,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [inFlightForTest].
   final Map<String, int> _flights = {};
 
+  // Readings of a steward's files running now (not counted in
+  // [inFlightForTest]); a delete of a binder copy waits for them.
+  int _stewardReads = 0;
+
+  // Deletes of a binder copy running now; steward readings wait for them.
+  int _copyDeletes = 0;
+
   Future<T> _inFlight<T>(String what, Future<T> Function() job) {
     _flights[what] = (_flights[what] ?? 0) + 1;
     return job().whenComplete(() {
@@ -14580,6 +14755,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // moved on since is refused and kept in recovery, not overwritten.
         final known = !isOpen && queuedOver != null ? queuedOver.text : _known[key];
         snapshotBase = (text: known ?? _baseTextIfOpen(session));
+        // Rule 4 (curator stage 1): a save that drops the migrated steward box
+        // retires it first; when that can't be checked the edit is kept.
+        try {
+          await _stewardBeforeSave(loc, toSave, known);
+        } on NotebookException catch (e) {
+          return await _saveFailed(loc, st, toSave, savedSeq, session, reason: e.message, baseText: snapshotBase);
+        }
         try {
           // Over exactly the file last seen, checked at the moment of replacing
           // (0128): a version that landed since is not overwritten.
@@ -19117,6 +19299,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         .._holdReason = old._holdReason;
     }
     _binders[path] = fresh;
+    _stewardCopiesListed(fresh); // rule 2: a counting copy is merged
     final changed = _recordBinderId(path, fresh.binder);
     _syncReadOnly();
     _rebuildTree();
@@ -22319,6 +22502,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return;
     }
     _binders[path] = fresh;
+    _stewardCopiesListed(fresh); // rule 2: a counting copy is merged
     final changed = _recordBinderId(path, fresh.binder);
     _syncReadOnly();
     _rebuildTree();
@@ -23963,6 +24147,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @override
   void dispose() {
     _disposed = true;
+    for (final t in _stewardRefreshTimers.values) {
+      t.cancel();
+    }
+    _stewardRefreshTimers.clear();
     aiAccess?.removeListener(_aiCodesChanged);
     _ownCopyRefused.clear();
     _pending.clear();
