@@ -11,6 +11,10 @@ import 'package:noted_core/noted_core.dart';
 
 class _Actions implements StewardActions {
   bool closedWrites = false;
+  String? moved;
+
+  @override
+  String? movedToBinderSettings(String boxId) => moved;
 
   @override
   bool get canInsert => false;
@@ -36,6 +40,10 @@ class _Actions implements StewardActions {
   int rolloverLimitKbOf(String boxId) => 256;
   @override
   Future<void> setRolloverMode(String boxId, String mode, {int? limitKb}) async {}
+  @override
+  bool isStewardOrphan(String boxId) => false;
+  @override
+  Future<void> assignToSteward(String boxId) async {}
   @override
   Future<void> setEntryStatus(String inboxId, String entryId, String status) async {}
   @override
@@ -106,7 +114,7 @@ class _InboxBox implements BoxContext<StewardInboxData> {
 void main() {
   // The default inserted size (360 x 200) with three live codes: the action
   // row is below the box edge unless the box scrolls.
-  Future<_Actions> show(WidgetTester t) async {
+  Future<_Actions> show(WidgetTester t, {String? moved}) async {
     var data = const StewardBoxCodec().create();
     for (var i = 1; i <= 3; i++) {
       data = data.withCode(
@@ -120,7 +128,7 @@ void main() {
         ),
       );
     }
-    final actions = _Actions();
+    final actions = _Actions()..moved = moved;
     await t.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -138,9 +146,9 @@ void main() {
     return actions;
   }
 
-  testWidgets('with three codes Connect a steward and the toggle are reachable by the wheel', (t) async {
+  testWidgets('with three codes the toggle is reachable by the wheel; there is no Connect in the box', (t) async {
     final actions = await show(t);
-    final connect = find.byKey(const ValueKey('steward-connect'));
+    expect(find.byKey(const ValueKey('steward-connect')), findsNothing);
     final toggle = find.byKey(const ValueKey('steward-closed-switch'));
     // Scroll the box with the wheel.
     await t.sendEventToBinding(PointerScrollEvent(position: const Offset(100, 100), scrollDelta: const Offset(0, 400)));
@@ -148,30 +156,29 @@ void main() {
     await t.tap(toggle);
     await t.pump();
     expect(actions.closedWrites, isTrue);
-    await t.tap(connect);
-    await t.pumpAndSettle();
-    expect(find.text('Label'), findsOneWidget);
   });
 
-  testWidgets('the inbox heading sits at the steward heading padding, whatever the window inset', (t) async {
+  testWidgets('a box whose settings moved to Binder settings shows only that', (t) async {
+    await show(t, moved: 'Moved to Binder settings');
+    expect(find.text('Moved to Binder settings'), findsOneWidget);
+    expect(find.byKey(const ValueKey('steward-closed-switch')), findsNothing);
+    expect(find.byKey(const ValueKey('steward-rules')), findsNothing);
+  });
+
+  testWidgets('the inbox on its page shows only "Moved to Binder settings"', (t) async {
+    final inbox = StewardInboxData.empty().withEntry({'id': 'e1', 'text': 'raw **markdown**', 'type': 'decision', 'status': 'open'});
     await t.pumpWidget(
       MaterialApp(
-        home: MediaQuery(
-          data: const MediaQueryData(padding: EdgeInsets.only(top: 50)),
-          child: Scaffold(
-            body: Align(
-              alignment: Alignment.topLeft,
-              child: SizedBox(
-                width: 360,
-                height: 200,
-                child: Builder(
-                  builder: (c) => const StewardInboxModule().buildView(c, _InboxBox(StewardInboxData.empty())),
-                ),
-              ),
-            ),
+        home: Scaffold(
+          body: SizedBox(
+            width: 360,
+            height: 200,
+            child: Builder(builder: (c) => StewardInboxModule(actions: _Actions()).buildEditor(c, _InboxBox(inbox))),
           ),
         ),
       ),
     );
-    expect(t.getTopLeft(find.text('Inbox')).dy, 8);
-  });}
+    expect(find.text(stewardMovedText), findsOneWidget);
+    expect(find.textContaining('markdown'), findsNothing);
+  });
+}

@@ -528,7 +528,7 @@ void main() {
 
     test('a box a Writer code is being issued for is refused busy, before the copy and at the clear', () async {
       final id = await makeBox(p2, ['one', 'two']);
-      final mark = nb.takeIssuingForTest(p2, id)!;
+      final mark = nb.holdIssuingForTest(p2, id)!;
       final r = await tool('rollover_box', args(p2, id, p1));
       expect(r.ok, isFalse);
       expect(err(r), aiBoxIssuingText);
@@ -537,7 +537,7 @@ void main() {
       // Marked between the copy and the clear: the copy stays, nothing is cleared.
       Object? late;
       nb.rolloverHookForTest = (step) async {
-        if (step == 'verified') late = nb.takeIssuingForTest(p2, id);
+        if (step == 'verified') late = nb.holdIssuingForTest(p2, id);
       };
       final r2 = await tool('rollover_box', args(p2, id, p1));
       expect(r2.ok, isFalse);

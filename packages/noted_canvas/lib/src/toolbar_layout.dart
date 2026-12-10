@@ -283,6 +283,8 @@ const ToolbarLayout _insertTools = [
     'noted.steward.rollover.limit.64',
     'noted.steward.rollover.limit.256',
     'noted.steward.rollover.limit.1024',
+    // On a box no steward owns now (its code was revoked): the steward takes it.
+    'noted.steward.assign',
   ],
 ];
 

@@ -425,10 +425,10 @@ abstract interface class AiLinkHost {
   /// the whole request (its index). Reads only.
   Future<AiWriterCodeCheck> aiCheckWriterCodes(StewardHit hit, List<AiWriterCodeAsk> asks);
 
-  /// The boxes whose steward level for the Organize code [code] is above what
+  /// The boxes whose steward level for the steward of [hit] is above what
   /// this machine confirmed (loosened on another computer), with each box's
   /// first line and that level (B8).
-  Future<List<({String page, String box, String name, StewardLevel level})>> aiUnconfirmedAutoCommits(String code);
+  Future<List<({String page, String box, String name, StewardLevel level})>> aiUnconfirmedAutoCommits(StewardHit hit);
 
   /// Applies a write (the 0106 rules without ownership and the page setting).
   /// [recheck] says whether the code still holds and the client is still
@@ -448,23 +448,55 @@ abstract interface class AiLinkHost {
   });
 }
 
-/// Where an Organize code lives: the binder's steward box (0239).
+/// Where an Organize code lives: the binder file's steward settings (curator
+/// stage 1), or a steward box not yet moved there (0239).
 class StewardHit {
   const StewardHit({
     required this.binderId,
     required this.binderTitle,
-    required this.pageId,
-    required this.box,
     required this.data,
     required this.code,
-  });
+    String? stewardId,
+    this.pageId,
+    this.box,
+    this.binderPath,
+    this.blocked,
+    this.migratedPage,
+    this.migratedBox,
+  }) : stewardId = stewardId ?? '';
 
   final String binderId;
   final String binderTitle;
-  final String pageId;
-  final BoxRecord box;
+
+  /// The id the code is bound to: the box's id, or `steward.id`.
+  final String stewardId;
+
+  /// The steward box's page and record when the steward is still in a box;
+  /// null when it is in the binder file.
+  final String? pageId;
+  final BoxRecord? box;
+
+  /// The binder's folder, for a steward in the binder file.
+  final String? binderPath;
+
+  /// What grants: rules, codes, tombstones (pending revocations included) and
+  /// closed writes.
   final StewardBoxData data;
   final StewardCode code;
+
+  /// Why the effective steward authorizes nothing now (rule 2 to 6), or null.
+  final String? blocked;
+
+  /// For a steward in the binder file: the page and id of the migrated steward
+  /// box while it is there (its revocations still count, rule 3), else null.
+  final String? migratedPage;
+  final String? migratedBox;
+
+  /// The steward is in the binder file.
+  bool get inFile => box == null;
+
+  /// The id an approval records for the code.
+  String get boundId => box?.id ?? stewardId;
 }
 
 enum _Answer { allowed, denied, none, noTime, cut }
@@ -812,6 +844,9 @@ class AiLinkAuthority {
     }
     final code = hit.code.toAiCode(local: approval?.asLocalRow, revoked: hit.data.revoked.contains(id));
     final v = verifyAiCode(text, [code], DateTime.now());
+    // A blocked steward authorizes nothing (curator stage 1): busy, once the key
+    // matched.
+    if (v.ok && hit.blocked != null) return (hit: null, code: code, error: AiLinkCode.busy);
     if (v.ok) return (hit: hit, code: code, error: null);
     return (hit: null, code: code, error: v.failure == AiCodeFailure.expired ? AiLinkCode.expired : AiLinkCode.badCode);
   }
@@ -832,7 +867,7 @@ class AiLinkAuthority {
     var code = first.code!;
     final invalid = await host.aiStewardValidity(hit);
     // steward_info still answers with two steward boxes, as the server does.
-    if (invalid != null && !(invalid == AiLinkCode.notWritable && req.stewardOp == 'steward_info' && !hit.box.isConflicted)) {
+    if (invalid != null && !(invalid == AiLinkCode.notWritable && req.stewardOp == 'steward_info' && !(hit.box?.isConflicted ?? false))) {
       return done(AiLinkResponse.error(invalid));
     }
     if (!code.isApproved) {
@@ -843,7 +878,7 @@ class AiLinkAuthority {
       code = again.code!;
       if (refusal != null) return done(AiLinkResponse.error(refusal));
       try {
-        service.store.approveSteward(code.id, binder: hit.binderId, box: hit.box.id, closedWrites: hit.data.closedWrites);
+        service.store.approveSteward(code.id, binder: hit.binderId, box: hit.boundId, closedWrites: hit.data.closedWrites);
         service.changed();
       } on Object {
         return done(AiLinkResponse.error(AiLinkCode.busy));
@@ -1168,7 +1203,7 @@ class AiLinkAuthority {
       code = v.code!;
       if (refusal != null) return done(AiLinkResponse.error(refusal));
       try {
-        service.store.approveSteward(code.id, binder: hit.binderId, box: hit.box.id, closedWrites: hit.data.closedWrites);
+        service.store.approveSteward(code.id, binder: hit.binderId, box: hit.boundId, closedWrites: hit.data.closedWrites);
         service.changed();
       } on Object {
         return done(AiLinkResponse.error(AiLinkCode.busy));
@@ -1219,7 +1254,7 @@ class AiLinkAuthority {
     for (final id in ids) {
       if (_closedAsked.contains(id)) continue;
       final hit = await host.aiFindStewardCode(id);
-      if (hit == null || hit.data.revoked.contains(id)) continue;
+      if (hit == null || hit.blocked != null || hit.data.revoked.contains(id)) continue;
       final StewardApproval? approval;
       try {
         approval = service.store.read().stewardApproval(id);
@@ -1255,16 +1290,16 @@ class AiLinkAuthority {
         }
         if (refusal != null) continue;
         try {
-          service.store.approveSteward(id, binder: hit.binderId, box: hit.box.id, closedWrites: hit.data.closedWrites);
+          service.store.approveSteward(id, binder: hit.binderId, box: hit.boundId, closedWrites: hit.data.closedWrites);
           service.changed();
         } on Object {
           continue;
         }
       }
-      for (final b in await host.aiUnconfirmedAutoCommits(id)) {
+      for (final b in await host.aiUnconfirmedAutoCommits(hit)) {
         if (await _askAutoCommit(app, code, b.name, b.level, DateTime.now().add(timings.deadline), closedApp: true)) {
           try {
-            service.store.confirmStewardLevel(id, page: b.page, box: b.box, level: b.level);
+            service.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: b.page, box: b.box, level: b.level);
           } on Object {
             // Asked again next start.
           }

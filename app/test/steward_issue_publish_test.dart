@@ -957,7 +957,8 @@ void main() {
         final box = await makeAi(code);
         await nb.setStewardLevel(box, id, StewardLevel.read);
         await nb.setStewardLevel(box, id, StewardLevel.organize);
-        service.store.confirmStewardLevel(id, page: p1, box: box, level: StewardLevel.read);
+        final hit = (await nb.aiFindStewardCode(id))!;
+        service.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: p1, box: box, level: StewardLevel.read);
         asked.clear();
         return (code, id, box);
       }
@@ -973,7 +974,7 @@ void main() {
         await asked.single.expired.timeout(const Duration(seconds: 2));
         hold.complete(true);
         await Future<void>.delayed(const Duration(milliseconds: 300));
-        expect(service.store.read().stewardApproval(id)?.confirmedLevel(p1, box), StewardLevel.read, reason: 'a late Allow confirms nothing');
+        expect(service.store.confirmedStewardLevel(StewardRef(id: (await nb.aiFindStewardCode(id))!.boundId, held: {id}, live: {id}), binderId: (await nb.aiFindStewardCode(id))!.binderId, page: p1, box: box), StewardLevel.read, reason: 'a late Allow confirms nothing');
         decide = (_) async => true;
         asked.clear();
         final next = codesOf(await ask(code, one(p1, box))).single;
@@ -989,6 +990,7 @@ void main() {
         final refusedAt1 = await ask(code, {'boxes': [one(p1, box), one(p1, 'userAi')]});
         expect((refusedAt1 as AiLinkError).message, startsWith('boxes[1]:'));
         expect(asked, isEmpty, reason: 'refused before any question');
+        await nb.flush();
         // box 0 fine (a second owned box), box 1 needing the confirm, denied
         final second = await makeAi(code);
         asked.clear();

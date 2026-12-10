@@ -19,8 +19,9 @@ import 'support/settle_saves.dart';
 // The steward and PM decision log commands (0239) are reachable from the
 // shipped toolbar, in both layouts, built from the real modules.
 void main() {
+  // Insert → Steward left with the steward box (curator stage 1): the steward
+  // is set up in Binder settings.
   const ids = [
-    'noted.steward.insert',
     'noted.steward.level.read',
     'noted.steward.level.write',
     'noted.steward.level.organize',

@@ -176,6 +176,10 @@ const Map<String, (int, String)> _callers = {
     'sealRefusal on the bytes first (boxRefusal, _stewardLastCheck); catches SealedBoxError explicitly',
   ),
   // --- the app -------------------------------------------------------------
+  'app/lib/src/notebook_steward.dart|commitBox': (
+    2,
+    'orphan reassign skips a sealed box (_stewardOrphanSkip, sealedBoxText) and _stewardPublishBox returns null for one',
+  ),
   'app/lib/src/notebook.dart|commitBox': (
     5,
     'closed steward writes and the AI write: _stewardLive is null for a sealed box, written() answers sealRefusal, _aiTargetRefusal refuses it',

@@ -7562,6 +7562,130 @@ void main() {
   // directly: `<id>-NOTED-MCP-<hex>.canvas.<pid>-a-b.cas-verified` holding a box
   // the page file lacks. Noted's start sweeps it into a conflict copy and merges
   // it: both boxes are live, and after a restart.
+  // The steward in Binder settings (curator stage 1, design 2026-12-08-02 task
+  // 4): migration and a File cut off between its steps, live and after a
+  // restart.
+  group('the steward in Binder settings', () {
+    BoxRecord stewardBox(Map<String, Object?> data, String typeId, int version, {String? id}) => BoxRecord.create(
+      id: id ?? newId(),
+      typeId: typeId,
+      dataVersion: version,
+      bounds: const Bounds(600, 40, 200, 80),
+      data: RawJson.encode(data),
+      snapshotText: '',
+      rev: 'r',
+    );
+
+    test('steward migration: migrate, restart: the same effective steward and inbox; again: nothing written', () async {
+      final run = _Run(930);
+      try {
+        await run.start();
+        await run.nb.flush();
+        final id = run.model.keys.firstWhere((i) => run.model[i]!.loc == 'a' && i != run.nb.currentId);
+        final m = run.model[id]!;
+        final binderId = Binder.parse(File('${run.dirs['a']!.path}${run.sep}noted-binder.json').readAsStringSync()).id;
+        final t = newAiToken();
+        final boxId = newId();
+        final bound = StewardBoxData.empty()
+            .withCode(StewardCode.entry(id: t.id, label: 'L', hash: t.hash, created: DateTime.utc(2026, 12, 8), binder: binderId, box: boxId))
+            .withRevoked([newAiToken().id])
+            .withClosedWrites(true);
+        final box = stewardBox(bound.json, stewardBoxTypeId, stewardBoxVersion, id: boxId);
+        final inbox = stewardBox(StewardInboxData.empty().json, stewardInboxTypeId, stewardInboxVersion);
+        File(run._pathOf(id)).writeAsStringSync(writePage(run._disk(id).insertNode(box).insertNode(inbox)));
+        m.boxes[box.id] = _val(box);
+        m.boxes[inbox.id] = _val(inbox);
+        await run._opRestart();
+        await run.nb.flush();
+        await run.nb.prepareStewardSettings(run.pathA);
+        final binderFile = File('${run.pathA}${run.sep}noted-binder.json');
+        final migrated = Binder.parse(binderFile.readAsStringSync()).steward!;
+        expect(migrated.id, box.id);
+        final live = (await run.nb.stewardView(run.pathA, settle: false))!;
+        await run.verify('after the migration', fresh: true);
+        await run._opRestart();
+        await run.nb.flush();
+        final again = (await run.nb.stewardView(run.pathA, settle: false))!;
+        expect(stewardJsonEquals(again.inBinder!.data.json, live.inBinder!.data.json), isTrue);
+        expect(again.inbox?.box, live.inbox?.box);
+        final bytes = binderFile.readAsBytesSync();
+        await run.nb.prepareStewardSettings(run.pathA);
+        expect(binderFile.readAsBytesSync(), bytes, reason: 'a second migration writes nothing');
+        await run.verify('after a restart', fresh: true);
+      } finally {
+        await run.stop();
+      }
+    }, timeout: const Timeout(Duration(minutes: 3)));
+
+    test('file crash: cut off after (i) and after (ii), restart: one copy, filed after resuming', () async {
+      final run = _Run(931);
+      try {
+        await run.start();
+        await run.nb.flush();
+        final id = run.model.keys.firstWhere((i) => run.model[i]!.loc == 'a' && i != run.nb.currentId);
+        final m = run.model[id]!;
+        final entryId = newId();
+        final entries = StewardInboxData.empty().withEntry(
+          StewardEntry.bySteward(
+            id: entryId,
+            code: 'c',
+            label: 'L',
+            text: '# Decision\nShip on Friday.',
+            type: 'decision',
+            commitment: 'note',
+            reason: '',
+            source: '',
+            created: DateTime.utc(2026, 12, 8),
+          ),
+        );
+        final inbox = stewardBox(entries.json, stewardInboxTypeId, stewardInboxVersion);
+        final note = run._newBox(run._text('target'));
+        File(run._pathOf(id)).writeAsStringSync(writePage(run._disk(id).insertNode(inbox).insertNode(note)));
+        m.boxes[inbox.id] = _val(inbox);
+        m.boxes[note.id] = _val(note);
+        await run._opRestart();
+        await run.nb.flush();
+        int copies() {
+          final b = run._disk(id).node(note.id)! as BoxRecord;
+          final doc = (b.data!.decode()! as Map)['document']! as Map;
+          return [
+            for (final c in doc['children']! as List)
+              if (c is Map && c['data'] is Map && (c['data']! as Map)[stewardEntryAttribute] == entryId) c,
+          ].length;
+        }
+
+        String status() => StewardInboxData.decode((run._disk(id).node(inbox.id)! as BoxRecord).data!.decode()).findEntry(entryId)!.status;
+
+        NotebookSteward.fileStepHookForTest = (s) async {
+          if (s == 'i') throw StateError('cut off after (i)');
+        };
+        await expectLater(run.nb.fileStewardEntry(run.pathA, entryId, page: id, box: note.id), throwsStateError);
+        expect(copies(), 0);
+        await run._opRestart();
+        await run.nb.flush();
+        await run.verify('after the cut after (i)', fresh: true);
+        NotebookSteward.fileStepHookForTest = (s) async {
+          if (s == 'ii') throw StateError('cut off after (ii)');
+        };
+        await expectLater(run.nb.fileStewardEntry(run.pathA, entryId), throwsStateError);
+        expect(copies(), 1);
+        m.boxes[note.id] = _val(run._disk(id).node(note.id)! as BoxRecord);
+        await run._opRestart();
+        await run.nb.flush();
+        await run.verify('after the cut after (ii)', fresh: true);
+        NotebookSteward.fileStepHookForTest = null;
+        await run.nb.fileStewardEntry(run.pathA, entryId);
+        expect(copies(), 1);
+        expect(status(), 'filed');
+        await run._opRestart();
+        await run.verify('after resuming', fresh: true);
+      } finally {
+        NotebookSteward.fileStepHookForTest = null;
+        await run.stop();
+      }
+    }, timeout: const Timeout(Duration(minutes: 3)));
+  });
+
   test('a kept MCP aside (a .cas-verified leftover) is swept and merged: both boxes, live and after a restart', () async {
     final run = _Run(922);
     try {

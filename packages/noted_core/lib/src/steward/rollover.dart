@@ -268,6 +268,7 @@ String? rolloverRefusal(
   String code, {
   required StewardLevel confirmedHere,
   String? reason,
+  StewardRef? steward,
 }) {
   if (box.isSealed) return sealedBoxText;
   if (box.isConflicted) return 'This box has a conflict to settle first, so it can\'t be rolled over.';
@@ -280,7 +281,7 @@ String? rolloverRefusal(
     return 'This box was set up by a newer version of Noted, so it can only be read.';
   }
   if (blocks.every(_blockIsEmpty)) return 'This box is empty.';
-  final levels = stewardLevelsFor(settings, code, confirmedHere, typeId: box.typeId);
+  final levels = stewardLevelsFor(settings, code, confirmedHere, typeId: box.typeId, steward: steward);
   final level = stewardLevelRefusal(StewardLevel.organize, levels.stored, levels.confirmed, 'Rolling over this box');
   if (level != null) return level;
   switch (effectiveRolloverMode(box.typeId, settings)) {

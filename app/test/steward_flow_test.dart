@@ -322,7 +322,9 @@ void main() {
     asked.clear();
     await nb.setStewardLevel(box, id, StewardLevel.read);
     // Raised on another computer (stored, not confirmed here).
-    expect(c.commitBoxSettings(box, boxSettingsWithStewardLevel(c.boxSettingsOf(box), id, StewardLevel.organize)), isNotNull);
+    final hit = (await nb.aiFindStewardCode(id))!;
+    final ref = StewardRef(id: hit.boundId, held: {id}, live: {id});
+    expect(c.commitBoxSettings(box, boxSettingsWithStewardLevelFor(c.boxSettingsOf(box), ref, StewardLevel.organize)), isNotNull);
     await nb.flush();
     final r = await tool(code, 'edit_flow_box', {'page_id': page, 'box_id': box, 'ops': move});
     expect(r.ok, isTrue, reason: '$r');

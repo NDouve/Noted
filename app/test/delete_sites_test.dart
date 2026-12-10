@@ -187,6 +187,14 @@ const List<Site> deleteSites = [
     _call,
   ),
   (
+    'app/lib/src/notebook_steward.dart',
+    // Delete… on a delete request in Binder settings' inbox: the same canvas
+    // box delete, one undo step of the open page.
+    'c.delete(box);',
+    1,
+    _call,
+  ),
+  (
     'packages/noted_sync/lib/src/journal.dart',
     'await part.delete();',
     1,

@@ -54,6 +54,16 @@ abstract interface class StewardActions {
   /// [limitKb] only for `size`.
   Future<void> setRolloverMode(String boxId, String mode, {int? limitKb});
 
+  /// Whether box [boxId] on the open page is an orphan the binder's steward
+  /// could take: its owner no steward resolves to (its code was revoked, not
+  /// replaced).
+  bool isStewardOrphan(String boxId);
+
+  /// "Assign to the steward": makes the binder's steward the owner of box
+  /// [boxId] on the open page, with Organize. Deletes nothing. Throws an
+  /// exception fit to show when nothing was changed.
+  Future<void> assignToSteward(String boxId);
+
   /// Files (on the open page) or dismisses the inbox entry [entryId].
   Future<void> setEntryStatus(String inboxId, String entryId, String status);
 
@@ -67,4 +77,11 @@ abstract interface class StewardActions {
   /// (a page through the page list's confirmation and Undo; a box, confirmed
   /// by the caller, as one undo step), then dismisses the entry.
   Future<void> deleteRequested(String inboxId, String entryId, String source);
+
+  /// What the steward box [boxId] on the open page shows instead of its
+  /// settings now that the binder's steward is set up in Binder settings
+  /// (curator stage 1): "Moved to Binder settings" for the box the settings
+  /// were migrated from, "Not used: …" for any other steward box of a binder
+  /// with settings there. Null: the box still holds its binder's steward.
+  String? movedToBinderSettings(String boxId);
 }

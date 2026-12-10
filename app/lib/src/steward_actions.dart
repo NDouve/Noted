@@ -36,6 +36,9 @@ class NotebookStewardActions implements StewardActions {
   Future<void> setClosedWrites(String boxId, bool value) => _nb.setStewardClosedWrites(boxId, value);
 
   @override
+  String? movedToBinderSettings(String boxId) => _nb.stewardBoxMovedText(boxId);
+
+  @override
   Map<String, String> get approvedCodes => _nb.stewardCodesApprovedHere();
 
   @override
@@ -55,6 +58,12 @@ class NotebookStewardActions implements StewardActions {
 
   @override
   Future<void> setRolloverMode(String boxId, String mode, {int? limitKb}) => _nb.setBoxRollover(boxId, mode, limitKb: limitKb);
+
+  @override
+  bool isStewardOrphan(String boxId) => _nb.stewardBoxIsOrphan(boxId);
+
+  @override
+  Future<void> assignToSteward(String boxId) => _nb.assignStewardOrphan(boxId);
 
   @override
   Future<void> setEntryStatus(String inboxId, String entryId, String status) => _nb.setInboxEntryStatus(
