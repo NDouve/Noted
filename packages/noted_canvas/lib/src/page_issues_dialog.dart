@@ -527,7 +527,8 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     final gateTheirs = otherNode is BoxRecord ? isEncryptedBox(otherNode) : encrypted;
     final blockMine = _blockedReason(gateMine, false, box, otherNode);
     final blockTheirs = placeable ? _blockedReason(gateTheirs, true, box, otherNode) : null;
-    final blockedReason = blockTheirs ?? blockMine;
+    // A sealed refusal of Keep the other version has its own note; unlocking wouldn't enable it.
+    final blockedReason = (keepOtherWhy == null ? blockTheirs : null) ?? blockMine;
     final canAsk =
         issue.kind == PageIssueKind.conflict &&
         placeable &&
