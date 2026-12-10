@@ -225,7 +225,26 @@ extension NotebookSteward on Notebook {
   Future<
     ({Binder binder, List<StewardCopy> copies, List<StewardPageFile> files})?
   >
-  _stewardInputs(BinderSection s) async {
+  _stewardInputs(BinderSection s) {
+    _stewardReads++;
+    return _stewardInputsRead(s).whenComplete(() => _stewardReads--);
+  }
+
+  /// Waits until no reading of a steward's files is under way. A reading lists
+  /// the binder folder's leftovers, so a delete of a copy there waits for it
+  /// first: the reader would hold the copy's aside open and the delete fail
+  /// (errno 32 on Windows). Bounded: a reading that hangs doesn't block it.
+  Future<void> _stewardReadingsIdle() async {
+    final end = DateTime.now().add(const Duration(seconds: 10));
+    while (_stewardReads > 0 && DateTime.now().isBefore(end)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+
+  Future<
+    ({Binder binder, List<StewardCopy> copies, List<StewardPageFile> files})?
+  >
+  _stewardInputsRead(BinderSection s) async {
     final read = await _binderStore(Directory(s.path)).read();
     if (read is! BinderFound) return null;
     final binder = read.binder;

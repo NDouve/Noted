@@ -11377,6 +11377,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     // B7: a copy whose steward settings count merges them first.
     await _stewardBeforeCopyDelete(path, copyPath, bytes);
+    await _stewardReadingsIdle();
     await _lockRunUngated(Directory(path), () async {
       final r = await deleteFileIfMatches(copyPath, bytes: bytes);
       if (!r.deleted && r.outcome != DeleteOutcome.absent) {
@@ -14531,6 +14532,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Work that reads files, running now, by name (a name can run twice), for
   // [inFlightForTest].
   final Map<String, int> _flights = {};
+
+  // Readings of a steward's files running now (not counted in
+  // [inFlightForTest]); a delete of a binder copy waits for them.
+  int _stewardReads = 0;
 
   Future<T> _inFlight<T>(String what, Future<T> Function() job) {
     _flights[what] = (_flights[what] ?? 0) + 1;

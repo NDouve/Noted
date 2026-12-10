@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -435,6 +436,32 @@ void main() {
       expect(savedBinder().steward!.data.revoked, contains(id));
       expect(File(copyPath).existsSync(), isFalse);
       expect((await tool(code, 'steward_info')).ok, isFalse);
+    });
+
+    test('deleting a copy waits for a reading of the steward that is under way (it would hold the copy\'s aside open)', () async {
+      await connected();
+      final copyPath = '$binderPath${Platform.pathSeparator}noted-binder (conflict).json';
+      File(copyPath).writeAsStringSync(savedBinder().write());
+      await nb.reopenForTest(binderPath);
+      await settleNotebooks(notebooks: [nb]);
+      final inRead = Completer<void>();
+      final release = Completer<void>();
+      NotebookSteward.filesListedHookForTest = (_) async {
+        NotebookSteward.filesListedHookForTest = null;
+        inRead.complete();
+        await release.future;
+      };
+      addTearDown(() => NotebookSteward.filesListedHookForTest = null);
+      final reading = nb.stewardView(binderPath, settle: false);
+      await inRead.future;
+      nb.questioner = (_, _) async => true;
+      final deleting = nb.deleteBinderCopy(binderPath, copyPath);
+      await realIoPause(300);
+      expect(File(copyPath).existsSync(), isTrue, reason: 'the delete waits for the reading');
+      release.complete();
+      await reading;
+      expect(await deleting, isTrue);
+      expect(File(copyPath).existsSync(), isFalse);
     });
 
     test('a copy that can\'t be read blocks every code; one of another binder doesn\'t count', () async {
