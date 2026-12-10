@@ -243,7 +243,7 @@ Describe 'package-windows.ps1' {
     $env:LOCALAPPDATA = $script:oldLocal
     # The fakes this Describe defines.
     Remove-Item function:\dart, function:\flutter, function:\git -Force -ErrorAction SilentlyContinue
-    Remove-Variable FakeDartArgs, FakeDartContent -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable FakeDartArgs, FakeDartContent, GitCalls, FlutterCwd, FakeRepoRoot -Scope Global -ErrorAction SilentlyContinue
   }
 
   It 'builds the zip and refreshes the copy' {
@@ -280,5 +280,61 @@ Describe 'package-windows.ps1' {
     Read-Text (Join-Path $script:app 'build\package\Noted\noted_mcp.exe') | Should Be 'fresh'
     Read-Text (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') | Should Be 'fresh'
     Test-Path (Join-Path $script:app 'build\Noted-windows-x64.zip') | Should Be $true
+  }
+
+  # Fakes for the held-exe path: git adds and removes a worktree folder holding
+  # the app folder, and flutter "builds" an exe into the folder it runs in.
+  function Set-WorktreeFakes {
+    $global:GitCalls = @()
+    $global:FlutterCwd = @()
+    $global:FakeRepoRoot = (Split-Path -Parent $script:app).Replace('\', '/')
+    $global:FakeAppName = Split-Path -Leaf $script:app
+    function global:git {
+      $global:GitCalls += , ($args -join ' ')
+      $global:LASTEXITCODE = 0
+      if ($args -contains '--show-toplevel') { return $global:FakeRepoRoot }
+      if ($args -contains '--short') { return 'abc1234' }
+      if ($args[2] -eq 'status') { return $null }
+      if ($args[2] -eq 'worktree' -and $args[3] -eq 'add') {
+        New-Item -ItemType Directory -Force (Join-Path $args[5] $global:FakeAppName) | Out-Null
+        Set-Content (Join-Path $args[5] "$global:FakeAppName\pubspec.yaml") 'version: 9.9.9'
+        return
+      }
+      if ($args[2] -eq 'worktree' -and $args[3] -eq 'remove') { Remove-Item -Recurse -Force $args[5]; return }
+    }
+    function global:flutter {
+      $global:FlutterCwd += (Get-Location).Path
+      $exe = Join-Path (Get-Location).Path 'build\windows\x64\runner\Release\noted.exe'
+      New-Item -ItemType Directory -Force (Split-Path -Parent $exe) | Out-Null
+      [IO.File]::WriteAllText($exe, 'new build')
+      $global:LASTEXITCODE = 0
+    }
+  }
+
+  It 'builds in a temporary worktree when a process holds the release exe, and leaves the held exe alone' {
+    Set-WorktreeFakes
+    $exe = Join-Path $script:release 'noted.exe'
+    $h = Hold $exe
+    try { & $script:pkg *>&1 | Out-Null } finally { $h.Dispose() }
+    $adds = @($global:GitCalls | Where-Object { $_ -match ' worktree add --detach ' })
+    $adds.Count | Should Be 1
+    @($global:GitCalls | Where-Object { $_ -match ' worktree remove --force ' }).Count | Should Be 1
+    $global:FlutterCwd.Count | Should Be 1
+    $global:FlutterCwd[0].StartsWith($script:app) | Should Be $false
+    $tree = ($adds[0] -split ' ')[5]
+    Test-Path $tree | Should Be $false
+    # The MCP server was compiled from the worktree, before it was removed.
+    $global:FakeDartArgs[2].StartsWith($tree) | Should Be $true
+    Read-Text $exe | Should Be 'app'
+    Read-Text (Join-Path $script:app 'build\package\Noted\noted.exe') | Should Be 'new build'
+    Test-Path (Join-Path $script:app 'build\Noted-windows-x64.zip') | Should Be $true
+  }
+
+  It 'builds in place when nothing holds the release exe' {
+    Set-WorktreeFakes
+    & $script:pkg *>&1 | Out-Null
+    @($global:GitCalls | Where-Object { $_ -match ' worktree ' }).Count | Should Be 0
+    $global:FlutterCwd[0] | Should Be $script:app
+    Read-Text (Join-Path $script:app 'build\package\Noted\noted.exe') | Should Be 'new build'
   }
 }

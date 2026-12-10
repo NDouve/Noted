@@ -13,7 +13,7 @@ import 'package:noted/main.dart';
 import 'package:noted/src/app_commands.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/page_tree_view.dart';
-import 'package:noted/src/sidebar_row.dart';
+import 'package:noted/src/sidebar_tree_rows.dart';
 import 'package:noted_canvas/noted_canvas.dart' show NotedMenuItem, notedThemeData;
 import 'package:noted_core/noted_core.dart';
 import 'support/busy_retry.dart';
@@ -994,8 +994,8 @@ void main() {
     // An added check: the row itself is asserted locked before the press, as
     // well as the model.
     bool rowLocked() {
-      final rows = find.descendant(of: row(page), matching: find.byType(SidebarRow));
-      return nb.isReadOnlyPage(page) && rows.evaluate().isNotEmpty && tester.widget<SidebarRow>(rows).disabled;
+      final rows = find.descendant(of: row(page), matching: find.byType(SidebarPageRow));
+      return nb.isReadOnlyPage(page) && rows.evaluate().isNotEmpty && tester.widget<SidebarPageRow>(rows).disabled;
     }
 
     await until(tester, rowLocked, what: 'the renamed binder folder to make its row read-only');

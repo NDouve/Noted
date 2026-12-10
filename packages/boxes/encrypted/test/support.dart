@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -41,6 +42,9 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   final List<bool> anyUnlocked = [];
   final List<bool> keysHeld = [];
   int authentications = 0;
+
+  /// When set, [writeKek] stores the key, then waits for it.
+  Completer<void>? writeGate;
   int forgets = 0;
   final LockPulse pulse = LockPulse();
 
@@ -76,6 +80,7 @@ class FakeEncryptedAccess implements EncryptedBoxAccess {
   @override
   Future<void> writeKek(String name, List<int> kek) async {
     stored[name] = List<int>.of(kek);
+    await writeGate?.future;
   }
 
   @override

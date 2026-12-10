@@ -152,7 +152,9 @@ void precisionTests() {
       expect(DesignMetrics.detailsHeaderHeight, 48);
       expect(DesignMetrics.detailsBreakpoint, 1120);
       expect(DesignMetrics.contextRingRadius, 118);
-      expect(DesignMetrics.compactTreeWidth, 220);
+      expect(DesignMetrics.sidebarWidth, 264);
+      expect(DesignMetrics.sidebarWidthMin, 240);
+      expect(DesignMetrics.sidebarWidthMax, 320);
       expect(DesignMetrics.statusHeight, 34);
       const m = NotedMetrics();
       expect(m.menuBarHeight, 36);

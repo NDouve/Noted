@@ -48,15 +48,21 @@ Color binderDisplayColor(Color stored, Color surface, Brightness brightness) {
   return shown;
 }
 
-/// The binder color [hex] (`#AARRGGBB`) as shown in the sidebar.
-Color binderSidebarColor(BuildContext context, String hex) {
-  final theme = Theme.of(context);
-  return binderDisplayColor(
-    parseBinderColor(hex),
-    theme.colorScheme.surfaceContainerLow,
-    theme.brightness,
-  );
+/// The input color `B` of the sidebar's color roles (`SidebarRoles`) for the
+/// stored binder color [stored]: a `binder-*` token's light value is shown as
+/// the token's value for the theme (the dark display of the palette); any other
+/// color is kept as stored. The sidebar's own roles keep it legible, so there
+/// is no lightness lift here.
+Color binderSidebarBase(Color stored, Brightness brightness) {
+  for (final (light, dark) in _binderTokens) {
+    if (stored == light) return brightness == Brightness.dark ? dark : light;
+  }
+  return stored;
 }
+
+/// The binder color [hex] (`#AARRGGBB`) as the sidebar's input `B`.
+Color binderSidebarColor(BuildContext context, String hex) =>
+    binderSidebarBase(parseBinderColor(hex), Theme.of(context).brightness);
 
 /// The binder color [hex] as shown on a page-colored surface.
 Color binderPageColor(BuildContext context, String hex) {

@@ -36,6 +36,7 @@ export 'src/format/flow/flow_steward.dart';
 export 'src/format/flow/flow_text.dart';
 export 'src/format/flow/flow_tree.dart';
 export 'src/format/export_links.dart';
+export 'src/format/noted_link.dart';
 export 'src/format/note_blocks_build.dart';
 export 'src/format/note_html.dart';
 export 'src/format/note_markdown.dart';

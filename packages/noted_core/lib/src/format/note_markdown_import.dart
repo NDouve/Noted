@@ -6,6 +6,8 @@ import 'dart:convert';
 
 import 'package:markdown/markdown.dart' as md;
 
+import 'noted_link.dart';
+
 /// The block types an import keeps, as the note module stores them
 /// (`NoteFormat` in the note package; a test there keeps them equal).
 const String _mathBlockType = 'math_equation';
@@ -732,9 +734,12 @@ const Set<Object?> _allowed = {
   _mathBlockType,
 };
 
-/// Links keep their address only for these schemes.
+/// Links keep their address only for these schemes, and for Noted's own page
+/// and box links (`noted:page/<id>`, `noted:box/<id>`, parsed strictly: every
+/// other `noted:` form is dropped).
 bool _safeHref(Object? href) {
   if (href is! String) return false;
+  if (parseNotedLink(href) != null) return true;
   final m = RegExp(r'^\s*([a-zA-Z][a-zA-Z0-9+.-]*):').firstMatch(href);
   if (m == null) return false;
   return const {'http', 'https', 'mailto'}.contains(m.group(1)!.toLowerCase());

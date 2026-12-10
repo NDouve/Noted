@@ -154,7 +154,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_core/lib/src/storage/file_stamp.dart::rawFileInfo::open': (count: 1, reason: _notFile),
   'app/lib/src/home.dart::_HomeState._openResult::open': (count: 1, reason: _notFile),
   'app/lib/src/home.dart::_HomeState._showKeptPage::open': (count: 1, reason: _notFile),
-  'app/lib/src/page_tree_view.dart::PageTreeViewState._row::open': (count: 1, reason: _notFile),
+  'app/lib/src/page_tree_view.dart::PageTreeViewState._openPage::open': (count: 1, reason: _notFile),
   'app/lib/src/open_files.dart::openExistingFile::open': (count: 1, reason: _notFile),
   'app/lib/src/import/folder_store.dart::_Forward.open::open': (count: 1, reason: _notFile),
   'app/lib/src/import/import_images.dart::renderPdfPages::open': (count: 1, reason: _notFile),
@@ -168,6 +168,8 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/notebook.dart::Notebook.pagesThatLostAiAccess::open': (count: 1, reason: _notFile),
   'app/lib/src/notebook.dart::HeldAiWrite.tooltip::copy': (count: 1, reason: _notFile),
   'packages/noted_mcp/lib/src/tools.dart::NotedTools._canRead::open': (count: 1, reason: _notFile),
+  'app/lib/src/notebook_link_host.dart::NotebookLinkHost._show::open': (count: 1, reason: _notFile),
+  'packages/noted_canvas/lib/src/noted_link_host.dart::openNotedLink::open': (count: 1, reason: _notFile),
 
 };
 

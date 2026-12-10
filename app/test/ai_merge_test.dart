@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert' show jsonEncode;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -682,6 +683,57 @@ void main() {
           }
         });
       }
+    }
+
+    // One link the code can read and one it can't: the server shows the
+    // second as its text only, so the echo matches neither all-links nor
+    // no-links.
+    Map<String, Object?> mixed() => {
+      'type': 'paragraph',
+      'data': {
+        'delta': [
+          {'insert': 'See '},
+          {
+            'insert': 'plans',
+            'attributes': {'href': 'noted:page/0123456789abcdef'},
+          },
+          {'insert': ' and '},
+          {
+            'insert': 'secret',
+            'attributes': {'href': 'noted:box/b123456789abcdef'},
+          },
+        ],
+      },
+    };
+
+    for (final type in ['noted.note', aiBoxTypeId]) {
+      test('an echo with one readable and one hidden noted: link is the original block, in $type', () async {
+        final orig = mixed();
+        final blocks = await merge(
+          'm1${type.length}',
+          type,
+          orig,
+          orig,
+          'See [plans](noted:page/0123456789abcdef) and secret\n\nTheirs only\n\nMine only',
+        );
+        expect(blocks.first, orig, reason: 'the hidden link is not lost');
+        expect(isAiWritten(blocks.first), isFalse, reason: 'the user\'s text never becomes the AI\'s (0117)');
+      });
+
+      test('a noted: link the AI adds or changes is its own content, in $type', () async {
+        final orig = mixed();
+        final blocks = await merge(
+          'm2${type.length}',
+          type,
+          orig,
+          orig,
+          'See [plans](noted:page/ffffffffffffffff) and secret\n\nTheirs only\n\nMine only',
+        );
+        expect(blocks.first, isNot(orig));
+        expect(jsonEncode(blocks.first), contains('ffffffffffffffff'), reason: 'the AI\'s link is kept');
+        // The text is the user's too, so it is never marked as the AI's (0117).
+        expect(isAiWritten(blocks.first), isFalse);
+      });
     }
 
     for (final type in ['noted.note', aiBoxTypeId]) {
