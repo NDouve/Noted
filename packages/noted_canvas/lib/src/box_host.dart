@@ -210,6 +210,10 @@ class _BoxHostState extends State<BoxHost> {
       }
     }
     final readOnly = widget.readOnly || c.readOnly;
+    // A sealed box renders read-only (its module's view), but unlike a
+    // read-only page it keeps the issue tap, selection, move, resize and
+    // delete: only its record can't change.
+    final sealed = node is BoxRecord && node.isSealed;
     final editable = module != null && live != null && !readOnly;
     final liveBox = live;
     // A box of a type the page disallows (not a switched-off module's box) can
@@ -244,7 +248,7 @@ class _BoxHostState extends State<BoxHost> {
             boxId: node.id,
             data: liveBox.data,
             bounds: b.rect,
-            readOnly: readOnly,
+            readOnly: readOnly || sealed,
             autoHeight: c.isAutoHeight(node as BoxRecord),
             autofocus: _autofocus,
             commit: (data) => _commit(node.id, liveBox.codec, data),
@@ -525,6 +529,43 @@ class _BoxHostState extends State<BoxHost> {
               if (!member) _handle(_Edge.bottomRight, b),
               if (selected || editing) ..._handleSquares(b, scheme, metrics),
             ],
+            // The box label: a small neutral tag on the top edge, left. It
+            // takes no pointer, so the grip under it still moves the box.
+            if (_labelText(node) case final text?)
+              Positioned(
+                left: m + metrics.space2,
+                top: boxGripHeight - _badgeHeight / 2,
+                height: _badgeHeight,
+                child: IgnorePointer(
+                  child: Semantics(
+                    label: sealed ? '$text, sealed, can only be read' : 'Label $text',
+                    child: ExcludeSemantics(
+                      child: DecoratedBox(
+                        key: ValueKey('box-label-${node.id}'),
+                        decoration: BoxDecoration(
+                          color: scheme.surface,
+                          borderRadius: metrics.borderSm,
+                          border: Border.all(color: scheme.outlineVariant),
+                        ),
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: metrics.space1),
+                          child: Center(
+                            widthFactor: 1,
+                            child: Text(
+                              text,
+                              style: type.small.copyWith(
+                                height: 1,
+                                fontWeight: FontWeight.w600,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             // The warning in the box's place: a small red chip on its top
             // edge. It opens that box's issue only.
             if ((conflicted || landed) && !readOnly && widget.onIssueTap != null)
@@ -573,6 +614,16 @@ class _BoxHostState extends State<BoxHost> {
   }
 
   static const double _badgeHeight = 20;
+
+  // The text of [node]'s label tag, or null for none: the label (a value this
+  // build doesn't know shows none); a sealed box without one shows SNAPSHOT,
+  // and one an older build wrote to after sealing says so.
+  static String? _labelText(CanvasNode node) {
+    if (node is! BoxRecord) return null;
+    final shown = node.label ?? (node.isSealed ? BoxLabel.snapshot : null);
+    if (shown == null) return null;
+    return node.changedAfterSealing ? '${shown.display} · changed after sealing' : shown.display;
+  }
 
   /// The visible resize handles: `handle` (8px) squares, `surface` fill and a
   /// 1px `accent` border, on the left, right and bottom edges and the bottom

@@ -244,6 +244,10 @@ String _asideName(String target) =>
 /// publish does) and the result is [ReplaceResult.refused]. It must not await
 /// or throw.
 ///
+/// [stillRedundant], when given (task 8, rollover), is asked synchronously
+/// right before the verified set-aside is unlinked once the new file landed.
+/// False (or a throw) keeps the set-aside as a `-recovered-` conflict copy.
+///
 /// It is one coordinated call (see `coordination.dart`): a write on the
 /// target's folder and a move of the target. A [StorageBusy] means nothing was
 /// written.
@@ -260,6 +264,7 @@ Future<ReplaceResult> replaceIfUnchanged(
   Future<void> Function(String path)? beforeFinalCheck,
   Future<void> Function(String path)? afterFinalRead,
   bool Function()? stillAllowed,
+  bool Function()? stillRedundant,
 }) async {
   if (expected != null && identity != null) {
     throw ArgumentError('give at most one of expected and identity');
@@ -282,6 +287,7 @@ Future<ReplaceResult> replaceIfUnchanged(
       beforeFinalCheck,
       afterFinalRead,
       stillAllowed,
+      stillRedundant,
     ),
   );
 }
@@ -337,6 +343,7 @@ Future<ReplaceResult> _replaceIfUnchanged(
   Future<void> Function(String path)? beforeFinalCheck,
   Future<void> Function(String path)? afterFinalRead,
   bool Function()? stillAllowed,
+  bool Function()? stillRedundant,
 ) async {
   if (expected == null && identity == null) {
     // One attempt, no retry, when the caller asked for no last check.
@@ -449,6 +456,17 @@ Future<ReplaceResult> _replaceIfUnchanged(
     beforeAsideDelete: beforeAsideDelete,
     beforeFinalCheck: beforeFinalCheck,
     afterFinalRead: afterFinalRead,
+    // Task 8: false keeps the set-aside (a conflict copy); a throw counts as
+    // false and never escapes a publish that already landed.
+    stillRedundant: stillRedundant == null
+        ? null
+        : () {
+            try {
+              return stillRedundant();
+            } on Object {
+              return false;
+            }
+          },
   );
   final kept = <String>[];
   switch (drop.kind) {

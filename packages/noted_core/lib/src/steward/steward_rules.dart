@@ -6,7 +6,7 @@ import 'dart:convert';
 
 import '../ai/ai_code.dart';
 import '../ai/ai_code_format.dart';
-import '../ai/box_settings.dart' show AiLocalRow, StewardLevel;
+import '../ai/box_settings.dart' show AiLocalRow, StewardLevel, StewardRef;
 import '../format/note_markdown.dart' show noteToMarkdown;
 
 // The steward box (0239, 0241): a binder's one steward box holds the user's
@@ -353,8 +353,63 @@ final class StewardApproval {
     return autoCommitConfirmed.contains((page, box)) ? StewardLevel.write : StewardLevel.read;
   }
 
+  /// The level of box [box] on page [page] this code's row names, or null when
+  /// the row has no entry for it (a legacy confirmed auto-commit is write).
+  StewardLevel? namedLevel(String page, String box) {
+    final rows = json['levelsConfirmed'];
+    if (rows is List) {
+      for (final e in rows) {
+        if (e is Map && e['page'] == page && e['box'] == box) {
+          return StewardLevel.fromWire(e['level']) ?? StewardLevel.read;
+        }
+      }
+    }
+    return autoCommitConfirmed.contains((page, box)) ? StewardLevel.write : null;
+  }
+
   /// As this machine knows it, as an [AiLocalRow] for [StewardCode.toAiCode].
   AiLocalRow get asLocalRow => AiLocalRow(id: code, approved: approved, answered: answered, lastUsed: lastUsed);
+}
+
+/// The steward of binder [binderId] whose id is [stewardId] with the codes of
+/// [data] (task 4b): every code entry bound to it, live or tombstoned, and the
+/// live ones. A bare id in `revoked` is a restriction only and never makes a
+/// code held.
+StewardRef stewardRefOf(StewardBoxData data, {required String stewardId, required String binderId}) {
+  final held = <String>{};
+  for (final c in data.codes) {
+    if (c.boundTo(box: stewardId, binder: binderId)) held.add(c.id);
+  }
+  return StewardRef(id: stewardId, held: held, live: held.difference(data.revoked));
+}
+
+/// What this machine confirmed for the steward [stewardId] of binder
+/// [binderId] in box [box] on page [page] (0244, task 4b): the steward's entry
+/// in `stewardLevelsConfirmed` when there is one, else the lowest among the
+/// rows of its held codes that name the box ([StewardApproval.namedLevel]),
+/// else read. [steward] is the steward's held codes.
+StewardLevel stewardConfirmedLevelOf(
+  Map<String, Object?> aiAccessJson,
+  StewardRef steward, {
+  required String binderId,
+  required String page,
+  required String box,
+}) {
+  final rows = aiAccessJson['stewardLevelsConfirmed'];
+  if (rows is List) {
+    for (final e in rows) {
+      if (e is Map && e['binder'] == binderId && e['steward'] == steward.id && e['page'] == page && e['box'] == box) {
+        return StewardLevel.fromWire(e['level']) ?? StewardLevel.read;
+      }
+    }
+  }
+  StewardLevel? lowest;
+  for (final a in stewardApprovalsOf(aiAccessJson)) {
+    if (!steward.held.contains(a.code)) continue;
+    final l = a.namedLevel(page, box);
+    if (l != null) lowest = lowest == null ? l : StewardLevel.lower(lowest, l);
+  }
+  return lowest ?? StewardLevel.read;
 }
 
 /// The steward approvals in the JSON of `ai-access.json` (read only).

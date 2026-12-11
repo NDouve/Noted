@@ -333,11 +333,11 @@ class CanvasController extends ChangeNotifier {
   }
 
   /// Saves new content for box [id] through its codec. Returns the updated
-  /// record, or null if the box is gone.
+  /// record, or null if the box is gone or sealed (nothing changes).
   BoxRecord? commit(String id, Object? data) {
     if (_readOnly) return null;
     final box = _page.node(id);
-    if (box is! BoxRecord || _disallowed.contains(box.typeId)) return null;
+    if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null) return null;
     final next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
@@ -487,6 +487,28 @@ class CanvasController extends ChangeNotifier {
     _set(_page.replaceNode(box.withFixedHeight(false)));
   }
 
+  /// Whether [setLabel] would act on box [id]: the page can be changed and
+  /// [id] is an unsealed box, of any type (a label is header metadata, so it
+  /// can change on a box this device doesn't run, file-format 4.3). Host only.
+  bool canSetLabel(String id) {
+    if (_disposed || _readOnly) return false;
+    final box = _page.node(id);
+    return box is BoxRecord && !box.isSealed;
+  }
+
+  /// Labels box [id] [value] (null: no label). One undo step; only the
+  /// header's `label` changes. Returns false, changing nothing, when
+  /// [canSetLabel] is false or the box already stores that label. Host only.
+  bool setLabel(String id, BoxLabel? value) {
+    if (!canSetLabel(id)) return false;
+    final box = _page.node(id)! as BoxRecord;
+    final next = box.withLabel(value);
+    if (identical(next, box)) return false;
+    _history.record(PageChange.label(id, box.rawLabel));
+    _set(_page.replaceNode(next));
+    return true;
+  }
+
   final List<VoidCallback> _editorCommits = [];
 
   /// Registers [commit] for [commitOpenEditors] (additive Box API member): a
@@ -583,11 +605,12 @@ class CanvasController extends ChangeNotifier {
   /// Replaces box [id]'s data through its codec, optionally with new
   /// [bounds], and redraws. When [undo] is given, page undo replays it as a
   /// diff (and restores the old bounds) instead of keeping a copy of the
-  /// content. Returns the updated record, or null if the box is gone.
+  /// content. Returns the updated record, or null if the box is gone or
+  /// sealed (nothing changes, no undo step).
   BoxRecord? editBox(String id, Object? data, {Bounds? bounds, BoxEdit? undo}) {
     if (_readOnly) return null;
     final box = _page.node(id);
-    if (box is! BoxRecord || _disallowed.contains(box.typeId)) return null;
+    if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null) return null;
     var next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
@@ -608,14 +631,15 @@ class CanvasController extends ChangeNotifier {
 
   /// Replaces the data of several boxes through their codecs as one undo
   /// step, for example when their attachments are embedded or moved to the
-  /// folder. Boxes that are gone are skipped. Returns how many changed.
+  /// folder. Boxes that are gone or sealed are skipped. Returns how many
+  /// changed.
   int replaceBoxData(Map<String, Object?> dataById) {
     if (_readOnly) return 0;
     var page = _page;
     final before = <PageChange>[];
     dataById.forEach((id, data) {
       final box = page.node(id);
-      if (box is! BoxRecord || _disallowed.contains(box.typeId)) return;
+      if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return;
       final codec = modules.codecs.codecFor(box.typeId);
       if (codec == null) return;
       before.add(PageChange.replaced(box));
@@ -638,12 +662,12 @@ class CanvasController extends ChangeNotifier {
   /// other step on the box keeps the settings it has then. Recorded as an
   /// outside change is ([applyExternal]), and saved. Returns the new record,
   /// or null when nothing was committed: a read-only page, a box that is gone,
-  /// of a type the page disallows or whose module is off, saved at a newer data
-  /// version, or a type without settings.
+  /// sealed, of a type the page disallows or whose module is off, saved at a
+  /// newer data version, or a type without settings.
   BoxRecord? commitBoxSettings(String id, Object? settings) {
     if (_readOnly || _disposed) return null;
     final box = _page.node(id);
-    if (box is! BoxRecord || _disallowed.contains(box.typeId)) return null;
+    if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
     final live = modules.codecs.resolve(box);
     if (live is! LiveBox) return null;
     final data = live.codec.withBoxSettings(live.data, settings);
@@ -954,7 +978,8 @@ class CanvasController extends ChangeNotifier {
   /// exactly the [source] a merge was made from ([sourceUnchanged]).
   bool canResolveWith(String id, {required MergeSource source, BoxConflict? conflict}) {
     final box = _boxFor(id);
-    if (box == null || _disallowed.contains(box.typeId)) return false;
+    // A sealed box is never resolved with merged content.
+    if (box == null || box.isSealed || _disallowed.contains(box.typeId)) return false;
     if (modules.moduleFor(box.typeId) == null) return false;
     final codec = modules.codecs.codecFor(box.typeId);
     if (codec == null || box.dataVersion > codec.dataVersion) return false;
@@ -1121,7 +1146,7 @@ class CanvasController extends ChangeNotifier {
 
   bool _isEmpty(String id) {
     final box = _page.node(id);
-    if (box is! BoxRecord || _disallowed.contains(box.typeId)) return false;
+    if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return false;
     final r = modules.codecs.resolve(box);
     return r is LiveBox && r.codec.isEmpty(r.data);
   }

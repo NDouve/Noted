@@ -9,6 +9,7 @@ import 'dart:math';
 import 'package:noted_core/noted_core_read.dart';
 
 import 'closed_access.dart';
+import 'closed_writer.dart' show ClosedWriter;
 import 'library.dart';
 import 'link_client.dart';
 import 'running_probe.dart';
@@ -71,6 +72,8 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     AiLinkCode.notWritable when e.message == closedWritesOffText => closedWritesOffText,
     AiLinkCode.notWritable when e.message == ambiguousPageText => ambiguousPageText,
     AiLinkCode.notWritable when e.message == binderUnusableText => binderUnusableText,
+    // The app answers it too (a sealed box, task 6).
+    AiLinkCode.notWritable when e.message == sealedBoxText => sealedBoxText,
     AiLinkCode.notWritable => 'This box does not take writes from an AI right now. Nothing was changed.',
     AiLinkCode.saveFailed => 'Noted could not save the change. Nothing was changed.',
     AiLinkCode.busy when e.message == notedBusyText => notedBusyText,
@@ -110,6 +113,7 @@ final class NotedToolbox {
     this.beforeClosedReplace,
     this.beforeClosedRead,
     this.beforeClosedHold,
+    this.closedRolloverSeam,
     this.beforeClosedRecheck,
     this.closedHoldLimit,
     this.closedClock,
@@ -129,6 +133,9 @@ final class NotedToolbox {
 
   /// Test hook: see [ClosedAccess.beforeHold].
   final Future<void> Function(int attempt)? beforeClosedHold;
+
+  /// Test hook: see [ClosedAccess.rolloverSeam].
+  final Future<void> Function(String step, ClosedWriter writer)? closedRolloverSeam;
 
   /// Test seam: the clock of the closed-app checks (default: the real one).
   final DateTime Function()? closedClock;
@@ -183,7 +190,7 @@ final class NotedToolbox {
     holdLimit: closedHoldLimit ?? defaultClosedHoldLimit,
     greets: () => _client.greets(),
     decode: boxDecode,
-  );
+  )..rolloverSeam = closedRolloverSeam;
 
   // Why Noted counts as running for a write: its lock is held (or can't be used), or
   // its link greets. Null: closed.
@@ -339,7 +346,10 @@ final class NotedToolbox {
       response = r.runningNow != null ? await _sendWrite(request, r.runningNow!) : r.response!;
     }
     return switch (response) {
-      AiLinkWritten(:final box) => (text: 'Written to box $box.', isError: false),
+      AiLinkWritten(:final box, :final rolloverDue) => (
+        text: rolloverDue ? 'Written to box $box. rollover_due: it is over its size limit, so a steward can roll it over.' : 'Written to box $box.',
+        isError: false,
+      ),
       AiLinkError() => linkErrorOutput(response),
       _ => _error("Noted's answer wasn't understood."),
     };
@@ -373,44 +383,107 @@ final class NotedToolbox {
     if (op == 'create_box' && args['type'] != null && args['type'] != 'note') {
       return _error('type must be "note", "flow" or "ai".');
     }
-    final request = AiLinkSteward(code: c, session: session, app: app, stewardOp: op, args: args);
+    // A label (task 6) goes with create_box, edit_box and edit_flow_box, and
+    // needs Organize in the box. An edit_box with a label and nothing to write
+    // only labels. (request_writer_code's `label` is the code's, not a box
+    // label.)
+    final hasLabel = args['label'] != null && _labelOps.contains(op);
+    if (hasLabel) {
+      if (!stewardLabelArg(args['label']).ok) return _error(stewardLabelArgText);
+      if (op == 'edit_box' && !args.containsKey('content') && !args.containsKey('mode')) op = 'set_box_label';
+    }
     final running = await _runningClass();
     // Codes are issued by the app, after the user allows it there: with Noted
     // closed nothing is read, logged or written, and the closed path is never
     // asked (invariant 4: this server mints no codes).
     if (running == null && op == 'request_writer_code') return _error(stewardCodesNeedRunningText);
-    AiLinkResponse response;
-    var viaApp = running != null;
-    if (running != null) {
-      response = await _sendWrite(request, running);
-    } else {
-      final r = await _closed.steward(c, op, args);
-      viaApp = r.runningNow != null;
-      response = r.runningNow != null ? await _sendWrite(request, r.runningNow!) : r.response!;
+    // An edit with a label, Noted running: the label first, so a refused
+    // label (no Organize, an older app) writes no content either.
+    var labelledFirst = false;
+    if (hasLabel && running != null && (op == 'edit_box' || op == 'edit_flow_box')) {
+      final labelArgs = {'page_id': args['page_id'], 'box_id': args['box_id'], 'label': args['label']};
+      final first = await _stewardCall(c, 'set_box_label', labelArgs, running);
+      if (first.response is AiLinkError) {
+        final e = first.response as AiLinkError;
+        if (first.viaApp && _isUnknownOp(e)) return _error(stewardLabelsOlderText);
+        if (e.message != e.code.defaultMessage && e.code != AiLinkCode.notApproved) return _error(e.message);
+        return linkErrorOutput(e);
+      }
+      labelledFirst = true;
+    }
+    var (:response, :viaApp) = await _stewardCall(c, op, args, running);
+    if (labelledFirst && response is AiLinkError) {
+      final e = response;
+      final why = e.message != e.code.defaultMessage && e.code != AiLinkCode.notApproved ? e.message : linkErrorOutput(e).text;
+      return _error('The label was set; the content wasn\'t written. $why');
     }
     // A read the app granted: built from the saved files here (invariant 4).
     if (viaApp && response is AiLinkStewardDone && response.result['granted'] == true) {
       response = await _closed.stewardReadGranted(c, op, args);
     }
+    // The app took the create or the edit without the label: the label is its
+    // own op (set_box_label), which an older app refuses. Closed, the server
+    // wrote the label in the same write.
+    if (hasLabel && viaApp && !labelledFirst && op != 'set_box_label' && response is AiLinkStewardDone) {
+      final boxId = op.startsWith('create_') ? response.result['box'] : args['box_id'];
+      final pageId = response.result['page'] ?? args['page_id'];
+      final labelArgs = {'page_id': pageId, 'box_id': boxId, 'label': args['label']};
+      final labelled = await _stewardCall(c, 'set_box_label', labelArgs, await _runningClass());
+      if (labelled.response is AiLinkError) {
+        final e = labelled.response as AiLinkError;
+        final labelOlder = labelled.viaApp && _isUnknownOp(e);
+        final done = const JsonEncoder.withIndent('  ').convert(response.result);
+        final why = labelOlder ? stewardLabelsOlderText : (e.message != e.code.defaultMessage ? e.message : linkErrorOutput(e).text);
+        return _error('$done\nThe ${op.startsWith('create_') ? 'box was created' : 'box was written'} without its label. $why');
+      }
+    }
     return switch (response) {
       AiLinkStewardDone(:final result) => (text: const JsonEncoder.withIndent('  ').convert(result), isError: false),
       // Only the answer to an op the app doesn't know means it is older.
-      AiLinkError(code: AiLinkCode.badRequest) when viaApp && (response.message == aiLinkStewardOpUnknownText || response.message == response.code.defaultMessage) =>
-        _error(
-          op == 'request_writer_code'
-              ? stewardCodesOlderText
-              : op == 'create_ai_box'
-              ? 'Noted is older than its AI server and can\'t create AI boxes at a steward\'s request. Update Noted.'
-              : op.endsWith('_flow_box')
-              ? 'Noted is older than its AI server and can\'t take flow box writes. Update Noted.'
-              : 'Noted is older than its AI server and has no steward tools. Update Noted.',
-        ),
+      AiLinkError(code: AiLinkCode.badRequest) when viaApp && _isUnknownOp(response) => _error(
+        op == 'request_writer_code'
+            ? stewardCodesOlderText
+            : op == 'set_box_label'
+            ? stewardLabelsOlderText
+            : op == 'create_ai_box'
+            ? 'Noted is older than its AI server and can\'t create AI boxes at a steward\'s request. Update Noted.'
+            : op == 'rollover_box'
+            ? 'Noted is older than its AI server and can\'t roll over boxes. Update Noted.'
+            : op.endsWith('_flow_box')
+            ? 'Noted is older than its AI server and can\'t take flow box writes. Update Noted.'
+            : 'Noted is older than its AI server and has no steward tools. Update Noted.',
+      ),
       AiLinkError() when response.message != response.code.defaultMessage && response.code != AiLinkCode.notApproved => _error(
         response.message,
       ),
       AiLinkError() => linkErrorOutput(response),
       _ => _error("Noted's answer wasn't understood."),
     };
+  }
+
+  // The steward ops that take a box label.
+  static const Set<String> _labelOps = {'create_box', 'create_flow_box', 'create_ai_box', 'edit_box', 'edit_flow_box'};
+
+  // The app's answer to a steward op it doesn't know: an app older than this
+  // server.
+  static bool _isUnknownOp(AiLinkError e) =>
+      e.code == AiLinkCode.badRequest && (e.message == aiLinkStewardOpUnknownText || e.message == e.code.defaultMessage);
+
+  // Sends the steward op [op] to the running app ([running] known), or
+  // decides it on the saved files while Noted is closed. The app never gets
+  // the `label` argument: it gets the label as its own op, set_box_label.
+  Future<({AiLinkResponse response, bool viaApp})> _stewardCall(
+    String code,
+    String op,
+    Map<String, Object?> args,
+    LockClass? running,
+  ) async {
+    final appArgs = !_labelOps.contains(op) ? args : {for (final e in args.entries) if (e.key != 'label') e.key: e.value};
+    final request = AiLinkSteward(code: code, session: session, app: app, stewardOp: op, args: appArgs);
+    if (running != null) return (response: await _sendWrite(request, running), viaApp: true);
+    final r = await _closed.steward(code, op, args);
+    if (r.runningNow != null) return (response: await _sendWrite(request, r.runningNow!), viaApp: true);
+    return (response: r.response!, viaApp: false);
   }
 
   // ---------------------------------------------------------------------------

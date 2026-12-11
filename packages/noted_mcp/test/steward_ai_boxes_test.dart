@@ -158,6 +158,14 @@ void main() {
     expect(ai.text, contains('AI boxes'));
   });
 
+  test('an older app: rollover_box gets its own message', () async {
+    final f = await fake();
+    f.answer = (_) => AiLinkResponse.error(AiLinkCode.badRequest, aiLinkStewardOpUnknownText).encode();
+    final out = await call('rollover_box', {'page_id': Ids.binderPriv, 'box_id': 'b', 'reason': 'r', 'archive_page': Ids.binderPage});
+    expect(out.isError, isTrue);
+    expect(out.text, "Noted is older than its AI server and can't roll over boxes. Update Noted.");
+  });
+
   test('the code never reaches an error text or the log when the app refuses', () async {
     final f = await fake();
     f.answer = (_) => AiLinkResponse.error(AiLinkCode.busy).encode();

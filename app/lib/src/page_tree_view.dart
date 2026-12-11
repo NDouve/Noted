@@ -18,6 +18,7 @@ import 'sidebar_geometry.dart';
 import 'sidebar_palette.dart';
 import 'sidebar_row.dart';
 import 'sidebar_tree_rows.dart';
+import 'steward_badge.dart';
 import 'template_dialogs.dart';
 
 /// Where on a row a dragged page is dropped.
@@ -804,6 +805,16 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
               color: NotedColors.of(context).textDisabled,
             ),
           ),
+          // What the copy holds for the steward (rule 2), if anything.
+          if (_nb.stewardCopyNoteOf(b, r) case final note?)
+            Padding(
+              padding: EdgeInsets.symmetric(horizontal: NotedMetrics.of(context).space2),
+              child: Text(
+                note,
+                key: ValueKey('binder-copy-steward-${r.path}'),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
           // The actions sit below the text, so two of them fit a narrow sidebar.
           if (r.canPutBack || r.canDelete)
             Align(
@@ -952,6 +963,13 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       child: SidebarBinderHeader(
         iconKey: ValueKey('binder-stripe-${b.path}'),
         title: b.title,
+        // The steward inbox badge (curator stage 1); opens Binder settings.
+        badge: StewardInboxBadge(
+          key: ValueKey('steward-badge-${b.path}'),
+          count: _nb.stewardBadgeOf(b.path).count,
+          warn: _nb.stewardBadgeOf(b.path).warn,
+          onTap: () => binderSettings(b),
+        ),
         palette: look.palette,
         roles: roles,
         focused: look.treeFocused && _focusId == e.id,
@@ -986,6 +1004,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         _item(r, AppCommands.binderNewPageFromTemplate),
         _item(r, AppCommands.binderCover),
         _item(r, AppCommands.binderSettings),
+        if (r[AppCommands.binderAssignToSteward] != null) _item(r, AppCommands.binderAssignToSteward),
         const NotedMenuDivider(),
         _item(r, AppCommands.binderSaveAsTemplate),
         if (r[AppCommands.binderSaveZip] != null) _item(r, AppCommands.binderSaveZip),
@@ -1000,6 +1019,25 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
 
   @override
   Future<void> pageSettings(PageMeta p) => showPageSettings(context, _nb, p.id);
+
+  @override
+  Future<void> assignOrphansOnPage(PageMeta p) => _assignOrphans(_nb.binderOfPage(p.id), pageId: p.id);
+
+  @override
+  Future<void> assignOrphansInBinder(BinderSection b) => _assignOrphans(b.path);
+
+  Future<void> _assignOrphans(String? binderPath, {String? pageId}) async {
+    if (binderPath == null) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      final text = await _nb.assignStewardOrphansIn(binderPath, pageId: pageId);
+      messenger
+        ?..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text(text)));
+    } on NotebookException catch (e) {
+      _report(messenger, e);
+    }
+  }
 
   @override
   Future<void> binderNewPage(BinderSection b) async {
@@ -1325,6 +1363,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       _item(r, AppCommands.rename),
       _item(r, AppCommands.moveToFolder),
       _item(r, AppCommands.pageSettings),
+      if (r[AppCommands.pageAssignToSteward] != null) _item(r, AppCommands.pageAssignToSteward),
       const NotedMenuDivider(),
       _item(r, AppCommands.moveUp),
       _item(r, AppCommands.moveDown),

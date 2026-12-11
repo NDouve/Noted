@@ -137,6 +137,7 @@ class _Store extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) {
     int? attempt;
     var landed = false;

@@ -174,7 +174,12 @@ RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
   var r = o;
   var isConflict = false;
   final bothRev = o.rev != null && c.rev != null;
-  if (bothRev && sameBoxVersion(o, c)) {
+  if (o.isSealed || c.isSealed) {
+    // Sealed on either side: the certified version is kept whole and sealed,
+    // the other recorded when it differs; never taken as newer by revision.
+    r = sealedKeep(o, c);
+    isConflict = !(bothRev ? sameBoxVersion(o, c) : sameBoxContent(o, c));
+  } else if (bothRev && sameBoxVersion(o, c)) {
     // The same version: the same revision and the same content.
   } else if (c.baseRev != null && c.baseRev == o.rev) {
     r = c; // the copy is newer
@@ -189,6 +194,7 @@ RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
   // The side that did not win, taken before r is rebuilt below (a rebuilt r is
   // a new object, so identity can't be asked later).
   final loser = identical(r, o) ? c : o;
+  r = withStickySeal(r, loser);
 
   // Conflicts already recorded on either side are all kept.
   final want = <BoxConflict>[...r.conflicts];
@@ -196,7 +202,7 @@ RawJson _recordedForm(CanvasNode c, bool forRecovery) =>
     if (!want.contains(x)) want.add(x);
   }
   if (isConflict) {
-    final other = BoxConflict.other(node: _recordedForm(c, forRecovery), at: copyTime);
+    final other = BoxConflict.other(node: _recordedForm(loser, forRecovery), at: copyTime);
     if (!want.any((x) => x.node == other.node)) want.add(other);
   }
   if (want.length != r.conflicts.length) r = r.withConflicts(want);
@@ -541,8 +547,11 @@ bool _pairedAt(CanvasNode o, Map<String, CanvasNode> copyById) {
 bool sameBoxVersion(BoxRecord a, BoxRecord b) =>
     a.rev != null && b.rev != null ? a.rev == b.rev && sameBoxContent(a, b) : sameBoxContent(a, b);
 
-/// Whether [x] was edited from [m]'s version.
-bool _derivedFrom(BoxRecord x, BoxRecord m) => x.rev != null && m.rev != null && x.baseRev == m.rev;
+/// Whether [x] was edited from [m]'s version. Never for a sealed [m]: a later
+/// rev on a sealed box is "changed after sealing", not a newer version that
+/// replaces it.
+bool _derivedFrom(BoxRecord x, BoxRecord m) =>
+    x.rev != null && m.rev != null && x.baseRev == m.rev && !m.isSealed;
 
 /// Whether the recorded [node] is [m]'s version (by the revision guards, not
 /// by raw text).
@@ -687,6 +696,18 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
               xx = x.withConflicts([for (final c in x.conflicts) if (!(c.deleted && isSettled(c))) c]);
             }
           }
+          // The sealed keep rule: [mine]'s certified sealed record stays, and
+          // the other writer's content is recorded, never written onto it.
+          if (m.isCertifiedSeal && !xx.isCertifiedSeal && !sameBoxVersion(xx, m)) {
+            final node = xx.withoutConflicts().toRaw();
+            var r = withStickySeal(m, xx);
+            r = _withRecords(r, [
+              if (!r.conflicts.any((c) => c.node == node)) BoxConflict.other(node: node, at: at, device: xx.device),
+              ..._missingRecords(r, xx),
+            ]);
+            if (!identical(r, x)) repl[m.id] = r;
+            continue;
+          }
           final add = <BoxConflict>[];
           final contentChanged = b is! BoxRecord || mn is! BoxRecord || !sameBoxVersion(b, mn);
           if (contentChanged && !sameBoxVersion(xx, m) && !_derivedFrom(xx, m)) {
@@ -703,6 +724,11 @@ List<BoxConflict> _heldRecords(CanvasNode? b) => b is BoxRecord ? b.conflicts : 
               r = r.withBounds(m.bounds).withRawLayout(m.rawLayout); // a layout goes with its bounds
             }
             if (bb == null || mn.fixedHeight != bb.fixedHeight) r = r.withFixedHeight(m.fixedHeight);
+          }
+          // [mine]'s label change, lost to the other writer's file, by the
+          // label merge rule (task 6); a sealed result keeps its own.
+          if (mn is BoxRecord && b is BoxRecord && mn.rawLabel?.text != b.rawLabel?.text && !r.isSealed) {
+            r = r.withRawLabel(mergedLabel(b, mn, xx));
           }
           if (!identical(r, x)) repl[m.id] = r;
         } else if (!held.contains(m)) {
@@ -851,12 +877,18 @@ NotedPage settledInFile(NotedPage base, NotedPage mine, NotedPage theirs) {
     if (learned.isEmpty) continue;
     final match = sameBoxVersion(t, m) || learned.any((c) => !c.deleted && _nodeIsVersion(c.node!, m));
     if (!match) continue;
+    // The sealed keep rule: [mine]'s certified sealed record stays; the file's
+    // other content is merged as a conflict by the replay, never written here.
+    if (m.isCertifiedSeal && !t.isCertifiedSeal && !sameBoxVersion(t, m)) continue;
     var r = _withRecords(t, _missingRecords(t, m));
     final bb = b is BoxRecord ? b : null;
     if (bb == null || m.bounds != bb.bounds || m.rawLayout != bb.rawLayout) {
       r = r.withBounds(m.bounds).withRawLayout(m.rawLayout); // a layout goes with its bounds
     }
     if (bb == null || m.fixedHeight != bb.fixedHeight) r = r.withFixedHeight(m.fixedHeight);
+    // [mine]'s label change too, by the label merge rule (task 6); a sealed
+    // result keeps its own.
+    if (!r.isSealed) r = r.withRawLabel(mergedLabel(bb, m, t));
     repl[m.id] = r;
   }
 

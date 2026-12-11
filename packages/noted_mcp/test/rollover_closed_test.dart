@@ -1,0 +1,650 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_mcp/noted_mcp.dart';
+
+import 'closed_test.dart' show token;
+import 'fixture.dart';
+
+// rollover_box while Noted is closed (task 8, 0244, 0249): copy to a sealed
+// archive box, verify from a fresh read, then clear the verified blocks, under
+// one hold. Every race the design names is a hook between two of the steps.
+
+const _id = '3200000000000001';
+const _log = 'logbox';
+
+Map<String, Object?> _para(String t) => {
+  'type': 'paragraph',
+  'data': {
+    'delta': [
+      {'insert': t},
+    ],
+  },
+};
+
+void main() {
+  late Directory root;
+  late Directory data;
+  late String trips;
+  late String binderId;
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('noted_mcp_rollover');
+    data = writeFixture(root);
+    trips = '${root.path}/Trips';
+    binderId = Binder.parse(File('$trips/$binderFileName').readAsStringSync()).id;
+  });
+  tearDown(() => root.deleteSync(recursive: true));
+
+  String pagePath(String id) => '$trips/$id.canvas';
+  final livePage = Ids.binderPage;
+  final archivePage = Ids.binderPriv;
+
+  void install() {
+    final stewardData = StewardBoxData.empty()
+        .withClosedWrites(true)
+        .withCode(
+          StewardCode.entry(
+            id: _id,
+            label: 'Steward',
+            hash: aiKeyHash('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'),
+            created: DateTime.utc(2026, 1, 1),
+            binder: binderId,
+            box: 'stw',
+          ),
+        );
+    final steward = BoxRecord.create(
+      id: 'stw',
+      typeId: stewardBoxTypeId,
+      dataVersion: 1,
+      bounds: const Bounds(0, 200, 300, 100),
+      data: RawJson.encode(stewardData.json),
+      snapshotText: '',
+      rev: 'r-stw',
+    );
+    final inbox = BoxRecord.create(
+      id: 'inb',
+      typeId: stewardInboxTypeId,
+      dataVersion: 1,
+      bounds: const Bounds(320, 200, 300, 100),
+      data: RawJson.encode(StewardInboxData.empty().json),
+      snapshotText: '',
+      rev: 'r-inb',
+    );
+    final page = readPage(File(pagePath(livePage)).readAsStringSync());
+    File(pagePath(livePage)).writeAsStringSync(writePage(page.insertNode(steward).insertNode(inbox)));
+  }
+
+  void approve() {
+    File('${data.path}/ai-access.json').writeAsStringSync(
+      jsonEncode({
+        'format': 1,
+        'codes': <Object?>[],
+        'stewardApprovals': [
+          {
+            'code': _id,
+            'binder': binderId,
+            'box': 'stw',
+            'approved': '2026-01-02T00:00:00.000Z',
+            'grantedUnder': {'closedWrites': true},
+            'autoCommitConfirmed': <Object?>[],
+            'levelsConfirmed': <Object?>[],
+          },
+        ],
+      }),
+    );
+  }
+
+  Map<String, Object?> settings({String? mode = 'steward', int? limitKb, Map<String, Object?>? steward, bool owner = true, Map<String, Object?>? extra}) => {
+    'v': 1,
+    if (owner) 'owner': {'kind': 'steward', 'code': _id},
+    'access': {
+      'codes': [
+        {'id': 'w1', 'role': 'writer'},
+      ],
+    },
+    'steward': ?steward,
+    'rollover': {'mode': ?mode, 'limitKb': ?limitKb, ...?extra},
+  };
+
+  // Puts (or replaces) the live box on the live page.
+  void putLive(List<String> blocks, {Map<String, Object?>? settingsMap, String type = 'noted.note', String id = _log}) {
+    final d = {
+      'document': {'type': 'page', 'children': [for (final b in blocks) _para(b)]},
+      'settings': settingsMap ?? settings(),
+    };
+    final b = BoxRecord.create(
+      id: id,
+      typeId: type,
+      dataVersion: 1,
+      bounds: const Bounds(40, 400, 360, 200),
+      data: RawJson.encode(d),
+      snapshotText: blocks.join('\n'),
+      rev: 'r-$id',
+    );
+    final file = File(pagePath(livePage));
+    var page = readPage(file.readAsStringSync());
+    page = page.node(id) == null ? page.insertNode(b) : page.replaceNode(b);
+    file.writeAsStringSync(writePage(page));
+  }
+
+  NotedPage read(String id) => readPage(File(pagePath(id)).readAsStringSync());
+  BoxRecord liveBox() => read(livePage).node(_log)! as BoxRecord;
+  List<BoxRecord> copies() => [for (final n in read(archivePage).nodes) if (n is BoxRecord && n.isSealed) n];
+  List<String> texts(BoxRecord b) => [for (final x in rolloverBlocksOf(b.data)!) aiBlockText(x as Map)];
+
+  // Rewrites the live box's blocks (an AI or user edit landing on disk).
+  void editLive(List<Map<String, Object?>> Function(List<Map<String, Object?>> kids) change, {Map<String, Object?> Function(Map<String, Object?>)? onSettings}) {
+    final b = liveBox();
+    final d = (b.data!.decode()! as Map).cast<String, Object?>();
+    final doc = Map<String, Object?>.from(d['document']! as Map);
+    doc['children'] = change([for (final k in doc['children']! as List) (k as Map).cast<String, Object?>()]);
+    var next = {...d, 'document': doc};
+    if (onSettings != null) next = {...next, 'settings': onSettings((d['settings']! as Map).cast<String, Object?>())};
+    final file = File(pagePath(livePage));
+    file.writeAsStringSync(
+      writePage(read(livePage).replaceNode(b.withContent(data: RawJson.encode(next), dataVersion: 1, snapshotText: b.snapshotText, newRev: 'r-edit${b.rev}'))),
+    );
+  }
+
+  void appendLive(String t) => editLive((k) => [...k, _para(t)]);
+
+  Map<String, Object?> args({String? reason = 'stage closed', String? archive}) => {
+    'page_id': livePage,
+    'box_id': _log,
+    'reason': ?reason,
+    'archive_page': archive ?? archivePage,
+  };
+
+  Future<ToolOutput> roll({Map<String, Object?>? a, Future<void> Function(String, ClosedWriter)? seam}) =>
+      NotedToolbox(
+        data,
+        session: 's',
+        app: 'Test App',
+        greetingTimeout: const Duration(milliseconds: 500),
+        responseTimeout: const Duration(seconds: 5),
+        closedRolloverSeam: seam,
+      ).steward('rollover_box', code: token(_id), args: a ?? args());
+
+  Map<String, Object?> json(ToolOutput o) => jsonDecode(o.text) as Map<String, Object?>;
+
+  List<String> strays(String pageId) => [
+    for (final f in Directory(trips).listSync())
+      if (f is File && f.path.contains(pageId) && !f.path.endsWith('$pageId.canvas') && !f.path.endsWith('.tmp')) f.path,
+  ];
+
+  void replaceArchive(NotedPage Function(NotedPage p) change) {
+    File(pagePath(archivePage)).writeAsStringSync(writePage(change(read(archivePage))));
+  }
+
+  setUp(() {
+    install();
+    approve();
+    putLive(['one', 'two', 'three']);
+  });
+
+  group('the rollover', () {
+    test('copies to a sealed SNAPSHOT, verifies, clears; reloads equal; no stray file', () async {
+      final before = liveBox();
+      final out = await roll();
+      expect(out.isError, isFalse, reason: out.text);
+      expect(json(out)['archive_page'], archivePage);
+      final c = copies().single;
+      expect(c.label, BoxLabel.snapshot);
+      expect(c.changedAfterSealing, isFalse, reason: 'seal.rev is the published rev');
+      expect(texts(c), ['one', 'two', 'three']);
+      expect(c.data!.text, isNot(contains('owner')));
+      expect(c.data!.text, isNot(contains('"codes"')));
+      expect(c.seal!.source?.box, _log);
+      expect(c.seal!.reason, 'stage closed');
+      final live = liveBox();
+      expect(live.id, before.id);
+      expect(texts(live), ['']);
+      final s = (live.data!.decode()! as Map)['settings']! as Map;
+      expect(s['owner'], (before.data!.decode()! as Map)['settings']['owner']);
+      expect(s['access'], (before.data!.decode()! as Map)['settings']['access']);
+      expect((s['rollover']! as Map)['last']['id'], c.seal!.rollover);
+      expect((s['rollover']! as Map)['last']['at'], c.seal!.to, reason: 'last.at is the copy\'s seal.to');
+      expect(strays(livePage), isEmpty);
+      expect(strays(archivePage), isEmpty);
+      for (final id in [livePage, archivePage]) {
+        final p = readPage(File(pagePath(id)).readAsStringSync());
+        final again = readPage(writePage(p));
+        expect([for (final n in again.nodes) n.toRaw().text], [for (final n in p.nodes) n.toRaw().text], reason: 'reload equivalence of $id');
+      }
+    });
+
+    test('a second rollover of the emptied box is refused, and nothing is lost', () async {
+      expect((await roll()).isError, isFalse);
+      final again = await roll();
+      expect(again.isError, isTrue);
+      expect(again.text, 'This box is empty.');
+      expect(copies(), hasLength(1));
+    });
+
+    test('entries added since stay after the removed prefix, and a second rollover moves them', () async {
+      expect((await roll()).isError, isFalse);
+      appendLive('later');
+      expect(texts(liveBox()), ['', 'later']);
+      editLive((k) => [k.last]);
+      expect((await roll()).isError, isFalse);
+      expect(copies(), hasLength(2));
+    });
+
+    test('steward_info lists a box over its size limit as rollover_due; a sealed box is not', () async {
+      putLive(['x' * 3000], settingsMap: settings(mode: 'size', limitKb: 2));
+      final info = json(await NotedToolbox(data, session: 's', app: 'T', greetingTimeout: const Duration(milliseconds: 500), responseTimeout: const Duration(seconds: 5)).steward('steward_info', code: token(_id)));
+      final due = [for (final b in info['boxes']! as List) if ((b as Map)['rollover_due'] == true) b['box']];
+      expect(due, [_log]);
+      expect((await roll()).isError, isFalse);
+      final after = json(await NotedToolbox(data, session: 's', app: 'T', greetingTimeout: const Duration(milliseconds: 500), responseTimeout: const Duration(seconds: 5)).steward('steward_info', code: token(_id)));
+      expect([for (final b in after['boxes']! as List) if ((b as Map)['rollover_due'] == true) b['box']], isEmpty);
+    });
+  });
+
+  group('the append race', () {
+    test('an entry appended after verify and before the clear stays; the copy holds the original blocks', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'verified') appendLive('appended');
+        },
+      );
+      expect(out.isError, isFalse, reason: out.text);
+      expect(texts(copies().single), ['one', 'two', 'three']);
+      expect(texts(liveBox()), ['appended']);
+    });
+
+    test('an entry appended while the live publish prepares (the file changes under it) is retried', () async {
+      var appended = false;
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'live-writer' && !appended) {
+            appended = true;
+            w.beforeAside = () async => appendLive('mid-publish');
+          }
+        },
+      );
+      expect(out.isError, isFalse, reason: out.text);
+      expect(texts(liveBox()), ['mid-publish']);
+      expect(copies(), hasLength(1), reason: 'the copy is not redone');
+    });
+  });
+
+  group('verify before clear', () {
+    test('the archive replaced without the copy: no clear, the live bytes unchanged', () async {
+      final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
+      final liveBefore = File(pagePath(livePage)).readAsStringSync();
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'copied') File(pagePath(archivePage)).writeAsStringSync(archiveBefore);
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(out.text, contains('could not be verified'));
+      expect(File(pagePath(livePage)).readAsStringSync(), liveBefore);
+    });
+
+    test('the copy with a changed block: no clear', () async {
+      final liveBefore = File(pagePath(livePage)).readAsStringSync();
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'copied') return;
+          final c = copies().single;
+          final d = (c.data!.decode()! as Map).cast<String, Object?>();
+          final doc = Map<String, Object?>.from(d['document']! as Map);
+          doc['children'] = [_para('changed'), ...(doc['children']! as List).skip(1)];
+          replaceArchive((p) => p.replaceNode(_resealed(c, {...d, 'document': doc})));
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(out.text, contains('could not be verified'));
+      expect(File(pagePath(livePage)).readAsStringSync(), liveBefore);
+    });
+
+    test('2b: the archive replaced without the copy after verify, while the live replace prepares: no clear', () async {
+      final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
+      final liveBefore = File(pagePath(livePage)).readAsStringSync();
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'live-writer') w.beforeAside = () async => File(pagePath(archivePage)).writeAsStringSync(archiveBefore);
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(File(pagePath(livePage)).readAsStringSync(), liveBefore);
+      expect(strays(livePage), isEmpty);
+    });
+
+    test('2c: the archive replaced after the live publish, before retirement: the old bytes are kept (nothing lost)', () async {
+      final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'live-writer') w.beforeAsideDelete = (aside) async => File(pagePath(archivePage)).writeAsStringSync(archiveBefore);
+        },
+      );
+      expect(out.isError, isFalse, reason: out.text);
+      expect(texts(liveBox()), ['']);
+      final kept = strays(livePage);
+      expect(kept, hasLength(1), reason: 'the old live bytes stay as a conflict copy');
+      final keptBox = readPage(File(kept.single).readAsStringSync()).node(_log)! as BoxRecord;
+      expect(texts(keptBox), ['one', 'two', 'three']);
+    });
+
+    test('2c-prime: the archive replaced at the drop\'s final read: the set-aside is kept', () async {
+      final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'live-writer') w.afterFinalRead = (p) async => File(pagePath(archivePage)).writeAsStringSync(archiveBefore);
+        },
+      );
+      expect(out.isError, isFalse, reason: out.text);
+      expect(strays(livePage), hasLength(1));
+    });
+
+    test('2d: after a race and a crash every removed entry is in a file on disk', () async {
+      final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
+      await roll(
+        seam: (step, w) async {
+          if (step == 'live-writer') w.beforeAsideDelete = (aside) async => File(pagePath(archivePage)).writeAsStringSync(archiveBefore);
+        },
+      );
+      final every = StringBuffer()..write(File(pagePath(livePage)).readAsStringSync());
+      for (final f in [...strays(livePage), pagePath(archivePage)]) {
+        every.write(File(f).readAsStringSync());
+      }
+      for (final t in ['one', 'two', 'three']) {
+        expect(every.toString(), contains('"$t"'));
+      }
+    });
+  });
+
+  group('crash and resume', () {
+    test('a crash after the copy: the rerun resumes it, one copy, the clear completes', () async {
+      await expectLater(
+        roll(
+          seam: (step, w) async {
+            if (step == 'copied') throw StateError('crash');
+          },
+        ),
+        throwsStateError,
+      );
+      expect(copies(), hasLength(1));
+      expect(texts(liveBox()), ['one', 'two', 'three'], reason: 'nothing cleared yet');
+      final out = await roll();
+      expect(out.isError, isFalse, reason: out.text);
+      expect(copies(), hasLength(1), reason: 'resumed, not copied again');
+      expect(texts(liveBox()), ['']);
+    });
+
+    test('a copy whose after is stale is a duplicate: a new copy is made', () async {
+      // An unfinished copy from an older rollover (it names another last id).
+      final live = liveBox();
+      final stale = buildArchiveCopy(
+        live: live,
+        newBoxId: 'oldcopy',
+        bounds: const Bounds(0, 900, 360, 200),
+        rolloverId: 'aaaaaaaaaaaaaaaa',
+        after: 'zzzzzzzzzzzzzzzz',
+        from: null,
+        to: 1,
+        reason: 'old',
+        sourcePage: livePage,
+        rev: 'oldrev',
+      )!;
+      replaceArchive((p) => p.insertNode(stale.box));
+      final out = await roll();
+      expect(out.isError, isFalse, reason: out.text);
+      expect(copies(), hasLength(2));
+      expect(texts(liveBox()), ['']);
+    });
+  });
+
+  group('aborts at the clear leave the live box untouched', () {
+    test('an early entry edited mid-flight', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'verified') editLive((k) => [_para('ONE'), ...k.skip(1)]);
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(texts(liveBox()), ['ONE', 'two', 'three']);
+      expect(copies(), hasLength(1), reason: 'the copy stays, complete and unfinished');
+    });
+
+    test('the level is lowered between the copy and the clear', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'verified') {
+            editLive((k) => k, onSettings: (s) => {...s, 'steward': {'access': {_id: 'write'}}});
+          }
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
+    test('the box type disallowed in the live page header between the copy and the clear: nothing is cleared (R-1)', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'verified') return;
+          final f = File(pagePath(livePage));
+          final p = readPage(f.readAsStringSync());
+          f.writeAsStringSync(writePage(p.withMeta(p.meta.withBoxType('noted.note', false))));
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
+    test('rollover turned off between the copy and the clear', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'verified') editLive((k) => k, onSettings: (s) => {...s, 'rollover': {'mode': 'off'}});
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
+    test('the box becomes conflicted between the copy and the clear', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'verified') return;
+          final b = liveBox();
+          final other = b.withContent(data: b.data!, dataVersion: 1, snapshotText: 'x', newRev: 'other');
+          File(pagePath(livePage)).writeAsStringSync(
+            writePage(read(livePage).replaceNode(b.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))),
+          );
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+
+    test('a rollover by someone else meanwhile (last.id moved): nothing removed', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'verified') {
+            editLive((k) => k, onSettings: (s) => {...s, 'rollover': {'mode': 'steward', 'last': {'id': 'ffffffffffffffff', 'at': 5}}});
+          }
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(texts(liveBox()), ['one', 'two', 'three']);
+    });
+  });
+
+  group('two rollovers on stale bytes', () {
+    // Another writer's whole rollover (copy, then clear, with its own id).
+    void otherRollover() {
+      final live = read(livePage);
+      final b = live.node(_log)! as BoxRecord;
+      final c = buildArchiveCopy(
+        live: b,
+        newBoxId: 'aaaaaaaaaaaaaaaa',
+        bounds: const Bounds(40, 900, 360, 200),
+        rolloverId: 'aaaaaaaaaaaaaaaa',
+        after: null,
+        from: null,
+        to: 5000,
+        reason: 'other',
+        sourcePage: livePage,
+        rev: 'aaaaaaaaaaaaaaab',
+      )!;
+      File(pagePath(archivePage)).writeAsStringSync(writePage(read(archivePage).insertNode(c.box)));
+      final cleared = clearRolledBlocks(b, c.blocks, rolloverId: 'aaaaaaaaaaaaaaaa', after: null, at: 5000, mode: RolloverMode.steward, newRev: 'aaaaaaaaaaaaaaac');
+      File(pagePath(livePage)).writeAsStringSync(writePage(live.replaceNode(cleared.box!)));
+    }
+
+    test('A clears while B holds its copy: B\'s clear is refused, B reruns with a fresh copy, nothing is lost', () async {
+      final b1 = await roll(
+        seam: (step, w) async {
+          if (step == 'verified') otherRollover();
+        },
+      );
+      expect(b1.isError, isTrue);
+      expect(texts(liveBox()), ['']);
+      expect(copies(), hasLength(2), reason: 'A\'s copy and B\'s unfinished copy');
+      appendLive('later');
+      final b2 = await roll();
+      expect(b2.isError, isFalse, reason: b2.text);
+      expect(copies(), hasLength(3), reason: 'a fresh copy: B\'s stale one is not resumed');
+      expect(texts(liveBox()), ['']);
+      expect({for (final c in copies()) ...texts(c)}, containsAll(['one', 'two', 'three', 'later']));
+    });
+
+    test('A cleared and the same entries are back: B\'s clear reaches the last.id check and is refused', () async {
+      final out = await roll(
+        seam: (step, w) async {
+          if (step != 'verified') return;
+          otherRollover();
+          editLive((k) => [_para('one'), _para('two'), _para('three')]);
+        },
+      );
+      expect(out.isError, isTrue);
+      expect(out.text, contains(rolloverMovedText));
+      expect(texts(liveBox()), ['one', 'two', 'three'], reason: 'the entries are still there: the prefix matched, last.id did not');
+    });
+  });
+
+  group('steward.text', () {
+    String hashOf(List<String> t) => stewardDocumentHash({'type': 'page', 'children': [for (final b in t) _para(b)]});
+
+    test('follows when it matched the document being replaced', () async {
+      putLive(['one', 'two', 'three'], settingsMap: settings(steward: {'text': hashOf(['one', 'two', 'three'])}));
+      expect((await roll()).isError, isFalse);
+      final st = ((liveBox().data!.decode()! as Map)['settings']! as Map)['steward']! as Map;
+      expect(
+        st['text'],
+        stewardDocumentHash({'type': 'page', 'children': [{'type': 'paragraph', 'data': {'delta': <Object?>[]}}]}),
+        reason: 'the empty paragraph a cleared box holds',
+      );
+    });
+
+    test('a mid-flight append is decided on the re-read bytes: the hash no longer matches, so it is left', () async {
+      final old = hashOf(['one', 'two', 'three']);
+      putLive(['one', 'two', 'three'], settingsMap: settings(steward: {'text': old}));
+      final out = await roll(
+        seam: (step, w) async {
+          if (step == 'verified') appendLive('appended');
+        },
+      );
+      expect(out.isError, isFalse, reason: out.text);
+      final st = ((liveBox().data!.decode()! as Map)['settings']! as Map)['steward']! as Map;
+      expect(st['text'], old);
+    });
+  });
+
+  group('refusals', () {
+    Future<void> refused(Future<ToolOutput> r, {String? text}) async {
+      final before = File(pagePath(livePage)).readAsStringSync();
+      final archiveBefore = File(pagePath(archivePage)).readAsStringSync();
+      final out = await r;
+      expect(out.isError, isTrue, reason: out.text);
+      if (text != null) expect(out.text, contains(text));
+      expect(File(pagePath(livePage)).readAsStringSync(), before);
+      expect(File(pagePath(archivePage)).readAsStringSync(), archiveBefore, reason: 'the server never changes the archive on a refusal');
+    }
+
+    test('a disallowed type is refused before any decode of the box (0166): an unreadable box says so as unavailable', () async {
+      // A box whose data can't be read (no document), its type switched off by the binder.
+      putLive(['one'], settingsMap: settings());
+      final f = File(pagePath(livePage));
+      final p = readPage(f.readAsStringSync());
+      final b = p.node(_log)! as BoxRecord;
+      f.writeAsStringSync(writePage(p.replaceNode(b.withContent(data: RawJson.encode({'settings': settings()}), dataVersion: 1, snapshotText: '', newRev: 'nodoc'))));
+      final bf = File('$trips/$binderFileName');
+      bf.writeAsStringSync(Binder.parse(bf.readAsStringSync()).withBoxType('noted.note', false).write());
+      final out = await roll();
+      expect(out.isError, isTrue);
+      expect(out.text, isNot(contains("can't be read")), reason: 'availability first, no decode');
+    });
+
+    test('no archive page, the live page as archive, an unknown or unreached page', () async {
+      final a = args()..remove('archive_page');
+      await refused(roll(a: a), text: rolloverNoArchiveText);
+      await refused(roll(a: args(archive: livePage)), text: "can't be the page");
+      await refused(roll(a: args(archive: 'nope')));
+      await refused(roll(a: args(archive: Ids.binderGuarded)));
+      await refused(roll(a: args(archive: Ids.public)));
+    });
+
+    test('off, a missing or long reason, level Write', () async {
+      putLive(['a'], settingsMap: settings(mode: 'off'));
+      await refused(roll(), text: rolloverOffText);
+      putLive(['a']);
+      await refused(roll(a: args(reason: null)), text: 'reason');
+      await refused(roll(a: args(reason: 'x' * 201)));
+      putLive(['a'], settingsMap: settings(steward: {'access': {_id: 'write'}}));
+      await refused(roll(), text: 'Organize');
+    });
+
+    test('a box the steward does not own and has no level in', () async {
+      putLive(['a'], settingsMap: settings(owner: false));
+      await refused(roll(), text: 'Organize');
+    });
+
+    test('flow, drawing and unknown box types', () async {
+      for (final t in ['noted.flow', 'noted.drawing', 'x.unknown']) {
+        putLive(['a'], type: t, id: _log);
+        await refused(roll());
+      }
+    });
+
+    test('a sealed box and a box without entries', () async {
+      putLive(['']);
+      await refused(roll(), text: 'empty');
+      putLive(['a']);
+      final b = liveBox();
+      File(pagePath(livePage)).writeAsStringSync(writePage(read(livePage).replaceNode(b.withSeal(BoxSeal(rev: b.rev, at: 1, by: 'steward')))));
+      await refused(roll(), text: sealedBoxText);
+    });
+
+    test('an archive page with a conflict, or one that disallows the type', () async {
+      final p = read(archivePage);
+      final box = BoxRecord.create(id: 'cbox', typeId: 'noted.note', dataVersion: 1, bounds: const Bounds(0, 0, 10, 10), data: RawJson.encode({'document': {'type': 'page', 'children': <Object?>[]}}), snapshotText: '', rev: 'a');
+      final other = box.withContent(data: box.data!, dataVersion: 1, snapshotText: 'b', newRev: 'b');
+      File(pagePath(archivePage)).writeAsStringSync(writePage(p.insertNode(box.withConflicts([BoxConflict.other(node: other.toRaw(), at: 1)]))));
+      await refused(roll(), text: 'conflict');
+    });
+
+    test('the write is logged', () async {
+      expect((await roll()).isError, isFalse);
+      final log = File('${data.path}/ai-mcp-log.jsonl').readAsStringSync();
+      expect(log, contains('steward_rollover_box'));
+    });
+  });
+}
+
+// The archive copy [c] with other data, re-sealed as published (a replacement
+// that keeps the copy's seal but changes a block).
+BoxRecord _resealed(BoxRecord c, Map<String, Object?> data) {
+  final raw = c.toRaw().text;
+  final data0 = c.data!.text;
+  return readNode(RawJson.trusted(raw.replaceFirst(data0, jsonEncode(data))), fallbackId: c.id) as BoxRecord;
+}

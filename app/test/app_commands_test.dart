@@ -65,6 +65,10 @@ class _Actions implements PageTreeActions {
   Future<void> openBinderZip() async {}
   @override
   Future<void> pageSettings(PageMeta page) async => calls.add('pageSettings ${page.id}');
+  @override
+  Future<void> assignOrphansOnPage(PageMeta page) async => calls.add('assignPage ${page.id}');
+  @override
+  Future<void> assignOrphansInBinder(BinderSection binder) async => calls.add('assignBinder ${binder.path}');
 }
 
 void main() {

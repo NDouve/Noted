@@ -175,12 +175,17 @@ final class ClosedWriter {
   /// successful publish it deletes the aside only if it still verifies. If publishing
   /// fails, the aside is put back the same exclusive way (kept as a conflict
   /// copy if that is not possible) and the answer is [PageReplace.refused].
+  ///
+  /// [stillRedundant] (rollover, task 8) is asked synchronously right before the
+  /// verified aside is unlinked; false or a throw keeps it as a conflict copy,
+  /// and the answer is still [PageReplace.done].
   Future<PageReplace> replacePage(
     String path, {
     required List<int> expected,
     required List<int> text,
     bool Function()? alive,
     bool Function()? mayCommit,
+    bool Function()? stillRedundant,
   }) async {
     bool up() => alive == null || alive();
     File? tmp;
@@ -257,6 +262,17 @@ final class ClosedWriter {
           beforeFinalCheck: beforeFinalCheck,
           afterFinalRead: afterFinalRead,
           late: false,
+          // Rollover (task 8): the old live bytes are dropped only while the
+          // archive file still holds the copy; a throw counts as false.
+          stillRedundant: stillRedundant == null
+              ? null
+              : () {
+                  try {
+                    return stillRedundant();
+                  } on Object {
+                    return false;
+                  }
+                },
         );
       } on Object {
         // Published; the aside stays as a conflict copy.
@@ -358,6 +374,24 @@ final class ClosedWriter {
           // Left behind at worst; it is not a page file.
         }
       }
+    }
+  }
+
+  /// Whether the archive page file at [path] holds the rollover copy now
+  /// (task 8): read directly, synchronously, outside any lock or coordination;
+  /// a lock, a missing file or any error is false (it fails closed).
+  static bool archiveHoldsFileSync(
+    String path, {
+    required String pageId,
+    required String boxId,
+    required String typeId,
+    required List<Object?> blocks,
+    required String rollover,
+  }) {
+    try {
+      return archiveHoldsBytes(File(path).readAsBytesSync(), pageId: pageId, boxId: boxId, typeId: typeId, blocks: blocks, rollover: rollover);
+    } on Object {
+      return false;
     }
   }
 

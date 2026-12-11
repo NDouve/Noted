@@ -267,6 +267,33 @@ void main() {
     });
   });
 
+  group('sealed boxes', () {
+    test('a layout change on a sealed box keeps its rev, so it stays the certified record', () {
+      final b = layoutBox('a', 'a');
+      final sealed = b.withSeal(BoxSeal(rev: b.rev, at: 5, by: 'steward'));
+      expect(sealed.isCertifiedSeal, isTrue);
+      final pinned = sealed.withLayoutChange(sealed.layout!.withPinned(true).toRaw(), newRev: 'fresh');
+      expect(pinned.layout!.pinned, isTrue);
+      expect(pinned.rev, sealed.rev);
+      expect(pinned.isCertifiedSeal, isTrue);
+      expect(pinned.changedAfterSealing, isFalse);
+      // The same change on an unsealed box mints a rev as ever.
+      expect(b.withLayoutChange(b.layout!.withPinned(true).toRaw(), newRev: 'fresh').rev, 'fresh');
+    });
+
+    test('the reflow moves a sealed box only in geometry, keeping every other byte', () {
+      final b = layoutBox('s', 'm', y: 500, height: 40);
+      final sealed = b.withSeal(BoxSeal(rev: b.rev, at: 5, by: 'steward'));
+      final r = reflowManaged(managedPage([layoutBox('a', 'a', height: 80), sealed]));
+      final out = r.node('s')! as BoxRecord;
+      expect(out.bounds.y, 104);
+      expect(out.rev, sealed.rev);
+      expect(out.noted['seal'], sealed.noted['seal']);
+      expect(out.data, sealed.data);
+      expect(out.isCertifiedSeal, isTrue);
+    });
+  });
+
   group('order keys', () {
     test('a key ending in 0 still lets a key go between it and its neighbour', () {
       final rnd = Random(3);

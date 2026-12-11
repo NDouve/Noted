@@ -516,6 +516,9 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     // Both versions are ciphertext: nothing here can show or merge them.
     final encrypted =
         !deleted && (isEncryptedBox(box) || (otherNode is BoxRecord && isEncryptedBox(otherNode)));
+    // A sealed box keeps its record: Keep the other version only for the
+    // certified sealed record, and no AI merge.
+    final keepOtherWhy = deleted ? null : keepOtherRefusal(box, c);
     // Keeping a version of an encrypted box needs its passphrase first.
     // "Delete it" needs no plaintext, so it stays ungated.
     final gateMine = isEncryptedBox(box);
@@ -524,11 +527,13 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     final gateTheirs = otherNode is BoxRecord ? isEncryptedBox(otherNode) : encrypted;
     final blockMine = _blockedReason(gateMine, false, box, otherNode);
     final blockTheirs = placeable ? _blockedReason(gateTheirs, true, box, otherNode) : null;
-    final blockedReason = blockTheirs ?? blockMine;
+    // A sealed refusal of Keep the other version has its own note; unlocking wouldn't enable it.
+    final blockedReason = (keepOtherWhy == null ? blockTheirs : null) ?? blockMine;
     final canAsk =
         issue.kind == PageIssueKind.conflict &&
         placeable &&
         !encrypted &&
+        !box.isSealed &&
         widget.aiMerge?.available(_c.page.id, id) == true;
     final waiting = _ai == _AiPhase.waiting;
     final otherName = c?.device ?? (otherNode is BoxRecord ? otherNode.device : null);
@@ -680,7 +685,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
               if (placeable)
                 OutlinedButton(
                   key: const ValueKey('conflict-keep-theirs'),
-                  onPressed: _unlocking || blockTheirs != null
+                  onPressed: keepOtherWhy != null || _unlocking || blockTheirs != null
                       ? null
                       : () => _keepOne(
                           gated: gateTheirs,
@@ -722,6 +727,11 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
             ],
           ],
         ),
+        if (placeable && keepOtherWhy != null)
+          Padding(
+            padding: EdgeInsets.only(top: metrics.space2),
+            child: Text(keepOtherWhy, key: const ValueKey('conflict-keep-theirs-sealed')),
+          ),
         if (_note != null)
           Padding(
             padding: EdgeInsets.only(top: metrics.space2),

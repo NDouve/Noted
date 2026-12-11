@@ -11,17 +11,32 @@ import 'steward_codecs.dart';
 
 /// Command ids of the steward's modules.
 abstract final class StewardCommands {
+  /// Insert → Steward, offered by older builds only: the steward is set up in
+  /// Binder settings (curator stage 1).
   static const String insert = 'noted.steward.insert';
 
   /// "Steward: Read", "Steward: Write" and "Steward: Organize" on the
   /// selected box: `noted.steward.level.<wire>`.
   static String level(StewardLevel l) => 'noted.steward.level.${l.wire}';
+
+  /// "Rollover: Off / Size limit / Steward-controlled" on the selected note or
+  /// AI box (task 8): `noted.steward.rollover.<mode>`, and the size limit
+  /// presets `noted.steward.rollover.limit.<kb>`.
+  static String rollover(String mode) => 'noted.steward.rollover.$mode';
+  static String rolloverLimit(int kb) => 'noted.steward.rollover.limit.$kb';
+  static const List<int> rolloverLimits = [64, 256, 1024];
+
+  /// "Assign to the steward" on the selected box that no steward owns now.
+  static const String assign = 'noted.steward.assign';
 }
 
 /// The steward box (0239): the rules the steward follows, its connected
-/// stewards and whether it may write while Noted is closed. Codes are issued
-/// and revoked by the app (they are box settings, never an undo step); this
-/// view shows them and edits the rules.
+/// stewards and whether it may write while Noted is closed. Since curator
+/// stage 1 the steward is set up in Binder settings: a box whose settings
+/// moved there shows only that ([StewardActions.movedToBinderSettings]); one
+/// that still holds its binder's steward (not migrated yet) shows its rules,
+/// codes and switch, with Revoke, and no Connect. It still decodes and renders
+/// (invariant 1); Insert is no longer offered.
 final class StewardBoxModule extends BoxModule<StewardBoxData> {
   const StewardBoxModule({this.codec = const StewardBoxCodec(), this.actions});
 
@@ -39,10 +54,9 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
   Widget buildView(BuildContext context, BoxContext<StewardBoxData> box) =>
       _StewardBox(box: box, editable: false, actions: actions);
 
-  /// Insert → Steward, and "Steward: Read / Write / Organize" for the
-  /// selected note or flow box, or AI box the steward made (Read and Organize
-  /// only), for the one steward approved on this machine
-  /// (a picker per code for several is not built).
+  /// "Steward: Read / Write / Organize" for the selected note or flow box, or
+  /// AI box the steward made (Read and Organize only), for the one steward
+  /// approved on this machine (a picker per code for several is not built).
   @override
   List<Command> commands(CommandHost host) {
     final a = actions;
@@ -63,13 +77,18 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
 
     return [
       Command(
-        id: StewardCommands.insert,
-        label: 'Steward',
-        icon: Icons.support_agent_rounded,
-        text: () => 'Steward',
-        enabled: () => !c.readOnly && a.canInsert,
+        id: StewardCommands.assign,
+        label: 'Assign to the steward',
+        icon: Icons.assignment_ind_outlined,
+        enabled: () {
+          final id = selected();
+          return !c.readOnly && id != null && a.isStewardOrphan(id);
+        },
         listenable: c,
-        invoke: a.insert,
+        invoke: () async {
+          final id = selected();
+          if (id != null) await a.assignToSteward(id);
+        },
       ),
       for (final level in StewardLevel.values)
         Command(
@@ -92,12 +111,56 @@ final class StewardBoxModule extends BoxModule<StewardBoxData> {
             await a.setStewardLevel(id, k, level);
           },
         ),
+      for (final (mode, label) in const [('off', 'Off'), ('size', 'Size limit'), ('steward', 'Steward-controlled')])
+        Command(
+          id: StewardCommands.rollover(mode),
+          label: 'Rollover: $label',
+          icon: Icons.archive_outlined,
+          enabled: () {
+            final id = selected();
+            return !c.readOnly && id != null && a.rolloverModeOf(id) != null;
+          },
+          checked: () {
+            final id = selected();
+            return id != null && a.rolloverModeOf(id) == mode;
+          },
+          listenable: c,
+          invoke: () async {
+            final id = selected();
+            if (id == null) return;
+            await a.setRolloverMode(id, mode);
+          },
+        ),
+      for (final kb in StewardCommands.rolloverLimits)
+        Command(
+          id: StewardCommands.rolloverLimit(kb),
+          label: 'Rollover limit: ${kb >= 1024 ? "${kb ~/ 1024} MB" : "$kb KB"}',
+          icon: Icons.straighten_rounded,
+          enabled: () {
+            final id = selected();
+            return !c.readOnly && id != null && a.rolloverModeOf(id) == 'size';
+          },
+          checked: () {
+            final id = selected();
+            return id != null && a.rolloverModeOf(id) == 'size' && a.rolloverLimitKbOf(id) == kb;
+          },
+          listenable: c,
+          invoke: () async {
+            final id = selected();
+            if (id == null) return;
+            await a.setRolloverMode(id, 'size', limitKb: kb);
+          },
+        ),
     ];
   }
 }
 
-/// The steward's inbox (0239): entries the steward and the user made. Filing,
-/// dismissing and the delete button of a delete request are the app's.
+/// The text a steward box or inbox shows once its UI is in Binder settings.
+const String stewardMovedText = 'Moved to Binder settings';
+
+/// The steward's inbox (0239): entries the steward and the user made. Its UI
+/// is in Binder settings (curator stage 1): on its page the box shows only
+/// [stewardMovedText]. The data, its merge and the MCP's writes are unchanged.
 final class StewardInboxModule extends BoxModule<StewardInboxData> {
   const StewardInboxModule({this.actions});
 
@@ -107,12 +170,26 @@ final class StewardInboxModule extends BoxModule<StewardInboxData> {
   final StewardActions? actions;
 
   @override
-  Widget buildEditor(BuildContext context, BoxContext<StewardInboxData> box) =>
-      _Inbox(boxId: box.boxId, data: box.data, actions: box.readOnly ? null : actions);
+  Widget buildEditor(BuildContext context, BoxContext<StewardInboxData> box) => const _Moved(stewardMovedText, key: ValueKey('steward-inbox-moved'));
 
   @override
-  Widget buildView(BuildContext context, BoxContext<StewardInboxData> box) =>
-      _Inbox(boxId: box.boxId, data: box.data, actions: null);
+  Widget buildView(BuildContext context, BoxContext<StewardInboxData> box) => const _Moved(stewardMovedText, key: ValueKey('steward-inbox-moved'));
+}
+
+// What a steward box or inbox shows once its UI is in Binder settings.
+class _Moved extends StatelessWidget {
+  const _Moved(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.all(8),
+    child: Text(
+      text,
+      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+    ),
+  );
 }
 
 // Runs [action]; a failure is shown in a snack bar.
@@ -122,77 +199,6 @@ Future<void> _run(BuildContext context, Future<void> Function() action) async {
   } on Object catch (e) {
     if (context.mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text('$e')));
   }
-}
-
-// Delete… on a delete request: what it names is checked first; a box is
-// confirmed here, a page by the page list's own confirmation.
-Future<void> _confirmDelete(BuildContext context, StewardActions actions, String inboxId, StewardEntry e) async {
-  final target = actions.describeDeleteRequest(inboxId, e.id);
-  if (!target.isPage) {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Delete box?'),
-        content: Text('The steward asks to delete ${target.what}.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          OutlinedButton(
-            key: const ValueKey('steward-delete-confirm'),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (!(ok ?? false)) return;
-  }
-  await actions.deleteRequested(inboxId, e.id, '${e.json['source'] ?? ''}');
-}
-
-/// Connect a steward: asks for a label, issues the code and shows it once.
-Future<void> connectStewardDialog(BuildContext context, StewardActions actions, String boxId) async {
-  final label = TextEditingController();
-  final name = await showDialog<String>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('Connect a steward'),
-      content: TextField(
-        key: const ValueKey('steward-label'),
-        controller: label,
-        autofocus: true,
-        decoration: const InputDecoration(labelText: 'Label'),
-        onSubmitted: (v) => Navigator.pop(context, v),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        FilledButton(
-          key: const ValueKey('steward-connect-create'),
-          onPressed: () => Navigator.pop(context, label.text),
-          child: const Text('Connect'),
-        ),
-      ],
-    ),
-  );
-  label.dispose();
-  if (name == null || !context.mounted) return;
-  String? code;
-  await _run(context, () async => code = await actions.connect(boxId, name));
-  if (code == null || !context.mounted) return;
-  await showDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (context) => AlertDialog(
-      title: Text('Code for ${name.trim().isEmpty ? 'Steward' : name.trim()}'),
-      content: SelectableText(code!, key: const ValueKey('steward-code')),
-      actions: [
-        FilledButton(
-          key: const ValueKey('steward-code-done'),
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Done'),
-        ),
-      ],
-    ),
-  );
 }
 
 /// The rules document as markdown, and back.
@@ -281,6 +287,9 @@ class _StewardBoxState extends State<_StewardBox> {
 
   @override
   Widget build(BuildContext context) {
+    // Set up in Binder settings: the box shows only that (curator stage 1).
+    final moved = widget.actions?.movedToBinderSettings(widget.box.boxId);
+    if (moved != null) return _Moved(moved, key: const ValueKey('steward-moved'));
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final d = widget.box.data;
@@ -348,72 +357,8 @@ class _StewardBoxState extends State<_StewardBox> {
               key: const ValueKey('steward-closed'),
               style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
             ),
-          if (actions != null)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                key: const ValueKey('steward-connect'),
-                icon: const Icon(Icons.link_rounded, size: 16),
-                label: const Text('Connect a steward'),
-                onPressed: () => connectStewardDialog(context, actions, widget.box.boxId),
-              ),
-            ),
         ],
       ),
-      ),
-    );
-  }
-}
-
-class _Inbox extends StatelessWidget {
-  const _Inbox({required this.boxId, required this.data, this.actions});
-
-  final String boxId;
-  final StewardInboxData data;
-  final StewardActions? actions;
-
-  @override
-  Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
-    final open = [for (final e in data.entries) if (e.status == 'open') e];
-    // An explicit padding: a ListView otherwise adds the window's top inset,
-    // which left a gap above the heading.
-    return BoxScrollScope(
-      child: ListView(
-        padding: const EdgeInsets.all(8),
-        shrinkWrap: true,
-        children: [
-          Text('Inbox', style: text.titleSmall),
-          if (open.isEmpty) Text('Nothing waiting.', key: const ValueKey('steward-inbox-empty'), style: text.bodySmall),
-          for (final e in open)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: Row(
-                children: [
-                  Expanded(child: Text('[${e.type}] ${e.text}', key: ValueKey('steward-entry-${e.id}'), style: text.bodySmall)),
-                  if (actions != null) ...[
-                    if (e.type == 'delete_request')
-                      TextButton(
-                        key: ValueKey('steward-delete-${e.id}'),
-                        onPressed: () => _run(context, () => _confirmDelete(context, actions!, boxId, e)),
-                        child: const Text('Delete…'),
-                      )
-                    else
-                      TextButton(
-                        key: ValueKey('steward-file-${e.id}'),
-                        onPressed: () => _run(context, () => actions!.setEntryStatus(boxId, e.id, 'filed')),
-                        child: const Text('File'),
-                      ),
-                    TextButton(
-                      key: ValueKey('steward-dismiss-${e.id}'),
-                      onPressed: () => _run(context, () => actions!.setEntryStatus(boxId, e.id, 'dismissed')),
-                      child: const Text('Dismiss'),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-        ],
       ),
     );
   }

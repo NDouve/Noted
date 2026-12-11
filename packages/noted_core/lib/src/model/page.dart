@@ -5,6 +5,7 @@
 import '../json/raw_json.dart';
 import 'bounds.dart';
 import 'box_layout.dart';
+import 'box_seal.dart';
 
 /// The page file format version this build reads and writes.
 const int pageFormatVersion = 1;
@@ -262,8 +263,11 @@ final class BoxRecord extends CanvasNode {
   /// revision [newRev], with the old one as `baseRev`: every layout change a
   /// build makes mints a revision, so an older build that has the page open
   /// takes the whole record instead of reverting it. Content is unchanged.
+  ///
+  /// A sealed box keeps its revision: the seal certifies it, and the layout is
+  /// geometry, which a seal allows to change.
   BoxRecord withLayoutChange(RawJson? value, {required String newRev}) =>
-      withLayoutRestored(value, rev: newRev, baseRev: rev);
+      isSealed ? withRawLayout(value) : withLayoutRestored(value, rev: newRev, baseRev: rev);
 
   /// Returns a copy with [layout] as stored (null: none), [rev] and [baseRev]
   /// put as given. Content is unchanged. For undo, which puts back what a
@@ -287,6 +291,97 @@ final class BoxRecord extends CanvasNode {
       baseRev: baseRev,
       snapshotText: snapshotText,
     );
+  }
+
+  /// The stored `label` value exactly as written, or null if absent.
+  RawJson? get rawLabel => noted['label'];
+
+  /// The box label (file-format 4.1), or null for none or a value this build
+  /// doesn't know, which is kept as written until the user picks one.
+  BoxLabel? get label => BoxLabel.parse(noted.string('label'));
+
+  /// Returns a copy labelled [value] (null removes the key). Choosing what the
+  /// box already stores keeps it unchanged. Throws a [SealedBoxError] when the
+  /// box is sealed and its label would change (none on a sealed box whose
+  /// stored value this build doesn't know is no change).
+  BoxRecord withLabel(BoxLabel? value) {
+    final raw = rawLabel;
+    if (value == null ? raw == null : raw?.text == '"${value.name}"') return this;
+    if (isSealed && label == value) return this;
+    return withRawLabel(value == null ? null : RawJson.encode(value.name));
+  }
+
+  /// Returns a copy whose stored `label` is [raw] (null removes the key), for
+  /// undo, which restores whatever was stored. Throws a [SealedBoxError] when
+  /// the box is sealed and the stored value would change.
+  BoxRecord withRawLabel(RawJson? raw) {
+    if (rawLabel?.text == raw?.text) return this;
+    if (isSealed) throw SealedBoxError(id);
+    return _withNoted(raw == null ? noted.remove('label') : noted.set('label', raw));
+  }
+
+  /// The box's seal as stored, or null when it has none or it isn't a
+  /// readable object. Whether the box is sealed is [isSealed].
+  BoxSeal? get seal {
+    final raw = noted['seal'];
+    return raw == null ? null : BoxSeal.tryRead(raw);
+  }
+
+  /// Whether this record is sealed: it has a `seal` and the seal's `box` is
+  /// absent, unreadable or this record's id (fail closed). A record whose
+  /// seal names another id is an unsealed copy: the seal no longer certifies
+  /// it. No writer may change a sealed record other than its geometry and
+  /// merge bookkeeping.
+  bool get isSealed {
+    final raw = noted['seal'];
+    if (raw == null) return false;
+    final s = BoxSeal.tryRead(raw);
+    if (s == null || !s.hasBox) return true;
+    final box = s.box;
+    return box == null || box == id;
+  }
+
+  /// Whether this sealed record's content was written after sealing (an
+  /// older build's edit): its `rev` isn't the seal's. Still sealed.
+  bool get changedAfterSealing => isSealed && seal?.rev != rev;
+
+  /// Whether this record is the certified sealed record: sealed, and its
+  /// `rev` is the one sealed.
+  bool get isCertifiedSeal => isSealed && seal?.rev != null && seal!.rev == rev;
+
+  /// Returns a copy sealed with [value]. Applied last when a sealed box is
+  /// created (task 8): after it, no core content or label write accepts the
+  /// record. [value]'s `box` is filled in with this record's id when absent;
+  /// any other id is an [ArgumentError]. Throws a [SealedBoxError] on a
+  /// record that is already sealed with another seal.
+  BoxRecord withSeal(BoxSeal value) {
+    final box = value.box;
+    if (value.hasBox && box != id) throw ArgumentError.value(box, 'seal.box', 'is not this record\'s id');
+    final s = value.hasBox ? value : value.withBox(id);
+    if (noted['seal']?.text == s.raw.text) return this;
+    if (isSealed) throw SealedBoxError(id);
+    return _withNoted(noted.set('seal', s.raw));
+  }
+
+  /// Returns a copy carrying [sealed]'s stored `seal` byte for byte (a merge
+  /// keeps the seal if either side has it). Returns this record when [sealed]
+  /// has none. Throws a [SealedBoxError] when this record is already sealed
+  /// with another seal.
+  BoxRecord withSealOf(BoxRecord sealed) {
+    final raw = sealed.noted['seal'];
+    if (raw == null || noted['seal']?.text == raw.text) return this;
+    if (isSealed) throw SealedBoxError(id);
+    return _withNoted(noted.set('seal', raw));
+  }
+
+  /// A copy of [box] under [newId] without its seal, in one step: Place both
+  /// and templates make every copy this way. The label and every other byte
+  /// are kept. Nothing turns a sealed record into an unsealed one with the
+  /// same id.
+  factory BoxRecord.unsealedCopy(BoxRecord box, {required String newId}) {
+    if (newId == box.id) throw ArgumentError.value(newId, 'newId', 'is the box\'s own id');
+    final b = box.noted.containsKey('seal') ? box._withNoted(box.noted.remove('seal')) : box;
+    return b.withId(newId);
   }
 
   /// Returns a copy with another id; nothing else changes.
@@ -344,6 +439,8 @@ final class BoxRecord extends CanvasNode {
   ///
   /// [device] and [at] stamp who wrote the content and when; a stamp left
   /// null is removed, so the header never describes older content.
+  ///
+  /// Throws a [SealedBoxError] on a sealed record ([isSealed]).
   BoxRecord withContent({
     required RawJson data,
     required int dataVersion,
@@ -352,6 +449,7 @@ final class BoxRecord extends CanvasNode {
     String? device,
     int? at,
   }) {
+    if (isSealed) throw SealedBoxError(id);
     var n = noted
         .set('v', RawJson.encode(dataVersion))
         .set('rev', RawJson.encode(newRev))
@@ -501,6 +599,17 @@ final class BoxLanded {
 /// `landed` marker. This is what the page list's mark shows.
 bool hasConflicts(NotedPage page) =>
     page.nodes.any((n) => n is BoxRecord && (n.isConflicted || n.landed != null));
+
+/// Why [box] refuses a write, or null: [sealedBoxText] when it is sealed.
+/// Evaluate it on the record as read from the bytes being replaced.
+String? sealRefusal(BoxRecord box) => box.isSealed ? sealedBoxText : null;
+
+/// The settings of [box] that may grant anything: [settings] as given, or
+/// null when [box] is sealed. A code, owner or steward level in a sealed
+/// box's settings is inert: no read, no write, no approval and no steward
+/// level beyond Read. Every code and level lookup, in the app and in the MCP
+/// server, reads settings through this.
+Object? grantingSettings(BoxRecord box, Object? settings) => box.isSealed ? null : settings;
 
 /// Reads one node of a page: a [BoxRecord] if it is a well-formed Noted box,
 /// otherwise a [ForeignNode].

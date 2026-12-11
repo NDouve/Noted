@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:noted_box_ai/noted_box_ai.dart' show AiActivityRow, AiCodeDialog, AiCodeRow;
 import 'package:noted_canvas/noted_canvas.dart';
@@ -11,6 +13,7 @@ import 'ai/ai_access_service.dart';
 import 'device_storage.dart';
 import 'notebook.dart';
 import 'page_location.dart';
+import 'steward_settings_section.dart';
 
 /// Opens the settings panel of page [pageId] (the "Page settings" button in
 /// the page header): Background, Images and files, AI access and the box
@@ -25,11 +28,20 @@ Future<void> showPageSettings(BuildContext context, Notebook notebook, String pa
 /// Opens the settings panel of the binder in folder [binderPath] (the
 /// "Binder settings" button on the binder). A binder sets values; it has no
 /// exemptions.
-Future<void> showBinderSettings(BuildContext context, Notebook notebook, String binderPath) =>
-    showDialog<void>(
-      context: context,
-      builder: (context) => SettingsPanel.binder(notebook: notebook, binderPath: binderPath),
-    );
+Future<void> showBinderSettings(BuildContext context, Notebook notebook, String binderPath) {
+  // The steward's settings: a steward box is migrated, then read (the
+  // Steward section shows "Reading…" meanwhile).
+  unawaited(
+    notebook.prepareStewardSettings(binderPath).catchError((Object e) {
+      debugPrint('Reading the steward of $binderPath failed: $e');
+      return null;
+    }),
+  );
+  return showDialog<void>(
+    context: context,
+    builder: (context) => SettingsPanel.binder(notebook: notebook, binderPath: binderPath),
+  );
+}
 
 /// The days a new code lasts, 0 for never.
 const List<int> settingsExpiryDays = [0, 1, 7, 30];
@@ -238,6 +250,17 @@ class _SettingsPanelState extends State<SettingsPanel> {
         _divider(m),
         _aiAccess(context),
         _divider(m),
+        // The steward (curator stage 1): set up here, its inbox included.
+        if (!widget.isPage) ...[
+          StewardSettingsSection(
+            key: ValueKey('steward-section-$_path'),
+            notebook: nb,
+            binderPath: _path!,
+            readOnly: _readOnly,
+            run: _run,
+          ),
+          _divider(m),
+        ],
         _boxTypes(context),
       ],
     );

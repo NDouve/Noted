@@ -144,8 +144,10 @@ void main() {
         CanvasCommands.sendBackward,
         CanvasCommands.sendToBack,
         'canvas.pickOverlappingBox',
+        for (final l in boxLabelChoices) CanvasCommands.labelOf(l),
         CanvasCommands.delete,
       ]);
+      expect(find.text('Label: DIGEST'), findsOneWidget);
       // One box: nothing to restack, nothing to pick among.
       expect(w.enabled(CanvasCommands.bringToFront), isFalse);
       expect(w.enabled('canvas.pickOverlappingBox'), isFalse);
@@ -474,15 +476,18 @@ void main() {
       w.c.select('a');
       await t.pump();
       await w.shiftF10();
-      // One box: Pick overlapping box and Bring... are off; Delete is the only enabled.
-      expect(w.focused(), 'Delete box');
+      // One box: Pick overlapping box and Bring... are off; the label entries
+      // and Delete are enabled.
+      expect(w.focused(), 'Label: None');
       await t.sendKeyEvent(LogicalKeyboardKey.tab);
       await t.pump();
-      expect(w.focused(), 'Delete box');
+      expect(w.focused(), 'Label: DIGEST');
       await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
       await t.sendKeyEvent(LogicalKeyboardKey.tab);
       await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
       await t.pump();
+      expect(w.focused(), 'Delete box', reason: 'Shift+Tab wraps to the last entry');
       expect(w.menu, findsOneWidget);
     });
 
@@ -533,7 +538,7 @@ void main() {
   });
 
   group('a short window', () {
-    testWidgets('a six-entry box menu in a 200 px window scrolls: no overflow, the last entry is reachable by pointer and keyboard', (t) async {
+    testWidgets('a box menu in a 200 px window scrolls: no overflow, the last entry is reachable by pointer and keyboard', (t) async {
       await setUpWorld(t, nodes: [tbox('a', 'test.text', ba, 'alpha'), tbox('b', 'test.text', bb, 'bravo')], size: const Size(900, 200));
       await w.rightClick(w.at(const Offset(120, 120)));
       expect(w.menu, findsOneWidget);
@@ -554,7 +559,7 @@ void main() {
       await t.pump();
       // By pointer: scroll the list, then tap the last entry.
       await w.rightClick(w.at(const Offset(120, 120)));
-      await t.drag(w.menu, const Offset(0, -200));
+      await t.drag(w.menu, const Offset(0, -600));
       await t.pump();
       await w.choose(CanvasCommands.delete);
       expect(w.c.page.node('a'), isNull);

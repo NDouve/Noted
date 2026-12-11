@@ -55,7 +55,17 @@ abstract final class CanvasCommands {
 
   /// The command that chooses [b]: `canvas.pageBackground.dots`.
   static String pageBackgroundOf(PageBackground b) => 'canvas.pageBackground.${b.name}';
+
+  /// The selected box's label (a menu of [labelOf] choices).
+  static const String label = 'canvas.label';
+
+  /// The command that labels the selected box [l] (null: no label):
+  /// `canvas.label.digest`, `canvas.label.none`.
+  static String labelOf(BoxLabel? l) => 'canvas.label.${l?.name ?? 'none'}';
 }
+
+/// The user-facing name of label choice [l], as in `Label: DIGEST`.
+String boxLabelChoice(BoxLabel? l) => l?.display ?? 'None';
 
 /// What the canvas's commands act on: the open page canvas.
 abstract interface class CanvasCommandTarget implements CommandHost {
@@ -334,6 +344,33 @@ List<Command> buildCanvasCommands(CanvasCommandTarget t) {
         listenable: c,
         invoke: export,
       ),
+    // The selected box's label (none, DIGEST, SOURCE, SNAPSHOT): an undo
+    // step, on any unsealed box; off on a sealed one.
+    Command(
+      id: CanvasCommands.label,
+      label: 'Label',
+      icon: Icons.label_outline_rounded,
+      enabled: () => !t.isReadOnly && _labelTarget(c) != null,
+      listenable: c,
+      menu: [for (final l in boxLabelChoices) CanvasCommands.labelOf(l)],
+      invoke: () {},
+    ),
+    for (final l in boxLabelChoices)
+      Command(
+        id: CanvasCommands.labelOf(l),
+        label: 'Label: ${boxLabelChoice(l)}',
+        icon: l == null ? Icons.label_off_outlined : Icons.label_outline_rounded,
+        enabled: () => !t.isReadOnly && _labelTarget(c) != null,
+        checked: () {
+          final n = c.selectedId == null ? null : c.page.node(c.selectedId!);
+          return n is BoxRecord && n.label == l;
+        },
+        listenable: c,
+        invoke: () {
+          final id = _labelTarget(c);
+          if (id != null) c.setLabel(id, l);
+        },
+      ),
     Command(
       id: CanvasCommands.pageBackground,
       label: 'Page background',
@@ -407,6 +444,24 @@ List<Command> _layoutCommands(CanvasController c, CanvasCommandTarget t) {
       invoke: () => c.returnToLayout(c.selectedId!),
     ),
   ];
+}
+
+/// The label choices, in menu order: none, DIGEST, SOURCE, SNAPSHOT.
+const List<BoxLabel?> boxLabelChoices = [null, BoxLabel.digest, BoxLabel.source, BoxLabel.snapshot];
+
+// The box the label commands act on: the one selected box, when it can take a
+// label (not sealed) and its type is allowed on the page (a disallowed box is
+// selected for Delete only, 0166).
+String? _labelTarget(CanvasController c) {
+  final id = c.selectedId;
+  return id != null && c.multiSelection.length < 2 && labelCommandsOn(c, id) ? id : null;
+}
+
+/// Whether the label commands act on box [id]: [CanvasController.canSetLabel]
+/// and a type the page allows.
+bool labelCommandsOn(CanvasController c, String id) {
+  final n = c.page.node(id);
+  return n is BoxRecord && !c.disallowedTypes.contains(n.typeId) && c.canSetLabel(id);
 }
 
 /// The layering commands: id, label, icon, move and the key (with Shift for

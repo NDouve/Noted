@@ -52,6 +52,7 @@ export 'src/merge/page_merge.dart';
 export 'src/model/bounds.dart';
 export 'src/model/box_layout.dart';
 export 'src/model/managed_layout.dart';
+export 'src/model/box_seal.dart';
 export 'src/model/box_types.dart';
 export 'src/model/config_source.dart';
 export 'src/model/ids.dart';
@@ -60,9 +61,13 @@ export 'src/search/search_index.dart'
     hide searchBoxesExamined, resetSearchBoxesExamined;
 export 'src/search/search_query.dart';
 export 'src/search/text_folding.dart';
+export 'src/steward/rollover.dart';
 export 'src/steward/steward_inbox.dart';
+export 'src/steward/steward_owner.dart';
+export 'src/steward/steward_effective.dart';
 export 'src/steward/steward_reach.dart';
 export 'src/steward/steward_rules.dart';
+export 'src/steward/steward_settings.dart';
 export 'src/steward/steward_write.dart';
 export 'src/storage/coordination.dart' hide folderOf;
 export 'src/storage/dataless.dart'
@@ -97,6 +102,7 @@ export 'src/storage/file_stamp.dart' show FileStamp, fileStamp, noFileStampsForT
 export 'src/storage/folder_locks.dart';
 export 'src/storage/folder_walk.dart' hide debugAppleMode, debugListDir;
 export 'src/storage/local_change.dart';
+export 'src/storage/archive_holds.dart';
 export 'src/storage/page_store.dart';
 export 'src/storage/quick_xor_hash.dart';
 export 'src/storage/replace_if_unchanged.dart';

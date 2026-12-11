@@ -1835,6 +1835,7 @@ class PageCanvasState extends State<PageCanvas>
       case CanvasCommands.layoutReturn:
         return _c.canReturnToLayout(id);
     }
+    if (commandId.startsWith('${CanvasCommands.label}.')) return labelCommandsOn(_c, id);
     return commandId == CanvasCommands.delete && _c.canDelete(id);
   }
 

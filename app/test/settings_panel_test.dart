@@ -606,6 +606,8 @@ void main() {
       await t.tap(find.byKey(const ValueKey('cover-settings')));
       await t.pumpAndSettle();
       expect(find.text('Binder settings'), findsOneWidget);
+      // Opening Binder settings reads the steward's settings (real IO).
+      await settleNotebooks(tester: t, notebooks: [nb]);
     });
 
     testWidgets('the page and binder right-click menus keep only actions', (t) async {

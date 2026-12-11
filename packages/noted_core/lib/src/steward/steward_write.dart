@@ -11,6 +11,7 @@ import '../format/flow/flow_data.dart';
 import '../format/flow/flow_ops.dart';
 import '../format/flow/flow_steward.dart';
 import '../format/note_markdown_import.dart';
+import '../model/box_seal.dart' show BoxLabel;
 
 /// How a steward writes a note box.
 enum StewardWriteMode {
@@ -61,18 +62,33 @@ const Map<String, Set<int>> stewardWritableTypes = {
 /// Whether a steward may write a box of [typeId] at [dataVersion].
 bool isStewardWritable(String typeId, int dataVersion) => stewardWritableTypes[typeId]?.contains(dataVersion) ?? false;
 
+/// The steward a write by [code] is made for: [steward] when given (task 4b:
+/// rights belong to the steward a code belongs to), else the code alone.
+StewardRef _stewardOf(String code, StewardRef? steward) => steward ?? StewardRef.forCode(code);
+
 /// The level the steward of [code] has in the box of [typeId] whose settings
-/// are [settings] ([BoxSettings.stewardLevel]; read for none or an unknown
+/// are [settings] ([BoxSettings.levelFor]; read for none or an unknown
 /// version). On an AI box (part C) Write means nothing, so a stored `write`
-/// counts as Read, and a code that doesn't own the box is capped at Read
-/// whatever is stored (a crafted file, a future build).
-StewardLevel stewardLevelFor(String typeId, Object? settings, String code) {
+/// counts as Read, and a steward that doesn't own the box is capped at Read
+/// whatever is stored (a crafted file, a future build). [steward] is the
+/// steward [code] belongs to (see [StewardRef]); without it only [code] counts.
+StewardLevel stewardLevelFor(String typeId, Object? settings, String code, {StewardRef? steward}) {
   final s = BoxSettings.read(settings);
   if (s == null) return StewardLevel.read;
-  final level = s.stewardLevel(code);
+  final ref = _stewardOf(code, steward);
+  final level = s.levelFor(ref);
   if (typeId != aiBoxTypeId) return level;
-  if (s.ownerCode != code) return StewardLevel.read;
+  if (!s.ownedBy(ref)) return StewardLevel.read;
   return level == StewardLevel.write ? StewardLevel.read : level;
+}
+
+/// The code a write under [steward] is made with ([StewardWrite.code]): the
+/// code that owns the box when the steward does (so the note's text mark stays
+/// the steward's own across a rotation), else [code].
+String stewardWriteCode(Object? settings, StewardRef steward, String code) {
+  final s = BoxSettings.read(settings);
+  if (s != null && s.ownedBy(steward)) return s.ownerCode ?? code;
+  return code;
 }
 
 /// Why the steward of [code] may not make [write] to the box of [typeId]
@@ -89,11 +105,12 @@ String? stewardRefusalFor(
   String code,
   StewardWrite write, {
   required StewardLevel confirmedHere,
+  StewardRef? steward,
 }) {
   switch (typeId) {
     case 'noted.note':
       if (write.ops != null) return stewardOpsOnNoteText;
-      return stewardEditRefusal(json, code, write.mode, confirmedHere: confirmedHere);
+      return stewardEditRefusal(json, code, write.mode, confirmedHere: confirmedHere, steward: steward);
     case flowTypeId:
       final ops = write.ops;
       if (ops == null) return stewardFlowNeedsOpsText;
@@ -109,7 +126,7 @@ String? stewardRefusalFor(
       } on FlowOpError catch (e) {
         return e.message;
       }
-      return stewardFlowRefusal(data, code, parsed, confirmedHere: confirmedHere);
+      return stewardFlowRefusal(data, code, parsed, confirmedHere: confirmedHere, steward: steward);
   }
   return 'A steward can\'t write this kind of box.';
 }
@@ -194,11 +211,20 @@ Map<String, Object?> applyStewardNoteWrite(Map<String, Object?> data, StewardWri
   return next;
 }
 
+/// The `owner` of a box the steward [stewardId] creates with [code] (task 4b):
+/// `{"kind":"steward","steward":"<id>","code":"<code>"}`; the `code` key keeps
+/// older builds working. Without [stewardId] the old form, the code alone.
+Map<String, Object?> stewardOwnerOf(String code, String? stewardId) => {
+  'kind': 'steward',
+  if (stewardId != null && stewardId.isNotEmpty) 'steward': stewardId,
+  'code': code,
+};
+
 /// The data of a note box the steward of [code] creates with [content]: its
 /// document, owned by [code] (so Organize for it, with no stored level: a
 /// stored level means the user set one), with `steward.text` set to the hash
 /// of the empty document the write starts from.
-Map<String, Object?> stewardNewNoteData(String content, {required String code}) {
+Map<String, Object?> stewardNewNoteData(String content, {required String code, String? stewardId}) {
   final empty = <String, Object?>{
     'type': 'page',
     'children': <Object?>[],
@@ -207,7 +233,7 @@ Map<String, Object?> stewardNewNoteData(String content, {required String code}) 
     'document': empty,
     boxSettingsKey: {
       'v': boxSettingsVersion,
-      'owner': {'kind': 'steward', 'code': code},
+      'owner': stewardOwnerOf(code, stewardId),
       'steward': {'text': stewardDocumentHash(empty)},
     },
   };
@@ -220,7 +246,7 @@ Map<String, Object?> stewardNewNoteData(String content, {required String code}) 
 /// code as owner, so the steward has Organize in it (0244, 0246) and nothing
 /// more: no legacy `owner` key (0108) and no `steward.text`, because a steward
 /// never writes an AI box's content.
-Map<String, Object?> stewardNewAiData(String code) => {
+Map<String, Object?> stewardNewAiData(String code, {String? stewardId}) => {
   'document': {
     'type': 'page',
     'children': [
@@ -232,7 +258,7 @@ Map<String, Object?> stewardNewAiData(String code) => {
   },
   boxSettingsKey: {
     'v': boxSettingsVersion,
-    'owner': {'kind': 'steward', 'code': code},
+    'owner': stewardOwnerOf(code, stewardId),
   },
 };
 
@@ -273,12 +299,13 @@ String? stewardEditRefusal(
   String code,
   StewardWriteMode mode, {
   required StewardLevel confirmedHere,
+  StewardRef? steward,
 }) {
   final raw = settingsOfData(data);
   if (raw != null && !isKnownBoxSettings(raw)) {
     return 'This box was set up by a newer version of Noted, so it can only be read.';
   }
-  final levels = stewardLevelsFor(raw, code, confirmedHere);
+  final levels = stewardLevelsFor(raw, code, confirmedHere, steward: steward);
   final what = mode == StewardWriteMode.replace ? 'Replacing this box' : 'Adding to this box';
   final why = stewardLevelRefusal(StewardLevel.write, levels.stored, levels.confirmed, what);
   if (why != null) return why;
@@ -290,12 +317,45 @@ String? stewardEditRefusal(
 
 /// Why the steward of [code] may not move or resize the box whose settings
 /// are [settings] (it needs Organize), or null.
-String? stewardMoveRefusal(Object? settings, String code, {required StewardLevel confirmedHere, String? typeId}) {
+String? stewardMoveRefusal(
+  Object? settings,
+  String code, {
+  required StewardLevel confirmedHere,
+  String? typeId,
+  StewardRef? steward,
+}) {
   if (settings != null && !isKnownBoxSettings(settings)) {
     return 'This box was set up by a newer version of Noted, so it can only be read.';
   }
-  final levels = stewardLevelsFor(settings, code, confirmedHere, typeId: typeId);
+  final levels = stewardLevelsFor(settings, code, confirmedHere, typeId: typeId, steward: steward);
   return stewardLevelRefusal(StewardLevel.organize, levels.stored, levels.confirmed, 'Moving this box');
+}
+
+/// Why the steward of [code] may not label the box whose settings are
+/// [settings] (it needs Organize, as a move does), or null. Pass the settings
+/// through [grantingSettings]: a sealed box's levels grant nothing (and a
+/// sealed box refuses a label anyway, [sealRefusal]).
+String? stewardLabelRefusal(Object? settings, String code, {required StewardLevel confirmedHere, String? typeId, StewardRef? steward}) {
+  if (settings != null && !isKnownBoxSettings(settings)) {
+    return 'This box was set up by a newer version of Noted, so it can only be read.';
+  }
+  final levels = stewardLevelsFor(settings, code, confirmedHere, typeId: typeId, steward: steward);
+  return stewardLevelRefusal(StewardLevel.organize, levels.stored, levels.confirmed, 'Labelling this box');
+}
+
+/// What a steward's `label` argument is refused with.
+const String stewardLabelArgText = 'label must be "digest", "source", "snapshot" or "none".';
+
+/// What the server answers when the running app is older than the `set_box_label`
+/// steward op: the label is never dropped silently.
+const String stewardLabelsOlderText = 'Update Noted to set labels.';
+
+/// The label a steward's `label` argument names (`"none"` is no label), or
+/// `ok: false` for anything else.
+({bool ok, BoxLabel? label}) stewardLabelArg(Object? value) {
+  if (value == 'none') return (ok: true, label: null);
+  final l = value is String ? BoxLabel.parse(value) : null;
+  return l == null ? (ok: false, label: null) : (ok: true, label: l);
 }
 
 /// What a bad box position or size is refused with.

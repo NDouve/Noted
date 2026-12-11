@@ -39,6 +39,7 @@ class _LossyStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) => super.saveIfUnchanged(NotedPage.create(page.meta), expectedText, onPublishStamp: onPublishStamp);
 }
 
@@ -153,6 +154,7 @@ class _OverlapStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) async {
     if (_scanning) overlapped = true;
     _replacing = true;
@@ -199,6 +201,7 @@ class _RacingStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) {
     onPublish(calls++);
     return super.saveIfUnchanged(page, expectedText, onPublishStamp: onPublishStamp);
@@ -252,6 +255,7 @@ class _ToggleStore extends PageStore {
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) {
     if (failWrite) throw const FileSystemException('injected write failure');
     return super.saveIfUnchanged(
@@ -425,6 +429,51 @@ void main() {
     await again.load();
     expect(readPage(pageFile(extra, x).readAsStringSync()).nodes, hasLength(1));
     expect(recFiles(), isEmpty);
+  });
+
+  // Task 6, Codex run-diff 2026-12-09 R-1: a label-only change kept in
+  // recovery, replayed over a file that kept the content and learned a
+  // conflict record, keeps the label through retirement and reload.
+  test('a label-only recovery entry over a file with a new conflict record keeps the label after retirement and reload', () async {
+    final nb = make();
+    await nb.load();
+    final x = await nb.createPage(folderPath: extra.path);
+    await nb.flush();
+    await nb.open(x);
+    nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+    await nb.flush();
+    final saved = nb.current!.page.nodes.whereType<BoxRecord>().single;
+    expect(nb.current!.setLabel(saved.id, BoxLabel.digest), isTrue);
+    await vanish(nb);
+    expect((await nb.pendingRecovery()).entries, hasLength(1));
+    quit(nb);
+    // Sync delivers the original content with a conflict record it learned.
+    final file = pageFile(away, x);
+    final onDisk = readPage(file.readAsStringSync());
+    final box = onDisk.node(saved.id)! as BoxRecord;
+    final other = BoxRecord.create(
+      id: box.id,
+      typeId: box.typeId,
+      dataVersion: box.dataVersion,
+      bounds: box.bounds,
+      data: box.data!,
+      snapshotText: 'other',
+      rev: 'r-other',
+    );
+    file.writeAsStringSync(writePage(onDisk.replaceNode(box.withConflict(BoxConflict.other(node: other.toRaw(), at: 5, device: 'PC-B')))));
+    await restore();
+
+    final again = make();
+    await again.load();
+    await again.checkFolders();
+    await again.recoverNowForTest();
+    expect(recFiles().where((f) => f.endsWith('.entry')), isEmpty, reason: 'the entry is retired');
+    expect((readPage(pageFile(extra, x).readAsStringSync()).node(saved.id)! as BoxRecord).label, BoxLabel.digest);
+    quit(again);
+    final third = make();
+    await third.load();
+    await third.open(x);
+    expect((third.current!.page.node(saved.id)! as BoxRecord).label, BoxLabel.digest, reason: 'after reload');
   });
 
   group('R-1 an old pair whose page is published as an entry with no base', () {

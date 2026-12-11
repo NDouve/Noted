@@ -274,6 +274,12 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     items: Schema.object(),
   );
 
+  static final Schema _label = Schema.string(
+    description:
+        'The box\'s label: "digest", "source", "snapshot" or "none" (optional; needs "organize" in the box). '
+        'With label and no content, edit_box only labels. A sealed box can\'t be labelled.',
+  );
+
   static Tool _stewardTool(String name, String description, Map<String, Schema> props, List<String> required, {bool read = false}) =>
       Tool(
         name: name,
@@ -347,6 +353,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'width': _s('Width, a number (optional; ignored on a managed-layout page).'),
         'height': _s('Height, a number (optional; a flow or AI box only).'),
         'area': _s('Managed-layout pages only: "main" (the default), "side" or "full".'),
+        'label': _label,
       },
       ['page_id'],
     ),
@@ -364,6 +371,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'content': _s('Markdown, for a note box.'),
         'mode': _s('"append" or "replace" for a note box; none (or "ops") for a flow box.'),
         'ops': _ops,
+        'label': _label,
       },
       ['page_id', 'box_id'],
     ),
@@ -382,6 +390,20 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'area': _s('A box the layout places: "main", "side" or "full" (optional).'),
       },
       ['page_id', 'box_id'],
+    ),
+    _stewardTool(
+      'rollover_box',
+      'Moves a box\'s entries to a sealed SNAPSHOT copy on an archive page, checks the copy, then clears them from the '
+          'live box (needs "organize" in the box, and rollover on in its settings: "steward", or "size" once it is over '
+          'its limit; steward_info lists boxes with "rollover_due"). The box\'s id, codes and settings stay; entries '
+          'added meanwhile stay. A lost answer may mean it was done: check with read_page before asking again.',
+      {
+        'page_id': _s('The page of the box.'),
+        'box_id': _s('The note or AI box.'),
+        'reason': _s('Why now, at most 200 characters (a stage closed, an "archive here" block, a natural break).'),
+        'archive_page': _s('The archive page, in this binder.'),
+      },
+      ['page_id', 'box_id', 'reason', 'archive_page'],
     ),
     _stewardTool(
       'request_writer_code',

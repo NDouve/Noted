@@ -16,6 +16,7 @@ String _nodeKey(String id) => 'node:$id';
 String _contentKey(String id) => 'content:$id';
 String _boundsKey(String id) => 'bounds:$id';
 String _landedKey(String id) => 'landed:$id';
+String _labelKey(String id) => 'label:$id';
 String _order(String id) => 'order:$id';
 const _backgroundKey = 'background';
 const _pageLayoutKey = 'pageLayout';
@@ -63,6 +64,11 @@ sealed class PageChange {
   /// marker, so content typed since is kept.
   const factory PageChange.landed(String id, BoxLanded? before) = _LandedChanged;
 
+  /// Records that a box's stored `label` changed from [before] (null: none).
+  /// Reverting restores exactly that text; a box sealed since is left alone
+  /// and the step is dropped.
+  const factory PageChange.label(String id, RawJson? before) = _LabelChanged;
+
   /// Records that node [id] was moved in the z-order. [after] is the id of the
   /// node it sat directly above before (null: it was bottom-most, or that node has no id of its own, whose
   /// positional id follows its place) and [index] its place in the list.
@@ -108,8 +114,8 @@ sealed class PageChange {
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs);
 
   /// The values this change expects the page to still hold, as keys:
-  /// `node:<id>`, `content:<id>`, `bounds:<id>`, `landed:<id>`, `order:<id>`
-  /// `layout:<id>`, `pageLayout` and `background`. An outside change to one of them makes this change
+  /// `node:<id>`, `content:<id>`, `bounds:<id>`, `landed:<id>`, `order:<id>`,
+  /// `layout:<id>`, `label:<id>`, `pageLayout` and `background`. An outside change to one of them makes this change
   /// stale ([PageHistory.changedElsewhere]).
   Set<String> get expects;
 
@@ -261,6 +267,24 @@ final class _LandedChanged extends PageChange {
   }
 }
 
+final class _LabelChanged extends PageChange {
+  const _LabelChanged(this.id, this.before);
+
+  final String id;
+  final RawJson? before;
+
+  @override
+  Set<String> get expects => {_labelKey(id)};
+
+  @override
+  (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
+    final n = page.node(id);
+    // A box sealed since: its label can't change; the step is dropped.
+    if (n is! BoxRecord || n.isSealed) return null;
+    return (page.replaceNode(n.withRawLabel(before)), PageChange.label(id, n.rawLabel));
+  }
+}
+
 final class _Replaced extends PageChange {
   const _Replaced(this.before);
 
@@ -381,7 +405,8 @@ final class _ContentChanged extends PageChange {
   @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
     final n = page.node(id);
-    if (n is! BoxRecord) return null;
+    // A box sealed since: its content can't change; the step is dropped.
+    if (n is! BoxRecord || n.isSealed) return null;
     final live = codecs.resolve(n);
     final codec = codecs.codecFor(n.typeId);
     if (live is! LiveBox || codec == null) return null;
@@ -516,7 +541,8 @@ final class CodecBoxSettingsGraft implements BoxSettingsGraft {
 
   @override
   BoxRecord? graft(BoxRecord restored, BoxRecord current) {
-    if (restored.typeId != current.typeId) return null;
+    // A sealed record is restored as recorded: no settings write reaches it.
+    if (restored.isSealed || restored.typeId != current.typeId) return null;
     // A type without settings: nothing to graft, nothing decoded.
     if (codecs.codecFor(restored.typeId)?.hasBoxSettings != true) return null;
     final r = _live(restored), c = _live(current);
@@ -646,6 +672,7 @@ final class PageHistory {
       (e) => switch (e.single) {
         _BoundsChanged(id: final x) => x == id,
         _ContentChanged(id: final x) => x == id,
+        _LabelChanged(id: final x) => x == id,
         _Order(id: final x) => x == id,
         _LayoutChanged(id: final x) => x == id,
         _ => false,
@@ -714,7 +741,8 @@ final class PageHistory {
     if (g == null) return next;
     var out = next;
     for (final n in next.nodes) {
-      if (n is! BoxRecord) continue;
+      // A sealed record is put back as recorded, never grafted.
+      if (n is! BoxRecord || n.isSealed) continue;
       final now = page.node(n.id);
       if (now is! BoxRecord || identical(now, n)) continue;
       final grafted = g.graft(n, now);
@@ -758,7 +786,7 @@ Set<String> _changedKeys(NotedPage a, NotedPage b, BoxSettingsGraft? settings) {
   return keys;
 }
 
-const _keyNames = ['node', 'content', 'bounds', 'landed', 'order', 'layout'];
+const _keyNames = ['node', 'content', 'bounds', 'landed', 'order', 'layout', 'label'];
 
 Iterable<String> _allKeys(String id) => [for (final n in _keyNames) '$n:$id'];
 
@@ -779,6 +807,7 @@ Map<String, List<String?>> _signatures(NotedPage page) {
       if (n is BoxRecord) n.noted['landed']?.text else null,
       after,
       if (n is BoxRecord) n.rawLayout?.text else null,
+      if (n is BoxRecord) n.rawLabel?.text else null,
     ];
   }
   return out;

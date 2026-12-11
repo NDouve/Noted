@@ -706,7 +706,7 @@ void main() {
       expect(box.bounds.width, 360);
       expect(box.bounds.height, 160);
       final stored = (box.data!.decode()! as Map).cast<String, Object?>();
-      expect(stored, stewardNewAiData(_id), reason: 'one empty paragraph, the code as owner, no legacy owner, no steward.text');
+      expect(stored, stewardNewAiData(_id, stewardId: 'stw'), reason: 'one empty paragraph, the steward as owner with the creating code, no legacy owner, no steward.text');
       expect(readLog(data).map((e) => e.op), contains('steward_create_ai_box'));
     });
 

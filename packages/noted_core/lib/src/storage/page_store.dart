@@ -522,6 +522,7 @@ class PageStore {
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) async {
     final path = _pathFor(page.id);
     final result = await _replaceAt(
@@ -537,6 +538,7 @@ class PageStore {
       afterFinalRead: afterFinalRead,
       onPublishStamp: onPublishStamp,
       stillAllowed: stillAllowed,
+      stillRedundant: stillRedundant,
     );
     if (result.replaced) _paths[page.id] = path;
     return result;
@@ -558,6 +560,7 @@ class PageStore {
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) {
     assert(_pathKey(File(path).parent.path) == _pathKey(directory.path), 'publishAtIfUnchanged: $path is not in ${directory.path}');
     return _replaceAt(
@@ -573,6 +576,7 @@ class PageStore {
       afterFinalRead: afterFinalRead,
       onPublishStamp: onPublishStamp,
       stillAllowed: stillAllowed,
+      stillRedundant: stillRedundant,
     );
   }
 
@@ -589,6 +593,7 @@ class PageStore {
     Future<void> Function(String path)? afterFinalRead,
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
   }) async {
     final tmp = File('$path.${DateTime.now().microsecondsSinceEpoch}-${_tmpCounter++}.tmp');
     FileStamp? stamp;
@@ -614,6 +619,7 @@ class PageStore {
         beforeFinalCheck: beforeFinalCheck,
         afterFinalRead: afterFinalRead,
         stillAllowed: stillAllowed,
+        stillRedundant: stillRedundant,
       );
       if (result.replaced) onPublishStamp?.call(stamp);
       return result;

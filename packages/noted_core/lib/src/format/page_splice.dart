@@ -4,6 +4,7 @@
 
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
+import '../model/box_seal.dart';
 import '../model/page.dart';
 import 'page_format.dart';
 
@@ -20,6 +21,10 @@ import 'page_format.dart';
 /// `baseRev`, and the edited-by [device] and edited-at [at] stamps (a stamp
 /// left null is removed). Geometry and every field the core doesn't know are
 /// kept.
+///
+/// A sealed box record is refused with a [SealedBoxError] (its [message] is
+/// the refusal), never with null: the caller's handler catches it explicitly
+/// and answers the seal refusal, not an unreadable page.
 String? spliceBoxContent(
   String pageText,
   String boxId, {
@@ -54,6 +59,7 @@ String? spliceBoxContent(
       if (fields.string('id') != boxId) continue;
       final box = BoxRecord.tryRead(fields, raw);
       if (box == null) return null;
+      if (box.isSealed) throw SealedBoxError(box.id);
       final next = box.withContent(
         data: data,
         dataVersion: dataVersion,
@@ -194,4 +200,20 @@ String? spliceMetaFields(String pageText, PageMeta Function(PageMeta meta) chang
     return pageText.replaceRange(o.bom + e.$2, o.bom + e.$3, next.fields.toRaw().text);
   }
   return null;
+}
+
+/// Labels the box [boxId] in the page file [pageText] [label] (null: no
+/// label) and returns the new file text, or null if there is no such readable
+/// box or the file can't be read. Only that record's `noted.label` changes;
+/// `rev`, `data` and `text` are unchanged, so a box of any type, unsupported
+/// ones included, keeps its data byte for byte (file-format 4.3). A sealed
+/// box is refused with a [SealedBoxError] when the label would change.
+String? spliceBoxLabel(String pageText, String boxId, BoxLabel? label) {
+  var same = false;
+  final out = spliceBoxRecord(pageText, boxId, (box) {
+    final next = box.withLabel(label);
+    same = identical(next, box);
+    return next;
+  });
+  return same ? (out == null ? null : pageText) : out;
 }

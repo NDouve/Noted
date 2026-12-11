@@ -529,6 +529,14 @@ const List<String> aiLinkStewardOps = [
   // can answer: the user allows it in Noted, and the app issues the codes.
   'create_ai_box',
   'request_writer_code',
+  // A box label (task 6): its own op, sent after a create or alone, so an app
+  // that doesn't know labels refuses it and the server says so ("Update Noted
+  // to set labels.") instead of dropping the label.
+  'set_box_label',
+  // Rollover (task 8): copy a box's entries to a sealed archive copy, verify,
+  // then clear them from the live box. An app that doesn't know it answers
+  // "unknown op", which the server reports as "Update Noted."
+  'rollover_box',
 ];
 
 /// What the app answers (`bad_request`) to a steward op it doesn't know: an
@@ -760,7 +768,7 @@ sealed class AiLinkResponse {
         return AiLinkDescribed(kind: kind, id: id, role: role, expires: expires as String?);
       }
       final box = json['box'];
-      return box is String ? AiLinkWritten(box: box) : null;
+      return box is String ? AiLinkWritten(box: box, rolloverDue: json['rollover_due'] == true) : null;
     }
     if (json['ok'] != false) return null;
     // A code from a newer app is a failure this build doesn't know: keep its
@@ -777,12 +785,17 @@ sealed class AiLinkResponse {
 
 /// A write went through.
 final class AiLinkWritten extends AiLinkResponse {
-  const AiLinkWritten({required this.box});
+  const AiLinkWritten({required this.box, this.rolloverDue = false});
 
   final String box;
 
+  /// The box is in Size-limit rollover mode and now over its limit (task 8): the
+  /// writer is told so, and the steward rolls it over. Absent on the wire when
+  /// false, so an older server reads the answer as before.
+  final bool rolloverDue;
+
   @override
-  String encode() => jsonEncode({'ok': true, 'box': box});
+  String encode() => jsonEncode({'ok': true, 'box': box, if (rolloverDue) 'rollover_due': true});
 }
 
 /// A steward tool's answer (0239). From the app: for a read, `{"granted":

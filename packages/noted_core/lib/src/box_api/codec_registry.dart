@@ -118,7 +118,8 @@ BoxRecord createBox(
 }
 
 /// Returns [box] with [data] committed through [codec]: encoded, with a fresh
-/// snapshot and a new revision. [device] and [at] stamp the write.
+/// snapshot and a new revision. [device] and [at] stamp the write. Throws a
+/// [SealedBoxError] on a sealed record ([BoxRecord.withContent]).
 BoxRecord commitBox(
   BoxRecord box,
   BoxCodec<Object?> codec,

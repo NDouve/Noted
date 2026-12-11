@@ -145,6 +145,8 @@ ContextMenuSpec boxContextSpec({
   final forward = reg(CanvasCommands.bringForward);
   final backward = reg(CanvasCommands.sendBackward);
   final back = reg(CanvasCommands.sendToBack);
+  // The label choices (none, DIGEST, SOURCE, SNAPSHOT); off on a sealed box.
+  final labels = [for (final l in boxLabelChoices) ?reg(CanvasCommands.labelOf(l))];
   final here = ContextEntry(boxesHere, point: true, short: 'Pick overlapping');
   final more = ContextEntry(_moreCommand(), point: true, more: true);
   // The managed layout's commands are in the list only (not in the ring).
@@ -163,6 +165,7 @@ ContextMenuSpec boxContextSpec({
       [?front, ?forward, ?backward, ?back],
       if (layout.isNotEmpty) [for (final e in layout) ?e],
       [here],
+      if (labels.isNotEmpty) labels,
       [?delete],
     ],
     ring: [front, forward, backward, back, here, more],

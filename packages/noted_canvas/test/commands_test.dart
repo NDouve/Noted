@@ -330,6 +330,13 @@ void main() {
         'noted.steward.level.read',
         'noted.steward.level.write',
         'noted.steward.level.organize',
+        'noted.steward.rollover.off',
+        'noted.steward.rollover.size',
+        'noted.steward.rollover.steward',
+        'noted.steward.rollover.limit.64',
+        'noted.steward.rollover.limit.256',
+        'noted.steward.rollover.limit.1024',
+        'noted.steward.assign',
       ]);
       expect(ids('draw'), [
         'canvas.select',

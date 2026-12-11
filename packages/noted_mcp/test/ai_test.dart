@@ -680,6 +680,15 @@ test('a peer that never greets is not running, nothing sent', () async {      fi
       expect(req.app, 'Test App 1.2');
     });
 
+    test('the app\'s rollover_due is shown to the writer (task 8)', () async {
+      final f = await fake();
+      f.answer = (_) => const AiLinkWritten(box: 'aiA', rolloverDue: true).encode();
+      final out = await toolbox().writeBox(boxId: 'aiA', code: codeW, mode: 'append', content: 'x');
+      expect(out.isError, isFalse);
+      expect(out.text, startsWith('Written to box aiA.'));
+      expect(out.text, contains('rollover_due'));
+    });
+
     test('the code is required, and a bad mode or empty box sends nothing', () async {
       final f = await fake();
       f.answer = (_) => const AiLinkResponse.written(box: 'aiA').encode();

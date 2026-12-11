@@ -44,6 +44,24 @@ PageMeta mergeMeta(PageMeta base, PageMeta mine, PageMeta theirs) {
 RawObject mergeTop(RawObject base, RawObject mine, RawObject theirs) =>
     mergeFields(base, mine, theirs, skip: const {'nodes', 'noted'});
 
+/// The sealed keep rule (task 6), for two versions of one box of which
+/// either is sealed: the version to keep is the one whose `rev` is its seal's
+/// ([BoxRecord.isCertifiedSeal]), [mine] if both or neither are. The other
+/// version's content is recorded, never written onto the kept one, and never
+/// codec-merged.
+BoxRecord sealedKeep(BoxRecord mine, BoxRecord other) =>
+    mine.isCertifiedSeal || !other.isCertifiedSeal ? mine : other;
+
+/// [kept] sealed when either it or [other] is (the seal is sticky): its own
+/// seal, else [other]'s, byte for byte.
+BoxRecord withStickySeal(BoxRecord kept, BoxRecord other) =>
+    kept.isSealed || !other.isSealed ? kept : kept.withSealOf(other);
+
+/// The stored label a three-way merge keeps, like `fixedHeight`: theirs if
+/// mine is unchanged from [base] (null: no base), else mine.
+RawJson? mergedLabel(BoxRecord? base, BoxRecord mine, BoxRecord theirs) =>
+    base != null && mine.rawLabel?.text == base.rawLabel?.text ? theirs.rawLabel : mine.rawLabel;
+
 bool sameIds(List<String> a, List<String> b) {
   if (a.length != b.length) return false;
   for (var i = 0; i < a.length; i++) {
