@@ -154,8 +154,8 @@ extension NotebookSteward on Notebook {
 
   /// Test seam for the page-read gate: called with 'waiting' when a steward's
   /// read of a page file waits for a save, 'reading' when it starts (counted;
-  /// awaited, so a test can hold it) and 'save waiting' when a save waits for
-  /// a reading.
+  /// awaited, so a test can hold it), 'save waiting' when a save waits for a
+  /// reading and 'write waiting' when a page write or delete does.
   @visibleForTesting
   static Future<void>? Function(String phase)? stewardPageReadHookForTest;
 
@@ -274,7 +274,7 @@ extension NotebookSteward on Notebook {
     // Woken by the chain going idle or the replace ending, not polled.
     while (DateTime.now().isBefore(end)) {
       final chainBusy = !_chain.insideJob && !_chain.isIdle;
-      if (!chainBusy && _pageWrites == 0) break;
+      if (!chainBusy && _pageWrites == 0 && _pageWritesWaiting == 0) break;
       if (!told) {
         told = true;
         await NotebookSteward.stewardPageReadHookForTest?.call('waiting');
@@ -294,6 +294,44 @@ extension NotebookSteward on Notebook {
         _pageReadersSignal = null;
       }
     }
+  }
+
+  /// A page write or delete outside the save chain: it waits for the readings
+  /// under way before it takes the folder lock ([beforeLock]), re-checks under
+  /// the lock right before the store call ([enter], which counts it as a page
+  /// write), and ends with [done]. From the start until [enter] it holds new
+  /// readings back, so a walk that re-enters between pages can't starve it.
+  ({Future<void> Function() beforeLock, Future<void> Function() enter, void Function() done}) _pageWriteTicket() {
+    var phase = 0; // 0 not started, 1 waiting, 2 writing, 3 done
+    void changed() {
+      if (_pageWrites == 0 && _pageWritesWaiting == 0) {
+        _pageWritesSignal?.complete();
+        _pageWritesSignal = null;
+      }
+    }
+
+    return (
+      beforeLock: () async {
+        phase = 1;
+        _pageWritesWaiting++;
+        if (_stewardPageReaders > 0) {
+          await NotebookSteward.stewardPageReadHookForTest?.call('write waiting');
+          await _pageReadersIdle();
+        }
+      },
+      enter: () async {
+        if (_stewardPageReaders > 0) await _pageReadersIdle();
+        if (phase == 1) _pageWritesWaiting--;
+        phase = 2;
+        _pageWrites++;
+      },
+      done: () {
+        if (phase == 1) _pageWritesWaiting--;
+        if (phase == 2) _pageWrites--;
+        phase = 3;
+        changed();
+      },
+    );
   }
 
   /// A save job's wait for the steward's page readings under way (see
@@ -340,7 +378,7 @@ extension NotebookSteward on Notebook {
     ({Binder binder, List<StewardCopy> copies, List<StewardPageFile> files})?
   >
   _stewardInputsRead(BinderSection s) async {
-    final read = await _binderStore(Directory(s.path)).read();
+    final read = await _stewardPageRead(() => _binderStore(Directory(s.path)).read());
     if (read is! BinderFound) return null;
     final binder = read.binder;
     final copies = <StewardCopy>[];

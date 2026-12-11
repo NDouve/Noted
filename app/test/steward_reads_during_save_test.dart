@@ -168,4 +168,105 @@ void main() {
       await walking!.guard('the walk did not finish');
     });
   }
+  // The phases of each walk (a zone value names it), and a hold on its first
+  // read: a reader that stays under way until the test lets it go.
+  final byWalk = <Object, List<String>>{};
+  Completer<void>? holdFirst;
+  Completer<void>? held;
+  var writeWaiting = Completer<void>();
+  var noHold = false;
+
+  void watch() {
+    byWalk.clear();
+    noHold = false;
+    writeWaiting = Completer<void>();
+    held = Completer<void>();
+    holdFirst = Completer<void>();
+    NotebookSteward.stewardPageReadHookForTest = (phase) {
+      if (phase == 'write waiting' && !writeWaiting.isCompleted) writeWaiting.complete();
+      final w = Zone.current[#walk] as Object?;
+      if (w == null) return null;
+      byWalk.putIfAbsent(w, () => []).add(phase);
+      if (w == 1 && phase == 'reading' && !held!.isCompleted && !noHold) {
+        held!.complete();
+        return holdFirst!.future;
+      }
+      return null;
+    };
+  }
+
+  Future<Object?> walk(Object id, StewardHit hit) =>
+      Zone.root.fork(zoneValues: {#walk: id}).run(() => nb.aiUnconfirmedAutoCommits(hit));
+
+  String titleOnDisk(String id) => readPage(File('$binderPath/$id.canvas').readAsStringSync()).meta.title;
+
+  test('a closed-page rename waits for a reading under way and lands; a new reading waits for it', () async {
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(page);
+    await settleNotebooks(notebooks: [nb]);
+    final hit = (await nb.aiFindStewardCode(parseAiToken(code)!.id))!;
+    watch();
+    final first = walk(1, hit);
+    await held!.future.guard('the first reading did not start');
+    expect(nb.stewardPageReadersForTest, 1);
+    final before = titleOnDisk(other);
+    final renaming = nb.rename(other, 'Renamed');
+    await writeWaiting.future.guard('the rename did not wait for the reading');
+    expect(titleOnDisk(other), before, reason: 'the rename waits for the reading under way');
+    // The writer goes first: a reading that starts now waits too.
+    final second = walk(2, hit);
+    await Future<void>.delayed(Duration.zero);
+    for (var i = 0; i < 50 && byWalk[2] == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(byWalk[2]?.first, 'waiting', reason: 'a new reading waits for the waiting write');
+    expect(byWalk[2], isNot(contains('reading')));
+    holdFirst!.complete();
+    await first.guard('the first reading did not finish');
+    await renaming.guard('the rename did not finish');
+    expect(titleOnDisk(other), 'Renamed', reason: 'the rename landed');
+    await second.guard('the second reading did not finish');
+    expect(byWalk[2], contains('reading'), reason: 'and then it read');
+  });
+
+  test('a page delete waits for a reading under way and then lands', () async {
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(page);
+    await settleNotebooks(notebooks: [nb]);
+    final hit = (await nb.aiFindStewardCode(parseAiToken(code)!.id))!;
+    watch();
+    final first = walk(1, hit);
+    await held!.future.guard('the reading did not start');
+    final deleting = nb.delete(other);
+    await writeWaiting.future.guard('the delete did not wait for the reading');
+    expect(File('$binderPath/$other.canvas').existsSync(), isTrue, reason: 'not deleted while it is read');
+    holdFirst!.complete();
+    await first.guard('the reading did not finish');
+    await deleting.guard('the delete did not finish');
+    expect(File('$binderPath/$other.canvas').existsSync(), isFalse, reason: 'the delete landed');
+  });
+
+  test('the unconfirmed-level check of each box reads its page through the gate', () async {
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(other);
+    nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 200, 40)));
+    await nb.flush();
+    await nb.open(page);
+    await settleNotebooks(notebooks: [nb]);
+    final hit = (await nb.aiFindStewardCode(parseAiToken(code)!.id))!;
+    // Each closed page is read once, and once more for each of its boxes.
+    var expected = 0;
+    for (final dir in [Directory(binderPath), Directory('${data.path}/pages')]) {
+      for (final f in dir.listSync().whereType<File>().where((f) => f.path.endsWith('.canvas'))) {
+        final p = readPage(f.readAsStringSync());
+        if (p.id == page) continue;
+        expected += 1 + p.nodes.whereType<BoxRecord>().length;
+      }
+    }
+    expect(expected, greaterThan(2), reason: 'the closed page has a box');
+    watch();
+    noHold = true;
+    await walk(1, hit).guard('the walk did not finish');
+    expect(byWalk[1]!.where((p) => p == 'reading').length, expected, reason: 'every read of a page for a box goes through the gate');
+  });
 }

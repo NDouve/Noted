@@ -11853,7 +11853,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       readOnly = c.readOnly;
     } else {
       try {
-        page = await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
+        page = await _loadPage(_storeOf(loc), pageId);
       } on Object {
         return AiLinkResponse.error(AiLinkCode.noBox);
       }
@@ -12403,7 +12403,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       page = c.page;
     } else {
       try {
-        page = await _loadPage(_storeOf(loc), pageId);
+        page = await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
       } on Object {
         return null;
       }
@@ -14557,6 +14557,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Completer<void>? _pageReadersSignal;
   // Page replaces running now; a steward's page read waits for them.
   int _pageWrites = 0;
+  // Page writes (and deletes) waiting for readers or for the folder: while
+  // there is one, a new reader waits (the writer goes first).
+  int _pageWritesWaiting = 0;
   Completer<void>? _pageWritesSignal;
   // The end of the wait the jobs share while readers are under way: set when
   // the first reader starts, so k queued jobs wait 10 s together, not k * 10.
@@ -17512,14 +17515,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final key = _key(at ?? st.pathFor(id));
     // One at a time with a scan of the folder, which would put the set-aside
     // file back (see _underFolderLock). The job is the single store call.
+    final ticket = _pageWriteTicket();
+    await ticket.beforeLock();
     final r = await _underFolderLock(st, () async {
       final path = at ?? st.pathFor(id);
+      await ticket.enter();
       final r = at == null
           ? await st.deleteIfUnchanged(id, expectedText)
           : await _mapped(st, id, at, () => st.deleteIfUnchanged(id, expectedText));
       if (r.deleted) _emitDeleted(path);
       return r;
-    });
+    }).whenComplete(ticket.done);
     if (r.deleted || r.outcome == DeleteOutcome.absent) {
       _known.remove(key);
       _pathId.remove(key);
@@ -18073,7 +18079,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
 
-    // The check is made inside the lock, right before the replace.
+    // The check is made inside the lock, right before the replace. A steward's
+    // reading is waited for before the lock is taken, so it is not held while
+    // the write waits.
+    final ticket = _pageWriteTicket();
+    await ticket.beforeLock();
     final result = await _underFolderLock(st, () async {
       await _assertCanWrite(loc);
       if (authorize != null && (denied = ask()) != null) return null;
@@ -18102,21 +18112,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               onLastCheck?.call(ok);
               return ok;
             };
-      // Not while a steward's read holds a page file open; and none starts
-      // while this replace runs (a closed page's write isn't on the save chain).
-      if (_stewardPageReaders > 0) await _pageReadersIdle();
-      _pageWrites++;
-      final ReplaceResult r;
-      try {
-        r = atPath != null
-            ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, beforeAsideDelete: asideDeleteHookForTest)
-            : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, beforeAsideDelete: asideDeleteHookForTest);
-      } finally {
-        if (--_pageWrites == 0) {
-          _pageWritesSignal?.complete();
-          _pageWritesSignal = null;
-        }
-      }
+      // Not while a steward's read holds a page file open (the wait before the
+      // lock was the long one; this is the re-check under it).
+      await ticket.enter();
+      final r = atPath != null
+          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, beforeAsideDelete: asideDeleteHookForTest)
+          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, beforeAsideDelete: asideDeleteHookForTest);
       if (r.replaced) {
         publishedAt = path;
         // A listener that subscribed after the check above: hashed inside the
@@ -18124,7 +18125,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _emitPublished(path, published, () => writePage(page));
       }
       return r;
-    });
+    }).whenComplete(ticket.done);
     if (denied != null) return _WriteOutcome(landed: false, denied: denied);
     if (held || (result?.refused ?? false)) return const _WriteOutcome(landed: false, held: true);
     if (pathMoved) return const _WriteOutcome(landed: false, pathMoved: true);
