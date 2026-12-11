@@ -247,6 +247,19 @@ void main() {
       expect((((RawObject.parse(out2.data!.text)['settings']!.decode()! as Map)['steward']! as Map)['text']), 'old');
     });
 
+    test('steward.text follows for a box whose owner stores only owner.steward', () {
+      Map<String, Object?> doc(List<String> b) => {
+        'type': 'page',
+        'children': [for (final t in b) jsonDecode(_para(t))],
+      };
+      final settings = _settings(stewardText: stewardDocumentHash(doc(['a', 'b', 'c'])));
+      settings['owner'] = {'kind': 'steward', 'steward': 's1'};
+      final live = _box(settings: settings);
+      final out = clear(live, rolloverBlocksOf(live.data)!.sublist(0, 2)).box!;
+      final st = ((RawObject.parse(out.data!.text)['settings']!.decode()! as Map)['steward']! as Map)['text'];
+      expect(st, stewardDocumentHash(doc(['c'])));
+    });
+
     test('a sealed box is refused', () {
       final c = _copy(_box());
       expect(clear(c.box, c.blocks).why, sealedBoxText);
@@ -255,7 +268,7 @@ void main() {
 
   group('rolloverRefusal', () {
     String? why(BoxRecord b, {StewardLevel confirmed = StewardLevel.organize, String? reason = 'r'}) =>
-        rolloverRefusal(b, 'c1', confirmedHere: confirmed, reason: reason);
+        rolloverRefusal(b, 'c1', confirmedHere: confirmed, reason: reason, steward: StewardRef.forCode('c1'));
 
     test('a steward-mode box at Organize with a reason passes', () {
       expect(why(_box(settings: _settings())), isNull);

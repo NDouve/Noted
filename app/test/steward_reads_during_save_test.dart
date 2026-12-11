@@ -128,6 +128,25 @@ void main() {
     await flushing.guard('the save did not land');
     expect(replaced, isTrue, reason: 'and then lands');
   });
+
+  test('a reading mid-read shows in inFlightForTest, so a settle waits for it', () async {
+    final held = Completer<void>();
+    final release = Completer<void>();
+    NotebookSteward.stewardPageReadHookForTest = (phase) {
+      if (phase == 'reading' && !held.isCompleted) {
+        held.complete();
+        return release.future;
+      }
+      return null;
+    };
+    final reading = Zone.root.run(() => nb.stewardView(binderPath, settle: false));
+    await held.future.guard('the reading did not start');
+    expect(nb.inFlightForTest, contains('steward page reading'));
+    release.complete();
+    await reading.guard('the reading did not finish');
+    expect(nb.inFlightForTest ?? '', isNot(contains('steward page reading')));
+  });
+
   // The AI link's own walks of the binder's pages (the writer-code check, the
   // unconfirmed-level scan) read closed pages too: not while one is renamed.
   for (final which in ['aiUnconfirmedAutoCommits', 'aiCheckWriterCodes']) {

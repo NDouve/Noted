@@ -335,7 +335,7 @@ String? stewardMoveRefusal(
 /// [settings] (it needs Organize, as a move does), or null. Pass the settings
 /// through [grantingSettings]: a sealed box's levels grant nothing (and a
 /// sealed box refuses a label anyway, [sealRefusal]).
-String? stewardLabelRefusal(Object? settings, String code, {required StewardLevel confirmedHere, String? typeId, StewardRef? steward}) {
+String? stewardLabelRefusal(Object? settings, String code, {required StewardLevel confirmedHere, String? typeId, required StewardRef steward}) {
   if (settings != null && !isKnownBoxSettings(settings)) {
     return 'This box was set up by a newer version of Noted, so it can only be read.';
   }

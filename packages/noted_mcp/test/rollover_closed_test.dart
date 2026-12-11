@@ -235,6 +235,45 @@ void main() {
       expect(c.changedAfterSealing, isFalse);
     });
 
+    // A box of the main area on the managed archive page, placed as a writer
+    // that doesn't run the reflow places it.
+    BoxRecord mainBoxOn(NotedPage p) {
+      final placed = placeManagedNew(p, area: LayoutArea.main, height: 120);
+      return BoxRecord.create(
+        id: 'first',
+        typeId: 'noted.note',
+        dataVersion: 1,
+        bounds: placed.bounds,
+        data: RawJson.encode({
+          'document': {'type': 'page', 'children': [_para('first')]},
+        }),
+        snapshotText: 'first',
+        rev: 'r-first',
+      ).withRawLayout(placed.layout.toRaw());
+    }
+
+    Future<BoxRecord> rollOntoManagedArchive() async {
+      final path = pagePath(archivePage);
+      final archive = readPage(File(path).readAsStringSync()).withMeta(readPage(File(path).readAsStringSync()).meta.withManaged(true));
+      File(path).writeAsStringSync(writePage(archive.insertNode(mainBoxOn(archive))));
+      final out = await roll();
+      expect(out.isError, isFalse, reason: out.text);
+      return copies().single;
+    }
+
+    test('a managed archive page: the copy sits below a main-area box already there', () async {
+      final c = await rollOntoManagedArchive();
+      final first = read(archivePage).node('first')! as BoxRecord;
+      expect(c.layout!.area, LayoutArea.main);
+      expect(c.bounds.y, greaterThanOrEqualTo(first.bounds.bottom + 24));
+    });
+
+    test('a managed archive page: a copy wider than the live box is marked as an estimated height', () async {
+      final c = await rollOntoManagedArchive();
+      expect(liveBox().bounds.width, isNot(LayoutArea.main.width));
+      expect(c.layout!.estimated, isTrue, reason: 'the area is wider than the live box; the first measurement may shrink it');
+    });
+
     test('a second rollover of the emptied box is refused, and nothing is lost', () async {
       expect((await roll()).isError, isFalse);
       final again = await roll();

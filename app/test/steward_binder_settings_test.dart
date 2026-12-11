@@ -523,6 +523,31 @@ void main() {
   });
 
   group('default level (B2)', () {
+    test('Apply skips a sealed note box and leaves its bytes untouched', () async {
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final codec = nb.modules.codecs.codecFor('noted.note')!;
+      final note = createBox(codec, const Bounds(40, 600, 300, 40));
+      nb.current!.insertBox(note);
+      final plain = createBox(codec, const Bounds(40, 700, 300, 40));
+      nb.current!.insertBox(plain.withSeal(BoxSeal(rev: plain.rev, at: 1, by: 'steward')));
+      await nb.flush();
+      final pageId = nb.current!.page.id;
+      String sealedBytes() => (readPage(pageFile(pageId).readAsStringSync()).node(plain.id)! as BoxRecord).toRaw().text;
+      final before = sealedBytes();
+      expect(before, contains('"seal"'));
+      await nb.setStewardDefaultLevel(binderPath, StewardLevel.write);
+      final n = await nb.applyStewardDefaultLevel(binderPath);
+      expect(n, 1, reason: 'only the unsealed note box changed');
+      expect(sealedBytes(), before);
+      final live = nb.current!.page.node(plain.id)! as BoxRecord;
+      expect(live.toRaw().text, before);
+      expect(
+        BoxSettings.read(settingsOfData((readPage(pageFile(pageId).readAsStringSync()).node(note.id)! as BoxRecord).data!.decode()! as Map<String, Object?>))?.stewardLevel(id),
+        StewardLevel.write,
+      );
+    });
+
     test('Apply writes Write into the user\'s note boxes with no level; an AI box and an explicit Read stay', () async {
       final code = await connected();
       final id = parseAiToken(code)!.id;

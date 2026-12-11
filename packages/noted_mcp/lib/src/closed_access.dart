@@ -2543,7 +2543,13 @@ final class ClosedAccess {
       // On a managed archive page the copy is placed by the layout, before it
       // is sealed (a sealed box takes no layout command).
       final placed = arch0.page.meta.isManaged
-          ? placeManagedNew(arch0.page, area: box0.layout?.area ?? LayoutArea.main, height: box0.bounds.height)
+          ? placeManagedNew(
+              arch0.page,
+              area: box0.layout?.area ?? LayoutArea.main,
+              height: box0.bounds.height,
+              // The live box's height was measured at its own width: unmeasured here.
+              estimated: (box0.layout?.area ?? LayoutArea.main).width != box0.bounds.width,
+            )
           : null;
       final built = buildArchiveCopy(
         live: box0,

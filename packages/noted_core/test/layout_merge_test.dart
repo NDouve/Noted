@@ -339,6 +339,17 @@ void main() {
       expect(_box(redone.page!, 'z').layout!.pinned, isTrue);
     });
 
+    test('undo of a layout step leaves a box sealed since as it is, and drops the step', () {
+      final history = PageHistory();
+      history.record(layoutStep(z));
+      final sealed = _pin(z).withSeal(BoxSeal(rev: _pin(z).rev!, at: 5, by: 'steward'));
+      final p = managedPage([a, sealed]);
+      final step = history.undo(p, _codecs());
+      expect(step.page, isNull);
+      expect(history.canUndo, isFalse);
+      expect(history.canRedo, isFalse);
+    });
+
     test('delete, undo, redo give the same nodes after each reflow and reload', () {
       final history = PageHistory();
       NotedPage reload(NotedPage p) => readPage(writePage(p));

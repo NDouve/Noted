@@ -13882,7 +13882,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // On a managed archive page the copy is placed by the layout, before it
       // is sealed (a sealed box takes no layout command).
       final placed = p.meta.isManaged
-          ? placeManagedNew(p, area: box0.layout?.area ?? LayoutArea.main, height: box0.bounds.height)
+          ? placeManagedNew(
+              p,
+              area: box0.layout?.area ?? LayoutArea.main,
+              height: box0.bounds.height,
+              // The live box's height was measured at its own width: unmeasured here.
+              estimated: (box0.layout?.area ?? LayoutArea.main).width != box0.bounds.width,
+            )
           : null;
       final built = buildArchiveCopy(
         live: box0,
@@ -13936,7 +13942,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
       // ---- verify, from the archive file ----
       bool holdsNow() => archiveHoldsSync(archivePath, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
-      if (!holdsNow()) {
+      // The first verify reads through the page-read gate (no read of a page file
+      // outside it); the sync check stays inside the publish hooks, where it can't await.
+      Future<bool> holdsGated() async {
+        try {
+          final bytes = await _stewardPageRead(() => File(archivePath).readAsBytes());
+          return archiveHoldsBytes(bytes, pageId: archiveId, boxId: cid, typeId: box0.typeId, blocks: held, rollover: rid);
+        } on Object {
+          return false;
+        }
+      }
+
+      if (!await holdsGated()) {
         return AiLinkResponse.error(
           AiLinkCode.busy,
           'The archive copy could not be verified, so nothing was removed. It stays on the archive page.',
@@ -15195,6 +15212,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // A page write's whole life (its wait for readings, the folder lock, the
       // replace), live or hung: settling must not pass it by.
       if (_pageTickets.isNotEmpty) '${_pageTickets.length} page write ticket(s) running',
+      if (_stewardPageReaders > 0) '$_stewardPageReaders steward page reading(s)',
       if (_runningChecks() > 0) '${_runningChecks()} attachment file checks running',
     ];
     return parts.isEmpty ? null : parts.join('; ');

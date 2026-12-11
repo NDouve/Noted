@@ -190,7 +190,7 @@ final class _LayoutChanged extends PageChange {
   @override
   (NotedPage, PageChange)? revert(NotedPage page, CodecRegistry codecs) {
     final n = page.node(id);
-    if (n is! BoxRecord) return null;
+    if (n is! BoxRecord || n.isSealed) return null;
     // A fresh revision, never the recorded one (revision 4.2): content synced in
     // since may have moved on, and a delayed conflict copy based on the old
     // revision must not look newer than it.

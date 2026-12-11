@@ -268,7 +268,7 @@ String? rolloverRefusal(
   String code, {
   required StewardLevel confirmedHere,
   String? reason,
-  StewardRef? steward,
+  required StewardRef steward,
 }) {
   if (box.isSealed) return sealedBoxText;
   if (box.isConflicted) return 'This box has a conflict to settle first, so it can\'t be rolled over.';
@@ -493,8 +493,9 @@ RolloverClear clearRolledBlocks(
   // steward.text follows only when it matched the document being replaced.
   final oldDocValue = obj['document']!.decode();
   final newDocValue = newDoc.toRaw().decode();
-  final stewardOwned = BoxSettings.read(settings)?.ownerCode != null;
-  final matched = stewardOwned && BoxSettings.read(settings)?.stewardText == stewardDocumentHash(oldDocValue);
+  final owner = BoxSettings.read(settings);
+  final stewardOwned = owner != null && (owner.ownerStewardId != null || owner.ownerCode != null);
+  final matched = stewardOwned && owner.stewardText == stewardDocumentHash(oldDocValue);
   final nextSettings = boxSettingsWith(settings, (s) {
     final r = s[rolloverSettingsKey] is Map ? {for (final e in (s[rolloverSettingsKey]! as Map).entries) '${e.key}': e.value} : <String, Object?>{};
     if (!r.containsKey('mode')) r['mode'] = mode.wire;
