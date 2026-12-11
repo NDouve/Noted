@@ -14600,6 +14600,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!_chain.isIdle) 'the save chain has a job queued or running',
       if (!_disposed && (_debounce.isNotEmpty || (_rootDebounce?.isActive ?? false))) 'a watcher debounce timer pending',
       for (final e in _flights.entries) '${e.key}${e.value > 1 ? ' x${e.value}' : ''} running',
+      // A page write's whole life (its wait for readings, the folder lock, the
+      // replace), live or hung: settling must not pass it by.
+      if (_pageTickets.isNotEmpty) '${_pageTickets.length} page write ticket(s) running',
       if (_runningChecks() > 0) '${_runningChecks()} attachment file checks running',
     ];
     return parts.isEmpty ? null : parts.join('; ');

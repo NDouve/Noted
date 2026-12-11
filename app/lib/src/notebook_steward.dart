@@ -300,6 +300,8 @@ extension NotebookSteward on Notebook {
       await NotebookSteward.stewardPageReadHookForTest?.call('reading');
       return await read();
     } finally {
+      // A read slower than the quiet gap doesn't renew the wait budget.
+      _readLastAt = DateTime.now();
       if (--_stewardPageReaders == 0) {
         _pageReadersSignal?.complete();
         _pageReadersSignal = null;
@@ -315,7 +317,8 @@ extension NotebookSteward on Notebook {
   ({Future<void> Function() beforeLock, Future<void> Function() enter, void Function() done}) _pageWriteTicket() {
     final key = Object();
     void done() {
-      if (_pageTickets.remove(key) != null && _pageTickets.isEmpty) {
+      if (_pageTickets.remove(key) != null) {
+        // Readers re-check: a hung, expired ticket must not delay a wake-up.
         _pageWritesSignal?.complete();
         _pageWritesSignal = null;
       }
