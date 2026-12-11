@@ -3420,7 +3420,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0255 — Curator stage 1
 - **Date:** 2026-12-08
-- **Status:** Active (the maintainer, 2026-12-08). Amends 0239. Built in run 2026-12-08-02: 0253 on `main`; the steward in Binder settings, managed layout, box labels and `rollover_box` on branches awaiting the maintainer's merge decision.
+- **Status:** Active (the maintainer, 2026-12-08; merges signed off 2026-12-09, including managed layout's revision 4.2: undo writes a fresh `rev`, and a box placed on a closed page carries `"estimated": true` until its first measurement). Amends 0239. Built in run 2026-12-08-02 and merged into `main`: 0253, the steward in Binder settings, managed layout, box labels and `rollover_box`. How sealed boxes and managed layout meet: 0257.
 - **Decision:** in scope for Prototype 1:
   - **The steward in Binder settings.** Connection, writes while Noted is closed, the default level, curation settings, rules, activity and the inbox move into a Steward section of Binder settings. The binder's AI access shows there, with an offer to switch Guarded to Privileged. The steward box is retired: an existing one's settings move into the binder file, and the box stays, marked "Moved to Binder settings". Nothing is deleted.
   - **Managed layout**, opt-in per page on desktop: a 12-column grid in 1,152 px, measured rows, pinning; nothing intersects.
@@ -3432,7 +3432,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0256 — Boxes belong to the steward, not to the code that made them
 - **Date:** 2026-12-08
-- **Status:** Active (the maintainer, 2026-12-08: a priority bug from first use; signs off the format change; design `2026-12-08-02-t4b-steward-ownership` revision 3). Amends 0244, 0246 and 0249. Built in run 2026-12-08-02 on a branch awaiting the maintainer's merge decision.
+- **Status:** Active (the maintainer, 2026-12-08: a priority bug from first use; signs off the format change; design `2026-12-08-02-t4b-steward-ownership` revision 3). Amends 0244, 0246 and 0249. Built in run 2026-12-08-02 and merged into `main` (the maintainer, 2026-12-09). The page-read ordering it needed on Windows: 0257.
 - **Decision:**
   - A binder's steward has a stable `steward.id`. Its codes are credentials. Every right that ownership or a level grants is evaluated for the steward a code belongs to, never for the code.
   - A box the steward creates records `{"kind":"steward","steward":<id>,"code":<creating code>}`; the `code` key keeps older builds working. An old box owned by a code the steward holds, live or revoked, resolves to the steward when it is read, with no write and no user action.
@@ -3441,6 +3441,16 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - Boxes left with no steward can be reassigned from Binder settings and from the box, page and binder menus. Reassigning never deletes anything.
 - **Rationale:** revoking or rotating a code silently orphaned every box it made.
 - **Alternatives considered:** rewriting every box's owner on first open (writes the user didn't ask for, and races sync); keeping per-code ownership with a transfer step at revoke (misses codes revoked elsewhere).
+
+## 0257 — Steward reads wait for page saves; sealed boxes take no layout change
+- **Date:** 2026-12-10
+- **Status:** Active (the build team: the PM, run 2026-12-08-02, from the run's reviews). Refines 0255 and 0256.
+- **Decision:**
+  - **The steward's reads of page and binder files and the app's page writes wait for each other.** A steward or AI-link reading of a page file outside the save queue waits for the queue to go idle and for page writes under way. A page save, closed-page write or delete waits for readings under way, before it takes the folder lock, and goes before readings that start after it. Every wait is bounded (10 s per write, one 10 s budget per walk of readings); past the bound the old behaviour applies, and writes still use publish-if-unchanged.
+  - **Sealed boxes take no layout command.** Pin, Area, Move in flow and Return to layout are off on a sealed box, in the app and over MCP. A layout change that still reaches a sealed box (a drag, a reflow, a merge) keeps its `rev`, because the seal certifies the `rev`; `layout` is geometry, which a seal allows to change.
+  - **An archive copy placed on a managed page** gets its `layout` before it is sealed.
+- **Rationale:** on Windows a file open for reading can't be replaced, so a steward scan running beside a save made the save fail. A fresh `rev` on a sealed box would leave it "changed after sealing" for good.
+- **Alternatives considered:** retrying a save that meets a sharing violation (a storage-primitive change needing its own design; listed for the maintainer); minting a `rev` for a sealed box's layout (breaks the seal); dropping layout from sealed boxes (loses their place on managed pages).
 
 ---
 
