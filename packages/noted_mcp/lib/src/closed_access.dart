@@ -2547,8 +2547,8 @@ final class ClosedAccess {
               arch0.page,
               area: box0.layout?.area ?? LayoutArea.main,
               height: box0.bounds.height,
-              // The live box's height was measured at its own width: unmeasured here.
-              estimated: (box0.layout?.area ?? LayoutArea.main).width != box0.bounds.width,
+              // Unmeasured here: the live box was measured at another width, or never.
+              estimated: (box0.layout?.area ?? LayoutArea.main).width != box0.bounds.width || (box0.layout?.estimated ?? false),
             )
           : null;
       final built = buildArchiveCopy(

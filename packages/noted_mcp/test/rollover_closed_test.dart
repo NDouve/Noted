@@ -274,6 +274,17 @@ void main() {
       expect(c.layout!.estimated, isTrue, reason: 'the area is wider than the live box; the first measurement may shrink it');
     });
 
+    test('a managed archive page: a live box whose height was never measured gives an estimated copy at the same width', () async {
+      final lp = read(livePage);
+      final placed = placeManagedNew(lp.withMeta(lp.meta.withManaged(true)), area: LayoutArea.main, height: liveBox().bounds.height, estimated: true);
+      final live = liveBox().withBounds(placed.bounds).withRawLayout(placed.layout.toRaw());
+      File(pagePath(livePage)).writeAsStringSync(writePage(lp.replaceNode(live)));
+      expect(liveBox().bounds.width, LayoutArea.main.width);
+      expect(liveBox().layout!.estimated, isTrue);
+      final c = await rollOntoManagedArchive();
+      expect(c.layout!.estimated, isTrue, reason: 'the live box\'s height is itself an estimate');
+    });
+
     test('a second rollover of the emptied box is refused, and nothing is lost', () async {
       expect((await roll()).isError, isFalse);
       final again = await roll();
