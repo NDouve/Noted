@@ -690,7 +690,7 @@ void main() {
       c.replaceBoxData({id: nb.modules.codecs.codecFor(b.typeId)!.decode({...d, 'document': doc}, b.dataVersion)});
     }
 
-    test('open page: unsaved typing past the limit during the save does not set rollover_due (saved bytes only)', () async {
+    test('open page: typing past the limit during the save: rollover_due follows the saved file, not the screen', () async {
       final (w, box) = await aiBoxOn(p2);
       var typed = false;
       nb.asideDeleteHookForTest = (path) async {
@@ -702,7 +702,9 @@ void main() {
       nb.asideDeleteHookForTest = null;
       expect(typed, isTrue, reason: 'the typing happened during the save');
       expect(r, isA<AiLinkWritten>(), reason: r is AiLinkError ? r.message : '$r');
-      expect((r as AiLinkWritten).rolloverDue, isFalse);
+      // The answer is read through the page-read gate, after the chain is idle: the
+      // typing was saved by then, so the answer is what the saved file says.
+      expect((r as AiLinkWritten).rolloverDue, rolloverDue(saved(p2).node(box)! as BoxRecord), reason: 'the answer follows the saved file');
     });
 
     test('closed page: true once over', () async {
@@ -788,7 +790,7 @@ void main() {
       expect(rb.result['rollover_due'], isTrue, reason: 'Y is over its limit');
     });
 
-    test('a steward edit_box on the open page: typing past the limit during the save does not set rollover_due', () async {
+    test('a steward edit_box on the open page: typing past the limit during the save: rollover_due follows the saved file', () async {
       await nb.open(p2);
       final id = await makeBox(p2, ['seed'], mode: 'size', limitKb: 1);
       var typed = false;
@@ -816,7 +818,9 @@ void main() {
       nb.asideDeleteHookForTest = null;
       expect(typed, isTrue);
       expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
-      expect((r as AiLinkStewardDone).result.containsKey('rollover_due'), isFalse);
+      // Read through the page-read gate after the chain is idle: the typing was
+      // saved by then, so the answer is what the saved file says.
+      expect((r as AiLinkStewardDone).result.containsKey('rollover_due'), rolloverDue(saved(p2).node(id)! as BoxRecord));
     });
 
     test('a write to a box over its limit says rollover_due', () async {
@@ -825,6 +829,60 @@ void main() {
       expect((small as AiLinkStewardDone).result.containsKey('rollover_due'), isFalse);
       final big = await tool('edit_box', {'page_id': p2, 'box_id': id, 'content': 'y' * 2000, 'mode': 'append'});
       expect((big as AiLinkStewardDone).result['rollover_due'], isTrue);
+    });
+  });
+
+  group('the steward page-read gate', () {
+    tearDown(() => NotebookSteward.stewardPageReadHookForTest = null);
+
+    Future<void> within(Future<void> f, String what) =>
+        f.timeout(const Duration(seconds: 20), onTimeout: () => throw TestFailure('Timed out: $what'));
+
+    // The rollover reads the live box's file before the copy: through the gate,
+    // so a closed-page rename (a write outside the job) holds back while it runs.
+    test("the rollover's reading of the live file is a gated reading: a closed-page rename waits for it", () async {
+      final id = await makeBox(p2, ['one', 'two']);
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.flush();
+      final held = Completer<void>();
+      final release = Completer<void>();
+      var armed = false;
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        if (!armed) return null;
+        if (phase == 'reading' && !held.isCompleted && StackTrace.current.toString().contains('_stewardRollover')) {
+          held.complete();
+          return release.future;
+        }
+        return null;
+      };
+      armed = true;
+      final rolling = tool('rollover_box', args(p2, id, p1));
+      await within(held.future, 'the rollover did not read through the gate');
+      final before = saved(other).meta.title;
+      final renaming = nb.rename(other, 'Renamed');
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(saved(other).meta.title, before, reason: "the rename waits for the rollover's reading");
+      release.complete();
+      expect(await rolling, isA<AiLinkStewardDone>());
+      await renaming;
+      await nb.flush();
+      expect(saved(other).meta.title, 'Renamed');
+    });
+
+    // The check of rollover_due after a write on an open page reads the saved
+    // file: a gated reading, made after the save landed (no other steward reading
+    // of the job comes after it).
+    test('rollover_due after a write is read through the gate', () async {
+      await nb.open(p2);
+      final id = await makeBox(p2, ['seed'], mode: 'size', limitKb: 1);
+      var after = 0;
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        if (phase == 'reading' && fileOf(p2).readAsStringSync().contains('zz-marker')) after++;
+        return null;
+      };
+      final r = await tool('edit_box', {'page_id': p2, 'box_id': id, 'content': 'zz-marker${'y' * 2000}', 'mode': 'append'});
+      expect((r as AiLinkStewardDone).result['rollover_due'], isTrue);
+      expect(after, 1, reason: 'the saved-bytes check of rollover_due is a gated reading');
     });
   });
 }

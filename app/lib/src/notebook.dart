@@ -13690,7 +13690,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // The live box as its file holds it now.
     Future<NotedPage?> fileOf(PageStore st, String id) async {
       try {
-        return readPage(await st.readText(id));
+        return readPage(await _stewardPageRead(() => st.readText(id)));
       } on Object {
         return null;
       }
@@ -14740,7 +14740,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final loc = _loc[pageId];
     if (loc == null) return false;
     try {
-      final box = readPage(await _storeOf(loc).readText(pageId)).node(boxId);
+      final box = readPage(await _stewardPageRead(() => _storeOf(loc).readText(pageId))).node(boxId);
       return box is BoxRecord && rolloverDue(box);
     } on Object {
       return false;
