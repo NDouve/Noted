@@ -128,10 +128,13 @@ void main() {
     // slow CI runner) is the link's "try again": retried a few times.
     Future<String> make(String op, Map<String, Object?> args) async {
       var r = await tool(code, op, args);
-      for (var i = 0; i < 20 && r is AiLinkError && r.code == AiLinkCode.busy; i++) {
+      var retries = 0;
+      while (retries < 20 && r is AiLinkError && r.code == AiLinkCode.busy) {
+        retries++;
         await realIoPause(50);
         r = await tool(code, op, args);
       }
+      if (retries > 0) debugPrint('busy retries for $op: $retries');
       return result(r)['box']! as String;
     }
 

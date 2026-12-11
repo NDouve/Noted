@@ -12011,7 +12011,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         page = c.page;
       } else {
         try {
-          page = await _loadPage(_storeOf(e.value), e.key);
+          page = await _stewardPageRead(() => _loadPage(_storeOf(e.value), e.key));
         } on Object {
           continue; // not readable: not found there
         }
@@ -12125,7 +12125,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           page = c.page;
         } else {
           try {
-            page = await _loadPage(st, id);
+            page = await _stewardPageRead(() => _loadPage(st, id));
           } on Object {
             continue;
           }
@@ -12443,7 +12443,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       page = c.page;
     } else {
       try {
-        page = await _loadPage(_storeOf(loc), pageId);
+        page = await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
       } on Object {
         return null;
       }
@@ -12476,7 +12476,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         page = c.page;
       } else {
         try {
-          page = await _loadPage(_storeOf(loc), id);
+          page = await _stewardPageRead(() => _loadPage(_storeOf(loc), id));
         } on Object {
           continue;
         }
@@ -12900,7 +12900,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           page = c.page;
         } else {
           try {
-            page = await _loadPage(_storeOf(loc), ask.page);
+            page = await _stewardPageRead(() => _loadPage(_storeOf(loc), ask.page));
           } on Object {
             page = null;
           }
@@ -14995,7 +14995,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }) {
     final d = (gen: _chain.generation, pages: pages);
     if (pages.isNotEmpty) _declaring.add(d);
-    return _track(what, _chain.run(job, pages: pages, nested: nested)).whenComplete(() => _declaring.remove(d));
+    return _track(
+      what,
+      _chain.run(
+        // No await when no reading is under way: the job starts as it would.
+        () => _stewardPageReaders == 0 ? job() : _pageReadersIdle().then((_) => job()),
+        pages: pages,
+        nested: nested,
+      ),
+    ).whenComplete(() => _declaring.remove(d));
   }
 
   // Autosave ------------------------------------------------------------------
@@ -15019,6 +15027,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Readings of a steward's files running now (not counted in
   // [inFlightForTest]); a delete of a binder copy waits for them.
   int _stewardReads = 0;
+
+  // The steward's reads of page files running now: a save waits for them (and
+  // they for a save), so no read holds a page open while it is replaced.
+  int _stewardPageReaders = 0;
+  Completer<void>? _pageReadersSignal;
+  // Page writes and deletes outside the save chain, from the start of their
+  // wait to their end, by start time: while one is live (younger than 10 s, so
+  // a hung write doesn't hold readers for the rest of the session) a new
+  // steward reader waits for it (the writer goes first).
+  final Map<Object, DateTime> _pageTickets = {};
+  Completer<void>? _pageWritesSignal;
+  // One wait budget for a walk of readings, not 10 s per page read: it starts
+  // with a reading after a quiet 2 s and ends 10 s later.
+  DateTime? _readBudgetEnd;
+  DateTime? _readLastAt;
+  // The end of the wait the jobs share while readers are under way: set when
+  // the first reader starts, so k queued jobs wait 10 s together, not k * 10.
+  DateTime? _pageReadersEpisodeEnd;
+
+  @visibleForTesting
+  int get stewardPageReadersForTest => _stewardPageReaders;
 
   // Deletes of a binder copy running now; steward readings wait for them.
   int _copyDeletes = 0;
@@ -15048,6 +15077,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (!_chain.isIdle) 'the save chain has a job queued or running',
       if (!_disposed && (_debounce.isNotEmpty || (_rootDebounce?.isActive ?? false))) 'a watcher debounce timer pending',
       for (final e in _flights.entries) '${e.key}${e.value > 1 ? ' x${e.value}' : ''} running',
+      // A page write's whole life (its wait for readings, the folder lock, the
+      // replace), live or hung: settling must not pass it by.
+      if (_pageTickets.isNotEmpty) '${_pageTickets.length} page write ticket(s) running',
       if (_runningChecks() > 0) '${_runningChecks()} attachment file checks running',
     ];
     return parts.isEmpty ? null : parts.join('; ');
@@ -17968,14 +18000,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final key = _key(at ?? st.pathFor(id));
     // One at a time with a scan of the folder, which would put the set-aside
     // file back (see _underFolderLock). The job is the single store call.
+    final ticket = _pageWriteTicket();
+    await ticket.beforeLock();
     final r = await _underFolderLock(st, () async {
       final path = at ?? st.pathFor(id);
+      await ticket.enter();
       final r = at == null
           ? await st.deleteIfUnchanged(id, expectedText)
           : await _mapped(st, id, at, () => st.deleteIfUnchanged(id, expectedText));
       if (r.deleted) _emitDeleted(path);
       return r;
-    });
+    }).whenComplete(ticket.done);
     if (r.deleted || r.outcome == DeleteOutcome.absent) {
       _known.remove(key);
       _pathId.remove(key);
@@ -18535,7 +18570,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
 
-    // The check is made inside the lock, right before the replace.
+    // The check is made inside the lock, right before the replace. A steward's
+    // reading is waited for before the lock is taken, so it is not held while
+    // the write waits.
+    final ticket = _pageWriteTicket();
+    await ticket.beforeLock();
     final result = await _underFolderLock(st, () async {
       await _assertCanWrite(loc);
       if (authorize != null && (denied = ask()) != null) return null;
@@ -18564,6 +18603,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               onLastCheck?.call(ok);
               return ok;
             };
+      // Not while a steward's read holds a page file open (the wait before the
+      // lock was the long one; this is the re-check under it).
+      await ticket.enter();
       final r = atPath != null
           ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest)
           : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest);
@@ -18574,7 +18616,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _emitPublished(path, published, () => writePage(page));
       }
       return r;
-    });
+    }).whenComplete(ticket.done);
     if (denied != null) return _WriteOutcome(landed: false, denied: denied);
     if (held || (result?.refused ?? false)) return const _WriteOutcome(landed: false, held: true);
     if (pathMoved) return const _WriteOutcome(landed: false, pathMoved: true);

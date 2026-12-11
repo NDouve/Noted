@@ -148,6 +148,17 @@ extension NotebookSteward on Notebook {
   @visibleForTesting
   static Future<void> Function()? copyDeleteStartedHookForTest;
 
+  /// Test seam: runs when a steward reading starts waiting for a copy delete.
+  @visibleForTesting
+  static void Function()? copyDeleteGateWaitedHookForTest;
+
+  /// Test seam for the page-read gate: called with 'waiting' when a steward's
+  /// read of a page file waits for a save, 'reading' when it starts (counted;
+  /// awaited, so a test can hold it), 'save waiting' when a save waits for a
+  /// reading and 'write waiting' when a page write or delete does.
+  @visibleForTesting
+  static Future<void>? Function(String phase)? stewardPageReadHookForTest;
+
   // Every `*.canvas` file of [s]'s folder as saved now (rule 3).
   Future<List<StewardPageFile>> _stewardFilesOf(
     BinderSection s,
@@ -197,7 +208,7 @@ extension NotebookSteward on Notebook {
       }
       if (!name.endsWith('.canvas')) continue;
       final m = _stewardIdInName.firstMatch(name);
-      switch (await _read(e.path)) {
+      switch (await _stewardPageRead(() => _read(e.path))) {
         case StoredBytes(:final text):
           try {
             final page = readPage(text);
@@ -233,7 +244,16 @@ extension NotebookSteward on Notebook {
   _stewardInputs(BinderSection s) async {
     // A copy delete in progress goes first (the gate is two-way): a reading
     // would hold the copy's aside open.
-    await _stewardCopyDeletesIdle();
+    // The last check and the count have no await between them.
+    final end = DateTime.now().add(const Duration(seconds: 10));
+    var told = false;
+    while (_copyDeletes > 0 && DateTime.now().isBefore(end)) {
+      if (!told) {
+        told = true;
+        copyDeleteGateWaitedHookForTest?.call();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
     _stewardReads++;
     try {
       return await _stewardInputsRead(s);
@@ -242,11 +262,131 @@ extension NotebookSteward on Notebook {
     }
   }
 
-  Future<void> _stewardCopyDeletesIdle() async {
-    final end = DateTime.now().add(const Duration(seconds: 10));
-    while (_copyDeletes > 0 && DateTime.now().isBefore(end)) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+  /// Runs [read], a read of a page file for the steward, so that it never holds
+  /// the file open while a save of this notebook replaces it (errno 32 on
+  /// Windows failed the save). It waits for the save chain to be idle, unless
+  /// it runs inside a chain job (then nothing else saves), and counts as a
+  /// reading while it runs; a save waits for the readings ([_pageReadersIdle]).
+  /// Bounded: a chain that stays busy doesn't block the reading for ever.
+  Future<T> _stewardPageRead<T>(Future<T> Function() read) async {
+    final started = DateTime.now();
+    final last = _readLastAt;
+    if (last == null || started.difference(last) > const Duration(seconds: 2)) {
+      _readBudgetEnd = started.add(const Duration(seconds: 10));
     }
+    final end = _readBudgetEnd!;
+    var told = false;
+    // Woken by the chain going idle or the replace ending, not polled. The last
+    // check is synchronous with the count below.
+    while (DateTime.now().isBefore(end) && _pageGateBlocks()) {
+      if (!told) {
+        told = true;
+        await NotebookSteward.stewardPageReadHookForTest?.call('waiting');
+      }
+      // Tracked: a notebook that settles waits for a reading held back here.
+      await _inFlight('steward page read wait', () {
+        if (!_chain.insideJob && !_chain.isIdle) return _waitOrDeadline(_chain.idle, end);
+        final ticketEnd = _liveTicketEnd();
+        if (ticketEnd == null) return Future<void>.value();
+        return _waitOrDeadline((_pageWritesSignal ??= Completer<void>()).future, ticketEnd.isBefore(end) ? ticketEnd : end);
+      });
+    }
+    _readLastAt = DateTime.now();
+    // No await between the last check of the chain and the count.
+    if (_stewardPageReaders++ == 0) {
+      _pageReadersEpisodeEnd = DateTime.now().add(const Duration(seconds: 10));
+    }
+    try {
+      await NotebookSteward.stewardPageReadHookForTest?.call('reading');
+      return await read();
+    } finally {
+      // A read slower than the quiet gap doesn't renew the wait budget.
+      _readLastAt = DateTime.now();
+      if (--_stewardPageReaders == 0) {
+        _pageReadersSignal?.complete();
+        _pageReadersSignal = null;
+      }
+    }
+  }
+
+  /// A page write or delete outside the save chain: it waits for the readings
+  /// under way before it takes the folder lock ([beforeLock]), re-checks under
+  /// the lock right before the store call ([enter], which counts it as a page
+  /// write), and ends with [done]. From the start until [enter] it holds new
+  /// readings back, so a walk that re-enters between pages can't starve it.
+  ({Future<void> Function() beforeLock, Future<void> Function() enter, void Function() done}) _pageWriteTicket() {
+    final key = Object();
+    void done() {
+      if (_pageTickets.remove(key) != null) {
+        // Readers re-check: a hung, expired ticket must not delay a wake-up.
+        _pageWritesSignal?.complete();
+        _pageWritesSignal = null;
+      }
+    }
+
+    return (
+      beforeLock: () async {
+        _pageTickets[key] = DateTime.now();
+        try {
+          if (_stewardPageReaders > 0) {
+            await NotebookSteward.stewardPageReadHookForTest?.call('write waiting');
+            await _pageReadersIdle();
+          }
+        } on Object {
+          done();
+          rethrow;
+        }
+      },
+      enter: () async {
+        if (_stewardPageReaders > 0) await _pageReadersIdle();
+      },
+      done: done,
+    );
+  }
+
+  /// Whether a steward reading has to wait now: the chain is busy (and the
+  /// reading isn't in one of its jobs) or a page write is live.
+  bool _pageGateBlocks() => (!_chain.insideJob && !_chain.isIdle) || _liveTicketEnd() != null;
+
+  /// When the latest live page write ticket stops holding readings back (10 s
+  /// after it started), or null when none is live.
+  DateTime? _liveTicketEnd() {
+    final now = DateTime.now();
+    DateTime? latest;
+    for (final t in _pageTickets.values) {
+      final end = t.add(const Duration(seconds: 10));
+      if (end.isAfter(now) && (latest == null || end.isAfter(latest))) latest = end;
+    }
+    return latest;
+  }
+
+  /// A save job's wait for the steward's page readings under way (see
+  /// [_stewardPageRead]); bounded.
+  Future<void> _pageReadersIdle() async {
+    final end = _pageReadersEpisodeEnd ?? DateTime.now().add(const Duration(seconds: 10));
+    var told = false;
+    while (_stewardPageReaders > 0 && DateTime.now().isBefore(end)) {
+      if (!told) {
+        told = true;
+        await NotebookSteward.stewardPageReadHookForTest?.call('save waiting');
+      }
+      final signal = _pageReadersSignal ??= Completer<void>();
+      await _waitOrDeadline(signal.future, end);
+    }
+  }
+
+  /// Completes when [signal] does or at [end]. The timer is cancelled when the
+  /// wait ends: a pending timer would break a widget test's fake clock.
+  Future<void> _waitOrDeadline(Future<void> signal, DateTime end) {
+    final done = Completer<void>();
+    final left = end.difference(DateTime.now());
+    final timer = Timer(left.isNegative ? Duration.zero : left, () {
+      if (!done.isCompleted) done.complete();
+    });
+    unawaited(signal.then((_) {
+      if (!done.isCompleted) done.complete();
+    }));
+    return done.future.whenComplete(timer.cancel);
   }
 
   /// Waits until no reading of a steward's files is under way. A reading lists
@@ -264,7 +404,7 @@ extension NotebookSteward on Notebook {
     ({Binder binder, List<StewardCopy> copies, List<StewardPageFile> files})?
   >
   _stewardInputsRead(BinderSection s) async {
-    final read = await _binderStore(Directory(s.path)).read();
+    final read = await _stewardPageRead(() => _binderStore(Directory(s.path)).read());
     if (read is! BinderFound) return null;
     final binder = read.binder;
     final copies = <StewardCopy>[];
@@ -276,7 +416,7 @@ extension NotebookSteward on Notebook {
         final path = '${other.path}${Platform.pathSeparator}$binderFileName';
         BinderRead? r;
         try {
-          r = await _binderStore(Directory(other.path)).read();
+          r = await _stewardPageRead(() => _binderStore(Directory(other.path)).read());
         } on Object {
           r = null;
         }
@@ -286,7 +426,7 @@ extension NotebookSteward on Notebook {
         } else {
           // Not usable: what its bytes show; another binder's id doesn't
           // count, anything else blocks.
-          final got = await _read(path);
+          final got = await _stewardPageRead(() => _read(path));
           // No binder file there and no id recorded: nothing to count.
           if (got is StoredMissing &&
               _binderIds[Notebook._key(other.path)] == null) {
@@ -301,7 +441,7 @@ extension NotebookSteward on Notebook {
       }
       final BinderSweep sw;
       try {
-        sw = await _binderStore(Directory(other.path)).sweepLeftovers(restore: false);
+        sw = await _stewardPageRead(() => _binderStore(Directory(other.path)).sweepLeftovers(restore: false));
       } on Object {
         copies.add(StewardCopy.unusable(other.path));
         continue;
@@ -1583,7 +1723,7 @@ extension NotebookSteward on Notebook {
         page = c.page;
       } else {
         try {
-          page = await _loadPage(_storeOf(binderPath), id);
+          page = await _stewardPageRead(() => _loadPage(_storeOf(binderPath), id));
         } on Object {
           continue;
         }
@@ -1913,7 +2053,7 @@ extension NotebookSteward on Notebook {
         page = c.page;
       } else {
         try {
-          page = await _loadPage(_storeOf(binderPath), id);
+          page = await _stewardPageRead(() => _loadPage(_storeOf(binderPath), id));
         } on Object {
           unchecked++;
           continue;
@@ -2274,7 +2414,7 @@ extension NotebookSteward on Notebook {
         page = c.page;
       } else {
         try {
-          page = await _loadPage(_storeOf(binderPath), id);
+          page = await _stewardPageRead(() => _loadPage(_storeOf(binderPath), id));
         } on Object {
           continue;
         }
