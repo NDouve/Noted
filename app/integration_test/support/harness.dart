@@ -252,7 +252,11 @@ class Session {
   }
 
   Future<void> tapKey(String key, {int settle = 400}) async {
-    await tester.tap(find.byKey(ValueKey(key)));
+    final target = find.byKey(ValueKey(key));
+    // A control below the fold of a scrolling panel is brought into view first.
+    await tester.ensureVisible(target);
+    await pump(100);
+    await tester.tap(target);
     await pump(settle);
   }
 
