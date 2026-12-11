@@ -11853,7 +11853,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       readOnly = c.readOnly;
     } else {
       try {
-        page = await _loadPage(_storeOf(loc), pageId);
+        page = await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
       } on Object {
         return AiLinkResponse.error(AiLinkCode.noBox);
       }
@@ -12120,7 +12120,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           page = c.page;
         } else {
           try {
-            page = await _loadPage(st, id);
+            page = await _stewardPageRead(() => _loadPage(st, id));
           } on Object {
             continue;
           }
@@ -12435,7 +12435,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         page = c.page;
       } else {
         try {
-          page = await _loadPage(_storeOf(loc), id);
+          page = await _stewardPageRead(() => _loadPage(_storeOf(loc), id));
         } on Object {
           continue;
         }
@@ -12846,7 +12846,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           page = c.page;
         } else {
           try {
-            page = await _loadPage(_storeOf(loc), ask.page);
+            page = await _stewardPageRead(() => _loadPage(_storeOf(loc), ask.page));
           } on Object {
             page = null;
           }
@@ -14555,6 +14555,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // they for a save), so no read holds a page open while it is replaced.
   int _stewardPageReaders = 0;
   Completer<void>? _pageReadersSignal;
+  // Page replaces running now; a steward's page read waits for them.
+  int _pageWrites = 0;
+  Completer<void>? _pageWritesSignal;
+  // The end of the wait the jobs share while readers are under way: set when
+  // the first reader starts, so k queued jobs wait 10 s together, not k * 10.
+  DateTime? _pageReadersEpisodeEnd;
 
   @visibleForTesting
   int get stewardPageReadersForTest => _stewardPageReaders;
@@ -18096,9 +18102,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               onLastCheck?.call(ok);
               return ok;
             };
-      final r = atPath != null
-          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, beforeAsideDelete: asideDeleteHookForTest)
-          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, beforeAsideDelete: asideDeleteHookForTest);
+      // Not while a steward's read holds a page file open; and none starts
+      // while this replace runs (a closed page's write isn't on the save chain).
+      if (_stewardPageReaders > 0) await _pageReadersIdle();
+      _pageWrites++;
+      final ReplaceResult r;
+      try {
+        r = atPath != null
+            ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, beforeAsideDelete: asideDeleteHookForTest)
+            : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, beforeAsideDelete: asideDeleteHookForTest);
+      } finally {
+        if (--_pageWrites == 0) {
+          _pageWritesSignal?.complete();
+          _pageWritesSignal = null;
+        }
+      }
       if (r.replaced) {
         publishedAt = path;
         // A listener that subscribed after the check above: hashed inside the

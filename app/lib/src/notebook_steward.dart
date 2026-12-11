@@ -269,21 +269,22 @@ extension NotebookSteward on Notebook {
   /// reading while it runs; a save waits for the readings ([_pageReadersIdle]).
   /// Bounded: a chain that stays busy doesn't block the reading for ever.
   Future<T> _stewardPageRead<T>(Future<T> Function() read) async {
-    if (!_chain.insideJob) {
-      final end = DateTime.now().add(const Duration(seconds: 10));
-      var told = false;
-      // Woken by the chain going idle, not polled: no timer to starve in a
-      // widget test's fake clock.
-      while (!_chain.isIdle && DateTime.now().isBefore(end)) {
-        if (!told) {
-          told = true;
-          await NotebookSteward.stewardPageReadHookForTest?.call('waiting');
-        }
-        await Future.any([_chain.idle, Future<void>.delayed(end.difference(DateTime.now()))]);
+    final end = DateTime.now().add(const Duration(seconds: 10));
+    var told = false;
+    // Woken by the chain going idle or the replace ending, not polled.
+    while (DateTime.now().isBefore(end)) {
+      final chainBusy = !_chain.insideJob && !_chain.isIdle;
+      if (!chainBusy && _pageWrites == 0) break;
+      if (!told) {
+        told = true;
+        await NotebookSteward.stewardPageReadHookForTest?.call('waiting');
       }
+      await _waitOrDeadline(chainBusy ? _chain.idle : (_pageWritesSignal ??= Completer<void>()).future, end);
     }
     // No await between the last check of the chain and the count.
-    _stewardPageReaders++;
+    if (_stewardPageReaders++ == 0) {
+      _pageReadersEpisodeEnd = DateTime.now().add(const Duration(seconds: 10));
+    }
     try {
       await NotebookSteward.stewardPageReadHookForTest?.call('reading');
       return await read();
@@ -298,7 +299,7 @@ extension NotebookSteward on Notebook {
   /// A save job's wait for the steward's page readings under way (see
   /// [_stewardPageRead]); bounded.
   Future<void> _pageReadersIdle() async {
-    final end = DateTime.now().add(const Duration(seconds: 10));
+    final end = _pageReadersEpisodeEnd ?? DateTime.now().add(const Duration(seconds: 10));
     var told = false;
     while (_stewardPageReaders > 0 && DateTime.now().isBefore(end)) {
       if (!told) {
@@ -306,8 +307,22 @@ extension NotebookSteward on Notebook {
         await NotebookSteward.stewardPageReadHookForTest?.call('save waiting');
       }
       final signal = _pageReadersSignal ??= Completer<void>();
-      await Future.any([signal.future, Future<void>.delayed(end.difference(DateTime.now()))]);
+      await _waitOrDeadline(signal.future, end);
     }
+  }
+
+  /// Completes when [signal] does or at [end]. The timer is cancelled when the
+  /// wait ends: a pending timer would break a widget test's fake clock.
+  Future<void> _waitOrDeadline(Future<void> signal, DateTime end) {
+    final done = Completer<void>();
+    final left = end.difference(DateTime.now());
+    final timer = Timer(left.isNegative ? Duration.zero : left, () {
+      if (!done.isCompleted) done.complete();
+    });
+    unawaited(signal.then((_) {
+      if (!done.isCompleted) done.complete();
+    }));
+    return done.future.whenComplete(timer.cancel);
   }
 
   /// Waits until no reading of a steward's files is under way. A reading lists
@@ -337,7 +352,7 @@ extension NotebookSteward on Notebook {
         final path = '${other.path}${Platform.pathSeparator}$binderFileName';
         BinderRead? r;
         try {
-          r = await _binderStore(Directory(other.path)).read();
+          r = await _stewardPageRead(() => _binderStore(Directory(other.path)).read());
         } on Object {
           r = null;
         }
@@ -347,7 +362,7 @@ extension NotebookSteward on Notebook {
         } else {
           // Not usable: what its bytes show; another binder's id doesn't
           // count, anything else blocks.
-          final got = await _read(path);
+          final got = await _stewardPageRead(() => _read(path));
           // No binder file there and no id recorded: nothing to count.
           if (got is StoredMissing &&
               _binderIds[Notebook._key(other.path)] == null) {
@@ -362,7 +377,7 @@ extension NotebookSteward on Notebook {
       }
       final BinderSweep sw;
       try {
-        sw = await _binderStore(Directory(other.path)).sweepLeftovers(restore: false);
+        sw = await _stewardPageRead(() => _binderStore(Directory(other.path)).sweepLeftovers(restore: false));
       } on Object {
         copies.add(StewardCopy.unusable(other.path));
         continue;
