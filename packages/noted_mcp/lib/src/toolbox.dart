@@ -471,7 +471,7 @@ final class NotedToolbox {
   // An edit with a label that goes to the app, whether Noted ran at the start
   // or turned up in the closed path's fallback, sends set_box_label first, so
   // a refused label writes no content: [labelRefused] says the response is
-  // that refusal, [labelledFirst] that the label landed before the edit.
+  // that refusal, [labelledFirst] that the label was set before the edit.
   Future<({AiLinkResponse response, bool viaApp, bool labelRefused, bool labelledFirst})> _stewardCall(
     String code,
     String op,
