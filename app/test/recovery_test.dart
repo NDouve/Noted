@@ -2656,6 +2656,36 @@ void main() {
     );
   });
 
+  // Task 6, Codex run-diff R-1: a conflicted result that dropped mine's label
+  // change is a lost edit; one that kept it, or a sealed result, is not.
+  test('verifyRecoveredPage refuses a result that lost mine\'s label change', () {
+    final empty = NotedPage.create(PageMeta.create(id: 'p', title: 'p', order: 0));
+    final c = CanvasController(empty, buildModules())..createBoxAt(const Bounds(0, 0, 0, 0));
+    final box = c.page.nodes.single as BoxRecord;
+    c.dispose();
+    final base = empty.insertNode(box);
+    final mine = base.replaceNode(box.withLabel(BoxLabel.digest));
+    final other = BoxRecord.create(
+      id: box.id,
+      typeId: box.typeId,
+      dataVersion: box.dataVersion,
+      bounds: box.bounds,
+      data: box.data!,
+      snapshotText: 'other',
+      rev: 'r-other',
+    );
+    final conflicted = box.withConflict(BoxConflict.other(node: other.toRaw(), at: 5, device: 'PC-B'));
+    final theirs = base.replaceNode(conflicted);
+    expect(
+      verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: theirs),
+      'the label of box ${box.id} was lost',
+    );
+    final kept = theirs.replaceNode(conflicted.withLabel(BoxLabel.digest));
+    expect(verifyRecoveredPage(base: base, mine: mine, theirs: theirs, result: kept), isNull);
+    final sealedTheirs = theirs.replaceNode(conflicted.withSeal(BoxSeal(rev: conflicted.rev, at: 1, by: 'steward')));
+    expect(verifyRecoveredPage(base: base, mine: mine, theirs: sealedTheirs, result: sealedTheirs), isNull);
+  });
+
   group('an open page whose saved file is gone when its folder returns', () {
     BoxRecord theirBox() => BoxRecord.create(
       id: 'theirbox',

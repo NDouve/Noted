@@ -36,15 +36,18 @@ void main() {
   });
   tearDown(() => root.deleteSync(recursive: true));
 
-  NotedToolbox toolbox({Future<void> Function(int attempt)? beforeRead}) =>
-      NotedToolbox(
-        data,
-        session: 's',
-        app: 'Test App',
-        greetingTimeout: const Duration(milliseconds: 500),
-        responseTimeout: const Duration(seconds: 5),
-        beforeClosedRead: beforeRead,
-      );
+  NotedToolbox toolbox({
+    Future<void> Function(int attempt)? beforeRead,
+    Future<void> Function(int attempt)? beforeHold,
+  }) => NotedToolbox(
+    data,
+    session: 's',
+    app: 'Test App',
+    greetingTimeout: const Duration(milliseconds: 500),
+    responseTimeout: const Duration(seconds: 5),
+    beforeClosedRead: beforeRead,
+    beforeClosedHold: beforeHold,
+  );
 
   String aiOpenPath() => '${data.path}/pages/${Ids.aiOpen}.canvas';
   String tripsPath(String id) => '$trips/$id.canvas';
@@ -623,6 +626,40 @@ void main() {
       final older = await steward('edit_box', args);
       expect(older.text, stewardLabelsOlderText);
       expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['set_box_label']);
+    });
+
+    test('the label lands, the edit is refused: "The label was set; the content wasn\'t written."', () async {
+      final f = await fake();
+      f.answer = (r) => (r as AiLinkSteward).stewardOp == 'set_box_label'
+          ? AiLinkStewardDone({'page': Ids.binderPriv, 'box': 'b1', 'label': 'digest'}).encode()
+          : AiLinkResponse.error(AiLinkCode.notPermitted, 'This box can\'t take that edit.').encode();
+      final out = await steward('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'b1', 'content': 'new', 'label': 'digest'});
+      expect(out.isError, isTrue);
+      expect(out.text, 'The label was set; the content wasn\'t written. This box can\'t take that edit.');
+      expect(f.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['set_box_label', 'edit_box']);
+    });
+
+    // Codex run-diff round 2: Noted closed at the start, found running in
+    // the closed path's fallback (before the hold): still the label first.
+    test('Noted starting before the closed hold: the label still goes first; refused, no content is sent', () async {
+      installSteward();
+      final id = await ownedNote();
+      FakeNoted? f;
+      final via = toolbox(
+        beforeHold: (_) async {
+          if (f != null) return;
+          f = await FakeNoted.start(data);
+          addTearDown(f!.close);
+          f!.answer = (r) => (r as AiLinkSteward).stewardOp == 'set_box_label'
+              ? AiLinkResponse.error(AiLinkCode.notPermitted, 'Needs Organize in this box.').encode()
+              : AiLinkStewardDone({'page': Ids.binderPriv, 'box': id}).encode();
+        },
+      );
+      final out = await steward('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'content': 'new', 'mode': 'append', 'label': 'digest'}, via: via);
+      expect(f, isNotNull, reason: 'the closed path reached the hold: ${out.text}');
+      expect(out.isError, isTrue, reason: out.text);
+      expect(out.text, 'Needs Organize in this box.');
+      expect(f!.requests.cast<AiLinkSteward>().map((r) => r.stewardOp), ['set_box_label']);
     });
 
     test("request_writer_code's label is the code's: sent as it is", () async {
