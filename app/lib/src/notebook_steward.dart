@@ -148,6 +148,17 @@ extension NotebookSteward on Notebook {
   @visibleForTesting
   static Future<void> Function()? copyDeleteStartedHookForTest;
 
+  /// Test seam: runs when a steward reading starts waiting for a copy delete.
+  @visibleForTesting
+  static void Function()? copyDeleteGateWaitedHookForTest;
+
+  /// Test seam for the page-read gate: called with 'waiting' when a steward's
+  /// read of a page file waits for a save, 'reading' when it starts (counted;
+  /// awaited, so a test can hold it) and 'save waiting' when a save waits for
+  /// a reading.
+  @visibleForTesting
+  static Future<void>? Function(String phase)? stewardPageReadHookForTest;
+
   // Every `*.canvas` file of [s]'s folder as saved now (rule 3).
   Future<List<StewardPageFile>> _stewardFilesOf(
     BinderSection s,
@@ -197,7 +208,7 @@ extension NotebookSteward on Notebook {
       }
       if (!name.endsWith('.canvas')) continue;
       final m = _stewardIdInName.firstMatch(name);
-      switch (await _read(e.path)) {
+      switch (await _stewardPageRead(() => _read(e.path))) {
         case StoredBytes(:final text):
           try {
             final page = readPage(text);
@@ -233,7 +244,16 @@ extension NotebookSteward on Notebook {
   _stewardInputs(BinderSection s) async {
     // A copy delete in progress goes first (the gate is two-way): a reading
     // would hold the copy's aside open.
-    await _stewardCopyDeletesIdle();
+    // The last check and the count have no await between them.
+    final end = DateTime.now().add(const Duration(seconds: 10));
+    var told = false;
+    while (_copyDeletes > 0 && DateTime.now().isBefore(end)) {
+      if (!told) {
+        told = true;
+        copyDeleteGateWaitedHookForTest?.call();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
     _stewardReads++;
     try {
       return await _stewardInputsRead(s);
@@ -242,10 +262,51 @@ extension NotebookSteward on Notebook {
     }
   }
 
-  Future<void> _stewardCopyDeletesIdle() async {
+  /// Runs [read], a read of a page file for the steward, so that it never holds
+  /// the file open while a save of this notebook replaces it (errno 32 on
+  /// Windows failed the save). It waits for the save chain to be idle, unless
+  /// it runs inside a chain job (then nothing else saves), and counts as a
+  /// reading while it runs; a save waits for the readings ([_pageReadersIdle]).
+  /// Bounded: a chain that stays busy doesn't block the reading for ever.
+  Future<T> _stewardPageRead<T>(Future<T> Function() read) async {
+    if (!_chain.insideJob) {
+      final end = DateTime.now().add(const Duration(seconds: 10));
+      var told = false;
+      // Woken by the chain going idle, not polled: no timer to starve in a
+      // widget test's fake clock.
+      while (!_chain.isIdle && DateTime.now().isBefore(end)) {
+        if (!told) {
+          told = true;
+          await NotebookSteward.stewardPageReadHookForTest?.call('waiting');
+        }
+        await Future.any([_chain.idle, Future<void>.delayed(end.difference(DateTime.now()))]);
+      }
+    }
+    // No await between the last check of the chain and the count.
+    _stewardPageReaders++;
+    try {
+      await NotebookSteward.stewardPageReadHookForTest?.call('reading');
+      return await read();
+    } finally {
+      if (--_stewardPageReaders == 0) {
+        _pageReadersSignal?.complete();
+        _pageReadersSignal = null;
+      }
+    }
+  }
+
+  /// A save job's wait for the steward's page readings under way (see
+  /// [_stewardPageRead]); bounded.
+  Future<void> _pageReadersIdle() async {
     final end = DateTime.now().add(const Duration(seconds: 10));
-    while (_copyDeletes > 0 && DateTime.now().isBefore(end)) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+    var told = false;
+    while (_stewardPageReaders > 0 && DateTime.now().isBefore(end)) {
+      if (!told) {
+        told = true;
+        await NotebookSteward.stewardPageReadHookForTest?.call('save waiting');
+      }
+      final signal = _pageReadersSignal ??= Completer<void>();
+      await Future.any([signal.future, Future<void>.delayed(end.difference(DateTime.now()))]);
     }
   }
 
@@ -1583,7 +1644,7 @@ extension NotebookSteward on Notebook {
         page = c.page;
       } else {
         try {
-          page = await _loadPage(_storeOf(binderPath), id);
+          page = await _stewardPageRead(() => _loadPage(_storeOf(binderPath), id));
         } on Object {
           continue;
         }
@@ -1913,7 +1974,7 @@ extension NotebookSteward on Notebook {
         page = c.page;
       } else {
         try {
-          page = await _loadPage(_storeOf(binderPath), id);
+          page = await _stewardPageRead(() => _loadPage(_storeOf(binderPath), id));
         } on Object {
           unchecked++;
           continue;
@@ -2273,7 +2334,7 @@ extension NotebookSteward on Notebook {
         page = c.page;
       } else {
         try {
-          page = await _loadPage(_storeOf(binderPath), id);
+          page = await _stewardPageRead(() => _loadPage(_storeOf(binderPath), id));
         } on Object {
           continue;
         }

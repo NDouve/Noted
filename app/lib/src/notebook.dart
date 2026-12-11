@@ -12011,7 +12011,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         page = c.page;
       } else {
         try {
-          page = await _loadPage(_storeOf(e.value), e.key);
+          page = await _stewardPageRead(() => _loadPage(_storeOf(e.value), e.key));
         } on Object {
           continue; // not readable: not found there
         }
@@ -14518,7 +14518,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }) {
     final d = (gen: _chain.generation, pages: pages);
     if (pages.isNotEmpty) _declaring.add(d);
-    return _track(what, _chain.run(job, pages: pages, nested: nested)).whenComplete(() => _declaring.remove(d));
+    return _track(
+      what,
+      _chain.run(
+        // No await when no reading is under way: the job starts as it would.
+        () => _stewardPageReaders == 0 ? job() : _pageReadersIdle().then((_) => job()),
+        pages: pages,
+        nested: nested,
+      ),
+    ).whenComplete(() => _declaring.remove(d));
   }
 
   // Autosave ------------------------------------------------------------------
@@ -14542,6 +14550,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Readings of a steward's files running now (not counted in
   // [inFlightForTest]); a delete of a binder copy waits for them.
   int _stewardReads = 0;
+
+  // The steward's reads of page files running now: a save waits for them (and
+  // they for a save), so no read holds a page open while it is replaced.
+  int _stewardPageReaders = 0;
+  Completer<void>? _pageReadersSignal;
+
+  @visibleForTesting
+  int get stewardPageReadersForTest => _stewardPageReaders;
 
   // Deletes of a binder copy running now; steward readings wait for them.
   int _copyDeletes = 0;

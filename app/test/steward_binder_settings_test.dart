@@ -472,19 +472,25 @@ void main() {
       await settleNotebooks(notebooks: [nb]);
       bool? copyThereAtListing;
       Future<StewardView?>? late;
+      final arrived = Completer<void>();
       // After the delete has waited for the readings under way, before it unlinks.
       NotebookSteward.copyDeleteStartedHookForTest = () async {
         NotebookSteward.copyDeleteStartedHookForTest = null;
         NotebookSteward.filesListedHookForTest = (_) async {
           NotebookSteward.filesListedHookForTest = null;
           copyThereAtListing = File(copyPath).existsSync();
+          if (!arrived.isCompleted) arrived.complete();
+        };
+        NotebookSteward.copyDeleteGateWaitedHookForTest = () {
+          if (!arrived.isCompleted) arrived.complete();
         };
         late = nb.stewardView(binderPath, settle: false);
-        // Time for a reading that is not held back to list the folder.
-        await realIoPause(150);
+        // Until the reading is held back (waits) or, if it is not, lists the folder.
+        await arrived.future;
       };
       addTearDown(() {
         NotebookSteward.copyDeleteStartedHookForTest = null;
+        NotebookSteward.copyDeleteGateWaitedHookForTest = null;
         NotebookSteward.filesListedHookForTest = null;
       });
       nb.questioner = (_, _) async => true;
