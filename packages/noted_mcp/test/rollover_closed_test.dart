@@ -220,6 +220,21 @@ void main() {
       }
     });
 
+    test('a managed archive page: the sealed copy gets its layout before it is sealed', () async {
+      final path = pagePath(archivePage);
+      final archive = readPage(File(path).readAsStringSync());
+      File(path).writeAsStringSync(writePage(archive.withMeta(archive.meta.withManaged(true))));
+      final out = await roll();
+      expect(out.isError, isFalse, reason: out.text);
+      final c = copies().single;
+      expect(c.layout, isNotNull);
+      expect(c.layout!.area, LayoutArea.main);
+      expect(c.bounds.x, 0);
+      expect(c.bounds.y % 8, 0);
+      expect(c.isCertifiedSeal, isTrue);
+      expect(c.changedAfterSealing, isFalse);
+    });
+
     test('a second rollover of the emptied box is refused, and nothing is lost', () async {
       expect((await roll()).isError, isFalse);
       final again = await roll();

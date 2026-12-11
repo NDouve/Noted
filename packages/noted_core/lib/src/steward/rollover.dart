@@ -328,7 +328,9 @@ final class ArchiveCopy {
 /// for byte. Labelled SNAPSHOT, then sealed last: `rev` is [rev], the record's
 /// revision as published. [after] is the live box's `settings.rollover.last.id`
 /// now (null when none); [from] the previous `last.at`; [to] the time of the
-/// copy. Null when [live] doesn't read as a note or AI box.
+/// copy. Null when [live] doesn't read as a note or AI box. [layout] is the
+/// managed layout the copy gets on a managed archive page, set before the seal
+/// (a sealed record takes no layout command).
 ArchiveCopy? buildArchiveCopy({
   required BoxRecord live,
   required String newBoxId,
@@ -342,6 +344,7 @@ ArchiveCopy? buildArchiveCopy({
   String? sourceTitle,
   required String rev,
   String? device,
+  RawJson? layout,
 }) {
   final data = live.data;
   final blocks = rolloverBlocksOf(data);
@@ -357,7 +360,7 @@ ArchiveCopy? buildArchiveCopy({
     rev: rev,
     device: device,
     at: to,
-  ).withLabel(BoxLabel.snapshot);
+  ).withLabel(BoxLabel.snapshot).withRawLayout(layout);
   final sealed = record.withSeal(
     BoxSeal(
       rev: rev,

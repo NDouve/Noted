@@ -1037,11 +1037,13 @@ class CanvasController extends ChangeNotifier {
 
   /// Whether the managed layout can be changed for box [id]: the page can be
   /// changed and the box is one this device runs, whose type the page allows
-  /// (a disallowed box can't be moved by the user, 0166).
+  /// (a disallowed box can't be moved by the user, 0166; a sealed box gets no
+  /// layout commands, only the reflow's geometry).
   bool canLayout(String id) {
     if (_disposed || _readOnly) return false;
     final box = _page.node(id);
     return box is BoxRecord &&
+        !box.isSealed &&
         !_disallowed.contains(box.typeId) &&
         modules.codecs.codecFor(box.typeId) != null;
   }

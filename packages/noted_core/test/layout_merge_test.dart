@@ -153,6 +153,30 @@ void main() {
     });
   });
 
+  group('sealed layout box', () {
+    test('theirs changes the area or pin, mine untouched: theirs\' layout is taken, the rev stays the seal\'s, not conflicted', () {
+      final sealed = z.withSeal(BoxSeal(rev: z.rev, at: 5, by: 'steward'));
+      final area = sealed
+          .withLayoutChange(sealed.layout!.withArea(LayoutArea.side).toRaw(), newRev: 'x1')
+          .withBounds(const Bounds(784, 0, 368, 80));
+      final pin = sealed.withLayoutChange(sealed.layout!.withPinned(true).toRaw(), newRev: 'x2');
+      for (final (theirs, check) in [
+        (area, (BoxRecord b) => b.layout!.area == LayoutArea.side),
+        (pin, (BoxRecord b) => b.layout!.pinned),
+      ]) {
+        for (final flip in [false, true]) {
+          final (m, t) = flip ? (theirs, sealed) : (sealed, theirs);
+          final r = _merge(managedPage([a, sealed]), managedPage([a, m]), managedPage([a, t]));
+          final out = _box(r.page, 'z');
+          expect(r.conflictedIds, isEmpty);
+          expect(out.rev, sealed.seal!.rev);
+          expect(out.isCertifiedSeal, isTrue);
+          expect(check(out), isTrue, reason: 'the changed layout is taken (flip: $flip)');
+        }
+      }
+    });
+  });
+
   group('estimated marker', () {
     test('survives a merge against a reflow (y only) and against an older build\'s untouched copy', () {
       final marked = z.withRawLayout(BoxLayout(area: LayoutArea.main, order: z.layout!.order).withEstimated(true).toRaw());

@@ -444,6 +444,22 @@ void rGroup() {
     });
   });
 
+  group('sealed boxes', () {
+    test('Pin, Unpin, Area and Return to layout are off on a sealed box', () {
+      final b = _box('b', 'b', y: 104);
+      final sealed = b.withSeal(BoxSeal(rev: b.rev, at: 5, by: 'steward'));
+      final held = _box('h', 'h', y: 300, area: null).withSeal(BoxSeal(rev: 'r-h', at: 5, by: 'steward'));
+      final c = _make(_page([_box('a', 'a'), sealed, held])).c;
+      expect(c.canLayout('b'), isFalse);
+      expect(c.setPinned('b', true), isFalse);
+      expect(c.setArea('b', LayoutArea.side), isFalse);
+      expect(c.canReturnToLayout('h'), isFalse);
+      expect(c.returnToLayout('h'), isFalse);
+      expect(_rec(c, 'b').toRaw(), sealed.toRaw());
+      expect(c.canLayout('a'), isTrue);
+    });
+  });
+
   group('review fixes', () {
     test('R-1: undo of Return to layout puts the held box back at its y', () {
       final c = _make(_page([_box('a', 'a', h: 80), _box('h', 'z', area: null, y: 500)])).c;

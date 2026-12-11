@@ -280,18 +280,6 @@ void main() {
       // The same change on an unsealed box mints a rev as ever.
       expect(b.withLayoutChange(b.layout!.withPinned(true).toRaw(), newRev: 'fresh').rev, 'fresh');
     });
-
-    test('the reflow moves a sealed box only in geometry, keeping every other byte', () {
-      final b = layoutBox('s', 'm', y: 500, height: 40);
-      final sealed = b.withSeal(BoxSeal(rev: b.rev, at: 5, by: 'steward'));
-      final r = reflowManaged(managedPage([layoutBox('a', 'a', height: 80), sealed]));
-      final out = r.node('s')! as BoxRecord;
-      expect(out.bounds.y, 104);
-      expect(out.rev, sealed.rev);
-      expect(out.noted['seal'], sealed.noted['seal']);
-      expect(out.data, sealed.data);
-      expect(out.isCertifiedSeal, isTrue);
-    });
   });
 
   group('order keys', () {

@@ -2540,10 +2540,16 @@ final class ClosedAccess {
       to = unfinished.seal!.to ?? _clock().millisecondsSinceEpoch;
     } else {
       to = _clock().millisecondsSinceEpoch;
+      // On a managed archive page the copy is placed by the layout, before it
+      // is sealed (a sealed box takes no layout command).
+      final placed = arch0.page.meta.isManaged
+          ? placeManagedNew(arch0.page, area: box0.layout?.area ?? LayoutArea.main, height: box0.bounds.height)
+          : null;
       final built = buildArchiveCopy(
         live: box0,
         newBoxId: r.copyId,
-        bounds: _newBoxBounds(arch0.page, width: box0.bounds.width, height: box0.bounds.height),
+        bounds: placed?.bounds ?? _newBoxBounds(arch0.page, width: box0.bounds.width, height: box0.bounds.height),
+        layout: placed?.layout.toRaw(),
         rolloverId: r.rolloverId,
         after: lastId,
         from: RolloverSettings.ofBox(box0).lastAt,

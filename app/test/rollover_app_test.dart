@@ -175,6 +175,23 @@ void main() {
       expectReload(p2);
     });
 
+    test('a managed archive page: the sealed copy gets its layout before it is sealed, in the flow below the rest', () async {
+      await nb.open(p1);
+      await nb.setManagedLayout(p2, false);
+      await nb.setManagedLayout(p1, true);
+      final id = await makeBox(p2, ['one', 'two']);
+      final r = await tool('rollover_box', args(p2, id, p1));
+      expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
+      final c = copies(p1).single;
+      expect(c.layout, isNotNull, reason: 'placed on the managed page');
+      expect(c.layout!.area, LayoutArea.main);
+      expect(c.bounds.x, 0);
+      expect(c.bounds.y % 8, 0);
+      expect(c.isCertifiedSeal, isTrue);
+      expect(c.changedAfterSealing, isFalse);
+      expectReload(p1);
+    });
+
     test('the open live page: the clear lands on screen as an outside edit and Undo of an earlier step is refused', () async {
       await nb.open(p2);
       final id = await makeBox(p2, ['one', 'two']);

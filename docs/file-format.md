@@ -99,7 +99,7 @@ The top-level `noted` object. Required to be readable: `format` (integer) and
 | `title` | string | Page title; `""` if absent. |
 | `order` | integer | Position among siblings, ascending; `0` if absent. |
 | `background` | string | `"dots"`, `"graph"` or `"ruled"`. Absent means plain. A missing value, a non-string or an unknown name reads as plain; the stored value is kept as written until the user picks a background. Choosing plain removes the key. |
-| `layout` | string | `"managed"` turns on the managed layout (section 4.1.2). Absent or any other value is freeform; other values are kept as written. Every build that knows it honours it, the phone included. |
+| `layout` | string | `"managed"` turns on the managed layout (section 4.1.3). Absent or any other value is freeform; other values are kept as written. Every build that knows it honours it, the phone included. |
 | `attachments` | string | `"folder"` or `"embedded"`: where this page stores images and files (section 5). Absent or unknown means follow the parent page, then the binder, then `"folder"`. |
 | `boxTypes` | object | `{"<type id>": true\|false}`. `false` means the box type is not allowed on this page: its boxes are shown from their snapshot, read-only, and nothing is deleted. Absent types inherit; non-boolean values read as absent and are kept as written. |
 | `ai` | string | Per-page AI access setting (`"open"`, `"privileged"`, `"guarded"`; the older `"page"`, `"off"` and `"box"` are still read). |
@@ -132,7 +132,7 @@ The box's `noted` object:
 | `fixedHeight` | `true` | The user set the box height; a box that normally grows with content scrolls instead. Absent means false. |
 | `conflicts` | array | Other versions recorded by a merge (section 7.3). |
 | `landed` | object | Marker left by a merge (section 7.4). |
-| `layout` | object | The managed layout's place for the box (section 4.1.2). Absent means the box is held. |
+| `layout` | object | The managed layout's place for the box (section 4.1.3). Absent means the box is held. |
 | `label` | string | The box label: `"digest"`, `"source"` or `"snapshot"`. An unknown value shows no label and is kept as written until the user picks one. Absent: no label. |
 | `seal` | object | The box is sealed (below). |
 
@@ -147,7 +147,7 @@ for byte, unknown keys included. A box record is sealed when it has a `seal`
 whose `box` is absent, unreadable or the record's own `id`; a `seal` of any
 other shape seals too. A record whose `seal.box` names another id (a copy
 under a new id) is not sealed and shows only its label. No writer changes a
-sealed box's record other than its geometry, `fixedHeight`, `conflicts` and
+sealed box's record other than its geometry, `layout`, `fixedHeight`, `conflicts` and
 `landed`: not its content, `settings`, `label` or `seal`. Codes, owner and
 steward levels in a sealed box's `settings` grant nothing. A `rev` other than
 `seal.rev` (an older build's edit) shows as "changed after sealing", and the
@@ -243,7 +243,7 @@ three-way; a filed entry drops `filing`. A block that File appended to a note
 box carries `"stewardEntry":"<entry id>"` in its `data`, so a File that is
 resumed never appends twice.
 
-### 4.1.2 Managed layout
+### 4.1.3 Managed layout
 
 A page with `"layout": "managed"` in its header (section 3) lays out the boxes
 that have a `noted.layout`, on a grid with its origin at (0, 0): 12 columns of
@@ -271,7 +271,7 @@ Unknown keys inside `layout` are kept.
 - **Absent or malformed** (not an object, `col` or `span` out of range, `col + span` over 12, or `order` not a valid key): the box is held. The layout never moves it, and the value is kept as written. Held boxes, pinned boxes and nodes Noted doesn't own are obstacles to the flow.
 - **Mismatch:** a layout box whose `x` or `width` differs from its columns by more than 1 px was moved by something that doesn't know the layout (an older build or another app). The next reflow drops the whole `layout` object, unknown keys included, so the box becomes held instead of being snapped back.
 - A drag or resize of a box that has a `layout` removes it, on any page.
-- Every change to `layout` that a build makes (pin, unpin, a hold by drag or resize, an area change, Return to layout, the steward's move, removing a mismatched layout) also writes a new `rev` with the old one as `baseRev`, so a build that doesn't know the layout takes the whole record. The reflow's own `y` moves write no `rev`.
+- Every change to `layout` that a build makes (pin, unpin, a hold by drag or resize, an area change, Return to layout, the steward's move, removing a mismatched layout) also writes a new `rev` with the old one as `baseRev`, so a build that doesn't know the layout takes the whole record. The reflow's own `y` moves write no `rev`. A sealed box is the exception: its `rev` stays, because the seal certifies it, and it gets no layout command (only the reflow and a drag move it, as geometry).
 - Which boxes the reflow moves depends on saved bytes only, not on the build or the box's module: a box whose type the page's `boxTypes`, a parent page's or the binder's disallows is never changed (0166); it keeps its turn in the flow at its stored `x`, `y` and height, and later boxes flow below it. A box with its module off, and not disallowed, gets only its `y` changed.
 
 ### 4.2 The snapshot

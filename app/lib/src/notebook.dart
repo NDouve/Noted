@@ -13879,10 +13879,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (b.bounds.bottom > bottom) bottom = b.bounds.bottom;
         if (b.bounds.x < left) left = b.bounds.x;
       }
+      // On a managed archive page the copy is placed by the layout, before it
+      // is sealed (a sealed box takes no layout command).
+      final placed = p.meta.isManaged
+          ? placeManagedNew(p, area: box0.layout?.area ?? LayoutArea.main, height: box0.bounds.height)
+          : null;
       final built = buildArchiveCopy(
         live: box0,
         newBoxId: newId(),
-        bounds: Bounds(left.isFinite ? left : 40, p.nodes.whereType<BoxRecord>().isEmpty ? 40 : bottom + 24, box0.bounds.width, box0.bounds.height),
+        bounds: placed?.bounds ?? Bounds(left.isFinite ? left : 40, p.nodes.whereType<BoxRecord>().isEmpty ? 40 : bottom + 24, box0.bounds.width, box0.bounds.height),
+        layout: placed?.layout.toRaw(),
         rolloverId: newId(),
         after: lastId,
         from: lastAt,

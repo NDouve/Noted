@@ -25,6 +25,8 @@ final Map<String, RegExp> _writers = {
   'withLabel': RegExp(r'\.withLabel\('),
   'withRawLabel': RegExp(r'\.withRawLabel\('),
   'spliceBoxLabel': RegExp(r'(^|[^A-Za-z_.])spliceBoxLabel\('),
+  'withLayoutRestored': RegExp(r'(^|[^A-Za-z_])withLayoutRestored\('),
+  'spliceBoxRecord': RegExp(r'(^|[^A-Za-z_.])spliceBoxRecord\('),
 };
 
 /// Every caller, by file (from the repository root) and writer: how many
@@ -58,6 +60,22 @@ const Map<String, (int, String)> _callers = {
   'packages/noted_canvas/lib/src/box_module.dart|commit': (
     1,
     'BoxContext.commit: the binding is read-only on a sealed box, and CanvasController.commit refuses it',
+  ),
+  'packages/noted_core/lib/src/format/page_splice.dart|spliceBoxRecord': (
+    2,
+    'the declaration, and spliceBoxLabel, whose change is withLabel (a sealed record throws SealedBoxError)',
+  ),
+  'packages/noted_core/lib/src/model/page.dart|withLayoutRestored': (
+    2,
+    'the declaration, and withLayoutChange, which keeps a sealed record\'s rev (the layout is geometry, the seal certifies the rev)',
+  ),
+  'packages/noted_core/lib/src/merge/page_merge.dart|withLayoutRestored': (
+    1,
+    '_mergeBox: only when the result isn\'t sealed',
+  ),
+  'packages/noted_mcp/lib/src/closed_access.dart|spliceBoxRecord': (
+    1,
+    'move_box of a managed-layout box: after the steward\'s level check (a sealed box\'s levels are inert, so not_permitted), and placeManagedMove goes through withLayoutChange, which keeps a sealed rev',
   ),
   // --- noted_core ----------------------------------------------------------
   'packages/noted_core/lib/src/ai/box_settings.dart|withContent': (
