@@ -269,4 +269,32 @@ void main() {
     await walk(1, hit).guard('the walk did not finish');
     expect(byWalk[1]!.where((p) => p == 'reading').length, expected, reason: 'every read of a page for a box goes through the gate');
   });
+  test('a reading held back by a save is in flight for a notebook that settles', () async {
+    final hit = (await nb.aiFindStewardCode(parseAiToken(code)!.id))!;
+    watch();
+    noHold = true;
+    final release = Completer<void>();
+    final saving = Completer<void>();
+    for (final g in gates) {
+      g.beforeReplaceOnce = () async {
+        saving.complete();
+        await release.future;
+      };
+    }
+    nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 200, 40)));
+    final flushing = nb.flush();
+    await saving.future.guard('the save did not start');
+    final reading = walk(1, hit);
+    for (var i = 0; i < 200 && byWalk[1] == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(byWalk[1]?.first, 'waiting');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    // Held back with nothing else running: settling must still see it, or the
+    // folder is deleted under the reading that goes on afterwards.
+    expect(nb.inFlightForTest, contains('steward page read wait'));
+    release.complete();
+    await flushing.guard('the save did not finish');
+    await reading.guard('the reading did not finish');
+  });
 }

@@ -269,18 +269,29 @@ extension NotebookSteward on Notebook {
   /// reading while it runs; a save waits for the readings ([_pageReadersIdle]).
   /// Bounded: a chain that stays busy doesn't block the reading for ever.
   Future<T> _stewardPageRead<T>(Future<T> Function() read) async {
-    final end = DateTime.now().add(const Duration(seconds: 10));
+    final started = DateTime.now();
+    final last = _readLastAt;
+    if (last == null || started.difference(last) > const Duration(seconds: 2)) {
+      _readBudgetEnd = started.add(const Duration(seconds: 10));
+    }
+    final end = _readBudgetEnd!;
     var told = false;
-    // Woken by the chain going idle or the replace ending, not polled.
-    while (DateTime.now().isBefore(end)) {
-      final chainBusy = !_chain.insideJob && !_chain.isIdle;
-      if (!chainBusy && _pageWrites == 0 && _pageWritesWaiting == 0) break;
+    // Woken by the chain going idle or the replace ending, not polled. The last
+    // check is synchronous with the count below.
+    while (DateTime.now().isBefore(end) && _pageGateBlocks()) {
       if (!told) {
         told = true;
         await NotebookSteward.stewardPageReadHookForTest?.call('waiting');
       }
-      await _waitOrDeadline(chainBusy ? _chain.idle : (_pageWritesSignal ??= Completer<void>()).future, end);
+      // Tracked: a notebook that settles waits for a reading held back here.
+      await _inFlight('steward page read wait', () {
+        if (!_chain.insideJob && !_chain.isIdle) return _waitOrDeadline(_chain.idle, end);
+        final ticketEnd = _liveTicketEnd();
+        if (ticketEnd == null) return Future<void>.value();
+        return _waitOrDeadline((_pageWritesSignal ??= Completer<void>()).future, ticketEnd.isBefore(end) ? ticketEnd : end);
+      });
     }
+    _readLastAt = DateTime.now();
     // No await between the last check of the chain and the count.
     if (_stewardPageReaders++ == 0) {
       _pageReadersEpisodeEnd = DateTime.now().add(const Duration(seconds: 10));
@@ -302,9 +313,9 @@ extension NotebookSteward on Notebook {
   /// write), and ends with [done]. From the start until [enter] it holds new
   /// readings back, so a walk that re-enters between pages can't starve it.
   ({Future<void> Function() beforeLock, Future<void> Function() enter, void Function() done}) _pageWriteTicket() {
-    var phase = 0; // 0 not started, 1 waiting, 2 writing, 3 done
-    void changed() {
-      if (_pageWrites == 0 && _pageWritesWaiting == 0) {
+    final key = Object();
+    void done() {
+      if (_pageTickets.remove(key) != null && _pageTickets.isEmpty) {
         _pageWritesSignal?.complete();
         _pageWritesSignal = null;
       }
@@ -312,26 +323,38 @@ extension NotebookSteward on Notebook {
 
     return (
       beforeLock: () async {
-        phase = 1;
-        _pageWritesWaiting++;
-        if (_stewardPageReaders > 0) {
-          await NotebookSteward.stewardPageReadHookForTest?.call('write waiting');
-          await _pageReadersIdle();
+        _pageTickets[key] = DateTime.now();
+        try {
+          if (_stewardPageReaders > 0) {
+            await NotebookSteward.stewardPageReadHookForTest?.call('write waiting');
+            await _pageReadersIdle();
+          }
+        } on Object {
+          done();
+          rethrow;
         }
       },
       enter: () async {
         if (_stewardPageReaders > 0) await _pageReadersIdle();
-        if (phase == 1) _pageWritesWaiting--;
-        phase = 2;
-        _pageWrites++;
       },
-      done: () {
-        if (phase == 1) _pageWritesWaiting--;
-        if (phase == 2) _pageWrites--;
-        phase = 3;
-        changed();
-      },
+      done: done,
     );
+  }
+
+  /// Whether a steward reading has to wait now: the chain is busy (and the
+  /// reading isn't in one of its jobs) or a page write is live.
+  bool _pageGateBlocks() => (!_chain.insideJob && !_chain.isIdle) || _liveTicketEnd() != null;
+
+  /// When the latest live page write ticket stops holding readings back (10 s
+  /// after it started), or null when none is live.
+  DateTime? _liveTicketEnd() {
+    final now = DateTime.now();
+    DateTime? latest;
+    for (final t in _pageTickets.values) {
+      final end = t.add(const Duration(seconds: 10));
+      if (end.isAfter(now) && (latest == null || end.isAfter(latest))) latest = end;
+    }
+    return latest;
   }
 
   /// A save job's wait for the steward's page readings under way (see

@@ -14555,12 +14555,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // they for a save), so no read holds a page open while it is replaced.
   int _stewardPageReaders = 0;
   Completer<void>? _pageReadersSignal;
-  // Page replaces running now; a steward's page read waits for them.
-  int _pageWrites = 0;
-  // Page writes (and deletes) waiting for readers or for the folder: while
-  // there is one, a new reader waits (the writer goes first).
-  int _pageWritesWaiting = 0;
+  // Page writes and deletes outside the save chain, from the start of their
+  // wait to their end, by start time: while one is live (younger than 10 s, so
+  // a hung write doesn't hold readers for the rest of the session) a new
+  // steward reader waits for it (the writer goes first).
+  final Map<Object, DateTime> _pageTickets = {};
   Completer<void>? _pageWritesSignal;
+  // One wait budget for a walk of readings, not 10 s per page read: it starts
+  // with a reading after a quiet 2 s and ends 10 s later.
+  DateTime? _readBudgetEnd;
+  DateTime? _readLastAt;
   // The end of the wait the jobs share while readers are under way: set when
   // the first reader starts, so k queued jobs wait 10 s together, not k * 10.
   DateTime? _pageReadersEpisodeEnd;
