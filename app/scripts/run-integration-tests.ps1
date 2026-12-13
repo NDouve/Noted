@@ -43,7 +43,8 @@ function Get-DataFolderKey([string]$AppData, [string]$HomeDir) {
   else { if (-not $HomeDir) { $HomeDir = '.' }; $dir = Join-Path $HomeDir '.noted' }
   $path = [IO.Path]::GetFullPath($dir)
   while ($path.Length -gt 3 -and $path.EndsWith('\')) { $path = $path.Substring(0, $path.Length - 1) }
-  $path = $path.ToLowerInvariant()
+  # Only A-Z: the runner's towlower runs in the C locale and leaves other letters alone.
+  $path = [regex]::Replace($path, '[A-Z]', { param($m) $m.Value.ToLowerInvariant() })
   $mod = [Numerics.BigInteger]::Pow(2, 64)
   $prime = [Numerics.BigInteger]::Parse('1099511628211')
   $h = [Numerics.BigInteger]::Parse('1469598103934665603')

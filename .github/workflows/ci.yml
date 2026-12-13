@@ -40,7 +40,9 @@ jobs:
       # pull request is tested as it is.
       - uses: actions/checkout@v4
         with:
-          fetch-depth: ${{ startsWith(github.ref, 'refs/heads/run/') && github.event_name == 'push' && 0 || 1 }}
+          # 0 (all history) for a run/* push, else 1. The condition is negated so the
+          # expression never relies on 0, which is falsy, in the && / || chain.
+          fetch-depth: ${{ !(startsWith(github.ref, 'refs/heads/run/') && github.event_name == 'push') && 1 || 0 }}
 
       - name: Merge main into the run branch
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/run/')
@@ -48,7 +50,12 @@ jobs:
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
+          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git fetch --unshallow; fi
           git fetch origin main
+          if ! git merge-base HEAD origin/main > /dev/null; then
+            echo "::error title=No common history with main::${GITHUB_REF_NAME} and main share no commit (unrelated histories), so they can't be merged."
+            exit 1
+          fi
           if ! git merge --no-edit origin/main; then
             echo "::error title=Merge conflict with main::${GITHUB_REF_NAME} does not merge cleanly into main. Conflicting files: $(git diff --name-only --diff-filter=U | tr '\n' ' ')"
             exit 1

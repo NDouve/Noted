@@ -25,6 +25,12 @@ Describe 'run-integration-tests' {
     Get-DataFolderKey 'C:\Noted-Test' $null | Should Be '4546243bda8c5781'
   }
 
+  It 'lower-cases only A-Z, as towlower in the C locale does (a non-ASCII capital stays)' {
+    . Get-Fn 'Get-DataFolderKey'
+    # Independent Dart value for the path c:\noted-test-U+00C4\noted.
+    Get-DataFolderKey ('C:\Noted-Test-' + [char]0xC4) $null | Should Be 'c278048cb0a08228'
+  }
+
   It 'uses the real APPDATA when no Noted holds the mutex' {
     $old = $env:APPDATA
     try {
