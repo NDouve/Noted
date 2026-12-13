@@ -431,7 +431,8 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
 
   // A row outside the lazy list's build cache has no context yet: scroll to
   // its estimated offset (its share of the measured extent) so it gets
-  // built, then retry until it is, or the offset stops moving.
+  // built, then retry until it is. An estimate that does not move the offset
+  // is replaced by a step of one viewport towards the row.
   void _revealAfterFrame(String id, int tries) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _focusId != id) return;
@@ -450,7 +451,21 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
       final total = p.maxScrollExtent + p.viewportDimension;
       final want = total * at / _entries.length;
       final target = (want - p.viewportDimension / 2).clamp(p.minScrollExtent, p.maxScrollExtent).toDouble();
-      _scroll.jumpTo(target);
+      if ((target - p.pixels).abs() < 1) {
+        // The estimate counts every sliver, so it can sit past the row (the
+        // lists after the tree): it would not move. Step one viewport towards
+        // the row, the way the built rows say: down when it is past the last
+        // built one, else up.
+        var lastBuilt = -1;
+        for (var i = 0; i < _entries.length; i++) {
+          final ctx = _rowKeys[_entries[i].id]?.currentContext;
+          if (ctx != null && ctx.mounted) lastBuilt = i;
+        }
+        final dir = at > lastBuilt ? 1 : -1;
+        _scroll.jumpTo((p.pixels + dir * p.viewportDimension).clamp(p.minScrollExtent, p.maxScrollExtent));
+      } else {
+        _scroll.jumpTo(target);
+      }
       _revealAfterFrame(id, tries + 1);
     });
     WidgetsBinding.instance.ensureVisualUpdate();

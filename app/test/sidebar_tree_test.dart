@@ -122,7 +122,7 @@ void main() {
       await t.pumpAndSettle();
     }
 
-    Future<void> start(WidgetTester t, {Size size = const Size(1200, 800), AppSettings? settings}) async {
+    Future<void> start(WidgetTester t, {Size size = const Size(1200, 800), AppSettings? settings, int junk = 0}) async {
       t.view.physicalSize = size;
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
@@ -130,6 +130,9 @@ void main() {
       await t.runAsync(() async {
         root = await Directory.systemTemp.createTemp('noted_sidebar_tree');
         final pages = await Directory('${root.path}/pages').create();
+        for (var i = 0; i < junk; i++) {
+          await File('${pages.path}/bad$i.canvas').writeAsString('not a page');
+        }
         final folder = await Directory('${root.path}/Work').create();
         nb = Notebook(
           PageStore(pages),
@@ -463,6 +466,33 @@ void main() {
       final view = t.getRect(find.byType(PageTreeView));
       expect(t.getRect(row(lastId)).bottom, lessThanOrEqualTo(view.bottom));
       expect(t.getRect(row(lastId)).top, greaterThanOrEqualTo(view.top));
+      await finish(t);
+    });
+
+    testWidgets("End reaches the last page row when a long \"Can't open\" list follows it", (t) async {
+      await start(t, size: const Size(1200, 400), junk: 200);
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      late String lastId;
+      await t.runAsync(() async {
+        for (var i = 0; i < 150; i++) {
+          lastId = await nb.createPage(binderPath: binder.path);
+          await nb.rename(lastId, 'Row ${i.toString().padLeft(3, '0')}');
+        }
+        await nb.open(beta);
+      });
+      await settle(t);
+      expect(nb.unreadable.length, 200, reason: 'the list after the tree');
+      await t.tap(row(alpha), kind: PointerDeviceKind.mouse);
+      await settle(t);
+      expect(row(lastId), findsNothing);
+      await key(t, LogicalKeyboardKey.end);
+      await t.pumpAndSettle();
+      expect(focused(t), 'Row 149');
+      expect(row(lastId), findsOneWidget);
+      final view = t.getRect(find.byType(PageTreeView));
+      expect(t.getRect(row(lastId)).top, greaterThanOrEqualTo(view.top));
+      expect(t.getRect(row(lastId)).bottom, lessThanOrEqualTo(view.bottom));
       await finish(t);
     });
 
