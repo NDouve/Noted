@@ -1184,16 +1184,22 @@ void main() {
       timings = const AiLinkTimings(
         approval: Duration(seconds: 5),
         deadline: Duration(seconds: 3),
-        denyCooldown: Duration(milliseconds: 200),
+        denyCooldown: Duration(milliseconds: 1500), // the retry below must land inside it, so it is generous
       );
       final t = await withBox();
       answer = (_) async => false;
       expect(await codeOf(t.nb, req('ba', t.code, content: 'denied')), AiLinkCode.notApproved);
       expect(await codeOf(t.nb, req('ba', t.code, content: 'again')), AiLinkCode.notApproved);
       expect(asked, hasLength(1), reason: 'the retry in the pause is refused without a question');
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // The pause ends on its own clock: retry until a write is let through (bounded), not after a fixed wait.
       answer = (_) async => true;
-      expect((await t.nb.handleAiLink(req('ba', t.code, content: 'allowed'))).ok, isTrue);
+      final deadline = DateTime.now().add(const Duration(seconds: 15) * realIoScale);
+      var allowed = await t.nb.handleAiLink(req('ba', t.code, content: 'allowed'));
+      while (!allowed.ok && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        allowed = await t.nb.handleAiLink(req('ba', t.code, content: 'allowed'));
+      }
+      expect(allowed.ok, isTrue, reason: 'the pause ended and the write was let through');
       final watch = Stopwatch()..start();
       expect((await t.nb.handleAiLink(req('ba', t.code, content: ' more', mode: AiLinkMode.append))).ok, isTrue);
       expect(watch.elapsedMilliseconds, lessThan(2000), reason: 'not held until its deadline');
@@ -2656,7 +2662,7 @@ void main() {
     // right (test 28) but not what these tests are about.
     Future<void> discardWhenIdle(Notebook nb, String page) async {
       for (var i = 0; ; i++) {
-        await until(() => !nb.isBusy(page), what: 'replays of the page to end');
+        await until(() => !nb.isBusy(page), what: 'replays of the page to end', within: const Duration(seconds: 30) * realIoScale);
         try {
           await nb.discardKept();
           return;
@@ -3540,7 +3546,7 @@ void main() {
       await t.nb.open(t.a);
       expect(t.nb.trouble.kind, TroubleKind.preview);
       await t.nb.retrySave(); // starts the backoff, which ends in the unlandable preview
-      await until(() => t.nb.trouble.canDiscardKept, what: 'Discard kept changes');
+      await until(() => t.nb.trouble.canDiscardKept, what: 'Discard kept changes', within: const Duration(seconds: 30) * realIoScale);
       t.nb.questioner = (q, title) async => true;
 
       await discardWhenIdle(t.nb, t.a);
@@ -3549,7 +3555,7 @@ void main() {
       t.store.failWrites = null;
       await t.nb.recoverNowForTest();
       expect(textIn(t.file.readAsBytesSync()), 'old', reason: 'nothing is published');
-      await until(() => t.nb.trouble.kind != TroubleKind.preview, what: 'the page to reopen');
+      await until(() => t.nb.trouble.kind != TroubleKind.preview, what: 'the page to reopen', within: const Duration(seconds: 30) * realIoScale);
       expect(await opensEditable(t.nb, t.a), isTrue);
     });
 

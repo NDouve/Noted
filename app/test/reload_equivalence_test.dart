@@ -1000,7 +1000,12 @@ class _Run {
     bindersFile: settings,
     recoveryDirectory: rec,
     folderCheckInterval: Duration.zero,
-    leaveSaveLimit: const Duration(milliseconds: 300),
+    // Scaled on CI: a leave-save that outlasts it is detached and leaves a recovery entry
+    // for the backoff (seed 6 of android publish, CI 48291492526); a slow runner took
+    // that path by timing alone, which the sequences are not about. The probes that
+    // want it hold the save on a gate that opens only after leaving has gone on,
+    // not on a timer, which a scaled limit would outlast.
+    leaveSaveLimit: const Duration(milliseconds: 300) * realIoScale,
     storeFactory: (d) => _stores.putIfAbsent(_norm(d.path), () => _Chaos(d)),
     binderStoreFactory: (d) => SeamStore(d, _seams),
     binderRecheckDelay: const Duration(milliseconds: 100),
@@ -2451,13 +2456,16 @@ class _Run {
     st.publishFailures = 500;
     await nb.flush();
     st.publishFailures = 0;
+    Completer<void>? gate;
     if (holdDrop) {
-      final gate = Completer<void>();
-      st.beforeFinalCheckOnce = (_) => gate.future;
-      Timer(const Duration(milliseconds: 700), gate.complete);
+      gate = Completer<void>();
+      st.beforeFinalCheckOnce = (_) => gate!.future;
     }
     await nb.open(other);
-    if (holdDrop) expect(nb.isBusy(id), isTrue, reason: 'the save on leaving was left running');
+    if (holdDrop) {
+      expect(nb.isBusy(id), isTrue, reason: 'the save on leaving was left running');
+      gate!.complete(); // opened only now: the save outlasted the limit, however long that was
+    }
     // The save on leaving can outlast leaveSaveLimit and be left running (by
     // design, as in `_editStallLeave`); the files are final only once it ends.
     await _until(() => !nb.isBusy(id), 'the save left behind to end');
@@ -8557,6 +8565,7 @@ void main() {
         // `verify` waits for the old save and the backoff, and then agrees.
         var verified = false;
         final verifying = run.verify('after the move').then((_) => verified = true);
+        // no-fixed-wait: a negative check, verify must still be waiting while the old save is held; waiting longer cannot make it red
         await Future<void>.delayed(const Duration(milliseconds: 300));
         expect(verified, isFalse, reason: 'verify waits while the old save is held');
         staged.releaseRead.complete();
@@ -8953,7 +8962,7 @@ void main() {
       await run.verify('after the undo and a reload', fresh: true);
     });
 
-    // The save on leaving may outlast leaveSaveLimit (300 ms here; a slow CI
+    // The save on leaving may outlast leaveSaveLimit (300 ms here, scaled by realIoScale on CI; a slow CI
     // disk did, run 2026-11-09-02). Leaving then goes on, keeps the edit in
     // recovery and leaves the save running (by design); the files are only
     // final once that save ends. `slow` holds the save until leaving has

@@ -276,10 +276,20 @@ void main() {
               jsonEncode({'format': 2, 'port': mute.port, 'pid': 1, 'secret': aiLinkBase64(List.filled(32, 1))}),
             );
             sw.start();
-            // An exclusive attempt after the limit, while greets() is still waiting.
-            attempt = Future<void>.delayed(const Duration(milliseconds: 500), () async {
-              if (await canHold()) exclusiveAt = sw.elapsedMilliseconds;
-            });
+            // Exclusive attempts until the limit lets go, while greets() is still waiting.
+            // Polled on the condition (the hold is free), not at a fixed time after the
+            // start: the limit's own clock starts a little after this stopwatch, by an
+            // amount that depends on the machine. Bounded below the 4 s greeting, so
+            // "before greets() returned" still means something.
+            attempt = () async {
+              while (sw.elapsedMilliseconds < 3500) {
+                if (await canHold()) {
+                  exclusiveAt = sw.elapsedMilliseconds;
+                  return;
+                }
+                await Future<void>.delayed(const Duration(milliseconds: 50));
+              }
+            }();
           },
         ),
       );
@@ -287,6 +297,7 @@ void main() {
       await attempt;
       expect(fired, isTrue);
       expect(exclusiveAt, isNotNull, reason: 'the exclusive lock was free at about the limit');
+      expect(exclusiveAt!, greaterThanOrEqualTo(limit.inMilliseconds), reason: 'not before the limit');
       expect(exclusiveAt!, lessThan(end), reason: 'before greets() returned');
       expect(out.isError, isTrue);
       expect(out.text, contains('busy'));
