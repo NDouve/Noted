@@ -442,21 +442,20 @@ void main() {
       expect(asked, hasLength(1), reason: 'no second question');
     });
 
-    test('no answer in time is a refusal, and nothing is issued', () async {
+    test('no answer in time is a timeout, nothing is issued, and there is no cooldown', () async {
       await boot(timings: const AiLinkTimings(approval: Duration(milliseconds: 300)));
       final code = await connected();
       final box = await makeAi(code);
       decide = (r) => Completer<bool>().future;
       final r = await ask(code, one(p1, box));
-      expect((r as AiLinkError).code, AiLinkCode.notApproved);
-      expect(r.message, stewardCodesRefusedText);
+      expect((r as AiLinkError).code, AiLinkCode.timeout);
       expect((await settingsOf(p1, box)).access, isNull);
-      // The unanswered question starts the cooldown too: no new question.
+      // A missed question is not a Deny: the next request is asked again.
       asked.clear();
       decide = (_) async => true;
       final again = await ask(code, one(p1, box));
-      expect((again as AiLinkError).code, AiLinkCode.notApproved);
-      expect(asked, isEmpty, reason: 'refused without a question');
+      expect(again, isNot(isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.notApproved)));
+      expect(asked, hasLength(1), reason: 'asked, not refused by a cooldown');
     });
 
     test('a second request from the same code while one waits is busy at once', () async {

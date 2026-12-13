@@ -362,6 +362,26 @@ void FlutterWindow::HandleWindowCall(
     } else {
       result->Error("affinity_failed", "SetWindowDisplayAffinity failed.");
     }
+  } else if (method == "flash") {
+    // {on: bool}: flashes the taskbar button while an AI question waits and
+    // Noted is behind other windows (task 6). It never activates or focuses
+    // the window. FLASHW_TIMERNOFG flashes until Noted comes to the front,
+    // and does nothing while it already is.
+    bool on = false;
+    if (const auto* args = std::get_if<EncodableMap>(call.arguments())) {
+      auto it = args->find(EncodableValue("on"));
+      if (it != args->end()) {
+        if (const auto* b = std::get_if<bool>(&it->second)) on = *b;
+      }
+    }
+    FLASHWINFO info = {};
+    info.cbSize = sizeof(info);
+    info.hwnd = hwnd;
+    info.dwFlags = on ? (FLASHW_TRAY | FLASHW_TIMERNOFG) : FLASHW_STOP;
+    info.uCount = 0;
+    info.dwTimeout = 0;
+    FlashWindowEx(&info);
+    result->Success();
   } else if (method == "getState") {
     FrameState s = GetFrameState();
     EncodableMap map;

@@ -18,6 +18,7 @@ import 'package:noted_core/src/storage/folder_walk.dart' show debugListDir;
 import 'ai/ai_access_service.dart';
 import 'ai/ai_link_authority.dart';
 import 'ai/ai_merge_service.dart';
+import 'ai/approval_attention.dart';
 import 'app_settings.dart';
 import 'attachment_copy.dart';
 import 'device_storage.dart';
@@ -1716,6 +1717,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// Asks the user to allow a new AI session or a write (the app shows a
   /// dialog). Null: nobody can be asked, so those requests are refused.
   AiApprover? aiApprover;
+
+  /// Calls the user while an AI question waits and Noted isn't in front; null:
+  /// made when the first request arrives (tests set their own).
+  ApprovalAttention? aiAttention;
 
   /// The time limits of AI requests (questions, the whole request, the pause
   /// after a Deny).
@@ -11646,6 +11651,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       host: this,
       timings: aiTimings,
       merges: _mergeService(service),
+      attention: aiAttention ??= ApprovalAttention()..observe(),
     );
     authority.approver = aiApprover;
     return authority;
@@ -12218,7 +12224,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Map<String, Object?> args,
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
-    Future<bool> Function(String boxName, StewardLevel level)? confirmAutoCommit,
+    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level)? confirmAutoCommit,
     AiWriterCodePlan? writerCode,
   }) async {
     if (!await aiWaitLoaded(const Duration(seconds: 30))) return AiLinkResponse.error(AiLinkCode.busy);
@@ -12294,7 +12300,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if ((op == 'edit_box' || op == 'edit_flow_box' || op == 'move_box' || op == 'set_box_label' || op == 'rollover_box') && confirmAutoCommit != null) {
       final b = await _unconfirmedLevel(pageArg!, str('box_id') ?? '', hit);
       if (b != null) {
-        if (!await confirmAutoCommit(b.name, b.level)) return AiLinkResponse.error(AiLinkCode.notApproved);
+        final confirmed = await confirmAutoCommit(b.name, b.level);
+        if (confirmed == AiConfirmAnswer.missed) return AiLinkResponse.error(AiLinkCode.timeout);
+        if (confirmed != AiConfirmAnswer.allowed) return AiLinkResponse.error(AiLinkCode.notApproved);
         try {
           aiAccess?.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: pageArg, box: str('box_id')!, level: b.level);
         } on Object {

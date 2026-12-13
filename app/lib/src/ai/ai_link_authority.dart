@@ -3,6 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/widgets.dart' show StringCharacters;
@@ -10,6 +11,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'ai_access_service.dart';
 import 'ai_merge_service.dart';
+import 'approval_attention.dart';
 
 /// What the user is asked to allow.
 class AiApprovalRequest {
@@ -413,7 +415,7 @@ abstract interface class AiLinkHost {
     Map<String, Object?> args,
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
-    Future<bool> Function(String boxName, StewardLevel level)? confirmAutoCommit,
+    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level)? confirmAutoCommit,
     AiWriterCodePlan? writerCode,
   });
 
@@ -499,7 +501,22 @@ class StewardHit {
   String get boundId => box?.id ?? stewardId;
 }
 
-enum _Answer { allowed, denied, none, noTime, cut }
+// expired: the question's own timer ended it while it was displayed; cutoffShown:
+// the request's cutoff or deadline passed while it was displayed (both are
+// missed, task 6). none, noTime and cut leave no record.
+enum _Answer { allowed, denied, none, noTime, cut, expired, cutoffShown }
+
+/// What a steward's question about a note box's auto-commit or raised level
+/// came to: [missed] means nobody answered while it was displayed.
+enum AiConfirmAnswer { allowed, denied, missed }
+
+// What _ask learns that its caller doesn't know: the name it found for the target.
+class _AskInfo {
+  String? reachName;
+
+  // True while the dialog is on screen (read synchronously at a cutoff).
+  bool open = false;
+}
 
 // A write's place in line for its box. The write is applied only when every
 // ticket ahead is done.
@@ -538,9 +555,13 @@ class AiLinkAuthority {
     this.approver,
     this.timings = const AiLinkTimings(),
     this.merges,
-  });
+    ApprovalAttention? attention,
+  }) : attention = attention ?? ApprovalAttention();
 
   final AiAccessService service;
+
+  /// Calls the user while a question waits and Noted isn't in front (task 6).
+  final ApprovalAttention attention;
   final AiLinkHost host;
 
   /// The merge requests `merge_requests` and `propose_merge` work on; null:
@@ -555,6 +576,7 @@ class AiLinkAuthority {
 
   // Code approvals being asked now, so one code asks once.
   final Map<String, Future<_Answer>> _pending = {};
+  final Map<String, _AskInfo> _pendingShown = {};
 
   // Questions waiting (on screen or queued), by code id. Each code may have
   // [aiMaxPendingPromptsPerCode] of its own, and all codes together
@@ -945,8 +967,13 @@ class AiLinkAuthority {
     // The request's clock. The timer's callback sets the flag synchronously.
     var abandoned = false;
     final cut = Completer<void>();
+    // Whether a question was on screen when the cutoff came: then nobody answered
+    // in time (timeout), else the request only ran out of time (busy).
+    final shown = _AskInfo();
+    var shownAtCutoff = false;
     void giveUp() {
       abandoned = true;
+      if (shown.open) shownAtCutoff = true;
       if (!cut.isCompleted) cut.complete();
     }
 
@@ -995,6 +1022,7 @@ class AiLinkAuthority {
         final p = mine[i];
         if (!p.needsConfirm) continue;
         final confirmed = await _ask(
+          codeId: stewardCode.id,
           app: _cleanName(req.app),
           write: true,
           label: stewardCode.label,
@@ -1005,8 +1033,13 @@ class AiLinkAuthority {
           autoCommitLevel: StewardLevel.organize,
           cut: cut.future,
           cutoffAt: deadline.subtract(_cutoffMargin),
+          shown: shown,
         );
         if (confirmed == _Answer.cut || abandoned) return;
+        if (confirmed == _Answer.expired || confirmed == _Answer.cutoffShown) {
+          decided = AiLinkResponse.error(AiLinkCode.timeout);
+          return;
+        }
         if (confirmed != _Answer.allowed) {
           final text = batch ? 'boxes[$i]: $stewardCodesNotOrganizeText' : stewardCodesNotOrganizeText;
           decided = AiLinkResponse.error(AiLinkCode.notPermitted, text);
@@ -1032,6 +1065,7 @@ class AiLinkAuthority {
           ),
       ];
       final answer = await _ask(
+        codeId: stewardCode.id,
         app: _cleanName(req.app),
         write: true,
         label: stewardCode.label,
@@ -1042,8 +1076,14 @@ class AiLinkAuthority {
         writerCodes: rows,
         cut: cut.future,
         cutoffAt: deadline.subtract(_cutoffMargin),
+        shown: shown,
       );
       if (answer == _Answer.cut) return; // abandoned: no cooldown, nothing decided
+      // Only a Deny (or no way to ask) starts the pause; a miss does not.
+      if (answer == _Answer.expired || answer == _Answer.cutoffShown) {
+        decided = AiLinkResponse.error(AiLinkCode.timeout);
+        return;
+      }
       if (answer == _Answer.denied || answer == _Answer.none) _denied[stewardCode.id] = DateTime.now().add(timings.denyCooldown);
       if (answer != _Answer.allowed) {
         decided = AiLinkResponse.error(AiLinkCode.notApproved, stewardCodesRefusedText);
@@ -1089,7 +1129,9 @@ class AiLinkAuthority {
       final early = decided;
       if (finished && early != null) return early;
       // The answer: what the plans hold now.
-      if (plans.isEmpty) return AiLinkResponse.error(AiLinkCode.busy, 'The request ran out of time. Ask again.');
+      if (plans.isEmpty) {
+        return shownAtCutoff ? AiLinkResponse.error(AiLinkCode.timeout) : AiLinkResponse.error(AiLinkCode.busy, 'The request ran out of time. Ask again.');
+      }
       return AiLinkStewardDone({
         'codes': [for (final p in plans) _writerCodeEntry(p)],
       });
@@ -1218,12 +1260,14 @@ class AiLinkAuthority {
   }
 
   // Asks whether the steward of [code] may add to the note box named [name],
-  // whose auto-commit was set on another computer (B8). True if allowed.
-  Future<bool> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {bool closedApp = false}) async {
-    if (!_canWait(code.id)) return false;
+  // whose auto-commit was set on another computer (B8). [AiConfirmAnswer.missed]:
+  // a displayed question nobody answered; no room to ask is a Deny.
+  Future<AiConfirmAnswer> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {bool closedApp = false}) async {
+    if (!_canWait(code.id)) return AiConfirmAnswer.denied;
     _enter(code.id);
     try {
       final answer = await _ask(
+        codeId: code.id,
         app: app,
         write: true,
         label: code.label,
@@ -1234,7 +1278,11 @@ class AiLinkAuthority {
         autoCommitName: name,
         autoCommitLevel: level,
       );
-      return answer == _Answer.allowed;
+      return switch (answer) {
+        _Answer.allowed => AiConfirmAnswer.allowed,
+        _Answer.expired || _Answer.cutoffShown => AiConfirmAnswer.missed,
+        _ => AiConfirmAnswer.denied,
+      };
     } finally {
       _leave(code.id);
     }
@@ -1297,7 +1345,7 @@ class AiLinkAuthority {
         }
       }
       for (final b in await host.aiUnconfirmedAutoCommits(hit)) {
-        if (await _askAutoCommit(app, code, b.name, b.level, DateTime.now().add(timings.deadline), closedApp: true)) {
+        if (await _askAutoCommit(app, code, b.name, b.level, DateTime.now().add(timings.deadline), closedApp: true) == AiConfirmAnswer.allowed) {
           try {
             service.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: b.page, box: b.box, level: b.level);
           } on Object {
@@ -1443,7 +1491,10 @@ class AiLinkAuthority {
         // A new question: it takes one of the waiting places until answered.
         if (!_canWait(code.id)) return AiLinkCode.busy;
         _enter(code.id);
+        final shown = _pendingShown[key] = _AskInfo();
         asking = _pending[key] = _ask(
+          shown: shown,
+          codeId: code.id,
           app: app,
           write: code.canWriteBox,
           label: code.label,
@@ -1466,14 +1517,22 @@ class AiLinkAuthority {
           return answer;
         }).whenComplete(() {
           _pending.remove(key);
+          _pendingShown.remove(key);
           _leave(code.id);
         });
       }
-      final answer = await asking.timeout(_remaining(deadline), onTimeout: () => _Answer.none);
+      // Its own deadline passed with the question on screen: nobody answered in
+      // time (the question's own end writes the record).
+      final answer = await asking.timeout(
+        _remaining(deadline),
+        onTimeout: () => (_pendingShown[key]?.open ?? false) ? _Answer.expired : _Answer.none,
+      );
       if (answer == _Answer.denied) {
         _denied[code.id] = DateTime.now().add(timings.denyCooldown);
       }
-      if (answer != _Answer.none) onAnswer?.call(answer == _Answer.allowed);
+      // The user's own Allow or Deny only.
+      if (answer == _Answer.allowed || answer == _Answer.denied) onAnswer?.call(answer == _Answer.allowed);
+      if (answer == _Answer.expired || answer == _Answer.cutoffShown) return AiLinkCode.timeout;
       return answer == _Answer.allowed ? null : AiLinkCode.notApproved;
     } finally {
       // This write's own entry never outlives its request, on any return.
@@ -1677,7 +1736,77 @@ class AiLinkAuthority {
   }
 
   // Shows one question, when it is its turn and while the request has time.
+  // It counts for [attention] from here until it ends, and a displayed question
+  // that nobody answered is recorded once, here (the log is device-local).
   Future<_Answer> _ask({
+    required String codeId,
+    required String app,
+    required bool write,
+    required String label,
+    required bool perWrite,
+    required DateTime deadline,
+    required AiCodeTarget target,
+    String? preview,
+    int? writeLength,
+    bool closedApp = false,
+    bool settingsChanged = false,
+    String? stewardBinder,
+    String? autoCommitName,
+    StewardLevel autoCommitLevel = StewardLevel.write,
+    List<AiWriterCodeRow>? writerCodes,
+    Future<void>? cut,
+    DateTime? cutoffAt,
+    _AskInfo? shown,
+  }) async {
+    if (approver == null) return _Answer.none;
+    attention.started();
+    final info = shown ?? _AskInfo();
+    var answer = _Answer.none;
+    try {
+      answer = await _askShown(
+        info: info,
+        app: app,
+        write: write,
+        label: label,
+        perWrite: perWrite,
+        deadline: deadline,
+        target: target,
+        preview: preview,
+        closedApp: closedApp,
+        settingsChanged: settingsChanged,
+        stewardBinder: stewardBinder,
+        autoCommitName: autoCommitName,
+        autoCommitLevel: autoCommitLevel,
+        writerCodes: writerCodes,
+        cut: cut,
+        cutoffAt: cutoffAt,
+      );
+      return answer;
+    } finally {
+      final missed = answer == _Answer.expired || answer == _Answer.cutoffShown;
+      // Written before the flash is renewed, and never allowed to throw.
+      if (missed) {
+        _recordMissed(
+          codeId: codeId,
+          target: target,
+          app: app,
+          label: label,
+          asked: _askedText(
+            perWrite: perWrite,
+            writeLength: writeLength,
+            reachName: info.reachName,
+            stewardBinder: stewardBinder,
+            autoCommitName: autoCommitName,
+            writerCodes: writerCodes,
+          ),
+        );
+      }
+      attention.ended(missed: missed);
+    }
+  }
+
+  Future<_Answer> _askShown({
+    required _AskInfo info,
     required String app,
     required bool write,
     required String label,
@@ -1723,6 +1852,7 @@ class AiLinkAuthority {
     // Name what is reached first (bounded), then work out how long is left.
     final left = _remaining(deadline);
     final reach = await _reach(target, left < timings.reachLookup ? left : timings.reachLookup);
+    info.reachName = reach.name;
     final time = _remaining(deadline) < timings.approval ? _remaining(deadline) : timings.approval;
     if (isCut || tooLate()) {
       gate.complete();
@@ -1733,7 +1863,13 @@ class AiLinkAuthority {
       return _Answer.none;
     }
     final expired = Completer<void>();
+    // The question's own timer ran out (as opposed to an answer or a cut). When
+    // the request's deadline, not the question's own limit, set the time, it is
+    // the cutoff that ended the question.
+    var timedOut = false;
+    final limitedByDeadline = _remaining(deadline) < timings.approval;
     final timer = Timer(time, () {
+      timedOut = true;
       if (!expired.isCompleted) expired.complete();
     });
     // The request was abandoned while the question is on screen: close it.
@@ -1741,6 +1877,7 @@ class AiLinkAuthority {
       if (!expired.isCompleted) expired.complete();
     });
     try {
+      info.open = true;
       final answer = await Future.any<bool?>([
         ask(
           AiApprovalRequest(
@@ -1762,11 +1899,17 @@ class AiLinkAuthority {
         ),
         expired.future.then((_) => null),
       ]);
-      if (isCut) return _Answer.cut;
-      return answer == null ? _Answer.none : (answer ? _Answer.allowed : _Answer.denied);
+      // A question displayed when the request's cutoff passed.
+      if (isCut) return _Answer.cutoffShown;
+      if (answer == true) return _Answer.allowed;
+      // The dialog closes itself with false when its time is up: that is a
+      // miss, not a Deny.
+      if (timedOut) return limitedByDeadline ? _Answer.cutoffShown : _Answer.expired;
+      return answer == null ? _Answer.none : _Answer.denied;
     } on Object {
       return _Answer.none;
     } finally {
+      info.open = false;
       timer.cancel();
       if (!expired.isCompleted) expired.complete();
       gate.complete();
@@ -1817,6 +1960,8 @@ class AiLinkAuthority {
               _enter(code.id);
               try {
                 final answer = await _ask(
+                  codeId: code.id,
+                  writeLength: req.content.length,
                   app: _appName(req),
                   write: true,
                   label: code.label,
@@ -1826,6 +1971,7 @@ class AiLinkAuthority {
                   deadline: deadline,
                 );
                 if (answer == _Answer.noTime) return AiLinkCode.busy;
+                if (answer == _Answer.expired || answer == _Answer.cutoffShown) return AiLinkCode.timeout;
                 return answer == _Answer.allowed ? null : AiLinkCode.notApproved;
               } finally {
                 _leave(code.id);
@@ -1896,6 +2042,85 @@ class AiLinkAuthority {
     final service = merges;
     if (service == null) return AiLinkResponse.error(AiLinkCode.noRequest);
     return service.propose(code, req.request, req.content);
+  }
+
+  // What a question asked, as one line for the missed-approval record: the kind
+  // of thing and the box name, never what would have been written (invariant 3).
+  String _askedText({
+    required bool perWrite,
+    int? writeLength,
+    String? reachName,
+    String? stewardBinder,
+    String? autoCommitName,
+    List<AiWriterCodeRow>? writerCodes,
+  }) {
+    final String text;
+    if (writerCodes != null) {
+      text = 'Writer codes for ${writerCodes.length == 1 ? 'one box' : '${writerCodes.length} boxes'}';
+    } else if (autoCommitName != null) {
+      text = 'confirm settings for ${_cleanField(autoCommitName)}';
+    } else if (stewardBinder != null) {
+      text = 'Organize in ${_cleanField(stewardBinder)}';
+    } else if (perWrite) {
+      final name = reachName == null || reachName.isEmpty ? 'a box' : reachName;
+      text = 'write, ${writeLength ?? 0} characters, to $name';
+    } else {
+      text = 'connect';
+    }
+    return _cleanField(text, ellipsis: true);
+  }
+
+  static const Duration _mergeMissedWithin = Duration(minutes: 10);
+
+  // Records a displayed question nobody answered: one `approval_missed` entry
+  // in the device-local activity log. A repeat of the same code and question
+  // within ten minutes raises the count of the last one instead. Never throws.
+  void _recordMissed({required String codeId, required AiCodeTarget target, required String app, required String label, required String asked}) {
+    try {
+      final now = DateTime.now().toUtc();
+      final prior = service.log.entries().where((e) {
+        return e.op == AiActivityOp.approvalMissed &&
+            e.code == codeId &&
+            e.extra['asked'] == asked &&
+            e.extra['dismissed'] != true &&
+            e.extra['id'] is String &&
+            now.difference(e.time) < _mergeMissedWithin;
+      }).lastOrNull;
+      if (prior != null) {
+        final n = prior.extra['count'];
+        service.log.update(
+          prior.extra['id']! as String,
+          (e) => AiActivityEntry(
+            time: now,
+            code: e.code,
+            target: e.target,
+            op: e.op,
+            app: e.app,
+            label: e.label,
+            result: e.result,
+            extra: {...e.extra, 'count': (n is int ? n : 1) + 1},
+          ),
+        );
+      } else {
+        final r = Random.secure();
+        final id = [for (var i = 0; i < 8; i++) r.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
+        service.log.append(
+          AiActivityEntry(
+            time: now,
+            code: codeId,
+            target: target,
+            op: AiActivityOp.approvalMissed,
+            app: app,
+            label: label,
+            result: AiLinkCode.timeout.wire,
+            extra: {'id': id, 'asked': asked},
+          ),
+        );
+      }
+      service.changed();
+    } on Object {
+      // The record is a convenience; the flash still runs.
+    }
   }
 
   // Logs the request; never throws (the log is a convenience).
