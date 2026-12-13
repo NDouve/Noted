@@ -1224,36 +1224,58 @@ void main() {
       });
     });
 
-    testWidgets('typing / in an unlocked box opens no slash menu', (t) async {
-      final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('SECRET'));
-      await pump(t, pageOf([encryptedRecord('e', data)]));
-      await unlock(t, passphrase: _p1);
-      final editor = await edit(t);
-      final shortcuts = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).characterShortcutEvents;
-      expect(shortcuts.where((e) => e.character == '/'), isEmpty);
-      // What typing the character does: run every shortcut for it.
-      for (final e in shortcuts.where((e) => e.character == '/')) {
-        await e.execute(editor);
+    group('the slash menu', () {
+      // The menu service and the shared items (appflowy's and the equation
+      // item) are globals: none may keep the editor state after the menu
+      // closes or the box locks (invariant 3).
+      void expectCleared() {
+        expect(debugSlashMenuService, isNull);
+        expect(mathMenuItem.onSelected, isNull);
+        for (final item in standardSelectionMenuItems) {
+          expect(item.onSelected, isNull);
+        }
       }
-      await frames(t, 10);
-      expect(find.byType(SelectionMenuWidget), findsNothing);
-    });
 
-    testWidgets('a plain note still has the slash menu', (t) async {
-      final note = BoxRecord.create(
-        id: 'n',
-        typeId: 'noted.note',
-        dataVersion: 1,
-        bounds: const Bounds(100, 100, 360, 120),
-        data: RawJson.encode(noteDoc('text')),
-        snapshotText: 'text',
-        rev: 'r-n',
-      );
-      await pump(t, pageOf([note]));
-      await t.tap(find.textContaining('text', findRichText: true));
-      await frames(t);
-      final shortcuts = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).characterShortcutEvents;
-      expect(shortcuts.where((e) => e.character == '/'), hasLength(1));
+      Future<EditorState> openMenu(WidgetTester t) async {
+        final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('SECRET'));
+        await pump(t, pageOf([encryptedRecord('e', data)]));
+        await unlock(t, passphrase: _p1);
+        final editor = await edit(t);
+        final slash = t
+            .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+            .characterShortcutEvents
+            .singleWhere((e) => e.character == '/');
+        await slash.execute(editor);
+        await frames(t, 10);
+        return editor;
+      }
+
+      testWidgets('opens in an unlocked box', (t) async {
+        await openMenu(t);
+        expect(find.byType(SelectionMenuWidget), findsOneWidget);
+        expect(debugSlashMenuService, isNotNull);
+        expect(mathMenuItem.onSelected, isNotNull);
+      });
+
+      testWidgets('keeps no reference to the editor after dismiss and lock', (t) async {
+        await openMenu(t);
+        debugSlashMenuService!.dismiss();
+        await frames(t, 2);
+        expect(find.byType(SelectionMenuWidget), findsNothing);
+        expectCleared();
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expectCleared();
+      });
+
+      testWidgets('closes and is cleared when the box locks while it is open', (t) async {
+        await openMenu(t);
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expect(find.byType(SelectionMenuWidget), findsNothing);
+        expect(find.textContaining('SECRET', findRichText: true), findsNothing);
+        expectCleared();
+      });
     });
 
     testWidgets('a pasted image adds no file and no box, and says why', (t) async {

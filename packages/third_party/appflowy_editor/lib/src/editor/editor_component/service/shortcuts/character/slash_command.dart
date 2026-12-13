@@ -54,6 +54,12 @@ CharacterShortcutEvent customSlashCommand(
 }
 
 SelectionMenuService? _selectionMenuService;
+
+/// The open slash menu, if any. Tests use it to check the menu lets go of the
+/// editor state.
+@visibleForTesting
+SelectionMenuService? get debugSlashMenuService => _selectionMenuService;
+
 Future<bool> _showSlashMenu(
   EditorState editorState,
   List<SelectionMenuItem> items, {
@@ -102,7 +108,10 @@ Future<bool> _showSlashMenu(
 
   final context = editorState.getNodeAtPath(selection.start.path)?.context;
   if (context != null && context.mounted) {
-    _selectionMenuService = SelectionMenu(
+    // A menu left open for another editor must let go of that editor first.
+    _selectionMenuService?.dismiss();
+    late final SelectionMenu service;
+    service = SelectionMenu(
       context: context,
       editorState: editorState,
       selectionMenuItems: items,
@@ -110,7 +119,14 @@ Future<bool> _showSlashMenu(
       deleteKeywordsByDefault: deleteKeywordsByDefault,
       singleColumn: singleColumn,
       style: style,
+      // Don't keep the menu, and with it the editor state, once it is closed.
+      onDismissed: () {
+        if (identical(_selectionMenuService, service)) {
+          _selectionMenuService = null;
+        }
+      },
     );
+    _selectionMenuService = service;
     if (!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST')) {
       unawaited(_selectionMenuService!.show());
     } else {

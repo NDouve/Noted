@@ -29,7 +29,12 @@ class SelectionMenu extends SelectionMenuService {
     this.singleColumn = false,
     this.menuHeight = 300,
     this.menuWidth = 300,
+    this.onDismissed,
   });
+
+  /// Called once the menu has let go of its editor state: on dismiss, and when
+  /// the editor is disposed while the menu is open.
+  final VoidCallback? onDismissed;
 
   final BuildContext context;
   final EditorState editorState;
@@ -51,6 +56,11 @@ class SelectionMenu extends SelectionMenuService {
 
   @override
   void dismiss() {
+    _close();
+    _release();
+  }
+
+  void _close() {
     if (_selectionMenuEntry != null) {
       editorState.service.keyboardService?.enable();
       editorState.service.scrollService?.enable();
@@ -68,6 +78,26 @@ class SelectionMenu extends SelectionMenuService {
       editorState.selection = editorState.selection;
       selectionService.currentSelection.removeListener(_onSelectionChange);
     }
+    if (!editorState.isDisposed) {
+      editorState.onDispose.removeListener(_onEditorDisposed);
+    }
+  }
+
+  // The items are shared (and may be global): clear what points back at this
+  // menu, and so at the editor state, then tell the owner.
+  void _release() {
+    for (final item in selectionMenuItems) {
+      item.onSelected = null;
+    }
+    onDismissed?.call();
+  }
+
+  // The editor went away (a lock) with the menu open: its services are gone,
+  // so only remove the entry and release.
+  void _onEditorDisposed() {
+    _selectionMenuEntry?.remove();
+    _selectionMenuEntry = null;
+    _release();
   }
 
   @override
@@ -82,11 +112,16 @@ class SelectionMenu extends SelectionMenuService {
   }
 
   void _show() {
-    dismiss();
+    if (editorState.isDisposed) {
+      _release();
+      return;
+    }
+    _close();
 
     final selectionService = editorState.service.selectionService;
     final selectionRects = selectionService.selectionRects;
     if (selectionRects.isEmpty) {
+      _release();
       return;
     }
 
@@ -152,6 +187,7 @@ class SelectionMenu extends SelectionMenuService {
     editorState.service.keyboardService?.disable(showCursor: true);
     editorState.service.scrollService?.disable();
     selectionService.currentSelection.addListener(_onSelectionChange);
+    editorState.onDispose.addListener(_onEditorDisposed);
   }
 
   @override

@@ -503,7 +503,7 @@ class _NoteEditorState extends State<_NoteEditor>
     final editor = _editor!;
     _scheme = scheme;
     _builders = _blockBuilders(editor, scheme, _formulas);
-    _shortcuts = _characterShortcuts(scheme, slashMenu: !widget.options.privateInput);
+    _shortcuts = _characterShortcuts(scheme);
     if (renderer) {
       editor.renderer = BlockComponentRenderer(builders: {..._builders});
     }
@@ -1149,11 +1149,11 @@ bool _hasTable(Node root) =>
     root.children.any((n) => n.type == TableBlockKeys.type);
 
 /// appflowy's typing shortcuts, with the math ones first and the slash menu
-/// extended with the equation item. [slashMenu] is off in an encrypted box.
-List<CharacterShortcutEvent> _characterShortcuts(ColorScheme scheme, {required bool slashMenu}) => [
+/// extended with the equation item.
+List<CharacterShortcutEvent> _characterShortcuts(ColorScheme scheme) => [
   inlineMathShortcut,
   blockMathShortcut,
   for (final e in standardCharacterShortcutEvents)
     if (e.key != slashCommand.key) e,
-  if (slashMenu) noteSlashCommandWith(noteSelectionMenuStyle(scheme)),
+  noteSlashCommandWith(noteSelectionMenuStyle(scheme)),
 ];
