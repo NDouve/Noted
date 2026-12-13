@@ -927,7 +927,7 @@ void main() {
       await b.request;
     });
 
-    test('a question on screen at the cutoff is closed: busy, nothing issued, no Deny cooldown for the next request (R-2)', () async {
+    test('a question on screen at the cutoff is closed: timeout, nothing issued, no Deny cooldown for the next request (R-2)', () async {
       await boot(timings: const AiLinkTimings(deadline: kDeadline));
       final code = await connected();
       final box = await makeAi(code);
@@ -935,8 +935,8 @@ void main() {
       final fileBefore = File('$binderPath/$p1.canvas').readAsBytesSync();
       final hold = Completer<bool>();
       decide = (_) => hold.future;
-      final entry = codesOf(await ask(code, one(p1, box))).single;
-      expect(entry['refused'], 'busy', reason: '$entry');
+      final answer = await ask(code, one(p1, box));
+      expect((answer as AiLinkError).code, AiLinkCode.timeout, reason: 'a question on screen when the cutoff passed was not answered');
       expect(asked, hasLength(1));
       await asked.single.expired.timeout(const Duration(seconds: 2)); // the visible question was closed
       hold.complete(true); // a late Allow on the closed question changes nothing
@@ -963,13 +963,13 @@ void main() {
         return (code, id, box);
       }
 
-      test('the confirm on screen at the cutoff: busy, nothing confirmed, no cooldown', () async {
+      test('the confirm on screen at the cutoff: timeout, nothing confirmed, no cooldown', () async {
         await boot(timings: const AiLinkTimings(deadline: kDeadline));
         final (code, id, box) = await loosened();
         final hold = Completer<bool>();
         decide = (_) => hold.future;
         final r = await ask(code, one(p1, box));
-        expect((r as AiLinkError).code, AiLinkCode.busy);
+        expect((r as AiLinkError).code, AiLinkCode.timeout);
         expect(asked.single.autoCommitName, isNotNull);
         await asked.single.expired.timeout(const Duration(seconds: 2));
         hold.complete(true);

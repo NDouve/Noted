@@ -17,8 +17,43 @@ class MainFlutterWindow: NSWindow {
     documentRender = DocumentRender(messenger: flutterViewController.engine.binaryMessenger)
     secureClipboardChannel = MainFlutterWindow.makeSecureClipboardChannel(
       flutterViewController.engine.binaryMessenger)
+    windowChannel = makeWindowChannel(flutterViewController.engine.binaryMessenger)
 
     super.awakeFromNib()
+  }
+
+  private var windowChannel: FlutterMethodChannel?
+  private var attentionRequest: Int?
+
+  /// `noted/window`, `flash` only (task 6): one dock bounce while an AI question
+  /// waits and Noted isn't the active app. Every other method is not
+  /// implemented, so `setCaptureExcluded` keeps its swallowed path in Dart.
+  private func makeWindowChannel(_ messenger: FlutterBinaryMessenger) -> FlutterMethodChannel {
+    let channel = FlutterMethodChannel(name: "noted/window", binaryMessenger: messenger)
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "flash" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      let args = call.arguments as? [String: Any]
+      let on = args?["on"] as? Bool ?? false
+      if on {
+        // AppKit cancels a request when the app becomes active, and the id then
+        // means nothing: cancel whatever we hold and ask again each time.
+        if let id = self?.attentionRequest {
+          NSApp.cancelUserAttentionRequest(id)
+          self?.attentionRequest = nil
+        }
+        if !NSApp.isActive {
+          self?.attentionRequest = NSApp.requestUserAttention(.informationalRequest)
+        }
+      } else if let id = self?.attentionRequest {
+        NSApp.cancelUserAttentionRequest(id)
+        self?.attentionRequest = nil
+      }
+      result(nil)
+    }
+    return channel
   }
 
   /// `noted/secure_clipboard` (0010): a copy from an encrypted box is marked

@@ -1011,6 +1011,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
           key: ValueKey('steward-badge-${b.path}'),
           count: _nb.stewardBadgeOf(b.path).count,
           warn: _nb.stewardBadgeOf(b.path).warn,
+          missed: _nb.missedApprovalsOf(b.path).length,
           onTap: () => binderSettings(b),
         ),
         palette: look.palette,

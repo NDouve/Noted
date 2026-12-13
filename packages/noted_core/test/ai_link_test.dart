@@ -257,6 +257,7 @@ void main() {
       'bad_code',
       'expired',
       'not_approved',
+      'timeout',
       'wrong_role',
       'no_box',
       'conflict',

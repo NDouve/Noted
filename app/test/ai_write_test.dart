@@ -10,7 +10,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/ai/ai_approval_dialog.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
+import 'package:noted/src/ai/approval_attention.dart';
 import 'package:noted/src/home.dart' show Home;
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart' show RecoveryAiOrigin, RecoveryStore;
@@ -175,6 +177,9 @@ void main() {
   // How the user answers a question; null: the question stays open.
   late Future<bool> Function(AiApprovalRequest) answer;
   var timings = const AiLinkTimings(approval: Duration(seconds: 5));
+  // What the taskbar flash was told, in order (task 6).
+  late List<bool> flashes;
+  late ApprovalAttention attention;
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('noted_aiwrite');
@@ -184,6 +189,8 @@ void main() {
     opened = [];
     asked = [];
     answer = (_) async => true;
+    flashes = [];
+    attention = ApprovalAttention(flash: flashes.add);
     timings = const AiLinkTimings(approval: Duration(seconds: 5));
     service = AiAccessService(dataFolder: data);
     modules = _modules();
@@ -211,6 +218,7 @@ void main() {
       aiTimings: timings,
       recoveryDirectory: recovery,
     );
+    nb.aiAttention = attention;
     nb.aiApprover = (r) {
       asked.add(r);
       return answer(r);
@@ -588,7 +596,7 @@ void main() {
       timings = const AiLinkTimings(approval: Duration(milliseconds: 100));
       final t = await withBox();
       answer = (_) => Completer<bool>().future;
-      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.notApproved);
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.timeout);
       answer = (_) async => true;
       expect((await t.nb.handleAiLink(req('ba', t.code))).ok, isTrue);
     });
@@ -707,7 +715,7 @@ void main() {
       final t = await withBox();
       answer = (_) => Completer<bool>().future;
       final watch = Stopwatch()..start();
-      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.notApproved);
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.timeout);
       // Far below the question's own 30 s, with room for a slow CI machine.
       expect(watch.elapsedMilliseconds, lessThan(5000));
       await asked.single.expired;
@@ -738,7 +746,7 @@ void main() {
       timings = const AiLinkTimings(approval: Duration(milliseconds: 200));
       final t = await withBox();
       answer = (_) => Completer<bool>().future;
-      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.notApproved);
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.timeout);
       await asked.single.expired;
       expect(dataOf(t.nb, 'ba')['text'], 'old');
       expect(stored(t.code).sessions, isEmpty);
@@ -844,8 +852,159 @@ void main() {
       final t = await withBox();
       await service.setAskBeforeWrite('ba', true);
       answer = (r) => r.perWrite ? Completer<bool>().future : Future.value(true);
-      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.notApproved);
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.timeout);
       expect(dataOf(t.nb, 'ba')['text'], 'old');
+    });
+  });
+
+  group('missed approvals (task 6)', () {
+    List<AiActivityEntry> missed() => service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
+
+    Map<String, List<int>> pageFiles() => {
+      for (final f in pages.listSync(recursive: true).whereType<File>()) f.path: f.readAsBytesSync(),
+    };
+
+    test('a code approval nobody answers: timeout, one record, the flash is kept, no cooldown, a repeat is merged', () async {
+      timings = const AiLinkTimings(approval: Duration(milliseconds: 150));
+      final t = await withBox();
+      answer = (_) => Completer<bool>().future;
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.timeout);
+      expect(flashes, [true, true], reason: 'on when asked, renewed at the miss; never off');
+      expect(attention.missed, isTrue);
+      final m = missed();
+      expect(m, hasLength(1));
+      expect(m.single.result, 'timeout');
+      expect(m.single.extra['asked'], 'connect');
+      expect(m.single.extra['id'], matches(RegExp(r'^[0-9a-f]{16}$')));
+      expect(m.single.app, 'Claude Code');
+      expect(m.single.label, 'Work chat');
+      expect(m.single.target, const AiCodeTarget.box('ba'));
+      // The request's own log line says timeout too, apart from the record.
+      expect(service.activity('ba').where((e) => e.op == 'write_box').single.result, 'timeout');
+      // No cooldown: asked again at once. The repeat raises the count.
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.timeout);
+      expect(asked, hasLength(2));
+      expect(missed(), hasLength(1));
+      expect(missed().single.extra['count'], 2);
+    });
+
+    testWidgets('with the real dialog as approver a miss is a timeout, the dialog closes itself and there is one record', (t) async {
+      final key = GlobalKey<NavigatorState>();
+      await t.pumpWidget(MaterialApp(navigatorKey: key, home: const SizedBox()));
+      timings = const AiLinkTimings(approval: Duration(milliseconds: 2500));
+      final box = (await t.runAsync(withBox))!;
+      box.nb.aiApprover = (r) => showAiApprovalDialog(key, r);
+      Future<AiLinkCode?>? pending;
+      var done = false;
+      await t.runAsync(() async => pending = codeOf(box.nb, req('ba', box.code)).whenComplete(() => done = true));
+      for (var i = 0; i < 200 && !done; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(await t.runAsync(() => pending!), AiLinkCode.timeout);
+      for (var i = 0; i < 10; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.byType(AiApprovalDialog), findsNothing, reason: 'the dialog closed itself');
+      expect(missed(), hasLength(1));
+      expect(missed().single.extra['asked'], 'connect');
+      expect(attention.missed, isTrue);
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
+    test('a miss after a dismiss starts a new row, not a count on the dismissed one', () async {
+      timings = const AiLinkTimings(approval: Duration(milliseconds: 100));
+      final t = await withBox();
+      answer = (_) => Completer<bool>().future;
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.timeout);
+      final first = service.missedApprovals.single.extra['id']! as String;
+      expect(service.dismissMissed(first), isTrue);
+      expect(service.missedApprovals, isEmpty);
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.timeout);
+      expect(service.missedApprovals, hasLength(1));
+      expect(service.missedApprovals.single.extra['id'], isNot(first));
+      expect(service.missedApprovals.single.extra.containsKey('count'), isFalse);
+    });
+
+    // Regression guard: the not_approved answer was already a Deny's before this
+    // change; the new part is that no record is written and the flash stops.
+    test('a Deny is not a miss: not_approved, no record, the flash stops', () async {
+      final t = await withBox();
+      answer = (_) async => false;
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.notApproved);
+      expect(missed(), isEmpty);
+      expect(flashes, [true, false]);
+      expect(attention.missed, isFalse);
+    });
+
+    test('an Allow stops the flash', () async {
+      final t = await withBox();
+      expect((await t.nb.handleAiLink(req('ba', t.code))).ok, isTrue);
+      expect(flashes, [true, false]);
+    });
+
+    // Regression guard: passes without the change (no approver was never a miss).
+    test('nobody to ask: not_approved, no record, no flash', () async {
+      final t = await withBox();
+      t.nb.aiApprover = null;
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.notApproved);
+      expect(missed(), isEmpty);
+      expect(flashes, isEmpty);
+    });
+
+    test('requests that join one question each answer timeout, and there is one record', () async {
+      timings = const AiLinkTimings(approval: Duration(milliseconds: 300));
+      final t = await withBox();
+      answer = (_) => Completer<bool>().future;
+      final all = await Future.wait([
+        codeOf(t.nb, req('ba', t.code)),
+        codeOf(t.nb, req('ba', t.code, session: 'two')),
+        codeOf(t.nb, req('ba', t.code, session: 'three')),
+      ]);
+      expect(all, everyElement(AiLinkCode.timeout));
+      expect(asked, hasLength(1));
+      expect(missed(), hasLength(1));
+      expect(missed().single.extra.containsKey('count'), isFalse);
+    });
+
+    test('ask before each write nobody answers: timeout, the page file is byte-identical, the record names the box and the length, not the text', () async {
+      timings = const AiLinkTimings(approval: Duration(milliseconds: 200));
+      final t = await withBox();
+      await service.setAskBeforeWrite('ba', true);
+      // Approve the code first so only the per-write question is left.
+      answer = (r) => r.perWrite ? Completer<bool>().future : Future.value(true);
+      await t.nb.flush();
+      final before = pageFiles();
+      expect(await codeOf(t.nb, req('ba', t.code, content: 'a secret sentence')), AiLinkCode.timeout);
+      expect(pageFiles(), before);
+      final m = missed();
+      expect(m, hasLength(1));
+      expect(m.single.extra['asked'], 'write, 17 characters, to old');
+      expect(jsonEncode(m.single.toJson()), isNot(contains('secret')));
+      expect(attention.missed, isTrue);
+    });
+
+    test('too little time left to ask: busy, no record, and no flash is kept', () async {
+      timings = const AiLinkTimings(approval: Duration(seconds: 5), deadline: Duration(seconds: 3));
+      final t = await withBox();
+      await service.setAskBeforeWrite('ba', true);
+      answer = (r) => r.perWrite ? Completer<bool>().future : Future.value(true);
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.busy);
+      expect(asked.where((r) => r.perWrite), isEmpty);
+      expect(missed(), isEmpty);
+      expect(attention.missed, isFalse);
+      expect(flashes.last, isFalse);
+    });
+
+    test('an unreadable activity log loses the record, and the flash still runs', () async {
+      timings = const AiLinkTimings(approval: Duration(milliseconds: 100));
+      final t = await withBox();
+      File('${data.path}/$aiActivityFileName').writeAsStringSync('{"format":2,"entries":[]}');
+      answer = (_) => Completer<bool>().future;
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.timeout);
+      expect(attention.missed, isTrue);
+      expect(flashes, [true, true]);
+      expect(File('${data.path}/$aiActivityFileName').readAsStringSync(), '{"format":2,"entries":[]}');
     });
   });
 
@@ -2437,6 +2596,7 @@ void main() {
       answer = (_) => Completer<bool>().future;
       await run(t.nb);
       expect(AiAccessService.pendingAnswered(stored(t.code)), isNull);
+      expect(service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).map((e) => e.extra['asked']), ['connect'], reason: 'a start-up question nobody answered is a miss too');
       await asked.single.expired;
       final next = make();
       await next.load();
@@ -2452,7 +2612,7 @@ void main() {
       final startup = run(t.nb);
       await Future<void>.delayed(const Duration(milliseconds: 50));
       final watch = Stopwatch()..start();
-      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.notApproved);
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.timeout);
       // Deadline 500 ms against an approval of 5 s; slack for a loaded runner.
       expect(watch.elapsedMilliseconds, lessThan(4000));
       await startup;

@@ -2,12 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
+import 'package:noted/src/ai/approval_attention.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/steward_actions.dart';
 import 'package:noted_box_steward/noted_box_steward.dart';
@@ -29,9 +31,10 @@ void main() {
   late String p1;
   var booted = false;
   final asked = <AiApprovalRequest>[];
+  final flashes = <bool>[];
   Future<bool> Function(AiApprovalRequest r) decide = (_) async => true;
 
-  Future<void> boot() async {
+  Future<void> boot({AiLinkTimings timings = const AiLinkTimings()}) async {
     root = await Directory.systemTemp.createTemp('noted_steward_ai_level');
     data = await Directory('${root.path}/data').create();
     service = AiAccessService(dataFolder: data);
@@ -42,8 +45,11 @@ void main() {
       storeFactory: GateStore.new,
       bindersFile: File('${data.path}/binders.json'),
       aiAccess: service,
+      aiTimings: timings,
       recoveryDirectory: Directory('${root.path}/recovery'),
     );
+    flashes.clear();
+    nb.aiAttention = ApprovalAttention(flash: flashes.add);
     asked.clear();
     decide = (_) async => true;
     nb.aiApprover = (r) {
@@ -265,6 +271,34 @@ void main() {
       asked.clear();
       expect((await move(code, box)).ok, isTrue);
       expect(asked, isEmpty, reason: 'confirmed now');
+    });
+
+    test('an unanswered level confirm is timeout, changes no page file and leaves one missed record', () async {
+      await boot(timings: const AiLinkTimings(approval: Duration(milliseconds: 300)));
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final box = await makeAi(code);
+      await nb.setStewardLevel(box, id, StewardLevel.read);
+      await nb.setStewardLevel(box, id, StewardLevel.organize);
+      await confirmHere(id, box, StewardLevel.read);
+      await nb.flush();
+      Map<String, List<int>> files() => {
+        for (final f in Directory(binderPath).listSync(recursive: true).whereType<File>()) f.path: f.readAsBytesSync(),
+      };
+      final before = files();
+      asked.clear();
+      flashes.clear();
+      decide = (_) => Completer<bool>().future;
+      expectCode(await move(code, box), AiLinkCode.timeout);
+      expect(asked.single.autoCommitName, isNotNull);
+      expect(files(), before, reason: 'a missed question changes no page or binder file');
+      final missed = service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
+      expect(missed, hasLength(1));
+      expect(missed.single.result, 'timeout');
+      expect(missed.single.extra['asked'], startsWith('confirm settings for'));
+      expect(missed.single.extra['id'], matches(RegExp(r'^[0-9a-f]{16}$')));
+      expect(flashes.first, isTrue);
+      expect(flashes.last, isTrue, reason: 'the flash is kept after a miss');
     });
   });
 

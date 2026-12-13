@@ -167,9 +167,10 @@ class AiActivityRow extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final style = Theme.of(context).textTheme.bodySmall;
     final what = [
-      _sentence(e.op),
+      e.op == AiActivityOp.approvalMissed ? 'Missed: no answer in time' : _sentence(e.op),
       if (e.app.isNotEmpty) e.app,
       if (e.label.isNotEmpty) e.label,
+      if (e.op == AiActivityOp.approvalMissed && e.extra['asked'] is String) e.extra['asked']! as String,
       if (e.extra['closed'] == true) 'while Noted was closed',
       if (e.extra['revoked'] == true) 'code revoked',
     ].join(' · ');
