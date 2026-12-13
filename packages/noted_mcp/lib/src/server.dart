@@ -37,7 +37,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
          responseTimeout: responseTimeout,
        ),
        super.fromStreamChannel(
-         implementation: Implementation(name: 'noted', version: '0.9.0'),
+         implementation: Implementation(name: 'noted', version: '0.10.0'),
          instructions:
              'Access to the user\'s Noted pages. Without a code you see only '
              'pages the user set to Open, and boxes only by their id. If the '
@@ -196,7 +196,9 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'it) and needs Full permission. A mode the box does not allow fails '
         'with not_permitted; do not retry it, ask the user to change the '
         'permission. Text the user wrote in the box is kept except with '
-        '"replace". Fenced code blocks and raw HTML become plain paragraphs.',
+        '"replace". Fenced code blocks and raw HTML become plain paragraphs. '
+        'timeout: a question was shown in Noted and nobody answered in time; '
+        'nothing was changed. Ask again; the user may be away.',
     inputSchema: Schema.object(
       properties: {
         'box_id': Schema.string(description: 'The id of the AI box.'),
@@ -412,7 +414,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
           'sees one question for all of them. Needs Noted running. If the user allows it, the answer holds one entry '
           'per box: its new code, or why that box was refused. A code is shown only in this answer: hand it to the '
           'AI that should write the box, and never log or store it. A new code retires the box\'s earlier Writer '
-          'code. The user can revoke a code in Noted at any time.',
+          'code. The user can revoke a code in Noted at any time. timeout: the question was shown and nobody answered '
+          'in time; nothing was changed. Ask again; the user may be away.',
       {
         'page_id': _s('The page of the box (one box).'),
         'box_id': _s('The AI box (one box).'),
