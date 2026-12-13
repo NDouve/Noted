@@ -55,7 +55,19 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
   String? _applied;
 
   @override
+  void initState() {
+    super.initState();
+    nb.aiAccess?.addListener(_missedChanged);
+  }
+
+  // A question was missed or dismissed (task 6).
+  void _missedChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
   void dispose() {
+    nb.aiAccess?.removeListener(_missedChanged);
     _rules.dispose();
     super.dispose();
   }
@@ -137,6 +149,43 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
     } else if (choice == 'revoke') {
       await widget.run(() => nb.revokeBinderSteward(path, c.id));
     }
+  }
+
+  // One missed approval: who asked, what, when, and Dismiss.
+  Widget _missedRow(AiActivityEntry e, TextStyle? muted, TextTheme text) {
+    final id = e.extra['id'] as String? ?? '';
+    final d = e.time.toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final when = '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}';
+    final count = e.extra['count'];
+    final who = [if (e.app.isNotEmpty) e.app, if (e.label.isNotEmpty) e.label].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        key: ValueKey('steward-missed-$id'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(who.isEmpty ? 'An app' : who, style: text.bodyMedium),
+                Text(
+                  '${e.extra['asked'] ?? ''}${count is int && count > 1 ? ' ($count times)' : ''} · $when',
+                  key: ValueKey('steward-missed-$id-text'),
+                  style: muted,
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            key: ValueKey('steward-missed-dismiss-$id'),
+            onPressed: () => nb.aiAccess?.dismissMissed(id),
+            child: const Text('Dismiss'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -475,6 +524,17 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
           stamp: '${st.data.codes.map((c) => c.id).join(',')}|${st.data.revoked.join(',')}|${view.inBinder?.id}|${nb.stewardPagesStamp(path)}',
         ),
       );
+    }
+
+    // Missed approvals: device-local, apart from the inbox (task 6).
+    final missed = nb.missedApprovalsOf(path);
+    if (missed.isNotEmpty) {
+      children.addAll([
+        SizedBox(height: m.space3),
+        Text('Missed approvals', key: const ValueKey('steward-missed'), style: sub),
+        SizedBox(height: m.space1),
+        for (final e in missed.reversed) _missedRow(e, muted, text),
+      ]);
     }
 
     // The inbox.

@@ -2309,8 +2309,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The codes file changed (a revoke, a new expiry, a permission): held entries
   // are checked again, and what is shown follows.
+  int _missedShown = 0;
+
   void _aiCodesChanged() {
     if (_disposed) return;
+    // The badge and Binder settings show the missed approvals (task 6).
+    final missed = aiAccess?.missedApprovals.length ?? 0;
+    if (missed != _missedShown) {
+      _missedShown = missed;
+      notifyListeners();
+    }
     final rec = _recovery;
     if (rec != null && rec.indexEntries.any((e) => e.ai != null)) {
       // Only a change in what the entries' answers depend on starts a pass, not

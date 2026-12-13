@@ -458,6 +458,35 @@ void main() {
       expect(asked, hasLength(1), reason: 'asked, not refused by a cooldown');
     });
 
+    test('the cutoff passing while the question is on screen is a timeout with one record; passed before it was shown, busy and no record', () async {
+      await boot(timings: const AiLinkTimings(approval: Duration(seconds: 30), deadline: Duration(seconds: 7)));
+      final code = await connected();
+      final box = await makeAi(code);
+      decide = (r) => Completer<bool>().future;
+      final r = await ask(code, one(p1, box));
+      expect((r as AiLinkError).code, AiLinkCode.timeout);
+      // The record is written when the question itself ends, just after the answer.
+      for (var i = 0; i < 100 && !service.log.entries().any((e) => e.op == AiActivityOp.approvalMissed); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final missed = service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
+      expect(missed, hasLength(1));
+      expect(missed.single.extra['asked'], 'Writer codes for one box');
+      expect(missed.single.target.kind, AiCodeTargetKind.binder);
+      expect((await settingsOf(p1, box)).access, isNull);
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
+    test('a cutoff already passed is busy: no question, no record', () async {
+      await boot(timings: const AiLinkTimings(approval: Duration(seconds: 30), deadline: Duration(seconds: 3)));
+      final code = await connected();
+      final box = await makeAi(code);
+      decide = (r) => Completer<bool>().future;
+      final r = await ask(code, one(p1, box));
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+      expect(asked, isEmpty);
+      expect(service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed), isEmpty);
+    });
+
     test('a second request from the same code while one waits is busy at once', () async {
       await boot();
       final code = await connected();

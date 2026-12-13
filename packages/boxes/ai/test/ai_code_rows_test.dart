@@ -61,6 +61,34 @@ void main() {
     expect(find.text('Revoked 2026-11-20'), findsOneWidget);
   });
 
+  testWidgets('an approval_missed entry reads "Missed: no answer in time" with what was asked; an entry without extra still reads', (t) async {
+    AiActivityEntry entry({Map<String, Object?> extra = const {}}) => AiActivityEntry(
+      time: DateTime.utc(2026, 12, 1, 9, 30),
+      code: 'c1',
+      target: const AiCodeTarget.box('b1'),
+      op: AiActivityOp.approvalMissed,
+      app: 'Claude Code',
+      label: 'Chat',
+      result: 'timeout',
+      extra: extra,
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              AiActivityRow(index: 0, entry: entry(extra: {'id': 'aaaaaaaaaaaaaaaa', 'asked': 'connect'}), keyPrefix: 'p'),
+              AiActivityRow(index: 1, entry: entry(), keyPrefix: 'p'),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('Missed: no answer in time · Claude Code · Chat · connect'), findsOneWidget);
+    expect(find.textContaining('Missed: no answer in time · Claude Code · Chat'), findsNWidgets(2));
+    expect(find.text('Timeout'), findsNWidgets(2));
+  });
+
   test('the organize role reads Steward', () {
     expect(aiRoleLabel(_code(role: 'organize')), 'Steward');
   });

@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/ai/ai_approval_dialog.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
 import 'package:noted/src/ai/approval_attention.dart';
 import 'package:noted/src/home.dart' show Home;
@@ -886,6 +887,30 @@ void main() {
       expect(missed(), hasLength(1));
       expect(missed().single.extra['count'], 2);
     });
+
+    testWidgets('with the real dialog as approver a miss is a timeout, the dialog closes itself and there is one record', (t) async {
+      final key = GlobalKey<NavigatorState>();
+      await t.pumpWidget(MaterialApp(navigatorKey: key, home: const SizedBox()));
+      timings = const AiLinkTimings(approval: Duration(milliseconds: 2500));
+      final box = (await t.runAsync(withBox))!;
+      box.nb.aiApprover = (r) => showAiApprovalDialog(key, r);
+      Future<AiLinkCode?>? pending;
+      var done = false;
+      await t.runAsync(() async => pending = codeOf(box.nb, req('ba', box.code)).whenComplete(() => done = true));
+      for (var i = 0; i < 200 && !done; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      expect(await t.runAsync(() => pending!), AiLinkCode.timeout);
+      for (var i = 0; i < 10; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.byType(AiApprovalDialog), findsNothing, reason: 'the dialog closed itself');
+      expect(missed(), hasLength(1));
+      expect(missed().single.extra['asked'], 'connect');
+      expect(attention.missed, isTrue);
+    }, timeout: const Timeout(Duration(seconds: 60)));
 
     test('a Deny is not a miss: not_approved, no record, the flash stops', () async {
       final t = await withBox();

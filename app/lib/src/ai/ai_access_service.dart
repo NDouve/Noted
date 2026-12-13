@@ -136,6 +136,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   /// Tells the listeners that codes, sessions or the log changed.
   void changed() {
     if (_disposed) return;
+    _missedCache = null;
     if (_poll != null) {
       // An app-side change (a revoke, a log trim) can leave a revoked code
       // with no activity; prune before the stamp is taken, or the next poll
@@ -154,6 +155,36 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     _poll?.cancel();
     _poll = null;
     super.dispose();
+  }
+
+  List<AiActivityEntry>? _missedCache;
+
+  /// The undismissed `approval_missed` entries of this device's activity log,
+  /// oldest first (task 6). Read again after each [changed]; never sent to the
+  /// MCP server or shown to an AI.
+  List<AiActivityEntry> get missedApprovals => _missedCache ??= [
+    for (final e in log.entries())
+      if (e.op == AiActivityOp.approvalMissed && e.extra['dismissed'] != true) e,
+  ];
+
+  /// Marks the missed-approval entry [id] dismissed (`extra.dismissed`) through
+  /// the log's own write path. Nothing else changes. False when it can't be.
+  bool dismissMissed(String id) {
+    final done = log.update(
+      id,
+      (e) => AiActivityEntry(
+        time: e.time,
+        code: e.code,
+        target: e.target,
+        op: e.op,
+        app: e.app,
+        label: e.label,
+        result: e.result,
+        extra: {...e.extra, 'dismissed': true},
+      ),
+    );
+    changed();
+    return done;
   }
 
   // Codes by target ----------------------------------------------------------

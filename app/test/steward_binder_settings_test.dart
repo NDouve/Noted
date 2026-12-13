@@ -953,6 +953,77 @@ void main() {
       expect(find.byKey(const ValueKey('steward-badge')), findsNothing);
     });
 
+    testWidgets('Missed approvals: the binder, a box inside it and not another binder\'s box; Dismiss removes only that row; the badge counts them', (t) async {
+      final code = await io(t, () => nb.connectBinderSteward(binderPath, 'Mine'));
+      final codeId = parseAiToken(code)!.id;
+      final inside = nb.currentId!;
+      final other = await io(t, () async {
+        final folder = await Directory('${root.path}/Other').create();
+        final b = await nb.addBinder(folder.path);
+        return (path: b.path, page: await nb.createPage(binderPath: b.path));
+      });
+      AiActivityEntry missed(String id, AiCodeTarget target, String asked, {int minutes = 0}) => AiActivityEntry(
+        time: DateTime.now().toUtc().subtract(Duration(minutes: minutes)),
+        code: codeId,
+        target: target,
+        op: AiActivityOp.approvalMissed,
+        app: 'Claude Code',
+        label: 'Mine',
+        result: 'timeout',
+        extra: {'id': id, 'asked': asked},
+      );
+      service.log.append(missed('aaaaaaaaaaaaaaaa', AiCodeTarget.binder(binderId()), 'Organize in Work', minutes: 3));
+      service.log.append(missed('bbbbbbbbbbbbbbbb', AiCodeTarget.box('bx', page: inside), 'write, 12 characters, to Notes', minutes: 2));
+      service.log.append(missed('cccccccccccccccc', AiCodeTarget.box('by', page: other.page), 'connect', minutes: 1));
+      service.changed();
+      expect(nb.missedApprovalsOf(binderPath).map((e) => e.extra['id']), ['aaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbb']);
+      expect(nb.missedApprovalsOf(other.path).map((e) => e.extra['id']), ['cccccccccccccccc']);
+
+      await io(t, () => nb.prepareStewardSettings(binderPath));
+      await pump(t, SettingsPanel.binder(notebook: nb, binderPath: binderPath));
+      await t.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const ValueKey('steward-missed')), findsOneWidget);
+      expect(find.byKey(const ValueKey('steward-missed-aaaaaaaaaaaaaaaa')), findsOneWidget);
+      expect(find.byKey(const ValueKey('steward-missed-bbbbbbbbbbbbbbbb')), findsOneWidget);
+      expect(find.byKey(const ValueKey('steward-missed-cccccccccccccccc')), findsNothing);
+      expect(find.textContaining('write, 12 characters, to Notes'), findsOneWidget);
+      expect(find.textContaining('Claude Code'), findsWidgets);
+      // Above the inbox.
+      expect(
+        t.getTopLeft(find.byKey(const ValueKey('steward-missed'))).dy,
+        lessThan(t.getTopLeft(find.byKey(const ValueKey('steward-inbox'))).dy),
+      );
+
+      await t.runAsync(() async {
+        await t.tap(find.byKey(const ValueKey('steward-missed-dismiss-aaaaaaaaaaaaaaaa')));
+        await realIoPause(50);
+      });
+      await t.pump();
+      expect(find.byKey(const ValueKey('steward-missed-aaaaaaaaaaaaaaaa')), findsNothing);
+      expect(find.byKey(const ValueKey('steward-missed-bbbbbbbbbbbbbbbb')), findsOneWidget);
+      final e = service.log.entries().where((x) => x.extra['id'] == 'aaaaaaaaaaaaaaaa').single;
+      expect(e.extra['dismissed'], isTrue);
+      expect(e.extra['asked'], 'Organize in Work');
+      expect(service.log.entries(), hasLength(3), reason: 'nothing else changed');
+      await t.pumpWidget(const SizedBox());
+      for (var i = 0; i < 8; i++) {
+        await t.runAsync(() => realIoPause(50));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+    });
+
+    testWidgets('the badge counts missed approvals with the entries, and its tooltip says so', (t) async {
+      String tip() => t.widget<Tooltip>(find.byType(Tooltip)).message!;
+      await pump(t, const StewardInboxBadge(count: 0, warn: false, missed: 2));
+      expect(find.text('2'), findsOneWidget);
+      expect(tip(), '2 missed approvals');
+      await pump(t, const StewardInboxBadge(count: 3, warn: false, missed: 1));
+      expect(find.text('4'), findsOneWidget);
+      expect(tip(), '3 inbox entries and 1 missed approval');
+      await pump(t, const StewardInboxBadge(count: 3, warn: false));
+      expect(tip(), '3 inbox entries');
+    });
+
     testWidgets('a tap on the badge in the binder header opens Binder settings, not the cover', (t) async {
       var badgeTaps = 0;
       var headerTaps = 0;

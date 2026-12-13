@@ -601,6 +601,25 @@ extension NotebookSteward on Notebook {
   ({int count, bool warn}) stewardBadgeOf(String binderPath) =>
       _stewardBadges[binderPath] ?? (count: 0, warn: false);
 
+  /// The undismissed missed approvals that belong to binder [binderPath]: those
+  /// about the binder itself (its Organize codes included), a page of it or a box
+  /// on one (the entry's page hint). Device-local: not inbox entries (task 6).
+  List<AiActivityEntry> missedApprovalsOf(String binderPath) {
+    final service = aiAccess;
+    if (service == null) return const [];
+    final id = _binders[binderPath]?.saved?.id;
+    return [
+      for (final e in service.missedApprovals)
+        if (switch (e.target.kind) {
+          AiCodeTargetKind.binder => id != null && e.target.id == id,
+          AiCodeTargetKind.page => _loc[e.target.id] == binderPath,
+          AiCodeTargetKind.box => e.target.page != null && _loc[e.target.page] == binderPath,
+          null => false,
+        })
+          e,
+    ];
+  }
+
   /// What the steward box [boxId] on the open page shows instead of its
   /// settings, or null (see [StewardActions.movedToBinderSettings]).
   String? stewardBoxMovedText(String boxId) {

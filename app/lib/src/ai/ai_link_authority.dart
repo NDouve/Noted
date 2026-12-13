@@ -1129,9 +1129,9 @@ class AiLinkAuthority {
       final early = decided;
       if (finished && early != null) return early;
       // The answer: what the plans hold now.
-      if (plans.isEmpty) {
-        return shownAtCutoff ? AiLinkResponse.error(AiLinkCode.timeout) : AiLinkResponse.error(AiLinkCode.busy, 'The request ran out of time. Ask again.');
-      }
+      // The question was on screen at the cutoff: nobody answered, nothing was issued.
+      if (shownAtCutoff) return AiLinkResponse.error(AiLinkCode.timeout);
+      if (plans.isEmpty) return AiLinkResponse.error(AiLinkCode.busy, 'The request ran out of time. Ask again.');
       return AiLinkStewardDone({
         'codes': [for (final p in plans) _writerCodeEntry(p)],
       });
