@@ -264,8 +264,15 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     final gate = widget.unlockToKeep;
     if (gate == null) return 'Keeping a version of an encrypted box needs the encrypted box module.';
     final kept = keepTheirs ? (other is BoxRecord ? other : null) : box;
+    // A type this page doesn't allow behaves like a switched-off module: its
+    // record is never read (invariant 2, 0111, 0166).
+    if (kept != null && _disallows(kept)) return _typeOffReason;
     return gate.blocker(kept);
   }
+
+  static const _typeOffReason = 'This box type is switched off on this page.';
+
+  bool _disallows(BoxRecord b) => widget.disallowedTypes.contains(b.typeId) || _c.disallowedTypes.contains(b.typeId);
 
   /// Settles an encrypted box by keeping one version, only after the kept
   /// side unlocks. A cancelled or failed unlock, or a box that changed
@@ -273,6 +280,8 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
   Future<void> _keepEncrypted(BoxRecord box, CanvasNode? other, bool keepTheirs, void Function() action) async {
     final gate = widget.unlockToKeep;
     if (gate == null || _unlocking) return;
+    final kept = keepTheirs ? (other is BoxRecord ? other : null) : box;
+    if (kept != null && _disallows(kept)) return;
     setState(() {
       _unlocking = true;
       _note = null;

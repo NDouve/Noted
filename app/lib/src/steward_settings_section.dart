@@ -1356,7 +1356,7 @@ class _StewardOrphansState extends State<_StewardOrphans> {
               Text(
                 o.refusal ??
                     (o.unchecked > 0
-                        ? "No boxes without a steward found; ${o.unchecked} page(s) couldn't be checked."
+                        ? "No boxes without a steward found; ${o.unchecked} page(s) couldn't be fully checked."
                         : 'No boxes without a steward'),
                 key: const ValueKey('steward-orphans-state'),
                 style: muted,

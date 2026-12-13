@@ -33,7 +33,8 @@ BoxRecord _encrypted(String text) => BoxRecord.create(
 );
 
 void main() {
-  testWidgets('the canvas gets the encrypted module unlock; Keep needs it (no module reason shown)', (t) async {
+  for (final off in [false, true]) {
+  testWidgets(off ? 'a page that disallows encrypted boxes: Keep is off with that reason, the module is not asked' : 'the canvas gets the encrypted module unlock; Keep needs it (no module reason shown)', (t) async {
     t.view.physicalSize = const Size(1400, 900);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -55,6 +56,10 @@ void main() {
       );
       await nb.load();
       await nb.open('alpha');
+      if (off) {
+        await nb.setBoxType('alpha', 'noted.encrypted', false);
+        await nb.flush();
+      }
     });
     await t.pumpWidget(
       MaterialApp(
@@ -71,6 +76,7 @@ void main() {
     // Wired to the module: the reason comes from it, not "needs the module".
     final reason = t.widget<Text>(find.byKey(const ValueKey('conflict-keep-blocked'))).data!;
     expect(reason, isNot(contains('needs the encrypted box module')));
+    if (off) expect(reason, contains('switched off'));
     expect(t.widget<ButtonStyleButton>(find.byKey(const ValueKey('conflict-keep-mine'))).onPressed, isNull);
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(milliseconds: 300));
@@ -80,4 +86,5 @@ void main() {
       await deleteTestFolder(root);
     });
   });
+  }
 }

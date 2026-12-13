@@ -28,6 +28,11 @@ enum StewardOwnership {
   /// A steward owner in settings of a version this build doesn't read: it
   /// can't be resolved or reassigned.
   orphanUnreadable,
+
+  /// A note, flow or AI box whose type isn't available here (its module is off
+  /// or the page or binder disallows it): left unread, so it counts as neither
+  /// owned nor orphaned (invariant 2, 0111, 0166).
+  unchecked,
 }
 
 /// Whether [typeId] at [dataVersion] is a box a steward owns: a note, flow or AI
@@ -39,10 +44,19 @@ bool isStewardOwnableType(String typeId, int dataVersion) => switch (typeId) {
   _ => false,
 };
 
+bool _isStewardOwnableTypeId(String typeId) => typeId == 'noted.note' || typeId == flowTypeId || typeId == aiBoxTypeId;
+
 /// What the owner of [box] says about the steward [ref], from the box's saved
 /// data (read time only, nothing is written). An encrypted box takes no owner.
-StewardOwnership stewardOwnershipOf(BoxRecord box, StewardRef ref) {
-  if (!isStewardOwnableType(box.typeId, box.dataVersion) || isEncryptedBox(box)) return StewardOwnership.none;
+/// [available] says whether the box's type is available where the box is (its
+/// module on, the page and binder allowing it); when it says no, the payload
+/// isn't decoded and the answer is [StewardOwnership.unchecked]. Null: every
+/// type is available. A data version this build doesn't read is never decoded.
+StewardOwnership stewardOwnershipOf(BoxRecord box, StewardRef ref, {bool Function(BoxRecord box)? available}) {
+  if (isEncryptedBox(box)) return StewardOwnership.none;
+  if (!_isStewardOwnableTypeId(box.typeId)) return StewardOwnership.none;
+  if (available != null && !available(box)) return StewardOwnership.unchecked;
+  if (!isStewardOwnableType(box.typeId, box.dataVersion)) return StewardOwnership.none;
   final raw = box.data;
   if (raw == null) return StewardOwnership.none;
   final Object? json;

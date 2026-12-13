@@ -145,8 +145,11 @@ final class EncryptedModule extends BoxModule<EncryptedBoxData> {
   /// The data of the version a conflict would keep, or null when it isn't
   /// encrypted box data.
   static EncryptedBoxData? _keptData(BoxRecord? kept) {
+    // Another type, or a data version this build doesn't read, is never decoded
+    // (invariant 2).
+    if (kept == null || kept.typeId != encryptedBoxTypeId || kept.dataVersion > const EncryptedCodec().dataVersion) return null;
     try {
-      return EncryptedBoxData.read(jsonDecode(kept!.data!.text));
+      return EncryptedBoxData.read(jsonDecode(kept.data!.text));
     } catch (_) {
       return null;
     }
