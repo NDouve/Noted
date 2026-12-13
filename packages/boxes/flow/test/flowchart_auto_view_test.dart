@@ -249,6 +249,23 @@ void main() {
       expect(after['q']!.top, before['q']!.top + 120);
       expect(after['q']!.left, before['q']!.left);
     });
+
+    testWidgets('after the drill-down ends the hidden items sit clear of the shown ones, which have not moved (review: hidden block)', (t) async {
+      // The hidden items come first in the whole layout, so they are placed where the shown block is.
+      await pump(t, fflow([for (final id in ['a1', 'a2', 'a3', 'a4']) fitem(id), fitem('p'), fitem('q', more: {'parent': 'p'})], [flink('l1', 'p', 'q')], top: {'view': 'flow', 'layout': 'auto'}));
+      final s = state(t);
+      s.drill('p', FlowView.flowchart);
+      await t.pump();
+      final before = s.flowchart.nodes;
+      await drag(t, onChart(t, before['q']!.center), const Offset(0, 120));
+      final shownNow = Map.of(s.flowchart.nodes);
+      s.clearScope();
+      await t.pump();
+      expect(s.flowchart.nodes.keys.toSet(), {'p', 'q', 'a1', 'a2', 'a3', 'a4'});
+      expect(s.flowchart.nodes['p'], shownNow['p']);
+      expect(s.flowchart.nodes['q'], shownNow['q']);
+      expect(nodesOverlap(s.flowchart), isFalse, reason: 'no two boxes overlap');
+    });
   });
   group('pin', () {
     Future<void> rightClick(WidgetTester t, Offset at) async {
@@ -285,11 +302,26 @@ void main() {
       final b = box.data.itemsById['b']!;
       expect(b.pinned, isTrue);
       expect(b.pos, (drawn['b']!.left.round(), drawn['b']!.top.round()));
-      expect(box.data.itemsById['a']!.pos, isNull);
+      expect(box.data.itemsById['a']!.pos, (drawn['a']!.left.round(), drawn['a']!.top.round()), reason: 'the others save their drawn place too');
       s.autoArrange();
       await t.pump();
       expect(box.data.itemsById['b']!.pos, b.pos, reason: 'the pinned item did not move');
       expect(nodesOverlap(s.flowchart), isFalse, reason: 'nothing sits on the pinned item');
+    });
+
+    testWidgets('pinning the first of two unpositioned items keeps the other where it is drawn (review round 2: R-1)', (t) async {
+      final data = fflow([fitem('a'), fitem('b')], const [], top: {'view': 'flow', 'layout': 'manual'});
+      await pump(t, data);
+      final s = state(t);
+      final drawn = Map.of(s.flowchart.nodes);
+      await rightClick(t, onChart(t, drawn['a']!.center));
+      await t.tap(find.byKey(const ValueKey('flow-pin')));
+      await t.pumpAndSettle();
+      expect(box.data.itemsById['a']!.pinned, isTrue);
+      expect(s.flowchart.nodes['b'], drawn['b'], reason: 'b did not move onto a');
+      expect(s.flowchart.nodes['a'], drawn['a']);
+      expect(nodesOverlap(s.flowchart), isFalse);
+      expect(box.commits, hasLength(1), reason: 'one commit');
     });
 
     testWidgets('an Auto box offers neither (regression guard)', (t) async {

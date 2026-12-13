@@ -446,24 +446,54 @@ List<FlowOp> flowArrangeOps(FlowData data) {
 /// The ops that turn an Auto box Manual with nothing jumping: `layout:
 /// manual` and every item's drawn position from [drawn], the items [moving]
 /// moved by [shift]. In a drill-down, [shown] is the layout drawn (of the
-/// shown items only): they take their positions from it, the rest from
-/// [drawn] (the whole box), so nothing visible moves. One undo step restores
-/// the layout key and the positions
-/// (and nothing else).
+/// shown items only): they take their positions from it, and the hidden items
+/// take theirs from [drawn] (the whole box) moved as one block clear of the
+/// shown block: right of it by two item gaps in a top-down chart, below it by
+/// two layer gaps in a left-to-right one. So nothing visible moves and the
+/// hidden items do not sit on the shown ones when the drill-down ends. One
+/// undo step restores the layout key and the positions (and nothing else).
 List<FlowOp> flowManualOps(
   FlowData data,
   FlowchartLayout drawn, {
   FlowchartLayout? shown,
   Set<String> moving = const {},
   Offset shift = Offset.zero,
-}) => [
-  FlowWireOp.setLayout(FlowLayoutMode.manual),
-  for (final i in data.items)
-    if ((shown?.nodes[i.id] ?? drawn.nodes[i.id]) case final Rect r)
-      FlowWireOp.updateItem(i.id, {
-        'pos': [
-          r.left.round() + (moving.contains(i.id) ? shift.dx.round() : 0),
-          r.top.round() + (moving.contains(i.id) ? shift.dy.round() : 0),
-        ],
-      }),
-];
+}) {
+  final move = Offset(shift.dx.roundToDouble(), shift.dy.roundToDouble());
+  Rect? shownBlock, hiddenBlock;
+  var apart = Offset.zero;
+  if (shown != null) {
+    for (final i in data.items) {
+      final s = shown.nodes[i.id];
+      if (s != null) {
+        final r = moving.contains(i.id) ? s.shift(move) : s;
+        shownBlock = shownBlock?.expandToInclude(r) ?? r;
+      } else if (drawn.nodes[i.id] case final Rect r) {
+        hiddenBlock = hiddenBlock?.expandToInclude(r) ?? r;
+      }
+    }
+    if (shownBlock != null && hiddenBlock != null) {
+      apart = drawn.direction == FlowDirection.lr
+          ? Offset(0, (shownBlock.bottom + 2 * flowLayerGap - hiddenBlock.top).roundToDouble())
+          : Offset((shownBlock.right + 2 * flowNodeGap - hiddenBlock.left).roundToDouble(), 0);
+    }
+  }
+  return [
+    FlowWireOp.setLayout(FlowLayoutMode.manual),
+    for (final i in data.items)
+      if (shown?.nodes[i.id] case final Rect r)
+        FlowWireOp.updateItem(i.id, {
+          'pos': [
+            r.left.round() + (moving.contains(i.id) ? move.dx.round() : 0),
+            r.top.round() + (moving.contains(i.id) ? move.dy.round() : 0),
+          ],
+        })
+      else if (drawn.nodes[i.id] case final Rect r)
+        FlowWireOp.updateItem(i.id, {
+          'pos': [
+            r.left.round() + (shown == null && moving.contains(i.id) ? move.dx.round() : 0) + apart.dx.round(),
+            r.top.round() + (shown == null && moving.contains(i.id) ? move.dy.round() : 0) + apart.dy.round(),
+          ],
+        }),
+  ];
+}

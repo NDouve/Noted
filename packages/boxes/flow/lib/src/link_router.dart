@@ -18,12 +18,14 @@ import 'package:noted_core/noted_core.dart' show FlowDirection;
 // violation state) share one route. Labels take the first free place along
 // their route.
 //
-// Guarantee: when neither end box overlaps or touches another inflated box,
-// no route passes behind a box that isn't one of its ends. Otherwise
-// (overlapping boxes or pins in Manual) the route with the fewest grid steps
-// through other boxes is taken, or [flowConnector] when the search finds
-// none. A link is always drawn. Each search (the hard one and the soft one) has its own
-// budget of [routeMaxExpansions].
+// Guarantee, up to the grid cap ([routeMaxCells], about 250 scattered items):
+// when neither end box overlaps or touches another inflated box, no route
+// passes behind a box that isn't one of its ends. Otherwise (overlapping
+// boxes or pins in Manual) the route with the fewest grid steps through
+// other boxes is taken, or [flowConnector] when the search finds none. A flow
+// whose grid would pass the cap draws every link with [flowConnector], which
+// may pass behind boxes. A link is always drawn. Each search (the hard one
+// and the soft one) has its own budget of [routeMaxExpansions].
 
 /// How far a route keeps from a box that isn't one of its ends: under half of
 /// the gap between items.
@@ -293,7 +295,7 @@ List<RoutedEdge> routeLinks(
     final ra = nodes[b.lead.from]!, rb = nodes[b.lead.to]!;
     final ia = grid.indexOf[b.lead.from]!, ib = grid.indexOf[b.lead.to]!;
     if (grid.tooBig) {
-      routes.add(_routeWindowed(nodes, b, maxExpansions) ?? flowConnector(ra, rb));
+      routes.add(flowConnector(ra, rb));
       continue;
     }
     List<Offset>? route;
@@ -400,54 +402,6 @@ List<Offset> _tidy(List<Offset> pts) {
     out.add(p);
   }
   return out;
-}
-
-// A flow too big for one grid: each bundle gets a grid of its own over the
-// boxes near its two ends (the bounding rectangle of the ends, grown by 240
-// px, then by three times that, and so on until it holds every box). Every
-// box the grid's extent touches is in it, so a route never passes behind a
-// box left out. The hard search runs in each window in turn; the soft one
-// only in the last window that fits [routeMaxCells]. Null when no window fits
-// or nothing is found.
-List<Offset>? _routeWindowed(Map<String, Rect> nodes, _Bundle b, int maxExpansions) {
-  final ra = nodes[b.lead.from]!, rb = nodes[b.lead.to]!;
-  var all = ra;
-  for (final r in nodes.values) {
-    all = all.expandToInclude(r);
-  }
-  var pad = 240.0;
-  _Grid? last;
-  while (true) {
-    final window = ra.expandToInclude(rb).inflate(pad);
-    final ids = <String>{
-      for (final e in nodes.entries)
-        if (e.key == b.lead.from || e.key == b.lead.to || e.value.overlaps(window)) e.key,
-    };
-    for (var changed = true; changed;) {
-      changed = false;
-      var extent = nodes[ids.first]!;
-      for (final id in ids) {
-        extent = extent.expandToInclude(nodes[id]!);
-      }
-      extent = extent.inflate(3 * routeMargin + 1);
-      for (final e in nodes.entries) {
-        if (!ids.contains(e.key) && e.value.overlaps(extent)) {
-          ids.add(e.key);
-          changed = true;
-        }
-      }
-    }
-    final g = _Grid({for (final id in ids) id: nodes[id]!}, [b]);
-    if (g.tooBig) break;
-    last = g;
-    final path = g.search(b.stubA, _dirOf(b.sideA), b.stubB, (_dirOf(b.sideB) + 2) % 4, g.indexOf[b.lead.from]!, g.indexOf[b.lead.to]!, ra, rb, soft: false, maxExpansions: maxExpansions);
-    if (path != null) return _tidy([b.portA, ...path, b.portB]);
-    if (window.contains(all.topLeft) && window.contains(all.bottomRight)) break;
-    pad *= 3;
-  }
-  if (last == null) return null;
-  final path = last.search(b.stubA, _dirOf(b.sideA), b.stubB, (_dirOf(b.sideB) + 2) % 4, last.indexOf[b.lead.from]!, last.indexOf[b.lead.to]!, ra, rb, soft: true, maxExpansions: maxExpansions);
-  return path == null ? null : _tidy([b.portA, ...path, b.portB]);
 }
 
 // The sparse grid: the lines are the inflated boxes' edges, the ports' and

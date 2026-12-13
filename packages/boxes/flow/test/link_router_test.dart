@@ -257,13 +257,26 @@ void main() {
     }
   });
 
-  test('a large box with no overlaps still routes around boxes (400 items, 360 links)', () {
-    final d = scatteredFlow(400);
+  test('within the grid cap no route passes behind a box, with scattered items (200 items, 172 links)', () {
+    final d = scatteredFlow(200);
     final l = layoutFlowchart(d);
     expect(l.edges, hasLength(d.links.length));
-    expect(routesBehindBoxes(l), isEmpty, reason: 'one grid for the whole box would be too big: each link gets its own window');
-    for (final e in l.edges) {
-      expect(orthogonal(e.points), isTrue, reason: e.link.id);
+    expect(routesBehindBoxes(l), isEmpty);
+  });
+
+  test('400 scattered items and 380 links (20 of them long) lay out and route in under 1 s (median of 3); every link is drawn', () {
+    String id(int i) => 'i${i.toString().padLeft(4, '0')}';
+    // Beside the short links, 20 long ones across the whole box.
+    final d = scatteredFlow(400, extra: [for (var i = 0; i < 20; i++) flink('zlong$i', id(i), id(399 - i))]);
+    final times = <int>[];
+    late FlowchartLayout l;
+    for (var i = 0; i < 3; i++) {
+      final sw = Stopwatch()..start();
+      l = layoutFlowchart(d);
+      times.add(sw.elapsedMilliseconds);
     }
+    times.sort();
+    expect(l.edges, hasLength(d.links.length));
+    expect(times[1], lessThan(1000), reason: 'times $times');
   });
 }

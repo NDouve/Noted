@@ -925,6 +925,16 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   FlowchartLayout get _fcWhole =>
       _only == null ? flowchart : layoutFlowchart(_data, previousDirection: _autoDirection);
 
+  // The fields a pin or unpin writes to [item], or null for none.
+  Map<String, Object?>? _pinFields(FlowItem item, bool pin, {required bool unpin, required bool writePos}) {
+    final f = <String, Object?>{};
+    if (pin && !item.pinned) f['pin'] = true;
+    if (unpin && item.pinned) f['pin'] = null;
+    final at = writePos && item.pos == null ? _drawnPos(item.id) : null;
+    if (at != null) f.addAll(at);
+    return f.isEmpty ? null : f;
+  }
+
   // The `pos` entry of item [id] as drawn, or null.
   Map<String, Object?>? _drawnPos(String id) {
     final r = flowchart.nodes[id];
@@ -1074,15 +1084,14 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (picked == null || !mounted) return;
     if (picked == 'pin' || picked == 'unpin') {
       final pin = picked == 'pin';
+      // Manual places an item without a pos after the ones that have one, so
+      // saving a pinned item's place would move the others: when pinning
+      // needs a pos, every item without one saves where it is drawn.
+      final writeAll = pin && ids.any((i) => _data.itemsById[i]?.pos == null);
       apply([
-        for (final i in ids)
-          if ((_data.itemsById[i]?.pinned ?? false) != pin)
-            FlowWireOp.updateItem(i, {
-              'pin': pin ? true : null,
-              // A pinned item keeps the place it is drawn at (an item without
-              // a pos would be placed afresh by Auto-arrange).
-              if (pin && _data.itemsById[i]?.pos == null) ...?_drawnPos(i),
-            }),
+        for (final item in _data.items)
+          if (_pinFields(item, pin && ids.contains(item.id), unpin: !pin && ids.contains(item.id), writePos: writeAll) case final f?)
+            FlowWireOp.updateItem(item.id, f),
       ]);
       return;
     }
