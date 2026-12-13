@@ -430,8 +430,8 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   }
 
   // A row outside the lazy list's build cache has no context yet: scroll to
-  // its estimated offset (index times the row height, clamped) so it gets
-  // built, then retry; a few rounds converge as the extents get measured.
+  // its estimated offset (its share of the measured extent) so it gets
+  // built, then retry until it is, or the offset stops moving.
   void _revealAfterFrame(String id, int tries) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _focusId != id) return;
@@ -443,18 +443,14 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
         return;
       }
       final at = _entries.indexWhere((e) => e.id == id);
-      if (at < 0 || tries >= 8 || !_scroll.hasClients) return;
+      if (at < 0 || tries >= 60 || !_scroll.hasClients) return;
       final p = _scroll.position;
-      final target = (at * sidebarRowHeight - p.viewportDimension / 2)
-          .clamp(p.minScrollExtent, p.maxScrollExtent)
-          .toDouble();
-      if (target == p.pixels) {
-        // The estimate is where we already are: step by a viewport towards it.
-        final dir = at * sidebarRowHeight > p.pixels ? 1 : -1;
-        _scroll.jumpTo((p.pixels + dir * p.viewportDimension).clamp(p.minScrollExtent, p.maxScrollExtent));
-      } else {
-        _scroll.jumpTo(target);
-      }
+      // Rows can be taller than the default (touch, a larger text scale), so
+      // the estimate is the row's share of the extent measured so far.
+      final total = p.maxScrollExtent + p.viewportDimension;
+      final want = total * at / _entries.length;
+      final target = (want - p.viewportDimension / 2).clamp(p.minScrollExtent, p.maxScrollExtent).toDouble();
+      _scroll.jumpTo(target);
       _revealAfterFrame(id, tries + 1);
     });
     WidgetsBinding.instance.ensureVisualUpdate();

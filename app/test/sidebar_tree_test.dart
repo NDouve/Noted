@@ -441,6 +441,61 @@ void main() {
       await finish(t);
     });
 
+    testWidgets('End reaches the last of 400 rows at a 2x text scale (tall rows)', (t) async {
+      await start(t, size: const Size(1200, 400));
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      late String lastId;
+      await t.runAsync(() async {
+        for (var i = 0; i < 400; i++) {
+          lastId = await nb.createPage(binderPath: binder.path);
+          await nb.rename(lastId, 'Tall ${i.toString().padLeft(3, '0')}');
+        }
+        await nb.open(beta);
+      });
+      await settle(t);
+      await t.tap(row(alpha), kind: PointerDeviceKind.mouse);
+      await settle(t);
+      expect(row(lastId), findsNothing);
+      await key(t, LogicalKeyboardKey.end);
+      await t.pumpAndSettle();
+      expect(row(lastId), findsOneWidget);
+      final view = t.getRect(find.byType(PageTreeView));
+      expect(t.getRect(row(lastId)).bottom, lessThanOrEqualTo(view.bottom));
+      expect(t.getRect(row(lastId)).top, greaterThanOrEqualTo(view.top));
+      await finish(t);
+    });
+
+    testWidgets('Left from the last of many children reaches the far-off parent', (t) async {
+      await start(t, size: const Size(1200, 400));
+      late String parent;
+      late String lastId;
+      await t.runAsync(() async {
+        parent = await nb.createPage(binderPath: binder.path);
+        await nb.rename(parent, 'Parent');
+        for (var i = 0; i < 160; i++) {
+          lastId = await nb.createPage(binderPath: binder.path, parentId: parent);
+          await nb.rename(lastId, 'Kid ${i.toString().padLeft(3, '0')}');
+        }
+        await nb.open(beta);
+      });
+      await settle(t);
+      await t.tap(row(alpha), kind: PointerDeviceKind.mouse);
+      await settle(t);
+      await key(t, LogicalKeyboardKey.end);
+      await t.pumpAndSettle();
+      expect(focused(t), 'Kid 159');
+      expect(row(parent), findsNothing, reason: 'the parent is far above the cache');
+      await key(t, LogicalKeyboardKey.arrowLeft);
+      await t.pumpAndSettle();
+      expect(focused(t), 'Parent');
+      expect(row(parent), findsOneWidget);
+      final view = t.getRect(find.byType(PageTreeView));
+      expect(t.getRect(row(parent)).top, greaterThanOrEqualTo(view.top));
+      expect(t.getRect(row(parent)).bottom, lessThanOrEqualTo(view.bottom));
+      await finish(t);
+    });
+
     testWidgets('a focused row that gets hidden hands the focus to its collapsed ancestor', (t) async {
       await start(t);
       await t.tap(row(beta));
