@@ -240,6 +240,16 @@ void main() {
     expect(seen, isEmpty);
   });
 
+  test('the proof line lists the features the app takes: revision1 (task 7)', () async {
+    final s = await start();
+    final c = await connect(s);
+    await c.waitForLines(1);
+    c.socket.add(utf8.encode('${aiLinkHello(randomBytesBase64Url(32))}\n'));
+    await c.waitForLines(2);
+    expect(readAiLinkFeatures(c.out[1]), contains('revision1'));
+    expect(readAiLinkProof(c.out[1]), isNotNull, reason: 'the proof still reads');
+  });
+
   test('one request, one answer, then it closes', () async {
     final s = await start();
     final out = await exchange(s, request().encode());

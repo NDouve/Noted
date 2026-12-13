@@ -191,7 +191,7 @@ class AiLinkServer {
       if (challenge == null || secret == null || server == null) return reply(null);
       stage = 1;
       try {
-        socket.add(utf8.encode('${aiLinkProofLine(secret, challenge, server.port)}\n'));
+        socket.add(utf8.encode('${aiLinkProofLine(secret, challenge, server.port, features: aiLinkFeatures)}\n'));
         await socket.flush();
       } on Object {
         return reply(null);

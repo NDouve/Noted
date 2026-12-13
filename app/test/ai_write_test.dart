@@ -205,13 +205,13 @@ void main() {
     await deleteTestFolder(root);
   });
 
-  Notebook make({PageStore? store, Directory? recovery, Duration? backoff}) {
+  Notebook make({PageStore? store, Directory? recovery, Duration? backoff, Duration? saveDelay}) {
     final nb = Notebook(
       store ?? PageStore(pages),
       modules,
       backoffFirst: backoff ?? const Duration(seconds: 2),
       backoffMax: backoff ?? const Duration(seconds: 30),
-      saveDelay: Duration.zero,
+      saveDelay: saveDelay ?? Duration.zero,
       bindersFile: File('${root.path}/app/binders.json'),
       deviceName: 'TestPC',
       aiAccess: service,
@@ -3886,6 +3886,201 @@ void main() {
       expect(textIn(t.file.readAsBytesSync()), 'new');
       expect(entryFiles(), isEmpty);
       expect(t.nb.heldAiWrites, isEmpty);
+    });
+  });
+  // Content revisions (run 2026-12-13-01, task 7): `expect_revision` on a
+  // replace is compared with the box as the file holds it, in the same
+  // synchronous step as the authorization, on the open page and the closed one.
+  group('expect_revision (task 7)', () {
+    // As the AI sends it over the link: the request line is parsed, so the
+    // tests go through the wire fields.
+    AiLinkWriteBox reqRev(
+      String boxId,
+      String code, {
+      String content = 'hello',
+      AiLinkMode mode = AiLinkMode.replace,
+      String? expect,
+    }) =>
+        AiLinkRequest.parse(
+              jsonEncode({
+                'noted': 'ai-link/3',
+                'op': 'write_box',
+                'code': code,
+                'session': 's1',
+                'app': 'Claude Code',
+                'box': boxId,
+                'mode': mode.wire,
+                'content': content,
+                'expect_revision': ?expect,
+              }),
+            )
+            as AiLinkWriteBox;
+
+    File fileOf(String pageId) => File('${pages.path}/$pageId.canvas');
+
+    // The content revision of box [boxId] in the file of page [pageId].
+    String savedRevision(String pageId, [String boxId = 'ba']) =>
+        boxContentRevision((readPage(fileOf(pageId).readAsStringSync()).node(boxId)! as BoxRecord).data!.decode());
+
+    String savedText(String pageId, [String boxId = 'ba']) =>
+        ((readPage(fileOf(pageId).readAsStringSync()).node(boxId)! as BoxRecord).data!.decode()! as Map)['text']! as String;
+
+    Map<String, Object?> json(AiLinkResponse r) => (jsonDecode(r.encode()) as Map).cast<String, Object?>();
+
+    Future<AiLinkResponse> write(Notebook nb, String code, String mode, String content, {String? expect}) =>
+        nb.handleAiLink(reqRev('ba', code, content: content, mode: AiLinkMode.fromWire(mode)!, expect: expect));
+
+    void expectStale(AiLinkResponse r, {String? revision}) {
+      expect(r, isA<AiLinkError>(), reason: 'the write was refused');
+      expect((r as AiLinkError).wireCode, 'stale');
+      expect(aiStaleRevisionIn(r.message), revision, reason: r.message);
+    }
+
+    test('open page: a matching revision lands, and the answer names the saved revision', () async {
+      final t = await withBox();
+      final r = await write(t.nb, t.code, 'replace', 'new', expect: savedRevision(t.a));
+      expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+      expect(dataOf(t.nb, 'ba')['text'], 'new');
+      expect(json(r)['revision'], savedRevision(t.a), reason: 'the revision of the file, after the flush');
+      expect(json(r)['revision'], isNot(matches(RegExp(r'^\s*$'))));
+    });
+
+    test('open page: a replace and a replace_ai after an append the AI never saw are stale, and write nothing', () async {
+      final t = await withBox();
+      final read = savedRevision(t.a);
+      expect((await write(t.nb, t.code, 'append', ' more')).ok, isTrue);
+      expect(dataOf(t.nb, 'ba')['text'], 'old more');
+      final now = savedRevision(t.a);
+      expect(now, isNot(read));
+      for (final mode in ['replace', 'replace_ai']) {
+        expectStale(await write(t.nb, t.code, mode, 'lost update', expect: read), revision: now);
+      }
+      expect(dataOf(t.nb, 'ba')['text'], 'old more');
+      expect(savedText(t.a), 'old more');
+    });
+
+    test('open page: unsaved typing is stale, and the answer names no revision', () async {
+      final nb = make(saveDelay: const Duration(hours: 1));
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      final read = savedRevision(a);
+      // The user types; the autosave has not run.
+      nb.current!.replaceBoxData({'ba': {'by': null, 'text': 'typed'}});
+      expect(savedText(a), 'old');
+
+      final r = await write(nb, code, 'replace', 'ai text', expect: read);
+
+      expectStale(r);
+      expect((r as AiLinkError).message, aiStaleUnsavedText);
+      expect(dataOf(nb, 'ba')['text'], 'typed', reason: 'the typing is kept');
+      expect(savedText(a), 'old', reason: 'nothing was saved by the refusal');
+    });
+
+    test('open page: an append ignores expect_revision, even a stale one', () async {
+      final t = await withBox();
+      final r = await write(t.nb, t.code, 'append', ' tail', expect: '0000000000000000');
+      expect(r.ok, isTrue);
+      expect(dataOf(t.nb, 'ba')['text'], 'old tail');
+    });
+
+    test('closed page: a matching revision lands, the answer names the saved revision, and a reload shows it', () async {
+      final t = await withBox();
+      await t.nb.createPage(); // t.a is closed now
+      final r = await write(t.nb, t.code, 'replace', 'closed new', expect: savedRevision(t.a));
+      expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+      expect(json(r)['revision'], savedRevision(t.a));
+      expect(savedText(t.a), 'closed new');
+
+      t.nb.dispose();
+      opened.clear();
+      final again = make();
+      await again.load();
+      await again.open(t.a);
+      expect(dataOf(again, 'ba')['text'], 'closed new');
+    });
+
+    test('closed page: a replace after an append the AI never saw is stale with the file\'s revision, and writes nothing', () async {
+      final t = await withBox();
+      await t.nb.createPage();
+      final read = savedRevision(t.a);
+      expect((await write(t.nb, t.code, 'append', ' more')).ok, isTrue);
+      final now = savedRevision(t.a);
+      final before = fileOf(t.a).readAsBytesSync();
+      for (final mode in ['replace', 'replace_ai']) {
+        expectStale(await write(t.nb, t.code, mode, 'lost update', expect: read), revision: now);
+      }
+      expect(fileOf(t.a).readAsBytesSync(), before);
+    });
+
+    test('closed page: the file changes at the publish itself, so the replace is judged on the file that is there: stale, box unchanged', () async {
+      final store = _SyncingStore(pages);
+      final nb = make(store: store);
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      await nb.createPage();
+      final read = savedRevision(a);
+      var fired = false;
+      store.beforeWrite = () {
+        fired = true;
+        final disk = readPage(fileOf(a).readAsStringSync());
+        final b = disk.node('ba')! as BoxRecord;
+        fileOf(a).writeAsStringSync(
+          writePage(
+            disk.replaceNode(
+              b.withContent(
+                data: RawJson.encode({'by': 'sync', 'text': 'old plus sync'}),
+                dataVersion: 1,
+                snapshotText: 'old plus sync',
+                newRev: 'sync-rev',
+              ),
+            ),
+          ),
+        );
+      };
+
+      final r = await write(nb, code, 'replace', 'lost update', expect: read);
+
+      expect(fired, isTrue, reason: 'the change reached the file at the publish');
+      expectStale(r, revision: savedRevision(a));
+      expect(savedText(a), 'old plus sync', reason: 'the other writer\'s box is what the file keeps');
+      expect(Directory(pages.path).listSync().whereType<File>().where((f) => f.path.endsWith('.tmp')), isEmpty);
+    });
+
+    test('closed page: a replace after a move still lands (regression guard: a move never made it stale)', () async {
+      final t = await withBox();
+      await t.nb.createPage();
+      final read = savedRevision(t.a);
+      final disk = readPage(fileOf(t.a).readAsStringSync());
+      fileOf(t.a).writeAsStringSync(
+        writePage(disk.replaceNode((disk.node('ba')! as BoxRecord).withBounds(const Bounds(300, 300, 200, 80)))),
+      );
+      final r = await write(t.nb, t.code, 'replace', 'after the move', expect: read);
+      expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+      expect(savedText(t.a), 'after the move');
+    });
+
+    test('a stale write is refused before the user is asked (ask before each write)', () async {
+      final t = await withBox();
+      await service.setAskBeforeWrite('ba', true);
+      final read = savedRevision(t.a);
+      expect((await write(t.nb, t.code, 'append', ' more')).ok, isTrue);
+      asked.clear();
+      final r = await write(t.nb, t.code, 'replace', 'lost update', expect: read);
+      expectStale(r, revision: savedRevision(t.a));
+      expect(asked, isEmpty, reason: 'no question about a write that cannot land');
+    });
+
+    test('a write without expect_revision lands as before, and its answer carries the revision', () async {
+      final t = await withBox();
+      final r = await write(t.nb, t.code, 'replace', 'plain');
+      expect(r.ok, isTrue);
+      expect(json(r)['revision'], savedRevision(t.a));
     });
   });
 }

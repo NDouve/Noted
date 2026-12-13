@@ -878,6 +878,12 @@ class _Run {
   late File settings;
   late final Map<String, Directory> dirs;
   late Notebook nb;
+
+  /// The AI codes of this run (task 7's `ai:` scenario; the notebooks are made
+  /// with it, as the app's are), in a folder of its own. Made at first use.
+  AiAccessService? _aiService;
+  AiAccessService get _ai =>
+      _aiService ??= AiAccessService(dataFolder: Directory('${root.path}${sep}app${sep}aidata')..createSync(recursive: true));
   late String pathA;
   late String pathB;
   final List<Notebook> _spare = [];
@@ -983,6 +989,7 @@ class _Run {
     for (final n in {nb, ..._spare}) {
       if (_gone.add(n)) n.dispose();
     }
+    _aiService?.dispose();
     await deleteTestFolder(root);
   }
 
@@ -999,6 +1006,7 @@ class _Run {
     saveDelay: const Duration(hours: 1),
     bindersFile: settings,
     recoveryDirectory: rec,
+    aiAccess: _ai,
     folderCheckInterval: Duration.zero,
     // Scaled on CI: a leave-save that outlasts it is detached and leaves a recovery entry
     // for the backoff (seed 6 of android publish, CI 48291492526); a slow runner took
@@ -5356,6 +5364,7 @@ const _xKinds = [
   'delete:restoredBeforeWatcherQuit', 'delete:trashRestoredBeforeWatcherExpiry', //
   'delete:trashRestoredBeforeWatcherQuit', 'delete:restoredMidExpiry', 'delete:expiryKeptThenRestored', //
   'delete:expiryHeld', 'delete:expiryListingFails', 'delete:subpageOtherFolder', //
+  'ai:replaceExpectRevisionDuringPublish', //
 ];
 
 String _xName(String path) => path.split(RegExp(r'[\\/]')).last;
@@ -5465,6 +5474,8 @@ extension _XSteps on _Run {
         return _xListingFails(kind);
       case 'delete:subpageOtherFolder':
         return _xSplitDelete(kind);
+      case 'ai:replaceExpectRevisionDuringPublish':
+        return _xAiReplaceExpect(kind);
       case 'delete:inPlaceRenamed':
       case 'delete:inPlaceUndo':
       case 'delete:inPlaceKilled':
@@ -6741,6 +6752,108 @@ extension _XSteps on _Run {
     return kind;
   }
 
+  // `ai:replaceExpectRevisionDuringPublish` (run 2026-12-13-01, task 7): an AI
+  // replaces the box of a closed page with the revision it read.
+  //  - On the unchanged file the replace lands, with the saved revision in the
+  //    answer; the files, the live notebook and a fresh one show it.
+  //  - Then another writer's change reaches the file at the publish itself (a
+  //    sync client, after the last re-read and the rules): the publish guard
+  //    refuses the swap, the write is judged again on the file that is there
+  //    and answers `stale` with that file's revision, and the box is what the
+  //    other writer left on every reload; the replace never lands over it.
+  Future<String?> _xAiReplaceExpect(String kind) async {
+    // A page kept in both places is two files with one id: no AI code finds its box.
+    await _removeDups();
+    final open = nb.currentId;
+    final candidates = [for (final k in model.keys) if (k != open) k];
+    if (candidates.isEmpty) return null;
+    final id = candidates[rng.nextInt(candidates.length)];
+    final m = model[id]!;
+    final other = model.keys.firstWhere((k) => k != id);
+    // The AI box, made on the page while it is open, then left closed.
+    await nb.open(id);
+    expect(nb.current!.readOnly, isFalse, reason: 'seed $seed: the page is open for editing');
+    final boxId = ((seed * 100000 + ++_boxCounter) + 0x1000000000000000).toRadixString(16);
+    Map<String, Object?> doc(String text) => {
+      'document': {
+        'type': 'page',
+        'children': [
+          {
+            'type': 'paragraph',
+            'data': {
+              'delta': [
+                {'insert': text},
+              ],
+            },
+          },
+        ],
+      },
+    };
+    final z = BoxRecord.create(
+      id: boxId,
+      typeId: aiBoxTypeId,
+      dataVersion: 1,
+      bounds: const Bounds(300, 700, 200, 40),
+      data: RawJson.encode(doc('ai start')),
+      snapshotText: 'ai start',
+      rev: 'airev$seed',
+    );
+    nb.current!.insertBox(z);
+    m.boxes[boxId] = _val(z);
+    await nb.flush();
+    await nb.open(other);
+    expect(nb.currentId, other);
+    // The page is closed: the code is one of the codes file's, with its Writer
+    // permission there.
+    final code = await _ai.issue(AiCodeTarget.box(boxId), role: AiCodeRole.writer, label: 'revision');
+    _ai.store.setWriterPermission(boxId, AiWriterPermission.full);
+
+    nb.aiApprover = (_) async => true; // the user allows this connection
+    BoxRecord onDisk() => _disk(id).node(boxId)! as BoxRecord;
+    String revisionOnDisk() => boxContentRevision(onDisk().data!.decode());
+    AiLinkWriteBox replace(String content, String revision) => AiLinkWriteBox(
+      code: code,
+      session: 'reload',
+      box: boxId,
+      mode: AiLinkMode.replace,
+      content: content,
+      expectRevision: revision,
+    );
+
+    // The unchanged file: the replace lands.
+    final first = await nb.handleAiLink(replace('replaced $seed', revisionOnDisk()));
+    expect(first, isA<AiLinkWritten>(), reason: 'seed $seed: $kind: the matching revision lands (${first is AiLinkError ? first.message : ''})');
+    expect(_textOf(onDisk()), contains('replaced $seed'));
+    expect((first as AiLinkWritten).revision, revisionOnDisk(), reason: 'the answer names the saved revision');
+    m.boxes[boxId] = _val(onDisk());
+
+    // Another writer's change at the publish.
+    final read = revisionOnDisk();
+    var fired = false;
+    storeOf(m.loc).beforeWrite = () {
+      fired = true;
+      final page = _disk(id);
+      final b = page.node(boxId)! as BoxRecord;
+      final next = applyAiWrite(
+        (b.data!.decode()! as Map).cast<String, Object?>(),
+        const AiWrite(connectionId: 'other', content: 'sync arrival', mode: AiWriteMode.append),
+      );
+      _externalWriteSync(
+        id,
+        page.replaceNode(b.withContent(data: RawJson.encode(next), dataVersion: 1, snapshotText: 'sync arrival', newRev: 'sync$seed')),
+      );
+    };
+    final second = await nb.handleAiLink(replace('must not land', read));
+    storeOf(m.loc).beforeWrite = null;
+    expect(fired, isTrue, reason: 'seed $seed: $kind: the change reached the file at the publish');
+    expect(second, isA<AiLinkError>(), reason: 'seed $seed: $kind: the replace over a changed file is refused');
+    expect((second as AiLinkError).wireCode, 'stale');
+    expect(aiStaleRevisionIn(second.message), revisionOnDisk(), reason: 'the answer names the revision of the file that is there');
+    expect(_textOf(onDisk()), allOf(contains('sync arrival'), isNot(contains('must not land'))));
+    m.boxes[boxId] = _val(onDisk());
+    return kind;
+  }
+
   // A listing of the page's folder that fails counts as the page: kept.
   Future<String?> _xListingFails(String kind) async {
     final d = await _xDeleted(1, inPlace: false, locs: {'pages'});
@@ -6899,6 +7012,7 @@ const _expectedKinds = {
   'delete:restoredBeforeWatcherQuit', 'delete:trashRestoredBeforeWatcherExpiry', //
   'delete:trashRestoredBeforeWatcherQuit', 'delete:restoredMidExpiry', 'delete:expiryKeptThenRestored', //
   'delete:expiryHeld', 'delete:expiryListingFails', 'delete:subpageOtherFolder', 'kept:replaceTarget', //
+  'ai:replaceExpectRevisionDuringPublish', //
   'drop:sameLengthRewrite', //
   'merge:originalHoldsOtherPage', //
 };
