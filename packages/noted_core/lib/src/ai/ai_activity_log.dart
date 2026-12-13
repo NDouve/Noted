@@ -113,10 +113,11 @@ final class AiActivityEntry {
 /// one; a file that can't be read, or that is in another format, is left
 /// alone and entries are skipped.
 final class AiActivityLog {
-  const AiActivityLog(this.file, {this.maxEntries = aiActivityMaxEntries});
+  const AiActivityLog(this.file, {this.maxEntries = aiActivityMaxEntries, this.maxMissed = aiActivityMaxMissed});
 
   final File file;
   final int maxEntries;
+  final int maxMissed;
 
   // The log as a map. Only a missing file or text that isn't valid JSON is an
   // empty log. Any other read error, or JSON that isn't a format-1 log (maybe
@@ -185,7 +186,15 @@ final class AiActivityLog {
         for (var i = 0; i < list.length; i++) {
           final e = AiActivityEntry.fromJson(list[i]);
           if (e == null || e.extra['id'] != id) continue;
-          list[i] = change(e).toJson();
+          final changed = change(e);
+          // A newer time puts the entry last, so the list stays chronological and
+          // retention drops by time.
+          if (changed.time != e.time) {
+            list.removeAt(i);
+            list.add(changed.toJson());
+          } else {
+            list[i] = changed.toJson();
+          }
           json['entries'] = _capped(list);
           writeFileAtomically(file, '${jsonEncode(json)}\n');
           return true;
@@ -205,8 +214,8 @@ final class AiActivityLog {
   List<Object?> _capped(List<Object?> list) {
     var out = list;
     final missed = [for (var i = 0; i < out.length; i++) if (_keptMissed(out[i])) i];
-    if (missed.length > aiActivityMaxMissed) {
-      final drop = missed.take(missed.length - aiActivityMaxMissed).toSet();
+    if (missed.length > maxMissed) {
+      final drop = missed.take(missed.length - maxMissed).toSet();
       out = [for (var i = 0; i < out.length; i++) if (!drop.contains(i)) out[i]];
     }
     var extra = out.where((e) => !_keptMissed(e)).length - maxEntries;

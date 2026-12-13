@@ -163,6 +163,37 @@ void main() {
     expect(m.first.extra['id'], 3.toRadixString(16).padLeft(16, '0'));
   });
 
+  test('an update that changes the time moves the entry to the end, so retention drops by time (R-2)', () {
+    final log = AiActivityLog(file, maxMissed: 2);
+    log.append(missed(1, 'aaaaaaaaaaaaaaaa'));
+    log.append(missed(2, 'bbbbbbbbbbbbbbbb'));
+    AiActivityEntry later(AiActivityEntry e) => AiActivityEntry(
+      time: t0.add(const Duration(seconds: 3)), code: e.code, target: e.target, op: e.op, app: e.app, label: e.label, result: e.result,
+      extra: {...e.extra, 'count': 2},
+    );
+    expect(log.update('aaaaaaaaaaaaaaaa', later), isTrue);
+    expect(log.entries().map((e) => e.extra['id']), ['bbbbbbbbbbbbbbbb', 'aaaaaaaaaaaaaaaa']);
+    log.append(missed(4, 'cccccccccccccccc'));
+    expect(log.entries().map((e) => e.extra['id']), ['aaaaaaaaaaaaaaaa', 'cccccccccccccccc'], reason: 'B is the oldest by time and goes first');
+  });
+
+  test('dismissing an entry in a full log: the cap holds and other undismissed entries stay', () {
+    final log = AiActivityLog(file, maxEntries: 3);
+    log.append(missed(0, 'aaaaaaaaaaaaaaaa'));
+    log.append(missed(1, 'bbbbbbbbbbbbbbbb'));
+    for (var i = 2; i < 5; i++) {
+      log.append(entry(i));
+    }
+    expect(log.entries().length, 5, reason: 'two kept missed outside the cap of 3');
+    expect(log.update('aaaaaaaaaaaaaaaa', (e) => AiActivityEntry(
+      time: e.time, code: e.code, target: e.target, op: e.op, app: e.app, label: e.label, result: e.result,
+      extra: {...e.extra, 'dismissed': true},
+    )), isTrue);
+    final e = log.entries();
+    expect(e.where((x) => x.extra['dismissed'] != true && x.op == AiActivityOp.approvalMissed).map((x) => x.extra['id']), ['bbbbbbbbbbbbbbbb']);
+    expect(e.where((x) => x.extra['dismissed'] == true || x.op != AiActivityOp.approvalMissed).length, lessThanOrEqualTo(3));
+  });
+
   test('a missing file or invalid JSON starts a log, and append reports it', () {
     final log = AiActivityLog(file);
     expect(log.append(entry(1)), isTrue);
