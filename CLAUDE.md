@@ -90,6 +90,7 @@ When the maintainer says **curate**, update `docs/decisions.md` and nothing else
   - Sheet box: formulas, `.xlsx` import and export at the file edge, no charts of its own
   - Visual and Slicer boxes for reporting, bound to Sheet ranges, tables and linked CSV or `.xlsx`; the user decides whether one box, a frame or a whole page is the report
   - Map box: a 2D satellite map first, KML/KMZ and shapefile import with reprojection; a 3D globe is an optional later module
+  - Plan box: a simple CAD-like floor plan editor. Scale from one known length, walls with snapping and dimension labels, doors and windows, named rooms with area, symbols (outlets, switches, hookups, furniture), toggleable layers, an optional tracing image underlay, page links from pins, PNG and PDF export, and a text model an AI can read. No 3D, constraints, curves, DXF or photo-to-plan; it needs Focus view and the command registry first
   - code block, and a File box that opens and saves plain text and code files in place, byte for byte
   - slide frames: 16:9 frames on a page that hold boxes, links between frames set the order and carry the transition, Present mode, PNG and PDF export (`.pptx` export later)
   - linked Office files: a real Word, Excel or PowerPoint file linked by relative path, with a preview and extracted text, opened in the user's office app
