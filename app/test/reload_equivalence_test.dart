@@ -411,6 +411,9 @@ const int _steps = 10;
 /// Seeds that are tried in the long run (`--dart-define=RELOAD_SEEDS=200`).
 const int _extraSeeds = int.fromEnvironment('RELOAD_SEEDS', defaultValue: 0);
 
+/// One trouble variant for every trouble step (`--dart-define=RELOAD_TROUBLE=edit:busyPersistent`).
+const String _troubleOnly = String.fromEnvironment('RELOAD_TROUBLE');
+
 // The name the files of an old two-file recovery entry had.
 String _legacyStem(String folder, String id) {
   var h = 0xcbf29ce484222325;
@@ -496,6 +499,19 @@ class _Chaos extends PageStore {
   /// single failure is masked and a long run of them is not.
   int publishFailures = 0;
 
+  /// The next [busyMoveAside] tries of a replace's move aside meet a Windows
+  /// sharing violation (errno 32), as a reader holding the page would cause.
+  /// [busyMoveAsideHits] counts every try that was failed this way.
+  int busyMoveAside = 0;
+  int busyMoveAsideHits = 0;
+
+  void _busyAside(String path) {
+    if (busyMoveAside <= 0) return;
+    busyMoveAside--;
+    busyMoveAsideHits++;
+    throw FileSystemException('busy', path, const OSError('', 32));
+  }
+
   /// Runs once, just before the next compare-and-delete.
   void Function()? beforeDeleteOnce;
 
@@ -578,7 +594,10 @@ class _Chaos extends PageStore {
     return super.saveIfUnchanged(
       page,
       expectedText,
-      beforeMoveAside: beforeMoveAside,
+      beforeMoveAside: () {
+        beforeMoveAside?.call();
+        _busyAside(pathFor(page.id));
+      },
       afterRead: afterRead,
       beforePublish: () {
         once?.call();
@@ -626,7 +645,10 @@ class _Chaos extends PageStore {
       path,
       page,
       expectedText,
-      beforeMoveAside: beforeMoveAside,
+      beforeMoveAside: () {
+        beforeMoveAside?.call();
+        _busyAside(path);
+      },
       afterRead: afterRead,
       beforePublish: () {
         once?.call();
@@ -1928,6 +1950,8 @@ class _Run {
     'edit:previewDeleteRetire',
     'edit:failBothCancelLeave',
     'edit:discardAfterEntry',
+    'edit:busyThenClear',
+    'edit:busyPersistent',
     'replay:hangDuringLeave',
     'reopen:entryThenFailIo',
     'recovery:listFails',
@@ -1948,7 +1972,8 @@ class _Run {
   Future<void> _opTrouble() async {
     final sorted = [..._troubleVariants]..shuffle(rng);
     sorted.sort((a, b) => (_tried[a] ?? 0).compareTo(_tried[b] ?? 0));
-    final variant = sorted.first;
+    // `--dart-define=RELOAD_TROUBLE=<variant>` runs one variant at every trouble step.
+    final variant = _troubleOnly.isNotEmpty ? _troubleOnly : sorted.first;
     trace.add('trouble $variant');
     // The page the scenario is about, and a page elsewhere to go to.
     final ids = model.keys.toList();
@@ -1979,6 +2004,10 @@ class _Run {
         ran = await _editFailBoth(id, any);
       case 'edit:discardAfterEntry':
         ran = await _editDiscard(id);
+      case 'edit:busyThenClear':
+        ran = await _editBusyThenClear(id);
+      case 'edit:busyPersistent':
+        ran = await _editBusyPersistent(id);
       case 'replay:hangDuringLeave':
         final third = otherIn((i, p) => i != any && p.loc != m.loc);
         final inThird = third == null ? null : otherIn((i, p) => i != third && p.loc != model[third]!.loc && p.loc != m.loc);
@@ -2443,6 +2472,54 @@ class _Run {
     await nb.retrySave();
     expect(nb.trouble.isTrouble, isFalse);
     return 'edit:failIoStay';
+  }
+
+  /// Runs [body] with the sharing-violation retry on any platform and without
+  /// its waits (run 2026-12-13-01, task 4).
+  Future<T> _withBusyAside<T>(Future<T> Function() body) async {
+    debugSharingAsWindows = true;
+    debugSharingRetryDelays = List.filled(4, Duration.zero);
+    try {
+      return await body();
+    } finally {
+      debugSharingAsWindows = null;
+      debugSharingRetryDelays = null;
+    }
+  }
+
+  // Two sharing violations at the move aside, then none: the primitive tries
+  // again, the save lands, and nothing is kept or shown.
+  Future<String?> _editBusyThenClear(String id) async {
+    final st = storeOf(model[id]!.loc);
+    await _openEdit(id);
+    st.busyMoveAside = 2;
+    final hits = st.busyMoveAsideHits;
+    await _withBusyAside(() => nb.flush());
+    expect(st.busyMoveAside, 0, reason: 'both violations were met');
+    expect(st.busyMoveAsideHits - hits, 2);
+    expect(nb.trouble.isTrouble, isFalse, reason: 'the save landed, so no bar');
+    expect((await nb.pendingRecovery()).entries.where((e) => e.pageId == id), isEmpty);
+    return 'edit:busyThenClear';
+  }
+
+  // The page stays held: five tries per save, then the failure the user sees,
+  // the edit kept in recovery; once the holder lets go, Retry lands it.
+  Future<String?> _editBusyPersistent(String id) async {
+    final st = storeOf(model[id]!.loc);
+    await _openEdit(id);
+    st.busyMoveAside = 500;
+    final hits = st.busyMoveAsideHits, saves = st.saves;
+    await _withBusyAside(() => nb.flush());
+    final tried = st.busyMoveAsideHits - hits, calls = st.saves - saves;
+    st.busyMoveAside = 0;
+    expect(calls, greaterThan(0));
+    expect(tried, 5 * calls, reason: 'five tries per save before it fails');
+    expect(nb.trouble.kind, TroubleKind.failing, reason: 'the bar says the save failed');
+    expect(nb.currentId, id);
+    expect((await nb.pendingRecovery()).entries.map((e) => e.pageId), [id]);
+    await nb.retrySave();
+    expect(nb.trouble.isTrouble, isFalse);
+    return 'edit:busyPersistent';
   }
 
   // The save fails, the failure goes away, the user leaves: the last save lands.
@@ -6857,6 +6934,7 @@ extension _PreviewReturnSteps on _Run {
 const _expectedKinds = {
   'edit:failIoStay', 'edit:failIoLeave', 'edit:failIoReopenPreview', 'edit:stallLeave', //
   'edit:previewDeleteRetire', 'edit:failBothCancelLeave', 'edit:discardAfterEntry', //
+  'edit:busyThenClear', 'edit:busyPersistent', //
   'replay:hangDuringLeave', 'reopen:entryThenFailIo', 'recovery:listFails', 'ai:vanishWithEntry', //
   'move:withEntry', 'move:withEntryCrash', 'move:withEntrySourceDeleteFails', //
   'move:withEntryPartialRollback', 'move:withEntryFolderGone', 'move:withEntryRekeyFails', //
