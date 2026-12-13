@@ -141,7 +141,6 @@ const Map<String, int> _baseline = {
   'steward_issue_publish_test.dart': 7,
   'steward_ownership_recover_test.dart': 5,
   'steward_reads_during_save_test.dart': 3,
-  'steward_writer_codes_test.dart': 1,
   'support/shell_world.dart': 1,
   'sync_race_test.dart': 22,
   'templates_test.dart': 4,

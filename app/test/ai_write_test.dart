@@ -898,11 +898,13 @@ void main() {
       var done = false;
       await t.runAsync(() async => pending = codeOf(box.nb, req('ba', box.code)).whenComplete(() => done = true));
       for (var i = 0; i < 200 && !done; i++) {
+        // no-fixed-wait: polls the answer, with the loop's condition
         await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
         await t.pump(const Duration(milliseconds: 50));
       }
       expect(await t.runAsync(() => pending!), AiLinkCode.timeout);
-      for (var i = 0; i < 10; i++) {
+      for (var i = 0; i < 40 && (find.byType(AiApprovalDialog).evaluate().isNotEmpty || missed().isEmpty); i++) {
+        // no-fixed-wait: polls the dialog and the record, with the loop's condition
         await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
         await t.pump(const Duration(milliseconds: 100));
       }
