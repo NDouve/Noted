@@ -13,7 +13,7 @@ import 'package:noted_core/src/storage/exclusive_publish.dart' show publishExclu
 // ignore: implementation_imports
 import 'package:noted_core/src/storage/dataless.dart' show hasStub, isDataless;
 // ignore: implementation_imports
-import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, verifiedSuffix;
+import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, verifiedSuffix;
 
 import 'running_probe.dart' show LockIdentity;
 
@@ -83,6 +83,19 @@ final class ClosedWriter {
   /// the final check and after the final read.
   Future<void> Function(String path)? beforeFinalCheck;
   Future<void> Function(String path)? afterFinalRead;
+
+  /// The waits between the tries of the move aside while another process holds
+  /// the page (a Windows sharing violation): five tries in all. A test seam.
+  List<Duration> sharingRetryDelays = const [
+    Duration(milliseconds: 100),
+    Duration(milliseconds: 200),
+    Duration(milliseconds: 400),
+    Duration(milliseconds: 800),
+  ];
+
+  /// A test seam: true counts errno 32 and 33 as a sharing violation on any
+  /// platform. Null: the platform decides.
+  bool? sharingAsWindows;
 
   /// Publishes a finished file at a path without replacing.
   final Future<bool> Function(File tmp, String target) publish;
@@ -185,6 +198,7 @@ final class ClosedWriter {
     required List<int> text,
     bool Function()? alive,
     bool Function()? mayCommit,
+    void Function()? abandonCommit,
     bool Function()? stillRedundant,
   }) async {
     bool up() => alive == null || alive();
@@ -223,9 +237,34 @@ final class ClosedWriter {
       if (!up()) return PageReplace.busy;
       final aside = File('${file.parent.path}$_sep$stem-NOTED-MCP-${_suffix()}$pageExtension');
       if (beforeAside != null) await beforeAside!();
-      // The last step before the page changes: the caller says whether the hold still stands.
-      if (mayCommit != null && !mayCommit()) return PageReplace.busy;
-      await file.rename(aside.path);
+      // Another process may hold the page for a moment (a Windows sharing
+      // violation): the move aside is tried again, each time from the top.
+      // Nothing has moved yet, so each try asks `up()` again, reads the page
+      // again and compares it with [expected], then asks `mayCommit()`: a hold
+      // that ended meanwhile, or a page that changed, gives busy or changed.
+      for (var attempt = 1;; attempt++) {
+        try {
+          if (attempt > 1) {
+            if (!up()) return PageReplace.busy;
+            if (isDataless(path) || hasStub(path)) return PageReplace.busy;
+            if (!_same(await file.readAsBytes(), expected)) return PageReplace.changed;
+          }
+          // The last step before the page changes: the caller says whether the hold still stands.
+          if (mayCommit != null && !mayCommit()) return PageReplace.busy;
+          await file.rename(aside.path);
+          break;
+        } on FileSystemException catch (e) {
+          // The page went away during a wait: it is not what the caller read.
+          if (attempt > 1 && FileSystemEntity.typeSync(path, followLinks: false) == FileSystemEntityType.notFound) {
+            return PageReplace.changed;
+          }
+          if (!isSharingViolation(e, windows: sharingAsWindows) || attempt > sharingRetryDelays.length) rethrow;
+          // The page did not change: the caller's commit is taken back before
+          // the wait and the reread, so its time limit applies again.
+          abandonCommit?.call();
+          await Future<void>.delayed(sharingRetryDelays[attempt - 1]);
+        }
+      }
       // From here the aside holds the page's previous bytes: it is removed
       // only after the new text is published, and otherwise put back or kept.
       // An aside that is not downloaded is not read: put it back, then busy.

@@ -247,6 +247,50 @@ void main() {
       expectNoStrays(path);
     });
 
+    // Windows only: the page is held open by this process, so the move aside
+    // fails with a sharing violation (Dart's open has no delete sharing) and is
+    // tried again. The failed move aside did not change the page, so the hold's
+    // time limit applies again: at the limit the hold is let go and the retry
+    // ends busy, however long the holder keeps the page.
+    test('4e. a move aside that meets a sharing violation does not keep the hold past the limit', () async {
+      writeStore(data, [writer()], allowClosed());
+      final path = aiOpenPath();
+      final before = File(path).readAsStringSync();
+      final holder = File(path).openSync();
+      addTearDown(() {
+        try {
+          holder.closeSync();
+        } on FileSystemException {
+          // Already closed.
+        }
+      });
+      final holdClock = Stopwatch();
+      const limit = Duration(seconds: 6);
+      // The move aside is reached 400 ms before the limit, so the limit passes
+      // during the retries (about 1.5 s in all).
+      final w = append(
+        toolbox(
+          limit: limit,
+          beforeRecheck: (_) async => holdClock.start(),
+          beforeReplace: (_) async {
+            final wait = limit - const Duration(milliseconds: 400) - holdClock.elapsed;
+            if (wait > Duration.zero) await Future<void>.delayed(wait);
+          },
+        ),
+      );
+      final until = limit + const Duration(milliseconds: 500);
+      while (!holdClock.isRunning || holdClock.elapsed < until) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(await canHold(), isTrue, reason: 'the limit passed during the retries: the hold is let go');
+      final out = await w;
+      expect(out.isError, isTrue);
+      expect(out.text, contains('busy'));
+      holder.closeSync();
+      expect(File(path).readAsStringSync(), before);
+      expectNoStrays(path);
+    }, skip: !Platform.isWindows);
+
     test('4c. greets() counts against the limit', () async {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
@@ -15,6 +16,7 @@ import 'support/page_save.dart';
 void suite() {
   deleteTests();
   saveNewTextTests();
+  sharingTests();
   late Directory dir;
 
   setUp(() async => dir = await Directory.systemTemp.createTemp('noted_cas'));
@@ -929,3 +931,356 @@ void saveNewTextTests() {
 }
 
 void main() => runWithAndWithoutCoordinator(suite);
+FileSystemException _busy(String path, [int code = 32]) =>
+    FileSystemException('busy', path, OSError('', code));
+
+// A reader that holds a file (a Windows sharing violation) lets go in a moment:
+// the save primitives try again where nothing has moved yet.
+void sharingTests() {
+  late Directory dir;
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('noted_share');
+    debugSharingRetryDelays = List.filled(4, Duration.zero);
+    debugSharingAsWindows = true;
+  });
+  tearDown(() async {
+    debugSharingRetryDelays = null;
+    debugSharingAsWindows = null;
+    await dir.delete(recursive: true);
+  });
+
+  String p(String n) => '${dir.path}${Platform.pathSeparator}$n';
+  List<String> names() =>
+      dir.listSync().map((f) => f.path.split(RegExp(r'[\\/]')).last).toList()..sort();
+
+  group('sharing violation: replaceIfUnchanged', () {
+    test('two violations at the move aside, then the publish lands', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      var tries = 0;
+      final r = await replaceIfUnchanged(
+        tmp,
+        p('a.bin'),
+        [1, 2, 3],
+        beforeMoveAside: () {
+          if (++tries <= 2) throw _busy(p('a.bin'));
+        },
+      );
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(tries, 3);
+      expect(File(p('a.bin')).readAsBytesSync(), [7, 8]);
+      expect(names(), ['a.bin']);
+    });
+
+    test('a violation on every try: five tries, then the error, the target untouched', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      var tries = 0;
+      Object? error;
+      try {
+        await replaceIfUnchanged(
+          tmp,
+          p('a.bin'),
+          [1, 2, 3],
+          beforeMoveAside: () {
+            tries++;
+            throw _busy(p('a.bin'));
+          },
+        );
+      } on FileSystemException catch (e) {
+        error = e;
+      }
+      expect((error as FileSystemException?)?.osError?.errorCode, 32);
+      expect(tries, 5);
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+      expect(names(), ['a.bin', 'a.tmp']);
+    });
+
+    test('the target changed between the tries: changed, nothing written', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      var tries = 0;
+      final r = await replaceIfUnchanged(
+        tmp,
+        p('a.bin'),
+        [1, 2, 3],
+        beforeMoveAside: () {
+          tries++;
+          File(p('a.bin')).writeAsBytesSync([9]);
+          throw _busy(p('a.bin'));
+        },
+      );
+      expect(r.outcome, ReplaceOutcome.changed);
+      expect(tries, 1);
+      expect(File(p('a.bin')).readAsBytesSync(), [9]);
+    });
+
+    // A regression guard (it passes without the change): another error is
+    // never retried.
+    test('errno 5 is rethrown at once, after one try', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      var tries = 0;
+      Object? error;
+      try {
+        await replaceIfUnchanged(
+          tmp,
+          p('a.bin'),
+          [1, 2, 3],
+          beforeMoveAside: () {
+            tries++;
+            throw _busy(p('a.bin'), 5);
+          },
+        );
+      } on FileSystemException catch (e) {
+        error = e;
+      }
+      expect((error as FileSystemException?)?.osError?.errorCode, 5);
+      expect(tries, 1);
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+    });
+
+    test('the compare read fails with errno 32, then 33: tried again, the save lands', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      var reads = 0;
+      debugBeforeCompare = (t) {
+        if (++reads <= 2) throw _busy(t, reads == 1 ? 32 : 33);
+      };
+      addTearDown(() => debugBeforeCompare = null);
+      final r = await replaceIfUnchanged(tmp, p('a.bin'), [1, 2, 3]);
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(reads, 3);
+      expect(File(p('a.bin')).readAsBytesSync(), [7, 8]);
+    });
+
+    test('a file that turns dataless during a wait is busy, not changed', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      var tries = 0;
+      await expectLater(
+        replaceIfUnchanged(
+          tmp,
+          p('a.bin'),
+          [1, 2, 3],
+          beforeMoveAside: () {
+            if (++tries > 1) return;
+            File(p('.a.bin.icloud')).writeAsStringSync('');
+            throw _busy(p('a.bin'));
+          },
+        ),
+        throwsA(isA<StorageBusy>()),
+      );
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+      expect(tries, 1);
+    });
+
+    test('at the publish, sharing violations do not use up the other errors\' four tries', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      var tries = 0;
+      final r = await replaceIfUnchanged(
+        tmp,
+        p('a.bin'),
+        [1, 2, 3],
+        beforePublish: () {
+          tries++;
+          if (tries <= 2) throw _busy(p('a.tmp'));
+          if (tries <= 5) throw const FileSystemException('disk error');
+        },
+      );
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(tries, 6);
+      expect(File(p('a.bin')).readAsBytesSync(), [7, 8]);
+    });
+
+    test('a violation at the publish is tried five times in all, then the target is put back', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      var tries = 0;
+      Object? error;
+      try {
+        await replaceIfUnchanged(
+          tmp,
+          p('a.bin'),
+          [1, 2, 3],
+          beforePublish: () {
+            tries++;
+            throw _busy(p('a.tmp'));
+          },
+        );
+      } on FileSystemException catch (e) {
+        error = e;
+      }
+      expect((error as FileSystemException?)?.osError?.errorCode, 32);
+      expect(tries, 5);
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+      expect(names().where((n) => n.contains('.cas-')), isEmpty);
+    });
+  });
+
+  group('sharing violation: deleteFileIfMatches', () {
+    test('two violations, then the delete lands', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      var tries = 0;
+      final r = await deleteFileIfMatches(
+        p('a.bin'),
+        bytes: [1, 2, 3],
+        beforeMoveAside: () {
+          if (++tries <= 2) throw _busy(p('a.bin'));
+        },
+      );
+      expect(r.deleted, isTrue);
+      expect(tries, 3);
+      expect(names(), isEmpty);
+    });
+
+    test('a violation on every try: five tries, then the error, the file untouched', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      var tries = 0;
+      Object? error;
+      try {
+        await deleteFileIfMatches(
+          p('a.bin'),
+          bytes: [1, 2, 3],
+          beforeMoveAside: () {
+            tries++;
+            throw _busy(p('a.bin'));
+          },
+        );
+      } on FileSystemException catch (e) {
+        error = e;
+      }
+      expect((error as FileSystemException?)?.osError?.errorCode, 32);
+      expect(tries, 5);
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+      expect(names(), ['a.bin']);
+    });
+
+    test('the file changed between the tries: changed, nothing deleted', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final r = await deleteFileIfMatches(
+        p('a.bin'),
+        bytes: [1, 2, 3],
+        beforeMoveAside: () {
+          File(p('a.bin')).writeAsBytesSync([9]);
+          throw _busy(p('a.bin'));
+        },
+      );
+      expect(r.outcome, DeleteOutcome.changed);
+      expect(File(p('a.bin')).readAsBytesSync(), [9]);
+    });
+
+    test('the compare read fails with errno 32, then 33: tried again, the delete lands', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      var reads = 0;
+      debugBeforeCompare = (t) {
+        if (++reads <= 2) throw _busy(t, reads == 1 ? 32 : 33);
+      };
+      addTearDown(() => debugBeforeCompare = null);
+      final r = await deleteFileIfMatches(p('a.bin'), bytes: [1, 2, 3]);
+      expect(r.deleted, isTrue);
+      expect(reads, 3);
+      expect(names(), isEmpty);
+    });
+
+    // A regression guard (it passes without the change).
+    test('errno 5 is rethrown at once, after one try', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      var tries = 0;
+      Object? error;
+      try {
+        await deleteFileIfMatches(
+          p('a.bin'),
+          bytes: [1, 2, 3],
+          beforeMoveAside: () {
+            tries++;
+            throw _busy(p('a.bin'), 5);
+          },
+        );
+      } on FileSystemException catch (e) {
+        error = e;
+      }
+      expect((error as FileSystemException?)?.osError?.errorCode, 5);
+      expect(tries, 1);
+    });
+  });
+
+  test('isSharingViolation: 32 and 33 on Windows only', () {
+    expect(isSharingViolation(_busy('x', 32), windows: true), isTrue);
+    expect(isSharingViolation(_busy('x', 33), windows: true), isTrue);
+    expect(isSharingViolation(_busy('x', 5), windows: true), isFalse);
+    expect(isSharingViolation(_busy('x', 32), windows: false), isFalse);
+    expect(isSharingViolation(const FileSystemException('x'), windows: true), isFalse);
+  });
+
+  // Windows only: a real holder, in this process. Dart's open has no delete
+  // sharing, so a rename of the held file fails with 32.
+  group('a real holder (Windows)', () {
+    setUp(() {
+      debugSharingRetryDelays = null;
+      debugSharingAsWindows = null;
+    });
+
+    test('the publish reports errno 32 for a held temporary file', () async {
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7]);
+      final raf = tmp.openSync();
+      addTearDown(raf.closeSync);
+      Object? error;
+      try {
+        await publishExclusive(tmp, p('a.bin'));
+      } on FileSystemException catch (e) {
+        error = e;
+      }
+      expect((error as FileSystemException?)?.osError?.errorCode, 32);
+      expect(isSharingViolation(error!), isTrue);
+    }, skip: !Platform.isWindows);
+
+    test('the target held for 300 ms: the save lands', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      final raf = File(p('a.bin')).openSync();
+      final timer = Timer(const Duration(milliseconds: 300), raf.closeSync);
+      addTearDown(() {
+        timer.cancel();
+        try {
+          raf.closeSync();
+        } on FileSystemException {
+          // Already closed.
+        }
+      });
+      final r = await replaceIfUnchanged(tmp, p('a.bin'), [1, 2, 3]);
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(File(p('a.bin')).readAsBytesSync(), [7, 8]);
+    }, skip: !Platform.isWindows);
+
+    test('the temporary file held for 300 ms at the publish: the save lands', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      RandomAccessFile? raf;
+      Timer? timer;
+      addTearDown(() {
+        timer?.cancel();
+        try {
+          raf?.closeSync();
+        } on FileSystemException {
+          // Already closed.
+        }
+      });
+      final r = await replaceIfUnchanged(
+        tmp,
+        p('a.bin'),
+        [1, 2, 3],
+        beforePublish: () {
+          if (raf != null) return;
+          raf = tmp.openSync();
+          timer = Timer(const Duration(milliseconds: 300), raf!.closeSync);
+        },
+      );
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(File(p('a.bin')).readAsBytesSync(), [7, 8]);
+    }, skip: !Platform.isWindows);
+  });
+}
+
