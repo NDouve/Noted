@@ -1000,7 +1000,11 @@ class _Run {
     bindersFile: settings,
     recoveryDirectory: rec,
     folderCheckInterval: Duration.zero,
-    leaveSaveLimit: const Duration(milliseconds: 300),
+    // Scaled on CI: a leave-save that outlasts it is detached and leaves a recovery entry
+    // for the backoff (seed 6 of android publish, CI 48291492526); a slow runner took
+    // that path by timing alone, which the sequences are not about. The probes that
+    // want it hold the save on a gate.
+    leaveSaveLimit: const Duration(milliseconds: 300) * realIoScale,
     storeFactory: (d) => _stores.putIfAbsent(_norm(d.path), () => _Chaos(d)),
     binderStoreFactory: (d) => SeamStore(d, _seams),
     binderRecheckDelay: const Duration(milliseconds: 100),

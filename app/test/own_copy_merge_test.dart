@@ -22,6 +22,7 @@ import 'package:noted_core/src/storage/dataless.dart'
 import 'support/armed_module.dart';
 import 'support/busy_retry.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart' show realIoUntil;
 
 Map<String, Object?> doc(String text) => {
   'document': {
@@ -603,7 +604,17 @@ void main() {
       nb.syncHook = null;
       gate.complete();
       await nb.flush();
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // The save the gate held ends on its own clock: wait for what it writes, not for a fixed time.
+      await realIoUntil(
+        () {
+          try {
+            return ids(read(originalPath())).containsAll({baseBox.id, a.id, e.id});
+          } on Object {
+            return false; // read while the file is being replaced
+          }
+        },
+        'the held save to write the merged page',
+      );
       expect(ids(read(originalPath())), containsAll({baseBox.id, a.id, e.id}));
     });
 
