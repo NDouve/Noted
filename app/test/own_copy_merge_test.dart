@@ -607,11 +607,15 @@ void main() {
       // The save the gate held ends on its own clock: wait for what it writes, not for a fixed time.
       await realIoUntil(
         () {
+          Set<String> got;
           try {
-            return ids(read(originalPath())).containsAll({baseBox.id, a.id, e.id});
+            got = ids(read(originalPath()));
           } on Object {
             return false; // read while the file is being replaced
           }
+          // A stale write that is corrected later must not pass: E without A is wrong at once.
+          if (got.contains(e.id) && !got.contains(a.id)) fail('the original held E without A: a stale write');
+          return got.containsAll({baseBox.id, a.id, e.id});
         },
         'the held save to write the merged page',
       );

@@ -297,6 +297,7 @@ void main() {
       await attempt;
       expect(fired, isTrue);
       expect(exclusiveAt, isNotNull, reason: 'the exclusive lock was free at about the limit');
+      expect(exclusiveAt!, greaterThanOrEqualTo(limit.inMilliseconds), reason: 'not before the limit');
       expect(exclusiveAt!, lessThan(end), reason: 'before greets() returned');
       expect(out.isError, isTrue);
       expect(out.text, contains('busy'));
