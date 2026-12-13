@@ -53,6 +53,20 @@ void main() {
       expect(boxContentRevision({...plain, 'owner': 'x'}), isNot(boxContentRevision(plain)));
     });
 
+    test('is one fixed value for content with a double, non-ASCII text and nested keys (regression guard)', () {
+      // The first 16 hex characters of the SHA-256 (computed outside Dart, by
+      // sha256sum) of the UTF-8 text {"n":[1,2.0],"z":{"a":"héllo €","b":1.5}}:
+      // a change of the canonical form (key order, number or text encoding)
+      // changes every revision an AI holds, so it must be a deliberate one.
+      expect(
+        boxContentRevision({
+          'z': {'b': 1.5, 'a': 'héllo €'},
+          'n': [1, 2.0],
+        }),
+        '17037a6f345d0e6f',
+      );
+    });
+
     test('is the first 16 characters of the SHA-256 of the canonical JSON', () {
       expect(boxContentRevision({'b': 1, 'a': [1, 2]}), aiKeyHash('{"a":[1,2],"b":1}').substring(0, 16));
     });
