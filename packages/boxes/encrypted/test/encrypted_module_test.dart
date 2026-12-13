@@ -1224,6 +1224,38 @@ void main() {
       });
     });
 
+    testWidgets('typing / in an unlocked box opens no slash menu', (t) async {
+      final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('SECRET'));
+      await pump(t, pageOf([encryptedRecord('e', data)]));
+      await unlock(t, passphrase: _p1);
+      final editor = await edit(t);
+      final shortcuts = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).characterShortcutEvents;
+      expect(shortcuts.where((e) => e.character == '/'), isEmpty);
+      // What typing the character does: run every shortcut for it.
+      for (final e in shortcuts.where((e) => e.character == '/')) {
+        await e.execute(editor);
+      }
+      await frames(t, 10);
+      expect(find.byType(SelectionMenuWidget), findsNothing);
+    });
+
+    testWidgets('a plain note still has the slash menu', (t) async {
+      final note = BoxRecord.create(
+        id: 'n',
+        typeId: 'noted.note',
+        dataVersion: 1,
+        bounds: const Bounds(100, 100, 360, 120),
+        data: RawJson.encode(noteDoc('text')),
+        snapshotText: 'text',
+        rev: 'r-n',
+      );
+      await pump(t, pageOf([note]));
+      await t.tap(find.textContaining('text', findRichText: true));
+      await frames(t);
+      final shortcuts = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).characterShortcutEvents;
+      expect(shortcuts.where((e) => e.character == '/'), hasLength(1));
+    });
+
     testWidgets('a pasted image adds no file and no box, and says why', (t) async {
       modules.register(_Images());
       final store = _Store();
