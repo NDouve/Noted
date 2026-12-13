@@ -34,7 +34,26 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
+      # A push to a run/* branch (a builder's branch, run/<task>) is tested
+      # merged with main, as the PM will merge it: the full history is
+      # fetched so that main can be merged in. Every other push and every
+      # pull request is tested as it is.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ startsWith(github.ref, 'refs/heads/run/') && github.event_name == 'push' && 0 || 1 }}
+
+      - name: Merge main into the run branch
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/run/')
+        shell: bash
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git fetch origin main
+          if ! git merge --no-edit origin/main; then
+            echo "::error title=Merge conflict with main::${GITHUB_REF_NAME} does not merge cleanly into main. Conflicting files: $(git diff --name-only --diff-filter=U | tr '\n' ' ')"
+            exit 1
+          fi
+          git log --oneline -n 3
 
       - uses: subosito/flutter-action@v2
         with:
@@ -63,6 +82,8 @@ jobs:
         run: |
           Import-Module Pester -MaximumVersion 3.99 -Force
           $r = Invoke-Pester app/scripts/test/register-mcp.tests.ps1 -PassThru
+          if ($r.FailedCount -gt 0) { exit 1 }
+          $r = Invoke-Pester app/scripts/test/run-integration-tests.tests.ps1 -PassThru
           if ($r.FailedCount -gt 0) { exit 1 }
 
       # Every package that has a test/ directory: app, packages/* and
