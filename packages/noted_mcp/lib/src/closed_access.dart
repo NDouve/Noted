@@ -2534,6 +2534,7 @@ final class ClosedAccess {
     final writer = ClosedWriter(dataDir: dataDir, folders: library.folders);
     final archivePath = r.archive.path!;
     final livePath = plan.path;
+    var archiveWritten = false;
     if (beforeRead != null) await beforeRead!(attempt);
     final live0 = await _readPageFile(livePath);
     final arch0 = await _readPageFile(archivePath);
@@ -2607,6 +2608,9 @@ final class ClosedAccess {
       final copied = await writer.replacePage(archivePath, expected: arch0.bytes, text: utf8.encode(out), alive: alive, mayCommit: mayCommit, abandonCommit: abandonCommit);
       switch (copied) {
         case PageReplace.done:
+          // A file has changed: from here the time limit no longer applies
+          // (0144), whatever happens to the live page's move aside.
+          archiveWritten = true;
           break;
         case PageReplace.changed:
           return attempt == 0 ? null : _error(AiLinkCode.busy);
@@ -2681,7 +2685,9 @@ final class ClosedAccess {
         text: utf8.encode(out),
         alive: alive,
         mayCommit: () => archiveHoldsNow() && mayCommit(),
-        abandonCommit: abandonCommit,
+        abandonCommit: () {
+          if (!archiveWritten) abandonCommit();
+        },
         stillRedundant: archiveHoldsNow,
       );
       switch (res) {
