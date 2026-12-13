@@ -41,7 +41,8 @@ void main() {
     expect(csv, flowToCsv(d));
     expect(csv, startsWith('id,name,status,owner,start,end,progress,group,parent,depends_on\r\n'));
     final json = (await module.export(d, flowJsonExportFormat, ctx))!.bytes;
-    expect((decodeFlowFile(json) as FlowFileOk).data, d);
+    // The file always names the layout mode and direction.
+    expect((decodeFlowFile(json) as FlowFileOk).data, d.withTop({'layout': 'manual', 'direction': 'auto'}));
     final text = utf8.decode((await module.export(d, ExportFormat.text, ctx))!.bytes);
     expect(text, flowSnapshot(d));
   });
@@ -54,7 +55,7 @@ void main() {
     expect(module.fileAffinity(IncomingFile('x.json', json)), 0);
     final made = await module.createFromFile(file, _NoticeStore());
     expect(made, isNotNull);
-    expect(jsonEncode(made!.$1.toJson()), jsonEncode(d.toJson()));
+    expect(jsonEncode(made!.$1.toJson()), jsonEncode(d.withTop({'layout': 'manual', 'direction': 'auto'}).toJson()));
     expect(made.$2, newFlowBoxSize);
   });
 

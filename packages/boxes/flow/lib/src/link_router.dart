@@ -1,0 +1,612 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' show Offset, Rect;
+
+import 'package:noted_core/noted_core.dart' show FlowDirection;
+
+// The Flowchart's link routing (task 9). Pure Dart, deterministic.
+//
+// Orthogonal routes by A* over a sparse grid made from the item boxes' edges
+// inflated by [routeMargin]. A route may not enter the inflated box of an
+// item that is not one of its two ends, bends cost, and the links on one
+// side of a box leave it spread along that side, ordered by where they go.
+// Links between the same two items (either direction, same kind, same
+// violation state) share one route. Labels take the first free place along
+// their route.
+//
+// Guarantee: when neither end box overlaps or touches another inflated box,
+// no route passes behind a box that isn't one of its ends. Otherwise
+// (overlapping boxes or pins in Manual) the route that crosses the fewest
+// other boxes is taken, or [flowConnector] when the search finds none. A
+// link is always drawn. Each search is capped at [routeMaxExpansions].
+
+/// How far a route keeps from a box that isn't one of its ends: under half of
+/// the gap between items.
+const double routeMargin = 12;
+
+/// How far a route runs straight out of (or into) a box before it may turn.
+const double routeStub = 12;
+
+/// The most grid steps one search expands.
+const int routeMaxExpansions = 20000;
+
+/// The most grid vertices a search may use; a flow with more draws simple
+/// connectors ([flowConnector]) instead.
+const int routeMaxCells = 600000;
+
+const double _bendCost = 40;
+const double _crossCost = 3000;
+
+enum RouteSide { top, right, bottom, left }
+
+/// One link to route.
+final class RouteLink {
+  const RouteLink({required this.id, required this.from, required this.to, this.kind = 'depends', this.violated = false, this.label});
+
+  final String id;
+  final String from;
+  final String to;
+  final String kind;
+  final bool violated;
+  final String? label;
+}
+
+/// One route, shared by every link of its bundle.
+final class RoutedEdge {
+  const RoutedEdge({
+    required this.leadId,
+    required this.linkIds,
+    required this.points,
+    required this.arrowEnd,
+    required this.arrowStart,
+    required this.label,
+    required this.labelRect,
+  });
+
+  /// The bundle's first link by id, whose direction the route has.
+  final String leadId;
+  final List<String> linkIds;
+
+  /// From the first end's port to the second's.
+  final List<Offset> points;
+
+  /// A link of the bundle runs along the route, and a link runs against it.
+  final bool arrowEnd;
+  final bool arrowStart;
+
+  /// The labels of the bundle joined with " · ", or null.
+  final String? label;
+  final Rect? labelRect;
+}
+
+/// The orthogonal connector from shape [a] to shape [b]: down or up between
+/// their bottom and top middles when one is clear above the other, else
+/// across between their sides, else around the right of both. The route a
+/// link takes when the search finds none.
+List<Offset> flowConnector(Rect a, Rect b) {
+  const clear = 8.0;
+  if (b.top >= a.bottom + clear) {
+    final s = a.bottomCenter, e = b.topCenter;
+    final y = (a.bottom + b.top) / 2;
+    return [s, Offset(s.dx, y), Offset(e.dx, y), e];
+  }
+  if (b.bottom <= a.top - clear) {
+    final s = a.topCenter, e = b.bottomCenter;
+    final y = (a.top + b.bottom) / 2;
+    return [s, Offset(s.dx, y), Offset(e.dx, y), e];
+  }
+  if (b.left >= a.right + clear) {
+    final s = a.centerRight, e = b.centerLeft;
+    final x = (a.right + b.left) / 2;
+    return [s, Offset(x, s.dy), Offset(x, e.dy), e];
+  }
+  if (b.right <= a.left - clear) {
+    final s = a.centerLeft, e = b.centerRight;
+    final x = (a.left + b.right) / 2;
+    return [s, Offset(x, s.dy), Offset(x, e.dy), e];
+  }
+  final s = a.centerRight, e = b.centerRight;
+  final x = math.max(a.right, b.right) + 24;
+  return [s, Offset(x, s.dy), Offset(x, e.dy), e];
+}
+
+(RouteSide, RouteSide) _sides(Rect a, Rect b, FlowDirection hint) {
+  const clear = 8.0;
+  final below = b.top >= a.bottom + clear, above = b.bottom <= a.top - clear;
+  final right = b.left >= a.right + clear, left = b.right <= a.left - clear;
+  final vertical = below || above, horizontal = right || left;
+  if (vertical || horizontal) {
+    final useVertical = vertical && horizontal
+        ? switch (hint) {
+            FlowDirection.tb => true,
+            FlowDirection.lr => false,
+            FlowDirection.auto => (b.center.dy - a.center.dy).abs() >= (b.center.dx - a.center.dx).abs(),
+          }
+        : vertical;
+    if (useVertical) return below ? (RouteSide.bottom, RouteSide.top) : (RouteSide.top, RouteSide.bottom);
+    return right ? (RouteSide.right, RouteSide.left) : (RouteSide.left, RouteSide.right);
+  }
+  return (RouteSide.right, RouteSide.right);
+}
+
+// Outward unit direction of a side, and the grid direction code (0 up, 1
+// right, 2 down, 3 left).
+int _dirOf(RouteSide s) => switch (s) {
+  RouteSide.top => 0,
+  RouteSide.right => 1,
+  RouteSide.bottom => 2,
+  RouteSide.left => 3,
+};
+
+const List<int> _dx = [0, 1, 0, -1];
+const List<int> _dy = [-1, 0, 1, 0];
+
+final class _Bundle {
+  _Bundle(this.links);
+
+  final List<RouteLink> links;
+  RouteLink get lead => links.first;
+  late RouteSide sideA, sideB;
+  late Offset portA, portB, stubA, stubB;
+}
+
+final class _PortEnd {
+  _PortEnd(this.bundle, this.isA, this.sortKey);
+
+  final _Bundle bundle;
+  final bool isA;
+  final double sortKey;
+}
+
+/// Routes [links] between the boxes [nodes]. [hint] is the layout's
+/// direction, which decides the side a link leaves when two would do.
+/// The result has one [RoutedEdge] per bundle, in order of the lead link's
+/// id. A link with an end not in [nodes], or to itself, is left out.
+List<RoutedEdge> routeLinks(
+  Map<String, Rect> nodes,
+  List<RouteLink> links, {
+  FlowDirection hint = FlowDirection.auto,
+  int maxExpansions = routeMaxExpansions,
+}) {
+  // Bundles.
+  final byKey = <String, List<RouteLink>>{};
+  final sortedLinks = [
+    for (final l in links)
+      if (l.from != l.to && nodes.containsKey(l.from) && nodes.containsKey(l.to)) l,
+  ]..sort((a, b) => a.id.compareTo(b.id));
+  for (final l in sortedLinks) {
+    final (lo, hi) = l.from.compareTo(l.to) <= 0 ? (l.from, l.to) : (l.to, l.from);
+    (byKey['$lo\u0000$hi\u0000${l.kind}\u0000${l.violated}'] ??= []).add(l);
+  }
+  final bundles = [for (final b in byKey.values) _Bundle(b)]..sort((a, b) => a.lead.id.compareTo(b.lead.id));
+  if (bundles.isEmpty) return const [];
+
+  // Sides and ports.
+  final ends = <String, List<_PortEnd>>{};
+  for (final b in bundles) {
+    final ra = nodes[b.lead.from]!, rb = nodes[b.lead.to]!;
+    final (sa, sb) = _sides(ra, rb, hint);
+    b.sideA = sa;
+    b.sideB = sb;
+    double along(RouteSide s, Rect other) => (s == RouteSide.top || s == RouteSide.bottom) ? other.center.dx : other.center.dy;
+    (ends['${b.lead.from}|${sa.index}'] ??= []).add(_PortEnd(b, true, along(sa, rb)));
+    (ends['${b.lead.to}|${sb.index}'] ??= []).add(_PortEnd(b, false, along(sb, ra)));
+  }
+  for (final e in ends.entries) {
+    final bar = e.key.lastIndexOf('|');
+    final r = nodes[e.key.substring(0, bar)]!;
+    final side = RouteSide.values[int.parse(e.key.substring(bar + 1))];
+    final list = e.value
+      ..sort((x, y) {
+        final c = x.sortKey.compareTo(y.sortKey);
+        return c != 0 ? c : x.bundle.lead.id.compareTo(y.bundle.lead.id);
+      });
+    for (final (k, p) in list.indexed) {
+      final t = (k + 1) / (list.length + 1);
+      final Offset port = switch (side) {
+        RouteSide.top => Offset((r.left + r.width * t).roundToDouble(), r.top),
+        RouteSide.bottom => Offset((r.left + r.width * t).roundToDouble(), r.bottom),
+        RouteSide.left => Offset(r.left, (r.top + r.height * t).roundToDouble()),
+        RouteSide.right => Offset(r.right, (r.top + r.height * t).roundToDouble()),
+      };
+      final d = _dirOf(side);
+      final stub = port + Offset(_dx[d] * routeStub, _dy[d] * routeStub);
+      if (p.isA) {
+        p.bundle.portA = port;
+        p.bundle.stubA = stub;
+      } else {
+        p.bundle.portB = port;
+        p.bundle.stubB = stub;
+      }
+    }
+  }
+
+  final grid = _Grid(nodes, bundles);
+  final routes = <List<Offset>>[];
+  for (final b in bundles) {
+    final ra = nodes[b.lead.from]!, rb = nodes[b.lead.to]!;
+    final ia = grid.indexOf[b.lead.from]!, ib = grid.indexOf[b.lead.to]!;
+    if (grid.tooBig) {
+      routes.add(flowConnector(ra, rb));
+      continue;
+    }
+    List<Offset>? route;
+    for (final soft in const [false, true]) {
+      final path = grid.search(b.stubA, _dirOf(b.sideA), b.stubB, (_dirOf(b.sideB) + 2) % 4, ia, ib, ra, rb, soft: soft, maxExpansions: maxExpansions);
+      if (path != null) {
+        route = _tidy([b.portA, ...path, b.portB]);
+        break;
+      }
+    }
+    routes.add(route ?? flowConnector(ra, rb));
+  }
+
+  // Labels, in order of the lead link's id.
+  final placed = <Rect>[];
+  final out = <RoutedEdge>[];
+  for (final (i, b) in bundles.indexed) {
+    final pts = routes[i];
+    final labels = <String>[];
+    for (final l in b.links) {
+      final t = l.label;
+      if (t != null && t.isNotEmpty && !labels.contains(t)) labels.add(t);
+    }
+    final text = labels.isEmpty ? null : labels.join(' · ');
+    Rect? rect;
+    if (text != null) {
+      rect = _placeLabel(pts, text, nodes.values, placed);
+      placed.add(rect);
+    }
+    final lead = b.lead;
+    out.add(
+      RoutedEdge(
+        leadId: lead.id,
+        linkIds: [for (final l in b.links) l.id],
+        points: pts,
+        arrowEnd: b.links.any((l) => l.from == lead.from),
+        arrowStart: b.links.any((l) => l.from != lead.from),
+        label: text,
+        labelRect: rect,
+      ),
+    );
+  }
+  return out;
+}
+
+/// The size a label of [text] takes (an estimate: the painter draws it in one
+/// line, cut at 160 px).
+Offset estimateLabelSize(String text) => Offset(math.min(168.0, text.length * 6.2 + 8), 20);
+
+Rect _placeLabel(List<Offset> pts, String text, Iterable<Rect> boxes, List<Rect> placed) {
+  final size = estimateLabelSize(text);
+  final segments = <(Offset, Offset)>[
+    for (var i = 0; i + 1 < pts.length; i++)
+      if (pts[i] != pts[i + 1]) (pts[i], pts[i + 1]),
+  ];
+  final order = [for (var i = 0; i < segments.length; i++) i]
+    ..sort((a, b) {
+      final c = (segments[b].$2 - segments[b].$1).distance.compareTo((segments[a].$2 - segments[a].$1).distance);
+      return c != 0 ? c : a.compareTo(b);
+    });
+  final candidates = <Offset>[
+    for (final i in order) (segments[i].$1 + segments[i].$2) / 2,
+    for (final f in const [1 / 3, 2 / 3])
+      for (final i in order) segments[i].$1 + (segments[i].$2 - segments[i].$1) * f,
+  ];
+  if (candidates.isEmpty) candidates.add(pts.first);
+  Rect at(Offset c) => Rect.fromCenter(center: c, width: size.dx, height: size.dy);
+  double covered(Rect r) {
+    var a = 0.0;
+    for (final b in [...boxes, ...placed]) {
+      final i = r.intersect(b);
+      if (i.width > 0 && i.height > 0) a += i.width * i.height;
+    }
+    return a;
+  }
+
+  Rect? least;
+  var leastArea = double.infinity;
+  for (final c in candidates) {
+    final r = at(c);
+    final a = covered(r);
+    if (a == 0) return r;
+    if (a < leastArea) {
+      leastArea = a;
+      least = r;
+    }
+  }
+  return least!;
+}
+
+// [pts] without repeated points and without the middle of three on a line.
+List<Offset> _tidy(List<Offset> pts) {
+  final out = <Offset>[];
+  for (final p in pts) {
+    if (out.isNotEmpty && out.last == p) continue;
+    while (out.length >= 2) {
+      final a = out[out.length - 2], b = out.last;
+      if ((a.dx == b.dx && b.dx == p.dx) || (a.dy == b.dy && b.dy == p.dy)) {
+        out.removeLast();
+      } else {
+        break;
+      }
+    }
+    out.add(p);
+  }
+  return out;
+}
+
+// The sparse grid: the lines are the inflated boxes' edges, the ports' and
+// stubs' lines, an outer ring and the middle of each wide channel.
+final class _Grid {
+  _Grid(Map<String, Rect> nodes, List<_Bundle> bundles) {
+    final ids = nodes.keys.toList()..sort();
+    boxes = [for (final id in ids) nodes[id]!];
+    indexOf = {for (final (i, id) in ids.indexed) id: i};
+    final xset = <double>{}, yset = <double>{};
+    for (final r in boxes) {
+      xset..add(r.left - routeMargin)..add(r.right + routeMargin);
+      yset..add(r.top - routeMargin)..add(r.bottom + routeMargin);
+    }
+    for (final b in bundles) {
+      for (final p in [b.stubA, b.stubB, b.portA, b.portB]) {
+        xset.add(p.dx);
+        yset.add(p.dy);
+      }
+    }
+    var minX = double.infinity, maxX = -double.infinity, minY = double.infinity, maxY = -double.infinity;
+    for (final r in boxes) {
+      minX = math.min(minX, r.left);
+      maxX = math.max(maxX, r.right);
+      minY = math.min(minY, r.top);
+      maxY = math.max(maxY, r.bottom);
+    }
+    xset..add(minX - 3 * routeMargin)..add(maxX + 3 * routeMargin);
+    yset..add(minY - 3 * routeMargin)..add(maxY + 3 * routeMargin);
+    xs = _withMiddles(xset.toList()..sort());
+    ys = _withMiddles(yset.toList()..sort());
+    w = xs.length;
+    h = ys.length;
+    tooBig = w * h > routeMaxCells;
+    if (tooBig) {
+      first = hFirst = vFirst = Int32List(0);
+      cost = Float64List(0);
+      parent = stamp = Int32List(0);
+      return;
+    }
+    first = Int32List(w * h)..fillRange(0, w * h, -1);
+    hFirst = Int32List(w * h)..fillRange(0, w * h, -1);
+    vFirst = Int32List(w * h)..fillRange(0, w * h, -1);
+    for (var k = 0; k < boxes.length; k++) {
+      final r = boxes[k].inflate(routeMargin);
+      final il = _find(xs, r.left), ir = _find(xs, r.right), jt = _find(ys, r.top), jb = _find(ys, r.bottom);
+      for (var j = jt + 1; j < jb; j++) {
+        for (var i = il + 1; i < ir; i++) {
+          _mark(first, extra, 0, j * w + i, k);
+        }
+        for (var i = il; i < ir; i++) {
+          _mark(hFirst, extra, 1, j * w + i, k);
+        }
+      }
+      for (var i = il + 1; i < ir; i++) {
+        for (var j = jt; j < jb; j++) {
+          _mark(vFirst, extra, 2, j * w + i, k);
+        }
+      }
+    }
+    final n = w * h * 4;
+    cost = Float64List(n);
+    parent = Int32List(n);
+    stamp = Int32List(n);
+  }
+
+  late final List<Rect> boxes;
+  late final Map<String, int> indexOf;
+  late final List<double> xs, ys;
+  late final int w, h;
+  late final bool tooBig;
+  late final Int32List first, hFirst, vFirst;
+  // The second and later boxes covering a vertex or an edge: kind * (w*h) + index.
+  final Map<int, List<int>> extra = {};
+  late final Float64List cost;
+  late final Int32List parent, stamp;
+  var _generation = 0;
+
+  static List<double> _withMiddles(List<double> v) {
+    final out = <double>[];
+    for (var i = 0; i < v.length; i++) {
+      out.add(v[i]);
+      if (i + 1 < v.length && v[i + 1] - v[i] >= 20) out.add(((v[i] + v[i + 1]) / 2).roundToDouble());
+    }
+    return out;
+  }
+
+  static int _find(List<double> v, double x) {
+    var lo = 0, hi = v.length - 1;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (v[mid] < x - 1e-9) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  void _mark(Int32List list, Map<int, List<int>> extra, int kind, int idx, int k) {
+    if (list[idx] == -1) {
+      list[idx] = k;
+    } else {
+      (extra[kind * w * h + idx] ??= []).add(k);
+    }
+  }
+
+  // Whether the cell [idx] of [list] is covered by a box other than [ea] and [eb].
+  bool _covered(Int32List list, int kind, int idx, int ea, int eb) {
+    final f = list[idx];
+    if (f == -1) return false;
+    if (f != ea && f != eb) return true;
+    final more = extra[kind * w * h + idx];
+    return more != null && more.any((k) => k != ea && k != eb);
+  }
+
+  static bool _inside(Rect r, double x1, double y1, double x2, double y2) {
+    // The open segment (x1,y1)-(x2,y2), axis-parallel, meets r's interior.
+    if (y1 == y2) return y1 > r.top && y1 < r.bottom && math.max(x1, x2) > r.left && math.min(x1, x2) < r.right;
+    return x1 > r.left && x1 < r.right && math.max(y1, y2) > r.top && math.min(y1, y2) < r.bottom;
+  }
+
+  /// The grid vertices from [start] to [goal] (both stub points), as points;
+  /// null when none. The route leaves in direction [startDir] and ends going
+  /// [goalDir].
+  List<Offset>? search(
+    Offset start,
+    int startDir,
+    Offset goal,
+    int goalDir,
+    int ea,
+    int eb,
+    Rect ra,
+    Rect rb, {
+    required bool soft,
+    required int maxExpansions,
+  }) {
+    final si = _find(xs, start.dx), sj = _find(ys, start.dy);
+    final gi = _find(xs, goal.dx), gj = _find(ys, goal.dy);
+    final startV = sj * w + si, goalV = gj * w + gi;
+    if (startV == goalV) return [start];
+    if (!soft && _vertexBlocked(startV, ea, eb, ra, rb)) return null;
+    if (!soft && _vertexBlocked(goalV, ea, eb, ra, rb)) return null;
+    if (_ownBlocked(ra, rb, xs[si], ys[sj]) || _ownBlocked(ra, rb, xs[gi], ys[gj])) return null;
+    final gen = ++_generation;
+    final heap = _Heap();
+    final s0 = startV * 4 + startDir;
+    stamp[s0] = gen;
+    cost[s0] = 0;
+    parent[s0] = -1;
+    heap.push(_h(si, sj, gi, gj), s0);
+    var expanded = 0;
+    final goalState = goalV * 4 + goalDir;
+    while (heap.isNotEmpty) {
+      final state = heap.pop();
+      final g0 = cost[state];
+      if (state == goalState) {
+        final pts = <Offset>[];
+        for (var s = state; s != -1; s = parent[s]) {
+          final v = s >> 2;
+          final p = Offset(xs[v % w], ys[v ~/ w]);
+          if (pts.isEmpty || pts.last != p) pts.add(p);
+        }
+        return pts.reversed.toList();
+      }
+      if (++expanded > maxExpansions) return null;
+      final v = state >> 2, d = state & 3;
+      final i = v % w, j = v ~/ w;
+      for (var nd = 0; nd < 4; nd++) {
+        if (nd == (d + 2) % 4) continue;
+        final ni = i + _dx[nd], nj = j + _dy[nd];
+        if (ni < 0 || nj < 0 || ni >= w || nj >= h) continue;
+        final nv = nj * w + ni;
+        // The edge, then the vertex it arrives at.
+        final edgeIdx = nd == 1 ? v : (nd == 3 ? nv : (nd == 2 ? v : nv));
+        final horizontal = nd == 1 || nd == 3;
+        var step = (horizontal ? (xs[ni] - xs[i]).abs() : (ys[nj] - ys[j]).abs());
+        if (_segmentOwnBlocked(ra, rb, xs[i], ys[j], xs[ni], ys[nj])) continue;
+        final blockedEdge = _covered(horizontal ? hFirst : vFirst, horizontal ? 1 : 2, edgeIdx, ea, eb);
+        final blockedVertex = _vertexBlocked(nv, ea, eb, ra, rb);
+        if (blockedEdge || blockedVertex) {
+          if (!soft) continue;
+          step += _crossCost;
+        }
+        var ndir = nd;
+        var add = step + (nd != d ? _bendCost : 0);
+        if (nv == goalV) {
+          // Arriving: the last turn into the box counts as a bend.
+          if (nd != goalDir) add += _bendCost;
+          ndir = goalDir;
+        }
+        final ns = nv * 4 + ndir;
+        final c = g0 + add;
+        if (stamp[ns] == gen && cost[ns] <= c) continue;
+        stamp[ns] = gen;
+        cost[ns] = c;
+        parent[ns] = state;
+        heap.push(c + _h(ni, nj, gi, gj), ns);
+      }
+    }
+    return null;
+  }
+
+  double _h(int i, int j, int gi, int gj) => (xs[i] - xs[gi]).abs() + (ys[j] - ys[gj]).abs();
+
+  bool _vertexBlocked(int v, int ea, int eb, Rect ra, Rect rb) => _covered(first, 0, v, ea, eb);
+
+  // A point strictly inside either end box.
+  bool _ownBlocked(Rect ra, Rect rb, double x, double y) =>
+      (x > ra.left && x < ra.right && y > ra.top && y < ra.bottom) || (x > rb.left && x < rb.right && y > rb.top && y < rb.bottom);
+
+  bool _segmentOwnBlocked(Rect ra, Rect rb, double x1, double y1, double x2, double y2) =>
+      _inside(ra, x1, y1, x2, y2) || _inside(rb, x1, y1, x2, y2);
+}
+
+// A binary min-heap of (priority, state), ties by insertion order.
+final class _Heap {
+  final List<double> _p = [];
+  final List<int> _s = [];
+  final List<int> _n = [];
+  int _count = 0;
+
+  bool get isNotEmpty => _p.isNotEmpty;
+
+  bool _less(int a, int b) => _p[a] != _p[b] ? _p[a] < _p[b] : _n[a] < _n[b];
+
+  void _swap(int a, int b) {
+    final p = _p[a];
+    _p[a] = _p[b];
+    _p[b] = p;
+    final s = _s[a];
+    _s[a] = _s[b];
+    _s[b] = s;
+    final n = _n[a];
+    _n[a] = _n[b];
+    _n[b] = n;
+  }
+
+  void push(double priority, int state) {
+    _p.add(priority);
+    _s.add(state);
+    _n.add(_count++);
+    var i = _p.length - 1;
+    while (i > 0) {
+      final up = (i - 1) >> 1;
+      if (!_less(i, up)) break;
+      _swap(i, up);
+      i = up;
+    }
+  }
+
+  int pop() {
+    final top = _s[0];
+    final last = _p.length - 1;
+    _swap(0, last);
+    _p.removeLast();
+    _s.removeLast();
+    _n.removeLast();
+    var i = 0;
+    while (true) {
+      final l = 2 * i + 1, r = l + 1;
+      var m = i;
+      if (l < _p.length && _less(l, m)) m = l;
+      if (r < _p.length && _less(r, m)) m = r;
+      if (m == i) break;
+      _swap(i, m);
+      i = m;
+    }
+    return top;
+  }
+}

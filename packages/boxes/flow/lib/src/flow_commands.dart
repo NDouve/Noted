@@ -16,6 +16,10 @@ abstract final class FlowCommands {
 
   /// Opens the status menu for the selected items of the focused flow box.
   static const String setStatus = 'noted.flow.setStatus';
+
+  /// Places the items of the focused Manual Flowchart by the layered layout,
+  /// leaving pinned items where they are (one undo step).
+  static const String autoArrange = 'noted.flow.autoArrange';
 }
 
 /// The size of a new flow box.
@@ -40,6 +44,14 @@ List<Command> flowCommands(FlowModule module, CommandHost host) => [
     enabled: () => !host.controller.readOnly && (module.focused.value?.hasSelection ?? false),
     listenable: Listenable.merge([host.controller, module.focused]),
     invoke: () => module.focused.value?.showStatusMenu(),
+  ),
+  Command(
+    id: FlowCommands.autoArrange,
+    label: 'Auto-arrange',
+    icon: Icons.auto_fix_high_outlined,
+    enabled: () => !host.controller.readOnly && module.focused.value != null && module.focused.value!.autoArrangeBlocked == null,
+    listenable: Listenable.merge([host.controller, module.focused]),
+    invoke: () => module.focused.value?.autoArrange(),
   ),
 ];
 

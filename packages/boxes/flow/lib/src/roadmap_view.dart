@@ -14,7 +14,7 @@ import 'package:noted_core/noted_core.dart';
 import 'draft_hook.dart';
 import 'flow_header.dart';
 import 'flow_module.dart';
-import 'flow_view.dart' show FlowBoxTarget, commitFlowOps;
+import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly;
 import 'roadmap_layout.dart';
 import 'roadmap_painter.dart';
 import 'timeline_painter.dart';
@@ -240,6 +240,12 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
 
   @override
   bool get hasSelection => _selected.isNotEmpty;
+
+  @override
+  String? get autoArrangeBlocked => flowArrangeFlowchartOnly;
+
+  @override
+  void autoArrange() {}
 
   @override
   void setStatusAt(int index) {

@@ -7,6 +7,10 @@ import 'dart:ui' show Offset, Rect;
 
 import 'package:noted_core/noted_core.dart';
 
+import 'layered_layout.dart';
+import 'link_router.dart';
+
+
 /// The size of an item's shape on the flowchart.
 const double flowNodeWidth = 160;
 const double flowNodeHeight = 56;
@@ -22,10 +26,20 @@ const double flowchartMargin = 48;
 /// The radius of an edge handle, drawn on the four sides of a selected item.
 const double flowNodeHandleRadius = 5;
 
-/// One link as drawn: an orthogonal connector from [points.first] to
-/// [points.last], with its arrow at the end.
+/// One link as drawn: an orthogonal route from [points.first] to
+/// [points.last]. Links of a bundle (the same two items, same kind) share one
+/// route, drawn once, by the [lead] link.
 final class FlowchartEdge {
-  const FlowchartEdge(this.link, this.points, {required this.back});
+  const FlowchartEdge(
+    this.link,
+    this.points, {
+    required this.back,
+    this.lead = true,
+    this.arrowEnd = true,
+    this.arrowStart = false,
+    this.label,
+    this.labelRect,
+  });
 
   final FlowLink link;
   final List<Offset> points;
@@ -34,8 +48,24 @@ final class FlowchartEdge {
   /// its own direction).
   final bool back;
 
-  /// Where a label goes: the middle of the middle segment.
+  /// This link's bundle is drawn through it; the others of the bundle are
+  /// not drawn again.
+  final bool lead;
+
+  /// The route has an arrowhead at its end, and at its start (a link runs
+  /// each way).
+  final bool arrowEnd;
+  final bool arrowStart;
+
+  /// The bundle's labels joined with " · ", where the label goes, or null.
+  final String? label;
+  final Rect? labelRect;
+
+  /// Where a label goes: its placed rectangle's centre, else the middle of
+  /// the middle segment.
   Offset get labelAt {
+    final r = labelRect;
+    if (r != null) return r.center;
     if (points.length < 2) return points.first;
     final i = (points.length - 1) ~/ 2;
     return (points[i] + points[i + 1]) / 2;
@@ -46,7 +76,15 @@ final class FlowchartEdge {
 /// same data always gives the same layout. Coordinates are page-free "world"
 /// units: an item's `pos` is its shape's top-left corner.
 final class FlowchartLayout {
-  FlowchartLayout._({required this.nodes, required this.edges, required this.order, required this.bounds});
+  FlowchartLayout._({
+    required this.nodes,
+    required this.edges,
+    required this.order,
+    required this.bounds,
+    this.frames = const [],
+    this.direction = FlowDirection.tb,
+    this.crossings = 0,
+  });
 
   /// Each item's shape.
   final Map<String, Rect> nodes;
@@ -59,6 +97,15 @@ final class FlowchartLayout {
 
   /// The items and connectors with [flowchartMargin] around them.
   final Rect bounds;
+
+  /// The group frames of an Auto layout.
+  final List<LayeredFrame> frames;
+
+  /// The direction an Auto layout used (lr or tb); tb for Manual.
+  final FlowDirection direction;
+
+  /// The crossings of the layers' order (an Auto layout), before routing.
+  final int crossings;
 
   /// The ids of the links reversed for the layout.
   Set<String> get backEdges => {
@@ -90,33 +137,189 @@ final class FlowchartLayout {
     final w = math.min(r.width * 0.6, 100.0);
     return Rect.fromCenter(center: Offset(r.center.dx, r.center.dy + 12), width: w, height: 16);
   }
+
+  /// This layout with the items [moving] drawn moved by [shift] (a drag in
+  /// progress). The links that touch a moved item are drawn as simple
+  /// connectors ([flowConnector]); every other route is reused as it is, so
+  /// a drag costs no routing. The full route is made when the drag ends.
+  FlowchartLayout dragged(Set<String> moving, Offset shift) {
+    if (moving.isEmpty || shift == Offset.zero) return this;
+    final moved = {for (final e in nodes.entries) e.key: moving.contains(e.key) ? e.value.shift(shift) : e.value};
+    final drawn = [
+      for (final e in edges)
+        if (moving.contains(e.link.from) || moving.contains(e.link.to))
+          _simple(e, moved[e.link.from], moved[e.link.to])
+        else
+          e,
+    ];
+    Rect? all;
+    for (final r in moved.values) {
+      all = all == null ? r : all.expandToInclude(r);
+    }
+    for (final e in drawn) {
+      for (final p in e.points) {
+        all = all!.expandToInclude(Rect.fromCenter(center: p, width: 0, height: 0));
+      }
+    }
+    return FlowchartLayout._(
+      nodes: moved,
+      edges: drawn,
+      order: order,
+      bounds: (all ?? Rect.zero).inflate(flowchartMargin),
+      frames: [
+        for (final f in frames)
+          if (_memberRects(f, moved).isNotEmpty && _memberRects(f, moved).every((id) => moving.contains(id)))
+            LayeredFrame(f.group, f.rect.shift(shift))
+          else
+            f,
+      ],
+      direction: direction,
+      crossings: crossings,
+    );
+  }
+
+  // The ids of the items inside [f].
+  static List<String> _memberRects(LayeredFrame f, Map<String, Rect> nodes) => [
+    for (final e in nodes.entries)
+      if (f.rect.contains(e.value.center)) e.key,
+  ];
+
+  static FlowchartEdge _simple(FlowchartEdge e, Rect? a, Rect? b) {
+    if (a == null || b == null) return e;
+    return FlowchartEdge(e.link, flowConnector(a, b), back: e.back, lead: e.lead, arrowEnd: e.arrowEnd, arrowStart: e.arrowStart, label: e.label);
+  }
 }
 
-/// Lays out [data]'s flowchart. An item with a `pos` is drawn there; the
-/// others are placed by a layered layout over leads and depends links:
-/// back-edges are found by a depth-first search in id order and reversed for
-/// the layout only, each item's layer is its longest path from a source, and
-/// the items of a layer go left to right in `order`, then id. The items in
-/// [shifted] are drawn moved by [shift] (a drag in progress). With [only] (a
-/// drill-down) just those items and the links between them are laid out.
-FlowchartLayout layoutFlowchart(
-  FlowData data, {
-  Set<String> shifted = const {},
-  Offset shift = Offset.zero,
-  Set<String>? only,
-}) {
+/// Lays out [data]'s flowchart.
+///
+/// In an Auto box ([FlowData.layoutMode]) every item is placed by the layered
+/// layout ([layeredLayout]) over leads and depends links and `pos` is
+/// ignored. In a Manual box an item with a `pos` is drawn there, and the
+/// others are placed as they always were: back-edges found by a depth-first
+/// search in id order and reversed for the layout only, each item's layer its
+/// longest path from a source, and the items of a layer left to right in
+/// `order`, then id. Links are then routed around the boxes ([routeLinks]).
+/// With [only] (a drill-down) just those items and the links between them
+/// are laid out. [previousDirection] is the direction an automatic direction
+/// last came to, so a small edit doesn't turn the chart.
+FlowchartLayout layoutFlowchart(FlowData data, {Set<String>? only, FlowDirection? previousDirection}) {
   if (only != null) data = flowOnly(data, only);
   final items = data.items;
-  final byId = data.itemsById;
+  final edgesIn = _layoutEdges(data);
 
-  // The layout graph: leads and depends links between two different items.
-  final out = <String, List<(String, String)>>{}; // from -> (to, link id)
+  final nodes = <String, Rect>{};
+  final Set<String> back;
+  var direction = FlowDirection.tb;
+  var crossings = 0;
+  var frames = const <LayeredFrame>[];
+  if (data.layoutMode == FlowLayoutMode.auto) {
+    final r = layeredLayout(
+      nodes: [for (final i in items) i.id],
+      edges: edgesIn,
+      groups: {
+        for (final i in items)
+          if (i.group != null && data.groupsById.containsKey(i.group)) i.id: i.group!,
+      },
+      direction: data.direction,
+      previous: previousDirection,
+      nodeWidth: flowNodeWidth,
+      nodeHeight: flowNodeHeight,
+      layerGap: flowLayerGap,
+      nodeGap: flowNodeGap,
+    );
+    nodes.addAll(r.nodes);
+    back = r.reversed;
+    direction = r.direction;
+    crossings = r.crossings;
+    frames = r.frames;
+  } else {
+    back = _legacy(items, edgesIn, nodes);
+    direction = data.direction == FlowDirection.auto ? FlowDirection.auto : data.direction;
+  }
+
+  final violated = flowViolatedLinks(data);
+  final routed = routeLinks(
+    nodes,
+    [
+      for (final l in data.links)
+        if (l.from != null && l.to != null && l.from != l.to && nodes.containsKey(l.from) && nodes.containsKey(l.to))
+          RouteLink(
+            id: l.id,
+            from: l.from!,
+            to: l.to!,
+            kind: l.shownKind,
+            violated: violated.contains(l.id),
+            label: l.label,
+          ),
+    ],
+    hint: direction,
+  );
+  final bundleOf = <String, RoutedEdge>{for (final b in routed) for (final id in b.linkIds) id: b};
+  final edges = <FlowchartEdge>[];
   for (final l in data.links) {
-    final k = l.shownKind;
-    if (k != FlowLinkKind.leads && k != FlowLinkKind.depends) continue;
-    final f = l.from, t = l.to;
-    if (f == null || t == null || f == t || !byId.containsKey(f) || !byId.containsKey(t)) continue;
-    (out[f] ??= []).add((t, l.id));
+    final b = bundleOf[l.id];
+    if (b == null) continue;
+    final lead = b.leadId == l.id;
+    edges.add(
+      FlowchartEdge(
+        l,
+        b.points,
+        back: back.contains(l.id),
+        lead: lead,
+        arrowEnd: b.arrowEnd,
+        arrowStart: b.arrowStart,
+        label: lead ? b.label : null,
+        labelRect: lead ? b.labelRect : null,
+      ),
+    );
+  }
+
+  Rect? all;
+  void grow(Rect r) => all = all == null ? r : all!.expandToInclude(r);
+  nodes.values.forEach(grow);
+  for (final e in edges) {
+    for (final p in e.points) {
+      grow(Rect.fromCenter(center: p, width: 0, height: 0));
+    }
+    if (e.labelRect != null) grow(e.labelRect!);
+  }
+  for (final f in frames) {
+    grow(f.rect);
+  }
+  final bounds = (all ?? Rect.zero).inflate(flowchartMargin);
+  return FlowchartLayout._(
+    nodes: nodes,
+    edges: edges,
+    order: [for (final i in items) i.id],
+    bounds: bounds,
+    frames: frames,
+    direction: direction == FlowDirection.auto ? FlowDirection.tb : direction,
+    crossings: crossings,
+  );
+}
+
+
+// The layout graph: leads and depends links between two different items.
+List<LayeredEdge> _layoutEdges(FlowData data) {
+  final byId = data.itemsById;
+  return [
+    for (final l in data.links)
+      if ((l.shownKind == FlowLinkKind.leads || l.shownKind == FlowLinkKind.depends) &&
+          l.from != null &&
+          l.to != null &&
+          l.from != l.to &&
+          byId.containsKey(l.from) &&
+          byId.containsKey(l.to))
+        LayeredEdge(l.id, l.from!, l.to!),
+  ];
+}
+
+// The Manual placement: an item with a `pos` is drawn there; the others by
+// longest path layers, left to right. Fills [nodes]; returns the back-edges.
+Set<String> _legacy(List<FlowItem> items, List<LayeredEdge> edges, Map<String, Rect> nodes) {
+  final out = <String, List<(String, String)>>{}; // from -> (to, link id)
+  for (final e in edges) {
+    (out[e.from] ??= []).add((e.to, e.id));
   }
   for (final list in out.values) {
     list.sort((a, b) {
@@ -176,7 +379,6 @@ FlowchartLayout layoutFlowchart(
   }
 
   // Placement: each layer left to right in item order.
-  final nodes = <String, Rect>{};
   final used = <int, int>{};
   for (final item in items) {
     final p = item.pos;
@@ -189,56 +391,66 @@ FlowchartLayout layoutFlowchart(
       used[l] = i + 1;
       r = Rect.fromLTWH(i * (flowNodeWidth + flowNodeGap), l * (flowNodeHeight + flowLayerGap), flowNodeWidth, flowNodeHeight);
     }
-    if (shifted.contains(item.id)) r = r.shift(shift);
     nodes[item.id] = r;
   }
-
-  final edges = <FlowchartEdge>[];
-  for (final l in data.links) {
-    final a = nodes[l.from], b = nodes[l.to];
-    if (a == null || b == null || l.from == l.to) continue;
-    edges.add(FlowchartEdge(l, flowConnector(a, b), back: back.contains(l.id)));
-  }
-
-  Rect? all;
-  for (final r in nodes.values) {
-    all = all == null ? r : all.expandToInclude(r);
-  }
-  for (final e in edges) {
-    for (final p in e.points) {
-      all = all == null ? Rect.fromCenter(center: p, width: 0, height: 0) : all.expandToInclude(Rect.fromCenter(center: p, width: 0, height: 0));
-    }
-  }
-  final bounds = (all ?? Rect.zero).inflate(flowchartMargin);
-  return FlowchartLayout._(nodes: nodes, edges: edges, order: [for (final i in items) i.id], bounds: bounds);
+  return back;
 }
 
-/// The orthogonal connector from shape [a] to shape [b]: down or up between
-/// their bottom and top middles when one is clear above the other, else
-/// across between their sides, else around the right of both.
-List<Offset> flowConnector(Rect a, Rect b) {
-  const clear = 8.0;
-  if (b.top >= a.bottom + clear) {
-    final s = a.bottomCenter, e = b.topCenter;
-    final y = (a.bottom + b.top) / 2;
-    return [s, Offset(s.dx, y), Offset(e.dx, y), e];
+/// The positions Auto-arrange gives the items of a Manual [data]: every item
+/// that isn't pinned, placed by the layered layout with the pinned items as
+/// fixed obstacles, starting where the drawn items start. Whole numbers.
+Map<String, (int, int)> flowArrangePositions(FlowData data) {
+  final drawn = layoutFlowchart(data);
+  final pinned = {for (final i in data.items) if (i.pinned) i.id};
+  Rect? area;
+  for (final i in data.items) {
+    if (pinned.contains(i.id)) continue;
+    final r = drawn.nodes[i.id]!;
+    area = area == null ? r : area.expandToInclude(r);
   }
-  if (b.bottom <= a.top - clear) {
-    final s = a.topCenter, e = b.bottomCenter;
-    final y = (a.top + b.bottom) / 2;
-    return [s, Offset(s.dx, y), Offset(e.dx, y), e];
-  }
-  if (b.left >= a.right + clear) {
-    final s = a.centerRight, e = b.centerLeft;
-    final x = (a.right + b.left) / 2;
-    return [s, Offset(x, s.dy), Offset(x, e.dy), e];
-  }
-  if (b.right <= a.left - clear) {
-    final s = a.centerLeft, e = b.centerRight;
-    final x = (a.left + b.right) / 2;
-    return [s, Offset(x, s.dy), Offset(x, e.dy), e];
-  }
-  final s = a.centerRight, e = b.centerRight;
-  final x = math.max(a.right, b.right) + 24;
-  return [s, Offset(x, s.dy), Offset(x, e.dy), e];
+  final r = layeredLayout(
+    nodes: [for (final i in data.items) i.id],
+    edges: _layoutEdges(data),
+    groups: {
+      for (final i in data.items)
+        if (i.group != null && data.groupsById.containsKey(i.group)) i.id: i.group!,
+    },
+    fixed: {for (final id in pinned) id: drawn.nodes[id]!},
+    direction: data.direction,
+    origin: area == null ? Offset.zero : Offset(area.left.roundToDouble(), area.top.roundToDouble()),
+    nodeWidth: flowNodeWidth,
+    nodeHeight: flowNodeHeight,
+    layerGap: flowLayerGap,
+    nodeGap: flowNodeGap,
+  );
+  return {for (final e in r.nodes.entries) e.key: (e.value.left.round(), e.value.top.round())};
 }
+
+/// The ops of Auto-arrange in a Manual box: each unpinned item's computed
+/// `pos`, skipping the ones already there. Empty when nothing moves.
+List<FlowOp> flowArrangeOps(FlowData data) {
+  final at = flowArrangePositions(data);
+  return [
+    for (final e in at.entries)
+      if (data.itemsById[e.key]?.pos != e.value)
+        FlowWireOp.updateItem(e.key, {
+          'pos': [e.value.$1, e.value.$2],
+        }),
+  ];
+}
+
+/// The ops that turn an Auto box Manual with nothing jumping: `layout:
+/// manual` and every item's drawn position from [drawn], the items [moving]
+/// moved by [shift]. One undo step restores the layout key and the positions
+/// (and nothing else).
+List<FlowOp> flowManualOps(FlowData data, FlowchartLayout drawn, {Set<String> moving = const {}, Offset shift = Offset.zero}) => [
+  FlowWireOp.setLayout(FlowLayoutMode.manual),
+  for (final i in data.items)
+    if (drawn.nodes[i.id] case final Rect r)
+      FlowWireOp.updateItem(i.id, {
+        'pos': [
+          r.left.round() + (moving.contains(i.id) ? shift.dx.round() : 0),
+          r.top.round() + (moving.contains(i.id) ? shift.dy.round() : 0),
+        ],
+      }),
+];

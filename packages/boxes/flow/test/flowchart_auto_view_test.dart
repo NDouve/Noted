@@ -1,0 +1,261 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The Flowchart's Auto and Manual layout in the box: the header's controls,
+// the first drag, Auto-arrange, pins and the undo steps they make.
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_flow/noted_box_flow.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'flow_graph_fixtures.dart';
+import 'flow_test_support.dart';
+
+FlowData chart({String layout = 'auto'}) => fflow(
+  [fitem('a'), fitem('b'), fitem('c'), fitem('d')],
+  [flink('l1', 'a', 'b'), flink('l2', 'a', 'c'), flink('l3', 'b', 'd'), flink('l4', 'c', 'd')],
+  top: {'view': 'flow', 'layout': layout},
+);
+
+void main() {
+  late FakeFlowBox box;
+
+  Future<void> pump(WidgetTester t, FlowData data) async {
+    t.view.physicalSize = const Size(1000, 600);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    box = FakeFlowBox(data);
+    final module = FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 6, 12)), weekStart: DateTime.monday);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(width: 900, height: 400, child: FlowBoxView(module: module, box: box, editable: true)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  FlowBoxViewState state(WidgetTester t) => t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+
+  Offset onChart(WidgetTester t, Offset world) {
+    final r = t.renderObject<RenderBox>(find.byKey(const ValueKey('flow-flowchart')));
+    return r.localToGlobal(world - state(t).flowchartScroll);
+  }
+
+  Future<void> drag(WidgetTester t, Offset from, Offset by) async {
+    final g = await t.startGesture(from, kind: PointerDeviceKind.mouse);
+    for (var i = 1; i <= 10; i++) {
+      await g.moveTo(from + by * (i / 10));
+      await t.pump();
+    }
+    await g.up();
+    await t.pump(kDoubleTapTimeout + const Duration(milliseconds: 50));
+  }
+
+  testWidgets('the header shows the layout mode, and a tap on Manual layout switches to Auto without an undo step', (t) async {
+    await pump(t, chart(layout: 'manual'));
+    expect(find.text('Manual layout'), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('flow-layout-toggle')));
+    await t.pump();
+    expect(box.data.layoutMode, FlowLayoutMode.auto);
+    expect(find.text('Auto layout'), findsOneWidget);
+    expect(box.commits, hasLength(1), reason: 'a presentation commit, like view and zoom');
+  });
+
+  testWidgets('the layout toggle is not an undo step to Auto; Auto to Manual is one that keeps every position', (t) async {
+    t.view.physicalSize = const Size(1400, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    const codec = FlowCodec();
+    final module = FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 6, 12)), weekStart: DateTime.monday);
+    final b = commitBox(createBox(codec, const Bounds(40, 40, 900, 400)), codec, chart(layout: 'manual'));
+    final c = CanvasController(
+      NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(b),
+      ModuleRegistry()..register(module),
+    );
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: PageCanvas(controller: c))));
+    await t.pump();
+    FlowData saved() => codec.decode((c.page.node(b.id)! as BoxRecord).data!.decode(), 1);
+    final s = t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+
+    s.setLayoutMode(FlowLayoutMode.auto);
+    await t.pump();
+    expect(saved().layoutMode, FlowLayoutMode.auto);
+    expect(c.canUndo, isFalse, reason: 'switching to Auto is saved, not an undo step');
+    s.setDirection(FlowDirection.lr);
+    await t.pump();
+    expect(saved().direction, FlowDirection.lr);
+    expect(c.canUndo, isFalse, reason: 'a direction change is no undo step either');
+
+    final drawn = s.flowchart.nodes;
+    s.setLayoutMode(FlowLayoutMode.manual);
+    await t.pump();
+    expect(saved().layoutMode, FlowLayoutMode.manual);
+    expect(c.canUndo, isTrue);
+    for (final e in drawn.entries) {
+      expect(saved().itemsById[e.key]!.pos, (e.value.left.round(), e.value.top.round()), reason: '${e.key} did not jump');
+    }
+    c.undo();
+    await t.pump();
+    expect(saved().layoutMode, FlowLayoutMode.auto);
+    expect(saved().direction, FlowDirection.lr, reason: 'the undo restores the layout key, not the direction');
+    expect(saved().items.every((i) => i.pos == null), isTrue);
+    expect(c.canUndo, isFalse, reason: 'one step');
+  });
+
+  testWidgets('the first drag in an Auto box switches to Manual in one commit, and no other item jumps', (t) async {
+    await pump(t, chart());
+    final s = state(t);
+    final before = s.flowchart.nodes;
+    expect(box.data.layoutMode, FlowLayoutMode.auto);
+    final from = before['d']!.center;
+    await drag(t, onChart(t, from), const Offset(0, 120));
+    expect(box.commits, hasLength(1));
+    expect(box.data.layoutMode, FlowLayoutMode.manual);
+    final after = s.flowchart.nodes;
+    for (final id in ['a', 'b', 'c']) {
+      expect(after[id], before[id], reason: '$id is drawn where it was');
+    }
+    expect(after['d']!.top, before['d']!.top + 120);
+    expect(box.data.itemsById['d']!.pos, (before['d']!.left.round(), before['d']!.top.round() + 120));
+    expect(find.text('Manual layout'), findsOneWidget);
+  });
+
+  testWidgets('a drag in a Manual box moves only the dragged item', (t) async {
+    await pump(t, chart(layout: 'manual').withRecords(FlowKind.item, [
+      for (final i in chart().items) i.withFields({'pos': [(i.id.codeUnitAt(0) - 97) * 200, 0]}) as FlowItem,
+    ]));
+    final s = state(t);
+    final r = s.flowchart.nodes['a']!;
+    await drag(t, onChart(t, r.center), const Offset(30, 90));
+    expect(box.commits, hasLength(1));
+    expect(box.data.itemsById['b']!.pos, (200, 0), reason: 'only the dragged item is written');
+    expect(box.data.itemsById['a']!.pos, (r.left.round() + 30, r.top.round() + 90));
+  });
+
+  testWidgets('a double-click on empty space in an Auto box adds an item with no pos', (t) async {
+    await pump(t, chart());
+    final s = state(t);
+    final empty = s.flowchart.bounds.bottomRight - const Offset(60, 60);
+    final at = onChart(t, empty);
+    await t.tapAt(at);
+    await t.pump(const Duration(milliseconds: 50));
+    await t.tapAt(at);
+    await t.pump();
+    expect(box.data.items, hasLength(5));
+    expect(box.data.items.firstWhere((i) => !'abcd'.contains(i.id)).pos, isNull);
+    await t.pump(const Duration(milliseconds: 500));
+  });
+
+  group('Auto-arrange', () {
+    testWidgets('is disabled in Auto, with the reason; a tap does nothing', (t) async {
+      await pump(t, chart());
+      expect(state(t).autoArrangeBlocked, 'Already laid out automatically');
+      await t.tap(find.byKey(const ValueKey('flow-arrange')));
+      await t.pump();
+      expect(box.commits, isEmpty);
+      expect(find.byTooltip('Already laid out automatically'), findsOneWidget);
+    });
+
+    testWidgets('in Manual it writes the computed position of every unpinned item, as one commit', (t) async {
+      final data = chart(layout: 'manual').withRecords(FlowKind.item, [
+        for (final i in chart().items) i.withFields({'pos': [700 - i.id.codeUnitAt(0), 300]}) as FlowItem,
+      ]);
+      await pump(t, data.withRecords(FlowKind.item, [
+        for (final i in data.items) i.id == 'b' ? i.withFields({'pin': true}) as FlowItem : i,
+      ]));
+      expect(state(t).autoArrangeBlocked, isNull);
+      final pinned = box.data.itemsById['b']!.pos;
+      await t.tap(find.byKey(const ValueKey('flow-arrange')));
+      await t.pump();
+      expect(box.commits, hasLength(1));
+      expect(box.data.layoutMode, FlowLayoutMode.manual);
+      expect(box.data.itemsById['b']!.pos, pinned, reason: 'a pinned item does not move');
+      expect(box.data.itemsById['a']!.pos, isNot((700 - 'a'.codeUnitAt(0), 300)));
+    });
+
+    testWidgets('the command is enabled by the box\'s state and is one undo step', (t) async {
+      t.view.physicalSize = const Size(1400, 900);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      const codec = FlowCodec();
+      final module = FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 6, 12)), weekStart: DateTime.monday);
+      final data = chart(layout: 'manual').withRecords(FlowKind.item, [
+        for (final i in chart().items) i.withFields({'pos': [i.id.codeUnitAt(0), 300]}) as FlowItem,
+      ]);
+      final b = commitBox(createBox(codec, const Bounds(40, 40, 900, 400)), codec, data);
+      final c = CanvasController(
+        NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(b),
+        ModuleRegistry()..register(module),
+      );
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: PageCanvas(controller: c))));
+      await t.pump();
+      FlowData saved() => codec.decode((c.page.node(b.id)! as BoxRecord).data!.decode(), 1);
+      final s = t.state<FlowBoxViewState>(find.byType(FlowBoxView));
+      expect(c.canUndo, isFalse);
+      s.autoArrange();
+      await t.pump();
+      expect(saved().itemsById['a']!.pos, isNot((data.itemsById['a']!.pos)));
+      expect(saved().layoutMode, FlowLayoutMode.manual);
+      c.undo();
+      await t.pump();
+      expect(saved(), data);
+      expect(c.canUndo, isFalse, reason: 'one step restores every position');
+    });
+  });
+
+  group('pin', () {
+    Future<void> rightClick(WidgetTester t, Offset at) async {
+      final g = await t.startGesture(at, kind: PointerDeviceKind.mouse, buttons: kSecondaryButton);
+      await g.up();
+      await t.pumpAndSettle();
+    }
+
+    testWidgets('Pin and Unpin are offered in Manual only, and write pin', (t) async {
+      await pump(t, chart(layout: 'manual'));
+      final r = state(t).flowchart.nodes['a']!;
+      await rightClick(t, onChart(t, r.center));
+      expect(find.byKey(const ValueKey('flow-pin')), findsOneWidget);
+      expect(find.byKey(const ValueKey('flow-unpin')), findsNothing);
+      await t.tap(find.byKey(const ValueKey('flow-pin')));
+      await t.pumpAndSettle();
+      expect(box.data.itemsById['a']!.pinned, isTrue);
+      await rightClick(t, onChart(t, r.center));
+      expect(find.byKey(const ValueKey('flow-unpin')), findsOneWidget);
+      expect(find.byKey(const ValueKey('flow-pin')), findsNothing);
+      await t.tap(find.byKey(const ValueKey('flow-unpin')));
+      await t.pumpAndSettle();
+      expect(box.data.itemsById['a']!.fields.containsKey('pin'), isFalse);
+    });
+
+    testWidgets('an Auto box offers neither', (t) async {
+      await pump(t, chart());
+      await rightClick(t, onChart(t, state(t).flowchart.nodes['a']!.center));
+      expect(find.byKey(const ValueKey('flow-shape-box')), findsOneWidget);
+      expect(find.byKey(const ValueKey('flow-pin')), findsNothing);
+      expect(find.byKey(const ValueKey('flow-unpin')), findsNothing);
+    });
+  });
+
+  testWidgets('the direction menu lists Auto, Left to right and Top down, and saves the pick', (t) async {
+    await pump(t, chart());
+    await t.tap(find.byKey(const ValueKey('flow-direction')));
+    await t.pumpAndSettle();
+    for (final d in FlowDirection.values) {
+      expect(find.byKey(ValueKey('flow-direction-${d.value}')), findsOneWidget);
+    }
+    await t.tap(find.byKey(const ValueKey('flow-direction-tb')));
+    await t.pumpAndSettle();
+    expect(box.data.direction, FlowDirection.tb);
+    expect(state(t).flowchart.direction, FlowDirection.tb);
+    final r = state(t).flowchart.nodes;
+    expect(r['a']!.top, lessThan(r['b']!.top));
+  });
+}
