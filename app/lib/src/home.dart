@@ -830,7 +830,9 @@ class _HomeState extends State<Home> {
   ConflictUnlock? _unlockToKeep(String pageId) {
     for (final m in notebook.modules.enabled) {
       if (m is! EncryptedModule) continue;
-      // A type the page or binder disallows is never read (0111, 0166).
+      // A type the page or binder disallows is never read (0111, 0166). The dialog
+      // refuses it first (disallowedTypes); this check is defence in depth for
+      // any other caller of the gate.
       bool off(BoxRecord? b) => b != null && notebook.disallowedBoxTypesFor(pageId).contains(b.typeId);
       return ConflictUnlock(
         blocker: (kept) => off(kept) ? 'This box type is switched off on this page.' : m.keepBlocker(kept),

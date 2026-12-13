@@ -2059,13 +2059,15 @@ extension NotebookSteward on Notebook {
           continue;
         }
       }
+      // Pages that hold boxes left unread count once, with the unreadable pages.
+      var holdsUnchecked = false;
       for (final n in page.nodes) {
         if (n is! BoxRecord) continue;
         switch (stewardOwnershipOf(n, ref, available: _stewardAvailable(id, page.meta))) {
           case StewardOwnership.none:
             break;
           case StewardOwnership.unchecked:
-            unchecked++;
+            holdsUnchecked = true;
           case StewardOwnership.resolves:
             owned++;
           case StewardOwnership.orphan || StewardOwnership.orphanUnreadable:
@@ -2091,6 +2093,7 @@ extension NotebookSteward on Notebook {
             );
         }
       }
+      if (holdsUnchecked) unchecked++;
     }
     return (orphans: orphans, owned: owned, unchecked: unchecked);
   }
@@ -2109,11 +2112,17 @@ extension NotebookSteward on Notebook {
   // Whether a box's type is available on page [pageId] (meta [meta]): its module
   // on at a data version it reads, and the page and binder allowing it. Checked
   // before a box's payload is decoded (invariant 2, 0111, 0166).
-  bool Function(BoxRecord) _stewardAvailable(String pageId, PageMeta meta) => (b) {
+  bool Function(BoxRecord) _stewardAvailable(String pageId, PageMeta meta) =>
+      (b) => _stewardUnavailableWhy(b, pageId, meta) == null;
+
+  // Why [b]'s type isn't available on page [pageId] (meta [meta]), or null.
+  String? _stewardUnavailableWhy(BoxRecord b, String pageId, PageMeta meta) {
     final codec = modules.codecs.codecFor(b.typeId);
-    if (codec == null || b.dataVersion > codec.dataVersion) return false;
-    return effectiveBoxTypeAllowed(b.typeId, [meta, ..._metaChain(pageId).skip(1)], binder: _binderOf(pageId)).allowed;
-  };
+    if (codec == null) return 'this box type is switched off';
+    if (b.dataVersion > codec.dataVersion) return 'set up by a newer version of Noted';
+    final chain = [meta, ..._metaChain(pageId).skip(1)];
+    return effectiveBoxTypeAllowed(b.typeId, chain, binder: _binderOf(pageId)).allowed ? null : 'this box type is switched off here';
+  }
 
   String? _stewardOrphanSkip(BoxRecord b, StewardOwnership o, String pageId) {
     if (o == StewardOwnership.orphanUnreadable) {
@@ -2327,7 +2336,8 @@ extension NotebookSteward on Notebook {
           if (onlyBox != null && b.id != onlyBox) continue;
           final o = stewardOwnershipOf(b, ref, available: _stewardAvailable(pageId, p.meta));
           if (o == StewardOwnership.unchecked) {
-            if (onlyBox != null) skips.add(StewardSkip(pageId, b.id, 'this box type is switched off here'));
+            final why = _stewardUnavailableWhy(b, pageId, p.meta);
+            if (onlyBox != null && why != null) skips.add(StewardSkip(pageId, b.id, why));
             continue;
           }
           if (o == StewardOwnership.none || o == StewardOwnership.resolves) {
