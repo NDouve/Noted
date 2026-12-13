@@ -411,7 +411,6 @@ class _OpenCondition {
   final String pageId;
   final String box;
   final String want;
-  Object? applied;
   bool failed = false;
 }
 
@@ -11972,6 +11971,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     NotedPage? against,
   }) {
     final refused = _aiRules(page, loc, readOnly, code, req, recheck);
+    // The file the write is judged against has no such box (it was deleted or
+    // moved away there): there is nothing the AI read to compare, so the box is
+    // gone, not changed.
+    if ((refused == null || refused == AiLinkCode.conflict) &&
+        against != null &&
+        req.expectRevision != null &&
+        req.mode != AiLinkMode.append &&
+        against.node(req.box) is! BoxRecord) {
+      return AiLinkCode.noBox;
+    }
     if (refused == AiLinkCode.conflict && against != null && !(against.node(req.box) is BoxRecord && (against.node(req.box)! as BoxRecord).isConflicted)) {
       // The merge of the file's change with this write made the conflict; the
       // file's box is none. A write that named the revision it read was made
@@ -11997,7 +12006,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // reaches is asked.
   String? _contentRevision(NotedPage page, String boxId) {
     final box = page.node(boxId);
-    if (box is! BoxRecord || box.data == null || box.typeId.contains('encrypt')) return null;
+    if (box is! BoxRecord || box.data == null || isEncryptedBox(box)) return null;
     if (modules.codecs.resolve(box) is! LiveBox) return null;
     try {
       final data = box.data!.decode();
@@ -15001,16 +15010,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (loc == null) return AiLinkResponse.error(AiLinkCode.noBox);
     if (_issuingNow(pageId, req.box)) return AiLinkResponse.error(AiLinkCode.busy, _issuingBusyText);
     if (_trouble.isTrouble && _trouble.pageId == pageId) return _aiTroubled();
-    final p = _aiPrepare(c.page, loc, c.readOnly, code, req, recheck);
+    var p = _aiPrepare(c.page, loc, c.readOnly, code, req, recheck);
     if (p.error != null) return (await _aiStaleOpenAnswer(p.error, pageId, req))!;
     final want = req.mode == AiLinkMode.append ? null : req.expectRevision;
     _OpenCondition? cond;
     if (want != null) {
       // The screen's box matched; the saved file may already hold another (a
       // sync replaced it and the watcher has not delivered it yet): that is
-      // checked before anything is applied.
+      // checked before anything is applied. The read waits, so what it
+      // allowed is judged again, and the replacement built, on the page as it
+      // is when the read is done, with nothing awaited from there to the
+      // apply (typing, a revoked code or a changed permission in between).
       final onFile = (await _savedBoxState(pageId, req.box)).revision;
       if (onFile != want) return AiLinkResponse.error(AiLinkCode.stale, aiStaleText(onFile));
+      if (!identical(_current, c) || c.page.id != pageId || _loc[pageId] != loc) return AiLinkResponse.error(AiLinkCode.busy);
+      if (_issuingNow(pageId, req.box)) return AiLinkResponse.error(AiLinkCode.busy, _issuingBusyText);
+      if (_trouble.isTrouble && _trouble.pageId == pageId) return _aiTroubled();
+      p = _aiPrepare(c.page, loc, c.readOnly, code, req, recheck);
+      if (p.error != null) return (await _aiStaleOpenAnswer(p.error, pageId, req))!;
       if (_openCondition != null) return AiLinkResponse.error(AiLinkCode.busy);
       cond = _openCondition = _OpenCondition(pageId, req.box, want);
     }
@@ -15018,7 +15035,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (c.replaceBoxData({req.box: p.data}) == 0) {
         return AiLinkResponse.error(AiLinkCode.notWritable);
       }
-      cond?.applied = c.page.node(req.box);
       final failures = _saveFailures[pageId] ?? 0;
       await flush();
       // The save found the file changed after all: the replacement was taken
@@ -15541,16 +15557,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           if (onFile == null || _contentRevision(onFile, cond.box) != cond.want) {
             cond.failed = true;
             final c = _current;
-            if (c != null && c.page.id == page.id) {
-              if (identical(c.page.node(cond.box), cond.applied)) {
-                c.undo();
-              } else {
-                // The merge with the newer file made the box something else:
-                // it is put back to the file's own.
-                final fileBox = onFile?.node(cond.box);
-                final data = fileBox is BoxRecord ? fileBox.data?.decode() : null;
-                if (data != null) c.replaceBoxData({cond.box: data});
-              }
+            final fileBox = onFile?.node(cond.box);
+            if (c != null && c.page.id == page.id && fileBox is BoxRecord) {
+              // The box is the file's own record again, as a change by someone
+              // else is taken in: outside the undo history (a step of the
+              // user's is never undone for it), with no merge conflict and no
+              // new revision, and not queued for saving.
+              c.applyExternal(c.page.replaceNode(fileBox), save: false);
             }
             if (identical(_pendingSave, toSave)) {
               _pendingSave = null;
