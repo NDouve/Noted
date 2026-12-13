@@ -403,13 +403,16 @@ import 'support/preservation.dart' show recoveryEntryIsFor;
 
 /// The seeds that run in the normal suite. Each is one sequence of [_steps].
 const List<int> _seeds = [
-  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, //
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, //
 ];
 
 const int _steps = 10;
 
 /// Seeds that are tried in the long run (`--dart-define=RELOAD_SEEDS=200`).
 const int _extraSeeds = int.fromEnvironment('RELOAD_SEEDS', defaultValue: 0);
+
+/// One trouble variant for every trouble step (`--dart-define=RELOAD_TROUBLE=edit:busyPersistent`).
+const String _troubleOnly = String.fromEnvironment('RELOAD_TROUBLE');
 
 // The name the files of an old two-file recovery entry had.
 String _legacyStem(String folder, String id) {
@@ -496,6 +499,19 @@ class _Chaos extends PageStore {
   /// single failure is masked and a long run of them is not.
   int publishFailures = 0;
 
+  /// The next [busyMoveAside] tries of a replace's move aside meet a Windows
+  /// sharing violation (errno 32), as a reader holding the page would cause.
+  /// [busyMoveAsideHits] counts every try that was failed this way.
+  int busyMoveAside = 0;
+  int busyMoveAsideHits = 0;
+
+  void _busyAside(String path) {
+    if (busyMoveAside <= 0) return;
+    busyMoveAside--;
+    busyMoveAsideHits++;
+    throw FileSystemException('busy', path, const OSError('', 32));
+  }
+
   /// Runs once, just before the next compare-and-delete.
   void Function()? beforeDeleteOnce;
 
@@ -578,7 +594,10 @@ class _Chaos extends PageStore {
     return super.saveIfUnchanged(
       page,
       expectedText,
-      beforeMoveAside: beforeMoveAside,
+      beforeMoveAside: () {
+        beforeMoveAside?.call();
+        _busyAside(pathFor(page.id));
+      },
       afterRead: afterRead,
       beforePublish: () {
         once?.call();
@@ -626,7 +645,10 @@ class _Chaos extends PageStore {
       path,
       page,
       expectedText,
-      beforeMoveAside: beforeMoveAside,
+      beforeMoveAside: () {
+        beforeMoveAside?.call();
+        _busyAside(path);
+      },
       afterRead: afterRead,
       beforePublish: () {
         once?.call();
@@ -1958,10 +1980,24 @@ class _Run {
     'launch:pageInNeither',
   ];
 
+  /// Variants of trouble steps drawn from a generator of their own (`_trng`), and
+  /// only in the seeds from [_busySeedsFrom] on (run 2026-12-13-01, task 4).
+  /// Every other seed keeps the sequence it had before them: drawing them in
+  /// the first 40 moved those walks into states other steps' checks do not
+  /// expect (seeds 12 and 13, a held folder and a merged copy's entry).
+  static const _busyVariants = ['edit:busyThenClear', 'edit:busyPersistent'];
+  static const _busySeedsFrom = 41;
+
   Future<void> _opTrouble() async {
     final sorted = [..._troubleVariants]..shuffle(rng);
     sorted.sort((a, b) => (_tried[a] ?? 0).compareTo(_tried[b] ?? 0));
-    final variant = sorted.first;
+    var picked = sorted.first;
+    if (seed >= _busySeedsFrom && _trng.nextInt(3) == 0) {
+      final busy = [..._busyVariants]..sort((a, b) => (_tried[a] ?? 0).compareTo(_tried[b] ?? 0));
+      picked = busy.first;
+    }
+    // `--dart-define=RELOAD_TROUBLE=<variant>` runs one variant at every trouble step.
+    final variant = _troubleOnly.isNotEmpty ? _troubleOnly : picked;
     trace.add('trouble $variant');
     // The page the scenario is about, and a page elsewhere to go to.
     final ids = model.keys.toList();
@@ -1992,6 +2028,10 @@ class _Run {
         ran = await _editFailBoth(id, any);
       case 'edit:discardAfterEntry':
         ran = await _editDiscard(id);
+      case 'edit:busyThenClear':
+        ran = await _editBusyThenClear(id);
+      case 'edit:busyPersistent':
+        ran = await _editBusyPersistent(id);
       case 'replay:hangDuringLeave':
         final third = otherIn((i, p) => i != any && p.loc != m.loc);
         final inThird = third == null ? null : otherIn((i, p) => i != third && p.loc != model[third]!.loc && p.loc != m.loc);
@@ -2456,6 +2496,54 @@ class _Run {
     await nb.retrySave();
     expect(nb.trouble.isTrouble, isFalse);
     return 'edit:failIoStay';
+  }
+
+  /// Runs [body] with the sharing-violation retry on any platform and without
+  /// its waits (run 2026-12-13-01, task 4).
+  Future<T> _withBusyAside<T>(Future<T> Function() body) async {
+    debugSharingAsWindows = true;
+    debugSharingRetryDelays = List.filled(4, Duration.zero);
+    try {
+      return await body();
+    } finally {
+      debugSharingAsWindows = null;
+      debugSharingRetryDelays = null;
+    }
+  }
+
+  // Two sharing violations at the move aside, then none: the primitive tries
+  // again, the save lands, and nothing is kept or shown.
+  Future<String?> _editBusyThenClear(String id) async {
+    final st = storeOf(model[id]!.loc);
+    await _openEdit(id);
+    st.busyMoveAside = 2;
+    final hits = st.busyMoveAsideHits;
+    await _withBusyAside(() => nb.flush());
+    expect(st.busyMoveAside, 0, reason: 'both violations were met');
+    expect(st.busyMoveAsideHits - hits, 2);
+    expect(nb.trouble.isTrouble, isFalse, reason: 'the save landed, so no bar');
+    expect((await nb.pendingRecovery()).entries.where((e) => e.pageId == id), isEmpty);
+    return 'edit:busyThenClear';
+  }
+
+  // The page stays held: five tries per save, then the failure the user sees,
+  // the edit kept in recovery; once the holder lets go, Retry lands it.
+  Future<String?> _editBusyPersistent(String id) async {
+    final st = storeOf(model[id]!.loc);
+    await _openEdit(id);
+    st.busyMoveAside = 500;
+    final hits = st.busyMoveAsideHits, saves = st.saves;
+    await _withBusyAside(() => nb.flush());
+    final tried = st.busyMoveAsideHits - hits, calls = st.saves - saves;
+    st.busyMoveAside = 0;
+    expect(calls, greaterThan(0));
+    expect(tried, 5 * calls, reason: 'five tries per save before it fails');
+    expect(nb.trouble.kind, TroubleKind.failing, reason: 'the bar says the save failed');
+    expect(nb.currentId, id);
+    expect((await nb.pendingRecovery()).entries.map((e) => e.pageId), [id]);
+    await nb.retrySave();
+    expect(nb.trouble.isTrouble, isFalse);
+    return 'edit:busyPersistent';
   }
 
   // The save fails, the failure goes away, the user leaves: the last save lands.
@@ -4340,7 +4428,8 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
   late final Random _urng = Random(seed * 17 + 3); // which Undos fail (_opDelete)
   late final Random _rrng = Random(seed * 19 + 5); // which failed deletes are followed by a kill (_opDelete)
   var _forced = false;
-  late final Random _hrng = Random(seed * 23 + 9); // which Undos follow a duplicate file of the page (_opDelete, B10)
+  late final Random _trng = Random(seed * 29 + 11); // which trouble steps are a busy variant (_opTrouble)
+  late final Random _hrng =Random(seed * 23 + 9); // which Undos follow a duplicate file of the page (_opDelete, B10)
   late final Random _kcrng = Random(seed * 23 + 7); // which moves take the copy path, and how (_opMove)
   late final Random _crng = Random(seed * 23 + 29); // which conflict copies get the old file put back (_opCopy)
   late final Random _vrng = Random(seed * 59 + 31); // which put-back copies change the box under its rev (_opCopy, _revertedCopyStep)
@@ -4696,6 +4785,11 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     trace.add('  held: $leg on ${_short(id)}');
     await nb.open(id);
     await nb.flush();
+    // The entry of a merged conflict copy stays until its re-check, which
+    // waits while its page is open: the page an earlier step left open may have
+    // one. A fresh launch counts it as a kept edit (the live notebook's mark is
+    // in memory only), so it is retired before the live and fresh counts are compared.
+    await _recheckConsumed();
     final original = _aFile.readAsBytesSync();
     final other = Binder.create(id: _newBinderId(), title: 'Held $seed', color: binderPalette[3]);
     final templates = Directory('${dirA.path}${sep}templates');
@@ -7020,6 +7114,7 @@ extension _PreviewReturnSteps on _Run {
 const _expectedKinds = {
   'edit:failIoStay', 'edit:failIoLeave', 'edit:failIoReopenPreview', 'edit:stallLeave', //
   'edit:previewDeleteRetire', 'edit:failBothCancelLeave', 'edit:discardAfterEntry', //
+  'edit:busyThenClear', 'edit:busyPersistent', //
   'replay:hangDuringLeave', 'reopen:entryThenFailIo', 'recovery:listFails', 'ai:vanishWithEntry', //
   'move:withEntry', 'move:withEntryCrash', 'move:withEntrySourceDeleteFails', //
   'move:withEntryPartialRollback', 'move:withEntryFolderGone', 'move:withEntryRekeyFails', //
@@ -7519,8 +7614,8 @@ void main() {
   );
 
   test('the seeds reach every kind of step', () {
-    if (_started < _seeds.length + _extraSeeds) {
-      markTestSkipped('only some of the seeds ran (a filtered run)');
+    if (_troubleOnly.isNotEmpty || _started < _seeds.length + _extraSeeds) {
+      markTestSkipped('only some of the seeds ran, or one trouble variant was forced (a filtered run)');
       return;
     }
     final missing = _expectedKinds.difference(_seen);

@@ -683,8 +683,12 @@ final class ClosedAccess {
     // been changed (committed).
     var expired = false;
     var committed = false;
+    var timerDue = false; // the limit passed while committed
     final timer = Timer(holdLimit, () {
-      if (committed) return;
+      if (committed) {
+        timerDue = true;
+        return;
+      }
       expired = true;
       unawaited(hold.release());
     });
@@ -692,6 +696,17 @@ final class ClosedAccess {
     // temporary file is written, so the commit asks the clock (no I/O).
     DateTime? codeExpires;
     var passedExpiry = false;
+    // The move aside failed on a sharing violation and will be tried again: the
+    // page has not changed, so the limit applies again, and has passed if it ran
+    // out meanwhile (0144).
+    void uncommit() {
+      committed = false;
+      if (timerDue && !expired) {
+        expired = true;
+        unawaited(hold.release());
+      }
+    }
+
     bool mayCommit() {
       if (expired) return false;
       final until = codeExpires;
@@ -777,6 +792,7 @@ final class ClosedAccess {
         text: next as List<int>,
         alive: () => !expired,
         mayCommit: mayCommit,
+        abandonCommit: uncommit,
       )) {
         case PageReplace.done:
           final wrote = _pageOf(next)?.node(boxId);
@@ -1460,12 +1476,25 @@ final class ClosedAccess {
     }
     var expired = false;
     var committed = false;
+    var timerDue = false; // the limit passed while committed
     final timer = Timer(holdLimit, () {
-      if (committed) return;
+      if (committed) {
+        timerDue = true;
+        return;
+      }
       expired = true;
       unawaited(hold.release());
     });
     DateTime? codeExpires;
+    // As in the replace above: a failed move aside that is tried again.
+    void uncommit() {
+      committed = false;
+      if (timerDue && !expired) {
+        expired = true;
+        unawaited(hold.release());
+      }
+    }
+
     bool mayCommit() {
       if (expired) return false;
       final until = codeExpires;
@@ -1508,6 +1537,7 @@ final class ClosedAccess {
           attempt: attempt,
           alive: () => !expired,
           mayCommit: mayCommit,
+          abandonCommit: uncommit,
         );
       }
       if (plan2.create) {
@@ -1542,7 +1572,7 @@ final class ClosedAccess {
       final last = await _stewardLastCheck(token, op, args, plan2, bytes);
       if (last != null) return last;
       if (beforeReplace != null) await beforeReplace!(attempt);
-      return switch (await writer.replacePage(plan2.path, expected: bytes, text: next, alive: () => !expired, mayCommit: mayCommit)) {
+      return switch (await writer.replacePage(plan2.path, expected: bytes, text: next, alive: () => !expired, mayCommit: mayCommit, abandonCommit: uncommit)) {
         PageReplace.done => AiLinkStewardDone(plan2.result),
         PageReplace.changed => attempt == 0 ? null : _error(AiLinkCode.busy),
         PageReplace.busy => _error(AiLinkCode.busy),
@@ -2514,6 +2544,7 @@ final class ClosedAccess {
     required int attempt,
     required bool Function() alive,
     required bool Function() mayCommit,
+    required void Function() abandonCommit,
   }) async {
     final r = plan.rollover!;
     final device = _computerName();
@@ -2521,6 +2552,7 @@ final class ClosedAccess {
     final writer = ClosedWriter(dataDir: dataDir, folders: library.folders);
     final archivePath = r.archive.path!;
     final livePath = plan.path;
+    var archiveWritten = false;
     if (beforeRead != null) await beforeRead!(attempt);
     final live0 = await _readPageFile(livePath);
     final arch0 = await _readPageFile(archivePath);
@@ -2591,9 +2623,12 @@ final class ClosedAccess {
       blocks = built.blocks;
       final lastCopy = await _rolloverLastCheck(token, op, args, plan, null, checked, r, arch0.bytes, box0.typeId);
       if (lastCopy != null) return lastCopy;
-      final copied = await writer.replacePage(archivePath, expected: arch0.bytes, text: utf8.encode(out), alive: alive, mayCommit: mayCommit);
+      final copied = await writer.replacePage(archivePath, expected: arch0.bytes, text: utf8.encode(out), alive: alive, mayCommit: mayCommit, abandonCommit: abandonCommit);
       switch (copied) {
         case PageReplace.done:
+          // A file has changed: from here the time limit no longer applies
+          // (0144), whatever happens to the live page's move aside.
+          archiveWritten = true;
           break;
         case PageReplace.changed:
           return attempt == 0 ? null : _error(AiLinkCode.busy);
@@ -2668,6 +2703,9 @@ final class ClosedAccess {
         text: utf8.encode(out),
         alive: alive,
         mayCommit: () => archiveHoldsNow() && mayCommit(),
+        abandonCommit: () {
+          if (!archiveWritten) abandonCommit();
+        },
         stillRedundant: archiveHoldsNow,
       );
       switch (res) {

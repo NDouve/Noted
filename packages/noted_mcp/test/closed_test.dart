@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
@@ -905,6 +906,133 @@ void main() {
       expect(await w.replacePage(f.path, expected: utf8.encode('old'), text: utf8.encode('new')), PageReplace.changed);
       expect(f.readAsStringSync(), 'edited');
       expect(names(), ['p.canvas']);
+    });
+
+    group('a page held by another process (a sharing violation)', () {
+      late File f;
+      FileSystemException busy([int code = 32]) => FileSystemException('busy', f.path, OSError('', code));
+
+      setUp(() {
+        f = File('${folder.path}/p.canvas')..writeAsStringSync('old');
+        w.sharingRetryDelays = List.filled(4, Duration.zero);
+        w.sharingAsWindows = true;
+      });
+
+      test('two violations at the move aside, then the page is replaced', () async {
+        var tries = 0;
+        final r = await w.replacePage(
+          f.path,
+          expected: utf8.encode('old'),
+          text: utf8.encode('new'),
+          mayCommit: () => ++tries > 2 || (throw busy()),
+        );
+        expect(r, PageReplace.done);
+        expect(tries, 3);
+        expect(f.readAsStringSync(), 'new');
+        expect(names(), ['p.canvas']);
+      });
+
+      test('a violation on every try: five tries, then refused, the page untouched', () async {
+        var tries = 0;
+        final r = await w.replacePage(
+          f.path,
+          expected: utf8.encode('old'),
+          text: utf8.encode('new'),
+          mayCommit: () {
+            tries++;
+            throw busy();
+          },
+        );
+        expect(r, PageReplace.refused);
+        expect(tries, 5);
+        expect(f.readAsStringSync(), 'old');
+        expect(names(), ['p.canvas']);
+      });
+
+      test('a hold that ended during the wait: busy, the page untouched', () async {
+        var tries = 0;
+        final r = await w.replacePage(
+          f.path,
+          expected: utf8.encode('old'),
+          text: utf8.encode('new'),
+          mayCommit: () {
+            if (++tries == 1) throw busy();
+            return false;
+          },
+        );
+        expect(r, PageReplace.busy);
+        expect(tries, 2);
+        expect(f.readAsStringSync(), 'old');
+        expect(names(), ['p.canvas']);
+      });
+
+      test('a page that is no longer up during the wait: busy, the page untouched', () async {
+        var tries = 0;
+        var alive = true;
+        final r = await w.replacePage(
+          f.path,
+          expected: utf8.encode('old'),
+          text: utf8.encode('new'),
+          alive: () => alive,
+          mayCommit: () {
+            tries++;
+            alive = false;
+            throw busy();
+          },
+        );
+        expect(r, PageReplace.busy);
+        expect(tries, 1);
+        expect(f.readAsStringSync(), 'old');
+      });
+
+      test('the page changed during the wait: changed, the new bytes kept', () async {
+        final r = await w.replacePage(
+          f.path,
+          expected: utf8.encode('old'),
+          text: utf8.encode('new'),
+          mayCommit: () {
+            f.writeAsStringSync('from sync');
+            throw busy();
+          },
+        );
+        expect(r, PageReplace.changed);
+        expect(f.readAsStringSync(), 'from sync');
+        expect(names(), ['p.canvas']);
+      });
+
+      // A regression guard (it passes without the change).
+      test('errno 5 is not retried', () async {
+        var tries = 0;
+        final r = await w.replacePage(
+          f.path,
+          expected: utf8.encode('old'),
+          text: utf8.encode('new'),
+          mayCommit: () {
+            tries++;
+            throw busy(5);
+          },
+        );
+        expect(r, PageReplace.refused);
+        expect(tries, 1);
+        expect(f.readAsStringSync(), 'old');
+      });
+
+      test('a real holder (Windows): the page is held for 300 ms, then replaced', () async {
+        w.sharingRetryDelays = const [Duration(milliseconds: 100), Duration(milliseconds: 200), Duration(milliseconds: 400), Duration(milliseconds: 800)];
+        w.sharingAsWindows = null;
+        final raf = f.openSync();
+        final timer = Timer(const Duration(milliseconds: 300), raf.closeSync);
+        addTearDown(() {
+          timer.cancel();
+          try {
+            raf.closeSync();
+          } on FileSystemException {
+            // Already closed.
+          }
+        });
+        expect(await w.replacePage(f.path, expected: utf8.encode('old'), text: utf8.encode('new')), PageReplace.done);
+        expect(f.readAsStringSync(), 'new');
+      }, skip: !Platform.isWindows);
     });
 
     // The real publisher, after [before] ran: a sync writer landing at the path.

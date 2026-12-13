@@ -16,7 +16,7 @@ import 'drop_verified.dart';
 import 'exclusive_publish.dart' show publishExclusiveUncoordinated;
 import 'stored_read.dart';
 
-export 'drop_verified.dart' show verifiedSuffix;
+export 'drop_verified.dart' show isSharingViolation, verifiedSuffix;
 
 /// The ending of the unique name a file is moved to while it is being replaced.
 /// [PageStore.scan] puts any such file left behind back (see [sweepAsideFiles]).
@@ -28,6 +28,49 @@ const String asideSuffix = '.cas-old';
 /// of any Box API; tests set it. (No `@visibleForTesting`: `package:meta` is
 /// not a dependency of this package.)
 Future<void> Function(String target)? debugAfterMoveAside;
+
+/// The waits between the tries when a file is held by another process (a
+/// Windows sharing violation, [isSharingViolation]): at the read-and-compare and
+/// the move aside, and at the publish. The aside step tries once more than
+/// there are waits. Production waits 100, 200, 400 and 800 ms at the aside
+/// step, and 50, 100, 200 and 400 ms at the publish (one more try, five in
+/// all). A test seam: tests set this to zero waits. Null in production.
+List<Duration>? debugSharingRetryDelays;
+
+/// A test seam: called with the target right before each read-and-compare of
+/// [replaceIfUnchanged] and [deleteFileIfMatches] (a throw there is the read
+/// failing). Null in production.
+void Function(String target)? debugBeforeCompare;
+
+/// A test seam: true (or false) decides whether an error counts as a Windows
+/// sharing violation on any platform. Null in production (the platform decides).
+bool? debugSharingAsWindows;
+
+const List<Duration> _asideDelays = [
+  Duration(milliseconds: 100),
+  Duration(milliseconds: 200),
+  Duration(milliseconds: 400),
+  Duration(milliseconds: 800),
+];
+const List<Duration> _publishDelays = [
+  Duration(milliseconds: 50),
+  Duration(milliseconds: 100),
+  Duration(milliseconds: 200),
+  Duration(milliseconds: 400),
+];
+
+bool _sharing(FileSystemException e) => isSharingViolation(e, windows: debugSharingAsWindows);
+
+/// Waits and says true when [e] is a sharing violation and try number
+/// [attempt] (1 is the first) was not the last: the caller starts over. False:
+/// the caller rethrows [e] as it is.
+Future<bool> _waitToRetry(FileSystemException e, int attempt, List<Duration> schedule) async {
+  if (!_sharing(e)) return false;
+  final delays = debugSharingRetryDelays ?? schedule;
+  if (attempt > delays.length) return false;
+  await Future<void>.delayed(delays[attempt - 1]);
+  return true;
+}
 
 /// What [replaceIfUnchanged] did.
 enum ReplaceOutcome {
@@ -353,34 +396,43 @@ Future<ReplaceResult> _replaceIfUnchanged(
     if (ok == null) return const ReplaceResult.refused();
     return ReplaceResult(ok ? ReplaceOutcome.replaced : ReplaceOutcome.changed);
   }
-  // A file that is not downloaded (or a stub with no file) is never read, and
-  // is never absent or changed: the call is busy.
-  _requireDownloaded(target);
-  // Don't move anything when it plainly can't match.
-  try {
-    if (!await _matches(File(target), expected, identity)) {
-      return const ReplaceResult(ReplaceOutcome.changed);
-    }
-  } on FileSystemException {
-    if (FileSystemEntity.typeSync(target, followLinks: false) ==
-        FileSystemEntityType.notFound) {
-      _requireDownloaded(target);
-      return const ReplaceResult(ReplaceOutcome.changed);
-    }
-    rethrow;
-  }
-
   var aside = File(_asideName(target));
-  beforeMoveAside?.call();
-  try {
-    await File(target).rename(aside.path);
-  } on FileSystemException catch (e) {
-    // Not found: it vanished or was replaced since the read above.
-    if (isNotFoundError(e)) {
-      _requireDownloaded(target);
-      return const ReplaceResult(ReplaceOutcome.changed);
+  // The compare and the move aside, tried again from the compare while another
+  // process holds the file (nothing has moved yet, so each try starts clean).
+  for (var attempt = 1;; attempt++) {
+    // A file that is not downloaded (or a stub with no file) is never read, and
+    // is never absent or changed: the call is busy. Asked on every try, so a
+    // file that turned dataless during a wait is busy too.
+    _requireDownloaded(target);
+    // Don't move anything when it plainly can't match.
+    try {
+      debugBeforeCompare?.call(target);
+      if (!await _matches(File(target), expected, identity)) {
+        return const ReplaceResult(ReplaceOutcome.changed);
+      }
+    } on FileSystemException catch (e) {
+      if (FileSystemEntity.typeSync(target, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        _requireDownloaded(target);
+        return const ReplaceResult(ReplaceOutcome.changed);
+      }
+      if (await _waitToRetry(e, attempt, _asideDelays)) continue;
+      rethrow;
     }
-    rethrow;
+
+    try {
+      beforeMoveAside?.call();
+      await File(target).rename(aside.path);
+      break;
+    } on FileSystemException catch (e) {
+      // Not found: it vanished or was replaced since the read above.
+      if (isNotFoundError(e)) {
+        _requireDownloaded(target);
+        return const ReplaceResult(ReplaceOutcome.changed);
+      }
+      if (await _waitToRetry(e, attempt, _asideDelays)) continue;
+      rethrow;
+    }
   }
 
   final afterMoveAside = debugAfterMoveAside;
@@ -688,13 +740,21 @@ bool _same(List<int> a, List<int> b) {
 /// Runs [op], retrying a few times with short delays when it throws a
 /// [FileSystemException] (another process may have the file open for a moment).
 /// A false result is final.
+/// A sharing violation ([isSharingViolation]: the fresh temporary file is held
+/// by a scanner, say) gets five tries in all, waiting 50, 100, 200 and 400 ms.
 Future<bool> _retry(Future<bool> Function() op) async {
-  for (var attempt = 1;; attempt++) {
+  // Counted apart: a sharing violation never uses up the other errors' tries.
+  var sharingTries = 0, otherTries = 0;
+  while (true) {
     try {
       return await op();
-    } on FileSystemException {
-      if (attempt >= 4) rethrow;
-      await Future<void>.delayed(Duration(milliseconds: 25 * attempt));
+    } on FileSystemException catch (e) {
+      if (_sharing(e)) {
+        if (!await _waitToRetry(e, ++sharingTries, _publishDelays)) rethrow;
+        continue;
+      }
+      if (++otherTries >= 4) rethrow;
+      await Future<void>.delayed(Duration(milliseconds: 25 * otherTries));
     }
   }
 }
@@ -1003,29 +1063,37 @@ Future<DeleteResult> _deleteFileIfMatches(
   Future<void> Function(String path)? beforeFinalCheck,
   Future<void> Function(String path)? afterFinalRead,
 ) async {
-  _requireDownloaded(target);
-  try {
-    if (!await _matches(File(target), bytes, identity)) {
-      return const DeleteResult(DeleteOutcome.changed);
-    }
-  } on FileSystemException {
-    if (FileSystemEntity.typeSync(target, followLinks: false) ==
-        FileSystemEntityType.notFound) {
-      _requireDownloaded(target);
-      return const DeleteResult(DeleteOutcome.absent);
-    }
-    rethrow;
-  }
   final aside = File(_asideName(target));
-  beforeMoveAside?.call();
-  try {
-    await File(target).rename(aside.path);
-  } on FileSystemException catch (e) {
-    if (isNotFoundError(e)) {
-      _requireDownloaded(target);
-      return const DeleteResult(DeleteOutcome.absent);
+  // As in the replace: tried again from the compare while the file is held,
+  // with the downloaded check on every try.
+  for (var attempt = 1;; attempt++) {
+    _requireDownloaded(target);
+    try {
+      debugBeforeCompare?.call(target);
+      if (!await _matches(File(target), bytes, identity)) {
+        return const DeleteResult(DeleteOutcome.changed);
+      }
+    } on FileSystemException catch (e) {
+      if (FileSystemEntity.typeSync(target, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        _requireDownloaded(target);
+        return const DeleteResult(DeleteOutcome.absent);
+      }
+      if (await _waitToRetry(e, attempt, _asideDelays)) continue;
+      rethrow;
     }
-    rethrow;
+    try {
+      beforeMoveAside?.call();
+      await File(target).rename(aside.path);
+      break;
+    } on FileSystemException catch (e) {
+      if (isNotFoundError(e)) {
+        _requireDownloaded(target);
+        return const DeleteResult(DeleteOutcome.absent);
+      }
+      if (await _waitToRetry(e, attempt, _asideDelays)) continue;
+      rethrow;
+    }
   }
   final stuck = await _putBackIfDataless(aside, target, beforeRestore);
   if (stuck != null) return DeleteResult(DeleteOutcome.changedKept, stuck.kept);

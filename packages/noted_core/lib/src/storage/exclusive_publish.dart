@@ -112,6 +112,8 @@ bool _publishExclusiveSync(
   // file that is not downloaded.
   if (hasStub(target)) return false;
   final bool ok;
+  // The Windows error code of a failed move, so the exception can carry it.
+  var errorCode = 0;
   try {
     if (debugPublishAsAndroid ?? Platform.isAndroid) {
       final publisher = nonLinkPublisher;
@@ -120,7 +122,9 @@ bool _publishExclusiveSync(
           : _linkPosix(from, target, beforeOsCall);
     } else if (Platform.isWindows) {
       checkWindowsName(target);
-      ok = _moveWindows(windowsPath(from), windowsPath(target), beforeOsCall);
+      final moved = _moveWindows(windowsPath(from), windowsPath(target), beforeOsCall);
+      ok = moved.ok;
+      errorCode = moved.error;
     } else if (Platform.isLinux ||
         Platform.isMacOS ||
         Platform.isIOS ||
@@ -144,7 +148,12 @@ bool _publishExclusiveSync(
       FileSystemEntityType.notFound) {
     return false;
   }
-  throw FileSystemException('Could not publish the file', target);
+  // The code is only so messages and [isSharingViolation] can tell why.
+  throw FileSystemException(
+    'Could not publish the file',
+    target,
+    errorCode == 0 ? null : OSError('Could not publish the file.', errorCode),
+  );
 }
 
 // --- Windows ---------------------------------------------------------------
@@ -156,9 +165,15 @@ typedef _AllocD = Pointer<Void> Function(int, int);
 typedef _FreeC = Pointer<Void> Function(Pointer<Void>);
 typedef _FreeD = Pointer<Void> Function(Pointer<Void>);
 
-bool _moveWindows(String from, String to, void Function()? hook) {
+typedef _LastErrorC = Uint32 Function();
+typedef _LastErrorD = int Function();
+
+// The move's result, with GetLastError read right after the call (both are
+// leaf calls, so nothing runs in between and clobbers it); 0 when it worked.
+({bool ok, int error}) _moveWindows(String from, String to, void Function()? hook) {
   final k32 = DynamicLibrary.open('kernel32.dll');
-  final move = k32.lookupFunction<_MoveFileExC, _MoveFileExD>('MoveFileExW');
+  final move = k32.lookupFunction<_MoveFileExC, _MoveFileExD>('MoveFileExW', isLeaf: true);
+  final lastError = k32.lookupFunction<_LastErrorC, _LastErrorD>('GetLastError', isLeaf: true);
   final alloc = k32.lookupFunction<_AllocC, _AllocD>('LocalAlloc');
   final free = k32.lookupFunction<_FreeC, _FreeD>('LocalFree');
   final a = _wide(alloc, from);
@@ -166,7 +181,8 @@ bool _moveWindows(String from, String to, void Function()? hook) {
   try {
     // Flags 0: no MOVEFILE_REPLACE_EXISTING, so an existing target fails.
     hook?.call();
-    return move(a, b, 0) != 0;
+    final ok = move(a, b, 0) != 0;
+    return (ok: ok, error: ok ? 0 : lastError());
   } finally {
     free(a.cast());
     free(b.cast());

@@ -160,6 +160,16 @@ Future<T> _retryIo<T>(Future<T> Function() op) async {
   }
 }
 
+/// True for a Windows sharing violation (32) or lock violation (33): another
+/// process has the file open, which it will usually let go of in a moment. On
+/// any other platform, and for any other error, false (errno 32 on POSIX is
+/// EPIPE). [windows] replaces the platform check, for tests.
+bool isSharingViolation(FileSystemException e, {bool? windows}) {
+  if (!(windows ?? Platform.isWindows)) return false;
+  final code = e.osError?.errorCode;
+  return code == 32 || code == 33;
+}
+
 // 2: file not found (both platforms); 3: path not found (Windows).
 bool isNotFoundError(FileSystemException e) {
   final code = e.osError?.errorCode;

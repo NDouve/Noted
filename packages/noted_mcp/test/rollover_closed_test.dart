@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -162,13 +163,14 @@ void main() {
     'archive_page': archive ?? archivePage,
   };
 
-  Future<ToolOutput> roll({Map<String, Object?>? a, Future<void> Function(String, ClosedWriter)? seam}) =>
+  Future<ToolOutput> roll({Map<String, Object?>? a, Future<void> Function(String, ClosedWriter)? seam, Duration? limit}) =>
       NotedToolbox(
         data,
         session: 's',
         app: 'Test App',
         greetingTimeout: const Duration(milliseconds: 500),
         responseTimeout: const Duration(seconds: 5),
+        closedHoldLimit: limit,
         closedRolloverSeam: seam,
       ).steward('rollover_box', code: token(_id), args: a ?? args());
 
@@ -324,6 +326,36 @@ void main() {
       expect(texts(copies().single), ['one', 'two', 'three']);
       expect(texts(liveBox()), ['appended']);
     });
+
+    // Windows only: this process holds the live page open, so its move aside
+    // fails with a sharing violation. The archive file has changed by then, so
+    // the hold's time limit no longer applies (0144) even though it has passed:
+    // the retry goes on and the rollover lands, rather than answering busy.
+    test('a sharing violation on the live page after the archive landed and the limit passed is retried', () async {
+      const limit = Duration(seconds: 2);
+      RandomAccessFile? holder;
+      Timer? release;
+      addTearDown(() {
+        release?.cancel();
+        try {
+          holder?.closeSync();
+        } on FileSystemException {
+          // Already closed.
+        }
+      });
+      final out = await roll(
+        limit: limit,
+        seam: (step, w) async {
+          if (step != 'live-writer') return;
+          await Future<void>.delayed(limit + const Duration(milliseconds: 300));
+          holder = File(pagePath(livePage)).openSync();
+          release = Timer(const Duration(milliseconds: 400), holder!.closeSync);
+        },
+      );
+      expect(out.isError, isFalse, reason: out.text);
+      expect(copies(), hasLength(1));
+      expect(texts(liveBox()), ['']);
+    }, skip: !Platform.isWindows);
 
     test('an entry appended while the live publish prepares (the file changes under it) is retried', () async {
       var appended = false;

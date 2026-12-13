@@ -1023,7 +1023,10 @@ void main() {
 
       await t.runAsync(() async {
         await t.tap(find.byKey(const ValueKey('steward-missed-dismiss-aaaaaaaaaaaaaaaa')));
-        await realIoPause(50);
+        await realIoUntil(
+          () => nb.missedApprovalsOf(binderPath).every((e) => e.extra['id'] != 'aaaaaaaaaaaaaaaa'),
+          'the dismissed notice to leave the log',
+        );
       });
       await t.pump();
       expect(find.byKey(const ValueKey('steward-missed-aaaaaaaaaaaaaaaa')), findsNothing);

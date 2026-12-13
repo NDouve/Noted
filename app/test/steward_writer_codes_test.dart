@@ -22,6 +22,7 @@ import 'package:noted_mcp/noted_mcp.dart';
 
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 // The steward creates AI boxes and asks for their Writer codes (run
 // 2026-12-07-02; amends 0108, 0110/0225 and 0115): create_box with type "ai",
@@ -467,9 +468,10 @@ void main() {
       final r = await ask(code, one(p1, box));
       expect((r as AiLinkError).code, AiLinkCode.timeout);
       // The record is written when the question itself ends, just after the answer.
-      for (var i = 0; i < 100 && !service.log.entries().any((e) => e.op == AiActivityOp.approvalMissed); i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
+      await realIoUntil(
+        () => service.log.entries().any((e) => e.op == AiActivityOp.approvalMissed),
+        'the missed approval record',
+      );
       final missed = service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
       expect(missed, hasLength(1));
       expect(missed.single.extra['asked'], 'Writer codes for one box');
@@ -502,9 +504,7 @@ void main() {
       final gate = Completer<bool>();
       decide = (_) => gate.future;
       final first = ask(code, one(p1, box));
-      while (asked.isEmpty) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      await realIoUntil(() => asked.isNotEmpty, 'the first question');
       final second = await ask(code, one(p1, box));
       expect((second as AiLinkError).code, AiLinkCode.busy);
       expect(asked, hasLength(1));
