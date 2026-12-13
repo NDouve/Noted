@@ -19,8 +19,11 @@
 ///   unasked line is the version, `{"noted":"ai-link/3"}` ([aiLinkGreeting]).
 ///   The client answers with a fresh random challenge,
 ///   `{"noted":"ai-link/3","op":"hello","challenge":C}` ([aiLinkHello]), and
-///   the app returns `{"noted":"ai-link/3","proof":H}` ([aiLinkProofLine]), an
-///   HMAC-SHA256 keyed by S over the challenge and the port. The client
+///   the app returns `{"noted":"ai-link/3","proof":H,"features":[...]}` ([aiLinkProofLine]), an
+///   HMAC-SHA256 keyed by S over the challenge and the port. `features` names
+///   what this app takes beyond the base protocol ([aiLinkFeatures]); it is
+///   absent from an older app, and a client sends a request key that needs a
+///   feature only to an app that lists it ([readAiLinkFeatures]). The client
 ///   recomputes it from the file and compares in constant time
 ///   ([aiLinkProofMatches]). Only then does it send its request. A wrong or
 ///   missing proof means the client sends nothing more and reports
@@ -36,9 +39,13 @@
 ///   and optionally `"app"` (the MCP client's name). Ops ([AiLinkRequest]):
 ///   - `write_box`: `box`, `mode` (`append`|`replace_ai`|`replace`; the box's
 ///     Writer permission decides which are allowed, else `not_permitted`),
-///     `content` (markdown).
-///     Answer: `{"ok":true,"box":BOX_ID}`; the answer gives no page id or
-///     title (an AI sees boxes by id only).
+///     `content` (markdown), and optionally `expect_revision` (a content
+///     revision from a read, [boxContentRevision]; only `replace` and
+///     `replace_ai` use it). Answer: `{"ok":true,"box":BOX_ID}`, with
+///     `"revision"` (the box's content revision as saved) when it has one; the
+///     answer gives no page id or title (an AI sees boxes by id only). A write
+///     whose `expect_revision` isn't the revision of the box it would replace
+///     is `stale` and changes nothing.
 ///   - `access`: `action` (`read_box`|`read_page`|`list_pages`|`search`) and
 ///     optionally `target`. The app checks the code, its expiry and its
 ///     approval (once per code, 0108 as amended), logs the action, and answers with a grant: either
@@ -215,9 +222,33 @@ List<int> aiLinkProofBytes(List<int> secret, String challenge, int port) {
 String aiLinkProof(List<int> secret, String challenge, int port) =>
     aiLinkBase64(aiLinkProofBytes(secret, challenge, port));
 
+/// The feature that says the app compares `expect_revision` and answers with
+/// `revision` (task 7).
+const String aiLinkFeatureRevision = 'revision1';
+
+/// What this build of the app takes beyond the base protocol.
+const List<String> aiLinkFeatures = [aiLinkFeatureRevision];
+
 /// The proof line (without the newline) the app answers a hello with.
-String aiLinkProofLine(List<int> secret, String challenge, int port) =>
-    jsonEncode({'noted': aiLinkProtocol, 'proof': aiLinkProof(secret, challenge, port)});
+/// [features] is [aiLinkFeatures] for the app; an empty list is left out.
+String aiLinkProofLine(List<int> secret, String challenge, int port, {List<String> features = const []}) => jsonEncode({
+  'noted': aiLinkProtocol,
+  'proof': aiLinkProof(secret, challenge, port),
+  if (features.isNotEmpty) 'features': features,
+});
+
+/// The `features` in a proof line: the strings of the list, or none when the
+/// key is absent or not a list of text (an older app).
+Set<String> readAiLinkFeatures(String line) {
+  try {
+    final json = jsonDecode(line.trim());
+    if (json is! Map) return const {};
+    final f = json['features'];
+    return f is List ? {for (final e in f) if (e is String) e} : const {};
+  } on FormatException {
+    return const {};
+  }
+}
 
 /// The proof bytes in a proof line, or null if it is malformed or not 32
 /// bytes.
@@ -353,6 +384,10 @@ sealed class AiLinkRequest {
         if (box is! String || content is! String || mode == null) {
           return const AiLinkMalformed('write_box needs box, mode (append, replace_ai or replace) and content.');
         }
+        final expect = json['expect_revision'];
+        if (json.containsKey('expect_revision') && expect != null && (expect is! String || expect.length > 64)) {
+          return const AiLinkMalformed('expect_revision must be text of at most 64 characters.');
+        }
         return AiLinkWriteBox(
           code: code,
           session: session,
@@ -360,6 +395,7 @@ sealed class AiLinkRequest {
           box: box,
           mode: mode,
           content: content,
+          expectRevision: expect as String?,
         );
       case 'access':
         final action = AiLinkAction.fromWire(json['action']);
@@ -422,6 +458,7 @@ final class AiLinkWriteBox extends AiLinkRequest {
     required this.box,
     required this.mode,
     required this.content,
+    this.expectRevision,
   });
 
   final String box;
@@ -430,11 +467,22 @@ final class AiLinkWriteBox extends AiLinkRequest {
   /// Markdown.
   final String content;
 
+  /// The content revision the AI read ([boxContentRevision]): a `replace` or
+  /// `replace_ai` is refused as `stale` unless the box as saved has it. Not
+  /// sent for an append, and not sent to an app that lacks
+  /// [aiLinkFeatureRevision].
+  final String? expectRevision;
+
   @override
   String get op => 'write_box';
 
   @override
-  Map<String, Object?> _fields() => {'box': box, 'mode': mode.wire, 'content': content};
+  Map<String, Object?> _fields() => {
+    'box': box,
+    'mode': mode.wire,
+    'content': content,
+    if (expectRevision != null) 'expect_revision': expectRevision,
+  };
 }
 
 /// A request for permission to read: the app answers with a grant.
@@ -624,6 +672,17 @@ enum AiLinkCode {
   ),
   saveFailed('save_failed', 'The app could not save the change.'),
 
+  /// A write's `expect_revision` isn't the box's current content revision: it
+  /// changed since the AI read it. Nothing was changed (task 7).
+  stale('stale', 'The box changed since you read it. Read it again, then write.'),
+
+  /// Used by the client only: the app is older than the server and would
+  /// ignore `expect_revision`, so the write was not sent.
+  notSupported(
+    'not_supported',
+    'Noted is older than this server, so it cannot check expect_revision. Update Noted, or write without expect_revision.',
+  ),
+
   /// The app can't take a request yet (it is still opening the notebook, or
   /// can't read its codes for a moment): nothing was changed.
   busy('busy', 'Noted is busy (it may still be starting), so nothing was changed. Try again in a moment.'),
@@ -701,7 +760,7 @@ sealed class AiLinkResponse {
   const AiLinkResponse();
 
   /// The answer to a `write_box`.
-  const factory AiLinkResponse.written({required String box}) = AiLinkWritten;
+  const factory AiLinkResponse.written({required String box, bool rolloverDue, String? revision}) = AiLinkWritten;
 
   /// The answer to an `access`.
   const factory AiLinkResponse.granted(AiLinkGrant grant) = AiLinkGranted;
@@ -771,7 +830,10 @@ sealed class AiLinkResponse {
         return AiLinkDescribed(kind: kind, id: id, role: role, expires: expires as String?);
       }
       final box = json['box'];
-      return box is String ? AiLinkWritten(box: box, rolloverDue: json['rollover_due'] == true) : null;
+      final revision = json['revision'];
+      return box is String
+          ? AiLinkWritten(box: box, rolloverDue: json['rollover_due'] == true, revision: revision is String ? revision : null)
+          : null;
     }
     if (json['ok'] != false) return null;
     // A code from a newer app is a failure this build doesn't know: keep its
@@ -788,7 +850,7 @@ sealed class AiLinkResponse {
 
 /// A write went through.
 final class AiLinkWritten extends AiLinkResponse {
-  const AiLinkWritten({required this.box, this.rolloverDue = false});
+  const AiLinkWritten({required this.box, this.rolloverDue = false, this.revision});
 
   final String box;
 
@@ -797,8 +859,17 @@ final class AiLinkWritten extends AiLinkResponse {
   /// false, so an older server reads the answer as before.
   final bool rolloverDue;
 
+  /// The box's content revision as saved after the write ([boxContentRevision]),
+  /// for a box that has one. Absent on the wire when null.
+  final String? revision;
+
   @override
-  String encode() => jsonEncode({'ok': true, 'box': box, if (rolloverDue) 'rollover_due': true});
+  String encode() => jsonEncode({
+    'ok': true,
+    'box': box,
+    if (rolloverDue) 'rollover_due': true,
+    if (revision != null) 'revision': revision,
+  });
 }
 
 /// A steward tool's answer (0239). From the app: for a read, `{"granted":
@@ -958,4 +1029,22 @@ final class AiLinkError extends AiLinkResponse {
 
   @override
   String encode() => jsonEncode({'ok': false, 'code': wireCode, 'message': message});
+}
+
+/// What a `stale` answer says when the saved box's content revision is
+/// [revision]; without one (the box has unsaved changes in the app) it says to
+/// read again in a moment. The same text on both sides of the link, so the
+/// server can rebuild it from the revision alone ([aiStaleRevisionIn]).
+String aiStaleText(String? revision) => revision == null
+    ? aiStaleUnsavedText
+    : 'The box changed since you read it (now revision $revision). Nothing was changed. Read it again, then write.';
+
+/// The `stale` text for a box with unsaved changes in the app: no revision.
+const String aiStaleUnsavedText =
+    'The box has unsaved changes in Noted. Nothing was changed. Read it again in a moment.';
+
+/// The revision named in a `stale` [message] built by [aiStaleText], or null.
+String? aiStaleRevisionIn(String message) {
+  final m = RegExp(r'\(now revision ([0-9a-f]{16})\)').firstMatch(message);
+  return m?.group(1);
 }
