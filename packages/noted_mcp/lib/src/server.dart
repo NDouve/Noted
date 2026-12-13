@@ -90,9 +90,14 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
 
   Future<CallToolResult> _writeBox(CallToolRequest r) {
     final content = r.arguments?['content'];
+    final expect = r.arguments?['expect_revision'];
     return _run(
       () async => content is! String
           ? (text: 'content is required (markdown).', isError: true)
+          // A condition that is not a string is refused, never dropped: the
+          // write would otherwise land unconditionally.
+          : expect != null && expect is! String
+          ? (text: 'expect_revision must be a revision from a read (16 hex characters).', isError: true)
           : toolbox.writeBox(
               boxId: _arg(r, 'box_id'),
               code: _opt(r, 'code'),

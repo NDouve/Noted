@@ -2377,6 +2377,8 @@ final class ClosedAccess {
               if (!confirmed.covers(level)) 'confirmed': false,
               // A box over its size limit: roll it over before the next write.
               if (rolloverDue(n)) 'rollover_due': true,
+              // What the next write_box of the box may be conditioned on.
+              'revision': boxContentRevision(json),
             });
           }
         }

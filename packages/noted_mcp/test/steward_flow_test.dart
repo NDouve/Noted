@@ -279,7 +279,7 @@ void main() {
     expect(out.text, isNot(contains('needs Organize')), reason: 'the box allows it; it is not confirmed here');
     expect(text(Ids.binderPriv), before, reason: 'a refusal changes no byte');
     final info = json(await call('steward_info', {}))['boxes']! as List;
-    expect(info, contains(equals({'page': Ids.binderPriv, 'box': id, 'type': 'flow', 'level': 'organize', 'owned': true, 'confirmed': false})));
+    expect(info, contains(equals({'page': Ids.binderPriv, 'box': id, 'type': 'flow', 'level': 'organize', 'owned': true, 'confirmed': false, 'revision': matches(RegExp(r'^[0-9a-f]{16}$'))})));
     approve(levels: [(Ids.binderPriv, id, 'organize')]);
     expect((await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'ops': [reparent]})).isError, isFalse, reason: 'confirmed here');
   });
@@ -484,11 +484,11 @@ void main() {
     putFlow('mine', user);
     approve(autoCommit: [(Ids.binderPriv, 'mine')]);
     final boxes = json(await call('steward_info', {}))['boxes']! as List;
-    expect(boxes, contains(equals({'page': Ids.binderPriv, 'box': id, 'type': 'flow', 'level': 'organize', 'owned': true})));
-    expect(boxes, contains(equals({'page': Ids.binderPriv, 'box': 'mine', 'type': 'flow', 'level': 'write'})));
+    expect(boxes, contains(equals({'page': Ids.binderPriv, 'box': id, 'type': 'flow', 'level': 'organize', 'owned': true, 'revision': matches(RegExp(r'^[0-9a-f]{16}$'))})));
+    expect(boxes, contains(equals({'page': Ids.binderPriv, 'box': 'mine', 'type': 'flow', 'level': 'write', 'revision': matches(RegExp(r'^[0-9a-f]{16}$'))})));
     approve();
     final pending = json(await call('steward_info', {}))['boxes']! as List;
-    expect(pending, contains(equals({'page': Ids.binderPriv, 'box': 'mine', 'type': 'flow', 'level': 'write', 'confirmed': false})));
+    expect(pending, contains(equals({'page': Ids.binderPriv, 'box': 'mine', 'type': 'flow', 'level': 'write', 'confirmed': false, 'revision': matches(RegExp(r'^[0-9a-f]{16}$'))})));
   });
 
   test('an older app answers an unknown flow op with bad_request: the server says Noted is older; other bad requests show their message', () async {

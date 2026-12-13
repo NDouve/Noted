@@ -233,7 +233,7 @@ void main() {
       expect((await toolbox().readBox('aiA')).text, isNot(contains('my replacement')));
     });
 
-    test('an append ignores expect_revision, even a stale one', () async {
+    test('an append ignores expect_revision, even a stale one (regression guard)', () async {
       allowFull();
       final out = await write('append', 'added anyway', expect: '0000000000000000');
       expect(out.isError, isFalse, reason: out.text);
@@ -261,7 +261,7 @@ void main() {
       expect(File(aiOpenPath()).readAsStringSync(), before);
     });
 
-    test('a replace without expect_revision still lands as before', () async {
+    test('a replace without expect_revision still lands as before (regression guard)', () async {
       allowFull();
       final out = await write('replace', 'no condition');
       expect(out.isError, isFalse, reason: out.text);
@@ -300,7 +300,7 @@ void main() {
       expect((f.requests.single as AiLinkWriteBox).expectRevision, '0123456789abcdef');
     });
 
-    test('an append goes to an older app, without expect_revision', () async {
+    test('an append goes to an older app, without expect_revision (regression guard)', () async {
       final f = await app();
       f.answer = (r) => const AiLinkWritten(box: 'aiA').encode();
       final out = await write('append', 'x', expect: '0123456789abcdef');
@@ -309,7 +309,7 @@ void main() {
       expect(f.lines.single, isNot(contains('expect_revision')));
     });
 
-    test('a write without expect_revision goes to an older app as before', () async {
+    test('a write without expect_revision goes to an older app as before (regression guard)', () async {
       final f = await app();
       f.answer = (r) => const AiLinkWritten(box: 'aiA').encode();
       expect((await write('replace', 'x')).isError, isFalse);

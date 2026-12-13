@@ -233,7 +233,7 @@ Each box gives each steward a level, set in the box's menu ("Steward: Read / Wri
 
 | Tool | Does |
 |---|---|
-| `steward_info` | The rules, whether it writes while Noted is closed, its inbox, and the boxes it may write with their level (`confirmed: false` when not yet confirmed here) |
+| `steward_info` | The rules, whether it writes while Noted is closed, its inbox, and the boxes it may write with their level (`confirmed: false` when not yet confirmed here) and each box's `revision` (task 7: the value `write_box` takes as `expect_revision`) |
 | `list_binder` | The pages it reaches: Open or Privileged in effect, not locked |
 | `read_inbox(status?)` | Its own entries and those addressed to it |
 | `add_inbox_entry`, `update_inbox_entry`, `request_delete` | Inbox entries; a delete request is a button for the user, nothing is deleted |
