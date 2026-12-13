@@ -3452,6 +3452,42 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Rationale:** on Windows a file open for reading can't be replaced, so a steward scan running beside a save made the save fail. A fresh `rev` on a sealed box would leave it "changed after sealing" for good.
 - **Alternatives considered:** retrying a save that meets a sharing violation (a storage-primitive change needing its own design; listed for the maintainer); minting a `rev` for a sealed box's layout (breaks the seal); dropping layout from sealed boxes (loses their place on managed pages).
 
+## 0258 — The slash menu lets go of a locked box's editor state
+- **Date:** 2026-12-13
+- **Status:** Active (the build team: the PM, run 2026-12-13-01, from an accepted Codex finding). Follows invariant 3.
+- **Decision:** the note editor's slash menu is bound to its editor's lifecycle. A dismiss, and the disposal of its editor state, clear the menu's shared items and its global service, and a dismiss cancels a menu still waiting for its first frame. The encrypted box keeps the slash menu: locking it, with the menu open or not, leaves no reference to the unlocked editor state. Vendored editor patch 2 (`packages/third_party/appflowy_editor/PATCHES.md`).
+- **Rationale:** the menu's shared items and global service held the unlocked editor state after lock, so plaintext stayed reachable past lock.
+- **Alternatives considered:** turning the slash menu off in encrypted boxes (loses a basic editing tool); clearing the menu only on lock (misses a menu shown while the lock runs).
+
+## 0259 — A save retries a Windows sharing violation within a bound
+- **Date:** 2026-12-13
+- **Status:** Active (the build team: the PM, run 2026-12-13-01; design `2026-12-13-01-t4-save-sharing-violation` revision 2, reviewed by Codex). Amends 0257's alternatives.
+- **Decision:**
+  - On Windows, publish-if-unchanged and delete-if-unchanged retry a sharing violation (errors 32 and 33) at the compare read and the move aside: up to 5 tries, waiting 100, 200, 400 and 800 ms. Each try starts again from the compare; a file that changed or went away meanwhile is `changed` (or `absent` for a delete), and one that is no longer downloaded is busy.
+  - The publish step retries a sharing violation up to 5 times (50 to 400 ms), counted apart from its other errors' 4 tries; then the page is put back as before.
+  - The MCP server's closed write asks again before each retry whether Noted is still closed and whether it may commit, re-reads and compares. A failed move aside gives the hold's time limit back (0144) unless a file of the write has already changed.
+  - Every other error, and every other platform, keeps its old behaviour.
+- **Rationale:** a reader holding a page open for a moment (a sync client, an antivirus scanner, a steward scan) made saves fail on Windows.
+- **Alternatives considered:** retrying without comparing again (could overwrite a change made during the wait); an unbounded retry (a held file would stall the save queue).
+
+## 0260 — Unanswered approval questions flash the taskbar and are kept as missed
+- **Date:** 2026-12-13
+- **Status:** Active (the build team: the PM, run 2026-12-13-01; design `2026-12-13-01-t6-approval-flash` revision 2, reviewed by Codex). Amends 0108, 0110 and 0115. MCP server 0.10.0.
+- **Decision:**
+  - While an approval question is waiting and Noted is not in front, the taskbar button flashes (Windows `FlashWindowEx`; macOS asks for attention). It stops when the question is answered or ends, and starts again when Noted goes to the background with a question still waiting.
+  - A question that was shown and got no answer in time answers the AI `timeout` (a new link code: "No answer in time. You can ask again."). `not_approved` now means Deny only. A miss sets no cooldown. A question cut before it was shown still answers `busy`.
+  - Each missed question is kept once as an `approval_missed` record in the local `ai-activity.json`: what was asked (mode, box name and length; never content), merged with repeats of the same question within 10 minutes. Up to 100 undismissed records are kept outside the 1000-entry cap.
+  - Missed approvals are listed above the inbox in Binder settings → Steward, with Dismiss, and the binder's steward badge counts them. A box's activity shows "Missed: no answer in time".
+- **Rationale:** a question asked while the user was in another window timed out unseen, and the AI was told the user had refused.
+- **Alternatives considered:** inbox entries for missed questions (the inbox is synced in the binder file, and the record is device-local); a cooldown after a miss (punishes the AI for the user being away).
+
+## 0261 — CI tests a run branch merged with main
+- **Date:** 2026-12-13
+- **Status:** Active (the build team: the PM, run 2026-12-13-01).
+- **Decision:** CI runs a push to a `run/*` branch on that branch merged with the current `main`. A merge conflict or unrelated history fails the run with its own message, naming the files.
+- **Rationale:** branches built in parallel passed on their own and failed together once merged.
+- **Alternatives considered:** testing only after the merge (the failure then lands on `main`).
+
 ---
 
 ## Open items
