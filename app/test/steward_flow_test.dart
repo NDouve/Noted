@@ -387,4 +387,57 @@ void main() {
       expect(flowIn(nb, page, record.id).itemsById.containsKey('s1'), isTrue);
     }
   });
+
+  group('layout (task 9)', () {
+    test('a steward-made box is Auto; create_flow_box with pos or pin is refused through the app link, and makes no box', () async {
+      final code = await connected();
+      final page = nb.currentId!;
+      final box = await createdOn(code, page);
+      expect(flowIn(nb, page, box).layoutMode, FlowLayoutMode.auto);
+      final before = nb.current!.page.nodes.length;
+      for (final extra in [
+        {'pos': [1, 2]},
+        {'pin': true},
+      ]) {
+        final r = await tool(code, 'create_flow_box', {
+          'page_id': page,
+          'ops': [
+            {'op': 'addItem', 'id': 'q', 'title': 'Q', ...extra},
+          ],
+        });
+        expect(r, isA<AiLinkError>(), reason: '$extra');
+        expect(nb.current!.page.nodes.length, before, reason: 'no box was made');
+        if (extra.containsKey('pos')) expect((r as AiLinkError).message, contains('This flow box lays itself out'));
+      }
+    });
+
+    test('in an Auto box, addItem and updateItem with pos are refused through the app link, and nothing changes', () async {
+      final code = await connected();
+      final page = nb.currentId!;
+      final box = await createdOn(code, page);
+      final before = jsonEncode(codec.encode(flowIn(nb, page, box)));
+      for (final ops in [
+        [
+          {'op': 'addItem', 'title': 'X', 'pos': [1, 2]},
+        ],
+        [
+          {'op': 'updateItem', 'id': 's1', 'fields': {'pos': [3, 4]}, 'expect': {'pos': null}},
+        ],
+      ]) {
+        final r = await tool(code, 'edit_flow_box', {'page_id': page, 'box_id': box, 'ops': ops});
+        expect(r, isA<AiLinkError>(), reason: '$ops');
+        expect((r as AiLinkError).message, contains('Leave positioning to Noted'));
+        expect(jsonEncode(codec.encode(flowIn(nb, page, box))), before);
+      }
+      final ok = await tool(code, 'edit_flow_box', {
+        'page_id': page,
+        'box_id': box,
+        'ops': [
+          {'op': 'setDirection', 'direction': 'lr'},
+        ],
+      });
+      expect(ok.ok, isTrue, reason: '$ok');
+      expect(flowIn(nb, page, box).direction, FlowDirection.lr);
+    });
+  });
 }

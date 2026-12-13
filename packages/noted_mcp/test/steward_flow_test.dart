@@ -504,4 +504,124 @@ void main() {
     final bad = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': 'x', 'ops': _roadmap});
     expect(bad.text, stewardOpsOnNoteText);
   });
+
+  // A flow box of the user's with [layout] and the steward at [level].
+  String layoutBox(String id, String layout, String level) {
+    putFlow(
+      id,
+      FlowData(
+        top: {
+          'view': 'flow',
+          'layout': layout,
+          'settings': {
+            'v': 1,
+            'steward': {
+              'access': {_id: level},
+            },
+          },
+        },
+        statuses: FlowData.defaultStatuses(),
+        items: [
+          FlowItem(const {'id': 'a', 'title': 'A', 'status': 'todo', 'order': 'a'}),
+          FlowItem(const {'id': 'b', 'title': 'B', 'status': 'todo', 'order': 'b', 'pos': [10, 20]}),
+        ],
+      ),
+    );
+    return id;
+  }
+
+  group('layout (task 9)', () {
+    test('a steward-made box is Auto, and create_box with pos or pin is refused with the layout text', () async {
+      install();
+      approve();
+      final id = await created();
+      expect(flowOf(Ids.binderPriv, id).layoutMode, FlowLayoutMode.auto);
+      for (final extra in [
+        {'pos': [1, 2]},
+        {'pin': true},
+      ]) {
+        final before = text(Ids.binderPriv);
+        final out = await call('create_box', {
+          'page_id': Ids.binderPriv,
+          'type': 'flow',
+          'ops': [
+            {'op': 'addItem', 'id': 'q', 'title': 'Q', ...extra},
+          ],
+        });
+        expect(out.isError, isTrue, reason: '$extra');
+        expect(text(Ids.binderPriv), before, reason: 'no box was made');
+        if (extra.containsKey('pos')) expect(out.text, contains('This flow box lays itself out'));
+      }
+    });
+
+    test('in an Auto box addItem and updateItem with pos are refused at any level, and nothing is written', () async {
+      install();
+      final auto = layoutBox('auto-org', 'auto', 'organize');
+      approve(levels: [(Ids.binderPriv, auto, 'organize')]);
+      for (final ops in [
+        [
+          {'op': 'addItem', 'title': 'X', 'pos': [1, 2]},
+        ],
+        [
+          {'op': 'updateItem', 'id': 'a', 'fields': {'pos': [5, 5]}, 'expect': {'pos': null}},
+        ],
+      ]) {
+        final before = text(Ids.binderPriv);
+        final out = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': auto, 'ops': ops});
+        expect(out.isError, isTrue, reason: '$ops');
+        expect(out.text, contains('Leave positioning to Noted'));
+        expect(text(Ids.binderPriv), before);
+      }
+      // Items, links, groups and a direction are welcome.
+      final fine = await call('edit_box', {
+        'page_id': Ids.binderPriv,
+        'box_id': auto,
+        'ops': [
+          {'op': 'addItem', 'title': 'X'},
+          {'op': 'setDirection', 'direction': 'tb', 'expect': 'auto'},
+        ],
+      });
+      expect(fine.isError, isFalse, reason: fine.text);
+      expect(flowOf(Ids.binderPriv, auto).direction, FlowDirection.tb);
+    });
+
+    test('in a Manual box pos stays Organize (addItem with pos too); setLayout auto needs Write and never goes back', () async {
+      install();
+      final manual = layoutBox('man-write', 'manual', 'write');
+      final org = layoutBox('man-org', 'manual', 'organize');
+      approve(levels: [(Ids.binderPriv, manual, 'write'), (Ids.binderPriv, org, 'organize')]);
+      final withPos = {'op': 'addItem', 'title': 'X', 'pos': [1, 2]};
+      final low = await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': manual, 'ops': [withPos]});
+      expect(low.isError, isTrue);
+      expect(low.text, contains('needs Organize'));
+      expect((await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': org, 'ops': [withPos]})).isError, isFalse);
+      final pin = await call('edit_box', {
+        'page_id': Ids.binderPriv,
+        'box_id': org,
+        'ops': [
+          {'op': 'updateItem', 'id': 'a', 'fields': {'pin': true}, 'expect': {'pin': null}},
+        ],
+      });
+      expect(pin.isError, isTrue);
+      expect(pin.text, contains('user\'s'));
+      final on = await call('edit_box', {
+        'page_id': Ids.binderPriv,
+        'box_id': manual,
+        'ops': [
+          {'op': 'setLayout', 'layout': 'auto'},
+        ],
+      });
+      expect(on.isError, isFalse, reason: on.text);
+      expect(flowOf(Ids.binderPriv, manual).layoutMode, FlowLayoutMode.auto);
+      final off = await call('edit_box', {
+        'page_id': Ids.binderPriv,
+        'box_id': manual,
+        'ops': [
+          {'op': 'setLayout', 'layout': 'manual'},
+        ],
+      });
+      expect(off.isError, isTrue);
+      expect(off.text, contains('never off'));
+    });
+  });
 }

@@ -180,17 +180,19 @@ later is appended.
 (Wrapped here for reading; the file holds each node on one line.)
 
 A flow box (`noted.flow`, `v` 1) holds
-`{"view", "zoom", "statuses", "groups", "items", "links", "settings"?}`:
+`{"view", "zoom", "statuses", "groups", "items", "links", "settings"?, "layout"?, "direction"?}`:
 `view` is `timeline`, `flow`, `org` or `roadmap` (a build that doesn't know a
 value shows the timeline and keeps it); `settings` is the box's settings
 object (4.1.1), at the top level; statuses
 `{id, label, color?, done?, order}`, groups (lanes) `{id, name, order}`, items
 `{id, title, notes?, status, owner?, start?, end?, progress?, parent?, group?,
-color?, shape?, order, pos?}` and links `{id, from, to, kind, label?}`. Dates
+color?, shape?, order, pos?, pin?}` and links `{id, from, to, kind, label?}`. Dates
 are `yyyy-mm-dd` with `end` inclusive; `order` is a fractional base-36 key;
 colours are `#AARRGGBB`. Unknown keys and values at every level are kept. The
 data is written in a canonical order, so a box written by this version reads
 back to the same bytes.
+
+`layout` is `auto` or `manual` (absent reads as `manual`): in Auto the Flowchart is placed by Noted and `pos` is ignored; in Manual it is drawn from `pos`. `direction` is `lr`, `tb` or `auto` (absent reads as `auto`). `pin: true` on an item (Manual only) keeps it where it is when the Flowchart is arranged. All three are presentation fields: on a merge this side wins, with no conflict. Both new keys are additive and `v` stays 1. A `.noted-flow.json` export always writes `layout` and `direction`; importing a file with no `layout` gives a Manual box.
 
 A flow box exports to a `.noted-flow.json` file,
 `{"format": "noted-flow", "v": 1, "data": <the box's data>}`. Importing one
