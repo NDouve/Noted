@@ -288,8 +288,8 @@ class A {
         if (!_allowed.containsKey(key)) {
           problems.add(
             '$rel:$line: $name( outside _stewardPageRead (decision 0257)',
-        }
           );
+        }
       }
     }
     for (final e in _allowed.entries) {
