@@ -152,7 +152,7 @@ bool _publishExclusiveSync(
   throw FileSystemException(
     'Could not publish the file',
     target,
-    errorCode == 0 ? null : OSError('', errorCode),
+    errorCode == 0 ? null : OSError('Could not publish the file.', errorCode),
   );
 }
 

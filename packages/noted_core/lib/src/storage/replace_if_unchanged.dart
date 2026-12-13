@@ -37,6 +37,11 @@ Future<void> Function(String target)? debugAfterMoveAside;
 /// all). A test seam: tests set this to zero waits. Null in production.
 List<Duration>? debugSharingRetryDelays;
 
+/// A test seam: called with the target right before each read-and-compare of
+/// [replaceIfUnchanged] and [deleteFileIfMatches] (a throw there is the read
+/// failing). Null in production.
+void Function(String target)? debugBeforeCompare;
+
 /// A test seam: true (or false) decides whether an error counts as a Windows
 /// sharing violation on any platform. Null in production (the platform decides).
 bool? debugSharingAsWindows;
@@ -391,15 +396,17 @@ Future<ReplaceResult> _replaceIfUnchanged(
     if (ok == null) return const ReplaceResult.refused();
     return ReplaceResult(ok ? ReplaceOutcome.replaced : ReplaceOutcome.changed);
   }
-  // A file that is not downloaded (or a stub with no file) is never read, and
-  // is never absent or changed: the call is busy.
-  _requireDownloaded(target);
   var aside = File(_asideName(target));
   // The compare and the move aside, tried again from the compare while another
   // process holds the file (nothing has moved yet, so each try starts clean).
   for (var attempt = 1;; attempt++) {
+    // A file that is not downloaded (or a stub with no file) is never read, and
+    // is never absent or changed: the call is busy. Asked on every try, so a
+    // file that turned dataless during a wait is busy too.
+    _requireDownloaded(target);
     // Don't move anything when it plainly can't match.
     try {
+      debugBeforeCompare?.call(target);
       if (!await _matches(File(target), expected, identity)) {
         return const ReplaceResult(ReplaceOutcome.changed);
       }
@@ -736,8 +743,9 @@ bool _same(List<int> a, List<int> b) {
 /// A sharing violation ([isSharingViolation]: the fresh temporary file is held
 /// by a scanner, say) gets five tries in all, waiting 50, 100, 200 and 400 ms.
 Future<bool> _retry(Future<bool> Function() op) async {
-  var sharingTries = 0;
-  for (var attempt = 1;; attempt++) {
+  // Counted apart: a sharing violation never uses up the other errors' tries.
+  var sharingTries = 0, otherTries = 0;
+  while (true) {
     try {
       return await op();
     } on FileSystemException catch (e) {
@@ -745,8 +753,8 @@ Future<bool> _retry(Future<bool> Function() op) async {
         if (!await _waitToRetry(e, ++sharingTries, _publishDelays)) rethrow;
         continue;
       }
-      if (attempt >= 4) rethrow;
-      await Future<void>.delayed(Duration(milliseconds: 25 * attempt));
+      if (++otherTries >= 4) rethrow;
+      await Future<void>.delayed(Duration(milliseconds: 25 * otherTries));
     }
   }
 }
@@ -1055,11 +1063,13 @@ Future<DeleteResult> _deleteFileIfMatches(
   Future<void> Function(String path)? beforeFinalCheck,
   Future<void> Function(String path)? afterFinalRead,
 ) async {
-  _requireDownloaded(target);
   final aside = File(_asideName(target));
-  // As in the replace: tried again from the compare while the file is held.
+  // As in the replace: tried again from the compare while the file is held,
+  // with the downloaded check on every try.
   for (var attempt = 1;; attempt++) {
+    _requireDownloaded(target);
     try {
+      debugBeforeCompare?.call(target);
       if (!await _matches(File(target), bytes, identity)) {
         return const DeleteResult(DeleteOutcome.changed);
       }

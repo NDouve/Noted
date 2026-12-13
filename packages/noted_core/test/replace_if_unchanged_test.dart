@@ -1041,6 +1041,60 @@ void sharingTests() {
       expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
     });
 
+    test('the compare read fails with errno 32, then 33: tried again, the save lands', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      var reads = 0;
+      debugBeforeCompare = (t) {
+        if (++reads <= 2) throw _busy(t, reads == 1 ? 32 : 33);
+      };
+      addTearDown(() => debugBeforeCompare = null);
+      final r = await replaceIfUnchanged(tmp, p('a.bin'), [1, 2, 3]);
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(reads, 3);
+      expect(File(p('a.bin')).readAsBytesSync(), [7, 8]);
+    });
+
+    test('a file that turns dataless during a wait is busy, not changed', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      var tries = 0;
+      await expectLater(
+        replaceIfUnchanged(
+          tmp,
+          p('a.bin'),
+          [1, 2, 3],
+          beforeMoveAside: () {
+            if (++tries > 1) return;
+            File(p('.a.bin.icloud')).writeAsStringSync('');
+            throw _busy(p('a.bin'));
+          },
+        ),
+        throwsA(isA<StorageBusy>()),
+      );
+      expect(File(p('a.bin')).readAsBytesSync(), [1, 2, 3]);
+      expect(tries, 1);
+    });
+
+    test('at the publish, sharing violations do not use up the other errors\' four tries', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      var tries = 0;
+      final r = await replaceIfUnchanged(
+        tmp,
+        p('a.bin'),
+        [1, 2, 3],
+        beforePublish: () {
+          tries++;
+          if (tries <= 2) throw _busy(p('a.tmp'));
+          if (tries <= 5) throw const FileSystemException('disk error');
+        },
+      );
+      expect(r.outcome, ReplaceOutcome.replaced);
+      expect(tries, 6);
+      expect(File(p('a.bin')).readAsBytesSync(), [7, 8]);
+    });
+
     test('a violation at the publish is tried five times in all, then the target is put back', () async {
       File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
       final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
@@ -1116,6 +1170,19 @@ void sharingTests() {
       );
       expect(r.outcome, DeleteOutcome.changed);
       expect(File(p('a.bin')).readAsBytesSync(), [9]);
+    });
+
+    test('the compare read fails with errno 32, then 33: tried again, the delete lands', () async {
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      var reads = 0;
+      debugBeforeCompare = (t) {
+        if (++reads <= 2) throw _busy(t, reads == 1 ? 32 : 33);
+      };
+      addTearDown(() => debugBeforeCompare = null);
+      final r = await deleteFileIfMatches(p('a.bin'), bytes: [1, 2, 3]);
+      expect(r.deleted, isTrue);
+      expect(reads, 3);
+      expect(names(), isEmpty);
     });
 
     // A regression guard (it passes without the change).
