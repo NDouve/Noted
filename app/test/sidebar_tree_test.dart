@@ -122,7 +122,7 @@ void main() {
       await t.pumpAndSettle();
     }
 
-    Future<void> start(WidgetTester t, {Size size = const Size(1200, 800), AppSettings? settings}) async {
+    Future<void> start(WidgetTester t, {Size size = const Size(1200, 800), AppSettings? settings, int junk = 0}) async {
       t.view.physicalSize = size;
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
@@ -130,6 +130,9 @@ void main() {
       await t.runAsync(() async {
         root = await Directory.systemTemp.createTemp('noted_sidebar_tree');
         final pages = await Directory('${root.path}/pages').create();
+        for (var i = 0; i < junk; i++) {
+          await File('${pages.path}/bad$i.canvas').writeAsString('not a page');
+        }
         final folder = await Directory('${root.path}/Work').create();
         nb = Notebook(
           PageStore(pages),
@@ -397,6 +400,155 @@ void main() {
       await key(t, LogicalKeyboardKey.arrowUp);
       await t.pumpAndSettle();
       expect(offset(), atEnd);
+      await finish(t);
+    });
+
+    testWidgets('End and Home reach rows outside the build cache of a long tree (R-3)', (t) async {
+      await start(t, size: const Size(1200, 400));
+      final extra = <String>[];
+      await t.runAsync(() async {
+        for (var i = 0; i < 160; i++) {
+          final id = await nb.createPage(binderPath: binder.path);
+          await nb.rename(id, 'Long ${i.toString().padLeft(3, '0')}');
+          extra.add(id);
+        }
+        await nb.open(beta);
+      });
+      await settle(t);
+      final scroll = find.descendant(of: find.byType(PageTreeView), matching: find.byType(Scrollable)).first;
+      ScrollPosition pos() => t.state<ScrollableState>(scroll).position;
+      expect(pos().maxScrollExtent, greaterThan(3000), reason: 'the tree must be far longer than the cache');
+      final lastId = extra.last;
+      expect(row(lastId), findsNothing, reason: 'the last row starts outside the build cache');
+      await t.tap(row(alpha), kind: PointerDeviceKind.mouse);
+      await settle(t);
+      await key(t, LogicalKeyboardKey.end);
+      await t.pumpAndSettle();
+      expect(row(lastId), findsOneWidget);
+      final view = t.getRect(find.byType(PageTreeView));
+      final r = t.getRect(row(lastId));
+      expect(r.top, greaterThanOrEqualTo(view.top));
+      expect(r.bottom, lessThanOrEqualTo(view.bottom));
+      await key(t, LogicalKeyboardKey.enter);
+      await settle(t);
+      expect(nb.currentId, lastId);
+      // Arrow keys still walk the rows.
+      await key(t, LogicalKeyboardKey.arrowUp);
+      await t.pumpAndSettle();
+      expect(focused(t), 'Long 158');
+      await key(t, LogicalKeyboardKey.home);
+      await t.pumpAndSettle();
+      expect(row(alpha), findsOneWidget);
+      expect(t.getRect(row(alpha)).top, greaterThanOrEqualTo(view.top));
+      expect(pos().pixels, 0);
+      await finish(t);
+    });
+
+    testWidgets('End reaches the last of 400 rows at a 2x text scale (tall rows)', (t) async {
+      await start(t, size: const Size(1200, 400));
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      late String lastId;
+      await t.runAsync(() async {
+        for (var i = 0; i < 400; i++) {
+          lastId = await nb.createPage(binderPath: binder.path);
+          await nb.rename(lastId, 'Tall ${i.toString().padLeft(3, '0')}');
+        }
+        await nb.open(beta);
+      });
+      await settle(t);
+      await t.tap(row(alpha), kind: PointerDeviceKind.mouse);
+      await settle(t);
+      expect(row(lastId), findsNothing);
+      await key(t, LogicalKeyboardKey.end);
+      await t.pumpAndSettle();
+      expect(row(lastId), findsOneWidget);
+      final view = t.getRect(find.byType(PageTreeView));
+      expect(t.getRect(row(lastId)).bottom, lessThanOrEqualTo(view.bottom));
+      expect(t.getRect(row(lastId)).top, greaterThanOrEqualTo(view.top));
+      await finish(t);
+    });
+
+    testWidgets("End reaches the last page row when a long \"Can't open\" list follows it", (t) async {
+      await start(t, size: const Size(1200, 400), junk: 200);
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      late String lastId;
+      await t.runAsync(() async {
+        for (var i = 0; i < 150; i++) {
+          lastId = await nb.createPage(binderPath: binder.path);
+          await nb.rename(lastId, 'Row ${i.toString().padLeft(3, '0')}');
+        }
+        await nb.open(beta);
+      });
+      await settle(t);
+      expect(nb.unreadable.length, 200, reason: 'the list after the tree');
+      await t.tap(row(alpha), kind: PointerDeviceKind.mouse);
+      await settle(t);
+      expect(row(lastId), findsNothing);
+      await key(t, LogicalKeyboardKey.end);
+      await t.pumpAndSettle();
+      expect(focused(t), 'Row 149');
+      expect(row(lastId), findsOneWidget);
+      final view = t.getRect(find.byType(PageTreeView));
+      expect(t.getRect(row(lastId)).top, greaterThanOrEqualTo(view.top));
+      expect(t.getRect(row(lastId)).bottom, lessThanOrEqualTo(view.bottom));
+      await finish(t);
+    });
+
+    testWidgets("an estimate stuck past the row steps up to it through the \"Can't open\" list", (t) async {
+      await start(t, size: const Size(1200, 400), junk: 200);
+      late String lastId;
+      await t.runAsync(() async {
+        for (var i = 0; i < 150; i++) {
+          lastId = await nb.createPage(binderPath: binder.path);
+          await nb.rename(lastId, 'Row ${i.toString().padLeft(3, '0')}');
+        }
+        await nb.open(beta);
+      });
+      await settle(t);
+      // The fixed point: the estimate always lies at the very end of the lists.
+      t.state<PageTreeViewState>(find.byType(PageTreeView)).revealEstimate = (total, at, count) => total * 2;
+      await t.tap(row(alpha), kind: PointerDeviceKind.mouse);
+      await settle(t);
+      expect(row(lastId), findsNothing);
+      await key(t, LogicalKeyboardKey.end);
+      await t.pumpAndSettle();
+      expect(focused(t), 'Row 149');
+      expect(row(lastId), findsOneWidget);
+      final view = t.getRect(find.byType(PageTreeView));
+      expect(t.getRect(row(lastId)).top, greaterThanOrEqualTo(view.top));
+      expect(t.getRect(row(lastId)).bottom, lessThanOrEqualTo(view.bottom));
+      await finish(t);
+    });
+
+    testWidgets('Left from the last of many children reaches the far-off parent', (t) async {
+      await start(t, size: const Size(1200, 400));
+      late String parent;
+      late String lastId;
+      await t.runAsync(() async {
+        parent = await nb.createPage(binderPath: binder.path);
+        await nb.rename(parent, 'Parent');
+        for (var i = 0; i < 160; i++) {
+          lastId = await nb.createPage(binderPath: binder.path, parentId: parent);
+          await nb.rename(lastId, 'Kid ${i.toString().padLeft(3, '0')}');
+        }
+        await nb.open(beta);
+      });
+      await settle(t);
+      await t.tap(row(alpha), kind: PointerDeviceKind.mouse);
+      await settle(t);
+      await key(t, LogicalKeyboardKey.end);
+      await t.pumpAndSettle();
+      expect(focused(t), 'Kid 159');
+      expect(row(parent), findsNothing, reason: 'the parent is far above the cache');
+      await key(t, LogicalKeyboardKey.arrowLeft);
+      await t.pumpAndSettle();
+      expect(focused(t), 'Parent');
+      expect(row(parent), findsOneWidget);
+      final view = t.getRect(find.byType(PageTreeView));
+      expect(t.getRect(row(parent)).top, greaterThanOrEqualTo(view.top));
+      expect(t.getRect(row(parent)).bottom, lessThanOrEqualTo(view.bottom));
       await finish(t);
     });
 

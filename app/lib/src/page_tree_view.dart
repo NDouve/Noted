@@ -59,6 +59,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   // Collapsed state lasts for the session only.
   late final Set<String> _collapsed = widget.collapsed ?? {};
   final Map<String, GlobalKey> _rowKeys = {};
+  final ScrollController _scroll = ScrollController();
 
   // The drop being previewed: a row and zone, or the empty area at the end.
   String? _hoverRow;
@@ -91,6 +92,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     _focus.removeListener(_onFocusChange);
     FocusManager.instance.removeHighlightModeListener(_onHighlightMode);
     _focus.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -353,6 +355,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
               focusNode: _focus,
               onKeyEvent: _onKey,
               child: CustomScrollView(
+                controller: _scroll,
                 slivers: [
                   SliverList(delegate: SliverChildListDelegate(rows)),
                   if (cantOpen.isNotEmpty)
@@ -423,14 +426,54 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
 
   void _moveFocusTo(String id) {
     setState(() => _focusId = id);
+    _revealAfterFrame(id, 0);
+  }
+
+  /// Test seam: replaces the estimate of where a row is (the offset of its
+  /// top, from the measured extent, the row's index and the entry count).
+  @visibleForTesting
+  double Function(double total, int at, int count)? revealEstimate;
+
+  // A row outside the lazy list's build cache has no context yet: scroll to
+  // its estimated offset (its share of the measured extent) so it gets
+  // built, then retry until it is. An estimate that does not move the offset
+  // starts stepping: one viewport per try towards the row, down when the row
+  // is past the last built one, up when it is before it or none is built (the
+  // tree comes before the other lists), and the estimate is not used again.
+  void _revealAfterFrame(String id, int tries, {bool stepping = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _focusId != id) return;
       final c = _rowKeys[id]?.currentContext;
-      // Scrolls only when the row is out of view, and only as far as needed.
       if (c != null && c.mounted) {
+        // Scrolls only when the row is out of view, and only as far as needed.
         Scrollable.ensureVisible(c, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
         Scrollable.ensureVisible(c, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart);
+        return;
       }
+      final at = _entries.indexWhere((e) => e.id == id);
+      if (at < 0 || tries >= 60 || !_scroll.hasClients) return;
+      final p = _scroll.position;
+      // Rows can be taller than the default (touch, a larger text scale), so
+      // the estimate is the row's share of the extent measured so far.
+      final total = p.maxScrollExtent + p.viewportDimension;
+      final want = (revealEstimate ?? (t, i, n) => t * i / n)(total, at, _entries.length);
+      final target = (want - p.viewportDimension / 2).clamp(p.minScrollExtent, p.maxScrollExtent).toDouble();
+      var step = stepping;
+      if (!step && (target - p.pixels).abs() < 1) step = true;
+      if (step) {
+        var lastBuilt = -1;
+        for (var i = 0; i < _entries.length; i++) {
+          final ctx = _rowKeys[_entries[i].id]?.currentContext;
+          if (ctx != null && ctx.mounted) lastBuilt = i;
+        }
+        final dir = lastBuilt >= 0 && at > lastBuilt ? 1 : -1;
+        _scroll.jumpTo((p.pixels + dir * p.viewportDimension).clamp(p.minScrollExtent, p.maxScrollExtent));
+      } else {
+        _scroll.jumpTo(target);
+      }
+      _revealAfterFrame(id, tries + 1, stepping: step);
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   // The tree is one tab stop; inside it Up and Down walk the visible rows,

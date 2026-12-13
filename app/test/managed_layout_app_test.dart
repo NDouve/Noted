@@ -130,6 +130,46 @@ void main() {
     expect(nb.current!.fileDisallowedTypes, isNot(contains('x.own')));
   });
 
+  // 0166 (review 2026-12-09-codex-run-diff-6 R-3): the restriction arrives only
+  // through the binder file or a parent page; the open page is unchanged.
+  Future<void> heldBoxStaysWhenAboveGrows(String page, Future<void> Function() restrict) async {
+    final code = await connected();
+    final ra = await tool(code, 'create_box', {'page_id': page, 'content': 'one'});
+    final a = box(nb.current!.page, ra);
+    final other = BoxRecord.create(
+      id: 'other-box',
+      typeId: 'x.other',
+      dataVersion: 1,
+      bounds: Bounds(0, a.bounds.bottom + 24, 760, 80),
+      data: RawJson.encode('t'),
+      snapshotText: 't',
+      rev: 'r-other',
+    ).withRawLayout(BoxLayout(area: LayoutArea.main, order: orderKeyBetween(a.layout!.order, null)).toRaw());
+    nb.current!.applyExternal(nb.current!.page.insertNode(other));
+    final metaBefore = nb.current!.page.meta;
+    await restrict();
+    expect(nb.current!.page.meta, same(metaBefore), reason: 'the page itself is unchanged');
+    expect(nb.current!.fileDisallowedTypes, contains('x.other'));
+    final before = nb.current!.page.node('other-box')!.toRaw();
+    nb.current!.requestBounds(a.id, Bounds(0, a.bounds.y, 760, a.bounds.height + 300));
+    expect(nb.current!.page.node('other-box')!.toRaw(), before, reason: 'held: bytes, position and size unchanged');
+  }
+
+  test('a binder that disallows a type holds its box when a box above grows', () async {
+    final page = await nb.createPage(binderPath: binderPath);
+    await nb.open(page);
+    await nb.setManagedLayout(page, true);
+    await heldBoxStaysWhenAboveGrows(page, () => nb.setBinderBoxType(binderPath, 'x.other', false));
+  });
+
+  test('a parent page that disallows a type holds its box when a box above grows', () async {
+    final parent = await nb.createPage(binderPath: binderPath);
+    final child = await nb.createPage(binderPath: binderPath, parentId: parent);
+    await nb.open(child);
+    await nb.setManagedLayout(child, true);
+    await heldBoxStaysWhenAboveGrows(child, () => nb.setBoxType(parent, 'x.other', false));
+  });
+
   test('an area-only move_box on the open page keeps the order, and the same area succeeds too', () async {
     final page = await nb.createPage(binderPath: binderPath);
     await nb.open(page);
