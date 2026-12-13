@@ -701,6 +701,53 @@ void main() {
       expect(boxEntry().enabled, isTrue, reason: 'another type is allowed');
     });
 
+    test('a box type switched off on the page is left undecoded: unchecked, not an orphan, not reassigned', () async {
+      final (_, boxes) = await orphaned();
+      await nb.open(p1);
+      await nb.setBoxType(p1, aiBoxTypeId, false);
+      await nb.flush();
+      final o = await nb.stewardOrphans(binderPath);
+      expect({for (final x in o.orphans) x.box}, isNot(contains(boxes.ai1)), reason: 'its owner was never read');
+      expect({for (final x in o.orphans) x.box}, contains(boxes.flow), reason: 'another type is scanned');
+      expect(o.unchecked, 1, reason: 'the page holding the unavailable boxes counts once');
+      expect(nb.stewardBoxIsOrphan(boxes.ai1), isFalse);
+      final r = await nb.reassignStewardOrphans(binderPath);
+      expect(r.skipped, isEmpty, reason: 'unavailable boxes are passed over silently in a wide reassign');
+      final one = await nb.reassignStewardOrphans(binderPath, page: p1, box: boxes.ai1);
+      expect(one.assigned, 0);
+      expect(one.skipped.single.reason, contains('switched off'));
+    });
+
+    test('a box of a newer data version is left undecoded and skipped with that reason', () async {
+      final (_, boxes) = await orphaned();
+      await nb.flush();
+      final f = pageFile(p2);
+      final page = readPage(f.readAsStringSync());
+      final b = page.node(boxes.note)! as BoxRecord;
+      f.writeAsStringSync(
+        writePage(
+          page.replaceNode(
+            BoxRecord.create(
+              id: b.id,
+              typeId: b.typeId,
+              dataVersion: b.dataVersion + 1,
+              bounds: b.bounds,
+              data: b.data!,
+              snapshotText: b.snapshotText,
+              rev: 'r-${b.rev}v',
+            ),
+          ),
+        ),
+      );
+      await reload();
+      final o = await nb.stewardOrphans(binderPath);
+      expect({for (final x in o.orphans) x.box}, isNot(contains(boxes.note)), reason: 'its owner was never read');
+      expect(o.unchecked, 1);
+      final one = await nb.reassignStewardOrphans(binderPath, page: p2, box: boxes.note);
+      expect(one.assigned, 0);
+      expect(one.skipped.single.reason, contains('newer version'));
+    });
+
     test('the box entry is off in a binder with no steward code and for a box the steward already owns', () async {
       final a = await connect('A');
       final boxes = await made(a);

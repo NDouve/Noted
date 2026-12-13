@@ -371,6 +371,7 @@ void main() {
       AiLinkCode.badCode: 'not valid',
       AiLinkCode.expired: 'expired',
       AiLinkCode.notApproved: "The user hasn't allowed this connection in Noted.",
+      AiLinkCode.timeout: 'Nobody answered in Noted in time',
       AiLinkCode.wrongRole: 'does not allow that',
       AiLinkCode.noBox: 'No such box',
       AiLinkCode.conflict: 'sync conflict',

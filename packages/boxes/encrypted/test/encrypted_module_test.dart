@@ -1224,6 +1224,135 @@ void main() {
       });
     });
 
+    group('the slash menu', () {
+      // The menu service and the shared items (appflowy's and the equation
+      // item) are globals: none may keep the editor state after the menu
+      // closes or the box locks (invariant 3).
+      void expectCleared() {
+        expect(debugSlashMenuService, isNull);
+        expect(mathMenuItem.onSelected, isNull);
+        for (final item in standardSelectionMenuItems) {
+          expect(item.onSelected, isNull);
+        }
+      }
+
+      Future<EditorState> openMenu(WidgetTester t) async {
+        final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('SECRET'));
+        await pump(t, pageOf([encryptedRecord('e', data)]));
+        await unlock(t, passphrase: _p1);
+        final editor = await edit(t);
+        final slash = t
+            .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+            .characterShortcutEvents
+            .singleWhere((e) => e.character == '/');
+        await slash.execute(editor);
+        await frames(t, 10);
+        return editor;
+      }
+
+      testWidgets('opens in an unlocked box', (t) async {
+        await openMenu(t);
+        expect(find.byType(SelectionMenuWidget), findsOneWidget);
+        expect(debugSlashMenuService, isNotNull);
+        expect(mathMenuItem.onSelected, isNotNull);
+      });
+
+      testWidgets('keeps no reference to the editor after dismiss and lock', (t) async {
+        await openMenu(t);
+        debugSlashMenuService!.dismiss();
+        await frames(t, 2);
+        expect(find.byType(SelectionMenuWidget), findsNothing);
+        expectCleared();
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expectCleared();
+      });
+
+      testWidgets('closes and is cleared when the box locks while it is open', (t) async {
+        await openMenu(t);
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expect(find.byType(SelectionMenuWidget), findsNothing);
+        expect(find.textContaining('SECRET', findRichText: true), findsNothing);
+        expectCleared();
+      });
+
+      testWidgets('a lock before the menu is shown leaves no menu and no reference', (t) async {
+        final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('SECRET'));
+        await pump(t, pageOf([encryptedRecord('e', data)]));
+        await unlock(t, passphrase: _p1);
+        final editor = await edit(t);
+        final slash = t
+            .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+            .characterShortcutEvents
+            .singleWhere((e) => e.character == '/');
+        await slash.execute(editor);
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expect(find.byType(SelectionMenuWidget), findsNothing);
+        expectCleared();
+      });
+
+      testWidgets('a second / before the frame leaves one menu, with its items wired', (t) async {
+        final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('SECRET'));
+        await pump(t, pageOf([encryptedRecord('e', data)]));
+        await unlock(t, passphrase: _p1);
+        final editor = await edit(t);
+        final slash = t
+            .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+            .characterShortcutEvents
+            .singleWhere((e) => e.character == '/');
+        await slash.execute(editor);
+        await slash.execute(editor);
+        await frames(t, 10);
+        expect(find.byType(SelectionMenuWidget), findsOneWidget);
+        expect(debugSlashMenuService, isNotNull);
+        expect(mathMenuItem.onSelected, isNotNull);
+      });
+
+      testWidgets('a plain note\'s menu works after an encrypted one was released', (t) async {
+        final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('SECRET'));
+        final note = BoxRecord.create(
+          id: 'n',
+          typeId: 'noted.note',
+          dataVersion: 1,
+          bounds: const Bounds(600, 100, 360, 120),
+          data: RawJson.encode(noteDoc('plain words')),
+          snapshotText: 'plain words',
+          rev: 'r-n',
+        );
+        await pump(t, pageOf([encryptedRecord('e', data), note]));
+        await unlock(t, passphrase: _p1);
+        final enc = await edit(t);
+        final encSlash = t
+            .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+            .characterShortcutEvents
+            .singleWhere((e) => e.character == '/');
+        await encSlash.execute(enc);
+        await frames(t, 10);
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expectCleared();
+
+        await t.tap(find.textContaining('plain words', findRichText: true));
+        await frames(t);
+        final plain = editorOf(t);
+        plain.selection = Selection.collapsed(Position(path: [0], offset: 11));
+        await t.pump();
+        final slash = t
+            .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+            .characterShortcutEvents
+            .singleWhere((e) => e.character == '/');
+        await slash.execute(plain);
+        await frames(t, 10);
+        expect(find.byType(SelectionMenuWidget), findsOneWidget);
+        await t.tap(find.byType(SelectionMenuItemWidget).first);
+        await frames(t, 10);
+        expect(find.byType(SelectionMenuWidget), findsNothing);
+        expect(debugSlashMenuService, isNull);
+      });
+    });
+
     testWidgets('a pasted image adds no file and no box, and says why', (t) async {
       modules.register(_Images());
       final store = _Store();
@@ -1483,6 +1612,25 @@ void main() {
       access.openAvailable = true;
       expect(module.keepBlocker(null), 'That version can’t be unlocked here.');
       expect(await module.unlockToKeep(conflicted, null, keepTheirs: true), isFalse);
+    });
+
+    testWidgets('a kept side of a newer data version, or of another type, is not read: no unlock', (t) async {
+      final (conflicted, theirs, _) = await conflict();
+      BoxRecord at(String type, int v) => BoxRecord.create(
+        id: 'e',
+        typeId: type,
+        dataVersion: v,
+        bounds: const Bounds(0, 0, 10, 10),
+        data: conflicted.data!,
+        snapshotText: '',
+        rev: 'r',
+      );
+      final newer = at(conflicted.typeId, 2);
+      expect(module.keepBlocker(at(conflicted.typeId, 1)), isNull, reason: 'the same data at a readable version can be tried');
+      expect(module.keepBlocker(newer), 'That version can’t be unlocked here.');
+      expect(await module.unlockToKeep(newer, theirs, keepTheirs: false), isFalse);
+      final other = at('noted.other', 1);
+      expect(module.keepBlocker(other), 'That version can’t be unlocked here.');
     });
 
     testWidgets('a lock all during the remember write: false, no key held, conflict unchanged', (t) async {

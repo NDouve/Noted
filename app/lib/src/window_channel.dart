@@ -68,6 +68,23 @@ Future<void> setWindowCaptureExcluded(bool excluded, {MethodChannel? channel}) a
   }
 }
 
+/// Flashes the taskbar button (Windows) or bounces the dock icon once (macOS)
+/// while an AI question waits and Noted isn't in front (task 6); `false` stops
+/// it. Never activates or focuses the window. A no-op where the runner has no
+/// such side.
+Future<void> flashWindow(bool on, {MethodChannel? channel}) async {
+  try {
+    await (channel ?? const MethodChannel('noted/window')).invokeMethod<Object?>(
+      'flash',
+      {'on': on},
+    );
+  } on MissingPluginException {
+    // No native side.
+  } on PlatformException {
+    // The OS refused: nothing more to do.
+  }
+}
+
 /// The Windows runner's custom title bar, over the `noted/window` channel.
 ///
 /// The frame is off until [enable] is called: before that the window is a

@@ -106,7 +106,7 @@ const Map<String, _Allowed> _allowed = {
   // The MCP server (its own guarded funnel, behind isDataless).
   'packages/noted_mcp/lib/src/running_probe.dart::LockIdentity.readBytes::readAsBytes': (count: 1, reason: _mcp),
   'packages/noted_mcp/lib/src/running_probe.dart::LockGate.take::open': (count: 1, reason: _mcp),
-  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.replacePage::readAsBytes': (count: 3, reason: _mcp),
+  'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.replacePage::readAsBytes': (count: 4, reason: _mcp),
   'packages/noted_core/lib/src/storage/archive_holds.dart::archiveHoldsSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.archiveHoldsFileSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'app/lib/src/notebook.dart::Notebook._stewardRollover::readAsBytes': (count: 1, reason: _failClosed),
@@ -151,7 +151,13 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/storage_check.dart::freeSpaceBytes::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::_moveWindows::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::syncRootOf::open': (count: 1, reason: _notFile),
-  'packages/noted_core/lib/src/storage/exclusive_publish.dart::_moveWindows::open': (count: 1, reason: _notFile),
+  // DynamicLibrary.open in _moveWindows; the scanner names the member before
+  // it, because _moveWindows returns a record type.
+  'packages/noted_core/lib/src/storage/exclusive_publish.dart::_publishExclusiveSync::open': (count: 1, reason: _notFile),
+  // The `open()` callbacks (is the client still waiting), not files.
+  'app/lib/src/ai/ai_link_authority.dart::AiLinkAuthority._approveCode::open': (count: 1, reason: _notFile),
+  'app/lib/src/ai/ai_link_authority.dart::AiLinkAuthority._askShown::open': (count: 2, reason: _notFile),
+  'app/lib/src/ai/ai_link_authority.dart::AiLinkAuthority._requestWriterCodes::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/file_stamp.dart::rawFileInfo::open': (count: 1, reason: _notFile),
   'app/lib/src/home.dart::_HomeState._openResult::open': (count: 1, reason: _notFile),
   'app/lib/src/home.dart::_HomeState._showKeptPage::open': (count: 1, reason: _notFile),

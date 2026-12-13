@@ -59,6 +59,8 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     AiLinkCode.notApproved when e.message == stewardCodesRefusedText => stewardCodesRefusedText,
     AiLinkCode.notApproved =>
       e.message == approveInNotedFirst ? approveInNotedFirst : "The user hasn't allowed this connection in Noted.",
+    AiLinkCode.timeout =>
+      'Nobody answered in Noted in time (code: timeout). Nothing was changed. You can ask again; the user may not be at the computer.',
     AiLinkCode.notPermitted => AiLinkCode.notPermitted.defaultMessage,
     AiLinkCode.wrongRole =>
       'This code does not allow that. A Reader code cannot write, and a box code reads only its own box '

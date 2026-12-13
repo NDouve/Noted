@@ -113,6 +113,87 @@ void main() {
     expect(Directory(dir.path).listSync().whereType<File>().map((f) => f.path.split(RegExp(r'[\\/]')).last).where((n) => n.endsWith('.tmp')), isEmpty);
   });
 
+  AiActivityEntry missed(int i, String id, {bool dismissed = false}) => AiActivityEntry(
+    time: t0.add(Duration(seconds: i)),
+    code: '0123456789abcdef',
+    target: const AiCodeTarget.box('b1', page: 'p1'),
+    op: AiActivityOp.approvalMissed,
+    app: 'Claude Code',
+    label: 'Feedback',
+    result: 'timeout',
+    extra: {'id': id, 'asked': 'connect', if (dismissed) 'dismissed': true},
+  );
+
+  test('update rewrites one entry by its extra.id and keeps the others and unknown fields', () {
+    final log = AiActivityLog(file);
+    log.append(entry(1));
+    log.append(missed(2, 'aaaaaaaaaaaaaaaa'));
+    log.append(missed(3, 'bbbbbbbbbbbbbbbb'));
+    final done = log.update('aaaaaaaaaaaaaaaa', (e) => AiActivityEntry(
+      time: e.time, code: e.code, target: e.target, op: e.op, app: e.app, label: e.label, result: e.result,
+      extra: {...e.extra, 'dismissed': true},
+    ));
+    expect(done, isTrue);
+    final e = log.entries();
+    expect(e.length, 3);
+    expect(e[1].extra['dismissed'], isTrue);
+    expect(e[1].extra['asked'], 'connect');
+    expect(e[2].extra.containsKey('dismissed'), isFalse);
+    expect(log.update('cccccccccccccccc', (x) => x), isFalse);
+  });
+
+  test('undismissed approval_missed entries are kept outside the cap, up to 100', () {
+    final log = AiActivityLog(file, maxEntries: 5);
+    log.append(missed(0, '0000000000000000'));
+    log.append(missed(1, '1111111111111111', dismissed: true));
+    for (var i = 2; i < 12; i++) {
+      log.append(entry(i));
+    }
+    final e = log.entries();
+    expect(e.length, 6);
+    expect(e.first.extra['id'], '0000000000000000');
+    expect(e.where((x) => x.extra['id'] == '1111111111111111'), isEmpty, reason: 'a dismissed one is an ordinary entry');
+
+    final many = AiActivityLog(File('${dir.path}/many.json'), maxEntries: 5);
+    for (var i = 0; i < 103; i++) {
+      many.append(missed(i, i.toRadixString(16).padLeft(16, '0')));
+    }
+    final m = many.entries();
+    expect(m.length, 100);
+    expect(m.first.extra['id'], 3.toRadixString(16).padLeft(16, '0'));
+  });
+
+  test('an update that changes the time moves the entry to the end, so retention drops by time (R-2)', () {
+    final log = AiActivityLog(file, maxMissed: 2);
+    log.append(missed(1, 'aaaaaaaaaaaaaaaa'));
+    log.append(missed(2, 'bbbbbbbbbbbbbbbb'));
+    AiActivityEntry later(AiActivityEntry e) => AiActivityEntry(
+      time: t0.add(const Duration(seconds: 3)), code: e.code, target: e.target, op: e.op, app: e.app, label: e.label, result: e.result,
+      extra: {...e.extra, 'count': 2},
+    );
+    expect(log.update('aaaaaaaaaaaaaaaa', later), isTrue);
+    expect(log.entries().map((e) => e.extra['id']), ['bbbbbbbbbbbbbbbb', 'aaaaaaaaaaaaaaaa']);
+    log.append(missed(4, 'cccccccccccccccc'));
+    expect(log.entries().map((e) => e.extra['id']), ['aaaaaaaaaaaaaaaa', 'cccccccccccccccc'], reason: 'B is the oldest by time and goes first');
+  });
+
+  test('dismissing an entry in a full log: the cap holds and other undismissed entries stay', () {
+    final log = AiActivityLog(file, maxEntries: 3);
+    log.append(missed(0, 'aaaaaaaaaaaaaaaa'));
+    log.append(missed(1, 'bbbbbbbbbbbbbbbb'));
+    for (var i = 2; i < 5; i++) {
+      log.append(entry(i));
+    }
+    expect(log.entries().length, 5, reason: 'two kept missed outside the cap of 3');
+    expect(log.update('aaaaaaaaaaaaaaaa', (e) => AiActivityEntry(
+      time: e.time, code: e.code, target: e.target, op: e.op, app: e.app, label: e.label, result: e.result,
+      extra: {...e.extra, 'dismissed': true},
+    )), isTrue);
+    final e = log.entries();
+    expect(e.where((x) => x.extra['dismissed'] != true && x.op == AiActivityOp.approvalMissed).map((x) => x.extra['id']), ['bbbbbbbbbbbbbbbb']);
+    expect(e.where((x) => x.extra['dismissed'] == true || x.op != AiActivityOp.approvalMissed).length, lessThanOrEqualTo(3));
+  });
+
   test('a missing file or invalid JSON starts a log, and append reports it', () {
     final log = AiActivityLog(file);
     expect(log.append(entry(1)), isTrue);

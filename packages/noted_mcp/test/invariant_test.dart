@@ -309,7 +309,7 @@ void main() {
     expect(count(RegExp(r'\btmp\.delete\(\)')), 2);
     expect(count(RegExp(r'\baside\.delete\(\)')), 0);
     expect(count(RegExp(r'\bdropVerified\(')), 1);
-    expect(src, contains("import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, verifiedSuffix;"));
+    expect(src, contains("import 'package:noted_core/src/storage/drop_verified.dart' show dropVerified, isSharingViolation, verifiedSuffix;"));
     final afterAside = src.substring(src.indexOf('await file.rename(aside.path);'), src.indexOf('Future<bool> _putBack'));
     // The aside is dropped only once the new text is published, never in a
     // changed or busy branch; the temporary file only in the final clause.
@@ -337,13 +337,17 @@ void main() {
     // The publisher: Windows MoveFileExW without a replace flag; POSIX link then
     // unlink (no rename); and the writer is its only caller.
     final pub = sources[exclusivePublish]!;
-    expect(pub, contains("lookupFunction<_MoveFileExC, _MoveFileExD>('MoveFileExW')"));
+    // MoveFileExW and GetLastError are leaf calls, so the error code read right
+    // after the move is the move's (task 4, run 2026-12-13-01).
+    expect(pub, contains("lookupFunction<_MoveFileExC, _MoveFileExD>('MoveFileExW', isLeaf: true)"));
+    expect(pub, contains("lookupFunction<_LastErrorC, _LastErrorD>('GetLastError', isLeaf: true)"));
     expect(pub, contains('move(a, b, 0)'));
     expect(pub, isNot(contains('REPLACE_EXISTING')));
     expect(pub, contains("lookupFunction<_Link2C, _Link2D>('link')"));
     expect(pub, contains("lookupFunction<_UnlinkC, _UnlinkD>('unlink')"));
-    expect(RegExp(r"lookupFunction<[^>]*>\('(\w+)'\)").allMatches(pub).map((m) => m.group(1)).toSet(), {
+    expect(RegExp(r"lookupFunction<[^>]*>\('(\w+)'(?:, isLeaf: true)?\)").allMatches(pub).map((m) => m.group(1)).toSet(), {
       'MoveFileExW',
+      'GetLastError',
       'LocalAlloc',
       'LocalFree',
       'link',

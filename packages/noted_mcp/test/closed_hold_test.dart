@@ -247,6 +247,50 @@ void main() {
       expectNoStrays(path);
     });
 
+    // Windows only: the page is held open by this process, so the move aside
+    // fails with a sharing violation (Dart's open has no delete sharing) and is
+    // tried again. The failed move aside did not change the page, so the hold's
+    // time limit applies again: at the limit the hold is let go and the retry
+    // ends busy, however long the holder keeps the page.
+    test('4e. a move aside that meets a sharing violation does not keep the hold past the limit', () async {
+      writeStore(data, [writer()], allowClosed());
+      final path = aiOpenPath();
+      final before = File(path).readAsStringSync();
+      final holder = File(path).openSync();
+      addTearDown(() {
+        try {
+          holder.closeSync();
+        } on FileSystemException {
+          // Already closed.
+        }
+      });
+      final holdClock = Stopwatch();
+      const limit = Duration(seconds: 6);
+      // The move aside is reached 400 ms before the limit, so the limit passes
+      // during the retries (about 1.5 s in all).
+      final w = append(
+        toolbox(
+          limit: limit,
+          beforeRecheck: (_) async => holdClock.start(),
+          beforeReplace: (_) async {
+            final wait = limit - const Duration(milliseconds: 400) - holdClock.elapsed;
+            if (wait > Duration.zero) await Future<void>.delayed(wait);
+          },
+        ),
+      );
+      final until = limit + const Duration(milliseconds: 500);
+      while (!holdClock.isRunning || holdClock.elapsed < until) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(await canHold(), isTrue, reason: 'the limit passed during the retries: the hold is let go');
+      final out = await w;
+      expect(out.isError, isTrue);
+      expect(out.text, contains('busy'));
+      holder.closeSync();
+      expect(File(path).readAsStringSync(), before);
+      expectNoStrays(path);
+    }, skip: !Platform.isWindows);
+
     test('4c. greets() counts against the limit', () async {
       writeStore(data, [writer()], allowClosed());
       final path = aiOpenPath();
@@ -276,10 +320,20 @@ void main() {
               jsonEncode({'format': 2, 'port': mute.port, 'pid': 1, 'secret': aiLinkBase64(List.filled(32, 1))}),
             );
             sw.start();
-            // An exclusive attempt after the limit, while greets() is still waiting.
-            attempt = Future<void>.delayed(const Duration(milliseconds: 500), () async {
-              if (await canHold()) exclusiveAt = sw.elapsedMilliseconds;
-            });
+            // Exclusive attempts until the limit lets go, while greets() is still waiting.
+            // Polled on the condition (the hold is free), not at a fixed time after the
+            // start: the limit's own clock starts a little after this stopwatch, by an
+            // amount that depends on the machine. Bounded below the 4 s greeting, so
+            // "before greets() returned" still means something.
+            attempt = () async {
+              while (sw.elapsedMilliseconds < 3500) {
+                if (await canHold()) {
+                  exclusiveAt = sw.elapsedMilliseconds;
+                  return;
+                }
+                await Future<void>.delayed(const Duration(milliseconds: 50));
+              }
+            }();
           },
         ),
       );
@@ -287,6 +341,7 @@ void main() {
       await attempt;
       expect(fired, isTrue);
       expect(exclusiveAt, isNotNull, reason: 'the exclusive lock was free at about the limit');
+      expect(exclusiveAt!, greaterThanOrEqualTo(limit.inMilliseconds), reason: 'not before the limit');
       expect(exclusiveAt!, lessThan(end), reason: 'before greets() returned');
       expect(out.isError, isTrue);
       expect(out.text, contains('busy'));

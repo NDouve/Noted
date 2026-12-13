@@ -15,12 +15,14 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
+import 'package:noted/src/ai/approval_attention.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
 
 // The steward creates AI boxes and asks for their Writer codes (run
 // 2026-12-07-02; amends 0108, 0110/0225 and 0115): create_box with type "ai",
@@ -442,21 +444,57 @@ void main() {
       expect(asked, hasLength(1), reason: 'no second question');
     });
 
-    test('no answer in time is a refusal, and nothing is issued', () async {
+    test('no answer in time is a timeout, nothing is issued, and there is no cooldown', () async {
       await boot(timings: const AiLinkTimings(approval: Duration(milliseconds: 300)));
       final code = await connected();
       final box = await makeAi(code);
       decide = (r) => Completer<bool>().future;
       final r = await ask(code, one(p1, box));
-      expect((r as AiLinkError).code, AiLinkCode.notApproved);
-      expect(r.message, stewardCodesRefusedText);
+      expect((r as AiLinkError).code, AiLinkCode.timeout);
       expect((await settingsOf(p1, box)).access, isNull);
-      // The unanswered question starts the cooldown too: no new question.
+      // A missed question is not a Deny: the next request is asked again.
       asked.clear();
       decide = (_) async => true;
       final again = await ask(code, one(p1, box));
-      expect((again as AiLinkError).code, AiLinkCode.notApproved);
-      expect(asked, isEmpty, reason: 'refused without a question');
+      expect(again, isNot(isA<AiLinkError>().having((e) => e.code, 'code', AiLinkCode.notApproved)));
+      expect(asked, hasLength(1), reason: 'asked, not refused by a cooldown');
+    });
+
+    test('the cutoff passing while the question is on screen is a timeout with one record; passed before it was shown, busy and no record', () async {
+      await boot(timings: const AiLinkTimings(approval: Duration(seconds: 30), deadline: Duration(seconds: 7)));
+      final code = await connected();
+      final box = await makeAi(code);
+      decide = (r) => Completer<bool>().future;
+      final r = await ask(code, one(p1, box));
+      expect((r as AiLinkError).code, AiLinkCode.timeout);
+      // The record is written when the question itself ends, just after the answer.
+      await realIoUntil(
+        () => service.log.entries().any((e) => e.op == AiActivityOp.approvalMissed),
+        'the missed approval record',
+      );
+      final missed = service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed).toList();
+      expect(missed, hasLength(1));
+      expect(missed.single.extra['asked'], 'Writer codes for one box');
+      expect(missed.single.target.kind, AiCodeTargetKind.binder);
+      expect((await settingsOf(p1, box)).access, isNull);
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
+    // Regression guard for the busy answer (it passes without the change); the
+    // attention asserts are the new part (N12).
+    test('a cutoff already passed is busy: no question, no record, no kept flash', () async {
+      await boot(timings: const AiLinkTimings(approval: Duration(seconds: 30), deadline: Duration(seconds: 3)));
+      final flashes = <bool>[];
+      final attention = ApprovalAttention(flash: flashes.add);
+      nb.aiAttention = attention;
+      final code = await connected();
+      final box = await makeAi(code);
+      decide = (r) => Completer<bool>().future;
+      final r = await ask(code, one(p1, box));
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+      expect(asked, isEmpty);
+      expect(service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed), isEmpty);
+      expect(attention.missed, isFalse);
+      expect(flashes.isEmpty || flashes.last == false, isTrue, reason: 'no flash is kept: $flashes');
     });
 
     test('a second request from the same code while one waits is busy at once', () async {
@@ -466,9 +504,7 @@ void main() {
       final gate = Completer<bool>();
       decide = (_) => gate.future;
       final first = ask(code, one(p1, box));
-      while (asked.isEmpty) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      await realIoUntil(() => asked.isNotEmpty, 'the first question');
       final second = await ask(code, one(p1, box));
       expect((second as AiLinkError).code, AiLinkCode.busy);
       expect(asked, hasLength(1));

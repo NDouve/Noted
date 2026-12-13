@@ -601,6 +601,25 @@ extension NotebookSteward on Notebook {
   ({int count, bool warn}) stewardBadgeOf(String binderPath) =>
       _stewardBadges[binderPath] ?? (count: 0, warn: false);
 
+  /// The undismissed missed approvals that belong to binder [binderPath]: those
+  /// about the binder itself (its Organize codes included), a page of it or a box
+  /// on one (the entry's page hint). Device-local: not inbox entries (task 6).
+  List<AiActivityEntry> missedApprovalsOf(String binderPath) {
+    final service = aiAccess;
+    if (service == null) return const [];
+    final id = _binders[binderPath]?.saved?.id;
+    return [
+      for (final e in service.missedApprovals)
+        if (switch (e.target.kind) {
+          AiCodeTargetKind.binder => id != null && e.target.id == id,
+          AiCodeTargetKind.page => _loc[e.target.id] == binderPath,
+          AiCodeTargetKind.box => e.target.page != null && _loc[e.target.page] == binderPath,
+          null => false,
+        })
+          e,
+    ];
+  }
+
   /// What the steward box [boxId] on the open page shows instead of its
   /// settings, or null (see [StewardActions.movedToBinderSettings]).
   String? stewardBoxMovedText(String boxId) {
@@ -2059,11 +2078,15 @@ extension NotebookSteward on Notebook {
           continue;
         }
       }
+      // Pages that hold boxes left unread count once, with the unreadable pages.
+      var holdsUnchecked = false;
       for (final n in page.nodes) {
         if (n is! BoxRecord) continue;
-        switch (stewardOwnershipOf(n, ref)) {
+        switch (stewardOwnershipOf(n, ref, available: _stewardAvailable(id, page.meta))) {
           case StewardOwnership.none:
             break;
+          case StewardOwnership.unchecked:
+            holdsUnchecked = true;
           case StewardOwnership.resolves:
             owned++;
           case StewardOwnership.orphan || StewardOwnership.orphanUnreadable:
@@ -2089,6 +2112,7 @@ extension NotebookSteward on Notebook {
             );
         }
       }
+      if (holdsUnchecked) unchecked++;
     }
     return (orphans: orphans, owned: owned, unchecked: unchecked);
   }
@@ -2102,6 +2126,21 @@ extension NotebookSteward on Notebook {
       for (final f in inputs?.files ?? const <StewardPageFile>[])
         if (!f.readable) f.mayBe.firstOrNull ?? '',
     ];
+  }
+
+  // Whether a box's type is available on page [pageId] (meta [meta]): its module
+  // on at a data version it reads, and the page and binder allowing it. Checked
+  // before a box's payload is decoded (invariant 2, 0111, 0166).
+  bool Function(BoxRecord) _stewardAvailable(String pageId, PageMeta meta) =>
+      (b) => _stewardUnavailableWhy(b, pageId, meta) == null;
+
+  // Why [b]'s type isn't available on page [pageId] (meta [meta]), or null.
+  String? _stewardUnavailableWhy(BoxRecord b, String pageId, PageMeta meta) {
+    final codec = modules.codecs.codecFor(b.typeId);
+    if (codec == null) return 'this box type is switched off';
+    if (b.dataVersion > codec.dataVersion) return 'set up by a newer version of Noted';
+    final chain = [meta, ..._metaChain(pageId).skip(1)];
+    return effectiveBoxTypeAllowed(b.typeId, chain, binder: _binderOf(pageId)).allowed ? null : 'this box type is switched off here';
   }
 
   String? _stewardOrphanSkip(BoxRecord b, StewardOwnership o, String pageId) {
@@ -2161,7 +2200,7 @@ extension NotebookSteward on Notebook {
     final ref = path == null ? null : _stewardMenuRef(path);
     final n = c.page.node(boxId);
     if (ref == null || n is! BoxRecord) return false;
-    final o = stewardOwnershipOf(n, ref);
+    final o = stewardOwnershipOf(n, ref, available: _stewardAvailable(c.page.id, c.page.meta));
     return o == StewardOwnership.orphan &&
         _stewardOrphanSkip(n, o, c.page.id) == null &&
         effectiveBoxTypeAllowed(n.typeId, [
@@ -2314,7 +2353,12 @@ extension NotebookSteward on Notebook {
         var next = p;
         for (final b in p.nodes.whereType<BoxRecord>()) {
           if (onlyBox != null && b.id != onlyBox) continue;
-          final o = stewardOwnershipOf(b, ref);
+          final o = stewardOwnershipOf(b, ref, available: _stewardAvailable(pageId, p.meta));
+          if (o == StewardOwnership.unchecked) {
+            final why = _stewardUnavailableWhy(b, pageId, p.meta);
+            if (onlyBox != null && why != null) skips.add(StewardSkip(pageId, b.id, why));
+            continue;
+          }
           if (o == StewardOwnership.none || o == StewardOwnership.resolves) {
             continue;
           }

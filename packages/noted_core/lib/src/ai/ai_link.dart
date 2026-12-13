@@ -592,8 +592,11 @@ enum AiLinkCode {
   /// Past its expiry.
   expired('expired', 'The code has expired.'),
 
-  /// The user did not allow it: denied, or no answer in time.
+  /// The user did not allow it: denied.
   notApproved('not_approved', 'The user did not allow this.'),
+
+  /// A question was shown and nobody answered in time; the AI may ask again.
+  timeout('timeout', 'No answer in time. You can ask again.'),
 
   /// A Reader tried to write, or a code was used for what it doesn't cover
   /// (a box code for pages).

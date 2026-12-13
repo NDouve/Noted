@@ -108,6 +108,7 @@ void main() {
     IssueSilence? silence,
     bool settle = true,
     ConflictUnlock? unlock,
+    Set<String> disallowed = const {},
   }) async {
     t.view.physicalSize = const Size(1400, 900);
     t.view.devicePixelRatio = 1;
@@ -116,7 +117,7 @@ void main() {
       MaterialApp(
         theme: notedThemeData(Brightness.light),
         home: Scaffold(
-          body: PageCanvas(controller: c, aiMerge: merge, issueSilence: silence, unlockToKeep: unlock),
+          body: PageCanvas(controller: c, aiMerge: merge, issueSilence: silence, unlockToKeep: unlock, disallowedTypes: disallowed),
         ),
       ),
     );
@@ -421,6 +422,31 @@ void main() {
         Future<bool> Function(BoxRecord mine, BoxRecord? theirs, {required bool keepTheirs}) unlock, {
         String? blocker,
       }) => ConflictUnlock(blocker: (_) => blocker, unlock: unlock);
+
+      testWidgets('a type the page disallows: the gate is never asked (no read), Keep is off with a reason', (t) async {
+        final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+        c.disallowedTypes = {'test.encrypted'};
+        final asked = <String>[];
+        await pump(
+          t,
+          c,
+          disallowed: {'test.encrypted'},
+          unlock: ConflictUnlock(
+            blocker: (kept) {
+              asked.add('blocker');
+              return null;
+            },
+            unlock: (mine, theirs, {required keepTheirs}) async {
+              asked.add('unlock');
+              return true;
+            },
+          ),
+        );
+        expect(t.widget<ButtonStyleButton>(key('conflict-keep-mine')).onPressed, isNull);
+        expect(t.widget<ButtonStyleButton>(key('conflict-keep-theirs')).onPressed, isNull);
+        expect(asked, isEmpty);
+        expect(c.hasConflicts, isTrue);
+      });
 
       for (final entry in {'conflict-keep-mine': false, 'conflict-keep-theirs': true}.entries) {
         final button = entry.key;

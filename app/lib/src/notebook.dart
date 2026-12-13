@@ -18,6 +18,7 @@ import 'package:noted_core/src/storage/folder_walk.dart' show debugListDir;
 import 'ai/ai_access_service.dart';
 import 'ai/ai_link_authority.dart';
 import 'ai/ai_merge_service.dart';
+import 'ai/approval_attention.dart';
 import 'app_settings.dart';
 import 'attachment_copy.dart';
 import 'device_storage.dart';
@@ -1717,6 +1718,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// dialog). Null: nobody can be asked, so those requests are refused.
   AiApprover? aiApprover;
 
+  /// Calls the user while an AI question waits and Noted isn't in front; null:
+  /// made when the first request arrives (tests set their own).
+  ApprovalAttention? aiAttention;
+
   /// The time limits of AI requests (questions, the whole request, the pause
   /// after a Deny).
   final AiLinkTimings aiTimings;
@@ -2304,8 +2309,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The codes file changed (a revoke, a new expiry, a permission): held entries
   // are checked again, and what is shown follows.
+  // The notices as the badges last saw them (ids, times, counts): a replacement
+  // at the cap changes this though the number doesn't.
+  String _missedShown = '';
+
   void _aiCodesChanged() {
     if (_disposed) return;
+    // The badge and Binder settings show the missed approvals (task 6).
+    final missed = [for (final e in aiAccess?.missedApprovals ?? const <AiActivityEntry>[]) '${e.extra['id']}:${e.time.microsecondsSinceEpoch}:${e.extra['count']}'].join(',');
+    if (missed != _missedShown) {
+      _missedShown = missed;
+      notifyListeners();
+    }
     final rec = _recovery;
     if (rec != null && rec.indexEntries.any((e) => e.ai != null)) {
       // Only a change in what the entries' answers depend on starts a pass, not
@@ -11646,6 +11661,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       host: this,
       timings: aiTimings,
       merges: _mergeService(service),
+      attention: aiAttention ??= ApprovalAttention()..observe(),
     );
     authority.approver = aiApprover;
     return authority;
@@ -12218,7 +12234,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Map<String, Object?> args,
     StewardHit hit, {
     required AiLinkCode? Function() recheck,
-    Future<bool> Function(String boxName, StewardLevel level)? confirmAutoCommit,
+    Future<AiConfirmAnswer> Function(String boxName, StewardLevel level)? confirmAutoCommit,
     AiWriterCodePlan? writerCode,
   }) async {
     if (!await aiWaitLoaded(const Duration(seconds: 30))) return AiLinkResponse.error(AiLinkCode.busy);
@@ -12294,7 +12310,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if ((op == 'edit_box' || op == 'edit_flow_box' || op == 'move_box' || op == 'set_box_label' || op == 'rollover_box') && confirmAutoCommit != null) {
       final b = await _unconfirmedLevel(pageArg!, str('box_id') ?? '', hit);
       if (b != null) {
-        if (!await confirmAutoCommit(b.name, b.level)) return AiLinkResponse.error(AiLinkCode.notApproved);
+        final confirmed = await confirmAutoCommit(b.name, b.level);
+        if (confirmed == AiConfirmAnswer.missed) return AiLinkResponse.error(AiLinkCode.timeout);
+        if (confirmed != AiConfirmAnswer.allowed) return AiLinkResponse.error(AiLinkCode.notApproved);
         try {
           aiAccess?.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: pageArg, box: str('box_id')!, level: b.level);
         } on Object {
@@ -24811,6 +24829,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   @override
   void dispose() {
+    aiAttention?.dispose();
     _disposed = true;
     for (final t in _stewardRefreshTimers.values) {
       t.cancel();

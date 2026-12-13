@@ -304,6 +304,36 @@ void main() {
       expect(stewardOwnershipOf(box('noted.drawing', {'settings': {'v': 1, 'owner': _oldOwner(_c)}}), s), StewardOwnership.none);
       expect(stewardOwnershipOf(box('noted.note', {'settings': {'v': 1, 'owner': _oldOwner(_c)}}, version: 2), s), StewardOwnership.none);
     });
+
+    test('a type that is not available is left unread: unchecked, whatever its payload says', () {
+      final orphan = box('noted.note', {'settings': {'v': 1, 'owner': _oldOwner(_c)}});
+      final asked = <String>[];
+      bool no(BoxRecord b) {
+        asked.add(b.typeId);
+        return false;
+      }
+
+      expect(stewardOwnershipOf(orphan, s, available: no), StewardOwnership.unchecked);
+      expect(asked, ['noted.note']);
+      // Malformed data would read as none if it were decoded.
+      const bad = RawJson.trusted('{not json');
+      final broken = BoxRecord.create(
+        id: 'b2',
+        typeId: 'noted.note',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 10, 10),
+        data: bad,
+        snapshotText: '',
+        rev: 'r',
+      );
+      expect(stewardOwnershipOf(broken, s, available: no), StewardOwnership.unchecked);
+      expect(stewardOwnershipOf(broken, s), StewardOwnership.none);
+      // Other types and encrypted boxes are never asked about.
+      asked.clear();
+      expect(stewardOwnershipOf(box('noted.drawing', {}), s, available: no), StewardOwnership.none);
+      expect(asked, isEmpty);
+      expect(stewardOwnershipOf(orphan, s, available: (_) => true), StewardOwnership.orphan);
+    });
   });
 
   group('confirmation', () {
