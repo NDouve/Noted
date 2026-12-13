@@ -1950,8 +1950,6 @@ class _Run {
     'edit:previewDeleteRetire',
     'edit:failBothCancelLeave',
     'edit:discardAfterEntry',
-    'edit:busyThenClear',
-    'edit:busyPersistent',
     'replay:hangDuringLeave',
     'reopen:entryThenFailIo',
     'recovery:listFails',
@@ -1969,11 +1967,21 @@ class _Run {
     'launch:pageInNeither',
   ];
 
+  /// Variants of trouble steps drawn from a generator of their own (`_trng`), so
+  /// that adding them left the draws of `rng`, and with them every other
+  /// variant's seeds, as they were (run 2026-12-13-01, task 4).
+  static const _busyVariants = ['edit:busyThenClear', 'edit:busyPersistent'];
+
   Future<void> _opTrouble() async {
     final sorted = [..._troubleVariants]..shuffle(rng);
     sorted.sort((a, b) => (_tried[a] ?? 0).compareTo(_tried[b] ?? 0));
+    var picked = sorted.first;
+    if (_trng.nextInt(5) == 0) {
+      final busy = [..._busyVariants]..sort((a, b) => (_tried[a] ?? 0).compareTo(_tried[b] ?? 0));
+      picked = busy.first;
+    }
     // `--dart-define=RELOAD_TROUBLE=<variant>` runs one variant at every trouble step.
-    final variant = _troubleOnly.isNotEmpty ? _troubleOnly : sorted.first;
+    final variant = _troubleOnly.isNotEmpty ? _troubleOnly : picked;
     trace.add('trouble $variant');
     // The page the scenario is about, and a page elsewhere to go to.
     final ids = model.keys.toList();
@@ -4404,7 +4412,8 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
   late final Random _urng = Random(seed * 17 + 3); // which Undos fail (_opDelete)
   late final Random _rrng = Random(seed * 19 + 5); // which failed deletes are followed by a kill (_opDelete)
   var _forced = false;
-  late final Random _hrng = Random(seed * 23 + 9); // which Undos follow a duplicate file of the page (_opDelete, B10)
+  late final Random _trng = Random(seed * 29 + 11); // which trouble steps are a busy variant (_opTrouble)
+  late final Random _hrng =Random(seed * 23 + 9); // which Undos follow a duplicate file of the page (_opDelete, B10)
   late final Random _kcrng = Random(seed * 23 + 7); // which moves take the copy path, and how (_opMove)
   late final Random _crng = Random(seed * 23 + 29); // which conflict copies get the old file put back (_opCopy)
   late final Random _vrng = Random(seed * 59 + 31); // which put-back copies change the box under its rev (_opCopy, _revertedCopyStep)
@@ -7422,8 +7431,8 @@ void main() {
   );
 
   test('the seeds reach every kind of step', () {
-    if (_started < _seeds.length + _extraSeeds) {
-      markTestSkipped('only some of the seeds ran (a filtered run)');
+    if (_troubleOnly.isNotEmpty || _started < _seeds.length + _extraSeeds) {
+      markTestSkipped('only some of the seeds ran, or one trouble variant was forced (a filtered run)');
       return;
     }
     final missing = _expectedKinds.difference(_seen);
