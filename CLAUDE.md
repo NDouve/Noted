@@ -86,13 +86,21 @@ When the maintainer says **curate**, update `docs/decisions.md` and nothing else
 - sharing and opening a binder as a plain `.zip` of its folder
 - the browser version (a static web build, no server)
 - the flow box (`noted.flow`): one model of items, statuses and links, shown as Timeline, Flowchart, Org chart and Roadmap, and written by the steward, with CSV and JSON import and PNG, CSV, JSON and text export (built on its own branch; merged after the steward and encrypted boxes, 0240, 0245)
+- the workspace modules (signed off 2026-12-13; none started; the maintainer sets the build order). Each is a module behind the Box API, with its tools in Noted's one toolbar through the command registry:
+  - Sheet box: formulas, `.xlsx` import and export at the file edge, no charts of its own
+  - Visual and Slicer boxes for reporting, bound to Sheet ranges, tables and linked CSV or `.xlsx`; the user decides whether one box, a frame or a whole page is the report
+  - Map box: a 2D satellite map first, KML/KMZ and shapefile import with reprojection; a 3D globe is an optional later module
+  - code block, and a File box that opens and saves plain text and code files in place, byte for byte
+  - slide frames: 16:9 frames on a page that hold boxes, links between frames set the order and carry the transition, Present mode, PNG and PDF export (`.pptx` export later)
+  - linked Office files: a real Word, Excel or PowerPoint file linked by relative path, with a preview and extracted text, opened in the user's office app
+  - Focus view, the pane workspace and sidecar payloads for large boxes
 
 **Out of scope until the maintainer starts the next phase:**
 - binder passwords and binder encryption
 - per-AI rules, tiers and lanes
 - other integrations, Microsoft sign-in for anything beyond OneDrive sync, and Google sign-in for anything beyond Google Drive
 - Dropbox and other storage providers
-- full Word, PowerPoint and Excel boxes
+- Word, PowerPoint and Excel clones, and an embedded LibreOffice (the Sheet box and linked Office files above are in scope)
 - customizable toolbars (user-arranged or scripted)
 - reMarkable
 
