@@ -198,6 +198,7 @@ final class ClosedWriter {
     required List<int> text,
     bool Function()? alive,
     bool Function()? mayCommit,
+    void Function()? abandonCommit,
     bool Function()? stillRedundant,
   }) async {
     bool up() => alive == null || alive();
@@ -258,6 +259,9 @@ final class ClosedWriter {
             return PageReplace.changed;
           }
           if (!isSharingViolation(e, windows: sharingAsWindows) || attempt > sharingRetryDelays.length) rethrow;
+          // The page did not change: the caller's commit is taken back before
+          // the wait and the reread, so its time limit applies again.
+          abandonCommit?.call();
           await Future<void>.delayed(sharingRetryDelays[attempt - 1]);
         }
       }
