@@ -271,7 +271,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'setStatus {ids, status, expect}, setDates {id, start, end}, move {id, parent?, group?, after?}, '
         'addLink {id?, from, to, kind}, updateLink, removeLink, addStatus, updateStatus, removeStatus, addGroup, '
         'updateGroup, removeGroup, setDirection {direction: "auto", "lr" or "tb", expect?}, setLayout {layout: "auto"}. '
-        'Each is an object with "op". Dates are yyyy-mm-dd. Noted lays a flow box out itself: send items, links, groups '
+        'Each is an object with "op". Dates are yyyy-mm-dd. Noted lays a flow box out itself: send items, links, lanes (groups) '
         'and an optional direction, never positions ("pos" and "pin" are refused).',
     items: Schema.object(),
   );
@@ -343,7 +343,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
           'flow ops (type "flow", ops), shown as a roadmap by default, or an empty AI box (type "ai"; it takes no content: '
           'ask the user for its Writer code with request_writer_code). One call can hold a whole roadmap: '
           'supply ids, and later ops may name ids from earlier ones (phases are top-level items, steps their '
-          'children). A flow box is laid out by Noted: send items, links, groups and an optional direction, never positions. '
+          'children). A flow box is laid out by Noted: send items, links, lanes (groups) and an optional direction, never positions. '
           'A lost answer may mean the box was made: check with read_page before creating it again.',
       {
         'page_id': _s('The page.'),
@@ -366,7 +366,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
           'markdown: "append", or "replace" only while its text is still what this steward last wrote. A flow box '
           'takes ops: "write" adds items, links, statuses and lanes, changes item fields and sets the direction; "organize" also moves '
           'items (parent, lane, order) and changes links, statuses and lanes. A flow box lays itself out: send items, '
-          'links, groups and an optional direction, never positions. Every change to an existing '
+          'links, lanes (groups) and an optional direction, never positions. Every change to an existing '
           'item needs "expect" with the values read. Nothing is ever removed. The whole list applies or none of it. '
           '"id in use" on a retry means the earlier call went through.',
       {
