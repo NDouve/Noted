@@ -37,7 +37,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
          responseTimeout: responseTimeout,
        ),
        super.fromStreamChannel(
-         implementation: Implementation(name: 'noted', version: '0.10.0'),
+         implementation: Implementation(name: 'noted', version: '0.11.0'),
          instructions:
              'Access to the user\'s Noted pages. Without a code you see only '
              'pages the user set to Open, and boxes only by their id. If the '
@@ -98,6 +98,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
               code: _opt(r, 'code'),
               mode: _arg(r, 'mode'),
               content: content,
+              expectRevision: _opt(r, 'expect_revision'),
             ),
     );
   }
@@ -198,7 +199,13 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'permission. Text the user wrote in the box is kept except with '
         '"replace". Fenced code blocks and raw HTML become plain paragraphs. '
         'timeout: a question was shown in Noted and nobody answered in time; '
-        'nothing was changed. Ask again; the user may be away.',
+        'nothing was changed. Ask again; the user may be away. '
+        'Every box you read shows its revision, and a successful write answers '
+        'with the box\'s new one. Give the revision you read as expect_revision '
+        'with "replace" or "replace_ai": if the box has changed since (the user '
+        'typed, or another AI wrote), nothing is written and the answer is '
+        'stale, with the box\'s current revision. Read it again, then write. '
+        'An append ignores expect_revision.',
     inputSchema: Schema.object(
       properties: {
         'box_id': Schema.string(description: 'The id of the AI box.'),
@@ -209,6 +216,11 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
               '"append" (add to the end), "replace_ai" (replace only your own earlier text; needs Edit or '
               'Full permission) or "replace" (replace the whole box; needs Full permission).',
           enumValues: ['append', 'replace_ai', 'replace'],
+        ),
+        'expect_revision': Schema.string(
+          description:
+              'Optional, for "replace" and "replace_ai": the revision of the box as you read it. The write is '
+              'refused as stale if the box has changed since.',
         ),
       },
       required: ['box_id', 'code', 'content', 'mode'],

@@ -60,6 +60,13 @@ final class AiLinkClient {
     'no_answer',
   );
 
+  /// The failure for a write with `expect_revision` to an app that doesn't list
+  /// the feature: it would ignore the key, so nothing was sent.
+  static AiLinkError get revisionNotSupported => AiLinkError(
+    AiLinkCode.notSupported,
+    'Noted is older than this server, so it cannot check expect_revision. Update Noted, or write without expect_revision.',
+  );
+
   /// The failure for an app of another protocol version: nothing was sent.
   static AiLinkError get otherVersion => AiLinkError(
     AiLinkCode.unknown,
@@ -90,8 +97,9 @@ final class AiLinkClient {
     final socket = await _connect(port);
     if (socket == null) return notRunning;
     final lines = _Lines(StreamIterator(socket));
+    final features = <String>{};
     try {
-      switch (await _handshake(socket, lines, link)) {
+      switch (await _handshake(socket, lines, link, features)) {
         case _Handshake.proved:
           break;
         case _Handshake.otherVersion:
@@ -100,6 +108,11 @@ final class AiLinkClient {
           return notRunning;
       }
 
+      // A request key the app doesn't know is dropped by it, so a write that
+      // relies on one is sent only to an app that says it takes it.
+      if (request is AiLinkWriteBox && request.expectRevision != null && !features.contains(aiLinkFeatureRevision)) {
+        return revisionNotSupported;
+      }
       socket.write('$line\n');
       await socket.flush().timeout(responseTimeout);
       final answer = await lines.next(aiLinkMaxRequestBytes).timeout(responseTimeout, onTimeout: () => null);
@@ -127,7 +140,7 @@ final class AiLinkClient {
     if (socket == null) return false;
     final lines = _Lines(StreamIterator(socket));
     try {
-      return switch (await _handshake(socket, lines, link)) {
+      return switch (await _handshake(socket, lines, link, <String>{})) {
         _Handshake.proved || _Handshake.otherVersion || _Handshake.unproven => true,
         _Handshake.failed => false,
       };
@@ -147,10 +160,11 @@ final class AiLinkClient {
     Socket socket,
     _Lines lines,
     ({int port, Uint8List secret})? link,
+    Set<String> features,
   ) async {
     var late = false;
     try {
-      return await _exchange(socket, lines, link, () => late).timeout(
+      return await _exchange(socket, lines, link, features, () => late).timeout(
         greetingTimeout,
         onTimeout: () {
           late = true;
@@ -167,6 +181,7 @@ final class AiLinkClient {
     Socket socket,
     _Lines lines,
     ({int port, Uint8List secret})? link,
+    Set<String> features,
     bool Function() late,
   ) async {
     final greeting = await lines.next(4096);
@@ -182,7 +197,9 @@ final class AiLinkClient {
     final proof = proofLine == null ? null : readAiLinkProof(proofLine);
     if (proof == null) return _Handshake.failed;
     final expected = aiLinkProofBytes(link.secret, challenge, link.port);
-    return aiLinkProofMatches(proof, expected) ? _Handshake.proved : _Handshake.failed;
+    if (!aiLinkProofMatches(proof, expected)) return _Handshake.failed;
+    features.addAll(readAiLinkFeatures(proofLine!));
+    return _Handshake.proved;
   }
 
   // The one connection this client makes: loopback only.

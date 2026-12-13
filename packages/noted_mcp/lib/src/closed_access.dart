@@ -549,11 +549,16 @@ final class ClosedAccess {
   /// lock (run 2026-11-06-02). Every refusal is an [AiLinkError] and nothing
   /// is changed. [ClosedWriteResult.runningNow] says Noted turned out to be
   /// running: the caller sends the write over the link instead.
+  ///
+  /// [expectRevision] (task 7): a replace is refused as `stale` unless the box
+  /// in the exact bytes it would replace has that content revision
+  /// ([boxContentRevision]); an append ignores it.
   Future<ClosedWriteResult> write({
     required String token,
     required String boxId,
     required AiLinkMode mode,
     required String content,
+    String? expectRevision,
   }) {
     // Closed writes in this process run one after another, so two never race
     // on the same page file.
@@ -562,7 +567,7 @@ final class ClosedAccess {
       // Every check runs again on the page as it is now, and each try takes
       // its own hold.
       for (var attempt = 0; attempt < 2; attempt++) {
-        final r = await _writeOnce(attempt, token, boxId, mode, content);
+        final r = await _writeOnce(attempt, token, boxId, mode, content, expectRevision);
         if (r != null) return r;
       }
       throw StateError('unreachable');
@@ -582,6 +587,7 @@ final class ClosedAccess {
     String boxId,
     AiLinkMode mode,
     String content,
+    String? expectRevision,
   ) async {
     const op = 'write_box';
     final r = await _check(token, op);
@@ -741,6 +747,7 @@ final class ClosedAccess {
         page.location.binder,
         [for (final o in others) (o.$1.metas.skip(1).toList(), o.$2)],
         doc ? (NotedPage p) => _docDenied(p, code.id, boxId, mode, again.view!) : (NotedPage p) => _legacyDenied(p, code.id, boxId, chain.metas.skip(1).toList(), page.location.binder),
+        mode == AiLinkMode.append ? null : expectRevision,
       );
       // The page moved under another parent since the library load: look again.
       if (next == null) return attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
@@ -773,7 +780,8 @@ final class ClosedAccess {
       )) {
         case PageReplace.done:
           final wrote = _pageOf(next)?.node(boxId);
-          return _Written(wrote is BoxRecord && rolloverDue(wrote));
+          final wroteJson = wrote is BoxRecord ? _aiBoxJson(wrote) : null;
+          return _Written(wrote is BoxRecord && rolloverDue(wrote), wroteJson == null ? null : boxContentRevision(wroteJson));
         case PageReplace.changed:
           return attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
         case PageReplace.busy:
@@ -800,7 +808,7 @@ final class ClosedAccess {
         return done(outcome.code, outcome.page, outcome.message, outcome.result);
       case _Written():
         await _log(writer, code, AiCodeTarget.box(boxId, page: page.id), op, aiMcpResultOk);
-        return ClosedWriteResult.response(AiLinkWritten(box: boxId, rolloverDue: outcome.due));
+        return ClosedWriteResult.response(AiLinkWritten(box: boxId, rolloverDue: outcome.due, revision: outcome.revision));
       default:
         throw StateError('unreachable');
     }
@@ -991,6 +999,7 @@ final class ClosedAccess {
     Binder? binder,
     List<(List<PageMeta>, Binder?)> otherViews,
     _Deny? Function(NotedPage page)? docDenied,
+    String? expectRevision,
   ) {
     final String text;
     try {
@@ -1026,6 +1035,13 @@ final class ClosedAccess {
     if (denied != null) return denied;
     final json = _aiBoxJson(box);
     if (json == null || json['document'] is! Map) return AiLinkCode.notWritable;
+    // The box as these exact bytes hold it, against what the AI read: the
+    // replacement guard below swaps these bytes only, so nothing can land
+    // between this check and the write.
+    if (expectRevision != null) {
+      final now = boxContentRevision(json);
+      if (now != expectRevision) return _Deny(AiLinkCode.stale, aiStaleText(now));
+    }
     // Only `document` changes: the box's settings and every other key stay.
     final next = applyAiWrite(json, AiWrite(connectionId: codeId, content: content, mode: mode));
     final device = _computerName();
@@ -2762,7 +2778,10 @@ class _Checked {
 }
 
 class _Written {
-  const _Written(this.due);
+  const _Written(this.due, [this.revision]);
+
+  /// The box's content revision as written, when it has one.
+  final String? revision;
 
   /// The box is over its Size-limit rollover limit now (task 8).
   final bool due;

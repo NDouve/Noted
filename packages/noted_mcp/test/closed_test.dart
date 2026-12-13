@@ -392,7 +392,7 @@ void main() {
         content: 'Hello **there**',
       );
       expect(out.isError, isFalse, reason: out.text);
-      expect(out.text, 'Written to box aiA.');
+      expect(out.text, matches(RegExp(r'^Written to box aiA\. revision: [0-9a-f]{16}$')));
       final after = File(path).readAsStringSync();
       expect(after, isNot(before));
       expect(outside(after, 'aiA'), outside(before, 'aiA'), reason: 'every other byte is as it was');
