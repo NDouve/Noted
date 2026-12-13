@@ -69,7 +69,7 @@ void main() {
     expect(box.commits, hasLength(1), reason: 'a presentation commit, like view and zoom');
   });
 
-  testWidgets('the layout toggle is not an undo step to Auto; Auto to Manual is one that keeps every position', (t) async {
+  testWidgets('the layout toggle is no undo step in either direction; Auto to Manual keeps every position', (t) async {
     t.view.physicalSize = const Size(1400, 900);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -98,16 +98,10 @@ void main() {
     s.setLayoutMode(FlowLayoutMode.manual);
     await t.pump();
     expect(saved().layoutMode, FlowLayoutMode.manual);
-    expect(c.canUndo, isTrue);
+    expect(c.canUndo, isFalse, reason: 'N14: a presentation commit like Auto, the positions equal the drawn ones');
     for (final e in drawn.entries) {
       expect(saved().itemsById[e.key]!.pos, (e.value.left.round(), e.value.top.round()), reason: '${e.key} did not jump');
     }
-    c.undo();
-    await t.pump();
-    expect(saved().layoutMode, FlowLayoutMode.auto);
-    expect(saved().direction, FlowDirection.lr, reason: 'the undo restores the layout key, not the direction');
-    expect(saved().items.every((i) => i.pos == null), isTrue);
-    expect(c.canUndo, isFalse, reason: 'one step');
   });
 
   testWidgets('the first drag in an Auto box switches to Manual in one commit, and no other item jumps', (t) async {
@@ -128,7 +122,7 @@ void main() {
     expect(find.text('Manual layout'), findsOneWidget);
   });
 
-  testWidgets('a drag in a Manual box moves only the dragged item', (t) async {
+  testWidgets('a drag in a Manual box moves only the dragged item (regression guard)', (t) async {
     await pump(t, chart(layout: 'manual').withRecords(FlowKind.item, [
       for (final i in chart().items) i.withFields({'pos': [(i.id.codeUnitAt(0) - 97) * 200, 0]}) as FlowItem,
     ]));
@@ -211,6 +205,51 @@ void main() {
     });
   });
 
+
+  group('a drill-down Flowchart (review: R-2)', () {
+    // A phase with one linked child, and four unrelated items: alone the pair
+    // is laid out differently from the whole.
+    FlowData drilled() => fflow(
+      [
+        fitem('p'),
+        fitem('q', more: {'parent': 'p'}),
+        for (final id in ['u1', 'u2', 'u3', 'u4']) fitem(id),
+      ],
+      [flink('l1', 'p', 'q')],
+      top: {'view': 'flow', 'layout': 'auto'},
+    );
+
+    testWidgets('the layout toggle to Manual keeps every shown item where it is drawn', (t) async {
+      await pump(t, drilled());
+      final s = state(t);
+      s.drill('p', FlowView.flowchart);
+      await t.pump();
+      final drawn = s.flowchart.nodes;
+      expect(drawn.keys.toSet(), {'p', 'q'});
+      s.setLayoutMode(FlowLayoutMode.manual);
+      await t.pump();
+      expect(box.data.layoutMode, FlowLayoutMode.manual);
+      for (final id in ['p', 'q']) {
+        expect(box.data.itemsById[id]!.pos, (drawn[id]!.left.round(), drawn[id]!.top.round()), reason: '$id did not jump');
+      }
+      expect(s.flowchart.nodes, drawn, reason: 'the drill-down still draws the same');
+      expect(box.data.items.where((i) => i.pos == null), isEmpty, reason: 'every item has a place');
+    });
+
+    testWidgets('the first drag lands where it is dropped, and the other shown item stays', (t) async {
+      await pump(t, drilled());
+      final s = state(t);
+      s.drill('p', FlowView.flowchart);
+      await t.pump();
+      final before = s.flowchart.nodes;
+      await drag(t, onChart(t, before['q']!.center), const Offset(0, 120));
+      expect(box.data.layoutMode, FlowLayoutMode.manual);
+      final after = s.flowchart.nodes;
+      expect(after['p'], before['p']);
+      expect(after['q']!.top, before['q']!.top + 120);
+      expect(after['q']!.left, before['q']!.left);
+    });
+  });
   group('pin', () {
     Future<void> rightClick(WidgetTester t, Offset at) async {
       final g = await t.startGesture(at, kind: PointerDeviceKind.mouse, buttons: kSecondaryButton);
@@ -235,7 +274,25 @@ void main() {
       expect(box.data.itemsById['a']!.fields.containsKey('pin'), isFalse);
     });
 
-    testWidgets('an Auto box offers neither', (t) async {
+    testWidgets('pinning an item without a pos saves where it is drawn, so Auto-arrange leaves it there (R-1)', (t) async {
+      final data = fflow([fitem('a'), fitem('b')], const [], top: {'view': 'flow', 'layout': 'manual'});
+      await pump(t, data);
+      final s = state(t);
+      final drawn = Map.of(s.flowchart.nodes);
+      await rightClick(t, onChart(t, drawn['b']!.center));
+      await t.tap(find.byKey(const ValueKey('flow-pin')));
+      await t.pumpAndSettle();
+      final b = box.data.itemsById['b']!;
+      expect(b.pinned, isTrue);
+      expect(b.pos, (drawn['b']!.left.round(), drawn['b']!.top.round()));
+      expect(box.data.itemsById['a']!.pos, isNull);
+      s.autoArrange();
+      await t.pump();
+      expect(box.data.itemsById['b']!.pos, b.pos, reason: 'the pinned item did not move');
+      expect(nodesOverlap(s.flowchart), isFalse, reason: 'nothing sits on the pinned item');
+    });
+
+    testWidgets('an Auto box offers neither (regression guard)', (t) async {
       await pump(t, chart());
       await rightClick(t, onChart(t, state(t).flowchart.nodes['a']!.center));
       expect(find.byKey(const ValueKey('flow-shape-box')), findsOneWidget);

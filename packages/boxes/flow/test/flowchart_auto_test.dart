@@ -51,20 +51,20 @@ void main() {
     });
 
     // Regression guards: they pass without the change.
-    test('a box with no layout key draws from pos, as before', () {
+    test('a box with no layout key draws from pos, as before (regression guard)', () {
       final old = fflow(items, links, top: const {'view': 'flow'});
       expect(old.layoutMode, FlowLayoutMode.manual);
       expect(layoutFlowchart(old).nodes['a']!.topLeft, const Offset(900, 700));
       expect(layoutFlowchart(old).nodes['b']!.topLeft, const Offset(20, 10));
     });
 
-    test('in Manual an item without pos keeps today\'s placement, by layers from the first row', () {
+    test('in Manual an item without pos keeps today\'s placement, by layers from the first row (regression guard)', () {
       final manual = fflow(items, links, top: const {'view': 'flow', 'layout': 'manual'});
       final c = layoutFlowchart(manual).nodes['c']!;
       expect(c.topLeft, const Offset(0, 2 * (flowNodeHeight + flowLayerGap)));
     });
 
-    test('identical data gives identical coordinates and routes, however the lists were built', () {
+    test('identical data gives identical coordinates and routes, however the lists were built (regression guard)', () {
       for (final e in fixtures().entries) {
         final a = layoutFlowchart(e.value);
         final shuffled = e.value
@@ -78,7 +78,7 @@ void main() {
       }
     });
 
-    test('node coordinates are whole numbers, and so are the ports of the routes', () {
+    test('node coordinates are whole numbers, and so are the ports of the routes (regression guard)', () {
       final l = layoutFlowchart(homeNetwork());
       for (final r in l.nodes.values) {
         expect(r.topLeft.dx, r.topLeft.dx.roundToDouble());
@@ -129,7 +129,7 @@ void main() {
       }
     });
 
-    test('60 items and 90 links: a drag frame costs nothing like a full layout', () {
+    test('60 items and 90 links: a drag frame costs nothing like a full layout (regression guard)', () {
       final base = layoutFlowchart(randomDag());
       final sw = Stopwatch()..start();
       for (var i = 0; i < 20; i++) {
@@ -168,7 +168,7 @@ void main() {
       expect(back.data, d);
     });
 
-    test('Auto-arrange is the same layout twice: a second run writes nothing', () {
+    test('Auto-arrange is the same layout twice: a second run writes nothing (regression guard)', () {
       final d = manual();
       final once = (applyFlowOps(d, flowArrangeOps(d)) as FlowOpsApplied).data;
       expect(flowArrangeOps(once), isEmpty);
@@ -192,7 +192,7 @@ void main() {
       expect(back, d);
     });
 
-    test('the undo of the first drag restores only layout and positions, not a later direction', () {
+    test('the undo of the first drag restores only layout and positions, not a later direction (regression guard; the rule itself is tested in noted_core)', () {
       final d = homeNetwork();
       final r = applyFlowOps(d, flowManualOps(d, layoutFlowchart(d))) as FlowOpsApplied;
       final later = r.data.withTop({'direction': 'tb'});

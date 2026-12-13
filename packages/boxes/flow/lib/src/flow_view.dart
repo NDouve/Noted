@@ -917,7 +917,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     _fcLayoutData = d;
     _fcLayoutOnly = _only;
     final made = layoutFlowchart(d, only: _fcLayoutOnly, previousDirection: _autoDirection);
-    if (d.layoutMode == FlowLayoutMode.auto && d.direction == FlowDirection.auto) _autoDirection = made.direction;
+    if (_only == null && d.layoutMode == FlowLayoutMode.auto && d.direction == FlowDirection.auto) _autoDirection = made.direction;
     return _fcLayout = made;
   }
 
@@ -925,15 +925,30 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   FlowchartLayout get _fcWhole =>
       _only == null ? flowchart : layoutFlowchart(_data, previousDirection: _autoDirection);
 
-  /// Shows [mode] on the Flowchart. Auto to Manual is one undo step that
-  /// writes every item's drawn position, so nothing jumps; Manual to Auto is
-  /// saved and synced, but not an undo step (positions are kept, ignored).
+  // The `pos` entry of item [id] as drawn, or null.
+  Map<String, Object?>? _drawnPos(String id) {
+    final r = flowchart.nodes[id];
+    return r == null ? null : {'pos': [r.left.round(), r.top.round()]};
+  }
+
+  // The ops that make an Auto box Manual with nothing visible moving: the
+  // shown items (a drill-down's part) where they are drawn, the rest where the
+  // whole box draws them.
+  List<FlowOp> _manualOps({Set<String> moving = const {}, Offset shift = Offset.zero}) =>
+      flowManualOps(_data, _fcWhole, shown: _only == null ? null : flowchart, moving: moving, shift: shift);
+
+  /// Shows [mode] on the Flowchart: saved and synced, not an undo step, in
+  /// both directions. Auto to Manual writes every item's drawn position, so
+  /// nothing jumps; Manual to Auto keeps the positions (ignored).
   void setLayoutMode(FlowLayoutMode mode) {
     if (!widget.editable || mode == _data.layoutMode) return;
     if (mode == FlowLayoutMode.auto) {
       _setTop({'layout': mode.value});
     } else {
-      apply(flowManualOps(_data, _fcWhole));
+      final r = applyFlowOps(_data, _manualOps());
+      if (r is! FlowOpsApplied) return;
+      widget.box.commit(r.data);
+      setState(() => _data = r.data);
     }
   }
 
@@ -1061,7 +1076,13 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       final pin = picked == 'pin';
       apply([
         for (final i in ids)
-          if ((_data.itemsById[i]?.pinned ?? false) != pin) FlowWireOp.updateItem(i, {'pin': pin ? true : null}),
+          if ((_data.itemsById[i]?.pinned ?? false) != pin)
+            FlowWireOp.updateItem(i, {
+              'pin': pin ? true : null,
+              // A pinned item keeps the place it is drawn at (an item without
+              // a pos would be placed afresh by Auto-arrange).
+              if (pin && _data.itemsById[i]?.pos == null) ...?_drawnPos(i),
+            }),
       ]);
       return;
     }
@@ -1132,7 +1153,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     // The first drag in an Auto box makes it Manual, one undo step, with every
     // item where it is drawn.
     if (_data.layoutMode == FlowLayoutMode.auto) {
-      apply(flowManualOps(_data, _fcWhole, moving: moving, shift: Offset(dx.toDouble(), dy.toDouble())));
+      apply(_manualOps(moving: moving, shift: Offset(dx.toDouble(), dy.toDouble())));
       return;
     }
     final l = flowchart;

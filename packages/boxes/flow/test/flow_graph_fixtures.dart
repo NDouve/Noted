@@ -227,3 +227,19 @@ bool nodesOverlap(FlowchartLayout layout) {
   }
   return false;
 }
+
+/// [n] items scattered over a wide canvas with no two near each other (a
+/// jittered grid, 400 by 300 px cells), each linked to the item two cells
+/// along its row, so most links pass a box. Manual (`pos` on every item).
+FlowData scatteredFlow(int n, {List<FlowLink> extra = const []}) {
+  var w = 1;
+  while (w * w < n) {
+    w++;
+  }
+  String id(int i) => 'i${i.toString().padLeft(4, '0')}';
+  return fflow(
+    [for (var i = 0; i < n; i++) fitem(id(i), more: {'pos': [(i % w) * 400 + (i * 37) % 150, (i ~/ w) * 300 + (i * 53) % 100]})],
+    [for (var i = 0; i + 2 < n; i++) if (i % w < w - 2) flink('l${id(i)}', id(i), id(i + 2)), ...extra],
+    top: {'view': 'flow', 'layout': 'manual'},
+  );
+}

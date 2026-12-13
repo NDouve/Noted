@@ -20,9 +20,10 @@ import 'package:noted_core/noted_core.dart' show FlowDirection;
 //
 // Guarantee: when neither end box overlaps or touches another inflated box,
 // no route passes behind a box that isn't one of its ends. Otherwise
-// (overlapping boxes or pins in Manual) the route that crosses the fewest
-// other boxes is taken, or [flowConnector] when the search finds none. A
-// link is always drawn. Each search is capped at [routeMaxExpansions].
+// (overlapping boxes or pins in Manual) the route with the fewest grid steps
+// through other boxes is taken, or [flowConnector] when the search finds
+// none. A link is always drawn. Each search (the hard one and the soft one) has its own
+// budget of [routeMaxExpansions].
 
 /// How far a route keeps from a box that isn't one of its ends: under half of
 /// the gap between items.
@@ -34,8 +35,10 @@ const double routeStub = 12;
 /// The most grid steps one search expands.
 const int routeMaxExpansions = 20000;
 
-/// The most grid vertices a search may use; a flow with more draws simple
-/// connectors ([flowConnector]) instead.
+/// The most grid vertices a search may use. A flow that needs more with the
+/// middles of its channels drops them first; one that needs more with only
+/// its box edges and stubs draws simple connectors ([flowConnector]) instead.
+/// A search allocates 76 bytes per vertex: 46 MB at the cap.
 const int routeMaxCells = 600000;
 
 const double _bendCost = 40;
@@ -151,7 +154,57 @@ final class _Bundle {
   final List<RouteLink> links;
   RouteLink get lead => links.first;
   late RouteSide sideA, sideB;
-  late Offset portA, portB, stubA, stubB;
+  // The port is on the shape's outline, the edge point on its bounding
+  // rectangle straight out from it, the stub [routeStub] beyond that.
+  late Offset portA, portB, edgeA, edgeB, stubA, stubB;
+}
+
+/// The note shape's cut corner (the painter's fold).
+const double _noteFold = 12;
+
+/// The point on the outline of [r] drawn as [shape] where a link meets side
+/// [side], at fraction [t] (0 to 1, exclusive) along the part of the side
+/// that lies on the outline. Whole numbers. A decision's side is its two
+/// slanted edges on that side of the centre.
+Offset portOnShape(Rect r, String? shape, RouteSide side, double t) {
+  final vertical = side == RouteSide.top || side == RouteSide.bottom;
+  switch (shape) {
+    case 'decision':
+      if (vertical) {
+        final x = (r.left + r.width * t).roundToDouble();
+        final k = (x - r.center.dx).abs() / (r.width / 2);
+        final dy = r.height / 2 * k;
+        return Offset(x, side == RouteSide.top ? r.top + dy : r.bottom - dy).rounded;
+      }
+      final y = (r.top + r.height * t).roundToDouble();
+      final k = (y - r.center.dy).abs() / (r.height / 2);
+      final dx = r.width / 2 * k;
+      return Offset(side == RouteSide.left ? r.left + dx : r.right - dx, y).rounded;
+    case 'terminal':
+      final rad = r.height / 2;
+      if (vertical) {
+        final x = (r.left + rad + (r.width - r.height) * t).roundToDouble();
+        return Offset(x, side == RouteSide.top ? r.top : r.bottom);
+      }
+      final y = (r.top + r.height * t).roundToDouble();
+      final dy = y - r.center.dy;
+      final reach = r.width / 2 - rad + math.sqrt(math.max(0, rad * rad - dy * dy));
+      return Offset(side == RouteSide.left ? r.center.dx - reach : r.center.dx + reach, y).rounded;
+    case 'note':
+      if (side == RouteSide.top) return Offset((r.left + (r.width - _noteFold) * t).roundToDouble(), r.top);
+      if (side == RouteSide.right) return Offset(r.right, (r.top + _noteFold + (r.height - _noteFold) * t).roundToDouble());
+  }
+  return switch (side) {
+    RouteSide.top => Offset((r.left + r.width * t).roundToDouble(), r.top),
+    RouteSide.bottom => Offset((r.left + r.width * t).roundToDouble(), r.bottom),
+    RouteSide.left => Offset(r.left, (r.top + r.height * t).roundToDouble()),
+    RouteSide.right => Offset(r.right, (r.top + r.height * t).roundToDouble()),
+  };
+}
+
+
+extension on Offset {
+  Offset get rounded => Offset(dx.roundToDouble(), dy.roundToDouble());
 }
 
 final class _PortEnd {
@@ -165,12 +218,15 @@ final class _PortEnd {
 /// Routes [links] between the boxes [nodes]. [hint] is the layout's
 /// direction, which decides the side a link leaves when two would do.
 /// The result has one [RoutedEdge] per bundle, in order of the lead link's
-/// id. A link with an end not in [nodes], or to itself, is left out.
+/// id. A link with an end not in [nodes], or to itself, is left out. [shapes]
+/// names the shape of an item that is not a plain box ("decision", "terminal"
+/// or "note"): its links meet its outline, not its bounding rectangle.
 List<RoutedEdge> routeLinks(
   Map<String, Rect> nodes,
   List<RouteLink> links, {
   FlowDirection hint = FlowDirection.auto,
   int maxExpansions = routeMaxExpansions,
+  Map<String, String> shapes = const {},
 }) {
   // Bundles.
   final byKey = <String, List<RouteLink>>{};
@@ -207,19 +263,25 @@ List<RoutedEdge> routeLinks(
       });
     for (final (k, p) in list.indexed) {
       final t = (k + 1) / (list.length + 1);
-      final Offset port = switch (side) {
-        RouteSide.top => Offset((r.left + r.width * t).roundToDouble(), r.top),
-        RouteSide.bottom => Offset((r.left + r.width * t).roundToDouble(), r.bottom),
-        RouteSide.left => Offset(r.left, (r.top + r.height * t).roundToDouble()),
-        RouteSide.right => Offset(r.right, (r.top + r.height * t).roundToDouble()),
+      final id = e.key.substring(0, bar);
+      final port = portOnShape(r, shapes[id], side, t);
+      // The stub and the grid's line are outside the bounding rectangle,
+      // straight out from the port.
+      final edge = switch (side) {
+        RouteSide.top => Offset(port.dx, r.top),
+        RouteSide.bottom => Offset(port.dx, r.bottom),
+        RouteSide.left => Offset(r.left, port.dy),
+        RouteSide.right => Offset(r.right, port.dy),
       };
       final d = _dirOf(side);
-      final stub = port + Offset(_dx[d] * routeStub, _dy[d] * routeStub);
+      final stub = edge + Offset(_dx[d] * routeStub, _dy[d] * routeStub);
       if (p.isA) {
         p.bundle.portA = port;
+        p.bundle.edgeA = edge;
         p.bundle.stubA = stub;
       } else {
         p.bundle.portB = port;
+        p.bundle.edgeB = edge;
         p.bundle.stubB = stub;
       }
     }
@@ -231,7 +293,7 @@ List<RoutedEdge> routeLinks(
     final ra = nodes[b.lead.from]!, rb = nodes[b.lead.to]!;
     final ia = grid.indexOf[b.lead.from]!, ib = grid.indexOf[b.lead.to]!;
     if (grid.tooBig) {
-      routes.add(flowConnector(ra, rb));
+      routes.add(_routeWindowed(nodes, b, maxExpansions) ?? flowConnector(ra, rb));
       continue;
     }
     List<Offset>? route;
@@ -340,6 +402,54 @@ List<Offset> _tidy(List<Offset> pts) {
   return out;
 }
 
+// A flow too big for one grid: each bundle gets a grid of its own over the
+// boxes near its two ends (the bounding rectangle of the ends, grown by 240
+// px, then by three times that, and so on until it holds every box). Every
+// box the grid's extent touches is in it, so a route never passes behind a
+// box left out. The hard search runs in each window in turn; the soft one
+// only in the last window that fits [routeMaxCells]. Null when no window fits
+// or nothing is found.
+List<Offset>? _routeWindowed(Map<String, Rect> nodes, _Bundle b, int maxExpansions) {
+  final ra = nodes[b.lead.from]!, rb = nodes[b.lead.to]!;
+  var all = ra;
+  for (final r in nodes.values) {
+    all = all.expandToInclude(r);
+  }
+  var pad = 240.0;
+  _Grid? last;
+  while (true) {
+    final window = ra.expandToInclude(rb).inflate(pad);
+    final ids = <String>{
+      for (final e in nodes.entries)
+        if (e.key == b.lead.from || e.key == b.lead.to || e.value.overlaps(window)) e.key,
+    };
+    for (var changed = true; changed;) {
+      changed = false;
+      var extent = nodes[ids.first]!;
+      for (final id in ids) {
+        extent = extent.expandToInclude(nodes[id]!);
+      }
+      extent = extent.inflate(3 * routeMargin + 1);
+      for (final e in nodes.entries) {
+        if (!ids.contains(e.key) && e.value.overlaps(extent)) {
+          ids.add(e.key);
+          changed = true;
+        }
+      }
+    }
+    final g = _Grid({for (final id in ids) id: nodes[id]!}, [b]);
+    if (g.tooBig) break;
+    last = g;
+    final path = g.search(b.stubA, _dirOf(b.sideA), b.stubB, (_dirOf(b.sideB) + 2) % 4, g.indexOf[b.lead.from]!, g.indexOf[b.lead.to]!, ra, rb, soft: false, maxExpansions: maxExpansions);
+    if (path != null) return _tidy([b.portA, ...path, b.portB]);
+    if (window.contains(all.topLeft) && window.contains(all.bottomRight)) break;
+    pad *= 3;
+  }
+  if (last == null) return null;
+  final path = last.search(b.stubA, _dirOf(b.sideA), b.stubB, (_dirOf(b.sideB) + 2) % 4, last.indexOf[b.lead.from]!, last.indexOf[b.lead.to]!, ra, rb, soft: true, maxExpansions: maxExpansions);
+  return path == null ? null : _tidy([b.portA, ...path, b.portB]);
+}
+
 // The sparse grid: the lines are the inflated boxes' edges, the ports' and
 // stubs' lines, an outer ring and the middle of each wide channel.
 final class _Grid {
@@ -353,7 +463,7 @@ final class _Grid {
       yset..add(r.top - routeMargin)..add(r.bottom + routeMargin);
     }
     for (final b in bundles) {
-      for (final p in [b.stubA, b.stubB, b.portA, b.portB]) {
+      for (final p in [b.stubA, b.stubB, b.edgeA, b.edgeB]) {
         xset.add(p.dx);
         yset.add(p.dy);
       }
@@ -367,8 +477,16 @@ final class _Grid {
     }
     xset..add(minX - 3 * routeMargin)..add(maxX + 3 * routeMargin);
     yset..add(minY - 3 * routeMargin)..add(maxY + 3 * routeMargin);
-    xs = _withMiddles(xset.toList()..sort());
-    ys = _withMiddles(yset.toList()..sort());
+    final sx = xset.toList()..sort(), sy = yset.toList()..sort();
+    // Coarsening: the channel middles are the first lines to go; a flow whose
+    // box edges and stubs alone fill more than [routeMaxCells] is not routed.
+    xs = _withMiddles(sx);
+    ys = _withMiddles(sy);
+    if (xs.length * ys.length > routeMaxCells) {
+      xs = sx;
+      ys = sy;
+      coarse = true;
+    }
     w = xs.length;
     h = ys.length;
     tooBig = w * h > routeMaxCells;
@@ -406,7 +524,8 @@ final class _Grid {
 
   late final List<Rect> boxes;
   late final Map<String, int> indexOf;
-  late final List<double> xs, ys;
+  late List<double> xs, ys;
+  var coarse = false;
   late final int w, h;
   late final bool tooBig;
   late final Int32List first, hFirst, vFirst;

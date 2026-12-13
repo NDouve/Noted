@@ -253,6 +253,10 @@ FlowchartLayout layoutFlowchart(FlowData data, {Set<String>? only, FlowDirection
           ),
     ],
     hint: direction,
+    shapes: {
+      for (final i in items)
+        if (i.shape case final String s) i.id: s,
+    },
   );
   final bundleOf = <String, RoutedEdge>{for (final b in routed) for (final id in b.linkIds) id: b};
   final edges = <FlowchartEdge>[];
@@ -441,12 +445,21 @@ List<FlowOp> flowArrangeOps(FlowData data) {
 
 /// The ops that turn an Auto box Manual with nothing jumping: `layout:
 /// manual` and every item's drawn position from [drawn], the items [moving]
-/// moved by [shift]. One undo step restores the layout key and the positions
+/// moved by [shift]. In a drill-down, [shown] is the layout drawn (of the
+/// shown items only): they take their positions from it, the rest from
+/// [drawn] (the whole box), so nothing visible moves. One undo step restores
+/// the layout key and the positions
 /// (and nothing else).
-List<FlowOp> flowManualOps(FlowData data, FlowchartLayout drawn, {Set<String> moving = const {}, Offset shift = Offset.zero}) => [
+List<FlowOp> flowManualOps(
+  FlowData data,
+  FlowchartLayout drawn, {
+  FlowchartLayout? shown,
+  Set<String> moving = const {},
+  Offset shift = Offset.zero,
+}) => [
   FlowWireOp.setLayout(FlowLayoutMode.manual),
   for (final i in data.items)
-    if (drawn.nodes[i.id] case final Rect r)
+    if ((shown?.nodes[i.id] ?? drawn.nodes[i.id]) case final Rect r)
       FlowWireOp.updateItem(i.id, {
         'pos': [
           r.left.round() + (moving.contains(i.id) ? shift.dx.round() : 0),

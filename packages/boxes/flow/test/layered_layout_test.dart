@@ -97,7 +97,7 @@ void main() {
   });
 
   group('determinism', () {
-    test('identical input gives identical coordinates, and shuffled link order does too', () {
+    test('identical input gives identical coordinates, and shuffled link order does too (regression guard)', () {
       for (final e in fixtures().entries) {
         final a = layered(e.value), b = layered(e.value);
         expect(b.nodes, a.nodes, reason: e.key);
@@ -126,7 +126,7 @@ void main() {
       }
     });
 
-    test('coordinates are whole numbers and no two boxes overlap', () {
+    test('coordinates are whole numbers and no two boxes overlap (regression guard)', () {
       for (final e in fixtures().entries) {
         final r = layered(e.value);
         final rects = r.nodes.values.toList();
@@ -173,7 +173,7 @@ void main() {
   });
 
   group('groups and pins', () {
-    test('the members of a group are contiguous in each layer', () {
+    test('the members of a group are contiguous in each layer (regression guard)', () {
       final d = grouped();
       final r = layered(d, direction: FlowDirection.tb);
       final byLayer = <int, List<String>>{};
@@ -224,7 +224,7 @@ void main() {
     });
   });
 
-  test('60 items and 90 links lay out in under 500 ms (median of 5)', () {
+  test('60 items and 90 links lay out in under 500 ms (median of 5) (regression guard)', () {
     final d = randomDag();
     final times = <int>[];
     for (var i = 0; i < 5; i++) {

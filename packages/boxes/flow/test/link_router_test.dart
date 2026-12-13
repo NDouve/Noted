@@ -206,7 +206,7 @@ void main() {
     });
   });
 
-  test('60 items and 90 links lay out and route in under 500 ms (median of 5)', () {
+  test('60 items and 90 links lay out and route in under 500 ms (median of 5) (regression guard)', () {
     final d = randomDag();
     final times = <int>[];
     for (var i = 0; i < 5; i++) {
@@ -216,5 +216,54 @@ void main() {
     }
     times.sort();
     expect(times[2], lessThan(500));
+  });
+
+  group('shapes (review: R-3)', () {
+    // The distance from [p] to the outline of [item]'s shape in [r].
+    double outlineDistance(FlowItem item, Rect r, Offset p) {
+      var best = double.infinity;
+      for (final m in FlowchartPainter.shapePath(item, r).computeMetrics()) {
+        for (var d = 0.0; d <= m.length; d += 0.25) {
+          best = best < (m.getTangentForOffset(d)!.position - p).distance ? best : (m.getTangentForOffset(d)!.position - p).distance;
+        }
+      }
+      return best;
+    }
+
+    for (final shape in ['decision', 'terminal', 'note']) {
+      for (final direction in [FlowDirection.tb, FlowDirection.lr]) {
+        test('$shape, ${direction.value}: every link meets the outline, at whole numbers', () {
+          final items = [
+            fitem('hub', more: {'shape': shape}),
+            for (var i = 0; i < 4; i++) fitem('in$i'),
+            for (var i = 0; i < 4; i++) fitem('out$i'),
+          ];
+          final links = [
+            for (var i = 0; i < 4; i++) flink('i$i', 'in$i', 'hub'),
+            for (var i = 0; i < 4; i++) flink('o$i', 'hub', 'out$i'),
+          ];
+          final data = fflow(items, links, top: {'view': 'flow', 'layout': 'auto', 'direction': direction.value});
+          final l = layoutFlowchart(data);
+          final hub = l.nodes['hub']!;
+          final item = data.itemsById['hub']!;
+          for (final e in l.edges) {
+            final end = e.link.from == 'hub' ? e.points.first : e.points.last;
+            expect(end.dx, end.dx.roundToDouble(), reason: '${e.link.id} whole x');
+            expect(end.dy, end.dy.roundToDouble(), reason: '${e.link.id} whole y');
+            expect(outlineDistance(item, hub, end), lessThan(1.01), reason: '${e.link.id} meets the $shape outline at $end');
+          }
+        });
+      }
+    }
+  });
+
+  test('a large box with no overlaps still routes around boxes (400 items, 360 links)', () {
+    final d = scatteredFlow(400);
+    final l = layoutFlowchart(d);
+    expect(l.edges, hasLength(d.links.length));
+    expect(routesBehindBoxes(l), isEmpty, reason: 'one grid for the whole box would be too big: each link gets its own window');
+    for (final e in l.edges) {
+      expect(orthogonal(e.points), isTrue, reason: e.link.id);
+    }
   });
 }
