@@ -400,6 +400,47 @@ void main() {
       await finish(t);
     });
 
+    testWidgets('End and Home reach rows outside the build cache of a long tree (R-3)', (t) async {
+      await start(t, size: const Size(1200, 400));
+      final extra = <String>[];
+      await t.runAsync(() async {
+        for (var i = 0; i < 160; i++) {
+          final id = await nb.createPage(binderPath: binder.path);
+          await nb.rename(id, 'Long ${i.toString().padLeft(3, '0')}');
+          extra.add(id);
+        }
+        await nb.open(beta);
+      });
+      await settle(t);
+      final scroll = find.descendant(of: find.byType(PageTreeView), matching: find.byType(Scrollable)).first;
+      ScrollPosition pos() => t.state<ScrollableState>(scroll).position;
+      expect(pos().maxScrollExtent, greaterThan(3000), reason: 'the tree must be far longer than the cache');
+      final lastId = extra.last;
+      expect(row(lastId), findsNothing, reason: 'the last row starts outside the build cache');
+      await t.tap(row(alpha), kind: PointerDeviceKind.mouse);
+      await settle(t);
+      await key(t, LogicalKeyboardKey.end);
+      await t.pumpAndSettle();
+      expect(row(lastId), findsOneWidget);
+      final view = t.getRect(find.byType(PageTreeView));
+      final r = t.getRect(row(lastId));
+      expect(r.top, greaterThanOrEqualTo(view.top));
+      expect(r.bottom, lessThanOrEqualTo(view.bottom));
+      await key(t, LogicalKeyboardKey.enter);
+      await settle(t);
+      expect(nb.currentId, lastId);
+      // Arrow keys still walk the rows.
+      await key(t, LogicalKeyboardKey.arrowUp);
+      await t.pumpAndSettle();
+      expect(focused(t), 'Long 158');
+      await key(t, LogicalKeyboardKey.home);
+      await t.pumpAndSettle();
+      expect(row(alpha), findsOneWidget);
+      expect(t.getRect(row(alpha)).top, greaterThanOrEqualTo(view.top));
+      expect(pos().pixels, 0);
+      await finish(t);
+    });
+
     testWidgets('a focused row that gets hidden hands the focus to its collapsed ancestor', (t) async {
       await start(t);
       await t.tap(row(beta));

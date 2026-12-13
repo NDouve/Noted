@@ -59,6 +59,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
   // Collapsed state lasts for the session only.
   late final Set<String> _collapsed = widget.collapsed ?? {};
   final Map<String, GlobalKey> _rowKeys = {};
+  final ScrollController _scroll = ScrollController();
 
   // The drop being previewed: a row and zone, or the empty area at the end.
   String? _hoverRow;
@@ -91,6 +92,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
     _focus.removeListener(_onFocusChange);
     FocusManager.instance.removeHighlightModeListener(_onHighlightMode);
     _focus.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -353,6 +355,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
               focusNode: _focus,
               onKeyEvent: _onKey,
               child: CustomScrollView(
+                controller: _scroll,
                 slivers: [
                   SliverList(delegate: SliverChildListDelegate(rows)),
                   if (cantOpen.isNotEmpty)
@@ -423,14 +426,38 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
 
   void _moveFocusTo(String id) {
     setState(() => _focusId = id);
+    _revealAfterFrame(id, 0);
+  }
+
+  // A row outside the lazy list's build cache has no context yet: scroll to
+  // its estimated offset (index times the row height, clamped) so it gets
+  // built, then retry; a few rounds converge as the extents get measured.
+  void _revealAfterFrame(String id, int tries) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _focusId != id) return;
       final c = _rowKeys[id]?.currentContext;
-      // Scrolls only when the row is out of view, and only as far as needed.
       if (c != null && c.mounted) {
+        // Scrolls only when the row is out of view, and only as far as needed.
         Scrollable.ensureVisible(c, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
         Scrollable.ensureVisible(c, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart);
+        return;
       }
+      final at = _entries.indexWhere((e) => e.id == id);
+      if (at < 0 || tries >= 8 || !_scroll.hasClients) return;
+      final p = _scroll.position;
+      final target = (at * sidebarRowHeight - p.viewportDimension / 2)
+          .clamp(p.minScrollExtent, p.maxScrollExtent)
+          .toDouble();
+      if (target == p.pixels) {
+        // The estimate is where we already are: step by a viewport towards it.
+        final dir = at * sidebarRowHeight > p.pixels ? 1 : -1;
+        _scroll.jumpTo((p.pixels + dir * p.viewportDimension).clamp(p.minScrollExtent, p.maxScrollExtent));
+      } else {
+        _scroll.jumpTo(target);
+      }
+      _revealAfterFrame(id, tries + 1);
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   // The tree is one tab stop; inside it Up and Down walk the visible rows,
