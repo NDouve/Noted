@@ -51,7 +51,7 @@ sealed class FlowOp {
 
 const Set<String> _itemFields = {
   'title', 'notes', 'status', 'owner', 'start', 'end', 'progress', //
-  'parent', 'group', 'color', 'shape', 'pos',
+  'parent', 'group', 'color', 'shape', 'pos', 'pin',
 };
 const Set<String> _linkFields = {'from', 'to', 'kind', 'label'};
 const Set<String> _statusFields = {'label', 'color', 'done'};
@@ -74,6 +74,8 @@ const Map<String, Set<String>> flowWireOps = {
   'addGroup': {'id', 'after', ..._groupFields},
   'updateGroup': {'id', 'fields'},
   'removeGroup': {'id'},
+  'setDirection': {'direction', 'expect'},
+  'setLayout': {'layout', 'expect'},
 };
 
 /// A change as sent on the wire: `{"op": "setStatus", "ids": [...],
@@ -123,6 +125,10 @@ final class FlowWireOp extends FlowOp {
   static FlowWireOp move(String id, Map<String, Object?> to) => FlowWireOp('move', {'id': id, ...to});
   static FlowWireOp addLink(Map<String, Object?> fields) => FlowWireOp('addLink', fields);
   static FlowWireOp removeLink(String id) => FlowWireOp('removeLink', {'id': id});
+  static FlowWireOp setDirection(FlowDirection direction, {FlowDirection? expect}) =>
+      FlowWireOp('setDirection', {'direction': direction.value, if (expect != null) 'expect': expect.value});
+  static FlowWireOp setLayout(FlowLayoutMode layout, {FlowLayoutMode? expect}) =>
+      FlowWireOp('setLayout', {'layout': layout.value, if (expect != null) 'expect': expect.value});
 }
 
 /// Reads a wire op list (`[{"op": ...}, ...]`). Throws [FlowOpError].
@@ -142,10 +148,14 @@ final class FlowRestoreOp extends FlowOp {
 }
 
 /// Undo only: puts the top-level fields (`view`, `zoom`, unknown keys) back.
+/// With [only], just those keys are put back (to their value in [top], or
+/// removed when [top] has none) and the others are left as they are now, so an
+/// undo doesn't undo a later change to another key.
 final class FlowRestoreTopOp extends FlowOp {
-  const FlowRestoreTopOp(this.top);
+  const FlowRestoreTopOp(this.top, {this.only});
 
   final Map<String, Object?> top;
+  final Set<String>? only;
 }
 
 /// The outcome of [applyFlowOps].
@@ -213,6 +223,15 @@ FlowOpsResult applyFlowOps(FlowData data, List<FlowOp> ops) {
           } else {
             w.of(kind)[id] = {...raw};
           }
+        case FlowRestoreTopOp(:final top, :final only) when only != null:
+          for (final k in only) {
+            if (k == flowSettingsKey) continue;
+            if (top.containsKey(k)) {
+              w.top[k] = top[k];
+            } else {
+              w.top.remove(k);
+            }
+          }
         case FlowRestoreTopOp(:final top):
           // `settings` is the host's: an undo never brings back a revoked
           // grant, so the current value stays (in the restored place).
@@ -252,7 +271,13 @@ List<FlowOp> flowInverse(FlowData before, FlowData after) {
       if (e.key != flowSettingsKey) e.key: e.value,
   };
   final bt = bare(before.top);
-  if (!flowJsonEquals(bt, bare(after.top))) out.add(FlowRestoreTopOp(bt));
+  final at = bare(after.top);
+  if (!flowJsonEquals(bt, at)) {
+    out.add(FlowRestoreTopOp(bt, only: {
+      for (final k in {...bt.keys, ...at.keys})
+        if (!flowJsonEquals(bt[k], at[k]) || bt.containsKey(k) != at.containsKey(k)) k,
+    }));
+  }
   for (final k in FlowKind.values) {
     final ids = {for (final r in before.records(k)) r.id, for (final r in after.records(k)) r.id};
     for (final id in ids) {
@@ -359,6 +384,9 @@ Object? _itemValue(_Work w, String op, String itemId, String key, Object? v) {
     case 'shape':
       if (v is! String || !FlowShape.all.contains(v)) throw FlowOpError('$op: unknown shape "$v"');
       return v;
+    case 'pin':
+      if (v != true) throw FlowOpError('$op: "pin" is true (or null to unpin)');
+      return true;
     case 'pos':
       if (v is! List || v.length != 2 || v[0] is! int || v[1] is! int) {
         throw FlowOpError('$op: "pos" is not [x, y] in whole numbers');
@@ -587,8 +615,32 @@ void _applyWire(_Work w, FlowWireOp o) {
       for (final f in items.values) {
         if (f['group'] == id) f.remove('group');
       }
+    case 'setDirection':
+      final d = a['direction'];
+      if (d is! String || !FlowDirection.values.any((v) => v.value == d)) {
+        throw FlowOpError('setDirection: "direction" is "auto", "lr" or "tb"');
+      }
+      _checkTopExpect(op, w, a, 'direction', FlowDirection.auto.value);
+      w.top['direction'] = d;
+    case 'setLayout':
+      final m = a['layout'];
+      if (m is! String || !FlowLayoutMode.values.any((v) => v.value == m)) {
+        throw FlowOpError('setLayout: "layout" is "auto" or "manual"');
+      }
+      _checkTopExpect(op, w, a, 'layout', FlowLayoutMode.manual.value);
+      w.top['layout'] = m;
     default:
       throw FlowOpError('unknown op "$op"');
+  }
+}
+
+// Refuses [op] when its `expect` isn't the value of top-level [key] now
+// ([absent] when none is stored).
+void _checkTopExpect(String op, _Work w, Map<String, Object?> a, String key, String absent) {
+  if (!a.containsKey('expect')) return;
+  final now = w.top[key] is String ? w.top[key] : absent;
+  if (a['expect'] != now) {
+    throw FlowOpError('$op: $key is ${jsonEncode(now)}, not the expected ${jsonEncode(a['expect'])}');
   }
 }
 

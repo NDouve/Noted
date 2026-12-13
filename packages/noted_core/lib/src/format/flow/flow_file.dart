@@ -26,10 +26,18 @@ bool isFlowFileName(String name) => name.toLowerCase().endsWith(flowFileSuffix);
 FlowData flowDataForCopy(FlowData data) => data.withTop({flowSettingsKey: boxSettingsForCopy(data.top[flowSettingsKey])});
 
 /// The flow file of [data]: its canonical data, indented, without the box
-/// settings' grants ([flowDataForCopy]).
+/// settings' grants ([flowDataForCopy]). `layout` and `direction` are always
+/// written, so a box that read as Manual because it had no `layout` imports as
+/// Manual.
 Uint8List encodeFlowFile(FlowData data) => Uint8List.fromList(
   utf8.encode(
-    const JsonEncoder.withIndent('  ').convert({'format': flowFileFormat, 'v': flowDataVersion, 'data': flowDataForCopy(data).toJson()}),
+    const JsonEncoder.withIndent('  ').convert({
+      'format': flowFileFormat,
+      'v': flowDataVersion,
+      'data': flowDataForCopy(data)
+          .withTop({'layout': data.top['layout'] ?? data.layoutMode.value, 'direction': data.top['direction'] ?? data.direction.value})
+          .toJson(),
+    }),
   ),
 );
 

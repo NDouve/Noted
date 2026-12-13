@@ -212,14 +212,19 @@ String flowSnapshot(FlowData data) {
       b.write(_unknown(l));
     }
   }
+  if (data.top.containsKey('layout') || data.top.containsKey('direction')) b.write('\n${flowLayoutLine(data)}');
   for (final e in data.top.entries) {
-    if (e.key == 'view' || e.key == 'zoom' || e.key == flowSettingsKey) continue;
+    if (e.key == 'view' || e.key == 'zoom' || e.key == 'layout' || e.key == 'direction' || e.key == flowSettingsKey) continue;
     b.write('\n${e.key}: ${flowOneLine(_json(e.value))}');
   }
   return b.toString();
 }
 
-final RegExp _mdLink = RegExp(r'\[([^\]\n]*)\]\(([^)\s]+)\)');
+/// "Layout: auto · direction: auto": how the Flowchart is placed. Noted places
+/// an Auto box; a steward sends no positions to it.
+String flowLayoutLine(FlowData data) => 'Layout: ${data.layoutMode.value} · direction: ${data.direction.value}';
+
+final RegExp _mdLink =RegExp(r'\[([^\]\n]*)\]\(([^)\s]+)\)');
 final RegExp _bareNoted = RegExp(r'noted:[^\s)\]]+');
 
 /// [text] with each link passed through [linkTarget]: a markdown link whose
@@ -252,5 +257,8 @@ String flowAiText(FlowData data, {String? Function(String href)? linkTarget}) {
     if (m.group(0)!.length > longest) longest = m.group(0)!.length;
   }
   final fence = '`' * (longest + 1 < 3 ? 3 : longest + 1);
-  return '${flowSnapshot(shown)}\n\n${fence}json\n$json\n$fence';
+  var snapshot = flowSnapshot(shown);
+  // Always says how the Flowchart is placed, even for a box with no stored key.
+  if (!shown.top.containsKey('layout') && !shown.top.containsKey('direction')) snapshot += '\n${flowLayoutLine(shown)}';
+  return '$snapshot\n\n${fence}json\n$json\n$fence';
 }
