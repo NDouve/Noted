@@ -53,9 +53,12 @@ class SelectionMenu extends SelectionMenuService {
   Offset _offset = Offset.zero;
   Alignment _alignment = Alignment.topLeft;
   int itemCountFilter;
+  bool _dismissed = false;
 
   @override
   void dismiss() {
+    // A show still waiting for its frame must not open the menu.
+    _dismissed = true;
     _close();
     _release();
   }
@@ -112,7 +115,7 @@ class SelectionMenu extends SelectionMenuService {
   }
 
   void _show() {
-    if (editorState.isDisposed) {
+    if (_dismissed || editorState.isDisposed) {
       _release();
       return;
     }

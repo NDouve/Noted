@@ -1276,6 +1276,81 @@ void main() {
         expect(find.textContaining('SECRET', findRichText: true), findsNothing);
         expectCleared();
       });
+
+      testWidgets('a lock before the menu is shown leaves no menu and no reference', (t) async {
+        final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('SECRET'));
+        await pump(t, pageOf([encryptedRecord('e', data)]));
+        await unlock(t, passphrase: _p1);
+        final editor = await edit(t);
+        final slash = t
+            .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+            .characterShortcutEvents
+            .singleWhere((e) => e.character == '/');
+        await slash.execute(editor);
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expect(find.byType(SelectionMenuWidget), findsNothing);
+        expectCleared();
+      });
+
+      testWidgets('a second / before the frame leaves one menu, with its items wired', (t) async {
+        final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('SECRET'));
+        await pump(t, pageOf([encryptedRecord('e', data)]));
+        await unlock(t, passphrase: _p1);
+        final editor = await edit(t);
+        final slash = t
+            .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+            .characterShortcutEvents
+            .singleWhere((e) => e.character == '/');
+        await slash.execute(editor);
+        await slash.execute(editor);
+        await frames(t, 10);
+        expect(find.byType(SelectionMenuWidget), findsOneWidget);
+        expect(debugSlashMenuService, isNotNull);
+        expect(mathMenuItem.onSelected, isNotNull);
+      });
+
+      testWidgets('a plain note\'s menu works after an encrypted one was released', (t) async {
+        final (data, _) = await sealedData(passphrase: _p1, inner: noteInner('SECRET'));
+        final note = BoxRecord.create(
+          id: 'n',
+          typeId: 'noted.note',
+          dataVersion: 1,
+          bounds: const Bounds(600, 100, 360, 120),
+          data: RawJson.encode(noteDoc('plain words')),
+          snapshotText: 'plain words',
+          rev: 'r-n',
+        );
+        await pump(t, pageOf([encryptedRecord('e', data), note]));
+        await unlock(t, passphrase: _p1);
+        final enc = await edit(t);
+        final encSlash = t
+            .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+            .characterShortcutEvents
+            .singleWhere((e) => e.character == '/');
+        await encSlash.execute(enc);
+        await frames(t, 10);
+        access.lockAllNow();
+        await t.pumpAndSettle();
+        expectCleared();
+
+        await t.tap(find.textContaining('plain words', findRichText: true));
+        await frames(t);
+        final plain = editorOf(t);
+        plain.selection = Selection.collapsed(Position(path: [0], offset: 11));
+        await t.pump();
+        final slash = t
+            .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+            .characterShortcutEvents
+            .singleWhere((e) => e.character == '/');
+        await slash.execute(plain);
+        await frames(t, 10);
+        expect(find.byType(SelectionMenuWidget), findsOneWidget);
+        await t.tap(find.byType(SelectionMenuItemWidget).first);
+        await frames(t, 10);
+        expect(find.byType(SelectionMenuWidget), findsNothing);
+        expect(debugSlashMenuService, isNull);
+      });
     });
 
     testWidgets('a pasted image adds no file and no box, and says why', (t) async {

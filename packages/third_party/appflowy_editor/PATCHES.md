@@ -30,8 +30,8 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   its `EditorState` is disposed while it is open (it listens to
   `EditorState.onDispose`), it clears `onSelected` on its items and calls
   `onDismissed`. The slash command uses that to null its global
-  `_selectionMenuService`, and dismisses a menu left open for another editor
-  before it opens a new one. `debugSlashMenuService` (`@visibleForTesting`)
+  `_selectionMenuService`, and dismisses any menu still open
+  before it opens a new one (a dismiss before the post-frame show cancels it). `debugSlashMenuService` (`@visibleForTesting`)
   exposes the global.
 - Why: the global service and the `onSelected` closures set on shared menu
   items (such as `standardSelectionMenuItems`) kept the editor state, with its
