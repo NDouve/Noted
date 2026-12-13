@@ -4760,6 +4760,11 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     trace.add('  held: $leg on ${_short(id)}');
     await nb.open(id);
     await nb.flush();
+    // The entry of a merged conflict copy stays until its re-check, which
+    // waits while its page is open: the page an earlier step left open may have
+    // one. A fresh launch counts it as a kept edit (the live notebook's mark is
+    // in memory only), so it is retired before the live and fresh counts are compared.
+    await _recheckConsumed();
     final original = _aFile.readAsBytesSync();
     final other = Binder.create(id: _newBinderId(), title: 'Held $seed', color: binderPalette[3]);
     final templates = Directory('${dirA.path}${sep}templates');
