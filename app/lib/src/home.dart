@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/services.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart' show EncryptedModule;
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart' show BoxRecord;
 import 'package:noted_sync/noted_sync.dart' show GuardQuestion;
 
 import 'ai_access_note.dart';
@@ -826,9 +827,16 @@ class _HomeState extends State<Home> {
 
   /// The encrypted module's unlock for keeping one version of an encrypted
   /// conflict (0020); null when the module is off, which disables those buttons.
-  ConflictUnlock? get _unlockToKeep {
+  ConflictUnlock? _unlockToKeep(String pageId) {
     for (final m in notebook.modules.enabled) {
-      if (m is EncryptedModule) return ConflictUnlock(blocker: m.keepBlocker, unlock: m.unlockToKeep);
+      if (m is! EncryptedModule) continue;
+      // A type the page or binder disallows is never read (0111, 0166).
+      bool off(BoxRecord? b) => b != null && notebook.disallowedBoxTypesFor(pageId).contains(b.typeId);
+      return ConflictUnlock(
+        blocker: (kept) => off(kept) ? 'This box type is switched off on this page.' : m.keepBlocker(kept),
+        unlock: (mine, theirs, {required keepTheirs}) async =>
+            off(keepTheirs ? theirs : mine) ? false : m.unlockToKeep(mine, theirs, keepTheirs: keepTheirs),
+      );
     }
     return null;
   }
@@ -851,7 +859,7 @@ class _HomeState extends State<Home> {
       issueSilence: _issueSilence,
       boxTypeName: boxTypeSingularName,
       aiMerge: notebook.aiMerge,
-      unlockToKeep: _unlockToKeep,
+      unlockToKeep: _unlockToKeep(current.page.id),
       extraCommands: () => [searchCommand(_search), importCommand(notebook, _runImportCommand)],
       toolbar: (widget.settings?.toolbar ?? ToolbarStyle.tabs).layout,
       contextMenuStyle: widget.settings?.contextMenu ?? ContextMenuStyle.list,

@@ -1614,6 +1614,25 @@ void main() {
       expect(await module.unlockToKeep(conflicted, null, keepTheirs: true), isFalse);
     });
 
+    testWidgets('a kept side of a newer data version, or of another type, is not read: no unlock', (t) async {
+      final (conflicted, theirs, _) = await conflict();
+      BoxRecord at(String type, int v) => BoxRecord.create(
+        id: 'e',
+        typeId: type,
+        dataVersion: v,
+        bounds: const Bounds(0, 0, 10, 10),
+        data: conflicted.data!,
+        snapshotText: '',
+        rev: 'r',
+      );
+      final newer = at(conflicted.typeId, 2);
+      expect(module.keepBlocker(at(conflicted.typeId, 1)), isNull, reason: 'the same data at a readable version can be tried');
+      expect(module.keepBlocker(newer), 'That version can’t be unlocked here.');
+      expect(await module.unlockToKeep(newer, theirs, keepTheirs: false), isFalse);
+      final other = at('noted.other', 1);
+      expect(module.keepBlocker(other), 'That version can’t be unlocked here.');
+    });
+
     testWidgets('a lock all during the remember write: false, no key held, conflict unchanged', (t) async {
       final (conflicted, _, _) = await conflict();
       access.remember = true;
