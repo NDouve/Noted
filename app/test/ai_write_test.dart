@@ -912,6 +912,22 @@ void main() {
       expect(attention.missed, isTrue);
     }, timeout: const Timeout(Duration(seconds: 60)));
 
+    test('a miss after a dismiss starts a new row, not a count on the dismissed one', () async {
+      timings = const AiLinkTimings(approval: Duration(milliseconds: 100));
+      final t = await withBox();
+      answer = (_) => Completer<bool>().future;
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.timeout);
+      final first = service.missedApprovals.single.extra['id']! as String;
+      expect(service.dismissMissed(first), isTrue);
+      expect(service.missedApprovals, isEmpty);
+      expect(await codeOf(t.nb, req('ba', t.code)), AiLinkCode.timeout);
+      expect(service.missedApprovals, hasLength(1));
+      expect(service.missedApprovals.single.extra['id'], isNot(first));
+      expect(service.missedApprovals.single.extra.containsKey('count'), isFalse);
+    });
+
+    // Regression guard: the not_approved answer was already a Deny's before this
+    // change; the new part is that no record is written and the flash stops.
     test('a Deny is not a miss: not_approved, no record, the flash stops', () async {
       final t = await withBox();
       answer = (_) async => false;
@@ -927,6 +943,7 @@ void main() {
       expect(flashes, [true, false]);
     });
 
+    // Regression guard: passes without the change (no approver was never a miss).
     test('nobody to ask: not_approved, no record, no flash', () async {
       final t = await withBox();
       t.nb.aiApprover = null;

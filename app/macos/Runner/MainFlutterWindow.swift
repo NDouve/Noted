@@ -38,7 +38,13 @@ class MainFlutterWindow: NSWindow {
       let args = call.arguments as? [String: Any]
       let on = args?["on"] as? Bool ?? false
       if on {
-        if !NSApp.isActive, self?.attentionRequest == nil {
+        // AppKit cancels a request when the app becomes active, and the id then
+        // means nothing: cancel whatever we hold and ask again each time.
+        if let id = self?.attentionRequest {
+          NSApp.cancelUserAttentionRequest(id)
+          self?.attentionRequest = nil
+        }
+        if !NSApp.isActive {
           self?.attentionRequest = NSApp.requestUserAttention(.informationalRequest)
         }
       } else if let id = self?.attentionRequest {

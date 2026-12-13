@@ -2309,12 +2309,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The codes file changed (a revoke, a new expiry, a permission): held entries
   // are checked again, and what is shown follows.
-  int _missedShown = 0;
+  // The notices as the badges last saw them (ids, times, counts): a replacement
+  // at the cap changes this though the number doesn't.
+  String _missedShown = '';
 
   void _aiCodesChanged() {
     if (_disposed) return;
     // The badge and Binder settings show the missed approvals (task 6).
-    final missed = aiAccess?.missedApprovals.length ?? 0;
+    final missed = [for (final e in aiAccess?.missedApprovals ?? const <AiActivityEntry>[]) '${e.extra['id']}:${e.time.microsecondsSinceEpoch}:${e.extra['count']}'].join(',');
     if (missed != _missedShown) {
       _missedShown = missed;
       notifyListeners();
@@ -24827,6 +24829,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   @override
   void dispose() {
+    aiAttention?.dispose();
     _disposed = true;
     for (final t in _stewardRefreshTimers.values) {
       t.cancel();

@@ -855,6 +855,33 @@ void main() {
     });
   });
 
+  group('missed approvals and the badges', () {
+    test('a notice replaced at the cap refreshes the badges though the count is the same (R-3)', () async {
+      var notified = 0;
+      nb.addListener(() => notified++);
+      AiActivityEntry missed(int i) => AiActivityEntry(
+        time: DateTime.now().toUtc().add(Duration(seconds: i)),
+        code: 'c1',
+        target: AiCodeTarget.binder(binderId()),
+        op: AiActivityOp.approvalMissed,
+        app: 'A',
+        label: 'L',
+        result: 'timeout',
+        extra: {'id': i.toRadixString(16).padLeft(16, '0'), 'asked': 'connect'},
+      );
+      for (var i = 0; i < aiActivityMaxMissed; i++) {
+        service.log.append(missed(i));
+      }
+      service.changed();
+      expect(nb.missedApprovalsOf(binderPath), hasLength(aiActivityMaxMissed));
+      final before = notified;
+      service.log.append(missed(1000));
+      service.changed();
+      expect(nb.missedApprovalsOf(binderPath), hasLength(aiActivityMaxMissed), reason: 'the oldest was dropped');
+      expect(notified, greaterThan(before), reason: 'the badges must read the new set');
+    });
+  });
+
   group('Binder settings', () {
     Future<T> io<T>(WidgetTester t, Future<T> Function() f) async =>
         (await t.runAsync(f)) as T;

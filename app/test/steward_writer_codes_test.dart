@@ -15,6 +15,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/ai/ai_link_authority.dart';
+import 'package:noted/src/ai/approval_attention.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_mcp/noted_mcp.dart';
@@ -476,8 +477,13 @@ void main() {
       expect((await settingsOf(p1, box)).access, isNull);
     }, timeout: const Timeout(Duration(seconds: 60)));
 
-    test('a cutoff already passed is busy: no question, no record', () async {
+    // Regression guard for the busy answer (it passes without the change); the
+    // attention asserts are the new part (N12).
+    test('a cutoff already passed is busy: no question, no record, no kept flash', () async {
       await boot(timings: const AiLinkTimings(approval: Duration(seconds: 30), deadline: Duration(seconds: 3)));
+      final flashes = <bool>[];
+      final attention = ApprovalAttention(flash: flashes.add);
+      nb.aiAttention = attention;
       final code = await connected();
       final box = await makeAi(code);
       decide = (r) => Completer<bool>().future;
@@ -485,6 +491,8 @@ void main() {
       expect((r as AiLinkError).code, AiLinkCode.busy);
       expect(asked, isEmpty);
       expect(service.log.entries().where((e) => e.op == AiActivityOp.approvalMissed), isEmpty);
+      expect(attention.missed, isFalse);
+      expect(flashes.isEmpty || flashes.last == false, isTrue, reason: 'no flash is kept: $flashes');
     });
 
     test('a second request from the same code while one waits is busy at once', () async {

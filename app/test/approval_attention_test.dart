@@ -54,6 +54,20 @@ void main() {
     expect(calls, [true]);
   });
 
+  // Regression guard (R-1): this passes without the macOS change; it pins the
+  // Dart side that the native fix relies on.
+  test('resumed then inactive while a question is pending sends the flash again', () {
+    attention.started();
+    attention.onLifecycle(AppLifecycleState.inactive);
+    attention.onLifecycle(AppLifecycleState.resumed);
+    expect(calls.last, isTrue, reason: 'a question is still pending: resumed does not stop the flash');
+    calls.clear();
+    attention.onLifecycle(AppLifecycleState.inactive);
+    expect(calls, [true], reason: 'sent again so the native side can re-request');
+    attention.onLifecycle(AppLifecycleState.hidden);
+    expect(calls, [true, true]);
+  });
+
   test('a miss while the app is in front sets no missed flag', () {
     attention.onLifecycle(AppLifecycleState.resumed);
     attention.started();
