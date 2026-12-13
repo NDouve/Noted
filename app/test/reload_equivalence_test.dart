@@ -6850,7 +6850,12 @@ extension _XSteps on _Run {
     expect((second as AiLinkError).wireCode, 'stale');
     expect(aiStaleRevisionIn(second.message), revisionOnDisk(), reason: 'the answer names the revision of the file that is there');
     expect(_textOf(onDisk()), allOf(contains('sync arrival'), isNot(contains('must not land'))));
-    m.boxes[boxId] = _val(onDisk());
+    // The AI box is taken off the page again: the steps after this one edit
+    // the model's boxes as notes.
+    await nb.open(id);
+    nb.current!.delete(boxId);
+    m.boxes.remove(boxId);
+    await nb.flush();
     return kind;
   }
 

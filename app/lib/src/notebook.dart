@@ -405,6 +405,16 @@ class _NotDownloaded implements Exception {
   const _NotDownloaded();
 }
 
+// See [Notebook._openCondition].
+class _OpenCondition {
+  _OpenCondition(this.pageId, this.box, this.want);
+  final String pageId;
+  final String box;
+  final String want;
+  Object? applied;
+  bool failed = false;
+}
+
 class _SaveRefused implements Exception {
   const _SaveRefused(this.response);
 
@@ -14975,6 +14985,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The page is open: change it through its controller, as one undo step the
   // user sees at once, and let the normal save write it.
+  // The `expect_revision` of the AI write being saved on the open page: the
+  // save checks it against the file it is about to replace (the one it read),
+  // and takes the replacement back when the file's box is not the one named.
+  _OpenCondition? _openCondition;
+
   Future<AiLinkResponse> _aiWriteOpen(
     CanvasController c,
     AiCode code,
@@ -14988,16 +15003,35 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_trouble.isTrouble && _trouble.pageId == pageId) return _aiTroubled();
     final p = _aiPrepare(c.page, loc, c.readOnly, code, req, recheck);
     if (p.error != null) return (await _aiStaleOpenAnswer(p.error, pageId, req))!;
-    if (c.replaceBoxData({req.box: p.data}) == 0) {
-      return AiLinkResponse.error(AiLinkCode.notWritable);
+    final want = req.mode == AiLinkMode.append ? null : req.expectRevision;
+    _OpenCondition? cond;
+    if (want != null) {
+      // The screen's box matched; the saved file may already hold another (a
+      // sync replaced it and the watcher has not delivered it yet): that is
+      // checked before anything is applied.
+      final onFile = (await _savedBoxState(pageId, req.box)).revision;
+      if (onFile != want) return AiLinkResponse.error(AiLinkCode.stale, aiStaleText(onFile));
+      if (_openCondition != null) return AiLinkResponse.error(AiLinkCode.busy);
+      cond = _openCondition = _OpenCondition(pageId, req.box, want);
     }
-    final failures = _saveFailures[pageId] ?? 0;
-    await flush();
-    if ((_saveFailures[pageId] ?? 0) != failures) {
-      return AiLinkResponse.error(AiLinkCode.saveFailed, _keptMessage);
+    try {
+      if (c.replaceBoxData({req.box: p.data}) == 0) {
+        return AiLinkResponse.error(AiLinkCode.notWritable);
+      }
+      cond?.applied = c.page.node(req.box);
+      final failures = _saveFailures[pageId] ?? 0;
+      await flush();
+      // The save found the file changed after all: the replacement was taken
+      // back before anything was published.
+      if (cond != null && cond.failed) return AiLinkResponse.error(AiLinkCode.stale, aiStaleText(null));
+      if ((_saveFailures[pageId] ?? 0) != failures) {
+        return AiLinkResponse.error(AiLinkCode.saveFailed, _keptMessage);
+      }
+      final after = await _savedBoxState(pageId, req.box);
+      return AiLinkWritten(box: req.box, rolloverDue: after.due, revision: after.revision);
+    } finally {
+      if (identical(_openCondition, cond)) _openCondition = null;
     }
-    final after = await _savedBoxState(pageId, req.box);
-    return AiLinkWritten(box: req.box, rolloverDue: after.due, revision: after.revision);
   }
 
   // The page is closed: load it, commit the box as an edit does, and save it
@@ -15491,6 +15525,41 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         // A Discard that came since this save began: nothing more is published.
         if (session != null && savedSeq < session.floor) return const SaveResult(SaveEnd.skipped);
+        final cond = _openCondition;
+        if (isOpen && cond != null && cond.pageId == page.id && !cond.failed) {
+          // A conditional AI replacement is published only over the file it was
+          // made against (task 7): the box of the text this save will replace
+          // is judged, not the screen's. Otherwise it is taken back and the
+          // file's own version comes in as any change of it does.
+          final text = _known[key];
+          NotedPage? onFile;
+          try {
+            onFile = text == null ? null : readPage(text);
+          } on Object {
+            onFile = null;
+          }
+          if (onFile == null || _contentRevision(onFile, cond.box) != cond.want) {
+            cond.failed = true;
+            final c = _current;
+            if (c != null && c.page.id == page.id) {
+              if (identical(c.page.node(cond.box), cond.applied)) {
+                c.undo();
+              } else {
+                // The merge with the newer file made the box something else:
+                // it is put back to the file's own.
+                final fileBox = onFile?.node(cond.box);
+                final data = fileBox is BoxRecord ? fileBox.data?.decode() : null;
+                if (data != null) c.replaceBoxData({cond.box: data});
+              }
+            }
+            if (identical(_pendingSave, toSave)) {
+              _pendingSave = null;
+              _saveTimer?.cancel();
+              _saveTimer = null;
+            }
+            return const SaveResult(SaveEnd.skipped);
+          }
+        }
         saveTraceForTest?.call(
           'save of page ${page.id}: ${isOpen ? 'open' : 'NOT OPEN'}, session ${session == null ? 'none' : session.seq}, '
           'page${identical(toSave, _current?.page) ? '=' : '!='}screen, queued by $queuedBy',

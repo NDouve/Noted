@@ -3979,6 +3979,69 @@ void main() {
       expect(savedText(a), 'old', reason: 'nothing was saved by the refusal');
     });
 
+    // A sync client puts another version of box 'ba' in the file of page [id];
+    // the app is not told (no watcher event is delivered).
+    void syncWrites(String id, String text) {
+      final disk = readPage(fileOf(id).readAsStringSync());
+      final b = disk.node('ba')! as BoxRecord;
+      fileOf(id).writeAsStringSync(
+        writePage(
+          disk.replaceNode(
+            b.withContent(
+              data: RawJson.encode({'by': 'sync', 'text': text}),
+              dataVersion: 1,
+              snapshotText: text,
+              newRev: 'sync-rev',
+            ),
+          ),
+        ),
+      );
+    }
+
+    test('open page: the file was replaced before its change is delivered: stale, nothing saved or kept', () async {
+      final rec = Directory('${root.path}/rec-open-stale')..createSync();
+      final nb = make(recovery: rec);
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      final read = savedRevision(a);
+      syncWrites(a, 'old plus sync');
+      final onDisk = fileOf(a).readAsBytesSync();
+
+      final r = await write(nb, code, 'replace', 'lost update', expect: read);
+      await nb.flush();
+
+      expectStale(r, revision: savedRevision(a));
+      expect(fileOf(a).readAsBytesSync(), onDisk, reason: 'the other writer\'s file is untouched');
+      expect(dataOf(nb, 'ba')['text'], isNot('lost update'), reason: 'the replacement is not on the screen either');
+      expect(rec.listSync(), isEmpty, reason: 'nothing kept for recovery');
+    });
+
+    test('open page: the file is replaced while the save is under way: the condition is checked again, stale, nothing published', () async {
+      final store = _SyncingStore(pages);
+      final rec = Directory('${root.path}/rec-open-publish')..createSync();
+      final nb = make(store: store, recovery: rec);
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      final read = savedRevision(a);
+      // The file is replaced after the request's own check of the file, at the
+      // save: the save is the first thing to look at it again.
+      store.beforeWrite = () => syncWrites(a, 'old plus sync');
+
+      final r = await write(nb, code, 'replace', 'lost update', expect: read);
+      await nb.flush();
+
+      expectStale(r);
+      expect(savedText(a), isNot('lost update'), reason: 'the replacement was never published');
+      expect(dataOf(nb, 'ba')['text'], isNot('lost update'));
+      expect(rec.listSync(), isEmpty, reason: 'nothing kept for recovery');
+    });
+
     test('open page: an append ignores expect_revision, even a stale one', () async {
       final t = await withBox();
       final r = await write(t.nb, t.code, 'append', ' tail', expect: '0000000000000000');
