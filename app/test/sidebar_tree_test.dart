@@ -496,6 +496,32 @@ void main() {
       await finish(t);
     });
 
+    testWidgets("an estimate stuck past the row steps up to it through the \"Can't open\" list", (t) async {
+      await start(t, size: const Size(1200, 400), junk: 200);
+      late String lastId;
+      await t.runAsync(() async {
+        for (var i = 0; i < 150; i++) {
+          lastId = await nb.createPage(binderPath: binder.path);
+          await nb.rename(lastId, 'Row ${i.toString().padLeft(3, '0')}');
+        }
+        await nb.open(beta);
+      });
+      await settle(t);
+      // The fixed point: the estimate always lies at the very end of the lists.
+      t.state<PageTreeViewState>(find.byType(PageTreeView)).revealEstimate = (total, at, count) => total * 2;
+      await t.tap(row(alpha), kind: PointerDeviceKind.mouse);
+      await settle(t);
+      expect(row(lastId), findsNothing);
+      await key(t, LogicalKeyboardKey.end);
+      await t.pumpAndSettle();
+      expect(focused(t), 'Row 149');
+      expect(row(lastId), findsOneWidget);
+      final view = t.getRect(find.byType(PageTreeView));
+      expect(t.getRect(row(lastId)).top, greaterThanOrEqualTo(view.top));
+      expect(t.getRect(row(lastId)).bottom, lessThanOrEqualTo(view.bottom));
+      await finish(t);
+    });
+
     testWidgets('Left from the last of many children reaches the far-off parent', (t) async {
       await start(t, size: const Size(1200, 400));
       late String parent;
