@@ -15,6 +15,9 @@ const String aiActivityFileName = 'ai-activity.json';
 /// The most entries the log keeps, over all codes. The oldest go first.
 const int aiActivityMaxEntries = 1000;
 
+/// The most undismissed `approval_missed` entries kept outside that cap.
+const int aiActivityMaxMissed = 100;
+
 /// The operations an entry names (`op`). The set is open: a newer app may
 /// log others.
 abstract final class AiActivityOp {
@@ -24,6 +27,11 @@ abstract final class AiActivityOp {
   static const String search = 'search';
   static const String writeBox = 'write_box';
   static const String describeCode = 'describe_code';
+
+  /// A question about a code that nobody answered in time while it was on
+  /// screen. Its [AiActivityEntry.extra] holds `id` (16 hex characters),
+  /// `asked` (one line, no content) and, when set, `count` and `dismissed`.
+  static const String approvalMissed = 'approval_missed';
 }
 
 /// One thing an AI did with a code (or tried to).
@@ -156,13 +164,61 @@ final class AiActivityLog {
       return withFileLock(file, () {
         final json = _read();
         if (json == null) return false;
-        final list = [...json['entries']! as List, entry.toJson()];
-        json['entries'] = list.length > maxEntries ? list.sublist(list.length - maxEntries) : list;
+        json['entries'] = _capped([...json['entries']! as List, entry.toJson()]);
         writeFileAtomically(file, '${jsonEncode(json)}\n');
         return true;
       });
     } on FileLockTimeout {
       return false;
     }
+  }
+
+  /// Rewrites the entry whose `extra.id` is [id] with what [change] returns,
+  /// under the same lock and write path as [append]. False when there is no
+  /// such entry or the file can't be read or written.
+  bool update(String id, AiActivityEntry Function(AiActivityEntry entry) change) {
+    try {
+      return withFileLock(file, () {
+        final json = _read();
+        if (json == null) return false;
+        final list = [...json['entries']! as List];
+        for (var i = 0; i < list.length; i++) {
+          final e = AiActivityEntry.fromJson(list[i]);
+          if (e == null || e.extra['id'] != id) continue;
+          list[i] = change(e).toJson();
+          json['entries'] = _capped(list);
+          writeFileAtomically(file, '${jsonEncode(json)}\n');
+          return true;
+        }
+        return false;
+      });
+    } on FileLockTimeout {
+      return false;
+    }
+  }
+
+  static bool _keptMissed(Object? raw) =>
+      raw is Map && raw['op'] == AiActivityOp.approvalMissed && raw['dismissed'] != true;
+
+  /// Undismissed `approval_missed` entries are kept outside [maxEntries], up to
+  /// [aiActivityMaxMissed] (the oldest go first); the rest is capped as before.
+  List<Object?> _capped(List<Object?> list) {
+    var out = list;
+    final missed = [for (var i = 0; i < out.length; i++) if (_keptMissed(out[i])) i];
+    if (missed.length > aiActivityMaxMissed) {
+      final drop = missed.take(missed.length - aiActivityMaxMissed).toSet();
+      out = [for (var i = 0; i < out.length; i++) if (!drop.contains(i)) out[i]];
+    }
+    var extra = out.where((e) => !_keptMissed(e)).length - maxEntries;
+    if (extra <= 0) return out;
+    final kept = <Object?>[];
+    for (final e in out) {
+      if (extra > 0 && !_keptMissed(e)) {
+        extra--;
+        continue;
+      }
+      kept.add(e);
+    }
+    return kept;
   }
 }
