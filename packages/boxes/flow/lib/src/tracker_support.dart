@@ -131,11 +131,10 @@ FlowData flowViewData(FlowData data, {Set<String>? only, FlowTrackerSort sort = 
 
 /// The reason every control that changes a tracker is off, or null when they
 /// work. A newer tracker shows its structure and nothing changes; [editable]
-/// is false for the read view, [readOnly] is the box's, and [hostReason] is
-/// the host's own (a locked or conflicted box), each with its own words.
-String? flowTrackerOffReason(FlowData data, {required bool editable, bool readOnly = false, String? hostReason}) {
+/// is false for the read view and [readOnly] is the box's, each with its own
+/// words. (A box in conflict only turns Approve off: [FlowProposals.approveBlocked].)
+String? flowTrackerOffReason(FlowData data, {required bool editable, bool readOnly = false}) {
   if (data.isTracker && data.trackerIsNewer) return 'This tracker was made by a newer version of Noted.';
-  if (hostReason != null) return hostReason;
   if (readOnly) return 'This page is read-only.';
   if (!editable) return 'This box is shown read-only.';
   return null;
@@ -219,7 +218,7 @@ List<FlowItem> flowLaterPhases(FlowData d) => [
 /// A brief's decision [decision] (`now`, `later` or `cut`) as ops, one undo
 /// step: `now` moves its ideas into the Active phase and `later` into
 /// [laterPhase] (the only Later phase when none is given), and `cut` sets Cut
-/// on the brief and its ideas. The decision is saved on the brief. Refused
+/// on the brief and its ideas that are still open. The decision is saved on the brief. Refused
 /// with the reason when there is no such phase or status.
 TrackerOpsResult trackerBriefOps(FlowData d, String briefId, String decision, {String? laterPhase}) {
   final brief = d.itemsById[briefId];
@@ -241,7 +240,12 @@ TrackerOpsResult trackerBriefOps(FlowData d, String briefId, String decision, {S
     case 'cut':
       final cut = flowCutStatus(d);
       if (cut == null) return _no('This tracker has no Cut status.');
-      final all = [briefId, ...flowDescendants(d, briefId)];
+      // An idea that is closed already keeps the status it was closed with.
+      final all = [
+        briefId,
+        for (final id in flowDescendants(d, briefId))
+          if (!d.isClosed(d.itemsById[id]!)) id,
+      ];
       return (ops: [FlowWireOp.setStatus(all, cut.id), save], refusal: null);
   }
   return _no('Unknown decision.');

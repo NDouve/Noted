@@ -114,15 +114,12 @@ enum _DragKind { scroll, move, resizeStart, resizeEnd, link }
 /// subtree in another view (memory only, never stored). With
 /// [editable] false (the read view) it takes no input.
 class FlowBoxView extends StatefulWidget {
-  const FlowBoxView({super.key, required this.module, required this.box, required this.editable, this.blockedReason});
+  const FlowBoxView({super.key, required this.module, required this.box, required this.editable});
 
   final FlowModule module;
   final BoxContext<FlowData> box;
   final bool editable;
 
-  /// Why the tracker's controls are off for a reason only the host knows (the
-  /// box is locked or in conflict), or null.
-  final String? blockedReason;
 
   @override
   State<FlowBoxView> createState() => FlowBoxViewState();
@@ -240,7 +237,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
 
   /// Why every control that changes the tracker is off, or null.
   String? get trackerOffReason =>
-      flowTrackerOffReason(_data, editable: widget.editable, readOnly: widget.box.readOnly, hostReason: widget.blockedReason);
+      flowTrackerOffReason(_data, editable: widget.editable, readOnly: widget.box.readOnly);
 
   /// Sets the filter and sort: a view setting, never saved and never an undo
   /// step.

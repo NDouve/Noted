@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
+import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'flow_test_support.dart';
@@ -321,4 +322,109 @@ void main() {
       expect(p.c.page.node(p.boxId), isNotNull);
     });
   });
+  group('smaller findings', () {
+    test('N4: Cut leaves an idea that is closed already alone', () {
+      final d = trackerFlow();
+      final closed = d.withRecords(FlowKind.item, [for (final i in d.items) i.id == 'i1' ? i.withFields({'status': 'done'}) : i]);
+      final r = trackerBriefOps(closed, 'b1', 'cut');
+      final op = r.ops!.first as FlowWireOp;
+      expect(op.op, 'setStatus');
+      expect(op.args['ids'], ['b1', 'i2'], reason: 'i1 is closed: it keeps the status it was closed with');
+    });
+
+    test('N5: a Done phase is folded only where it can be opened', () {
+      final d = trackerFlow(view: 'roadmap');
+      expect(layoutRoadmap(d).byPhase['p3']!.rows, isEmpty);
+      expect(layoutRoadmap(d, foldDone: false).byPhase['p3']!.rows.map((r) => r.item.id), ['w0']);
+    });
+
+    testWidgets('N5: the read view shows a Done phase\'s items', (t) async {
+      t.view.physicalSize = const Size(1400, 900);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final module = FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 13, 12)), weekStart: DateTime.monday);
+      Widget view(bool editable) => MaterialApp(
+        home: Scaffold(body: SizedBox(width: 1300, height: 500, child: FlowBoxView(module: module, box: FakeFlowBox(trackerFlow(view: 'roadmap')), editable: editable))),
+      );
+      await t.pumpWidget(view(false));
+      expect(t.state<RoadmapViewState>(find.byType(RoadmapView)).layout.byPhase['p3']!.rows.map((r) => r.item.id), ['w0']);
+      await t.pumpWidget(view(true));
+      expect(t.state<RoadmapViewState>(find.byType(RoadmapView)).layout.byPhase['p3']!.rows, isEmpty, reason: 'the editor folds it');
+    });
+
+    testWidgets('N6: the panel shows a few lines of a long reason and a one-line label', (t) async {
+      final reason = [for (var k = 0; k < 40; k++) 'line $k of the reason'].join('\n');
+      final record = TrackerProposal.filed(
+        id: 'p00000000000001',
+        page: 'p',
+        box: trackerBoxId,
+        by: TrackerProposalBy(steward: 's', code: 'c', label: 'Steward\nwith ${'a long label ' * 20}'),
+        at: 1,
+        reason: reason,
+        ops: [
+          {'op': 'addItem', 'id': 'n1', 'title': 'New', 'parent': 'inbox', 'type': 'bug', 'priority': 'p1'},
+        ],
+      );
+      final src = FlowProposals(recordsFor: (_) => ValueNotifier([record]), reject: (box, p) async => null);
+      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 13, 12)), proposals: src));
+      await t.tap(key('flow-review'));
+      await t.pumpAndSettle();
+      final text = t.widget<Text>(key('flow-proposal-reason-p00000000000001'));
+      expect(text.maxLines, flowProposalReasonLines);
+      expect(t.getSize(key('flow-proposal-reason-p00000000000001')).height, lessThan(80), reason: '40 lines are cut to a few');
+      final label = t.widget<Text>(find.textContaining('· 1 change'));
+      expect(label.maxLines, 1);
+      expect(label.data, startsWith('Steward⏎with '), reason: 'a line break in the label is shown as a mark, on one line');
+    });
+
+    group('N8: Make tracker through the module\'s command list', () {
+      Command makeTracker(FlowModule module, CanvasController c) =>
+          module.commands(_Host(c)).singleWhere((x) => x.id == FlowCommands.makeTracker);
+
+      testWidgets('enabled for a focused box that is no tracker; invoking makes it one, in one undo step', (t) async {
+        final p = await pumpTracker(t, sampleFlow());
+        final cmd = makeTracker(p.module, p.c);
+        expect(cmd.enabled, isFalse, reason: 'no flow box has focus yet');
+        await t.tap(key('flow-cell-a-title'));
+        await t.pump(const Duration(milliseconds: 400));
+        expect(p.module.focused.value, same(p.s));
+        expect(cmd.enabled, isTrue);
+        expect(await cmd.run(), isTrue);
+        await t.pump();
+        expect(p.saved.isTracker, isTrue);
+        expect(cmd.enabled, isFalse, reason: 'a tracker already');
+        await expectUndoRedo(t, p, before: (d) => expect(d.isTracker, isFalse), after: (d) => expect(d.isTracker, isTrue));
+      });
+
+      testWidgets('disabled on a tracker, on a read-only page, and with no focused box', (t) async {
+        final p = await pumpTracker(t, trackerFlow());
+        final cmd = makeTracker(p.module, p.c);
+        await t.tap(key('flow-cell-w1-title'));
+        await t.pump(const Duration(milliseconds: 400));
+        expect(p.module.focused.value, same(p.s));
+        expect(cmd.enabled, isFalse, reason: 'a tracker already');
+        final q = await pumpTracker(t, sampleFlow());
+        final cmd2 = makeTracker(q.module, q.c);
+        await t.tap(key('flow-cell-a-title'));
+        await t.pump(const Duration(milliseconds: 400));
+        expect(cmd2.enabled, isTrue);
+        q.c.readOnly = true;
+        expect(cmd2.enabled, isFalse, reason: 'a read-only page');
+        expect(await cmd2.run(), isFalse, reason: 'a disabled command does not run');
+        await t.pump();
+        expect(q.saved.isTracker, isFalse);
+      });
+    });
+  });
+}
+
+/// A command host with only what the flow commands read.
+final class _Host implements CommandHost {
+  _Host(this.controller);
+
+  @override
+  final CanvasController controller;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

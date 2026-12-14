@@ -449,28 +449,22 @@ void main() {
       expect(flowTrackerOffReason(d, editable: true), isNull);
       expect(flowTrackerOffReason(newer, editable: true), contains('newer version of Noted'));
       expect(flowTrackerOffReason(d, editable: true, readOnly: true), 'This page is read-only.');
-      expect(flowTrackerOffReason(d, editable: true, hostReason: 'This box is locked.'), 'This box is locked.');
-      expect(flowTrackerOffReason(d, editable: true, hostReason: 'This box is in conflict.'), 'This box is in conflict.');
       expect(flowTrackerOffReason(d, editable: false), 'This box is shown read-only.');
     });
 
-    testWidgets('a read-only box and a host-blocked box turn them off with their reasons', (t) async {
+    testWidgets('a read-only box turns them off with its reason', (t) async {
       t.view.physicalSize = const Size(1000, 600);
       t.view.devicePixelRatio = 1;
       addTearDown(t.view.reset);
-      Future<void> pumpBox(FakeFlowBox box, {String? blocked}) => t.pumpWidget(
+      Future<void> pumpBox(FakeFlowBox box) => t.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: SizedBox(width: 900, height: 400, child: FlowBoxView(module: FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 13, 12))), box: box, editable: true, blockedReason: blocked)),
+            body: SizedBox(width: 900, height: 400, child: FlowBoxView(module: FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 13, 12))), box: box, editable: true)),
           ),
         ),
       );
       await pumpBox(FakeFlowBox(trackerFlow(), readOnly: true));
       expect(find.text('This page is read-only.'), findsOneWidget);
-      await pumpBox(FakeFlowBox(trackerFlow()), blocked: 'This box is locked.');
-      expect(find.text('This box is locked.'), findsOneWidget);
-      await pumpBox(FakeFlowBox(trackerFlow()), blocked: 'This box is in conflict.');
-      expect(find.text('This box is in conflict.'), findsOneWidget);
       expect(t.widget<InkWell>(find.descendant(of: key('flow-edit-item'), matching: find.byType(InkWell))).onTap, isNull);
     });
   });
@@ -653,8 +647,9 @@ void main() {
 
     for (final h in [900.0, 700.0]) {
       testWidgets('a long reason and a long exit line leave the list of changes its room, in a ${h.round()} px window', (t) async {
-        // A reason whose lines look like a list of changes, and an exit line of 2,000 characters.
-        final reason = [for (var k = 1; k <= 30; k++) '$k. addItem: title = "Fake change $k"'].join('\n') + '\n${'x' * 800}';
+        // A 2,000-character reason whose lines look like a list of changes, and an exit line of 2,000 characters.
+        final fake = [for (var k = 1; k <= 30; k++) '$k. addItem: title = "Fake change $k"'].join('\n');
+        final reason = '$fake\n${'x' * (2000 - fake.length - 1)}';
         final data = trackerFlow(p1Closed: true, p1Confirmed: true);
         final long = data.withRecords(FlowKind.item, [for (final i in data.items) i.id == 'p1' ? i.withFields({'exit': 'Exit ${'y' * 2000}', 'exitConfirmed': null}) : i]);
         final ops = [

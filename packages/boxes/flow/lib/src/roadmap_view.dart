@@ -143,7 +143,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
     _layoutCollapseVersion = _collapseVersion;
     _layoutOnly = widget.only;
     _layoutSort = widget.sort;
-    return _layout = layoutRoadmap(_data, collapsed: _collapsed, only: widget.only, sort: widget.sort, expandedDone: _expandedDone);
+    return _layout = layoutRoadmap(_data, collapsed: _collapsed, only: widget.only, sort: widget.sort, expandedDone: _expandedDone, foldDone: widget.editable);
   }
 
   Set<String>? _layoutOnly;

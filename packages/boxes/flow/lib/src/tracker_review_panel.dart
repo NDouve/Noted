@@ -11,6 +11,10 @@ import 'tracker_support.dart';
 /// How many lines a Review list shows before it says "and N more".
 const int flowReviewListLimit = 20;
 
+/// How many lines of a proposal's reason the panel shows (the whole reason is
+/// in the approval question).
+const int flowProposalReasonLines = 4;
+
 /// The least height the approval's list of changes keeps, whatever the reason
 /// and the exit lines above and below it hold.
 const double flowApprovalListMinHeight = 96;
@@ -225,7 +229,7 @@ class TrackerReviewPanel extends StatelessWidget {
   Widget _proposal(BuildContext context, TrackerProposalView v, TextStyle text, TextStyle muted, bool on) {
     final p = v.proposal;
     final s = v.state;
-    final changes = describeTrackerOps(p.ops ?? const [], box: data).length;
+    final changes = (p.ops ?? const []).length;
     final String status = switch (s.status) {
       TrackerProposalStatus.pending => 'Waiting for your decision',
       TrackerProposalStatus.outOfDate => 'Out of date: ${s.why ?? 'the box has changed'}',
@@ -240,8 +244,8 @@ class TrackerReviewPanel extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(p.reason ?? '', key: ValueKey('flow-proposal-reason-${p.id}'), style: text),
-          Text('${p.by?.label ?? ''} · $changes ${changes == 1 ? 'change' : 'changes'}', style: muted),
+          Text(p.reason ?? '', key: ValueKey('flow-proposal-reason-${p.id}'), style: text, maxLines: flowProposalReasonLines, overflow: TextOverflow.ellipsis),
+          Text('${flowOneLine(p.by?.label ?? '')} · $changes ${changes == 1 ? 'change' : 'changes'}', style: muted, maxLines: 1, overflow: TextOverflow.ellipsis),
           Text(status, key: ValueKey('flow-proposal-status-${p.id}'), style: muted.copyWith(color: s.status == TrackerProposalStatus.pending ? palette.accent : palette.warning)),
           Wrap(
             spacing: 4,

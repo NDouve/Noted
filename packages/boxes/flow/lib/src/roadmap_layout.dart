@@ -237,13 +237,15 @@ final class RoadmapLayout {
 /// Lays out [data]'s Roadmap: one column per phase of [flowRollup], 240 px
 /// wide, left to right; each column's descendants as rows indented by depth
 /// (up to [roadmapMaxIndentLevels]); the children of an item in [collapsed]
-/// are not shown.
+/// are not shown. A tracker's Done phase is folded to its header unless it is in
+/// [expandedDone] or [foldDone] is false (a view with no way to open it).
 RoadmapLayout layoutRoadmap(
   FlowData data, {
   Set<String> collapsed = const {},
   Set<String>? only,
   FlowTrackerSort sort = FlowTrackerSort.stored,
   Set<String> expandedDone = const {},
+  bool foldDone = true,
 }) {
   data = flowViewData(data, only: only, sort: sort);
   var phases = flowRollup(data);
@@ -256,7 +258,7 @@ RoadmapLayout layoutRoadmap(
     var y = roadmapGap + roadmapHeaderHeight;
     int? hideBelow;
     // A tracker's Done phase is collapsed to its header unless expanded.
-    final folded = data.isTracker && flowIsDonePhase(p.item) && !expandedDone.contains(p.item.id);
+    final folded = foldDone && data.isTracker && flowIsDonePhase(p.item) && !expandedDone.contains(p.item.id);
     for (var k = 0; k < p.rows.length && !folded; k++) {
       final r = p.rows[k];
       if (hideBelow != null) {
