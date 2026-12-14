@@ -40,6 +40,9 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
   TextInputConnection? _textInputConnection;
 
+  // Noted patch: what the connection is given in place of this service.
+  _ReleasableTextInputClient? _connectionClient;
+
   final String debounceKey = 'updateEditingValue';
 
   // when using gesture to move cursor on mobile, the floating cursor will be visible
@@ -93,8 +96,13 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
     if (_textInputConnection == null ||
         _textInputConnection!.attached == false) {
+      // Noted patch: Flutter keeps the last connection, and so its client,
+      // after it closes. The client it gets is a forwarder that [close]
+      // empties, so the closed service (its editor state, text and undo
+      // history) is not kept.
+      _connectionClient = _ReleasableTextInputClient(this);
       _textInputConnection = TextInput.attach(
-        this,
+        _connectionClient!,
         configuration,
       );
     }
@@ -165,6 +173,8 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
     composingTextRange = null;
     _textInputConnection?.close();
     _textInputConnection = null;
+    _connectionClient?.release();
+    _connectionClient = null;
   }
 
   @override
@@ -322,6 +332,73 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
       composingTextRange = TextRange.empty;
     }
   }
+}
+
+/// Noted patch: passes everything on to its target until [release]; after
+/// that it answers as a client with nothing in it.
+class _ReleasableTextInputClient with TextInputClient {
+  _ReleasableTextInputClient(this._target);
+
+  TextInputClient? _target;
+
+  void release() => _target = null;
+
+  @override
+  TextEditingValue? get currentTextEditingValue =>
+      _target?.currentTextEditingValue;
+
+  @override
+  AutofillScope? get currentAutofillScope => _target?.currentAutofillScope;
+
+  @override
+  void updateEditingValue(TextEditingValue value) =>
+      _target?.updateEditingValue(value);
+
+  @override
+  void performAction(TextInputAction action) =>
+      _target?.performAction(action);
+
+  @override
+  void insertContent(KeyboardInsertedContent content) =>
+      _target?.insertContent(content);
+
+  @override
+  void performPrivateCommand(String action, Map<String, dynamic> data) =>
+      _target?.performPrivateCommand(action, data);
+
+  @override
+  void updateFloatingCursor(RawFloatingCursorPoint point) =>
+      _target?.updateFloatingCursor(point);
+
+  @override
+  void showAutocorrectionPromptRect(int start, int end) =>
+      _target?.showAutocorrectionPromptRect(start, end);
+
+  @override
+  bool onFocusReceived() => _target?.onFocusReceived() ?? false;
+
+  @override
+  void connectionClosed() => _target?.connectionClosed();
+
+  @override
+  void didChangeInputControl(
+    TextInputControl? oldControl,
+    TextInputControl? newControl,
+  ) =>
+      _target?.didChangeInputControl(oldControl, newControl);
+
+  @override
+  void showToolbar() => _target?.showToolbar();
+
+  @override
+  void insertTextPlaceholder(Size size) => _target?.insertTextPlaceholder(size);
+
+  @override
+  void removeTextPlaceholder() => _target?.removeTextPlaceholder();
+
+  @override
+  void performSelector(String selectorName) =>
+      _target?.performSelector(selectorName);
 }
 
 const String _whitespace = ' ';

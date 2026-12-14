@@ -61,3 +61,15 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - What: `setData` no longer stores the text in the static `lastText` (a test
   hook; nothing in the package reads it).
 - Why: the static kept the last text copied, for the app's life (invariant 3).
+
+## 5. The text input service doesn't outlive its connection
+
+- File: `lib/src/editor/editor_component/service/ime/non_delta_input_service.dart`.
+- What: the service passes `TextInput.attach` a small forwarding client
+  (`_ReleasableTextInputClient`) instead of itself, and `close()` empties it, so
+  its target is null. Everything the service gets while attached is forwarded
+  as before (editing values, actions, floating cursor, selectors, content).
+  A reattach makes a new forwarder.
+- Why: Flutter's `TextInput` keeps its last connection, and with it the
+  connection's client, after it closes. That client was the service, which holds
+  the editor state: its document and undo history (invariant 3).
