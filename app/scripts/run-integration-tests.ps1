@@ -19,8 +19,10 @@
   run and removes it afterwards. The tests keep all their data in their own
   temp folders either way (Env.assertIsolated), so nothing real is touched.
 
-  Run it from app/. Test files and `--long` options go to
-  `flutter test integration_test -d windows`. Any other argument that starts
+  Run it from app/. Without arguments it runs the whole suite. Test files and
+  `--long` options replace `integration_test` in
+  `flutter test integration_test -d windows`, so give a test file or folder with
+  an option (without one, flutter runs app/test). Any other argument that starts
   with a single dash is refused (exit 2): PowerShell would take `-d` for an
   abbreviation of -DryRun and the run would do nothing, so the script reads
   its arguments itself and knows only -DryRun. The device is always windows.
@@ -94,15 +96,15 @@ function Remove-StaleCmakeCache([string]$AppDir) {
   $cache = Join-Path $dir 'CMakeCache.txt'
   if (-not (Test-Path -LiteralPath $cache -PathType Leaf)) { return $false }
   $stale = $null
-  foreach ($line in @(Get-Content -LiteralPath $cache)) {
+  foreach ($line in @(Get-Content -LiteralPath $cache -Encoding UTF8)) {
     if ($line -match '^(CMAKE_C_COMPILER|CMAKE_CXX_COMPILER|CMAKE_LINKER):[A-Z]+=(.+)$') {
-      $path = $Matches[2].Trim()
+      $path = $Matches[2].Trim().Trim('"')
       # Only a full path can be checked (not NOTFOUND or a bare name).
       if ([IO.Path]::IsPathRooted($path) -and -not (Test-Path -LiteralPath $path)) { $stale = "$($Matches[1]) $path"; break }
     }
   }
   if (-not $stale) { return $false }
-  Remove-Item -LiteralPath $cache -Force
+  Remove-Item -LiteralPath $cache -Force -ErrorAction Stop
   $files = Join-Path $dir 'CMakeFiles'
   if (Test-Path -LiteralPath $files -PathType Container) { Remove-Item -LiteralPath $files -Recurse -Force }
   Write-Host "Deleted the stale $cache (and CMakeFiles): $stale no longer exists."
@@ -130,7 +132,9 @@ try {
     New-Item -ItemType Directory -Force $scratch | Out-Null
     $env:APPDATA = $scratch
   }
-  $targets = if ($TestArgs) { $TestArgs } else { @('integration_test') }
+  # @(...) outside: an `if` gives a one-element array back as a string, which
+  # splats one character per argument.
+  $targets = @(if ($TestArgs) { $TestArgs } else { 'integration_test' })
   & flutter test @targets -d windows
   exit $LASTEXITCODE
 } finally {

@@ -79,6 +79,38 @@ Describe 'run-integration-tests' {
     $r.Out | Should Match '(?m)^real\s*$'
   }
 
+
+  # A copy of the script in an empty app folder, with a flutter that only
+  # prints its arguments, one per line in brackets.
+  function Invoke-WithFakeFlutter([string[]]$ScriptArgs) {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ('noted-it-args-' + [guid]::NewGuid().ToString('N'))
+    $oldPath = $env:PATH; $oldAppData = $env:APPDATA
+    try {
+      New-Item -ItemType Directory -Force (Join-Path $dir 'app\scripts'), (Join-Path $dir 'bin') | Out-Null
+      Copy-Item $script (Join-Path $dir 'app\scripts\run.ps1')
+      Set-Content (Join-Path $dir 'bin\flutter.cmd') @('@echo off', ':next', 'if "%~1"=="" exit /b 0', 'echo [%~1]', 'shift', 'goto next')
+      $env:PATH = (Join-Path $dir 'bin') + ';' + $env:PATH
+      $env:APPDATA = 'C:\Noted-Test-Free'
+      $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'app\scripts\run.ps1') @ScriptArgs 2>&1
+      (@($out | ForEach-Object { "$_" }) -join '')
+    } finally {
+      $env:PATH = $oldPath; $env:APPDATA = $oldAppData
+      Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+    }
+  }
+
+  It 'runs the whole suite without arguments' {
+    Invoke-WithFakeFlutter @() | Should Be '[test][integration_test][-d][windows]'
+  }
+
+  It 'passes one test file whole' {
+    Invoke-WithFakeFlutter @('integration_test\checklist_test.dart') | Should Be '[test][integration_test\checklist_test.dart][-d][windows]'
+  }
+
+  It 'passes a test file and an option whose value has a space' {
+    Invoke-WithFakeFlutter @('integration_test\a_test.dart', '--name', 'foo bar') | Should Be '[test][integration_test\a_test.dart][--name][foo bar][-d][windows]'
+  }
+
   Context 'Remove-StaleCmakeCache' {
     . Get-Fn 'Remove-StaleCmakeCache'
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('noted-it-test-' + [guid]::NewGuid().ToString('N'))
@@ -119,6 +151,25 @@ Describe 'run-integration-tests' {
       $b = Join-Path $app 'build\windows\x64'
       (Remove-StaleCmakeCache $app) | Should Be $false
       Test-Path (Join-Path $b 'CMakeCache.txt') | Should Be $true
+      Test-Path (Join-Path $b 'CMakeFiles\x.txt') | Should Be $true
+    }
+
+    It 'keeps the cache when its compiler is in a folder with a non-ASCII name, or is quoted' {
+      $odd = Join-Path $tmp ('V' + [char]0xE9)
+      New-Item -ItemType Directory -Force $odd | Out-Null
+      Set-Content (Join-Path $odd 'cl.exe') 'x'
+      $app = New-App @('x')
+      $cache = Join-Path $app 'build\windows\x64\CMakeCache.txt'
+      [IO.File]::WriteAllText($cache, "CMAKE_C_COMPILER:STRING=`"$exe`"`nCMAKE_LINKER:FILEPATH=$odd\cl.exe`n", (New-Object Text.UTF8Encoding($false)))
+      (Remove-StaleCmakeCache $app) | Should Be $false
+      Test-Path $cache | Should Be $true
+    }
+
+    It 'leaves CMakeFiles and fails when the cache cannot be deleted' {
+      $app = New-App @("CMAKE_LINKER:FILEPATH=$tmp\gone\link.exe")
+      $b = Join-Path $app 'build\windows\x64'
+      $held = [IO.File]::Open((Join-Path $b 'CMakeCache.txt'), 'Open', 'Read', 'Read')
+      try { { Remove-StaleCmakeCache $app } | Should Throw } finally { $held.Dispose() }
       Test-Path (Join-Path $b 'CMakeFiles\x.txt') | Should Be $true
     }
 
