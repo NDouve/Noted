@@ -179,8 +179,11 @@ class NonDeltaTextInputService extends TextInputService with TextInputClient {
 
   @override
   void updateCaretPosition(Size size, Matrix4 transform, Rect rect) {
+    // Noted patch: a plain Size. In a debug build the editor's own size is a
+    // `_DebugSize`, which points to its render box, and the connection (kept
+    // by Flutter after it closes) keeps the size.
     _textInputConnection
-      ?..setEditableSizeAndTransform(size, transform)
+      ?..setEditableSizeAndTransform(Size(size.width, size.height), transform)
       ..setCaretRect(rect)
       ..setComposingRect(rect.translate(0, rect.height));
   }
