@@ -471,9 +471,15 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     }
   }
 
+  String? get _approveBlocked => widget.module.proposals?.approveBlocked?.call(widget.box.boxId);
+
   Future<void> _approve(TrackerProposalView v) async {
     final confirmed = await showTrackerApprovalDialog(context, view: v, data: _data);
     if (confirmed == null || !mounted) return;
+    if (_approveBlocked case final why?) {
+      _notice(why);
+      return;
+    }
     final r = approveTrackerProposal(_data, v.proposal, at: widget.module.clock.now().millisecondsSinceEpoch, confirmedExits: confirmed);
     if (r is! FlowOpsApplied) {
       _notice((r as FlowOpError).message);
@@ -1668,6 +1674,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                             palette: palette,
                             offReason: off,
                             proposals: views,
+                            approveBlocked: _approveBlocked,
                             actions: TrackerReviewActions(
                               onClose: () => setReview(false),
                               onMove: (id, phase) => _applyBuilt(trackerPromoteOps(_data, id, phase)),

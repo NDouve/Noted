@@ -47,6 +47,7 @@ class TrackerReviewPanel extends StatelessWidget {
     required this.actions,
     required this.offReason,
     this.proposals,
+    this.approveBlocked,
   });
 
   final FlowData data;
@@ -56,6 +57,9 @@ class TrackerReviewPanel extends StatelessWidget {
 
   /// Why the buttons that change the box are off, or null.
   final String? offReason;
+
+  /// Why no proposal can be approved now ([FlowProposals.approveBlocked]), or null.
+  final String? approveBlocked;
 
   /// The proposals with their states, or null when the app supplies none (the
   /// section is then left out).
@@ -159,6 +163,7 @@ class TrackerReviewPanel extends StatelessWidget {
           if (v.state.status != TrackerProposalStatus.applied && v.state.status != TrackerProposalStatus.rejected) v,
       ];
       if (shown.isEmpty) line('None waiting.');
+      if (shown.isNotEmpty && approveBlocked != null) line(approveBlocked!);
       for (final v in shown) {
         children.add(_proposal(context, v, text, muted, on));
       }
@@ -238,7 +243,7 @@ class TrackerReviewPanel extends StatelessWidget {
             spacing: 4,
             children: [
               if (s.status == TrackerProposalStatus.open)
-                FilledButton(key: ValueKey('flow-proposal-approve-${p.id}'), onPressed: on ? () => actions.onApprove(v) : null, child: const Text('Approve…')),
+                FilledButton(key: ValueKey('flow-proposal-approve-${p.id}'), onPressed: on && approveBlocked == null ? () => actions.onApprove(v) : null, child: const Text('Approve…')),
               OutlinedButton(key: ValueKey('flow-proposal-reject-${p.id}'), onPressed: () => actions.onReject(v), child: const Text('Reject')),
               if (actions.onOpen != null) TextButton(key: ValueKey('flow-proposal-open-${p.id}'), onPressed: () => actions.onOpen!(v), child: const Text('Open')),
             ],

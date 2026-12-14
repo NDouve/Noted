@@ -495,7 +495,8 @@ void main() {
     );
     Map<String, Object?> add(String id, String title) => {'op': 'addItem', 'id': id, 'title': title, 'parent': 'inbox', 'type': 'bug', 'priority': 'p1'};
 
-    FlowProposals source(ValueNotifier<List<TrackerProposal>> n, List<String> rejected, {bool open = false}) => FlowProposals(
+    FlowProposals source(ValueNotifier<List<TrackerProposal>> n, List<String> rejected, {bool open = false, String? Function(String)? approveBlocked}) => FlowProposals(
+      approveBlocked: approveBlocked,
       recordsFor: (_) => n,
       reject: (box, p) async {
         rejected.add(p.id);
@@ -503,6 +504,34 @@ void main() {
       },
       open: open ? (box, p) => rejected.add('open ${p.id}') : null,
     );
+
+    testWidgets('a box in conflict: Approve is off with the reason, Reject is on', (t) async {
+      const why = 'This box is in conflict. Resolve it first.';
+      final n = ValueNotifier([proposal('pr1', [add('n1', 'New one')])]);
+      final rejected = <String>[];
+      await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, rejected, approveBlocked: (_) => why)));
+      await openReview(t);
+      await t.ensureVisible(key('flow-proposal-approve-pr1'));
+      expect(t.widget<FilledButton>(key('flow-proposal-approve-pr1')).onPressed, isNull);
+      expect(find.text(why), findsOneWidget);
+      await t.tap(key('flow-proposal-reject-pr1'));
+      await t.pump();
+      expect(rejected, ['pr1']);
+    });
+
+    testWidgets('a conflict that arrives while the question is open: nothing is approved', (t) async {
+      String? why;
+      final n = ValueNotifier([proposal('pr1', [add('n1', 'New one')])]);
+      final p = await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, [], approveBlocked: (_) => why)));
+      await openReview(t);
+      await t.ensureVisible(key('flow-proposal-approve-pr1'));
+      await t.tap(key('flow-proposal-approve-pr1'));
+      await t.pumpAndSettle();
+      why = 'This box is in conflict. Resolve it first.';
+      await t.tap(key('flow-approval-approve'));
+      await t.pumpAndSettle();
+      expect(p.saved.itemsById.containsKey('n1'), isFalse);
+    });
 
     testWidgets('without a source there is no count and no proposals section', (t) async {
       await pumpTracker(t, trackerFlow());
