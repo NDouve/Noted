@@ -12,7 +12,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
-TrackerProposal record(String id) => TrackerProposal.open(
+TrackerProposal record(String id) => TrackerProposal.filed(
   id: id,
   page: 'pg',
   box: 'bx',
