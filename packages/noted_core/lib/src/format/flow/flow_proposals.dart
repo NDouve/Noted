@@ -481,6 +481,14 @@ FlowOpsResult approveTrackerProposal(
   required int at,
   Map<String, String> confirmedExits = const {},
 }) {
+  final r = _applyApproval(data, p, at);
+  if (r is! FlowOpsApplied) return r;
+  return _finishApproval(data, p, r, at, confirmedExits, dry: false);
+}
+
+// The checks of an approval and its ops applied to [data]: the result, or the
+// refusal.
+FlowOpsResult _applyApproval(FlowData data, TrackerProposal p, int at) {
   final ops = p.ops;
   if (ops == null) return const FlowOpError('The proposal is no longer kept');
   if (data.trackerAppliedIds.contains(p.id)) return const FlowOpError('The proposal is applied already');
@@ -498,8 +506,13 @@ FlowOpsResult approveTrackerProposal(
   } on FlowOpError catch (e) {
     return e;
   }
-  final r = applyFlowOps(data, stamped);
-  if (r is! FlowOpsApplied) return r;
+  return applyFlowOps(data, stamped);
+}
+
+// The rest of an approval, on the ops applied ([r]): the exit lines, the id in
+// `applied`, the user's rules and the limit. With [dry] only the verdict
+// matters (the derived state): the result carries no inverse.
+FlowOpsResult _finishApproval(FlowData data, TrackerProposal p, FlowOpsApplied r, int at, Map<String, String> confirmedExits, {required bool dry}) {
   var next = r.data;
   for (final e in confirmedExits.entries) {
     final i = next.itemsById[e.key];
@@ -518,12 +531,18 @@ FlowOpsResult approveTrackerProposal(
   next = next.withTop({flowTrackerKey: {...mark, 'applied': applied}});
   final why = flowTrackerUserRefusal(data, next);
   if (why != null) return FlowOpError(why);
-  // The limit on the final data, with the id in `applied`.
-  final bytes = next.encodedBytes;
-  if (bytes > FlowLimits.bytes && bytes > data.encodedBytes) {
-    return const FlowOpError('a flow holds at most 1 MiB of data');
+  // The limit on the final data, with the id in `applied`. The size of the
+  // applied ops is known already; what is added since (the id and each
+  // confirmed exit line) is a few hundred bytes, so a size well under the limit
+  // needs no second measure of the whole box.
+  final room = 512 + 2 * p.id.length + 160 * confirmedExits.length;
+  if (r.data.encodedBytes + room > FlowLimits.bytes) {
+    final bytes = next.encodedBytes;
+    if (bytes > FlowLimits.bytes && bytes > data.encodedBytes) {
+      return const FlowOpError('a flow holds at most 1 MiB of data');
+    }
   }
-  return FlowOpsApplied(next, flowInverse(data, next));
+  return FlowOpsApplied(next, dry ? const [] : flowInverse(data, next));
 }
 
 // The ops of [p] as approval runs them: a `writeReview` is stamped with [at]
@@ -535,11 +554,20 @@ List<FlowWireOp> _stamped(TrackerProposal p, int at) => [
 
 // The approval as a dry run: a phase the ops mark Done counts as ticked
 // ("Exit line met"), since the tick is the user's, asked at approval.
-FlowOpsResult _tryApproval(FlowData box, TrackerProposal p, {required int at}) =>
-    approveTrackerProposal(box, p, at: at, confirmedExits: {for (final i in trackerPhasesBecomingDone(box, p)) i.id: flowExitHash(i.exit)});
+FlowOpsResult _tryApproval(FlowData box, TrackerProposal p, {required int at}) {
+  final r = _applyApproval(box, p, at);
+  if (r is! FlowOpsApplied) return r;
+  return _finishApproval(box, p, r, at, {for (final i in _phasesBecomingDone(box, r.data)) i.id: flowExitHash(i.exit)}, dry: true);
+}
 
 // The rule of [flowTrackerUserRefusal]: only a phase that was Done already.
 bool _wasDonePhase(FlowItem? i) => i != null && i.trackerKind == FlowItemKind.phase && i.trackerState == FlowPhaseStateValue.done;
+
+// The phases that are Done in [after] and were not in [before].
+List<FlowItem> _phasesBecomingDone(FlowData before, FlowData after) => [
+  for (final ph in after.phases)
+    if (ph.trackerState == FlowPhaseStateValue.done && !_wasDonePhase(before.itemsById[ph.id])) ph,
+];
 
 /// The phases the ops of [p] would mark Done on [data]: the approval's
 /// question shows each one's exit line with the unticked "Exit line met".
@@ -550,10 +578,7 @@ List<FlowItem> trackerPhasesBecomingDone(FlowData data, TrackerProposal p) {
   try {
     final r = applyFlowOps(data, _stamped(p, 0));
     if (r is! FlowOpsApplied) return const [];
-    return [
-      for (final ph in r.data.phases)
-        if (ph.trackerState == FlowPhaseStateValue.done && !_wasDonePhase(data.itemsById[ph.id])) ph,
-    ];
+    return _phasesBecomingDone(data, r.data);
   } on FlowOpError {
     return const [];
   }

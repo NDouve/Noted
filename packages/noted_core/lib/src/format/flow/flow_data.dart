@@ -557,7 +557,9 @@ final class FlowData {
   };
 
   /// The size of the encoded data in UTF-8 bytes.
-  int get encodedBytes => utf8.encode(jsonEncode(toJson())).length;
+  int get encodedBytes => _encodedBytes ??= utf8.encode(jsonEncode(toJson())).length;
+
+  int? _encodedBytes;
 
   @override
   bool operator ==(Object other) =>
