@@ -118,7 +118,7 @@ void main() {
     final tools = NotedTools(await NotedLibrary.load(root));
     final read = tools.readBox(box.id, pageId: pageId);
     expect(read.isError, isFalse, reason: read.text);
-    expect(read.text, '**flow** · box `${box.id}`\n\n$appText');
+    expect(read.text, '**flow** · box `${box.id}` · revision: ${boxContentRevision(loadedRecord.data!.decode())}\n\n$appText');
 
     await second.flush();
     second.dispose();
