@@ -131,7 +131,7 @@ void main() {
     expect(phases, contains('reading'));
   });
 
-  test('a reading that comes while others wait for the save shares their 10 s budget instead of restarting it', () async {
+  for (final early in [false, true]) test('a reading that comes while others wait for the save shares their 10 s budget instead of restarting it${early ? ' (one was waiting before)' : ''}', () async {
     final other = await nb.createPage(binderPath: binderPath);
     await nb.open(page);
     await settleNotebooks(notebooks: [nb]);
@@ -145,8 +145,13 @@ void main() {
     final reads = <Future<String?>>[];
     for (final g in gates) {
       g.beforeReplaceOnce = () async {
-        // Readings of the setup are not this walk: its budget starts with the first read.
-        nb.ageReadBudgetForTest(const Duration(seconds: 20));
+        if (early) {
+          reads.add(Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other)));
+          await until(() => waiting.isNotEmpty, what: 'the early read to wait');
+        }
+        // Finished readings of the setup are not this walk: its budget starts
+        // with the first read. One that is waiting already shares its budget.
+        if (nb.readsWaitingForTest == 0) nb.ageReadBudgetForTest(const Duration(seconds: 20));
         final w0 = waiting.length;
         reads.add(Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other)));
         await until(() => waiting.length > w0, what: 'the first read to wait');
