@@ -646,7 +646,13 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// the box locked or went away.
   final LockPulse _auxiliaryLock = LockPulse();
 
-  final FocusNode _editorArea = FocusNode(canRequestFocus: false, skipTraversal: true);
+  FocusNode _editorArea = FocusNode(canRequestFocus: false, skipTraversal: true);
+
+  /// Nodes taken out at a lock, until the frame that removes the editor is
+  /// done: a focus node keeps the context of the widget it was attached to, so
+  /// a node that was in the unlocked editor's tree keeps that tree. Each is
+  /// disposed after the frame.
+  final List<FocusNode> _retiredAreas = [];
   bool _refocus = false;
 
   /// The page this box is on, when it is on a canvas.
@@ -680,7 +686,15 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     if (live != null && (live..remove(this)).isEmpty) _live.remove(widget.box.boxId);
     _drop();
     _auxiliaryLock.dispose();
+    for (final node in _retiredAreas) {
+      node.dispose();
+    }
+    _retiredAreas.clear();
+    // A closure still alive (a dialog's copy handler) may keep this state; it
+    // must not keep the node that kept the editor's tree. A disposed node
+    // that was never attached has no context.
     _editorArea.dispose();
+    _editorArea = FocusNode()..dispose();
     super.dispose();
   }
 
@@ -780,6 +794,19 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _drop();
     _error = error;
     _generation++;
+    _retireEditorArea();
+  }
+
+  // The focus node of the editor that is going: a new one takes its place for
+  // the next unlock, and the old one is disposed once the frame that removes
+  // the editor has run.
+  void _retireEditorArea() {
+    final old = _editorArea;
+    _editorArea = FocusNode(canRequestFocus: false, skipTraversal: true);
+    _retiredAreas.add(old);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_retiredAreas.remove(old)) old.dispose();
+    });
   }
 
   @override
