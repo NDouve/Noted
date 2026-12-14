@@ -4457,6 +4457,41 @@ void main() {
         expect(after, isNot(contains('lost update')));
       });
 
+      test('an append, then a replace naming the revision it returned: the user typed in the box during the append\'s save: stale, the typing is kept', () async {
+        final t = await openTwo();
+        t.store.pauseBeforeWrite = () async {
+          type(t.nb, 'ba', 'old, user sentence');
+          await Future<void>.delayed(const Duration(milliseconds: 900));
+        };
+        final appended = await write(t.nb, t.code, 'append', ' more');
+        expect(appended.ok, isTrue, reason: appended is AiLinkError ? appended.message : '');
+        final returned = json(appended)['revision']! as String;
+
+        final r = await write(t.nb, t.code, 'replace', 'lost update', expect: returned);
+
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.stale);
+        expect(dataOf(t.nb, 'ba')['text'], contains('user sentence'), reason: 'the typing is on the screen');
+        final after = writePage(await reloaded(t.nb, t.a));
+        expect(after, contains('user sentence'), reason: 'and in the file');
+        expect(after, isNot(contains('lost update')));
+      });
+
+      test('an append, then a replace naming the revision it returned: sync changed the box before the publish: stale, nothing written', () async {
+        final t = await openTwo();
+        final appended = await write(t.nb, t.code, 'append', ' more');
+        expect(appended.ok, isTrue, reason: appended is AiLinkError ? appended.message : '');
+        final returned = json(appended)['revision']! as String;
+        t.store.beforeWrite = () => syncWrites(t.a, 'old plus sync');
+
+        final r = await write(t.nb, t.code, 'replace', 'lost update', expect: returned);
+
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.stale, reason: r.message);
+        expect(writePage(t.nb.current!.page), isNot(contains('lost update')));
+        expect(fileOf(t.a).readAsStringSync(), isNot(contains('lost update')));
+      });
+
       test('the box is deleted in the file under the write: no_box, and the refused text is nowhere, also after the next save', () async {
         final t = await openTwo();
         t.store.beforeWrite = () {
