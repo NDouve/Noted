@@ -993,25 +993,30 @@ void main() {
       expect(committed, 0);
     });
 
-    test('T-7: a binder that goes and comes back keeps counting its readings: one that was running is dropped', () async {
+    test('T-7: a binder that goes and comes back keeps counting its readings: one that was running before is dropped', () async {
       final (page2, box2) = await secondTracker();
-      idOf(await propose(code, page, box, [_idea]));
+      final a = idOf(await propose(code, page, box, [_idea]));
       idOf(await propose(code, page2, box2, [_idea]));
       await nb.open(await nb.createPage(binderPath: binderPath));
       await nb.refreshTrackerProposals(binderPath);
       await until(() => !nb.trackerBusyForTest, what: 'the readings the setup started');
       final h = holdRead(page2);
       filedBySync(record('sync0001', page2, box2, [_idea]));
-      final older = nb.refreshTrackerProposals(binderPath);
+      final older = nb.refreshTrackerProposals(binderPath); // read the file with all three open
       await h.held;
       await nb.flush();
       await nb.removeBinder(binderPath);
+      // While it is away, a proposal is rejected in its file; then it comes back.
+      final b = savedBinder();
+      File('$binderPath/$binderFileName').writeAsStringSync(
+        b.withTrackerProposals([for (final r in b.trackerProposals) TrackerProposalEntry.of(r.id == a ? r.rejectedAt(DateTime.now().millisecondsSinceEpoch) : r)]).write(),
+      );
       await nb.addBinder(binderPath);
-      await until(() => nb.trackerPendingCount(binderPath) >= 2, what: 'the reading after the binder came back');
+      await until(() => nb.trackerPendingCount(binderPath) == 2, what: 'the reading after the binder came back');
       h.release();
       await older;
       await until(() => !nb.trackerBusyForTest, what: 'every reading to end');
-      expect(nb.trackerPendingCount(binderPath), 3, reason: 'the old reading did not overwrite the new one, nor the other way round');
+      expect(nb.trackerPendingCount(binderPath), 2, reason: 'the reading that began before the binder went did not overwrite the newer one');
     });
 
     test('A-3: a read of the binder file that hangs ends Approve with a message after the time limit', () async {
