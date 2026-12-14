@@ -509,8 +509,8 @@ void main() {
       coordinator.duringWait = null;
       nb.aiApprover = (r) async => false;
       final again = await tool(code, 'create_page', {'title': 'Raced'});
-      expect((r as AiLinkError).code, (again as AiLinkError).code);
-      expect(r.code, isNot(AiLinkCode.busy));
+      expect((r as AiLinkError).code, AiLinkCode.notApproved);
+      expect((again as AiLinkError).code, r.code);
       expect(canvasFiles(), before);
       // A reload shows the same notebook.
       await nb.flush();

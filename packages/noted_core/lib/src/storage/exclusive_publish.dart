@@ -56,21 +56,23 @@ Future<bool> publishExclusive(
   File tmp,
   String target, {
   void Function()? beforeOsCall,
-}) {
-  String folder(String p) => folderOf(p);
-  final targetFolder = folder(target), sourceFolder = folder(tmp.path);
-  return coordinated(
-    CoordinatedWrite([
-      CoordinationIntent(targetFolder, CoordinationKind.write),
-      if (sourceFolder != targetFolder)
-        CoordinationIntent(sourceFolder, CoordinationKind.write),
-      CoordinationIntent(tmp.path, CoordinationKind.move),
-    ]),
-    () => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforeOsCall),
-  );
+}) => coordinated(
+  _publishIntents(tmp, target),
+  () => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforeOsCall),
+);
+
+// What a publish of [tmp] at [target] tells the coordinator.
+CoordinatedWrite _publishIntents(File tmp, String target) {
+  final targetFolder = folderOf(target), sourceFolder = folderOf(tmp.path);
+  return CoordinatedWrite([
+    CoordinationIntent(targetFolder, CoordinationKind.write),
+    if (sourceFolder != targetFolder) CoordinationIntent(sourceFolder, CoordinationKind.write),
+    CoordinationIntent(tmp.path, CoordinationKind.move),
+  ]);
 }
 
-/// How [publishExclusiveIf] ended.
+/// How [publishExclusiveIf] ended. Neither is exported by the package's
+/// libraries.
 enum ExclusivePublish {
   /// The file is at the target.
   published,
@@ -99,32 +101,20 @@ Future<ExclusivePublish> publishExclusiveIf(
   File tmp,
   String target, {
   required bool Function() stillAllowed,
-  void Function()? beforeOsCall,
-}) {
-  final targetFolder = folderOf(target), sourceFolder = folderOf(tmp.path);
-  return coordinated(
-    CoordinatedWrite([
-      CoordinationIntent(targetFolder, CoordinationKind.write),
-      if (sourceFolder != targetFolder) CoordinationIntent(sourceFolder, CoordinationKind.write),
-      CoordinationIntent(tmp.path, CoordinationKind.move),
-    ]),
-    () async {
-      try {
-        final ok = await publishExclusiveUncoordinated(
-          tmp,
-          target,
-          beforeOsCall: () {
-            beforeOsCall?.call();
-            if (!stillAllowed()) throw const PublishRefused();
-          },
-        );
-        return ok ? ExclusivePublish.published : ExclusivePublish.exists;
-      } on PublishRefused {
-        return ExclusivePublish.refused;
-      }
-    },
-  );
-}
+}) => coordinated(_publishIntents(tmp, target), () async {
+  try {
+    final ok = await publishExclusiveUncoordinated(
+      tmp,
+      target,
+      beforeOsCall: () {
+        if (!stillAllowed()) throw const PublishRefused();
+      },
+    );
+    return ok ? ExclusivePublish.published : ExclusivePublish.exists;
+  } on PublishRefused {
+    return ExclusivePublish.refused;
+  }
+});
 
 /// Android's publisher, registered once at start by `useRenamePublishOnAndroid`
 /// (`exclusive_move.dart`, which is outside the MCP server's import graph).
