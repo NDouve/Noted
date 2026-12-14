@@ -56,6 +56,8 @@ Describe 'run-integration-tests' {
     $old = $env:APPDATA
     try {
       $env:APPDATA = 'C:\Noted-Test-Free'
+      # CI runs with "stop", which would turn the child's error output into an exception here.
+      $ErrorActionPreference = 'Continue'
       $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $script @ScriptArgs 2>&1
       [pscustomobject]@{ Exit = $LASTEXITCODE; Out = (@($out | ForEach-Object { "$_" }) -join "`n") }
     } finally { $env:APPDATA = $old }
