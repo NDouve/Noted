@@ -249,6 +249,22 @@ void main() {
       expect(flowOf(box).itemsById['p1']!.trackerState, FlowPhaseStateValue.done);
     });
 
+    test('Approve is off, with the reason, for a box in conflict, a sealed box and a tracker of a newer version', () async {
+      final b = nb.current!.page.node(box)! as BoxRecord;
+      final conflict = b.withConflict(BoxConflict.other(node: b.toRaw(), at: 2000, device: 'PC-B'));
+      expect(nb.current!.putBoxRecord(conflict), isTrue);
+      expect(nb.trackerApproveOffReason(page, box), contains('conflict'));
+      expect(nb.current!.putBoxRecord(b), isTrue);
+      expect(nb.trackerApproveOffReason(page, box), isNull);
+      final newer = FlowData(
+        top: {...flowOf(box).top, 'tracker': {'v': 2}},
+        statuses: flowOf(box).statuses,
+        items: flowOf(box).items,
+      );
+      expect(nb.current!.replaceBoxData({box: codec.decode(newer.toJson(), 1)}), 1);
+      expect(nb.trackerApproveOffReason(page, box), contains('newer version'));
+    });
+
     test('Approve is off, with the reason, for another page or a box that is gone', () async {
       expect(nb.trackerApproveOffReason(page, box), isNull);
       expect(nb.trackerApproveOffReason('no-such-page', box), isNotNull);
