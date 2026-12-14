@@ -221,7 +221,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'the answer is lost, times out or fails, send the same append again '
         'with the same entry_id: it lands at most once, and one that had '
         'landed answers "Already written." with the revision it landed at. '
-        'Noted remembers an entry_id for 24 hours on this computer.',
+        'Noted remembers an entry_id for 24 hours on this computer. It is not '
+        'the id of an inbox entry.',
     inputSchema: Schema.object(
       properties: {
         'box_id': Schema.string(description: 'The id of the AI box.'),
