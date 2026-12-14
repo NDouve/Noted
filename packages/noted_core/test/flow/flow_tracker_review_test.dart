@@ -301,6 +301,31 @@ void main() {
     });
   });
 
+  group('R3 the newest titles are compared', () {
+    test('a duplicate among the last 200 distinct titles is found, and the older ones are said to be left out', () {
+      String word(int n) => String.fromCharCodes([97 + n ~/ 676 % 26, 97 + n ~/ 26 % 26, 97 + n % 26]) * 2;
+      final many = tracker(more: [
+        for (var n = 0; n < 250; n++)
+          item('i$n', title: '${word(n)} ${word(n + 1000)} ${word(n + 2000)}', order: 'm${n.toString().padLeft(4, '1')}', more: {'parent': 'inbox', 'type': 'bug', 'priority': 'p2'}),
+        item('dup', title: '${word(249)} ${word(1249)} ${word(2249)} again', order: 'n1', more: {'parent': 'inbox', 'type': 'bug', 'priority': 'p2'}),
+      ]);
+      final checks = flowTrackerChecks(many).where((c) => c.kind == FlowTrackerCheckKind.possibleDuplicate).toList();
+      expect(checks.any((c) => c.ids.contains('dup') && c.ids.contains('i249')), isTrue);
+      expect(checks.any((c) => c.message.contains('not compared')), isTrue);
+    });
+  });
+
+  group('R4 a phase becoming Done is the same rule as the user check', () {
+    test('an item that was no phase but has state done is listed when it becomes a phase', () {
+      final d = tracker(more: [item('x', title: 'X', order: 'e', more: {'state': 'done', 'exit': 'Ok'})]);
+      final p = TrackerProposal.tryRead({
+        ...record('kk').json,
+        'ops': [{'op': 'updateItem', 'id': 'x', 'fields': {'kind': 'phase'}, 'expect': {'kind': null}}],
+      })!;
+      expect(trackerPhasesBecomingDone(d, p).map((i) => i.id), ['x']);
+    });
+  });
+
   group('R2 a filtered exit line keeps its confirmation', () {
     test('the phase is shown confirmed when the saved line is, though the shown line was filtered', () {
       const line = 'Read [x](noted:page/hidden)';

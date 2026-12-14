@@ -768,7 +768,9 @@ List<FlowTrackerCheck> _duplicateChecks(List<FlowItem> work) {
       emit('Possible duplicates in Inbox: "${_name(g[0])}" and ${g.length - 1} more with the same words.', [for (final i in g) i.id]);
     }
   }
-  final compared = keys.take(flowDuplicateCompareLimit).toList();
+  // The newest groups are compared; a long Inbox's older ones are said to be left out.
+  final skipped = keys.length > flowDuplicateCompareLimit ? keys.length - flowDuplicateCompareLimit : 0;
+  final compared = keys.sublist(skipped);
   for (var x = 0; x < compared.length; x++) {
     for (var y = x + 1; y < compared.length; y++) {
       final a = tokens[compared[x]]!, b = tokens[compared[y]]!;
@@ -778,6 +780,13 @@ List<FlowTrackerCheck> _duplicateChecks(List<FlowItem> work) {
         emit('Possible duplicates in Inbox: "${_name(i)}" and "${_name(j)}".', [i.id, j.id]);
       }
     }
+  }
+  if (skipped > 0) {
+    out.add(FlowTrackerCheck(
+      FlowTrackerCheckKind.possibleDuplicate,
+      'The $skipped oldest of $flowDuplicateCompareLimit+ different titles in Inbox were not compared for duplicates.',
+      const [],
+    ));
   }
   if (more > 0) out.add(FlowTrackerCheck(FlowTrackerCheckKind.possibleDuplicate, 'and $more more possible duplicates in Inbox.', const []));
   return out;

@@ -531,6 +531,9 @@ List<FlowWireOp> _stamped(TrackerProposal p, int at) => [
 FlowOpsResult _tryApproval(FlowData box, TrackerProposal p, {required int at}) =>
     approveTrackerProposal(box, p, at: at, confirmedExits: {for (final i in trackerPhasesBecomingDone(box, p)) i.id: flowExitHash(i.exit)});
 
+// The rule of [flowTrackerUserRefusal]: only a phase that was Done already.
+bool _wasDonePhase(FlowItem? i) => i != null && i.trackerKind == FlowItemKind.phase && i.trackerState == FlowPhaseStateValue.done;
+
 /// The phases the ops of [p] would mark Done on [data]: the approval's
 /// question shows each one's exit line with the unticked "Exit line met".
 /// Empty when the ops don't apply.
@@ -542,7 +545,7 @@ List<FlowItem> trackerPhasesBecomingDone(FlowData data, TrackerProposal p) {
     if (r is! FlowOpsApplied) return const [];
     return [
       for (final ph in r.data.phases)
-        if (ph.trackerState == FlowPhaseStateValue.done && data.itemsById[ph.id]?.trackerState != FlowPhaseStateValue.done) ph,
+        if (ph.trackerState == FlowPhaseStateValue.done && !_wasDonePhase(data.itemsById[ph.id])) ph,
     ];
   } on FlowOpError {
     return const [];
