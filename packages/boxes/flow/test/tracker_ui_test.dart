@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
+import 'package:noted_box_flow/src/tracker_words.dart' show trackerWordsRunsForTest;
 import 'package:noted_core/noted_core.dart';
 
 import 'flow_test_support.dart';
@@ -1049,6 +1050,38 @@ void main() {
       await expectUndoRedo(t, p,
           before: (d) => expect((d.itemsById['p1']!.trackerState, d.itemsById['p1']!.exitConfirmed), ('active', false)),
           after: (d) => expect(d.itemsById['p1']!.trackerState, 'done'));
+    });
+
+    testWidgets('T-4: the sentences and the out-of-date reason are worded once, not on each rebuild', (t) async {
+      final stale = proposal('p00000000000002', [
+        {'op': 'updateItem', 'id': 'w1', 'fields': {'priority': 'p0'}, 'expect': {'priority': 'p2'}},
+      ]);
+      final closing = proposal('p00000000000001', [
+        add('m1', 'Item 1'),
+        {'op': 'updateItem', 'id': 'p1', 'fields': {'state': 'done'}, 'expect': {'state': 'active'}},
+      ]);
+      final n = ValueNotifier([closing, stale]);
+      final data = trackerFlow(p1Closed: true, p1Confirmed: true);
+      await pumpTracker(t, data, boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      await openReview(t);
+      expect(find.textContaining('Out of date:'), findsOneWidget);
+      final afterPanel = trackerWordsRunsForTest;
+      // The list changes (the same records): the panel is built again, and the reason is not worded again.
+      n.value = [...n.value];
+      await t.pump();
+      n.value = [...n.value];
+      await t.pump();
+      expect(find.textContaining('Out of date:'), findsOneWidget);
+      expect(trackerWordsRunsForTest, afterPanel, reason: 'the reason is cached for this proposal and these data');
+      await tap(t, 'flow-proposal-approve-p00000000000001');
+      final afterOpen = trackerWordsRunsForTest;
+      expect(afterOpen, greaterThan(afterPanel), reason: 'the sentences were worded when the question opened');
+      await t.ensureVisible(key('flow-approval-met-p1'));
+      await t.tap(key('flow-approval-met-p1'));
+      await t.pump();
+      await t.tap(key('flow-approval-met-p1'));
+      await t.pump();
+      expect(trackerWordsRunsForTest, afterOpen, reason: 'a tick rebuilds the question, and nothing is worded again');
     });
 
     testWidgets('an out-of-date proposal says why and offers Reject only', (t) async {

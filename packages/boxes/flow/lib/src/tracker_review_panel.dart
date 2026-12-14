@@ -51,6 +51,19 @@ class TrackerReviewActions {
 /// The Review panel: what closed since the last review, what is blocked or
 /// stalled, whether the Active phase's exit line is met, suggested
 /// promotions, open briefs, proposals (when the app supplies them) and the
+// The out-of-date reason of a proposal for a box's data, worded once for that
+// data: a rebuild of the panel asks again, the data is the same, and it is not
+// worded again.
+final Expando<(FlowData, String)> _whyCache = Expando('out-of-date reasons');
+
+String _whyOutOfDate(TrackerProposal p, FlowData data) {
+  final have = _whyCache[p];
+  if (have != null && identical(have.$1, data)) return have.$2;
+  final why = trackerOutOfDateReason(p, data);
+  _whyCache[p] = (data, why);
+  return why;
+}
+
 /// last written review. Everything that came from a steward is plain text.
 class TrackerReviewPanel extends StatelessWidget {
   const TrackerReviewPanel({
@@ -303,7 +316,7 @@ class TrackerReviewPanel extends StatelessWidget {
     final p = v.proposal;
     final s = v.state;
     final changes = (p.ops ?? const []).length;
-    final String status = trackerStateWords(s, outOfDate: s.status == TrackerProposalStatus.outOfDate ? trackerOutOfDateReason(p, data) : null);
+    final String status = trackerStateWords(s, outOfDate: s.status == TrackerProposalStatus.outOfDate ? _whyOutOfDate(p, data) : null);
     return Padding(
       key: ValueKey('flow-proposal-${p.id}'),
       padding: const EdgeInsets.symmetric(vertical: 6),
@@ -346,6 +359,10 @@ class TrackerApprovalDialog extends StatefulWidget {
 }
 
 class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
+  // Worded once when the question opens: a tick rebuilds the dialog, the
+  // proposal and the box's data stay the same.
+  List<String>? _lines;
+  List<FlowItem>? _done;
   final Set<String> _ticked = {};
   final ScrollController _scroll = ScrollController();
   final ScrollController _reasonScroll = ScrollController();
@@ -390,8 +407,8 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
   @override
   Widget build(BuildContext context) {
     final p = widget.view.proposal;
-    final lines = trackerApprovalLines(p.ops ?? const [], widget.data);
-    final done = trackerPhasesBecomingDone(widget.data, p);
+    final lines = _lines ??= trackerApprovalLines(p.ops ?? const [], widget.data);
+    final done = _done ??= trackerPhasesBecomingDone(widget.data, p);
     final ready = done.every((x) => _ticked.contains(x.id));
     final Size(:width, :height) = MediaQuery.sizeOf(context);
     // In a short or narrow window, or with large text, the parts don't fit one above the
