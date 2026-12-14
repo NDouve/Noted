@@ -4,6 +4,7 @@
 
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier, visibleForTesting;
 import 'package:noted_core/noted_core.dart';
+import 'tracker_words.dart';
 
 // The development tracker's rules live in noted_core (flow_tracker.dart,
 // flow_proposals.dart). This file holds what the flow box's UI adds around
@@ -261,22 +262,10 @@ TrackerOpsResult trackerPromoteOps(FlowData d, String id, String phaseId) {
   return (ops: trackerMoveOps(d, [id], phaseId), refusal: null);
 }
 
-/// The lines of the approval list: [describeTrackerOps] uncapped, one line
-/// per op, with what the ops don't say. An item added without a status gets
-/// the first status, and an item whose title another item shares is told apart
-/// wherever it is named (by its parent, and its id when the parent has the same
-/// title twice).
-List<String> trackerApprovalLines(List<Object?> ops, FlowData box) {
-  final lines = describeTrackerOps(ops, box: box, telling: true);
-  if (lines.length != ops.length) return lines;
-  final first = box.statuses.isEmpty ? null : box.statuses.first;
-  return [
-    for (final (n, line) in lines.indexed)
-      ops[n] is Map && (ops[n]! as Map)['op'] == 'addItem' && (ops[n]! as Map)['status'] == null && first != null
-          ? '$line (status: ${flowOneLine(first.label)}, the first)'
-          : line,
-  ];
-}
+/// The lines of the approval list: one plain sentence for each op
+/// ([trackerOpSentences]); an item whose title another item shares is told
+/// apart wherever it is named, and a status left out is named.
+List<String> trackerApprovalLines(List<Object?> ops, FlowData box) => trackerOpSentences(ops, box);
 
 // ---------------------------------------------------------------------------
 // The Review panel

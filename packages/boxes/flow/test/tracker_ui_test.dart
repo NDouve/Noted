@@ -634,7 +634,7 @@ void main() {
         await t.pumpAndSettle();
         final dialog = t.getRect(key('flow-approval-dialog'));
         expect(dialog.bottom, lessThanOrEqualTo(size.height));
-        final first = t.getRect(find.textContaining('1. addItem').first);
+        final first = t.getRect(find.textContaining('1. Add "Item 0"').first);
         final approve = t.getRect(key('flow-approval-approve'));
         expect(first.top, greaterThan(0));
         expect(first.top + 20, lessThan(approve.top), reason: 'the first change is in view, above the buttons');
@@ -792,7 +792,7 @@ void main() {
       final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
       await openReview(t);
       await tap(t, 'flow-proposal-approve-p00000000000001');
-      expect(find.text('1. addItem: title = "New bug", parent = "Inbox", type = "bug", priority = "p1" (status: Not started, the first)'), findsOneWidget);
+      expect(find.text('1. Add "New bug" to "Inbox": Type Bug, Priority P1, status "Not started", the first (id "n1")'), findsOneWidget);
       await tap(t, 'flow-approval-approve');
       expect(p.saved.itemsById['n1']!.title, 'New bug');
       expect(p.saved.trackerAppliedIds, {'p00000000000001'});
@@ -847,8 +847,8 @@ void main() {
       await openReview(t);
       await tap(t, 'flow-proposal-approve-p00000000000001');
       expect(find.text('40 changes, all shown:'), findsOneWidget);
-      await t.scrollUntilVisible(find.textContaining('40. addItem: title = "Item number 39"'), 100, scrollable: find.descendant(of: key('flow-approval-lines'), matching: find.byType(Scrollable)));
-      expect(find.textContaining('40. addItem: title = "Item number 39"'), findsOneWidget);
+      await t.scrollUntilVisible(find.textContaining('40. Add "Item number 39"'), 100, scrollable: find.descendant(of: key('flow-approval-lines'), matching: find.byType(Scrollable)));
+      expect(find.textContaining('40. Add "Item number 39"'), findsOneWidget);
     });
 
     testWidgets('items with the same title are told apart by their parent', (t) async {
@@ -938,10 +938,10 @@ void main() {
       await pumpTracker(t, twin, boxId: trackerBoxId, module: trackerModule(source(n, [])));
       await openReview(t);
       await tap(t, 'flow-proposal-approve-p00000000000001');
-      expect(find.textContaining('after = "Fix crash" (under "Inbox")'), findsOneWidget);
-      expect(find.textContaining('ids = "Fix crash" (under "Inbox"), "Fix crash" (under "Phase one")'), findsOneWidget);
-      expect(find.textContaining('move "Loose idea" (under "Inbox"): parent = "Fix crash" (under "Phase one")'), findsOneWidget);
-      expect(find.textContaining('move "Loose idea" (under "Triage"): parent = "Phase two"'), findsOneWidget, reason: 'the added item counts');
+      expect(find.textContaining('after "Fix crash" (under "Inbox")'), findsOneWidget);
+      expect(find.textContaining('"Fix crash" (under "Inbox"), "Fix crash" (under "Phase one")'), findsOneWidget);
+      expect(find.textContaining('Move "Loose idea" (under "Inbox") to "Fix crash" (under "Phase one")'), findsOneWidget);
+      expect(find.textContaining('Move "Loose idea" (under "Triage") to "Phase two"'), findsOneWidget, reason: 'the added item counts');
     });
 
     testWidgets('a phase becoming Done shows its exit line; Approve stays off until "Exit line met" is ticked', (t) async {
