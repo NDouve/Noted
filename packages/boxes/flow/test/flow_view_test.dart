@@ -310,7 +310,7 @@ void main() {
       expect(t.widget<TextField>(find.byKey(const ValueKey('flow-cell-editor'))).controller!.text, 'Half');
       expect(box.commits.length, commits);
       expect(FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>(), isNotNull);
-    });
+    }, variant: TargetPlatformVariant.desktop()); // Flutter takes the focus there.
 
     testWidgets('is committed when focus leaves the editor', (t) async {
       await pump(t);

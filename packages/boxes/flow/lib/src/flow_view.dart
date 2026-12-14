@@ -1630,12 +1630,13 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     );
     final editing = _fcEditing;
     final r = editing == null ? null : l.nodes[editing];
-    if (r == null) return chart;
-    final at = r.shift(-flowchartScroll);
+    final at = r?.shift(-flowchartScroll);
+    // The chart keeps its place in the tree with and without an editor, or a
+    // double click that closes one would be lost.
     return Stack(
       children: [
         Positioned.fill(child: chart),
-        Positioned(
+        if (at != null) Positioned(
           left: at.left + 6,
           top: at.center.dy - 16,
           width: math.max(40.0, at.width - 12),
