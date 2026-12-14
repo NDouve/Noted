@@ -19,8 +19,16 @@
   run and removes it afterwards. The tests keep all their data in their own
   temp folders either way (Env.assertIsolated), so nothing real is touched.
 
-  Run it from app/. Arguments the script doesn't know go to
-  `flutter test integration_test -d windows`.
+  Run it from app/. Test files and `--long` options go to
+  `flutter test integration_test -d windows`. Any other argument that starts
+  with a single dash is refused (exit 2): PowerShell would take `-d` for an
+  abbreviation of -DryRun and the run would do nothing, so the script reads
+  its arguments itself and knows only -DryRun. The device is always windows.
+
+  Before the build, a build/windows/x64/CMakeCache.txt that names a C or C++
+  compiler or a linker that no longer exists (a Visual Studio update moves
+  them) is deleted, with the CMakeFiles folder beside it, so CMake configures
+  again. Nothing else is deleted.
 
 .PARAMETER DryRun
   Print which APPDATA would be used ("real" or "scratch") and stop.
@@ -28,12 +36,17 @@
 .EXAMPLE
   powershell -File scripts\run-integration-tests.ps1 integration_test\checklist_test.dart
 #>
-[CmdletBinding()]
-param(
-  [switch]$DryRun,
-  [Parameter(ValueFromRemainingArguments = $true)]
-  [string[]]$TestArgs
-)
+# No param block: with one, PowerShell binds `-d` to -DryRun by prefix.
+$DryRun = $false
+$TestArgs = @()
+foreach ($a in $args) {
+  if ("$a" -ieq '-DryRun') { $DryRun = $true }
+  elseif ("$a" -match '^-[^-]') {
+    [Console]::Error.WriteLine("Unknown argument '$a'. The only option is -DryRun; other arguments are test files or --long flutter options (the device is always windows).")
+    exit 2
+  }
+  else { $TestArgs += "$a" }
+}
 
 # The runner's DataFolderKey: FNV-1a 64 over the UTF-16 code units (low byte,
 # then high byte) of the lower-cased full path of the data folder, as 16 hex
@@ -73,6 +86,29 @@ function Test-NotedRunning([string]$Key) {
   }
 }
 
+# Deletes build/windows/x64/CMakeCache.txt (and CMakeFiles beside it) when it
+# names a C or C++ compiler or a linker by a path that doesn't exist any more.
+# Returns $true when it deleted.
+function Remove-StaleCmakeCache([string]$AppDir) {
+  $dir = Join-Path $AppDir 'build\windows\x64'
+  $cache = Join-Path $dir 'CMakeCache.txt'
+  if (-not (Test-Path -LiteralPath $cache -PathType Leaf)) { return $false }
+  $stale = $null
+  foreach ($line in @(Get-Content -LiteralPath $cache)) {
+    if ($line -match '^(CMAKE_C_COMPILER|CMAKE_CXX_COMPILER|CMAKE_LINKER):[A-Z]+=(.+)$') {
+      $path = $Matches[2].Trim()
+      # Only a full path can be checked (not NOTFOUND or a bare name).
+      if ([IO.Path]::IsPathRooted($path) -and -not (Test-Path -LiteralPath $path)) { $stale = "$($Matches[1]) $path"; break }
+    }
+  }
+  if (-not $stale) { return $false }
+  Remove-Item -LiteralPath $cache -Force
+  $files = Join-Path $dir 'CMakeFiles'
+  if (Test-Path -LiteralPath $files -PathType Container) { Remove-Item -LiteralPath $files -Recurse -Force }
+  Write-Host "Deleted the stale $cache (and CMakeFiles): $stale no longer exists."
+  $true
+}
+
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 $key = Get-DataFolderKey $env:APPDATA $env:HOME
@@ -85,6 +121,8 @@ if ($DryRun) {
   if ($scratch) { 'scratch' } else { 'real' }
   return
 }
+
+Remove-StaleCmakeCache (Split-Path -Parent $PSScriptRoot) | Out-Null
 
 $oldAppData = $env:APPDATA
 try {
