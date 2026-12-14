@@ -445,7 +445,7 @@ whose proposal was applied is dropped 30 days after the approval; a rejected
 one becomes a tombstone after 30 days and stays. One proposal is at most 64 KiB
 and a binder holds at most 50 open ones. A record this build can't read is
 kept byte for byte, not shown and not merged; a binder file copy holding one
-the file lacks is kept. The `.zip` share leaves the member out. The member is
+the file lacks is kept. The member is
 additive (the binder format stays 1), and an older build keeps it with every
 other unknown key.
 
