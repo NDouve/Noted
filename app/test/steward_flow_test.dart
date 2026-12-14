@@ -186,7 +186,7 @@ void main() {
     for (final (i, (page, box)) in [(pageOpen, boxOpen), (pageClosed, boxClosed), (pageWriter, boxWriter)].indexed) {
       final read = tools.readBox(box, pageId: page);
       expect(read.isError, isFalse, reason: read.text);
-      expect(read.text, '**flow** · box `$box`\n\n${(codec.aiExposure(loaded[i]) as AiText).text}');
+      expect(read.text, '**flow** · box `$box` · revision: ${boxContentRevision(records[i].data!.decode())}\n\n${(codec.aiExposure(loaded[i]) as AiText).text}');
     }
   });
 
