@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:string_validator/string_validator.dart';
 
 import '../../util/file_picker/file_picker_impl.dart';
+import '../../util/file_picker/file_picker_service.dart';
 import 'base64_image.dart';
 
 enum ImageFromFileStatus {
@@ -106,6 +107,10 @@ void showImageMenu(
   editorState.onDispose.addListener(onEditorDisposed);
 }
 
+/// Noted patch: the file picker the image menu uses in a test.
+@visibleForTesting
+FilePickerService? uploadImagePickerForTest;
+
 class UploadImageMenu extends StatefulWidget {
   const UploadImageMenu({
     super.key,
@@ -149,7 +154,7 @@ class _UploadImageMenuState extends State<UploadImageMenu> {
 
   final _textEditingController = TextEditingController();
   final _focusNode = FocusNode();
-  final _filePicker = FilePicker();
+  final FilePickerService _filePicker = uploadImagePickerForTest ?? FilePicker();
 
   // this value is either a path or base64 content
   // if the app is running on web, it will be base64 content
@@ -167,7 +172,11 @@ class _UploadImageMenuState extends State<UploadImageMenu> {
   @override
   void dispose() {
     _focusNode.dispose();
+    // Noted patch: Flutter's last text input connection keeps the field's
+    // state, and with it this controller; its text goes with the menu.
+    _textEditingController.clear();
     _textEditingController.dispose();
+    _imagePathOrContent = null;
     super.dispose();
   }
 
@@ -237,6 +246,10 @@ class _UploadImageMenuState extends State<UploadImageMenu> {
       style: const TextStyle(fontSize: 14.0),
       textAlign: TextAlign.left,
       controller: _textEditingController,
+      // Noted patch: an address isn't for the keyboard to learn.
+      enableSuggestions: false,
+      autocorrect: false,
+      enableIMEPersonalizedLearning: false,
       onSubmitted: (text) {
         if (_validateUrl(text)) {
           widget.onSubmitted(text);
@@ -375,6 +388,8 @@ class _UploadImageMenuState extends State<UploadImageMenu> {
               allowedExtensions: kIsWeb ? allowedExtensions : null,
               withData: kIsWeb,
             );
+            // Noted patch: the menu may have closed while the picker was open.
+            if (!mounted) return;
             if (result != null && result.files.isNotEmpty) {
               setState(() {
                 final bytes = result.files.first.bytes;

@@ -17,6 +17,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
+// ignore: implementation_imports
+import 'package:appflowy_editor/src/editor/util/file_picker/file_picker_service.dart';
+// The editor's own picker result, for a fake one (no dependency of the module).
+// ignore: depend_on_referenced_packages
+import 'package:file_picker/file_picker.dart' show PlatformFile;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -325,6 +330,58 @@ void main() {
     });
   });
 
+  // Flutter's last text input connection keeps the field that had the keyboard
+  // last, so the field itself must be empty.
+  for (final (name, over, field) in [
+    ('the link dialog', 'the link dialog (Ctrl+K)', 'link-address'),
+    ('the equation dialog', 'the equation dialog', 'math-source'),
+    ('the image menu', 'the image menu', null),
+  ]) {
+    ends.forEach((how, end) {
+      testWidgets('nothing typed in $name is left in its field after $how', (t) async {
+        final c = await open(t);
+        await openOver[over]!(t);
+        if (field == null) {
+          await t.tap(find.text(AppFlowyEditorL10n.current.urlImage));
+          await t.pumpAndSettle();
+        }
+        final text = find.descendant(of: field == null ? find.byType(UploadImageMenu) : k(field), matching: find.byType(EditableText));
+        await t.enterText(text, 'https://SECRETFIELD');
+        await t.pump();
+        final state = t.state<EditableTextState>(text);
+        final paint = state.renderEditable;
+        expect(state.currentTextEditingValue.text, contains('SECRETFIELD'));
+        await end(t, c);
+        await t.pumpAndSettle();
+        expect(state.mounted, isFalse);
+        expect(state.currentTextEditingValue.text, isEmpty);
+        expect(state.widget.controller.text, isEmpty);
+        expect(paint.attached, isFalse);
+      });
+    });
+  }
+
+  testWidgets('a file picked after the box locked is dropped', (t) async {
+    final picker = _HeldPicker();
+    uploadImagePickerForTest = picker;
+    addTearDown(() => uploadImagePickerForTest = null);
+    await open(t);
+    await openOver['the image menu']!(t);
+    await t.tap(find.descendant(of: find.byType(UploadImageMenu), matching: find.byType(GestureDetector)).hitTestable().last, warnIfMissed: false);
+    if (!picker.asked) {
+      for (final g in t.widgetList<GestureDetector>(find.descendant(of: find.byType(UploadImageMenu), matching: find.byType(GestureDetector)))) {
+        if (!picker.asked && g.onTap != null && g.child is Container) g.onTap!();
+      }
+    }
+    expect(picker.asked, isTrue);
+    access.lockAllNow();
+    await t.pumpAndSettle();
+    expect(find.byType(UploadImageMenu), findsNothing);
+    picker.result.complete(FilePickerResult([PlatformFile(name: 'a.png', size: 1, path: 'SECRET/a.png')]));
+    await frames(t);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('released when the box locks 50 ms after a click on a link', (t) async {
     await open(t);
     final weak = WeakReference<EditorState>(ed(t));
@@ -336,4 +393,16 @@ void main() {
     expect(k('link-address'), findsNothing);
     expect(t.takeException(), isNull);
   });
+}
+
+class _HeldPicker implements FilePickerService {
+  final Completer<FilePickerResult?> result = Completer();
+  bool asked = false;
+
+  @override
+  dynamic noSuchMethod(Invocation i) {
+    if (i.memberName != #pickFiles) return super.noSuchMethod(i);
+    asked = true;
+    return result.future;
+  }
 }

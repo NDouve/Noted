@@ -52,10 +52,10 @@ class NoteEditorState extends EditorState {
   /// resize started from.
   final Map<String, double> _widths = {};
 
-  /// Backstop for an encrypted box (invariant 3): nothing but this editor holds
-  /// its document, so when it is disposed the undo and redo history, which
-  /// keeps the text of every step, goes too, and so does the document's
-  /// content (the editor package's `Node.dispose`).
+  /// Backstop for an encrypted box (invariant 3): the undo and redo history,
+  /// which keeps the text of every step, goes when the editor is disposed. The
+  /// document is left as it is: a table's row heights are still worked out from
+  /// it after the frame the editor went in.
   @override
   void dispose() {
     undoManager.undoStack.clear();

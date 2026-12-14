@@ -86,6 +86,10 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   state with its document and undo history, after a lock (invariant 3). The
   URL field's state outlives the menu in Flutter's last text input connection,
   and its closures with it, so they are emptied too.
+- Also: the URL field's text is cleared when the menu goes, for the same
+  reason, and the keyboard doesn't learn it; a file picked after the menu closed
+  is dropped (`setState` on a disposed state threw). `uploadImagePickerForTest`
+  is the picker of a test.
 
 ## 7. Each transaction has its own compose map
 
@@ -96,13 +100,3 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Why: the static was shared by every transaction in the app. The text of a
   transaction that was never applied stayed in it (plaintext after a lock, in
   an encrypted box), and another transaction composed it by mistake.
-
-## 8. A disposed node lets go of its content
-
-- File: `lib/src/core/document/node.dart`.
-- What: `Node.dispose` also empties the node's children and attributes (its
-  text), without notifying listeners. `Document.dispose` calls it on every node
-  of the document, and `EditorState.dispose` calls that.
-- Why: a backstop for invariant 3. If anything still holds a disposed editor
-  state by mistake, the document it holds is empty. Nothing in Noted uses a
-  document after its editor state is disposed.
