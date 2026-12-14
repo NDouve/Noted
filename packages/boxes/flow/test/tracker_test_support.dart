@@ -2,6 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
@@ -117,7 +120,7 @@ Future<TrackerPage> pumpTracker(
   await t.pump();
   // The proposals' states are derived after the frame, and shown by the next.
   await t.pump();
-  return TrackerPage(c, t.state<FlowBoxViewState>(find.byType(FlowBoxView)), box.id, module);
+  return lastTrackerPage = TrackerPage(c, t.state<FlowBoxViewState>(find.byType(FlowBoxView)), box.id, module);
 }
 
 /// Undoes then redoes the last step, and checks [after] holds after the redo
@@ -132,3 +135,26 @@ Future<void> expectUndoRedo(WidgetTester t, TrackerPage p, {required void Functi
   await t.pump();
   after(p.saved);
 }
+
+/// The page [pumpTracker] pumped last.
+TrackerPage? lastTrackerPage;
+
+/// An `approve` for [FlowProposals] that does what the app does, so a flow test
+/// has no commit path of its own: the box's saved data and the record that is
+/// there now ([records]) are checked, the approval is applied through
+/// [approveTrackerProposal] and committed as one undo step on the page
+/// [pumpTracker] pumped last. [blocked] is why Approve is off, if it is.
+Future<String?> Function(String, TrackerProposal, Map<String, String>) trackerApproveSource(
+  ValueListenable<List<TrackerProposal>> records, {
+  String? Function()? blocked,
+}) =>
+    (boxId, shown, exitsMet) async {
+      final page = lastTrackerPage!;
+      if (blocked?.call() case final why?) return why;
+      final now = records.value.where((r) => r.id == shown.id).firstOrNull;
+      if (now == null || jsonEncode(now.ops) != jsonEncode(shown.ops)) return 'The proposal changed. Look at it again.';
+      final r = approveTrackerProposal(page.saved, shown, at: 1, confirmedExits: exitsMet);
+      if (r is! FlowOpsApplied) return (r as FlowOpError).message;
+      if (page.c.editBox(boxId, r.data, undo: FlowEdit(r.inverse)) == null) return "This box can't be changed now.";
+      return null;
+    };

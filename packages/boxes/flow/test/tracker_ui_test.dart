@@ -549,6 +549,7 @@ void main() {
 
     FlowProposals source(ValueNotifier<List<TrackerProposal>> n, List<String> rejected, {bool open = false, String? Function(String)? approveBlocked}) => FlowProposals(
       approveBlocked: approveBlocked,
+      approve: trackerApproveSource(n, blocked: () => approveBlocked?.call(trackerBoxId)),
       recordsFor: (_) => n,
       reject: (box, p) async {
         rejected.add(p.id);
@@ -776,6 +777,7 @@ void main() {
       final rejected = <String>[];
       final src = FlowProposals(
         recordsFor: (_) => n,
+        approve: trackerApproveSource(n),
         reject: (box, p) async {
           rejected.add(p.id);
           n.value = [for (final x in n.value) if (x.id != p.id) x];

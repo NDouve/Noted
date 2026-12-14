@@ -3,7 +3,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
-import 'dart:convert' show jsonEncode;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show TargetPlatform, ValueListenable, defaultTargetPlatform, listEquals;
@@ -86,14 +85,8 @@ const String flowArrangeFlowchartOnly = 'Open the Flowchart to arrange it';
 FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) {
   final r = applyFlowOps(data, ops);
   if (r is! FlowOpsApplied) return r;
-  return commitFlowApplied(context, box, data, r);
-}
-
-/// Commits [r], ops already applied to [data] (an approval's too), the way
-/// [commitFlowOps] does. Every user commit runs the tracker's rules
-/// ([flowTrackerUserRefusal]) first; undo and redo don't (0204 refuses a step
-/// over an outside change).
-FlowOpsResult commitFlowApplied(BuildContext context, BoxContext<FlowData> box, FlowData data, FlowOpsApplied r) {
+  // Every user commit runs the tracker's rules first; undo and redo don't (0204
+  // refuses a step over an outside change).
   final why = flowTrackerUserRefusal(data, r.data);
   if (why != null) return FlowOpError(why);
   final c = context.findAncestorStateOfType<PageCanvasState>()?.controller;
@@ -362,6 +355,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     _cooldown?.cancel();
     unhookDraft();
     _focus.removeListener(_focusChanged);
+    _reviewAsked?.removeListener(_onReviewAsked);
     _records?.removeListener(_onRecords);
     _panelFocus.dispose();
     _boxNode.dispose();
@@ -545,34 +539,35 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   Future<void> _approve(TrackerProposalView v) => _decide(() async {
     final confirmed = await showTrackerApprovalDialog(context, view: v, data: _data);
     if (confirmed == null || !mounted) return false;
-    if (_approveBlocked case final why?) {
-      _notice(why);
-      return false;
-    }
-    // What was shown is what is applied: the record may have been rejected,
-    // withdrawn or replaced while the question was open.
+    final src = widget.module.proposals;
+    if (src == null) return false;
+    // The record may have been rejected or withdrawn while the question was open.
     final now = (_records?.value ?? const <TrackerProposal>[]).where((p) => p.id == v.proposal.id).firstOrNull;
     if (now == null || now.isRejected || now.isTombstone) {
       _notice('That proposal is no longer waiting.');
       return false;
     }
-    if (jsonEncode(now.ops) != jsonEncode(v.proposal.ops)) {
-      _notice('The proposal changed. Look at it again.');
+    // The app commits (one undo step, saved, every reason it may be off) and
+    // refuses a record that is another now than the one shown; the box takes
+    // the committed data from the page, as for any outside change.
+    final why = await src.approve(widget.box.boxId, v.proposal, confirmed);
+    if (why != null) {
+      if (mounted) _notice(why);
       return false;
     }
-    final r = approveTrackerProposal(_data, v.proposal, at: widget.module.clock.now().millisecondsSinceEpoch, confirmedExits: confirmed);
-    if (r is! FlowOpsApplied) {
-      _notice((r as FlowOpError).message);
-      return false;
-    }
-    final c = commitFlowApplied(context, widget.box, _data, r);
-    if (c is FlowOpError) {
-      _notice(c.message);
-      return false;
-    }
-    _committed(r.data);
+    if (mounted) _boxFocus();
     return true;
   });
+
+  // Back in the box after the question: the box's own focus, as after any
+  // command of the Review panel.
+  void _boxFocus() {
+    if (_review) {
+      _panelFocus.requestFocus();
+    } else {
+      _focus.requestFocus();
+    }
+  }
 
   Future<void> _reject(TrackerProposalView v) => _decide(() async {
     final src = widget.module.proposals;
@@ -586,11 +581,30 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (mounted) setState(() {});
   }
 
+  // The app asked for the Review panel (Binder settings' Open).
+  ValueNotifier<bool>? _reviewAsked;
+
+  void _onReviewAsked() {
+    final asked = _reviewAsked;
+    if (asked == null || !asked.value) return;
+    asked.value = false;
+    if (mounted && widget.editable && _data.isTracker) _openReview(true);
+  }
+
   void _listenRecords() {
-    final next = widget.module.proposals?.recordsFor(widget.box.boxId);
-    if (identical(next, _records)) return;
-    _records?.removeListener(_onRecords);
-    _records = next?..addListener(_onRecords);
+    final src = widget.module.proposals;
+    final next = src?.recordsFor(widget.box.boxId);
+    if (!identical(next, _records)) {
+      _records?.removeListener(_onRecords);
+      _records = next?..addListener(_onRecords);
+    }
+    final asked = src?.reviewRequest?.call(widget.box.boxId);
+    if (!identical(asked, _reviewAsked)) {
+      _reviewAsked?.removeListener(_onReviewAsked);
+      _reviewAsked = asked?..addListener(_onReviewAsked);
+      // A request made before this box was on screen.
+      if (asked != null && asked.value) WidgetsBinding.instance.addPostFrameCallback((_) => _onReviewAsked());
+    }
   }
 
   /// Shows [zoom]: saved and synced, but not an undo step.

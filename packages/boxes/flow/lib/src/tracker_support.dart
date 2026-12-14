@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting;
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier, visibleForTesting;
 import 'package:noted_core/noted_core.dart';
 
 // The development tracker's rules live in noted_core (flow_tracker.dart,
@@ -392,13 +392,33 @@ List<FlowTrackerCheck> trackerChecksOf(FlowData d) {
 /// filed for the box, and what the user can do with them here. Without it the
 /// Review panel has no proposals section.
 final class FlowProposals {
-  const FlowProposals({required this.recordsFor, required this.reject, this.show, this.approveBlocked});
+  const FlowProposals({
+    required this.recordsFor,
+    required this.reject,
+    required this.approve,
+    this.show,
+    this.approveBlocked,
+    this.reviewRequest,
+  });
 
   /// The records filed for the flow box [boxId] (its page's; tombstones and
   /// other boxes' records are skipped here). The list is replaced, never
   /// changed in place, and keeps the same record objects while they are the
   /// same: the states are derived again when a record in it is another object.
+  /// The view listens while it is on screen and lets go of it when it leaves.
   final ValueListenable<List<TrackerProposal>> Function(String boxId) recordsFor;
+
+  /// Approves [shown], the record the user was shown for the box [boxId], with
+  /// the phases whose exit line the user ticked (phase id to [flowExitHash] of
+  /// the line shown): null when it was approved, else why not. The app commits
+  /// it, as one undo step and saved, and refuses a record that is another now;
+  /// the box's view commits nothing itself.
+  final Future<String?> Function(String boxId, TrackerProposal shown, Map<String, String> exitsMet) approve;
+
+  /// Set to true by the app when the box's Review panel should open (Binder
+  /// settings' "Open"): the view opens it and sets it back to false. A request
+  /// made before the view is on screen is met when it appears.
+  final ValueNotifier<bool> Function(String boxId)? reviewRequest;
 
   /// Rejects [p]: null when it was rejected, else why not (the binder file is
   /// busy or read-only). Changes the binder file only, never the box.
