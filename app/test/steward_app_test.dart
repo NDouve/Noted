@@ -473,6 +473,77 @@ void main() {
     });
   });
 
+  group('create_page whose approval lapses during a coordination wait (R-1, 0229, 0239)', () {
+    late String code;
+    late String realRoot;
+    late _PausingCoordinator coordinator;
+
+    void withdraw() => File('${data.path}/$aiAccessFileName').writeAsStringSync('{"format":1,"codes":[]}');
+
+    setUp(() async {
+      code = await connected();
+      expect((await tool(code, 'steward_info')).ok, isTrue);
+      await nb.flush();
+      realRoot = root.resolveSymbolicLinksSync();
+      coordinator = _PausingCoordinator();
+      registerCoordinator(realRoot, coordinator);
+    });
+    tearDown(() => unregisterCoordinator(realRoot));
+
+    Set<String> canvasFiles() => {
+      for (final e in Directory(binderPath).listSync())
+        if (e.path.endsWith('.canvas')) e.uri.pathSegments.last,
+    };
+
+    test('the approval withdrawn during the wait: refused with the code\'s reason, no page, none after a reload', () async {
+      final before = canvasFiles();
+      coordinator.duringWait = withdraw;
+      final r = await tool(code, 'create_page', {'title': 'Raced'});
+      expect(r, isA<AiLinkError>(), reason: '$r');
+      expect(coordinator.waited, isTrue, reason: 'the publish went through the coordinator');
+      expect(canvasFiles(), before);
+      expect(Directory(binderPath).listSync().where((e) => e.path.endsWith('.tmp')), isEmpty);
+      expect(nb.tree.roots.any((m) => m.title == 'Raced'), isFalse);
+      // The reason is the withdrawn code's, the same a call made after the
+      // withdrawal gets, and not "busy" (a page is there).
+      coordinator.duringWait = null;
+      nb.aiApprover = (r) async => false;
+      final again = await tool(code, 'create_page', {'title': 'Raced'});
+      expect((r as AiLinkError).code, AiLinkCode.notApproved);
+      expect((again as AiLinkError).code, r.code);
+      expect(canvasFiles(), before);
+      // A reload shows the same notebook.
+      await nb.flush();
+      final nb2 = Notebook(
+        PageStore(Directory('${data.path}/pages')),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: File('${data.path}/binders.json'),
+        aiAccess: service,
+      );
+      try {
+        await nb2.load();
+        expect(canvasFiles(), before);
+        for (final f in before) {
+          expect(nb2.pageTitleOf(f.substring(0, f.length - '.canvas'.length)), isNotNull, reason: f);
+        }
+        expect(nb2.tree.roots.any((m) => m.title == 'Raced'), isFalse);
+      } finally {
+        nb2.dispose();
+      }
+    });
+
+    test('a wait that leaves the approval in place creates the page', () async {
+      final before = canvasFiles();
+      coordinator.duringWait = () {};
+      final r = await tool(code, 'create_page', {'title': 'Fine'});
+      expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+      expect(coordinator.waited, isTrue);
+      expect(canvasFiles(), hasLength(before.length + 1));
+      expect(nb.pageTitleOf((r as AiLinkStewardDone).result['page']! as String), 'Fine');
+    });
+  });
+
   test('reload equivalence: an edit through the open page and through the closed page give the same box', () async {
     final code = await connected();
     expect((await tool(code, 'steward_info')).ok, isTrue);
@@ -707,4 +778,23 @@ void main() {
     await nb.flush();
     expect((await read()).ok, isFalse);
   });
+}
+
+// A coordinator that pauses before the body of a publish of a temporary page
+// file (a move intent on a `.tmp` file) and runs [duringWait] in the pause: the
+// wait an iCloud coordination can take. Everything else passes straight through.
+class _PausingCoordinator implements StorageCoordinator {
+  void Function()? duringWait;
+  bool waited = false;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    final publish = write.intents.any((i) => i.kind == CoordinationKind.move && i.path.endsWith('.tmp'));
+    if (publish && duringWait != null) {
+      waited = true;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      duringWait!();
+    }
+    return body();
+  }
 }

@@ -438,7 +438,8 @@ class PageStore {
   /// when the publish landed.
   ///
   /// [stillAllowed], when given, is asked synchronously right before the
-  /// exclusive publish (an authority withdrawn meanwhile, 0229, 0239): false
+  /// OS call of the exclusive publish, after any coordination wait (an
+  /// authority withdrawn meanwhile, 0229, 0239): false
   /// publishes nothing and returns false, as a taken name does; the caller asks
   /// it again to tell the two apart.
   Future<bool> saveNew(
@@ -474,8 +475,11 @@ class PageStore {
       await tmp.writeAsString(text, flush: true);
       if (beforePublish != null) await beforePublish();
       if (onPublishStamp != null) stamp = fileStamp(tmp.path);
-      // Nothing awaits between this check and the publish.
-      published = (stillAllowed == null || stillAllowed()) && await publishExclusive(tmp, path);
+      // The guard is asked inside the coordinated body, right before the OS
+      // call, so a coordination wait can't outlive the authority.
+      published = stillAllowed == null
+          ? await publishExclusive(tmp, path)
+          : await publishExclusiveIf(tmp, path, stillAllowed: stillAllowed) == ExclusivePublish.published;
     } catch (_) {
       if (await tmp.exists()) await tmp.delete();
       rethrow;

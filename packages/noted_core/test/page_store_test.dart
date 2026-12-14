@@ -654,6 +654,60 @@ void main() {
       expect(c.calls, isNotEmpty);
       expect(c.calls.every((w) => w.intents.any((i) => i.kind == CoordinationKind.write)), isTrue);
     });
+
+    group('saveNew with a guard (R-1, 0229, 0239)', () {
+      NotedPage fresh() => NotedPage.create(PageMeta.create(id: 'p1', title: 'One', order: 0));
+      List<String> tmps() => made.listSync().map((e) => e.path).where((p) => p.endsWith('.tmp')).toList();
+
+      test('a permission withdrawn during the coordination wait publishes nothing', () async {
+        made.createSync();
+        var allowed = true;
+        var asked = 0;
+        c.beforeBody = (_) async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          allowed = false;
+        };
+        final ok = await PageStore(made).saveNew(
+          fresh(),
+          stillAllowed: () {
+            asked++;
+            return allowed;
+          },
+        );
+        expect(ok, isFalse);
+        expect(asked, 1, reason: 'asked once, after the wait');
+        expect(File('${made.path}/p1.canvas').existsSync(), isFalse);
+        expect(tmps(), isEmpty, reason: 'the temporary file is removed');
+      });
+
+      test('a guard that stays true publishes', () async {
+        made.createSync();
+        c.beforeBody = (_) => Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(await PageStore(made).saveNew(fresh(), stillAllowed: () => true), isTrue);
+        expect(File('${made.path}/p1.canvas').existsSync(), isTrue);
+        expect(tmps(), isEmpty);
+      });
+
+      test('a coordinator that refuses does not ask the guard', () async {
+        made.createSync();
+        c.refuse = StorageBusy(StorageBusyReason.coordination, [made.path]);
+        var asked = 0;
+        await expectLater(
+          PageStore(made).saveNew(fresh(), stillAllowed: () => ++asked > 0),
+          throwsA(isA<StorageBusy>()),
+        );
+        expect(asked, 0);
+        expect(File('${made.path}/p1.canvas').existsSync(), isFalse);
+      });
+
+      test('a taken name is still false, with the other file untouched', () async {
+        made.createSync();
+        File('${made.path}/p1.canvas').writeAsStringSync('theirs');
+        expect(await PageStore(made).saveNew(fresh(), stillAllowed: () => true), isFalse);
+        expect(File('${made.path}/p1.canvas').readAsStringSync(), 'theirs');
+        expect(tmps(), isEmpty);
+      });
+    });
   });
 
   group('files that are not downloaded', () {
