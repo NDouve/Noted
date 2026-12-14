@@ -1219,7 +1219,14 @@ void main() {
       await tester.tap(delete);
       await tester.pumpAndSettle();
       await tapAsync(tester, find.text('Delete').last);
-      await untilFound(tester, find.text('There are no templates yet.'));
+      // Only the built-in template is left (it has no delete button).
+      await untilCount(tester, appTemplates(), 0);
+      for (var i = 0; i < 10 && find.text('Alpha template').evaluate().isNotEmpty; i++) {
+        await settle(tester);
+      }
+      expect(find.text('Built in'), findsOneWidget);
+      expect(find.text('Alpha template'), findsNothing);
+      expect(find.byTooltip('Delete template'), findsNothing);
       expect(tplFiles(appTemplates()), isEmpty);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();

@@ -182,11 +182,21 @@ class _PickTemplateDialogState extends State<_PickTemplateDialog> {
       title: Text(widget.title),
       content: SizedBox(
         width: 420,
-        child: _items.isEmpty && bad.isEmpty
+        child: _items.isEmpty && bad.isEmpty && widget.listing.builtIn.isEmpty
             ? const Text('There are no templates yet.')
             : ListView(
                 shrinkWrap: true,
                 children: [
+                  // Built in: nothing to delete or rename.
+                  for (final t in widget.listing.builtIn)
+                    ListTile(
+                      key: ValueKey('template-builtin-${t.template.id}'),
+                      dense: true,
+                      leading: const Icon(Icons.description_rounded),
+                      title: Text(_name(t), overflow: TextOverflow.ellipsis),
+                      subtitle: const Text('Built in'),
+                      onTap: () => Navigator.pop(context, t),
+                    ),
                   for (final t in _items)
                     ListTile(
                       key: ValueKey('template-${t.template.id}'),
