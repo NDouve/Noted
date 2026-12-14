@@ -324,7 +324,7 @@ class FlowList extends StatelessWidget {
                 widthFactor: 1,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
-                  children: flowChipWidgets(data, item, palette, room: (box.maxWidth - row.depth * 12.0) * 2 / 5),
+                  children: flowChipWidgets(data, item, palette, room: (box.maxWidth - row.depth * 12.0) * 2 / 5 / MediaQuery.textScalerOf(context).scale(1)),
                 ),
               ),
             ),
