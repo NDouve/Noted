@@ -511,3 +511,10 @@ List<FlowPhase> flowTrackerColumns(FlowData data, List<FlowPhase> phases) {
       ),
   ];
 }
+
+/// The items of a tracker as the header counts them: the work items. The
+/// Inbox, Triage, the phases and the briefs are structure, not items.
+bool trackerCountsAsItem(FlowItem i) => i.trackerKind == null && !i.isBrief;
+
+/// How many items [d] holds for the header ([trackerCountsAsItem]).
+int trackerItemCount(FlowData d) => d.items.where(trackerCountsAsItem).length;

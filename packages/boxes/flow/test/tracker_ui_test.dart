@@ -108,6 +108,37 @@ void main() {
     });
   });
 
+  group('the header counts', () {
+    testWidgets('the Inbox, Triage, phases and briefs are not items; an empty tracker says 0 items', (t) async {
+      await pumpTracker(t, trackerFlow());
+      expect(find.textContaining('9 items'), findsOneWidget, reason: 'the work items only');
+      final empty = trackerFlow().withRecords(FlowKind.item, [for (final i in trackerFlow().items) if (i.trackerKind != null) i]);
+      await pumpTracker(t, empty);
+      expect(find.textContaining('0 items'), findsOneWidget);
+    });
+
+    testWidgets('a filter without a match says 0 of N, "No items match the filter." and clears with a button', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      p.s.setTrackerView(const FlowTrackerView(type: 'flake'));
+      await t.pump();
+      expect(find.textContaining('0 of 9 items'), findsOneWidget);
+      expect(key('flow-no-match'), findsOneWidget);
+      await tap(t, 'flow-clear-filter');
+      expect(key('flow-no-match'), findsNothing);
+      expect(p.s.trackerView.type, isNull);
+      expect(find.textContaining('9 items'), findsOneWidget);
+    });
+
+    testWidgets('an ordinary flow box counts every item, as before', (t) async {
+      final plain = FlowData.empty().withRecords(FlowKind.item, [
+        FlowItem(const {'id': 'a', 'title': 'A', 'status': 'todo', 'order': 'a'}),
+        FlowItem(const {'id': 'b', 'title': 'B', 'status': 'todo', 'order': 'b', 'brief': {'goal': 'g'}}),
+      ]);
+      await pumpTracker(t, plain);
+      expect(find.textContaining('2 items'), findsOneWidget);
+    });
+  });
+
   group('the item editor', () {
     testWidgets('Type, Priority and the suggested phase save as one undo step; undo and redo', (t) async {
       final p = await pumpTracker(t, trackerFlow());

@@ -1844,7 +1844,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                   data: _drillView == null
                       ? (only == null ? _data : _shown)
                       : (scope == null ? _data : _shown).withTop({'view': _drillView!.value}),
-                  total: only == null ? null : _data.items.length,
+                  total: only == null ? null : (tracker ? trackerItemCount(_data) : _data.items.length),
+                  tracker: tracker,
                   palette: palette,
                   filter: _filter,
                   onFilter: editable ? (f) => setState(() => _filter = f) : null,
@@ -1872,7 +1873,17 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                     onReview: () => _openReview(!_review),
                     ordinary: !tracker,
                   ),
-                Expanded(child: content),
+                Expanded(
+                  child: tracker && _tview.filtering && trackerItemCount(_shown) == 0 && trackerItemCount(_data) > 0
+                      ? _NoMatch(
+                          palette: palette,
+                          onClear: () => setState(() {
+                            _tview = _tview.withType(null).withPriority(null);
+                            _filter = null;
+                          }),
+                        )
+                      : content,
+                ),
               ],
             );
             if (editable) {
@@ -1975,4 +1986,24 @@ final class _CurrentFlowBox implements BoxContext<FlowData> {
   void insertFilesBeside(List<IncomingFile> files) => _inner.insertFilesBeside(files);
   @override
   bool get offscreen => _inner.offscreen;
+}
+
+/// What a tracker's view shows when its Type or Priority filter keeps no item.
+class _NoMatch extends StatelessWidget {
+  const _NoMatch({required this.palette, required this.onClear});
+
+  final FlowPalette palette;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('No items match the filter.', key: const ValueKey('flow-no-match'), style: TextStyle(fontSize: 13, color: palette.mutedText)),
+        const SizedBox(height: 6),
+        OutlinedButton(key: const ValueKey('flow-clear-filter'), onPressed: onClear, child: const Text('Clear filter')),
+      ],
+    ),
+  );
 }
