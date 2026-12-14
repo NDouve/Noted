@@ -207,7 +207,7 @@ It first copies `noted_mcp.exe` to `%LOCALAPPDATA%\Noted\mcp`, so a running chat
 claude mcp add noted -s user -- "C:\path\to\Noted\noted_mcp.exe"
 ```
 
-**Claude desktop.** The same script prints the entry to add to `claude_desktop_config.json` (Settings > Developer > Edit Config, or `%APPDATA%\Claude\claude_desktop_config.json`). Merge it with any servers already there, then restart Claude. If you added the server before, delete the old `"env": {"NOTED_TOKEN": ...}` entry from it (the token is no longer used, and the file should not keep it):
+**Claude desktop.** The same script sets `mcpServers.noted` in `claude_desktop_config.json`, the file the app reads, and changes nothing else in it (the text is edited, not rewritten; no BOM; swapped in from a temp file; no backup). For the Microsoft Store app that file is `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\claude_desktop_config.json` (its private `%APPDATA%`), for the classic installer `%APPDATA%\Claude\claude_desktop_config.json`; `-DesktopConfig <path>` names the file explicitly. Run it from a normal PowerShell window, not a terminal inside a packaged app. If the file is not valid JSON, or `mcpServers` is not an object, or the file changed or is held open meanwhile, the script leaves it as it is and prints the entry to add by hand, then restart Claude. If you added the server before, delete the old `"env": {"NOTED_TOKEN": ...}` entry from it (the token is no longer used, and the file should not keep it):
 
 ```json
 {
@@ -222,7 +222,7 @@ claude mcp add noted -s user -- "C:\path\to\Noted\noted_mcp.exe"
 
 There is no token or other secret in the registration: the server's configuration holds nothing to keep private. To give a chat access beyond Open pages, give it a code in the conversation; it passes the code on each call.
 
-Pass `-NoCopy` to register the exe where it is. Run the script with `-PrintOnly` to print the snippet without touching Claude Code. If you move the Noted folder, run it again.
+Pass `-NoCopy` to register the exe where it is. Run the script with `-PrintOnly` to print the snippet and change nothing, or `-SkipDesktop` / `-SkipCode` to leave out Claude desktop or Claude Code. If you move the Noted folder, run it again.
 
 ## Building it
 

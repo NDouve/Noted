@@ -5,7 +5,7 @@
 <#
 .SYNOPSIS
   Pester tests (written for Pester 3.4, which Windows PowerShell 5.1 ships)
-  for the MCP copy in register-mcp.ps1 and package-windows.ps1.
+  for the MCP copy in register-mcp.ps1 and package-windows.ps1, and for\n  register-mcp.ps1 writing the Claude desktop configuration.
 
 .DESCRIPTION
   Everything runs under $TestDrive: the scripts are copied into a fake app
@@ -208,6 +208,201 @@ Describe 'register-mcp.ps1' {
     $out | Should Match 'NOT refreshed because a process holds it'
     Read-Text $dest | Should Be 'old'
     Get-PrintedCommand $out | Should Be $dest
+  }
+}
+
+Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
+  # Every path is under $TestDrive, passed explicitly; APPDATA and LOCALAPPDATA
+  # are pointed there too, so nothing can fall back to the real ones. -SkipCode
+  # keeps the real `claude` CLI out of it, and a fake `claude` function shadows
+  # it, so a script that ignores -SkipCode still cannot reach the real one.
+  BeforeEach {
+    $global:ClaudeCalls = 0
+    function global:claude { $global:ClaudeCalls++; $global:LASTEXITCODE = 0 }
+    $script:oldLocal = $env:LOCALAPPDATA
+    $script:oldRoam = $env:APPDATA
+    $script:app = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force (Join-Path $script:app 'scripts') | Out-Null
+    $script:reg = Join-Path $script:app 'scripts\register-mcp.ps1'
+    Copy-Item (Join-Path $scripts 'register-mcp.ps1') $script:reg
+    $script:roam = Join-Path $script:app 'roaming'
+    $script:local = Join-Path $script:app 'local'
+    New-Item -ItemType Directory -Force $script:roam, $script:local | Out-Null
+    $env:APPDATA = $script:roam
+    $env:LOCALAPPDATA = $script:local
+    $script:exe = Join-Path $script:app 'noted_mcp.exe'
+    New-Exe $script:exe 'exe'
+    $script:pkgDir = Join-Path $script:local 'Packages\Claude_abc123\LocalCache\Roaming\Claude'
+    $script:pkgCfg = Join-Path $script:pkgDir 'claude_desktop_config.json'
+    $script:realDir = Join-Path $script:roam 'Claude'
+    $script:realCfg = Join-Path $script:realDir 'claude_desktop_config.json'
+  }
+  AfterEach {
+    $env:LOCALAPPDATA = $script:oldLocal; $env:APPDATA = $script:oldRoam
+    Remove-Item function:\claude -Force -ErrorAction SilentlyContinue
+    Remove-Variable ClaudeCalls -Scope Global -ErrorAction SilentlyContinue
+  }
+
+  function Run-Desktop([hashtable]$More = @{}) {
+    (& $script:reg -Exe $script:exe -NoCopy -SkipCode -AppData $script:roam -LocalAppData $script:local @More *>&1 | Out-String -Width 4000)
+  }
+  function Put([string]$Path, [byte[]]$Bytes) {
+    New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
+    [IO.File]::WriteAllBytes($Path, $Bytes)
+  }
+  function Utf8([string]$s) { (New-Object Text.UTF8Encoding($false)).GetBytes($s) }
+  function Entry([string]$sep = ' ') { '"noted": { "command": ' + ('"' + $script:exe.Replace('\', '\\') + '"') + ', "args": [] }' }
+  function Read-Bytes([string]$Path) { , [IO.File]::ReadAllBytes($Path) }
+  function Leftovers([string]$Dir) { @(Get-ChildItem $Dir -Force | Where-Object { $_.Name -ne 'claude_desktop_config.json' }).Count }
+
+  $other = "{`n  `"theme`": `"dark`",`n  `"mcpServers`": {`n    `"other`": { `"command`": `"x`", `"args`": [`"a`"], `"env`": {} }`n  },`n  `"note`": `"caf\u00e9 \u2013 $([char]0x00fc)`",`n  `"n`": 1.50`n}`n"
+
+  It 'adds only the noted entry to the packaged copy, text otherwise as it was' {
+    Put $script:pkgCfg (Utf8 $other)
+    $out = Run-Desktop
+    $expected = $other.Replace("`"env`": {} }`n", "`"env`": {} },`n    $(Entry)`n")
+    Read-Text $script:pkgCfg | Should BeExactly $expected
+    $out | Should Match 'set mcpServers\.noted in'
+    Test-Path $script:realCfg | Should Be $false
+    Leftovers $script:pkgDir | Should Be 0
+  }
+
+  It 'keeps CRLF line endings' {
+    $crlf = $other.Replace("`n", "`r`n")
+    Put $script:pkgCfg (Utf8 $crlf)
+    Run-Desktop | Out-Null
+    $r = Read-Text $script:pkgCfg
+    $r | Should Match 'args": \[\] \}\r\n  \}'
+    ($r -replace "`r`n", '').Contains("`n") | Should Be $false
+  }
+
+  It 'reads a file with a BOM and writes none' {
+    $b = [byte[]](0xEF, 0xBB, 0xBF) + (Utf8 $other)
+    Put $script:pkgCfg $b
+    Run-Desktop | Out-Null
+    $r = Read-Bytes $script:pkgCfg
+    ($r[0] -eq 0xEF) | Should Be $false
+    $r[0] | Should Be ([byte][char]'{')
+    Read-Text $script:pkgCfg | Should Match '"noted"'
+  }
+
+  It 'replaces an existing noted entry and leaves its neighbours' {
+    $old = "{ `"mcpServers`": { `"a`": {`"command`":`"1`"}, `"noted`": { `"command`": `"C:\\old.exe`", `"args`": [`"-x`"] }, `"b`": [] } }"
+    Put $script:pkgCfg (Utf8 $old)
+    Run-Desktop | Out-Null
+    Read-Text $script:pkgCfg | Should BeExactly "{ `"mcpServers`": { `"a`": {`"command`":`"1`"}, $(Entry), `"b`": [] } }"
+  }
+
+  It 'adds mcpServers to a file without it, and to an empty object' {
+    Put $script:pkgCfg (Utf8 "{`n  `"theme`": `"dark`"`n}`n")
+    Run-Desktop | Out-Null
+    Read-Text $script:pkgCfg | Should BeExactly "{`n  `"theme`": `"dark`",`n  `"mcpServers`": { $(Entry) }`n}`n"
+    Put $script:pkgCfg (Utf8 "{}`n")
+    Run-Desktop | Out-Null
+    Read-Text $script:pkgCfg | Should BeExactly "{`n  `"mcpServers`": { $(Entry) }`n}`n"
+  }
+
+  It 'creates the file, no BOM, when the packaged folder has none' {
+    New-Item -ItemType Directory -Force (Join-Path $script:local 'Packages\Claude_abc123') | Out-Null
+    Run-Desktop | Out-Null
+    $r = Read-Bytes $script:pkgCfg
+    $r[0] | Should Be ([byte][char]'{')
+    $o = (Read-Text $script:pkgCfg) | ConvertFrom-Json
+    $o.mcpServers.noted.command | Should Be $script:exe
+  }
+
+  It 'writes the classic %APPDATA%\Claude file when there is no packaged app' {
+    Put $script:realCfg (Utf8 $other)
+    Run-Desktop | Out-Null
+    Read-Text $script:realCfg | Should Match '"noted"'
+  }
+
+  It 'prefers the packaged copy and says the other file has a noted entry, leaving it alone' {
+    Put $script:pkgCfg (Utf8 $other)
+    $stale = '{ "mcpServers": { "noted": { "command": "old" } } }'
+    Put $script:realCfg (Utf8 $stale)
+    $out = Run-Desktop
+    Read-Text $script:realCfg | Should BeExactly $stale
+    $out | Should Match "also has a 'noted' entry"
+    Read-Text $script:pkgCfg | Should Match '"noted"'
+  }
+
+  It 'writes nothing when Claude desktop is not installed, and prints the entry' {
+    $out = Run-Desktop
+    $out | Should Match 'was not found'
+    $out | Should Match '"mcpServers"'
+    Test-Path $script:realDir | Should Be $false
+  }
+
+  It 'does not call Claude Code with -SkipCode' {
+    Put $script:pkgCfg (Utf8 $other)
+    Run-Desktop | Out-Null
+    $global:ClaudeCalls | Should Be 0
+  }
+
+  It 'writes nothing with -PrintOnly' {
+    Put $script:pkgCfg (Utf8 $other)
+    Run-Desktop @{ PrintOnly = $true } | Out-Null
+    Read-Text $script:pkgCfg | Should BeExactly $other
+  }
+
+  It 'writes the file named by -DesktopConfig' {
+    $p = Join-Path $script:app 'elsewhere\c.json'
+    Put $p (Utf8 $other)
+    Run-Desktop @{ DesktopConfig = $p } | Out-Null
+    Read-Text $p | Should Match '"noted"'
+  }
+
+  foreach ($case in @(
+      @{ n = 'invalid JSON'; t = '{ "a": ' },
+      @{ n = 'a top level array'; t = '[1, 2]' },
+      @{ n = 'an mcpServers that is not an object'; t = '{ "mcpServers": [] }' },
+      @{ n = 'a trailing comma'; t = '{ "a": 1, }' })) {
+    It "refuses $($case.n) and leaves the file" {
+      Put $script:pkgCfg (Utf8 $case.t)
+      $failed = $false
+      $out = ''
+      try { $out = Run-Desktop } catch { $failed = $true; $out = $_.Exception.Message }
+      $failed | Should Be $true
+      $out | Should Match 'was not changed'
+      Read-Text $script:pkgCfg | Should BeExactly $case.t
+      Leftovers $script:pkgDir | Should Be 0
+    }
+  }
+
+  It 'refuses bytes that are not UTF-8' {
+    $b = [byte[]](0x7B, 0x22, 0xE9, 0x22, 0x3A, 0x31, 0x7D)
+    Put $script:pkgCfg $b
+    { Run-Desktop } | Should Throw
+    (Read-Bytes $script:pkgCfg).Length | Should Be $b.Length
+  }
+
+  It 'refuses a config another program holds open, and leaves it' {
+    Put $script:pkgCfg (Utf8 $other)
+    $h = New-Object IO.FileStream($script:pkgCfg, 'Open', 'Read', ([IO.FileShare]'Read'))
+    try { { Run-Desktop } | Should Throw } finally { $h.Dispose() }
+    Read-Text $script:pkgCfg | Should BeExactly $other
+    Leftovers $script:pkgDir | Should Be 0
+  }
+
+  It 'refuses when the config changes between reading and replacing it' {
+    . ([scriptblock]::Create(((Get-Content $script:reg -Raw) -replace '(?s)\nif \(-not \$Exe\) \{.*$', '')))
+    Put $script:pkgCfg (Utf8 $other)
+    $script:calls = 0
+    function Read-ConfigBytes([string]$Path) {
+      $script:calls++
+      if ($script:calls -eq 2) { [IO.File]::WriteAllText($Path, '{ "theme": "light" }') }
+      $fs = New-Object IO.FileStream($Path, 'Open', 'Read', ([IO.FileShare]'ReadWrite, Delete'))
+      try { $ms = New-Object IO.MemoryStream; $fs.CopyTo($ms); , $ms.ToArray() } finally { $fs.Dispose() }
+    }
+    { Write-DesktopConfig $script:pkgCfg 'noted' $script:exe } | Should Throw 'changed by another program'
+    Read-Text $script:pkgCfg | Should BeExactly '{ "theme": "light" }'
+    Leftovers $script:pkgDir | Should Be 0
+  }
+
+  It 'is not a packaged process here' {
+    . ([scriptblock]::Create(((Get-Content $script:reg -Raw) -replace '(?s)\nif \(-not \$Exe\) \{.*$', '')))
+    Test-PackagedProcess | Should Be $false
   }
 }
 
