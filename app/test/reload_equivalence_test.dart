@@ -5607,12 +5607,13 @@ extension _XSteps on _Run {
   /// Waits for an expiry. One that finds a file of the folder it has not stamped
   /// is kept and tried again after the next check there (a limit of the design),
   /// so the folder is checked as the watcher would meanwhile.
-  Future<void> _xExpired(bool Function() done, String loc, String what) async {
+  Future<void> _xExpired(bool Function() done, String loc, String what, {String? alsoLoc}) async {
     final end = DateTime.now().add(const Duration(seconds: 8));
     while (!done()) {
       if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
       await Future<void>.delayed(const Duration(milliseconds: 150));
       if (!done()) await _xCheckLoc(loc);
+      if (alsoLoc != null && !done()) await _xCheckLoc(alsoLoc);
     }
   }
 
@@ -6820,7 +6821,8 @@ extension _XSteps on _Run {
     expect(_xTrash(s), hasLength(2));
     final snapshot = {for (final p in gone) p: model.remove(p)!};
     nb.discardDeleted(deleted);
-    await _xExpired(() => _xTrash(r).isEmpty && _xTrash(s).isEmpty, 'pages', 'the expiry of both set-asides');
+    // The subpage's set-aside is in its own folder, so that folder is checked too.
+    await _xExpired(() => _xTrash(r).isEmpty && _xTrash(s).isEmpty, 'pages', 'the expiry of both set-asides', alsoLoc: 'x');
     for (final p in gone) {
       model[p] = snapshot[p]!;
       await _xClear(p);
