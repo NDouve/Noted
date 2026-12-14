@@ -872,7 +872,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
           final op = cellEditOp(data, cell, text);
           if (op == null) return;
           final r = applyFlowOps(data, [op]);
-          if (r is! FlowOpsApplied) return;
+          if (r is! FlowOpsApplied || flowTrackerUserRefusal(data, r.data) != null) return;
           if (canvas != null) {
             canvas.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse));
           } else {
