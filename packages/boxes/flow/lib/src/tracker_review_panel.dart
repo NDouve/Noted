@@ -1,0 +1,341 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter/material.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'timeline_painter.dart';
+import 'tracker_support.dart';
+
+/// How many lines a Review list shows before it says "and N more".
+const int flowReviewListLimit = 20;
+
+/// What the Review panel asks of the box.
+class TrackerReviewActions {
+  const TrackerReviewActions({
+    required this.onClose,
+    required this.onMove,
+    required this.onBrief,
+    required this.onApprove,
+    required this.onReject,
+    this.onOpen,
+  });
+
+  final VoidCallback onClose;
+
+  /// Move item to phase (a suggested promotion).
+  final void Function(String itemId, String phaseId) onMove;
+
+  /// A brief's decision: `now`, `later` (with the chosen Later phase) or `cut`.
+  final void Function(String briefId, String decision, String? laterPhase) onBrief;
+  final void Function(TrackerProposalView view) onApprove;
+  final void Function(TrackerProposalView view) onReject;
+  final void Function(TrackerProposalView view)? onOpen;
+}
+
+/// The Review panel: what closed since the last review, what is blocked or
+/// stalled, whether the Active phase's exit line is met, suggested
+/// promotions, open briefs, proposals (when the app supplies them) and the
+/// last written review. Everything that came from a steward is plain text.
+class TrackerReviewPanel extends StatelessWidget {
+  const TrackerReviewPanel({
+    super.key,
+    required this.data,
+    required this.review,
+    required this.palette,
+    required this.actions,
+    required this.offReason,
+    this.proposals,
+  });
+
+  final FlowData data;
+  final TrackerReviewData review;
+  final FlowPalette palette;
+  final TrackerReviewActions actions;
+
+  /// Why the buttons that change the box are off, or null.
+  final String? offReason;
+
+  /// The proposals with their states, or null when the app supplies none (the
+  /// section is then left out).
+  final List<TrackerProposalView>? proposals;
+
+  static String _date(int ms) {
+    final d = DateTime.fromMillisecondsSinceEpoch(ms);
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${d.year}-${two(d.month)}-${two(d.day)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = TextStyle(fontSize: 12, color: palette.text);
+    final muted = TextStyle(fontSize: 12, color: palette.mutedText);
+    final head = text.copyWith(fontWeight: FontWeight.w600);
+    final on = offReason == null;
+    final children = <Widget>[];
+
+    void heading(String t, {Key? key}) => children.add(Padding(padding: const EdgeInsets.only(top: 12, bottom: 2), child: Text(t, key: key, style: head)));
+    void line(String t, {Key? key}) => children.add(Text(t, key: key, style: muted));
+    void list(List<FlowItem> items, String empty, {String Function(FlowItem)? extra}) {
+      if (items.isEmpty) {
+        line(empty);
+        return;
+      }
+      for (final i in items.take(flowReviewListLimit)) {
+        children.add(Text('${flowOneLine(i.title.isEmpty ? 'Untitled' : i.title)}${extra == null ? '' : extra(i)}', style: text));
+      }
+      if (items.length > flowReviewListLimit) line('and ${items.length - flowReviewListLimit} more');
+    }
+
+    heading(review.last == null ? 'Closed (no review written yet)' : 'Closed since the last review', key: const ValueKey('flow-review-closed'));
+    list(review.closed, 'Nothing closed.', extra: (i) => i.end == null ? '' : ' (${i.end})');
+    heading('Blocked', key: const ValueKey('flow-review-blocked'));
+    list(review.blocked, 'Nothing is blocked.');
+    heading('Stalled (In progress for more than $flowStalledDays days)', key: const ValueKey('flow-review-stalled'));
+    list(review.stalled, 'Nothing has stalled.', extra: (i) => ' (since ${i.start})');
+    heading('Active phase', key: const ValueKey('flow-review-exit'));
+    final a = review.active;
+    if (a == null) {
+      line('No phase is Active.');
+    } else {
+      line('${flowOneLine(a.title)}: exit line ${review.exitMet ? 'met' : 'not met'}'
+          '${a.exit.isEmpty ? ' (no exit line)' : a.exitConfirmed ? '' : ' (not confirmed)'}', key: const ValueKey('flow-review-exit-state'));
+      if (a.exit.isNotEmpty) line(a.exit);
+    }
+
+    heading('Suggested promotions', key: const ValueKey('flow-review-promotions'));
+    if (review.promotions.isEmpty) line('None.');
+    for (final (item, phase) in review.promotions.take(flowReviewListLimit)) {
+      children.add(
+        Row(
+          children: [
+            Expanded(child: Text('${flowOneLine(item.title)} → ${flowOneLine(phase.title)}', style: text)),
+            TextButton(
+              key: ValueKey('flow-move-${item.id}'),
+              onPressed: on ? () => actions.onMove(item.id, phase.id) : null,
+              child: const Text('Move'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (review.promotions.length > flowReviewListLimit) line('and ${review.promotions.length - flowReviewListLimit} more');
+
+    heading('Open briefs', key: const ValueKey('flow-review-briefs'));
+    if (review.briefs.isEmpty) line('None.');
+    for (final b in review.briefs.take(flowReviewListLimit)) {
+      final later = flowLaterPhases(data);
+      children.add(Text(flowOneLine(b.title), style: text));
+      final goal = b.brief?['goal'];
+      if (goal is String && goal.isNotEmpty) children.add(Text(goal, style: muted, maxLines: 3, overflow: TextOverflow.ellipsis));
+      children.add(
+        Wrap(
+          spacing: 4,
+          children: [
+            TextButton(key: ValueKey('flow-brief-now-${b.id}'), onPressed: on ? () => actions.onBrief(b.id, 'now', null) : null, child: const Text('Now')),
+            if (later.length > 1)
+              PopupMenuButton<String>(
+                key: ValueKey('flow-brief-later-${b.id}'),
+                tooltip: 'Later: pick a phase',
+                enabled: on,
+                onSelected: (p) => actions.onBrief(b.id, 'later', p),
+                itemBuilder: (_) => [for (final p in later) PopupMenuItem<String>(value: p.id, child: Text(flowOneLine(p.title)))],
+                child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10), child: Text('Later', style: TextStyle(color: on ? palette.accent : palette.mutedText))),
+              )
+            else
+              TextButton(key: ValueKey('flow-brief-later-${b.id}'), onPressed: on ? () => actions.onBrief(b.id, 'later', null) : null, child: const Text('Later')),
+            TextButton(key: ValueKey('flow-brief-cut-${b.id}'), onPressed: on ? () => actions.onBrief(b.id, 'cut', null) : null, child: const Text('Cut')),
+          ],
+        ),
+      );
+    }
+
+    final ps = proposals;
+    if (ps != null) {
+      heading('Proposals', key: const ValueKey('flow-review-proposals'));
+      final shown = [
+        for (final v in ps)
+          if (v.state.status != TrackerProposalStatus.applied && v.state.status != TrackerProposalStatus.rejected) v,
+      ];
+      if (shown.isEmpty) line('None waiting.');
+      for (final v in shown) {
+        children.add(_proposal(context, v, text, muted, on));
+      }
+    }
+
+    heading('Last review', key: const ValueKey('flow-review-last'));
+    final last = review.last;
+    if (last == null) {
+      line('None written yet.');
+    } else {
+      line('${_date(last.at)}${last.by.isEmpty ? '' : ' by ${flowOneLine(last.by)}'}');
+      children.add(Text(last.text, key: const ValueKey('flow-review-text'), style: text));
+    }
+
+    return Material(
+      key: const ValueKey('flow-review-panel'),
+      color: palette.background,
+      elevation: 3,
+      child: DecoratedBox(
+        decoration: BoxDecoration(border: Border(left: BorderSide(color: palette.grid))),
+        child: Column(
+          children: [
+            SizedBox(
+              height: 32,
+              child: Row(
+                children: [
+                  const SizedBox(width: 10),
+                  Expanded(child: Text('Review', style: head)),
+                  IconButton(
+                    key: const ValueKey('flow-review-close'),
+                    tooltip: 'Close the Review panel',
+                    iconSize: 16,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+                    onPressed: actions.onClose,
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+            ),
+            if (offReason != null)
+              Padding(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2), child: Text(offReason!, style: text.copyWith(color: palette.warning))),
+            Expanded(
+              child: ListView(padding: const EdgeInsets.fromLTRB(10, 0, 10, 10), children: children),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _proposal(BuildContext context, TrackerProposalView v, TextStyle text, TextStyle muted, bool on) {
+    final p = v.proposal;
+    final s = v.state;
+    final changes = describeTrackerOps(p.ops ?? const [], box: data).length;
+    final String status = switch (s.status) {
+      TrackerProposalStatus.open => 'Waiting for your decision',
+      TrackerProposalStatus.outOfDate => 'Out of date: ${s.why ?? 'the box has changed'}',
+      TrackerProposalStatus.gone => 'The box is gone',
+      TrackerProposalStatus.waiting => 'Waiting for the page',
+      TrackerProposalStatus.applied => 'Applied',
+      TrackerProposalStatus.rejected => 'Rejected',
+    };
+    return Padding(
+      key: ValueKey('flow-proposal-${p.id}'),
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(p.reason ?? '', key: ValueKey('flow-proposal-reason-${p.id}'), style: text),
+          Text('${p.by?.label ?? ''} · $changes ${changes == 1 ? 'change' : 'changes'}', style: muted),
+          Text(status, key: ValueKey('flow-proposal-status-${p.id}'), style: muted.copyWith(color: s.status == TrackerProposalStatus.open ? palette.accent : palette.warning)),
+          Wrap(
+            spacing: 4,
+            children: [
+              if (s.status == TrackerProposalStatus.open)
+                FilledButton(key: ValueKey('flow-proposal-approve-${p.id}'), onPressed: on ? () => actions.onApprove(v) : null, child: const Text('Approve…')),
+              OutlinedButton(key: ValueKey('flow-proposal-reject-${p.id}'), onPressed: () => actions.onReject(v), child: const Text('Reject')),
+              if (actions.onOpen != null) TextButton(key: ValueKey('flow-proposal-open-${p.id}'), onPressed: () => actions.onOpen!(v), child: const Text('Open')),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The approval question: the reason, the full list of changes (scrollable,
+/// every line shown), and for each phase the ops mark Done its exit line in
+/// full with an unticked "Exit line met". Approve stays off until each is
+/// ticked. Returns the phases ticked (phase id to the hash of the exit line
+/// shown), or null when the user cancelled.
+Future<Map<String, String>?> showTrackerApprovalDialog(BuildContext context, {required TrackerProposalView view, required FlowData data}) =>
+    showDialog<Map<String, String>>(context: context, builder: (_) => TrackerApprovalDialog(view: view, data: data));
+
+class TrackerApprovalDialog extends StatefulWidget {
+  const TrackerApprovalDialog({super.key, required this.view, required this.data});
+
+  final TrackerProposalView view;
+  final FlowData data;
+
+  @override
+  State<TrackerApprovalDialog> createState() => _TrackerApprovalDialogState();
+}
+
+class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
+  final Set<String> _ticked = {};
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.view.proposal;
+    final lines = trackerApprovalLines(p.ops ?? const [], widget.data);
+    final done = trackerPhasesBecomingDone(widget.data, p);
+    final ready = done.every((x) => _ticked.contains(x.id));
+    return AlertDialog(
+      key: const ValueKey('flow-approval-dialog'),
+      title: const Text('Approve this proposal?'),
+      content: SizedBox(
+        width: 460,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(p.reason ?? '', key: const ValueKey('flow-approval-reason')),
+            Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 4),
+              child: Text('${lines.length} ${lines.length == 1 ? 'change' : 'changes'}, all shown:', key: const ValueKey('flow-approval-count')),
+            ),
+            Flexible(
+              child: Scrollbar(
+                controller: _scroll,
+                thumbVisibility: true,
+                child: ListView.builder(
+                  key: const ValueKey('flow-approval-lines'),
+                  controller: _scroll,
+                  shrinkWrap: true,
+                  itemCount: lines.length,
+                  itemBuilder: (_, n) => Padding(padding: const EdgeInsets.symmetric(vertical: 2), child: Text('${n + 1}. ${lines[n]}')),
+                ),
+              ),
+            ),
+            for (final ph in done) ...[
+              const SizedBox(height: 8),
+              Text('${flowOneLine(ph.title)} becomes Done. Its exit line:'),
+              Text(ph.exit.isEmpty ? '(no exit line)' : ph.exit, key: ValueKey('flow-approval-exit-${ph.id}')),
+              CheckboxListTile(
+                key: ValueKey('flow-approval-met-${ph.id}'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text('Exit line met'),
+                value: _ticked.contains(ph.id),
+                onChanged: ph.exit.isEmpty ? null : (v) => setState(() => v == true ? _ticked.add(ph.id) : _ticked.remove(ph.id)),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(key: const ValueKey('flow-approval-cancel'), onPressed: () => Navigator.of(context).pop(), child: const Text('Cancel')),
+        FilledButton(
+          key: const ValueKey('flow-approval-approve'),
+          onPressed: ready
+              ? () => Navigator.of(context).pop({
+                  for (final ph in done)
+                    if (_ticked.contains(ph.id)) ph.id: flowExitHash(ph.exit),
+                })
+              : null,
+          child: const Text('Approve'),
+        ),
+      ],
+    );
+  }
+}

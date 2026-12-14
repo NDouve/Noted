@@ -13,10 +13,11 @@ import 'package:noted_core/noted_core.dart';
 
 import 'flow_header.dart';
 import 'flow_module.dart';
-import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly;
+import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly, flowMakeTrackerBlocked;
 import 'org_layout.dart';
 import 'org_painter.dart';
 import 'timeline_painter.dart';
+import 'tracker_support.dart';
 
 /// The smallest and largest zoom inside the org chart.
 const double orgMinScale = 0.25;
@@ -37,6 +38,7 @@ class OrgChartView extends StatefulWidget {
     this.showHeader = true,
     this.filter,
     this.only,
+    this.sort = FlowTrackerSort.stored,
   });
 
   final FlowModule module;
@@ -53,6 +55,9 @@ class OrgChartView extends StatefulWidget {
 
   /// The items shown (a drill-down from the Roadmap), or null for all.
   final Set<String>? only;
+
+  /// How the work items under each parent are sorted (display only).
+  final FlowTrackerSort sort;
 
   @override
   State<OrgChartView> createState() => OrgChartViewState();
@@ -84,6 +89,7 @@ class OrgChartViewState extends State<OrgChartView> implements FlowBoxTarget {
   int _collapseVersion = 0;
   int? _layoutCollapseVersion;
   Set<String>? _layoutOnly;
+  FlowTrackerSort? _layoutSort;
 
   /// The data shown (for tests).
   FlowData get data => _data;
@@ -106,13 +112,15 @@ class OrgChartViewState extends State<OrgChartView> implements FlowBoxTarget {
     if (l != null &&
         identical(_layoutData, _data) &&
         _layoutCollapseVersion == _collapseVersion &&
-        identical(_layoutOnly, widget.only)) {
+        identical(_layoutOnly, widget.only) &&
+        _layoutSort == widget.sort) {
       return l;
     }
     _layoutData = _data;
     _layoutCollapseVersion = _collapseVersion;
     _layoutOnly = widget.only;
-    return _layout = layoutOrgChart(_data, collapsed: _collapsed, only: widget.only);
+    _layoutSort = widget.sort;
+    return _layout = layoutOrgChart(_data, collapsed: _collapsed, only: widget.only, sort: widget.sort);
   }
 
   /// Where content point (0, 0) is drawn before scrolling: the chart is
@@ -203,6 +211,14 @@ class OrgChartViewState extends State<OrgChartView> implements FlowBoxTarget {
 
   @override
   String? get autoArrangeBlocked => flowArrangeFlowchartOnly;
+
+  @override
+  String? get makeTrackerBlocked => flowMakeTrackerBlocked(_data, editable: widget.editable);
+
+  @override
+  void makeTracker() {
+    if (makeTrackerBlocked == null) apply([FlowWireOp.setTracker()]);
+  }
 
   @override
   void autoArrange() {}

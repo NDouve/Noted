@@ -7,6 +7,8 @@ import 'dart:ui' show Offset, Rect;
 
 import 'package:noted_core/noted_core.dart';
 
+import 'tracker_support.dart';
+
 /// The width of a Roadmap column.
 const double roadmapColumnWidth = 240;
 
@@ -236,8 +238,16 @@ final class RoadmapLayout {
 /// wide, left to right; each column's descendants as rows indented by depth
 /// (up to [roadmapMaxIndentLevels]); the children of an item in [collapsed]
 /// are not shown.
-RoadmapLayout layoutRoadmap(FlowData data, {Set<String> collapsed = const {}}) {
-  final phases = flowRollup(data);
+RoadmapLayout layoutRoadmap(
+  FlowData data, {
+  Set<String> collapsed = const {},
+  Set<String>? only,
+  FlowTrackerSort sort = FlowTrackerSort.stored,
+  Set<String> expandedDone = const {},
+}) {
+  data = flowViewData(data, only: only, sort: sort);
+  var phases = flowRollup(data);
+  if (data.isTracker) phases = flowTrackerColumns(data, phases);
   final columns = <RoadmapColumn>[];
   var x = roadmapGap;
   var bottom = 0.0;
@@ -245,7 +255,9 @@ RoadmapLayout layoutRoadmap(FlowData data, {Set<String> collapsed = const {}}) {
     final rows = <RoadmapRow>[];
     var y = roadmapGap + roadmapHeaderHeight;
     int? hideBelow;
-    for (var k = 0; k < p.rows.length; k++) {
+    // A tracker's Done phase is collapsed to its header unless expanded.
+    final folded = data.isTracker && flowIsDonePhase(p.item) && !expandedDone.contains(p.item.id);
+    for (var k = 0; k < p.rows.length && !folded; k++) {
       final r = p.rows[k];
       if (hideBelow != null) {
         if (r.depth > hideBelow) continue;
@@ -274,8 +286,8 @@ RoadmapLayout layoutRoadmap(FlowData data, {Set<String> collapsed = const {}}) {
       y += roadmapRowHeight;
       if (isCollapsed) hideBelow = r.depth;
     }
-    final addRow = Rect.fromLTWH(x, y, roadmapColumnWidth, roadmapRowHeight);
-    y += roadmapRowHeight;
+    final addRow = folded ? Rect.fromLTWH(x, y, 0, 0) : Rect.fromLTWH(x, y, roadmapColumnWidth, roadmapRowHeight);
+    if (!folded) y += roadmapRowHeight;
     columns.add(
       RoadmapColumn(
         phase: p,

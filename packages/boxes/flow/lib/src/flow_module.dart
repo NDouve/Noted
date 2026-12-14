@@ -13,6 +13,7 @@ import 'flow_codec.dart';
 import 'flow_commands.dart' show flowCommands, newFlowBoxSize;
 import 'flow_export.dart';
 import 'flow_view.dart';
+import 'tracker_support.dart' show FlowProposals;
 
 /// The flow box module (`noted.flow`): items, statuses, lanes and links in
 /// one model, shown as a timeline with a list column. On by default and
@@ -21,10 +22,14 @@ final class FlowModule extends BoxModule<FlowData> {
   /// [clock] gives the today line (the device's local time by default).
   /// [weekStart] (1 Monday to 7 Sunday) defaults to the platform locale's,
   /// from CLDR (`flowWeekStart`).
-  FlowModule({this.clock = const SystemFlowClock(), int? weekStart})
+  FlowModule({this.clock = const SystemFlowClock(), int? weekStart, this.proposals})
     : weekStart = weekStart ?? _localeWeekStart();
 
   final FlowClock clock;
+
+  /// The tracker proposals the app supplies (task 7b), or null: the Review
+  /// panel then has no proposals section.
+  final FlowProposals? proposals;
 
   /// The first day of the week on the timeline's week zoom.
   final int weekStart;

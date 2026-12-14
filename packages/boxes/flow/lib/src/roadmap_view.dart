@@ -14,10 +14,11 @@ import 'package:noted_core/noted_core.dart';
 import 'draft_hook.dart';
 import 'flow_header.dart';
 import 'flow_module.dart';
-import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly;
+import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly, flowMakeTrackerBlocked;
 import 'roadmap_layout.dart';
 import 'roadmap_painter.dart';
 import 'timeline_painter.dart';
+import 'tracker_support.dart';
 
 /// The views a Roadmap column drills down into.
 const List<FlowView> roadmapDrillViews = [FlowView.timeline, FlowView.flowchart, FlowView.orgChart];
@@ -26,7 +27,16 @@ const List<FlowView> roadmapDrillViews = [FlowView.timeline, FlowView.flowchart,
 /// its subtree as rows, a roll-up header per column. With [editable] false
 /// (the read view) it takes no input. The header is drawn by the caller.
 class RoadmapView extends StatefulWidget {
-  const RoadmapView({super.key, required this.module, required this.box, required this.editable, this.onDrill});
+  const RoadmapView({
+    super.key,
+    required this.module,
+    required this.box,
+    required this.editable,
+    this.onDrill,
+    this.only,
+    this.sort = FlowTrackerSort.stored,
+    this.onEdit,
+  });
 
   final FlowModule module;
   final BoxContext<FlowData> box;
@@ -35,6 +45,16 @@ class RoadmapView extends StatefulWidget {
   /// Called with a phase id and the view chosen from its title's menu
   /// ("Show in Timeline", ...). No menu when null.
   final void Function(String phase, FlowView view)? onDrill;
+
+  /// The ids shown (a tracker's Type and Priority filter), or null for all.
+  final Set<String>? only;
+
+  /// How the work items under each parent are sorted (display only).
+  final FlowTrackerSort sort;
+
+  /// Opens the item editor for a phase ("Edit phase..." in its title menu);
+  /// no entry when null.
+  final Future<void> Function(String id)? onEdit;
 
   @override
   State<RoadmapView> createState() => RoadmapViewState();
@@ -102,11 +122,35 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   /// The current layout (for tests and export).
   RoadmapLayout get layout {
     final l = _layout;
-    if (l != null && identical(_layoutData, _data) && _layoutCollapseVersion == _collapseVersion) return l;
+    if (l != null &&
+        identical(_layoutData, _data) &&
+        _layoutCollapseVersion == _collapseVersion &&
+        identical(_layoutOnly, widget.only) &&
+        _layoutSort == widget.sort) {
+      return l;
+    }
     _layoutData = _data;
     _layoutCollapseVersion = _collapseVersion;
-    return _layout = layoutRoadmap(_data, collapsed: _collapsed);
+    _layoutOnly = widget.only;
+    _layoutSort = widget.sort;
+    return _layout = layoutRoadmap(_data, collapsed: _collapsed, only: widget.only, sort: widget.sort, expandedDone: _expandedDone);
   }
+
+  Set<String>? _layoutOnly;
+  FlowTrackerSort? _layoutSort;
+
+  // The Done phases of a tracker the user opened (view state only).
+  final Set<String> _expandedDone = {};
+
+  /// The Done phases shown open (for tests).
+  Set<String> get expandedDone => Set.unmodifiable(_expandedDone);
+
+  /// Opens or folds a tracker's Done phase. View state: not saved, no undo
+  /// step.
+  void toggleDone(String phase) => setState(() {
+    if (!_expandedDone.remove(phase)) _expandedDone.add(phase);
+    _collapseVersion++;
+  });
 
   /// The chart-local position of content point [c].
   Offset contentToLocal(Offset c) => c - _scroll;
@@ -245,6 +289,14 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   String? get autoArrangeBlocked => flowArrangeFlowchartOnly;
 
   @override
+  String? get makeTrackerBlocked => flowMakeTrackerBlocked(_data, editable: widget.editable);
+
+  @override
+  void makeTracker() {
+    if (makeTrackerBlocked == null) apply([FlowWireOp.setTracker()]);
+  }
+
+  @override
   void autoArrange() {}
 
   @override
@@ -288,20 +340,36 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   Future<void> _drillMenu(String phase, Offset global) async {
     final drill = widget.onDrill;
     if (drill == null) return;
-    final picked = await showMenu<FlowView>(
+    final item = _data.itemsById[phase];
+    final tracked = _data.isTracker && item != null && item.trackerKind != null;
+    final picked = await showMenu<Object>(
       context: context,
       position: RelativeRect.fromLTRB(global.dx, global.dy, global.dx, global.dy),
       items: [
         for (final v in roadmapDrillViews)
-          NotedMenuItem<FlowView>(
+          NotedMenuItem<Object>(
             key: ValueKey('flow-drill-${v.value}'),
             value: v,
             label: 'Show in ${FlowHeader.viewLabel(v)}',
           ),
+        if (tracked && widget.onEdit != null && item.trackerKind == FlowItemKind.phase)
+          const NotedMenuItem<Object>(key: ValueKey('flow-phase-edit'), value: 'edit', label: 'Edit phase…'),
+        if (tracked && flowIsDonePhase(item))
+          NotedMenuItem<Object>(
+            key: const ValueKey('flow-phase-fold'),
+            value: 'fold',
+            label: _expandedDone.contains(phase) ? 'Fold this Done phase' : 'Open this Done phase',
+          ),
       ],
     );
     if (picked == null || !mounted) return;
-    drill(phase, picked);
+    if (picked is FlowView) {
+      drill(phase, picked);
+    } else if (picked == 'edit') {
+      await widget.onEdit!(phase);
+    } else if (picked == 'fold') {
+      toggleDone(phase);
+    }
   }
 
   static String _modifierLabel() =>

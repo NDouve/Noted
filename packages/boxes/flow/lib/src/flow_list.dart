@@ -8,6 +8,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'timeline_layout.dart';
 import 'timeline_painter.dart';
+import 'tracker_chips.dart';
 
 /// The columns of the list beside the timeline.
 enum FlowColumn {
@@ -294,6 +295,7 @@ class FlowList extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
           ),
+          if (title) ...flowChipWidgets(data, item, palette),
         ],
       );
     }

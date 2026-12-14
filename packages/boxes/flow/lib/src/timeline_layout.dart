@@ -7,6 +7,8 @@ import 'dart:ui' show Offset, Rect;
 
 import 'package:noted_core/noted_core.dart';
 
+import 'tracker_support.dart';
+
 /// The height of one row of the list and the timeline.
 const double flowRowHeight = 28;
 
@@ -160,8 +162,9 @@ TimelineLayout layoutTimeline(
   required int today,
   String? statusFilter,
   Set<String>? only,
+  FlowTrackerSort sort = FlowTrackerSort.stored,
 }) {
-  if (only != null) data = flowOnly(data, only);
+  data = flowViewData(data, only: only, sort: sort);
   final lanes = flowTree(data);
   final rows = <TimelineRow>[];
   final showLanes = data.groups.isNotEmpty;

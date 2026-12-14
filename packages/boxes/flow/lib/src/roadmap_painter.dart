@@ -7,6 +7,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'roadmap_layout.dart';
 import 'timeline_painter.dart';
+import 'tracker_chips.dart';
 
 /// The status counts of [phase] as text, done statuses first: "4 done · 2 in
 /// progress · 1 not started". Statuses no counted item has are left out.
@@ -30,7 +31,8 @@ String roadmapStatusText(FlowData data, FlowPhase phase) {
 ({String line, String? state}) roadmapHeaderText(FlowData data, FlowPhase phase) {
   final status = data.statusOf(phase.item)?.label ?? '';
   final line = '${phase.doneText}${phase.rows.isEmpty ? '' : ' · $status'}';
-  final label = phase.state == FlowPhaseState.done ? 'Done' : (phase.current ? 'Current' : null);
+  final tracked = data.isTracker ? _trackerLabel(phase.item) : null;
+  final label = tracked ?? (phase.state == FlowPhaseState.done ? 'Done' : (phase.current ? 'Current' : null));
   final repeated = label != null && phase.rows.isNotEmpty && status.toLowerCase() == label.toLowerCase();
   return (line: line, state: repeated ? null : label);
 }
@@ -242,16 +244,17 @@ class RoadmapPainter extends CustomPainter {
         left += 14;
       }
       if (!hidden.contains(id)) {
+        final chips = paintFlowChips(canvas, data, r.item, palette, right: r.rect.right - 6, centreY: r.rect.center.dy, alpha: dragged ? 0.4 : 1);
         _text(
           canvas,
           flowOneLine(r.item.title),
           Offset(left, r.rect.center.dy),
           color: (matches.contains(id) ? palette.today : palette.text).withValues(alpha: dragged ? 0.4 : 1),
-          maxWidth: r.rect.right - left - 6,
+          maxWidth: r.rect.right - left - 6 - chips,
         );
       }
     }
-    if (editable && !hidden.contains('+${c.id}')) {
+    if (editable && c.addRow.height > 0 && !hidden.contains('+${c.id}')) {
       _text(canvas, '+ Add step', Offset(c.addRow.left + 12, c.addRow.center.dy), color: palette.mutedText, size: 11);
     }
   }
@@ -270,3 +273,16 @@ class RoadmapPainter extends CustomPainter {
 }
 
 bool _sameSet(Set<String> a, Set<String> b) => a.length == b.length && a.containsAll(b);
+
+// A tracker's column says what it is: Inbox, Triage, or the phase's state.
+String? _trackerLabel(FlowItem i) => switch (i.trackerKind) {
+  FlowItemKind.inbox => 'Inbox',
+  FlowItemKind.triage => 'Triage',
+  FlowItemKind.phase => switch (i.trackerState) {
+    FlowPhaseStateValue.active => 'Active',
+    FlowPhaseStateValue.later => 'Later',
+    FlowPhaseStateValue.done => 'Done',
+    _ => null,
+  },
+  _ => null,
+};

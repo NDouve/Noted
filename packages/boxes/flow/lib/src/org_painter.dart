@@ -9,6 +9,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'org_layout.dart';
 import 'timeline_painter.dart';
+import 'tracker_chips.dart';
 
 /// A card being dragged onto another to re-parent it.
 @immutable
@@ -187,9 +188,10 @@ class OrgChartPainter extends CustomPainter {
       titleWidth -= 40;
     }
     _text(canvas, item.title, Offset(r.left + 10, r.top + 13), color: textColor, weight: FontWeight.w600, maxWidth: titleWidth);
+    final chips = paintFlowChips(canvas, data, item, palette, right: r.right - 8, centreY: r.top + 29, alpha: alpha);
     final owner = item.owner;
     if (owner != null && owner.isNotEmpty) {
-      _text(canvas, owner, Offset(r.left + 10, r.top + 29), color: muted, size: 11, maxWidth: r.width - 20);
+      _text(canvas, owner, Offset(r.left + 10, r.top + 29), color: muted, size: 11, maxWidth: r.width - 20 - chips);
     }
 
     // The status badge names the status, so it is never shown by colour

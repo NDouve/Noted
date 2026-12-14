@@ -25,6 +25,10 @@ import 'org_chart_view.dart';
 import 'roadmap_view.dart';
 import 'timeline_layout.dart';
 import 'timeline_painter.dart';
+import 'tracker_bar.dart';
+import 'tracker_item_dialog.dart';
+import 'tracker_review_panel.dart';
+import 'tracker_support.dart';
 
 /// What the module's commands act on: the flow box that has keyboard focus.
 abstract interface class FlowBoxTarget {
@@ -43,6 +47,21 @@ abstract interface class FlowBoxTarget {
   /// Auto-arrange: places the items that aren't pinned by the layered layout,
   /// as one undo step (a Manual Flowchart).
   void autoArrange();
+
+  /// Why Make tracker can't run now, or null when it can: the box is a
+  /// tracker already, or can't be changed.
+  String? get makeTrackerBlocked;
+
+  /// Makes the box a tracker (`setTracker`), as one undo step.
+  void makeTracker();
+}
+
+/// Why Make tracker is off for [data] ([editable] false: the box takes no
+/// input), or null.
+String? flowMakeTrackerBlocked(FlowData data, {required bool editable}) {
+  if (!editable) return 'This box can\'t be changed';
+  if (data.isTracker) return 'This box is a tracker already';
+  return null;
 }
 
 /// Why Auto-arrange is off in an Auto box.
@@ -57,6 +76,16 @@ const String flowArrangeFlowchartOnly = 'Open the Flowchart to arrange it';
 FlowOpsResult commitFlowOps(BuildContext context, BoxContext<FlowData> box, FlowData data, List<FlowOp> ops) {
   final r = applyFlowOps(data, ops);
   if (r is! FlowOpsApplied) return r;
+  return commitFlowApplied(context, box, data, r);
+}
+
+/// Commits [r], ops already applied to [data] (an approval's too), the way
+/// [commitFlowOps] does. Every user commit runs the tracker's rules
+/// ([flowTrackerUserRefusal]) first; undo and redo don't (0204 refuses a step
+/// over an outside change).
+FlowOpsResult commitFlowApplied(BuildContext context, BoxContext<FlowData> box, FlowData data, FlowOpsApplied r) {
+  final why = flowTrackerUserRefusal(data, r.data);
+  if (why != null) return FlowOpError(why);
   final c = context.findAncestorStateOfType<PageCanvasState>()?.controller;
   if (c != null) {
     if (c.editBox(box.boxId, r.data, undo: FlowEdit(r.inverse)) == null) {
@@ -76,11 +105,15 @@ enum _DragKind { scroll, move, resizeStart, resizeEnd, link }
 /// subtree in another view (memory only, never stored). With
 /// [editable] false (the read view) it takes no input.
 class FlowBoxView extends StatefulWidget {
-  const FlowBoxView({super.key, required this.module, required this.box, required this.editable});
+  const FlowBoxView({super.key, required this.module, required this.box, required this.editable, this.blockedReason});
 
   final FlowModule module;
   final BoxContext<FlowData> box;
   final bool editable;
+
+  /// Why the tracker's controls are off for a reason only the host knows (the
+  /// box is locked or in conflict), or null.
+  final String? blockedReason;
 
   @override
   State<FlowBoxView> createState() => FlowBoxViewState();
@@ -115,6 +148,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   int? _layoutToday;
   String? _layoutFilter;
   Set<String>? _layoutOnly;
+  FlowTrackerSort? _layoutSort;
 
   // The drill-down: the phase whose subtree the other views show, in memory
   // only (never stored, never an undo step), and its ids and data.
@@ -145,6 +179,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   FlowDirection? _autoDirection;
   FlowData? _fcLayoutData;
   Set<String>? _fcLayoutOnly;
+  FlowTrackerSort? _fcLayoutSort;
   Size _fcSize = Size.zero;
   final RouteCache _routeCache = RouteCache();
 
@@ -170,13 +205,45 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   }
 
   void _scopeFor() {
-    if (identical(_scopeFrom, _data) && _scopeOf == _scope) return;
+    if (identical(_scopeFrom, _data) && _scopeOf == _scope && _scopeView == _tview) return;
     _scopeFrom = _data;
     _scopeOf = _scope;
+    _scopeView = _tview;
     final s = _scope;
-    _scopeIds = s == null ? null : flowScopeOf(_data, s);
-    _scopeData = s == null ? null : flowOnly(_data, _scopeIds!);
+    final scoped = s == null ? null : flowScopeOf(_data, s);
+    final filtered = flowTrackerShownIds(_data, _tview);
+    _scopeIds = scoped == null ? filtered : (filtered == null ? scoped : scoped.intersection(filtered));
+    _scopeData = _scopeIds == null ? null : flowOnly(_data, _scopeIds!);
   }
+
+  // The tracker's filter and sort (memory only), the Review panel, and the
+  // proposals the app supplies (listened to while there are some).
+  FlowTrackerView _tview = FlowTrackerView.none;
+  FlowTrackerView? _scopeView;
+  bool _review = false;
+  ValueListenable<List<TrackerProposal>>? _records;
+
+  /// The tracker's filter and sort (for tests).
+  FlowTrackerView get trackerView => _tview;
+
+  /// Whether the Review panel is open (for tests).
+  bool get reviewOpen => _review;
+
+  /// Why every control that changes the tracker is off, or null.
+  String? get trackerOffReason =>
+      flowTrackerOffReason(_data, editable: widget.editable, readOnly: widget.box.readOnly, hostReason: widget.blockedReason);
+
+  /// Sets the filter and sort: a view setting, never saved and never an undo
+  /// step.
+  void setTrackerView(FlowTrackerView v) => setState(() {
+    _tview = v;
+    final only = _only;
+    if (only != null) _selected.retainAll(only);
+    if (only != null && !only.contains(_focusCell?.itemId)) _focusCell = null;
+  });
+
+  /// Opens or closes the Review panel.
+  void setReview(bool open) => setState(() => _review = open);
 
   /// The view shown: the drill-down's, else the saved one.
   FlowView get _view => _drillView ?? _data.view;
@@ -236,11 +303,13 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     _today = flowToday(widget.module.clock);
     _scheduleMidnight();
     _focus.addListener(_focusChanged);
+    _listenRecords();
   }
 
   @override
   void didUpdateWidget(FlowBoxView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(widget.module, oldWidget.module)) _listenRecords();
     if (!identical(widget.box.data, oldWidget.box.data) && !identical(widget.box.data, _data)) {
       _data = widget.box.data;
       _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
@@ -256,6 +325,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     _midnight?.cancel();
     unhookDraft();
     _focus.removeListener(_focusChanged);
+    _records?.removeListener(_onRecords);
+    _panelFocus.dispose();
     if (identical(widget.module.focused.value, this)) widget.module.focused.value = null;
     _focus.dispose();
     _editor.dispose();
@@ -290,6 +361,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
         _layoutZoom == d.zoom &&
         _layoutToday == _today &&
         _layoutFilter == _filter &&
+        _layoutSort == _tview.sort &&
         identical(_layoutOnly, _only)) {
       return l;
     }
@@ -298,7 +370,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     _layoutToday = _today;
     _layoutFilter = _filter;
     _layoutOnly = _only;
-    return _layout = layoutTimeline(d, zoom: d.zoom, today: _today, statusFilter: _filter, only: _layoutOnly);
+    _layoutSort = _tview.sort;
+    return _layout = layoutTimeline(d, zoom: d.zoom, today: _today, statusFilter: _filter, only: _layoutOnly, sort: _tview.sort);
   }
 
   // Committing -----------------------------------------------------------
@@ -306,17 +379,130 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   /// Applies [ops] as one undo step. False (with a notice) when refused.
   bool apply(List<FlowOp> ops) {
     if (!widget.editable || ops.isEmpty) return false;
-    final r = commitFlowOps(context, widget.box, _data, ops);
-    if (r is FlowOpError) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(r.message)));
+    final why = _commit(ops);
+    if (why != null) {
+      _notice(why);
       return false;
     }
-    setState(() {
-      _data = (r as FlowOpsApplied).data;
-      _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
-      _dropGoneScope();
-    });
     return true;
+  }
+
+  void _notice(String text) => ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
+
+  // Commits [ops]: null when done, else the reason (the tracker's rules ran).
+  String? _commit(List<FlowOp> ops) {
+    if (!widget.editable) return 'This box can\'t be changed.';
+    final r = commitFlowOps(context, widget.box, _data, ops);
+    if (r is FlowOpError) return r.message;
+    _committed((r as FlowOpsApplied).data);
+    return null;
+  }
+
+  void _committed(FlowData data) => setState(() {
+    _data = data;
+    _selected.removeWhere((id) => !_data.itemsById.containsKey(id));
+    _dropGoneScope();
+  });
+
+  // The tracker --------------------------------------------------------------
+
+  double get _headerHeight =>
+      flowHeaderHeight + (widget.editable ? flowTrackerExtraHeight(_data, strip: FlowTrackerBar.hasStrip(trackerChecksOf(_data), trackerOffReason)) : 0);
+
+  GlobalKey<RoadmapViewState> get _roadmapKey => _rmKey ??= GlobalKey<RoadmapViewState>();
+  GlobalKey<OrgChartViewState> get _orgKey => _ocKey ??= GlobalKey<OrgChartViewState>();
+  GlobalKey<RoadmapViewState>? _rmKey;
+  GlobalKey<OrgChartViewState>? _ocKey;
+  final FocusNode _panelFocus = FocusNode(debugLabel: 'flow review');
+
+  @override
+  String? get makeTrackerBlocked => flowMakeTrackerBlocked(_data, editable: widget.editable);
+
+  /// Makes the box a tracker: one undo step.
+  @override
+  void makeTracker() {
+    if (makeTrackerBlocked != null) return;
+    apply([FlowWireOp.setTracker()]);
+  }
+
+  /// The one selected item of the shown view, or null.
+  String? get _selectedItem {
+    final ids = switch (_view) {
+      FlowView.roadmap => _roadmapKey.currentState?.selected,
+      FlowView.orgChart => _orgKey.currentState?.selected,
+      _ => _targets.toSet(),
+    };
+    return ids != null && ids.length == 1 ? ids.first : null;
+  }
+
+  /// Opens the item editor for the selected item (a notice when there is not
+  /// exactly one).
+  void editSelectedItem() {
+    final id = _selectedItem;
+    if (id == null) {
+      _notice('Select one item to edit.');
+      return;
+    }
+    editItem(id);
+  }
+
+  /// Opens the item editor for [id].
+  Future<void> editItem(String id) {
+    if (!_data.isTracker || !_data.itemsById.containsKey(id)) return Future.value();
+    return showTrackerItemDialog(
+      context,
+      itemId: id,
+      data: () => _data,
+      apply: (ops) => ops.isEmpty ? null : _commit(ops),
+      offReason: trackerOffReason,
+    );
+  }
+
+  void _openReview(bool open) {
+    setReview(open);
+    if (open) WidgetsBinding.instance.addPostFrameCallback((_) => mounted && _review ? _panelFocus.requestFocus() : null);
+  }
+
+  void _applyBuilt(TrackerOpsResult r) {
+    if (r.ops == null) {
+      _notice(r.refusal!);
+    } else {
+      apply(r.ops!);
+    }
+  }
+
+  Future<void> _approve(TrackerProposalView v) async {
+    final confirmed = await showTrackerApprovalDialog(context, view: v, data: _data);
+    if (confirmed == null || !mounted) return;
+    final r = approveTrackerProposal(_data, v.proposal, at: widget.module.clock.now().millisecondsSinceEpoch, confirmedExits: confirmed);
+    if (r is! FlowOpsApplied) {
+      _notice((r as FlowOpError).message);
+      return;
+    }
+    final c = commitFlowApplied(context, widget.box, _data, r);
+    if (c is FlowOpError) {
+      _notice(c.message);
+      return;
+    }
+    _committed(r.data);
+  }
+
+  Future<void> _reject(TrackerProposalView v) async {
+    final src = widget.module.proposals;
+    if (src == null) return;
+    final why = await src.reject(widget.box.boxId, v.proposal);
+    if (why != null && mounted) _notice(why);
+  }
+
+  void _onRecords() {
+    if (mounted) setState(() {});
+  }
+
+  void _listenRecords() {
+    final next = widget.module.proposals?.recordsFor(widget.box.boxId);
+    if (identical(next, _records)) return;
+    _records?.removeListener(_onRecords);
+    _records = next?..addListener(_onRecords);
   }
 
   /// Shows [zoom]: saved and synced, but not an undo step.
@@ -373,7 +559,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     final ids = _targets;
     if (ids.isEmpty || !mounted) return;
     final box = context.findRenderObject() as RenderBox?;
-    final at = box == null ? Offset.zero : box.localToGlobal(Offset(FlowColumn.title.width, flowHeaderHeight + flowAxisHeight));
+    final at = box == null ? Offset.zero : box.localToGlobal(Offset(FlowColumn.title.width, _headerHeight + flowAxisHeight));
     _statusMenu(ids, at);
   }
 
@@ -624,7 +810,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       if (c == cell.column) break;
       x += c.width;
     }
-    final local = Offset(x, flowHeaderHeight + flowAxisHeight + (row + 1) * flowRowHeight - scroll.dy);
+    final local = Offset(x, _headerHeight + flowAxisHeight + (row + 1) * flowRowHeight - scroll.dy);
     return box == null ? local : box.localToGlobal(local);
   }
 
@@ -865,6 +1051,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   };
 
   KeyEventResult _onKey(FocusNode node, KeyEvent e) {
+    // A control of the tracker bar or the Review panel has its own keys.
+    if (!_focus.hasPrimaryFocus) return KeyEventResult.ignored;
     if (_editing != null || _fcEditing != null || !widget.editable) return KeyEventResult.ignored;
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
     final k = HardwareKeyboard.instance;
@@ -932,17 +1120,18 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
 
   FlowchartLayout _flowchartFor(FlowData d) {
     final l = _fcLayout;
-    if (l != null && identical(_fcLayoutData, d) && identical(_fcLayoutOnly, _only)) return l;
+    if (l != null && identical(_fcLayoutData, d) && identical(_fcLayoutOnly, _only) && _fcLayoutSort == _tview.sort) return l;
     _fcLayoutData = d;
     _fcLayoutOnly = _only;
-    final made = layoutFlowchart(d, only: _fcLayoutOnly, previousDirection: _autoDirection, routeCache: _routeCache);
+    _fcLayoutSort = _tview.sort;
+    final made = layoutFlowchart(d, only: _fcLayoutOnly, sort: _tview.sort, previousDirection: _autoDirection, routeCache: _routeCache);
     if (_only == null && d.layoutMode == FlowLayoutMode.auto && d.direction == FlowDirection.auto) _autoDirection = made.direction;
     return _fcLayout = made;
   }
 
   // The layout of the whole box (not a drill-down's part), as drawn.
   FlowchartLayout get _fcWhole =>
-      _only == null ? flowchart : layoutFlowchart(_data, previousDirection: _autoDirection, routeCache: _routeCache);
+      _only == null ? flowchart : layoutFlowchart(_data, sort: _tview.sort, previousDirection: _autoDirection, routeCache: _routeCache);
 
   // The fields a pin or unpin writes to [item], with its place from [at], or
   // null for none.
@@ -1369,7 +1558,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
         if (view == FlowView.timeline) {
           final listW = math.min(flowListWidth, w * 0.6);
           _timelineWidth = math.max(0.0, w - listW);
-          _rowsHeight = math.max(0.0, h - flowHeaderHeight - flowAxisHeight);
+          _rowsHeight = math.max(0.0, h - _headerHeight - flowAxisHeight);
           _scroll ??= _clamp(Offset(layout.xOfDay(_today) - _timelineWidth / 3, 0));
           _scroll = _clamp(_scroll!);
         }
@@ -1379,32 +1568,42 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
             final matches = _matches(find);
             final Widget content = switch (view) {
               FlowView.timeline => _buildTimeline(palette, matches, w),
-              FlowView.flowchart => _buildFlowchart(palette, matches, Size(w, math.max(0.0, h - flowHeaderHeight))),
+              FlowView.flowchart => _buildFlowchart(palette, matches, Size(w, math.max(0.0, h - _headerHeight))),
               FlowView.orgChart => OrgChartView(
+                key: _orgKey,
                 module: widget.module,
                 box: _CurrentFlowBox(widget.box, _data, _childCommitted),
                 editable: editable,
                 showHeader: false,
                 filter: _filter,
                 only: _only,
+                sort: _tview.sort,
               ),
               FlowView.roadmap => RoadmapView(
+                key: _roadmapKey,
                 module: widget.module,
                 box: _CurrentFlowBox(widget.box, _data, _childCommitted),
                 editable: editable,
                 onDrill: editable ? drill : null,
+                only: _only,
+                sort: _tview.sort,
+                onEdit: editable && _data.isTracker ? editItem : null,
               ),
             };
             final scope = view == FlowView.roadmap ? null : _data.itemsById[_scope];
             final only = _only;
+            final tracker = editable && _data.isTracker;
+            final checks = tracker ? trackerChecksOf(_data) : const <FlowTrackerCheck>[];
+            final off = tracker ? trackerOffReason : null;
+            final views = tracker && widget.module.proposals != null ? trackerProposalViewsOf(_data, _records?.value ?? const []) : null;
             Widget body = Column(
               children: [
                 FlowHeader(
                   // While drilled, the counts are the subtree's: what the view shows.
                   data: _drillView == null
-                      ? (scope == null ? _data : _shown)
+                      ? (only == null ? _data : _shown)
                       : (scope == null ? _data : _shown).withTop({'view': _drillView!.value}),
-                  total: scope == null || only == null ? null : _data.items.length,
+                  total: only == null ? null : _data.items.length,
                   palette: palette,
                   filter: _filter,
                   onFilter: editable ? (f) => setState(() => _filter = f) : null,
@@ -1418,6 +1617,19 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                   scopeLinks: scope == null || only == null ? 0 : flowLinksLeaving(_data, only),
                   onClearScope: editable && scope != null ? clearScope : null,
                 ),
+                if (tracker)
+                  FlowTrackerBar(
+                    palette: palette,
+                    view: _tview,
+                    onView: setTrackerView,
+                    checks: checks,
+                    offReason: off,
+                    canEditItem: true,
+                    onEditItem: editSelectedItem,
+                    pending: views == null ? 0 : trackerPendingCount(views),
+                    reviewOpen: _review,
+                    onReview: () => _openReview(!_review),
+                  ),
                 Expanded(child: content),
               ],
             );
@@ -1431,6 +1643,44 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                   onPointerPanZoomUpdate: _onPanZoomUpdate,
                   child: body,
                 ),
+              );
+            }
+            if (tracker && _review) {
+              body = Stack(
+                children: [
+                  Positioned.fill(child: body),
+                  Positioned(
+                    top: _headerHeight,
+                    right: 0,
+                    bottom: 0,
+                    width: math.min(360.0, w),
+                    child: CallbackShortcuts(
+                      bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => setReview(false)},
+                      child: Focus(
+                        focusNode: _panelFocus,
+                        child: FocusTraversalGroup(
+                          child: TrackerReviewPanel(
+                            data: _data,
+                            review: trackerReviewOf(_data, _today),
+                            palette: palette,
+                            offReason: off,
+                            proposals: views,
+                            actions: TrackerReviewActions(
+                              onClose: () => setReview(false),
+                              onMove: (id, phase) => _applyBuilt(trackerPromoteOps(_data, id, phase)),
+                              onBrief: (id, decision, later) => _applyBuilt(trackerBriefOps(_data, id, decision, laterPhase: later)),
+                              onApprove: _approve,
+                              onReject: _reject,
+                              onOpen: widget.module.proposals?.open == null
+                                  ? null
+                                  : (v) => widget.module.proposals!.open!(widget.box.boxId, v.proposal),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               );
             }
             return ColoredBox(color: palette.background, child: body);

@@ -1,0 +1,470 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter/foundation.dart' show ValueListenable, visibleForTesting;
+import 'package:noted_core/noted_core.dart';
+
+// The development tracker's rules live in noted_core (flow_tracker.dart,
+// flow_proposals.dart). This file holds what the flow box's UI adds around
+// them: plain titles, the view's filter and sort, what the Review panel
+// lists, the ops of the user's commands, and the caches. No rule is written
+// a second time here: a refusal always comes from `flowTrackerUserRefusal`
+// or from the op itself.
+
+// ---------------------------------------------------------------------------
+// Plain titles
+
+/// The title of each Type.
+const Map<String, String> flowTypeTitles = {'feature': 'Feature', 'bug': 'Bug', 'cleanup': 'Cleanup', 'flake': 'Flaky test'};
+
+/// The chip text of each Priority.
+const Map<String, String> flowPriorityLabels = {'p0': 'P0', 'p1': 'P1', 'p2': 'P2'};
+
+/// The title of each Priority, in plain words.
+const Map<String, String> flowPriorityTitles = {'p0': 'P0, most urgent', 'p1': 'P1, important', 'p2': 'P2, can wait'};
+
+/// The chips of [item], as `(text, title)`: Type, then Priority. Empty for a
+/// box that is not a tracker and for a section, a phase or a brief.
+List<(String, String)> flowChipsOf(FlowData data, FlowItem item) {
+  if (!data.isTracker || item.trackerKind != null || item.isBrief) return const [];
+  final t = item.type, p = item.priority;
+  return [
+    if (t != null) (flowTypeTitles[t]!, 'Type: ${flowTypeTitles[t]}'),
+    if (p != null) (flowPriorityLabels[p]!, 'Priority: ${flowPriorityTitles[p]}'),
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// The view's filter and sort (memory only, never stored)
+
+enum FlowTrackerSort { stored, type, priority }
+
+/// The Type and Priority filter and the sort a tracker's views show.
+final class FlowTrackerView {
+  const FlowTrackerView({this.type, this.priority, this.sort = FlowTrackerSort.stored});
+
+  static const FlowTrackerView none = FlowTrackerView();
+
+  final String? type;
+  final String? priority;
+  final FlowTrackerSort sort;
+
+  bool get filtering => type != null || priority != null;
+  bool get active => filtering || sort != FlowTrackerSort.stored;
+
+  FlowTrackerView withType(String? v) => FlowTrackerView(type: v, priority: priority, sort: sort);
+  FlowTrackerView withPriority(String? v) => FlowTrackerView(type: type, priority: v, sort: sort);
+  FlowTrackerView withSort(FlowTrackerSort v) => FlowTrackerView(type: type, priority: priority, sort: v);
+
+  @override
+  bool operator ==(Object other) => other is FlowTrackerView && other.type == type && other.priority == priority && other.sort == sort;
+
+  @override
+  int get hashCode => Object.hash(type, priority, sort);
+}
+
+/// The ids a filter keeps, or null when it keeps everything: the sections and
+/// phases, the work items that match, and their ancestors (so a match stays
+/// under its brief and its phase). Only for a tracker.
+Set<String>? flowTrackerShownIds(FlowData data, FlowTrackerView view) {
+  if (!view.filtering || !data.isTracker) return null;
+  final keep = <String>{};
+  for (final i in data.items) {
+    if (i.trackerKind != null) {
+      keep.add(i.id);
+      continue;
+    }
+    if (i.isBrief) continue;
+    if ((view.type == null || i.type == view.type) && (view.priority == null || i.priority == view.priority)) {
+      var cur = i.id;
+      final seen = <String>{};
+      while (seen.add(cur)) {
+        keep.add(cur);
+        final p = data.itemsById[cur]?.parent;
+        if (p == null || !data.itemsById.containsKey(p)) break;
+        cur = p;
+      }
+    }
+  }
+  return keep;
+}
+
+const List<String> _typeRank = ['bug', 'feature', 'cleanup', 'flake'];
+
+int _rank(FlowItem i, FlowTrackerSort s) => switch (s) {
+  FlowTrackerSort.type => i.type == null ? 99 : _typeRank.indexOf(i.type!),
+  FlowTrackerSort.priority => i.priority == null ? 99 : flowTrackerPriorities.toList().indexOf(i.priority!),
+  FlowTrackerSort.stored => 0,
+};
+
+/// [data] as a view shows it: only the items in [only], and the work items
+/// under each parent sorted by [sort] (sections and phases keep their place).
+/// For display: never stored.
+FlowData flowViewData(FlowData data, {Set<String>? only, FlowTrackerSort sort = FlowTrackerSort.stored}) {
+  if (only != null) data = flowOnly(data, only);
+  if (sort == FlowTrackerSort.stored || !data.isTracker) return data;
+  final groups = <String?, List<FlowItem>>{};
+  for (final i in data.items) {
+    final p = i.parent;
+    (groups[p != null && data.itemsById.containsKey(p) ? p : null] ??= []).add(i);
+  }
+  final order = <String, String>{};
+  for (final g in groups.values) {
+    final sorted = [...g]
+      ..sort((a, b) {
+        final ka = a.trackerKind != null || a.isBrief ? -1 : _rank(a, sort);
+        final kb = b.trackerKind != null || b.isBrief ? -1 : _rank(b, sort);
+        if (ka != kb) return ka.compareTo(kb);
+        final c = a.order.compareTo(b.order);
+        return c != 0 ? c : a.id.compareTo(b.id);
+      });
+    for (final (n, i) in sorted.indexed) {
+      order[i.id] = 'o${n.toString().padLeft(6, '0')}';
+    }
+  }
+  return data.withRecords(FlowKind.item, [for (final i in data.items) i.withFields({'order': order[i.id]})]);
+}
+
+// ---------------------------------------------------------------------------
+// Why the tracker's controls are off
+
+/// The reason every control that changes a tracker is off, or null when they
+/// work. A newer tracker shows its structure and nothing changes; [editable]
+/// is false for the read view, [readOnly] is the box's, and [hostReason] is
+/// the host's own (a locked or conflicted box), each with its own words.
+String? flowTrackerOffReason(FlowData data, {required bool editable, bool readOnly = false, String? hostReason}) {
+  if (data.isTracker && data.trackerIsNewer) return 'This tracker was made by a newer version of Noted.';
+  if (hostReason != null) return hostReason;
+  if (readOnly) return 'This page is read-only.';
+  if (!editable) return 'This box is shown read-only.';
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// The user's commands as ops
+
+/// The result of building a command's ops: the [ops], or why not.
+typedef TrackerOpsResult = ({List<FlowOp>? ops, String? refusal});
+
+TrackerOpsResult _no(String why) => (ops: null, refusal: why);
+
+List<FlowItem> _childrenOf(FlowData d, String parent) =>
+    [
+      for (final i in d.items)
+        if (i.parent == parent) i,
+    ]..sort((a, b) {
+      final c = a.order.compareTo(b.order);
+      return c != 0 ? c : a.id.compareTo(b.id);
+    });
+
+/// Moves [ids] (in order) to the end of [phaseId]'s children.
+List<FlowOp> trackerMoveOps(FlowData d, List<String> ids, String phaseId) {
+  final kids = _childrenOf(d, phaseId);
+  String? after = kids.isEmpty ? null : kids.last.id;
+  final ops = <FlowOp>[];
+  for (final id in ids) {
+    ops.add(FlowWireOp.move(id, {'parent': phaseId, 'after': after}));
+    after = id;
+  }
+  return ops;
+}
+
+/// The Cut status, or null.
+FlowStatus? flowCutStatus(FlowData d) {
+  for (final s in d.statuses) {
+    if (s.id == 'cut' || s.label.trim().toLowerCase() == 'cut') return s;
+  }
+  return null;
+}
+
+/// The Later phases, in order.
+List<FlowItem> flowLaterPhases(FlowData d) => [
+  for (final p in d.phases)
+    if (p.trackerState == FlowPhaseStateValue.later) p,
+];
+
+/// A brief's decision [decision] (`now`, `later` or `cut`) as ops, one undo
+/// step: `now` moves its ideas into the Active phase and `later` into
+/// [laterPhase] (the only Later phase when none is given), and `cut` sets Cut
+/// on the brief and its ideas. The decision is saved on the brief. Refused
+/// with the reason when there is no such phase or status.
+TrackerOpsResult trackerBriefOps(FlowData d, String briefId, String decision, {String? laterPhase}) {
+  final brief = d.itemsById[briefId];
+  if (brief == null || !brief.isBrief) return _no('This is not a brief.');
+  final ideas = [for (final i in _childrenOf(d, briefId)) i.id];
+  final save = FlowWireOp.setBrief(briefId, {'decision': decision});
+  switch (decision) {
+    case 'now':
+      final a = d.activePhase;
+      if (a == null) return _no('Make a phase Active first.');
+      return (ops: [...trackerMoveOps(d, ideas, a.id), save], refusal: null);
+    case 'later':
+      final later = flowLaterPhases(d);
+      if (later.isEmpty) return _no('Add a Later phase first.');
+      final target = laterPhase ?? (later.length == 1 ? later.first.id : null);
+      if (target == null) return _no('Pick a Later phase.');
+      if (!later.any((p) => p.id == target)) return _no('That phase is not a Later phase.');
+      return (ops: [...trackerMoveOps(d, ideas, target), save], refusal: null);
+    case 'cut':
+      final cut = flowCutStatus(d);
+      if (cut == null) return _no('This tracker has no Cut status.');
+      final all = [briefId, ...flowDescendants(d, briefId)];
+      return (ops: [FlowWireOp.setStatus(all, cut.id), save], refusal: null);
+  }
+  return _no('Unknown decision.');
+}
+
+/// The ops that put item [id] at the end of phase [phaseId] (a suggested
+/// promotion).
+TrackerOpsResult trackerPromoteOps(FlowData d, String id, String phaseId) {
+  final phase = d.itemsById[phaseId];
+  if (d.itemsById[id] == null) return _no('The item is gone.');
+  if (phase == null || phase.trackerKind != FlowItemKind.phase) return _no('The suggested phase is gone.');
+  if (phase.trackerState == FlowPhaseStateValue.done) return _no('${flowOneLine(phase.title)} is Done.');
+  return (ops: trackerMoveOps(d, [id], phaseId), refusal: null);
+}
+
+/// The lines of the approval list: [describeTrackerOps] uncapped, one line
+/// per op, with what the ops don't say. An item added without a status gets
+/// the first status; an item whose title another item shares is told apart by
+/// its parent (and its id when the parent has the same title twice).
+List<String> trackerApprovalLines(List<Object?> ops, FlowData box) {
+  final lines = describeTrackerOps(ops, box: box);
+  if (lines.length != ops.length) return lines;
+  final first = box.statuses.isEmpty ? null : box.statuses.first;
+  String? where(String id) {
+    final item = box.itemsById[id];
+    if (item == null) return null;
+    final same = [
+      for (final o in box.items)
+        if (o.title == item.title) o,
+    ];
+    if (same.length < 2) return null;
+    final p = box.itemsById[item.parent];
+    final under = p == null ? 'top level' : 'under "${flowOneLine(p.title)}"';
+    final twins = same.where((o) => o.parent == item.parent).length;
+    return twins > 1 ? '$under, id ${item.id}' : under;
+  }
+
+  return [
+    for (final (n, line) in lines.indexed)
+      () {
+        final o = ops[n];
+        if (o is! Map) return line;
+        final extra = <String>[
+          if (o['op'] == 'addItem' && o['status'] == null && first != null) 'status: ${flowOneLine(first.label)}, the first',
+          if (o['id'] is String && o['op'] != 'addItem') ?where(o['id']! as String),
+        ];
+        return extra.isEmpty ? line : '$line (${extra.join('; ')})';
+      }(),
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// The Review panel
+
+/// What the Review panel lists, computed from the data and today.
+final class TrackerReviewData {
+  const TrackerReviewData({
+    required this.closed,
+    required this.blocked,
+    required this.stalled,
+    required this.active,
+    required this.exitMet,
+    required this.promotions,
+    required this.briefs,
+    required this.last,
+  });
+
+  /// Closed since the last review (all with an end date when there is none).
+  final List<FlowItem> closed;
+  final List<FlowItem> blocked;
+
+  /// In progress with a start more than [flowStalledDays] days old.
+  final List<FlowItem> stalled;
+  final FlowItem? active;
+
+  /// The Active phase's exit line is confirmed and every item under it closed.
+  final bool exitMet;
+
+  /// Inbox items with a `suggestedPhase`, and that phase.
+  final List<(FlowItem, FlowItem)> promotions;
+
+  /// Briefs still open.
+  final List<FlowItem> briefs;
+  final FlowReview? last;
+}
+
+const int flowStalledDays = 14;
+
+bool _isInProgress(FlowData d, FlowItem i) {
+  final s = d.statusOf(i);
+  return s != null && !s.done && (s.id == 'doing' || s.label.trim().toLowerCase() == 'in progress');
+}
+
+bool _isBlocked(FlowData d, FlowItem i) {
+  final s = d.statusOf(i);
+  return s != null && !s.done && (s.id == 'blocked' || s.label.trim().toLowerCase() == 'blocked');
+}
+
+final Expando<(int, TrackerReviewData)> _reviewCache = Expando('tracker review');
+
+/// The Review panel's lists for [d] on day [today], computed once per data.
+TrackerReviewData trackerReviewOf(FlowData d, int today) {
+  final c = _reviewCache[d];
+  if (c != null && c.$1 == today) return c.$2;
+  final work = [
+    for (final i in d.items)
+      if (i.trackerKind == null && !i.isBrief) i,
+  ];
+  final last = d.trackerReview;
+  final since = last == null ? null : flowDayOf(DateTime.fromMillisecondsSinceEpoch(last.at));
+  final active = d.activePhase;
+  final inbox = d.inbox;
+  final r = TrackerReviewData(
+    closed: [
+      for (final i in work)
+        if (d.isClosed(i) && i.endDay != null && (since == null || i.endDay! >= since)) i,
+    ],
+    blocked: [
+      for (final i in work)
+        if (_isBlocked(d, i)) i,
+    ],
+    stalled: [
+      for (final i in work)
+        if (_isInProgress(d, i) && i.startDay != null && today - i.startDay! > flowStalledDays) i,
+    ],
+    active: active,
+    exitMet: active != null && active.exitConfirmed && d.itemsUnder(active.id).every(d.isClosed),
+    promotions: [
+      if (inbox != null)
+        for (final i in d.itemsUnder(inbox.id))
+          if (i.trackerKind == null && !i.isBrief && i.suggestedPhase != null && d.itemsById[i.suggestedPhase]?.trackerKind == FlowItemKind.phase)
+            (i, d.itemsById[i.suggestedPhase]!),
+    ],
+    briefs: [
+      for (final i in d.items)
+        if (i.isBrief && i.briefDecision == 'open') i,
+    ],
+    last: last,
+  );
+  _reviewCache[d] = (today, r);
+  return r;
+}
+
+// ---------------------------------------------------------------------------
+// Caches: the checks and the proposals' states are computed once per data
+
+final Expando<List<FlowTrackerCheck>> _checksCache = Expando('tracker checks');
+
+/// How many times the checks were computed (for tests).
+@visibleForTesting
+int trackerChecksRuns = 0;
+
+/// [flowTrackerChecks] of [d], computed once per data object: a rebuild with
+/// the same data costs nothing.
+List<FlowTrackerCheck> trackerChecksOf(FlowData d) {
+  final c = _checksCache[d];
+  if (c != null) return c;
+  trackerChecksRuns++;
+  return _checksCache[d] = flowTrackerChecks(d);
+}
+
+/// What the app supplies for a flow box's proposals (task 7b): the records
+/// filed for the box, and what the user can do with them here. Without it the
+/// Review panel has no proposals section.
+final class FlowProposals {
+  const FlowProposals({required this.recordsFor, required this.reject, this.open});
+
+  /// The records filed for the flow box [boxId] (its page's; tombstones and
+  /// other boxes' records are skipped here). The list is replaced, never
+  /// changed in place.
+  final ValueListenable<List<TrackerProposal>> Function(String boxId) recordsFor;
+
+  /// Rejects [p]: null when it was rejected, else why not (the binder file is
+  /// busy or read-only). Changes the binder file only, never the box.
+  final Future<String?> Function(String boxId, TrackerProposal p) reject;
+
+  /// Goes to the proposal in the binder's settings, where there is one.
+  final void Function(String boxId, TrackerProposal p)? open;
+}
+
+final class _Derived {
+  _Derived(this.records, this.views);
+  final List<TrackerProposal> records;
+  final List<TrackerProposalView> views;
+}
+
+final Expando<_Derived> _proposalCache = Expando('tracker proposal states');
+
+/// How many times proposal states were derived (for tests).
+@visibleForTesting
+int trackerProposalDerivations = 0;
+
+/// The proposals of [records] with their state against [d], derived once per
+/// data object and list. Tombstones are left out.
+List<TrackerProposalView> trackerProposalViewsOf(FlowData d, List<TrackerProposal> records) {
+  final c = _proposalCache[d];
+  if (c != null && identical(c.records, records)) return c.views;
+  trackerProposalDerivations++;
+  final views = [
+    for (final p in records)
+      if (!p.isTombstone) TrackerProposalView(p, deriveTrackerProposalState(p, box: d)),
+  ];
+  _proposalCache[d] = _Derived(records, views);
+  return views;
+}
+
+/// The proposals that wait for the user: open, or out of date.
+int trackerPendingCount(List<TrackerProposalView> views) =>
+    views.where((v) => v.state.status == TrackerProposalStatus.open || v.state.status == TrackerProposalStatus.outOfDate).length;
+
+// ---------------------------------------------------------------------------
+// The Roadmap's columns
+
+/// The place of a top-level item in a tracker's Roadmap: Inbox, Triage, the
+/// Active phase, the Later phases (and whatever else is at the top level),
+/// then the Done phases.
+int flowTrackerColumnRank(FlowItem item) {
+  switch (item.trackerKind) {
+    case FlowItemKind.inbox:
+      return 0;
+    case FlowItemKind.triage:
+      return 1;
+    case FlowItemKind.phase:
+      return switch (item.trackerState) {
+        FlowPhaseStateValue.active => 2,
+        FlowPhaseStateValue.done => 4,
+        _ => 3,
+      };
+  }
+  return 3;
+}
+
+/// Whether Roadmap column [item] is a Done phase (shown collapsed).
+bool flowIsDonePhase(FlowItem item) => item.trackerKind == FlowItemKind.phase && item.trackerState == FlowPhaseStateValue.done;
+
+/// [phases] (the roll-up) in a tracker's column order, the Active phase being
+/// the current one. Stable: columns of one rank keep their stored order.
+List<FlowPhase> flowTrackerColumns(FlowData data, List<FlowPhase> phases) {
+  final active = data.activePhase?.id;
+  final sorted = [...phases.indexed]
+    ..sort((a, b) {
+      final c = flowTrackerColumnRank(a.$2.item).compareTo(flowTrackerColumnRank(b.$2.item));
+      return c != 0 ? c : a.$1.compareTo(b.$1);
+    });
+  return [
+    for (final (_, p) in sorted)
+      FlowPhase(
+        item: p.item,
+        loop: p.loop,
+        rows: p.rows,
+        leaves: p.leaves,
+        done: p.done,
+        byStatus: p.byStatus,
+        state: p.state,
+        current: p.item.id == active,
+      ),
+  ];
+}
