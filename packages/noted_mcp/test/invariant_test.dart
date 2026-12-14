@@ -292,7 +292,7 @@ void main() {
     // other move goes through the exclusive publisher, which never replaces.
     expect(count(writes['rename']!), 1, reason: 'the one move aside');
     expect(src, contains('await file.rename(aside.path);'));
-    expect(RegExp(r'\bpublishExclusive\s*\(').hasMatch(src), isFalse, reason: 'only through the `publish` seam, defaulting to it');
+    expect(RegExp(r'\bpublishExclusive(If)?\s*\(').hasMatch(src), isFalse, reason: 'only through the `publish` seam, defaulting to it');
     expect(src, contains('publish = publish ?? publishExclusive'));
     expect(count(RegExp(r'\bpublish\(')), 4, reason: 'the exclusivity probe; publish the new text; put the aside back; publish a new page');
     // A new page is published only at a name nothing holds, after the hold's check.

@@ -93,10 +93,13 @@ export 'src/storage/exclusive_move.dart'
         publishByRename;
 export 'src/storage/exclusive_publish.dart'
     hide
+        ExclusivePublish,
+        publishExclusiveIf,
         checkWindowsName,
         debugLinkCalls,
         debugLinkErrno,
         debugPublishAsAndroid,
+        PublishRefused,
         nonLinkPublisher,
         publishExclusiveUncoordinated,
         windowsPath;
