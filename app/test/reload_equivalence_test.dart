@@ -5413,7 +5413,38 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
           ...b.tree.roots.expand((r) => [r.id, ...b.tree.descendantsOf(r.id)]),
       };
       expect(listed, model.keys.toSet(), reason: '$where: the pages a fresh notebook lists');
-      expect((await other.pendingRecovery()).entries, isEmpty);
+      // A merged conflict copy's entry stays until its re-check (0183), and the
+      // re-check does not run in a folder held for another binder (0184: its
+      // pages are read-only, nothing is written). Only the live notebook knows
+      // the entry's mark (memory only), so a fresh launch lists the merged copy
+      // and merges it again once the hold clears. Excused only while that merge
+      // changes nothing: one that would bring back a box or a page, or record a
+      // conflict (the known gap of a mark kept in memory only), still fails, as
+      // does any other entry or one of an unheld folder.
+      bool landsWithoutEffect(RecoveryEntry e) {
+        if (e.baseText != null || !model.containsKey(e.pageId) || !File(_pathOf(e.pageId)).existsSync()) return false;
+        final disk = _disk(e.pageId);
+        final again = mergeConflictCopy(
+          disk,
+          e.page,
+          CodecRegistry(),
+          copyTime: e.time.millisecondsSinceEpoch,
+          topOfChain: nb.binderOfPage(e.pageId) == null && disk.meta.parentId == null,
+          forRecovery: true,
+        ).page;
+        return writePage(again) == writePage(disk);
+      }
+
+      final left = [
+        for (final e in (await other.pendingRecovery()).entries)
+          if (!(nb.consumedCopiesForTest.containsKey(e.gen) && nb.holdOfFolder(e.folder) != null && landsWithoutEffect(e))) e,
+      ];
+      expect(
+        left,
+        isEmpty,
+        reason:
+            '$where: a fresh notebook has recovery entries: ${[for (final e in left) '${_short(e.pageId)}@${_xName(e.folder)} gen ${e.gen} consumedLive=${nb.consumedCopiesForTest.containsKey(e.gen)} busy=${nb.isBusy(e.pageId)} open=${nb.currentId == e.pageId}']}',
+      );
     } finally {
       other.dispose();
     }
@@ -5592,12 +5623,13 @@ extension _XSteps on _Run {
   /// Waits for an expiry. One that finds a file of the folder it has not stamped
   /// is kept and tried again after the next check there (a limit of the design),
   /// so the folder is checked as the watcher would meanwhile.
-  Future<void> _xExpired(bool Function() done, String loc, String what) async {
+  Future<void> _xExpired(bool Function() done, String loc, String what, {String? alsoLoc}) async {
     final end = DateTime.now().add(const Duration(seconds: 8));
     while (!done()) {
       if (DateTime.now().isAfter(end)) fail('timed out waiting for $what');
       await Future<void>.delayed(const Duration(milliseconds: 150));
       if (!done()) await _xCheckLoc(loc);
+      if (alsoLoc != null && !done()) await _xCheckLoc(alsoLoc);
     }
   }
 
@@ -6805,7 +6837,8 @@ extension _XSteps on _Run {
     expect(_xTrash(s), hasLength(2));
     final snapshot = {for (final p in gone) p: model.remove(p)!};
     nb.discardDeleted(deleted);
-    await _xExpired(() => _xTrash(r).isEmpty && _xTrash(s).isEmpty, 'pages', 'the expiry of both set-asides');
+    // The subpage's set-aside is in its own folder, so that folder is checked too.
+    await _xExpired(() => _xTrash(r).isEmpty && _xTrash(s).isEmpty, 'pages', 'the expiry of both set-asides', alsoLoc: 'x');
     for (final p in gone) {
       model[p] = snapshot[p]!;
       await _xClear(p);
