@@ -73,7 +73,7 @@ extension NotebookTracker on Notebook {
   /// record the file lacks or differs in, derives every state from the boxes
   /// as saved, and notifies. A reading of the same files and pages derives
   /// nothing again.
-  Future<void> refreshTrackerProposals(String binderPath) => _trackerRefreshNow(binderPath);
+  Future<void> refreshTrackerProposals(String binderPath) => _trackerRefreshNow(binderPath, force: true);
 
   /// Why Approve is off for box [boxId] on page [pageId], or null when it can
   /// be pressed: the box is in conflict, or the page is locked, read-only or
@@ -89,6 +89,9 @@ extension NotebookTracker on Notebook {
     final node = c.page.node(boxId);
     if (node is! BoxRecord || node.typeId != flowTypeId) return 'The box is gone.';
     if (node.isConflicted) return 'This box is in conflict. Resolve it first.';
+    // An editor open in the box (a cell, a title, a drag): refused, as for a
+    // steward's write, so nothing typed can be lost under the commit.
+    if (c.editingId == boxId) return 'Finish editing this box first.';
     if (node.isSealed || isEncryptedBox(node)) return 'This box is locked.';
     final data = _trackerFlowOf(c.page, boxId);
     if (data == null) return "This box can't be read.";
@@ -106,17 +109,31 @@ extension NotebookTracker on Notebook {
     return trackerPhasesBecomingDone(data, p);
   }
 
+  /// The signature of what a proposal's ops are: [approveTrackerProposalOnPage]
+  /// takes the one of the record that was shown, so a record that changed under
+  /// the question is not approved unseen.
+  static String trackerOpsSignature(TrackerProposal p) => aiKeyHash(jsonEncode(p.ops));
+
   /// Approves proposal [proposalId] on the open page: its ops and its id in
   /// `tracker.applied` as one commit and one undo step, saved before this
   /// returns. [exitsMet] maps each phase the ops mark Done to the hash of the
   /// exit text the user was shown ([flowExitHash]). Throws a
-  /// [NotebookException] with the reason when nothing was changed.
-  Future<void> approveTrackerProposalOnPage(String pageId, String boxId, String proposalId, {Map<String, String> exitsMet = const {}}) async {
+  /// [NotebookException] with the reason when nothing was changed. [shown] is
+  /// [trackerOpsSignature] of the record the user was shown: when the record is
+  /// another now, it is refused ("The proposal changed. Look at it again.").
+  Future<void> approveTrackerProposalOnPage(
+    String pageId,
+    String boxId,
+    String proposalId, {
+    Map<String, String> exitsMet = const {},
+    String? shown,
+  }) async {
     final off = trackerApproveOffReason(pageId, boxId);
     if (off != null) throw NotebookException(off);
     final c = _current!;
     final p = _trackerRecord(pageId, boxId, proposalId);
     if (p == null) throw const NotebookException('That proposal is not there any more.');
+    if (shown != null && shown != trackerOpsSignature(p)) throw const NotebookException('The proposal changed. Look at it again.');
     final data = _trackerFlowOf(c.page, boxId)!;
     final r = approveTrackerProposal(data, p, at: now().millisecondsSinceEpoch, confirmedExits: exitsMet);
     if (r is! FlowOpsApplied) throw NotebookException((r as FlowOpError).message);
@@ -160,7 +177,7 @@ extension NotebookTracker on Notebook {
       // A record only a copy holds (the merge has not landed): rejected here.
       if (!found && known != null && !known.isTombstone) out.add(TrackerProposalEntry.of(known.rejectedAt(at)));
       return onDisk.withTrackerProposals(cleanTrackerProposals(out, now: at, appliedAt: applied));
-    });
+    }, filed: {proposalId});
     if (res is BinderRefused) throw NotebookException(res.reason.endsWith('.') ? res.reason : '${res.reason}.');
     await _trackerRefreshNow(binderPath);
   }
@@ -192,6 +209,9 @@ extension NotebookTracker on Notebook {
   // The flow box as saved (the open page's live page when it is open), whether
   // its page is expected to arrive, and null data when the box is gone.
   Future<({FlowData? data, bool waiting})> _trackerBoxRead(String binderPath, String pageId, String boxId) async {
+    // A page the app knows was deleted (it is in the trash, undo may bring it
+    // back) is gone, not on its way (N-3).
+    if (_deleteHolds(pageId)) return (data: null, waiting: false);
     final loc = _loc[pageId];
     if (loc == null) return (data: null, waiting: true);
     if (loc != binderPath) return (data: null, waiting: false);
@@ -214,7 +234,7 @@ extension NotebookTracker on Notebook {
   @visibleForTesting
   static int trackerDeriveRunsForTest = 0;
 
-  Future<void> _trackerRefreshNow(String binderPath) async {
+  Future<void> _trackerRefreshNow(String binderPath, {bool force = false}) async {
     if (_disposed) return;
     final s = _binders[binderPath];
     if (s == null || !s.available) return;
@@ -224,8 +244,8 @@ extension NotebookTracker on Notebook {
     final binder = read.binder;
     final fileEntries = binder.trackerProposalEntries;
     if (fileEntries == null) {
-      _trackerBinders.remove(binderPath);
-      notifyListeners();
+      // A member that is no array: nothing is shown; listeners hear of it once.
+      if (_trackerBinders.remove(binderPath) != null) notifyListeners();
       return;
     }
     // The copies that count (N1): readable, this binder's, not a temporary or a
@@ -239,6 +259,28 @@ extension NotebookTracker on Notebook {
       if (e != null) copyEntries.add(e);
     }
     final merged = mergeTrackerProposals(fileEntries, copyEntries);
+    // A merge is owed when the copies add something and the cleaned result
+    // differs from the file (N-5): a record the cleanup drops is not written back.
+    final have = _trackerBinders[binderPath];
+    // The boxes the records are for, as saved: when each applied id was applied
+    // is what the cleanup goes by.
+    final boxes = <String>{
+      for (final e in merged.entries)
+        if (e.record != null && !e.record!.isTombstone) _boxKey(e.record!.page ?? '', e.record!.box ?? ''),
+    };
+    final reads = <String, ({FlowData? data, bool waiting})>{};
+    final appliedAt = <String, int>{};
+    for (final key in boxes) {
+      final parts = key.split('|');
+      final box = reads[key] = await _trackerBoxRead(binderPath, parts.first, parts.last);
+      if (box.data != null) {
+        for (final a in box.data!.trackerApplied) {
+          if (a.at != null) appliedAt[a.id] = a.at!;
+        }
+      }
+    }
+    final cleaned = cleanTrackerProposals(merged.entries, now: now().millisecondsSinceEpoch, appliedAt: appliedAt);
+    final owed = merged.changed && !_sameRaws(cleaned, fileEntries);
     final pages = <String>{
       for (final e in merged.entries)
         if (e.record != null && !e.record!.isTombstone) ?e.record!.page,
@@ -249,28 +291,29 @@ extension NotebookTracker on Notebook {
       for (final e in merged.entries) e.raw,
       for (final id in pages.toList()..sort()) ...[id, _loc[id], _known[Notebook._key(_trackerPagePath(id))], if (c?.page.id == id) identityHashCode(c!.page)],
     ]);
-    final have = _trackerBinders[binderPath];
-    if (merged.changed) {
-      await _trackerLandMerge(s, binderPath, copyEntries);
+    var stillOwed = false;
+    if (owed) {
+      // Refused for these very files: not tried again until one changes (F-2),
+      // unless the user reads again.
+      final files = Object.hashAll([binder.write(), for (final l in copyEntries) for (final e in l) e.raw]);
+      if (force || _trackerLandRefused[binderPath] != files) {
+        if (!await _trackerLandMerge(s, binderPath, copyEntries, appliedAt)) {
+          _trackerLandRefused[binderPath] = files;
+          stillOwed = true;
+        } else {
+          _trackerLandRefused.remove(binderPath);
+        }
+      }
     }
-    if (have != null && have.signature == sig && !merged.changed) return;
+    if (have != null && have.signature == sig && !stillOwed && !owed) return;
+    if (have != null && have.signature == sig && owed && !force && _trackerLandRefused.containsKey(binderPath)) return;
     NotebookTracker.trackerDeriveRunsForTest++;
     final views = <String, List<TrackerProposalView>>{};
-    final appliedAt = <String, int>{};
     var pending = 0;
-    final boxes = <String>{
-      for (final e in merged.entries)
-        if (e.record != null && !e.record!.isTombstone) _boxKey(e.record!.page ?? '', e.record!.box ?? ''),
-    };
     final t = now().millisecondsSinceEpoch;
     for (final key in boxes) {
       final parts = key.split('|');
-      final box = await _trackerBoxRead(binderPath, parts.first, parts.last);
-      if (box.data != null) {
-        for (final a in box.data!.trackerApplied) {
-          if (a.at != null) appliedAt[a.id] = a.at!;
-        }
-      }
+      final box = reads[key]!;
       final list = trackerProposalViews(merged.entries, pageId: parts.first, boxId: parts.last, box: box.data, now: t, waiting: box.waiting);
       views[key] = list;
       for (final v in list) {
@@ -278,6 +321,7 @@ extension NotebookTracker on Notebook {
       }
     }
     if (_disposed) return;
+    if (have == null && merged.entries.isEmpty) return; // nothing to show, nothing to tell
     _trackerBinders[binderPath] = TrackerBinderState(signature: sig, entries: merged.entries, views: views, appliedAt: appliedAt, pending: pending);
     notifyListeners();
   }
@@ -295,21 +339,40 @@ extension NotebookTracker on Notebook {
   // The merge by id lands in the binder file: records a counting copy holds that
   // the file lacks or holds at an earlier state. Nothing else changes, and
   // cleanup runs because trackerProposals is written (30-day rules).
-  Future<void> _trackerLandMerge(BinderSection s, String binderPath, List<List<TrackerProposalEntry>> copies) async {
-    if (_pullOnly(binderPath) || _isLocked(binderPath)) return;
+  // Whether it landed (or there was nothing to land): false when the store
+  // refused it. The ids of the copies' records are passed as held by their copy
+  // (which stays), so a refused landing leaves no temp (F-2).
+  Future<bool> _trackerLandMerge(BinderSection s, String binderPath, List<List<TrackerProposalEntry>> copies, Map<String, int> applied) async {
+    if (_pullOnly(binderPath) || _isLocked(binderPath)) return false;
     final at = now().millisecondsSinceEpoch;
-    final applied = _trackerBinders[binderPath]?.appliedAt ?? const <String, int>{};
+    final ids = <String>{
+      for (final l in copies)
+        for (final e in l)
+          if (e.record != null) e.record!.id,
+    };
     try {
-      await _trackerUpdate(s, (onDisk) {
+      final res = await _trackerUpdate(s, (onDisk) {
         final entries = onDisk.trackerProposalEntries;
         if (entries == null) return onDisk;
         final m = mergeTrackerProposals(entries, copies);
         if (!m.changed) return onDisk;
-        return onDisk.withTrackerProposals(cleanTrackerProposals(m.entries, now: at, appliedAt: applied));
-      });
+        final cleaned = cleanTrackerProposals(m.entries, now: at, appliedAt: applied);
+        if (_sameRaws(cleaned, entries)) return onDisk;
+        return onDisk.withTrackerProposals(cleaned);
+      }, filed: ids);
+      return res is! BinderRefused;
     } on Object catch (e) {
       debugPrint('Merging the tracker proposals of $binderPath failed: $e');
+      return false;
     }
+  }
+
+  static bool _sameRaws(List<TrackerProposalEntry> a, List<TrackerProposalEntry> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].raw != b[i].raw) return false;
+    }
+    return true;
   }
 
   /// Copies of binder [s] were listed: a counting copy that holds proposal
@@ -329,6 +392,28 @@ extension NotebookTracker on Notebook {
         }()),
       ),
     );
+  }
+
+  // A binder file was read and taken: when its `trackerProposals` differ from
+  // what it showed last (or it shows them for the first time), the binder's
+  // proposals are read again shortly (N-1).
+  void _trackerBinderChecked(String path, Binder binder) {
+    if (_disposed) return;
+    final raw = binder.fields[trackerProposalsKey]?.text;
+    final before = _trackerFileMember[path];
+    if (raw == null && before == null) return;
+    if (raw == before) return;
+    if (raw == null) {
+      _trackerFileMember.remove(path);
+    } else {
+      _trackerFileMember[path] = raw;
+    }
+    _trackerRefreshTimers.remove(path)?.cancel();
+    _trackerRefreshTimers[path] = Timer(const Duration(milliseconds: 150), () {
+      _trackerRefreshTimers.remove(path);
+      if (_disposed) return;
+      _spawnOutside(() => unawaited(_track('tracker reading of $path', _trackerRefreshNow(path))));
+    });
   }
 
   // A page file's text changed: a binder with proposals is read again shortly.
@@ -429,18 +514,27 @@ extension NotebookTracker on Notebook {
         return AiLinkResponse.error(AiLinkCode.noBox);
       }
     }
-    final node = page.node(boxId);
-    if (node is! BoxRecord || node.typeId != flowTypeId) return AiLinkResponse.error(AiLinkCode.noBox);
-    if (sealRefusal(node) != null) return AiLinkResponse.error(AiLinkCode.notWritable, sealRefusal(node));
-    final live = _stewardLive(page, boxId, flowTypeId);
-    final data = live == null ? null : _trackerFlowOf(page, boxId);
-    if (live == null || data == null) return AiLinkResponse.error(AiLinkCode.notWritable);
-    final json = live.codec.encode(live.data);
     final code = hit.code.id;
     final write = StewardWrite(content: '', mode: StewardWriteMode.append, code: code, ops: rawOps);
-    final why = stewardRefusalFor(flowTypeId, json! as Map<String, Object?>, code, write, confirmedHere: _confirmedLevel(hit, pageId, boxId), steward: _stewardRef(hit));
-    if (why == stewardAutoCommitUnconfirmed) return AiLinkResponse.error(AiLinkCode.notApproved);
-    if (why != null) return AiLinkResponse.error(AiLinkCode.notPermitted, why);
+    // The box's state and the steward's level on it, from [p] (the open page, or
+    // the file): the answer to refuse with, or null.
+    ({AiLinkResponse? refused, FlowData? data}) boxNow(NotedPage p) {
+      final node = p.node(boxId);
+      if (node is! BoxRecord || node.typeId != flowTypeId) return (refused: AiLinkResponse.error(AiLinkCode.noBox), data: null);
+      if (sealRefusal(node) != null) return (refused: AiLinkResponse.error(AiLinkCode.notWritable, sealRefusal(node)), data: null);
+      final live = _stewardLive(p, boxId, flowTypeId);
+      final d = live == null ? null : _trackerFlowOf(p, boxId);
+      if (live == null || d == null) return (refused: AiLinkResponse.error(AiLinkCode.notWritable), data: null);
+      final json = live.codec.encode(live.data);
+      final why = stewardRefusalFor(flowTypeId, json! as Map<String, Object?>, code, write, confirmedHere: _confirmedLevel(hit, pageId, boxId), steward: _stewardRef(hit));
+      if (why == stewardAutoCommitUnconfirmed) return (refused: AiLinkResponse.error(AiLinkCode.notApproved), data: null);
+      if (why != null) return (refused: AiLinkResponse.error(AiLinkCode.notPermitted, why), data: null);
+      return (refused: null, data: d);
+    }
+
+    final first = boxNow(page);
+    if (first.refused != null) return first.refused!;
+    final data = first.data!;
     final List<FlowWireOp> parsed;
     try {
       parsed = parseFlowOps(rawOps);
@@ -458,7 +552,18 @@ extension NotebookTracker on Notebook {
     final at = now().millisecondsSinceEpoch;
     TrackerFiling? outcome;
     final delta = <String>{};
+    // The authorization against the bytes this write replaces (F-1): a steward in
+    // the binder file whose code is gone or revoked there, or whose settings are
+    // another steward's, files nothing, whatever the app held when the job began.
+    AiLinkCode? staleAuth;
     Binder apply(Binder onDisk) {
+      if (hit.inFile) {
+        final st = onDisk.steward;
+        if (st == null || st.id != hit.stewardId || st.data.code(code) == null || st.data.revoked.contains(code)) {
+          staleAuth = AiLinkCode.badCode;
+          return onDisk;
+        }
+      }
       final entries = onDisk.trackerProposalEntries;
       if (entries == null) {
         outcome = const TrackerFilingRefused('The binder file holds proposals this version can not read, so none can be added.');
@@ -489,9 +594,33 @@ extension NotebookTracker on Notebook {
       filed: delta,
       stillAllowed: () {
         denied = authorize();
-        return denied == null;
+        if (denied != null) return false;
+        // The level on the box as it is now (N-2): lowered during the wait refuses.
+        NotedPage? now;
+        final cur = _current;
+        if (cur != null && cur.page.id == pageId && _loc[pageId] == loc) {
+          now = cur.page;
+        } else {
+          try {
+            final r = _readSync(_storeOf(loc).pathFor(pageId));
+            if (r is StoredBytes) now = readPage(utf8.decode(r.bytes));
+          } on Object {
+            now = null;
+          }
+        }
+        if (now == null) {
+          denied = AiLinkCode.busy;
+          return false;
+        }
+        final again = boxNow(now);
+        if (again.refused is AiLinkError) {
+          denied = (again.refused! as AiLinkError).code;
+          return false;
+        }
+        return true;
       },
     );
+    if (staleAuth != null) return AiLinkResponse.error(staleAuth!, 'The steward is no longer allowed to do this.');
     if (res is BinderRefused) {
       if (res.kind == BinderRefusal.denied) return AiLinkResponse.error(denied ?? AiLinkCode.busy, 'The steward is no longer allowed to do this.');
       return AiLinkResponse.error(AiLinkCode.saveFailed, res.reason);

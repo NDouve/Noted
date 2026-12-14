@@ -73,7 +73,8 @@ Future<String?> saveBinderZip(
     if (!r.exported) return r.message;
     final m = r.message ?? '';
     final exported = 'Exported $name.';
-    return m.startsWith(exported) ? 'Saved $name.${m.substring(exported.length)}' : 'Saved $name.';
+    final left = binderCopiesLeftOutNotice(made.leftOut);
+    return m.startsWith(exported) ? 'Saved $name.$left${m.substring(exported.length)}' : 'Saved $name.$left';
   } finally {
     await made.remove();
   }

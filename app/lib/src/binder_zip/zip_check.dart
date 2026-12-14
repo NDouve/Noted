@@ -338,3 +338,9 @@ Uint8List? binderBytesWithoutProposals(Uint8List bytes) {
     return null;
   }
 }
+
+/// The notice for copies of the binder file left out of a share or an open
+/// because they can't be read as a binder file (a proposal in one couldn't be
+/// taken out), or '' when none.
+String binderCopiesLeftOutNotice(List<String> names) =>
+    names.isEmpty ? '' : " Left out, because ${names.length == 1 ? "it can't" : "they can't"} be read as a binder file: ${names.join(', ')}.";

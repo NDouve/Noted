@@ -12193,6 +12193,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // of their coming reading.
   final Map<String, TrackerBinderState> _trackerBinders = {};
   final Map<String, Timer> _trackerRefreshTimers = {};
+  // The files a landing of copies' records was refused for (by binder): the same
+  // files are not tried again by themselves, only when one changes or the user
+  // reads again.
+  final Map<String, int> _trackerLandRefused = {};
+  // The `trackerProposals` text each binder file last showed (by binder), to see
+  // that a synced file brought proposals.
+  final Map<String, String> _trackerFileMember = {};
   // The binder file a steward job is publishing through the binder store; null
   // otherwise. While it is set, a missing binder file at the publish step is
   // the job's own replace, not another writer's.
@@ -20292,6 +20299,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (section.available) {
         await _takeOwnBinder(section, binder);
+        _trackerBinderChecked(section.path, binder);
       } else {
         await _reopenBinder(section.path);
       }
@@ -25457,6 +25465,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       t.cancel();
     }
     _stewardRefreshTimers.clear();
+    for (final t in _trackerRefreshTimers.values) {
+      t.cancel();
+    }
+    _trackerRefreshTimers.clear();
     aiAccess?.removeListener(_aiCodesChanged);
     _ownCopyRefused.clear();
     _pending.clear();

@@ -249,6 +249,102 @@ void main() {
       expect(flowOf(box).itemsById['p1']!.trackerState, FlowPhaseStateValue.done);
     });
 
+    test('approve on two devices: both approved the same proposal, the box holds its items once and it is applied once', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final p = nb.trackerProposalsFor(page, box).single.proposal;
+      final before = flowOf(box);
+      await nb.approveTrackerProposalOnPage(page, box, id);
+      await nb.flush();
+      final hereAt = flowOf(box).trackerApplied.single.at!;
+      // The other device approved it too, a minute later, from the same base.
+      final file = File('$binderPath/$page.canvas');
+      final there = readPage(file.readAsStringSync());
+      final r = approveTrackerProposal(before, p, at: DateTime.now().millisecondsSinceEpoch + 60000) as FlowOpsApplied;
+      final node = there.node(box)! as BoxRecord;
+      final codecF = codec;
+      final changed = commitBox(node, codecF, codecF.decode(r.data.toJson(), 1), device: 'PC-B', at: DateTime.now().millisecondsSinceEpoch + 60000);
+      file.writeAsStringSync(writePage(there.replaceNode(changed)));
+      await nb.checkFile(file.path);
+      await nb.flush();
+      final d = flowOf(box);
+      expect(d.items.where((i) => i.title == 'Idea'), hasLength(1));
+      expect(d.trackerApplied.where((a) => a.id == id), hasLength(1));
+      expect(d.trackerApplied.single.at, greaterThan(hereAt), reason: 'the other device\'s file was merged in: the later approval time wins');
+      expect((nb.current!.page.node(box)! as BoxRecord).isConflicted, isFalse);
+    });
+
+    test('N-9: a record that changed under the question is not approved unseen', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final shown = NotebookTracker.trackerOpsSignature(nb.trackerProposalsFor(page, box).single.proposal);
+      // Another device changed the record's ops (same id) before the press.
+      final file = File('$binderPath/$binderFileName');
+      final stored = savedBinder().trackerProposals.single;
+      final other = TrackerProposal.tryRead({
+        ...stored.json,
+        'ops': [
+          {..._idea, 'title': 'Something else', 'id': 'zz1'},
+        ],
+      })!;
+      file.writeAsStringSync(savedBinder().withTrackerProposals([TrackerProposalEntry.of(other)]).write());
+      await nb.refreshTrackerProposals(binderPath);
+      await expectLater(
+        nb.approveTrackerProposalOnPage(page, box, id, shown: shown),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'The proposal changed. Look at it again.')),
+      );
+      expect(flowOf(box).trackerAppliedIds, isEmpty);
+      expect(flowOf(box).items.where((i) => i.title == 'Something else'), isEmpty);
+    });
+
+    test('Approve is off while an editor is open in the box, and nothing is committed', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      nb.current!.setEditing(box, true);
+      expect(nb.trackerApproveOffReason(page, box), 'Finish editing this box first.');
+      await expectLater(nb.approveTrackerProposalOnPage(page, box, id), throwsA(isA<NotebookException>()));
+      expect(flowOf(box).trackerAppliedIds, isEmpty);
+      nb.current!.setEditing(box, false);
+      expect(nb.trackerApproveOffReason(page, box), isNull);
+    });
+
+    test('a page in conflict mode: Approve on a box in conflict is refused and nothing changes', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final b = nb.current!.page.node(box)! as BoxRecord;
+      expect(nb.current!.putBoxRecord(b.withConflict(BoxConflict.other(node: b.toRaw(), at: 2000, device: 'PC-B'))), isTrue);
+      await expectLater(nb.approveTrackerProposalOnPage(page, box, id), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('conflict'))));
+      expect(flowOf(box).trackerAppliedIds, isEmpty);
+    });
+
+    test('a pull-only binder: Approve is off (the page is read-only), Reject is refused, and nothing is written', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      await nb.flush();
+      nb.dispose();
+      service.dispose();
+      service = AiAccessService(dataFolder: data);
+      nb = Notebook(
+        PageStore(Directory('${data.path}/pages')),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: File('${data.path}/binders.json'),
+        aiAccess: service,
+        binderStoreFactory: (d) => SeamStore(d, seams),
+        readOnlyRoots: [binderPath],
+      );
+      await nb.load();
+      await nb.open(page);
+      await nb.refreshTrackerProposals(binderPath);
+      final fileBefore = File('$binderPath/$binderFileName').readAsBytesSync();
+      final pageBefore = File('$binderPath/$page.canvas').readAsBytesSync();
+      expect(nb.trackerApproveOffReason(page, box), 'This page is read-only.', reason: 'the open page of a pull-only binder is read-only');
+      await expectLater(nb.approveTrackerProposalOnPage(page, box, id), throwsA(isA<NotebookException>()));
+      await expectLater(nb.rejectTrackerProposal(binderPath, id), throwsA(isA<NotebookException>()));
+      expect(File('$binderPath/$binderFileName').readAsBytesSync(), fileBefore);
+      expect(File('$binderPath/$page.canvas').readAsBytesSync(), pageBefore);
+    });
+
     test('Approve is off, with the reason, for a box in conflict, a sealed box and a tracker of a newer version', () async {
       final b = nb.current!.page.node(box)! as BoxRecord;
       final conflict = b.withConflict(BoxConflict.other(node: b.toRaw(), at: 2000, device: 'PC-B'));
@@ -288,6 +384,7 @@ void main() {
       await expectLater(nb.rejectTrackerProposal(binderPath, id), throwsA(isA<NotebookException>()));
       seams.failMoves = 0;
       expect(savedBinder().trackerProposals.single.isRejected, isFalse);
+      expect(tempsIn(binderPath), isEmpty, reason: 'N-4: a refused Reject leaves no temp');
     });
 
     test('approve here and reject there, in both orders: the box says applied', () async {
@@ -410,6 +507,93 @@ void main() {
       expect(copy.existsSync(), isFalse);
       await nb.refreshTrackerProposals(binderPath);
       expect(nb.trackerProposalsFor(page, box).map((v) => v.proposal.id), ['copyonly1']);
+    });
+
+    test('F-2: a refused landing is tried once and leaves no temp; with the file free again it lands', () async {
+      final r = record('landing01', page, box, ops('Only in a copy'));
+      writeCopy([r]);
+      seams.failMoves = 1000;
+      final base = seams.updates;
+      await nb.refreshBinderCopies(binderPath);
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      final attempts = seams.updates;
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      expect(seams.updates, attempts, reason: 'no landing of its own accord while the files are the same');
+      expect(attempts - base, lessThanOrEqualTo(1), reason: 'one attempt');
+      expect(tempsIn(binderPath), isEmpty);
+      expect(savedBinder().trackerProposals, isEmpty);
+      seams.failMoves = 0;
+      await nb.refreshTrackerProposals(binderPath);
+      expect(savedBinder().trackerProposals.map((p) => p.id), ['landing01']);
+      expect(tempsIn(binderPath), isEmpty);
+    });
+
+    test('N-1: a proposal that arrives with a synced binder file is read, and a reading that finds nothing new tells nobody', () async {
+      final r = record('synced001', page, box, ops('Arrived with the file'));
+      final b = savedBinder().withTrackerProposals([TrackerProposalEntry.of(r)]);
+      File('$binderPath/$binderFileName').writeAsStringSync(b.write());
+      await nb.checkBinderFile('$binderPath/$binderFileName', force: true);
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      await nb.flush();
+      expect(nb.trackerProposalsFor(page, box).map((v) => v.proposal.id), ['synced001'], reason: 'no refresh call: the check of the file did it');
+      expect(nb.trackerPendingCount(binderPath), 1);
+      var told = 0;
+      void listener() => told++;
+      nb.addListener(listener);
+      addTearDown(() => nb.removeListener(listener));
+      for (var i = 0; i < 3; i++) {
+        await nb.refreshTrackerProposals(binderPath);
+      }
+      expect(told, 0, reason: 'nothing changed: nobody is told');
+    });
+
+    test('N-1: a member that is no array tells nobody however often it is read', () async {
+      final text = savedBinder().write();
+      File('$binderPath/$binderFileName').writeAsStringSync(text.replaceFirst(RegExp(r'\}\s*$'), ',"trackerProposals":"x"}\n'));
+      var told = 0;
+      void listener() => told++;
+      nb.addListener(listener);
+      addTearDown(() => nb.removeListener(listener));
+      for (var i = 0; i < 3; i++) {
+        await nb.refreshTrackerProposals(binderPath);
+      }
+      expect(told, 0);
+    });
+
+    test('N-3: a proposal for a page the app deleted is gone, not waiting', () async {
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.open(page);
+      final r = record('deleted01', other, 'nobox', ops('For a page that goes'));
+      writeCopy([r]);
+      await nb.refreshBinderCopies(binderPath);
+      await nb.delete(other);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(other, 'nobox', 'deleted01'), TrackerProposalStatus.gone);
+    });
+
+    test('N-5: a copy holding only a record the cleanup would drop owes no merge: the binder file is not written', () async {
+      final old = DateTime.now().millisecondsSinceEpoch - 40 * const Duration(days: 1).inMilliseconds;
+      final top = {
+        ...flowOf(box).top,
+        'tracker': {
+          'v': 1,
+          'applied': [
+            {'id': 'appl0005', 'at': old},
+          ],
+        },
+      };
+      final marked = FlowData(top: top, statuses: flowOf(box).statuses, items: flowOf(box).items);
+      expect(nb.current!.replaceBoxData({box: codec.decode(marked.toJson(), 1)}), 1);
+      await nb.flush();
+      await nb.refreshTrackerProposals(binderPath);
+      final file = File('$binderPath/$binderFileName');
+      final bytes = file.readAsBytesSync();
+      final updates = seams.updates;
+      writeCopy([record('appl0005', page, box, ops('Applied long ago'))]);
+      await nb.refreshBinderCopies(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(seams.updates, updates, reason: 'nothing to write');
+      expect(file.readAsBytesSync(), bytes);
     });
 
     test('a temporary file and a set-aside do not count as copies', () async {
@@ -627,6 +811,45 @@ void main() {
       await revoked;
       expect(r.ok, isFalse, reason: '$r');
       expect((r as AiLinkError).code, isIn([AiLinkCode.badCode, AiLinkCode.notApproved]));
+      expect(savedBinder().trackerProposals, isEmpty);
+      expect(tempsIn(binderPath), isEmpty);
+    });
+
+    test('F-1: a revocation that syncs into the binder file while the filing waits: refused, nothing stored, no temp (a steward whose settings are in the binder file)', () async {
+      final tokenText = await nb.connectBinderSteward(binderPath, 'Mine');
+      expect((await tool(tokenText, 'steward_info')).ok, isTrue);
+      final id = parseAiToken(tokenText)!.id;
+      final (page, box) = await trackerBox(tokenText);
+      expect(savedBinder().steward, isNotNull, reason: 'the steward is in the binder file');
+      final hold = seams.holdNext();
+      final job = propose(tokenText, page, box, [_idea]);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      // Another device's revocation arrives as a replaced binder file.
+      final b = savedBinder();
+      File('$binderPath/$binderFileName').writeAsStringSync(b.withSteward(b.steward!.withRevoked([id]).json).write());
+      hold.complete();
+      final r = await job;
+      expect(r.ok, isFalse, reason: '$r');
+      expect((r as AiLinkError).code, AiLinkCode.badCode);
+      expect(savedBinder().trackerProposals, isEmpty);
+      expect(tempsIn(binderPath), isEmpty);
+    });
+
+    test('N-2: a level lowered on the box while the filing waits refuses it', () async {
+      final code = await connected();
+      final (page, box) = await trackerBox(code);
+      final hold = seams.holdNext();
+      final job = propose(code, page, box, [_idea]);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final plain = FlowData(
+        top: {...flowOf(box).top, 'settings': {'v': boxSettingsVersion}},
+        statuses: flowOf(box).statuses,
+        items: flowOf(box).items,
+      );
+      expect(nb.current!.replaceBoxData({box: codec.decode(plain.toJson(), 1)}), 1);
+      hold.complete();
+      final r = await job;
+      expect(r.ok, isFalse, reason: '$r');
       expect(savedBinder().trackerProposals, isEmpty);
       expect(tempsIn(binderPath), isEmpty);
     });

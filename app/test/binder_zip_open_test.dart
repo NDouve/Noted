@@ -214,6 +214,19 @@ void main() {
       expect(namesIn(parent), ['Shared'], reason: 'no staging folder is left');
     });
 
+    test('N-7: a copy of the binder file that can not be read is left out, and the notice names it', () async {
+      final zip = zipOf([
+        CraftedEntry('Shared/noted-binder.json', binderJson(ai: 'open')),
+        CraftedEntry('Shared/noted-binder (1).json', '{"trackerProposals":[{"reason":"SECRET"}], broken'),
+        CraftedEntry('Shared/$_pageA.canvas', pageText(_pageA, title: 'First', ai: AiAccess.open)),
+      ]);
+      final nb = await started();
+      final r = await opener(nb, zip).run();
+      expect(r.message, contains("Left out, because it can't be read as a binder file: noted-binder (1).json."));
+      expect(File('${r.path}${sep}noted-binder (1).json').existsSync(), isFalse);
+      expect(File('${r.path}$sep$_pageA.canvas').existsSync(), isTrue);
+    });
+
     test('a zip with trackerProposals in the binder file and in a copy opens without the key', () async {
       const secret = 'SECRET-PROPOSAL-TEXT';
       const key = ',"trackerProposals":[{"id":"prop0001","reason":"$secret","state":"open"}]';

@@ -784,6 +784,12 @@ void main() {
       expect(asked.first, 'put back Work.zip');
     });
 
+    test('N-6: the notice names the copies of the binder file left out', () async {
+      File('${w.folder.path}${sep}noted-binder (3).json').writeAsStringSync('{"trackerProposals":[], broken');
+      expect(await save(), "Saved Work.zip. Left out, because it can't be read as a binder file: noted-binder (3).json.");
+      expect(zipFiles(target).keys, isNot(contains('Work/noted-binder (3).json')));
+    });
+
     test('a save writes every binder file into the zip at the chosen target', () async {
       expect(await save(), 'Saved Work.zip.');
       final zipped = zipFiles(target);
