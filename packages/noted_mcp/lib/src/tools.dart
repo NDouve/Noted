@@ -172,7 +172,7 @@ final class NotedTools {
     final nodes = readingOrder(p.page.nodes);
     if (nodes.isEmpty) b.write('\n(This page has no boxes.)\n');
     for (final n in nodes) {
-      b.write('\n${_boxBlock(n, p.disallowed)}\n');
+      b.write('\n${_boxBlock(n, p.disallowed, p)}\n');
     }
     return (text: b.toString(), isError: false);
   }
@@ -185,7 +185,7 @@ final class NotedTools {
     for (final p in visible) {
       if (pageId != null && pageId.isNotEmpty && p.id != pageId) continue;
       for (final n in p.page.nodes) {
-        if (n.id == boxId) return (text: _boxBlock(n, p.disallowed), isError: false);
+        if (n.id == boxId) return (text: _boxBlock(n, p.disallowed, p), isError: false);
       }
     }
     return (text: noSuchBox(boxId), isError: true);
@@ -253,8 +253,8 @@ final class NotedTools {
 
   // [disallowed] is the page's disallowed box types: such a box is shown, as
   // before (0111), but has no revision.
-  String _boxBlock(CanvasNode n, Set<String> disallowed) =>
-      '**${boxType(n)}** · box `${n.id}`${_boxMeta(n, disallowed)}\n\n${boxText(n)}';
+  String _boxBlock(CanvasNode n, Set<String> disallowed, [LibraryPage? page]) =>
+      '**${boxType(n)}** · box `${n.id}`${_boxMeta(n, disallowed)}\n\n${boxText(n, const {}, page)}';
 
   /// The content revision of box [n] ([boxContentRevision]) as the saved file
   /// holds it, or null: only for a box this server decodes anyway (a supported
@@ -330,7 +330,7 @@ final class NotedTools {
   /// as `[drawing]`, an image as `[image: alt]`, a file as `[file: name]`, a
   /// flow as its snapshot and canonical data (`flowAiText`), and any other
   /// box as a placeholder that holds none of its data.
-  String boxText(CanvasNode n, [Set<String> off = const {}]) {
+  String boxText(CanvasNode n, [Set<String> off = const {}, LibraryPage? page]) {
     switch (boxType(n, off)) {
       case 'encrypted':
         return '[encrypted box]';
@@ -354,7 +354,7 @@ final class NotedTools {
         final name = file is Map && file['name'] is String ? file['name']! as String : '';
         return '[file: $name]';
       case 'noted.flow':
-        return _flowText(data, ai: true);
+        return _flowText(data, ai: true, page: page, boxId: box.id);
     }
     return '[unsupported box]';
   }
@@ -362,10 +362,18 @@ final class NotedTools {
   // A flow box: for AI, the snapshot and the canonical data with links in
   // notes filtered; for search, the snapshot only. Data that isn't a flow is
   // a placeholder.
-  String _flowText(Object? data, {required bool ai}) {
+  String _flowText(Object? data, {required bool ai, LibraryPage? page, String? boxId}) {
     try {
       final flow = FlowData.fromJson(data);
-      return ai ? flowAiText(flow, linkTarget: _linkTarget) : flowSnapshot(flow);
+      if (!ai) return flowSnapshot(flow);
+      // A tracker lists the proposals for this box (the binder file's and its
+      // counting copies'), each with its derived state. The box is on a page
+      // this reader may read, so its proposals are too; their text goes through
+      // the same link filter as the box's.
+      final proposals = flow.isTracker && page != null && boxId != null
+          ? trackerProposalViews(page.location.proposals, pageId: page.id, boxId: boxId, box: flow, now: DateTime.now().millisecondsSinceEpoch)
+          : const <TrackerProposalView>[];
+      return flowAiText(flow, linkTarget: _linkTarget, proposals: proposals);
     } on Object {
       return '[unreadable flow box]';
     }
