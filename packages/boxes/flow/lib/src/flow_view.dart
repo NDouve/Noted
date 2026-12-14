@@ -439,8 +439,24 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
 
   // The tracker --------------------------------------------------------------
 
+  /// An ordinary flow box with a proposal that makes it a tracker (it starts
+  /// with `setTracker`) that waits: the box shows the tracker's row with the
+  /// proposals only, so the proposal can be decided.
+  bool get _asksTracker =>
+      !_data.isTracker && (_records?.value ?? const <TrackerProposal>[]).any((p) => !p.isRejected && !p.isTombstone && startsWithSetTracker(p.ops));
+
+  /// Whether the box shows the tracker's row: a tracker, or [_asksTracker].
+  bool get _showsTrackerRow => _data.isTracker || _asksTracker;
+
   double get _headerHeight =>
-      flowHeaderHeight + (widget.editable ? flowTrackerExtraHeight(_data, strip: FlowTrackerBar.hasStrip(trackerChecksOf(_data), trackerOffReason)) : 0);
+      flowHeaderHeight +
+      (!widget.editable
+          ? 0
+          : _data.isTracker
+          ? flowTrackerExtraHeight(_data, strip: FlowTrackerBar.hasStrip(trackerChecksOf(_data), trackerOffReason))
+          : _asksTracker
+          ? flowTrackerBarHeight
+          : 0);
 
   GlobalKey<RoadmapViewState> get _roadmapKey => _rmKey ??= GlobalKey<RoadmapViewState>();
   GlobalKey<OrgChartViewState> get _orgKey => _ocKey ??= GlobalKey<OrgChartViewState>();
@@ -591,7 +607,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     final asked = _reviewAsked;
     if (asked == null || !asked.value) return;
     asked.value = false;
-    if (mounted && widget.editable && _data.isTracker) _openReview(true);
+    if (mounted && widget.editable && _showsTrackerRow) _openReview(true);
   }
 
   void _listenRecords() {
@@ -1201,7 +1217,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   // remove the box: what no control of the box takes stops here. A text field
   // in the box needs both: Flutter's editing shortcuts sit above this handler.
   KeyEventResult _boxKey(FocusNode node, KeyEvent e) {
-    if (!_data.isTracker || !widget.editable) return KeyEventResult.ignored;
+    if (!_showsTrackerRow || !widget.editable) return KeyEventResult.ignored;
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
     if (FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null) return KeyEventResult.ignored;
     final k = e.logicalKey;
@@ -1275,7 +1291,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
         // A box that is no tracker keeps Tab in the list. In a tracker, past
         // the first or last cell Tab goes to the box's own controls.
         if (next == null) {
-          if (_data.isTracker) _tabToControls(back: k.isShiftPressed);
+          if (_showsTrackerRow) _tabToControls(back: k.isShiftPressed);
           return KeyEventResult.handled;
         }
         setState(() => _focusCell = next);
@@ -1810,9 +1826,17 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
             final scope = view == FlowView.roadmap ? null : _data.itemsById[_scope];
             final only = _only;
             final tracker = editable && _data.isTracker;
+            final row = editable && _showsTrackerRow;
+            // The last proposal that made the box a tracker is gone: the panel
+            // closes, so a later "Make tracker" doesn't open it by itself.
+            if (_review && !_showsTrackerRow) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && _review && !_showsTrackerRow) setReview(false);
+              });
+            }
             final checks = tracker ? trackerChecksOf(_data) : const <FlowTrackerCheck>[];
             final off = tracker ? trackerOffReason : null;
-            final views = tracker && widget.module.proposals != null ? _proposalViews() : null;
+            final views = row && widget.module.proposals != null ? _proposalViews() : null;
             Widget body = Column(
               children: [
                 FlowHeader(
@@ -1834,7 +1858,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                   scopeLinks: scope == null || only == null ? 0 : flowLinksLeaving(_data, only),
                   onClearScope: editable && scope != null ? clearScope : null,
                 ),
-                if (tracker)
+                if (row)
                   FlowTrackerBar(
                     palette: palette,
                     view: _tview,
@@ -1846,6 +1870,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                     pending: views == null ? 0 : trackerPendingCount(views),
                     reviewOpen: _review,
                     onReview: () => _openReview(!_review),
+                    ordinary: !tracker,
                   ),
                 Expanded(child: content),
               ],
@@ -1862,7 +1887,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                 ),
               );
             }
-            if (tracker && _review) {
+            if (row && _review) {
               body = Stack(
                 children: [
                   Positioned.fill(child: body),
@@ -1884,15 +1909,13 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                             proposals: views,
                             checking: !_viewsFresh,
                             approveBlocked: _approveBlocked,
+                            ordinary: !tracker,
                             actions: TrackerReviewActions(
                               onClose: () => setReview(false),
                               onMove: (id, phase) => _decide(() async => _applyBuilt(trackerPromoteOps(_data, id, phase))),
                               onBrief: (id, decision, later) => _decide(() async => _applyBuilt(trackerBriefOps(_data, id, decision, laterPhase: later))),
                               onApprove: _approve,
                               onReject: _reject,
-                              onOpen: widget.module.proposals?.show == null
-                                  ? null
-                                  : (v) => widget.module.proposals!.show!(widget.box.boxId, v.proposal),
                             ),
                           ),
                         ),

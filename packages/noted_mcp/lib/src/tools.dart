@@ -366,11 +366,11 @@ final class NotedTools {
     try {
       final flow = FlowData.fromJson(data);
       if (!ai) return flowSnapshot(flow);
-      // A tracker lists the proposals for this box (the binder file's and its
+      // A flow box lists the proposals for it (the binder file's and its
       // counting copies'), each with its derived state. The box is on a page
       // this reader may read, so its proposals are too; their text goes through
       // the same link filter as the box's.
-      final proposals = flow.isTracker && page != null && boxId != null
+      final proposals = page != null && boxId != null
           ? trackerProposalViews(page.location.proposals, pageId: page.id, boxId: boxId, box: flow, now: DateTime.now().millisecondsSinceEpoch)
           : const <TrackerProposalView>[];
       return flowAiText(flow, linkTarget: _linkTarget, proposals: proposals);

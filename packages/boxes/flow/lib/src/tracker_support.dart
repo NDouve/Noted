@@ -396,7 +396,6 @@ final class FlowProposals {
     required this.recordsFor,
     required this.reject,
     required this.approve,
-    this.show,
     this.approveBlocked,
     this.reviewRequest,
   });
@@ -423,9 +422,6 @@ final class FlowProposals {
   /// Rejects [p]: null when it was rejected, else why not (the binder file is
   /// busy or read-only). Changes the binder file only, never the box.
   final Future<String?> Function(String boxId, TrackerProposal p) reject;
-
-  /// Goes to the proposal in the binder's settings, where there is one.
-  final void Function(String boxId, TrackerProposal p)? show;
 
   /// Why no proposal can be approved for the box now (it is in conflict), or
   /// null. Asked when the panel is built and again when the user approves.

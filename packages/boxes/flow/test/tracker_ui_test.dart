@@ -547,7 +547,7 @@ void main() {
     );
     Map<String, Object?> add(String id, String title) => {'op': 'addItem', 'id': id, 'title': title, 'parent': 'inbox', 'type': 'bug', 'priority': 'p1'};
 
-    FlowProposals source(ValueNotifier<List<TrackerProposal>> n, List<String> rejected, {bool open = false, String? Function(String)? approveBlocked}) => FlowProposals(
+    FlowProposals source(ValueNotifier<List<TrackerProposal>> n, List<String> rejected, {String? Function(String)? approveBlocked}) => FlowProposals(
       approveBlocked: approveBlocked,
       approve: trackerApproveSource(n, blocked: () => approveBlocked?.call(trackerBoxId)),
       recordsFor: (_) => n,
@@ -555,7 +555,6 @@ void main() {
         rejected.add(p.id);
         return null;
       },
-      show: open ? (box, p) => rejected.add('open ${p.id}') : null,
     );
 
     testWidgets('a box in conflict: Approve is off with the reason, Reject is on', (t) async {
@@ -668,6 +667,63 @@ void main() {
       expect(key('flow-proposal-p00000000000001'), findsOneWidget);
     });
 
+    group('an ordinary flow box with a proposal that makes it a tracker', () {
+      final make = [
+        {'op': 'setTracker'},
+      ];
+
+      testWidgets('shows the count and Review only, and a panel with the proposals only', (t) async {
+        final n = ValueNotifier([proposal('pm1', make, reason: 'Make this a tracker')]);
+        await pumpTracker(t, FlowData.empty(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+        expect(find.text('1 proposal'), findsOneWidget);
+        expect(key('flow-review'), findsOneWidget);
+        expect(key('flow-filter-type'), findsNothing);
+        expect(key('flow-sort'), findsNothing);
+        expect(key('flow-edit-item'), findsNothing);
+        await openReview(t);
+        expect(key('flow-review-proposals'), findsOneWidget);
+        expect(key('flow-review-closed'), findsNothing);
+        expect(key('flow-review-last'), findsNothing);
+        expect(find.text('Make this a tracker'), findsOneWidget);
+      });
+
+      testWidgets('a box without such a record has no tracker row', (t) async {
+        final n = ValueNotifier([proposal('pm1', [add('n1', 'x')])]);
+        await pumpTracker(t, FlowData.empty(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+        expect(key('flow-review'), findsNothing);
+        expect(find.text('1 proposal'), findsNothing);
+      });
+
+      testWidgets('Approve makes the box a tracker in one undo step; Undo gives the plain box and the proposal waits again', (t) async {
+        final n = ValueNotifier([proposal('pm1', make, reason: 'Make this a tracker')]);
+        final p = await pumpTracker(t, FlowData.empty(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+        await openReview(t);
+        await tap(t, 'flow-proposal-approve-pm1');
+        await tap(t, 'flow-approval-approve');
+        expect(p.saved.isTracker, isTrue);
+        expect(p.saved.trackerAppliedIds, {'pm1'});
+        expect(key('flow-filter-type'), findsOneWidget, reason: 'a tracker now: the whole row');
+        p.c.undo();
+        await t.pump();
+        await t.pump();
+        expect(p.saved.isTracker, isFalse);
+        expect(key('flow-proposal-approve-pm1'), findsOneWidget);
+        expect(key('flow-filter-type'), findsNothing);
+      });
+
+      testWidgets('when the last such record is rejected the panel closes, and a later Make tracker does not open it', (t) async {
+        final n = ValueNotifier([proposal('pm1', make, reason: 'Make this a tracker')]);
+        final p = await pumpTracker(t, FlowData.empty(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+        await openReview(t);
+        expect(p.s.reviewOpen, isTrue);
+        n.value = [proposal('pm1', make, reason: 'Make this a tracker').rejectedAt(2)];
+        await t.pump();
+        await t.pump();
+        expect(p.s.reviewOpen, isFalse);
+        expect(key('flow-review'), findsNothing);
+      });
+    });
+
     testWidgets('without a source there is no count and no proposals section', (t) async {
       await pumpTracker(t, trackerFlow());
       expect(key('flow-proposal-count'), findsNothing);
@@ -678,14 +734,13 @@ void main() {
     testWidgets('a count in the header and the section in the panel; Reject goes to the app', (t) async {
       final n = ValueNotifier([proposal('p00000000000001', [add('n1', 'New bug')])]);
       final rejected = <String>[];
-      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, rejected, open: true)));
+      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, rejected)));
       expect(find.text('1 proposal'), findsOneWidget);
       await openReview(t);
       expect(find.text('Add what the steward found'), findsOneWidget);
       expect(find.text('Waiting for your decision'), findsOneWidget);
       await tap(t, 'flow-proposal-reject-p00000000000001');
-      await tap(t, 'flow-proposal-open-p00000000000001');
-      expect(rejected, ['p00000000000001', 'open p00000000000001']);
+      expect(rejected, ['p00000000000001']);
     });
 
     testWidgets('Approve changes the box only, as one undo step with the id in applied; undo reopens it', (t) async {

@@ -185,6 +185,41 @@ void main() {
     expect(RegExp('prop0001').allMatches(read.text).length, 1, reason: 'appears once');
   });
 
+  test('an ordinary flow box lists a proposal that makes it a tracker, and says nothing of proposals without one', () async {
+    install();
+    final plain = FlowData.empty();
+    final box = BoxRecord.create(
+      id: 'plain',
+      typeId: flowTypeId,
+      dataVersion: 1,
+      bounds: const Bounds(0, 400, 700, 300),
+      data: RawJson.encode(plain.toJson()),
+      snapshotText: flowSnapshot(plain),
+      rev: 'r-plain',
+    );
+    File(pagePath(Ids.binderPriv)).writeAsStringSync(writePage(pageOf(Ids.binderPriv).insertNode(box)));
+    final without = (await tools()).readBox('plain', pageId: Ids.binderPriv);
+    expect(without.isError, isFalse, reason: without.text);
+    expect(without.text, isNot(contains('Proposals')));
+    store([
+      TrackerProposal.filed(
+        id: 'prop0007',
+        page: Ids.binderPriv,
+        box: 'plain',
+        by: const TrackerProposalBy(steward: 'stw', code: _id, label: 'Steward'),
+        at: DateTime.now().millisecondsSinceEpoch,
+        reason: 'Make a tracker',
+        ops: const [
+          {'op': 'setTracker'},
+        ],
+      ),
+    ]);
+    final read = (await tools()).readBox('plain', pageId: Ids.binderPriv);
+    expect(read.text, contains('Proposals (1):'));
+    expect(read.text, contains('prop0007 · open'));
+    expect(read.text, isNot(contains('Tracker (v')));
+  });
+
   test('an out-of-date proposal says why; a decided one older than 30 days is not listed', () async {
     install();
     putTracker(Ids.binderPriv, 'trk');

@@ -412,13 +412,14 @@ TrackerProposalState deriveTrackerProposalState(TrackerProposal p, {FlowData? bo
   }
   final r = _tryApproval(box, p, at: 0);
   if (r is FlowOpError) {
-    if (!box.isTracker && !_startsWithSetTracker(p.ops)) return const TrackerProposalState(TrackerProposalStatus.gone);
+    if (!box.isTracker && !startsWithSetTracker(p.ops)) return const TrackerProposalState(TrackerProposalStatus.gone);
     return TrackerProposalState(TrackerProposalStatus.outOfDate, r.message);
   }
   return const TrackerProposalState(TrackerProposalStatus.pending);
 }
 
-bool _startsWithSetTracker(List<Object?>? ops) => ops != null && ops.isNotEmpty && ops.first is Map && (ops.first! as Map)['op'] == 'setTracker';
+/// Whether [ops] start with `setTracker`: a proposal that makes the box a tracker.
+bool startsWithSetTracker(List<Object?>? ops) => ops != null && ops.isNotEmpty && ops.first is Map && (ops.first! as Map)['op'] == 'setTracker';
 
 /// A proposal with its derived state, for display and for `flowAiText`.
 final class TrackerProposalView {
@@ -495,7 +496,7 @@ FlowOpsResult _applyApproval(FlowData data, TrackerProposal p, int at) {
   if (data.isTracker && data.trackerIsNewer) {
     return const FlowOpError('This tracker was made by a newer version of Noted');
   }
-  if (!data.isTracker && !_startsWithSetTracker(ops)) return const FlowOpError('This flow box is not a tracker');
+  if (!data.isTracker && !startsWithSetTracker(ops)) return const FlowOpError('This flow box is not a tracker');
   // The checks of filing, again: a record a hand or a bug made can't carry
   // what a steward may not propose.
   final why0 = trackerProposeRefusal(data, FlowWireOp('propose', {'reason': p.reason ?? '', 'ops': ops}), callOps: 1);
@@ -740,15 +741,23 @@ List<String> describeTrackerOps(
     if (!telling || id is! String) return base;
     final title = items[id];
     if (title == null) return base;
+    // Told apart as they are displayed (quoted and cut): two titles that look
+    // the same are twins, and two parents that look the same make equal
+    // "under" labels, so the id is added.
+    String shown(String t) => quoted(t, 60);
+    String underOf(String o) {
+      final parent = parents[o];
+      final p = parent == null ? null : items[parent];
+      return p == null ? 'top level' : 'under ${shown(p)}';
+    }
+
     final same = [
       for (final e in items.entries)
-        if (e.value == title) e.key,
+        if (shown(e.value) == shown(title)) e.key,
     ];
     if (same.length < 2) return base;
-    final parent = parents[id];
-    final p = parent == null ? null : items[parent];
-    final under = p == null ? 'top level' : 'under ${quoted(p, 60)}';
-    final twins = same.where((o) => parents[o] == parent).length;
+    final under = underOf(id);
+    final twins = same.where((o) => underOf(o) == under).length;
     return '$base (${twins > 1 ? '$under, id ${quoted(id, 40)}' : under})';
   }
 

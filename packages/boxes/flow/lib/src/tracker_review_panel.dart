@@ -34,7 +34,6 @@ class TrackerReviewActions {
     required this.onBrief,
     required this.onApprove,
     required this.onReject,
-    this.onOpen,
   });
 
   final VoidCallback onClose;
@@ -46,7 +45,6 @@ class TrackerReviewActions {
   final void Function(String briefId, String decision, String? laterPhase) onBrief;
   final void Function(TrackerProposalView view) onApprove;
   final void Function(TrackerProposalView view) onReject;
-  final void Function(TrackerProposalView view)? onOpen;
 }
 
 /// The Review panel: what closed since the last review, what is blocked or
@@ -64,6 +62,7 @@ class TrackerReviewPanel extends StatelessWidget {
     this.proposals,
     this.checking = false,
     this.approveBlocked,
+    this.ordinary = false,
   });
 
   final FlowData data;
@@ -76,6 +75,10 @@ class TrackerReviewPanel extends StatelessWidget {
 
   /// Why no proposal can be approved now ([FlowProposals.approveBlocked]), or null.
   final String? approveBlocked;
+
+  /// An ordinary flow box that has a proposal making it a tracker: only the
+  /// Proposals section is shown.
+  final bool ordinary;
 
   /// The proposals with their states, or null when the app supplies none (the
   /// section is then left out).
@@ -175,6 +178,9 @@ class TrackerReviewPanel extends StatelessWidget {
       );
     }
 
+    // An ordinary flow box with a proposal that makes it a tracker has only the
+    // Proposals section: the others are about a tracker's items.
+    if (ordinary) children.clear();
     final ps = proposals;
     if (ps != null) {
       heading('Proposals', key: const ValueKey('flow-review-proposals'));
@@ -189,13 +195,15 @@ class TrackerReviewPanel extends StatelessWidget {
       }
     }
 
-    heading('Last review', key: const ValueKey('flow-review-last'));
     final last = review.last;
-    if (last == null) {
-      line('None written yet.');
-    } else {
-      line('${_date(last.at)}${last.by.isEmpty ? '' : ' by ${flowOneLine(last.by)}'}');
-      children.add(Text(last.text, key: const ValueKey('flow-review-text'), style: text));
+    if (!ordinary) {
+      heading('Last review', key: const ValueKey('flow-review-last'));
+      if (last == null) {
+        line('None written yet.');
+      } else {
+        line('${_date(last.at)}${last.by.isEmpty ? '' : ' by ${flowOneLine(last.by)}'}');
+        children.add(Text(last.text, key: const ValueKey('flow-review-text'), style: text));
+      }
     }
 
     return Material(
@@ -265,7 +273,6 @@ class TrackerReviewPanel extends StatelessWidget {
               if (s.status == TrackerProposalStatus.pending)
                 FilledButton(key: ValueKey('flow-proposal-approve-${p.id}'), onPressed: on && approveBlocked == null ? () => actions.onApprove(v) : null, child: const Text('Approve…')),
               OutlinedButton(key: ValueKey('flow-proposal-reject-${p.id}'), onPressed: () => actions.onReject(v), child: const Text('Reject')),
-              if (actions.onOpen != null) TextButton(key: ValueKey('flow-proposal-open-${p.id}'), onPressed: () => actions.onOpen!(v), child: const Text('Open')),
             ],
           ),
         ],

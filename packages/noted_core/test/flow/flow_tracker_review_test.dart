@@ -348,6 +348,44 @@ void main() {
       expect(describeTrackerOps(ops, box: d).first, 'updateItem "Fix": priority = "p0"');
     });
 
+    test('telling: twins under two parents that are displayed alike get their ids, two parents titled alike', () {
+      final d = FlowData(
+        statuses: flowTrackerStatuses(),
+        items: [
+          item('a', title: 'Phase', order: 'a'),
+          item('b', title: 'Phase', order: 'b'),
+          item('x1', title: 'Fix', order: 'a', more: {'parent': 'a'}),
+          item('x2', title: 'Fix', order: 'a', more: {'parent': 'b'}),
+        ],
+      );
+      final lines = describeTrackerOps([
+        {'op': 'updateItem', 'id': 'x1', 'fields': {'priority': 'p0'}},
+        {'op': 'updateItem', 'id': 'x2', 'fields': {'priority': 'p0'}},
+      ], box: d, telling: true);
+      expect(lines[0], 'updateItem "Fix" (under "Phase", id "x1"): priority = "p0"');
+      expect(lines[1], 'updateItem "Fix" (under "Phase", id "x2"): priority = "p0"');
+    });
+
+    test('flowTrackerText: an ordinary box has a section only for its proposals', () {
+      final plain = FlowData.empty();
+      expect(flowTrackerText(plain), isNull);
+      final p = TrackerProposal.filed(
+        id: 'pm1',
+        page: 'p',
+        box: 'b',
+        by: const TrackerProposalBy(steward: 's', code: 'c', label: 'Steward'),
+        at: 1,
+        reason: 'Make a tracker',
+        ops: const [
+          {'op': 'setTracker'},
+        ],
+      );
+      final text = flowTrackerText(plain, proposals: trackerProposalViews([TrackerProposalEntry.of(p)], pageId: 'p', boxId: 'b', box: plain, now: 2))!;
+      expect(text, startsWith('Proposals (1):'));
+      expect(text, contains('pm1 · open'));
+      expect(text, isNot(contains('Tracker (v')));
+    });
+
     test('a saved link names its kind, a review hides a sent author, and setTracker is a sentence', () {
       final d = box.withRecords(FlowKind.link, [FlowLink({'id': 'l1', 'from': 's1', 'to': 's2', 'kind': 'depends'})]);
       expect(

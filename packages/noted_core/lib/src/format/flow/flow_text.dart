@@ -318,8 +318,27 @@ String? flowTrackerText(
   String? Function(String href)? linkTarget,
   Set<String>? confirmedPhases,
 }) {
-  if (!data.isTracker) return null;
   String one(String s) => flowOneLine(_filterLinks(s, linkTarget));
+  void writeProposals(StringBuffer b) {
+    b.write('\nProposals (${proposals.length}):');
+    for (final v in proposals.take(_textProposals)) {
+      final p = v.proposal;
+      final why = v.state.why == null ? '' : ': ${one(v.state.why!)}';
+      b.write('\n- ${p.id} · ${v.state.status.word}$why · by ${_cut(one(p.by?.label ?? ''), 80)} · ${_cut(one(p.reason ?? ''), 300)}');
+      for (final line in describeTrackerOps(p.ops ?? const [], box: data, capped: true, maxLines: 8)) {
+        b.write('\n    - ${one(line)}');
+      }
+    }
+    if (proposals.length > _textProposals) b.write('\nand ${proposals.length - _textProposals} more proposals');
+  }
+
+  if (!data.isTracker) {
+    // An ordinary box has a section only for proposals (the first may make it a tracker).
+    if (proposals.isEmpty) return null;
+    final b = StringBuffer();
+    writeProposals(b);
+    return b.toString().substring(1);
+  }
   final b = StringBuffer('Tracker (v${data.trackerVersion ?? '?'}):');
   for (final s in [...data.itemsOfKind(FlowItemKind.inbox), ...data.itemsOfKind(FlowItemKind.triage)]) {
     final n = data.itemsUnder(s.id).where((i) => !i.isBrief).length;
@@ -339,18 +358,7 @@ String? flowTrackerText(
   if (briefs.length > _textRows) b.write('\nand ${briefs.length - _textRows} more briefs');
   final review = data.trackerReview;
   if (review != null) b.write('\nLast review (${review.at}, ${one(review.by)}): ${_cut(one(review.text), 500)}');
-  if (proposals.isNotEmpty) {
-    b.write('\nProposals (${proposals.length}):');
-    for (final v in proposals.take(_textProposals)) {
-      final p = v.proposal;
-      final why = v.state.why == null ? '' : ': ${one(v.state.why!)}';
-      b.write('\n- ${p.id} · ${v.state.status.word}$why · by ${_cut(one(p.by?.label ?? ''), 80)} · ${_cut(one(p.reason ?? ''), 300)}');
-      for (final line in describeTrackerOps(p.ops ?? const [], box: data, capped: true, maxLines: 8)) {
-        b.write('\n    - ${one(line)}');
-      }
-    }
-    if (proposals.length > _textProposals) b.write('\nand ${proposals.length - _textProposals} more proposals');
-  }
+  if (proposals.isNotEmpty) writeProposals(b);
   final checks = flowTrackerChecks(data);
   if (checks.isNotEmpty) {
     b.write('\nChecks (${checks.length}):');

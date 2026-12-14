@@ -38,6 +38,7 @@ class FlowTrackerBar extends StatelessWidget {
     required this.pending,
     required this.reviewOpen,
     required this.onReview,
+    this.ordinary = false,
   });
 
   final FlowPalette palette;
@@ -57,6 +58,10 @@ class FlowTrackerBar extends StatelessWidget {
   final bool reviewOpen;
   final VoidCallback onReview;
 
+  /// An ordinary flow box with a proposal that makes it a tracker: only the
+  /// proposals count and Review, no filter, sort or Edit item.
+  final bool ordinary;
+
   /// Whether the strip under the controls shows anything.
   static bool hasStrip(List<FlowTrackerCheck> checks, String? offReason) => checks.isNotEmpty || offReason != null;
 
@@ -72,7 +77,7 @@ class FlowTrackerBar extends StatelessWidget {
           child: Row(
             children: [
               const SizedBox(width: 8),
-              Expanded(
+              if (ordinary) const Spacer() else Expanded(
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
