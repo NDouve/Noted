@@ -56,6 +56,8 @@
 $DryRun = $false
 $TestArgs = @()
 foreach ($a in $args) {
+  # An unquoted comma makes an array (`--plain-name=a,b`): joined with a space it would change the value.
+  if ($a -is [array]) { $a = $a -join ',' }
   if ("$a" -ieq '-DryRun') { $DryRun = $true }
   elseif ("$a" -match '^-[^-]') {
     [Console]::Error.WriteLine("Unknown argument '$a'. The only option is -DryRun; other arguments are test files or --long flutter options (the device is always windows).")
@@ -116,7 +118,7 @@ function Invoke-IntegrationRun([string[]]$TestArgs, [bool]$DryRun) {
   $files = New-Object Collections.Generic.List[string]
   $options = New-Object Collections.Generic.List[string]
   $given = $false
-  $valueOptions = 'name', 'plain-name', 'tags', 'exclude-tags', 'dart-define', 'dart-define-from-file', 'reporter', 'file-reporter', 'timeout', 'concurrency', 'flavor', 'device-user', 'shard-index', 'total-shards', 'test-randomize-ordering-seed', 'coverage-path', 'coverage-package', 'dds-port', 'debug-logs-dir', 'enable-experiment', 'packages', 'platform', 'wrap-column'
+  $valueOptions = 'name', 'plain-name', 'tags', 'exclude-tags', 'dart-define', 'dart-define-from-file', 'reporter', 'file-reporter', 'timeout', 'concurrency', 'flavor', 'device-user', 'shard-index', 'total-shards', 'test-randomize-ordering-seed', 'coverage-path', 'coverage-package', 'dds-port', 'debug-logs-dir', 'enable-experiment', 'packages', 'platform', 'wrap-column', 'frontend-server-starter-path'
   $here = (Get-Location).ProviderPath
   # The android check by text and by full path (the current folder may be inside android).
   $isAndroid = {
@@ -139,10 +141,15 @@ function Invoke-IntegrationRun([string[]]$TestArgs, [bool]$DryRun) {
       elseif ($bare -eq 'device-id') { $msg = 'the device is always windows' }
       elseif ($bare -eq 'help' -or $bare -eq 'version') { $msg = "'$a' would be passed to every run and no test would run; use Get-Help for this script" }
       elseif ($null -eq $val -and ($valueOptions -contains $bare -or $bare -match '^local-(engine|web-sdk)')) { $msg = "an option's value is part of it: write $name=<value>" }
+      if ($a.Contains('"')) { $msg = 'a double quote cannot be passed on safely; leave it out (a value with a space needs no quotes inside the argument)' }
       if ($msg) { [Console]::Error.WriteLine("Refused '$a': $msg."); return 2 }
       if ($val -and (& $isAndroid $val)) { & $refuseAndroid $a; return 2 }
       $options.Add($a)
       continue
+    }
+    if ([string]::IsNullOrWhiteSpace($a) -or $a.IndexOfAny([IO.Path]::GetInvalidPathChars()) -ge 0) {
+      [Console]::Error.WriteLine("Refused '$a': not a usable file or folder name.")
+      return 2
     }
     if (& $isAndroid $a) { & $refuseAndroid $a; return 2 }
     if (Test-Path -LiteralPath $a -PathType Container) {

@@ -248,6 +248,37 @@ Describe 'run-integration-tests' {
       }
     }
 
+    It 'refuses an Android file given after a flag with no value, from inside integration_test' {
+      $r = Invoke-Fake @('a_test.dart', '--ignore-timeouts', 'android\first_launch_save_test.dart') -WorkDir 'integration_test'
+      $r.Exit | Should Be 2
+      $r.Out | Should Match 'Refused'
+      $r.Lines.Count | Should Be 0
+    }
+
+    It 'refuses a bare --frontend-server-starter-path' {
+      $r = Invoke-Fake @('--frontend-server-starter-path', 'x')
+      $r.Exit | Should Be 2
+      $r.Out | Should Match 'write --frontend-server-starter-path=<value>'
+    }
+
+    It 'refuses an empty argument, one with illegal path characters, and an option with a double quote, and runs nothing' {
+      foreach ($p in '', ' ', 'integration_test\a|b_test.dart', 'integration_test\a<b_test.dart', '--name=a"b') {
+        $r = Invoke-InProcess -RunArgs @('integration_test\a_test.dart', $p)
+        $r.Code | Should Be 2
+        $r.Lines.Count | Should Be 0
+      }
+    }
+
+    It 'keeps a comma in an unquoted value of a call from PowerShell' {
+      $dir = New-FakeApp
+      try {
+        $ps = (Get-Command powershell).Source
+        Push-Location (Join-Path $dir 'app')
+        try { $out = & $ps -NoProfile -ExecutionPolicy Bypass -Command "& .\scripts\run.ps1 -DryRun --plain-name=a,b integration_test\a_test.dart" 2>&1 } finally { Pop-Location }
+        (@($out | ForEach-Object { "$_" }) -join "`n") | Should Match 'a_test\.dart --plain-name=a,b -d windows'
+      } finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
+    }
+
     It 'refuses a target that is not an existing .dart file or folder, and runs nothing' {
       foreach ($p in 'integration_test\a_test', 'integration_test\a_test.dart?line=3', 'integration_test\missing_test.dart') {
         $r = Invoke-Fake @($p)
