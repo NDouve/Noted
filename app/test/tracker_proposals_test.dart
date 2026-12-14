@@ -7,6 +7,7 @@
 // asked again at the publish, reading with copies, Approve and Reject, and the
 // check every deletion of a binder copy makes.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -19,9 +20,28 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/binder_seams.dart';
 import 'support/notebook_folder.dart';
-import 'support/trouble_world.dart' show FailStore;
+import 'support/trouble_world.dart' show FailStore, until;
 
 const _idea = {'op': 'addItem', 'title': 'Idea', 'type': 'feature', 'priority': 'p2', 'parent': 'inbox'};
+
+/// What the binder's page store does on a read, for a test to act in the middle of one.
+class _Hooks {
+  Future<void> Function(String pageId)? onRead;
+  int reads = 0;
+}
+
+class _HookStore extends PageStore {
+  _HookStore(super.directory, this.hooks);
+
+  final _Hooks hooks;
+
+  @override
+  Future<String> readText(String pageId) async {
+    hooks.reads++;
+    await hooks.onRead?.call(pageId);
+    return super.readText(pageId);
+  }
+}
 
 void main() {
   const codec = FlowCodec();
@@ -31,6 +51,7 @@ void main() {
   late AiAccessService service;
   late String binderPath;
   late Seams seams;
+  late _Hooks hooks;
 
   Future<Notebook> openNotebook({AiAccessService? access}) async {
     final n = Notebook(
@@ -39,6 +60,7 @@ void main() {
       saveDelay: Duration.zero,
       bindersFile: File('${data.path}/binders.json'),
       aiAccess: access,
+      storeFactory: (d) => _HookStore(d, hooks),
       binderStoreFactory: (d) => SeamStore(d, seams),
     );
     n.aiApprover = (r) async => true;
@@ -48,6 +70,7 @@ void main() {
 
   setUp(() async {
     seams = Seams();
+    hooks = _Hooks();
     root = await Directory.systemTemp.createTemp('noted_tracker_proposals');
     data = await Directory('${root.path}/data').create();
     await Directory('${data.path}/pages').create();
@@ -717,6 +740,153 @@ void main() {
       await nb.refreshTrackerProposals(binderPath);
       expect(statusOf('pagenotsyncedyet', 'boxnotsyncedyet', 'waiting1'), TrackerProposalStatus.waiting);
       expect(statusOf(page, 'nosuchbox', 'gone0001'), TrackerProposalStatus.gone);
+    });
+  });
+
+  group('reading the binder (G-1 to G-5), listeners, and the box views\' holders', () {
+    late String code, page, box;
+    setUp(() async {
+      code = await connected();
+      (page, box) = await trackerBox(code);
+    });
+
+    // A second page of the binder with a tracker box on it, left not open.
+    Future<(String, String)> secondTracker() async {
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.open(other);
+      final made = await trackerBox(code);
+      await nb.open(page);
+      return made;
+    }
+
+    test('G-1: an Undo saved while the boxes are read: the approval is not left applied, and the reading derives what is saved', () async {
+      final (page2, box2) = await secondTracker();
+      final a = idOf(await propose(code, page, box, [_idea]));
+      final b = idOf(await propose(code, page2, box2, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      var fired = false;
+      hooks.onRead = (id) async {
+        if (id != page2 || fired) return;
+        fired = true;
+        nb.current!.undo();
+        await nb.flush();
+      };
+      final runs = NotebookTracker.trackerDeriveRunsForTest;
+      await approveOf(page, box, a);
+      await until(() => fired && NotebookTracker.trackerDeriveRunsForTest > runs, what: 'the reading that the approval started');
+      await nb.flush();
+      expect(flowOf(box).trackerAppliedIds, isEmpty, reason: 'the Undo was saved');
+      expect(statusOf(page, box, a), TrackerProposalStatus.pending, reason: 'what the reading shows is what is saved');
+      expect(statusOf(page2, box2, b), TrackerProposalStatus.pending);
+      expect(nb.trackerPendingCount(binderPath), 2);
+    });
+
+    test('G-5: a reading of unchanged files and pages reads no page, however often it is asked for', () async {
+      final (page2, box2) = await secondTracker();
+      idOf(await propose(code, page, box, [_idea]));
+      idOf(await propose(code, page2, box2, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      hooks.reads = 0;
+      for (var i = 0; i < 3; i++) {
+        await nb.refreshTrackerProposals(binderPath);
+      }
+      expect(hooks.reads, 0);
+    });
+
+    test('G-2: an older binder file that sync puts back after our own write is noticed, without a click', () async {
+      final file = File('$binderPath/$binderFileName');
+      final older = file.readAsStringSync();
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, id), TrackerProposalStatus.pending);
+      // The older file, as a sync client puts it back: no file check saw our write.
+      file.writeAsStringSync(older);
+      await nb.checkBinderFile(file.path, force: true);
+      await until(() => nb.trackerProposalsFor(page, box).isEmpty, within: const Duration(seconds: 4), what: 'the older file to be read');
+      expect(nb.trackerPendingCount(binderPath), 0);
+    });
+
+    test('G-4: a copy whose merge is refused is kept, and no temporary file is left', () async {
+      nb.questioner = (q, title) async => true;
+      final copy = writeCopy([record('refusedd1', page, box, [_idea])]);
+      seams.failMoves = 1000;
+      await nb.refreshBinderCopies(binderPath);
+      final row = nb.binderCopyRows(nb.binders.firstWhere((b) => b.path == binderPath)).firstWhere((r) => r.name == 'noted-binder-conflict-1.json');
+      await expectLater(nb.deleteBinderCopy(binderPath, row.path), throwsA(isA<NotebookException>()));
+      seams.failMoves = 0;
+      expect(copy.existsSync(), isTrue);
+      expect(tempsIn(binderPath), isEmpty);
+    });
+
+    test('a refresh called from a listener settles: a refused landing tells nobody, so it does not start itself again', () async {
+      writeCopy([record('looping01', page, box, [_idea])]);
+      seams.failMoves = 1000;
+      await nb.refreshBinderCopies(binderPath);
+      var calls = 0, running = 0;
+      void listener() {
+        if (calls >= 30) return;
+        calls++;
+        running++;
+        unawaited(nb.refreshTrackerProposals(binderPath).whenComplete(() => running--));
+      }
+
+      nb.addListener(listener);
+      addTearDown(() => nb.removeListener(listener));
+      await nb.refreshTrackerProposals(binderPath);
+      await until(() => running == 0, what: 'the readings the listener started');
+      seams.failMoves = 0;
+      expect(calls, lessThan(15), reason: 'a listener that reads again settles: only a change tells it');
+    });
+
+    test('Reject of a record rejected already changes nothing and tells nobody', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      await nb.rejectTrackerProposal(binderPath, id);
+      var told = 0;
+      void listener() => told++;
+      nb.addListener(listener);
+      addTearDown(() => nb.removeListener(listener));
+      final bytes = File('$binderPath/$binderFileName').readAsBytesSync();
+      await nb.rejectTrackerProposal(binderPath, id);
+      expect(File('$binderPath/$binderFileName').readAsBytesSync(), bytes);
+      expect(told, 0);
+    });
+
+    test('a box view\'s holder: replaced only when a record changed, the same objects kept, dropped when its last listener leaves', () async {
+      final a = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final holder = nb.trackerRecordsFor(box);
+      var told = 0;
+      void listener() => told++;
+      holder.addListener(listener);
+      expect(holder.value.map((r) => r.id), [a]);
+      final first = holder.value.single;
+      final b = idOf(await propose(code, page, box, [
+        {..._idea, 'title': 'Another idea'},
+      ]));
+      await nb.refreshTrackerProposals(binderPath);
+      expect(holder.value.map((r) => r.id).toSet(), {a, b});
+      expect(holder.value.firstWhere((r) => r.id == a), same(first), reason: 'a record that did not change is the same object');
+      final seen = told;
+      await nb.refreshTrackerProposals(binderPath);
+      expect(told, seen, reason: 'nothing changed: the list is not replaced');
+      await nb.rejectTrackerProposal(binderPath, b);
+      expect(told, greaterThan(seen));
+      expect(holder.value.firstWhere((r) => r.id == a), same(first));
+      holder.removeListener(listener);
+      expect(nb.trackerHoldersForTest, 1, reason: 'it holds a record: kept');
+      // A box nobody listens to any more, with nothing filed: nothing stays.
+      for (var i = 0; i < 20; i++) {
+        final h = nb.trackerRecordsFor('openedbox$i');
+        h.addListener(listener);
+        h.removeListener(listener);
+      }
+      expect(nb.trackerHoldersForTest, 1);
+      nb.trackerRecordsFor('stays').addListener(listener);
+      nb.dispose();
+      expect(nb.trackerHoldersForTest, 0, reason: 'disposed with the notebook');
+      nb = await openNotebook(access: service);
     });
   });
 
