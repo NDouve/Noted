@@ -77,12 +77,17 @@ ToolOutput linkErrorOutput(AiLinkError e) {
     // The app answers it too (a sealed box, task 6).
     AiLinkCode.notWritable when e.message == sealedBoxText => sealedBoxText,
     AiLinkCode.notWritable => 'This box does not take writes from an AI right now. Nothing was changed.',
+    // The app's own words where "nothing was changed" would be untrue.
+    AiLinkCode.saveFailed when const {aiKeptText, aiReplaceUnsureText, aiEntryUnsureText}.contains(e.message) => e.message,
     AiLinkCode.saveFailed => 'Noted could not save the change. Nothing was changed.',
     // The revision in the text is the app's or the closed path's own, shown
     // only when it is a content revision (16 hex characters).
     AiLinkCode.stale => aiStaleText(aiStaleRevisionIn(e.message)),
+    AiLinkCode.notSupported when e.message == aiEntryNotSupportedText => aiEntryNotSupportedText,
     AiLinkCode.notSupported => AiLinkCode.notSupported.defaultMessage,
     AiLinkCode.busy when e.message == notedBusyText => notedBusyText,
+    AiLinkCode.busy when e.message == aiEntryLogText => aiEntryLogText,
+    AiLinkCode.busy when e.message == aiEntryOpenNotedText => aiEntryOpenNotedText,
     AiLinkCode.busy when e.message == storeUnreadableText => storeUnreadableText,
     AiLinkCode.busy when e.message == lockUnusableText => lockUnusableText,
     AiLinkCode.busy when e.message == openNotedOnceText => openNotedOnceText,
@@ -324,13 +329,15 @@ final class NotedToolbox {
   /// Asks the app to write [content] (markdown) to the AI box [boxId] with
   /// the Writer [code]. [expectRevision] (a `revision` from a read) makes a
   /// replace refuse as `stale` when the box has changed since; an append
-  /// ignores it.
+  /// ignores it. [entryId] (an append only) is the AI's own id for the entry:
+  /// sent again, it is not written twice.
   Future<ToolOutput> writeBox({
     required String boxId,
     required String? code,
     required String mode,
     required String content,
     String? expectRevision,
+    String? entryId,
   }) async {
     final c = _clean(code);
     if (c == null) {
@@ -347,6 +354,10 @@ final class NotedToolbox {
     if (expect != null && !RegExp(r'^[0-9a-f]{16}$').hasMatch(expect)) {
       return _error('expect_revision must be a revision from a read (16 hex characters).');
     }
+    if (entryId != null) {
+      if (!isAiEntryId(entryId)) return _error(aiEntryIdText);
+      if (m != AiLinkMode.append) return _error(aiEntryAppendOnlyText);
+    }
     final request = AiLinkWriteBox(
       code: c,
       session: session,
@@ -355,6 +366,7 @@ final class NotedToolbox {
       mode: m,
       content: content,
       expectRevision: expect,
+      entryId: entryId,
     );
     // Noted's lock is held, or its link greets: the write goes to the app. Else the
     // server writes it itself, under its own hold of the lock, which can find
@@ -364,10 +376,21 @@ final class NotedToolbox {
     if (running != null) {
       response = await _sendWrite(request, running);
     } else {
-      final r = await _closed.write(token: c, boxId: boxId, mode: m, content: content, expectRevision: expect);
+      final r = await _closed.write(
+        token: c,
+        boxId: boxId,
+        mode: m,
+        content: content,
+        expectRevision: expect,
+        entryId: entryId,
+      );
       response = r.runningNow != null ? await _sendWrite(request, r.runningNow!) : r.response!;
     }
     return switch (response) {
+      AiLinkWritten(duplicate: true, :final revision) => (
+        text: 'Already written.${revision == null ? '' : ' revision: $revision'}',
+        isError: false,
+      ),
       AiLinkWritten(:final box, :final rolloverDue, :final revision) => (
         text:
             (rolloverDue ? 'Written to box $box. rollover_due: it is over its size limit, so a steward can roll it over.' : 'Written to box $box.') +

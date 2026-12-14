@@ -553,12 +553,17 @@ final class ClosedAccess {
   /// [expectRevision] (task 7): a replace is refused as `stale` unless the box
   /// in the exact bytes it would replace has that content revision
   /// ([boxContentRevision]); an append ignores it.
+  ///
+  /// [entryId] (run 2026-12-13-02): an append that landed under this id before,
+  /// here or in the app, is answered as written and not written again. Each try
+  /// leaves its rows ([AiEntryRow]) on the access log.
   Future<ClosedWriteResult> write({
     required String token,
     required String boxId,
     required AiLinkMode mode,
     required String content,
     String? expectRevision,
+    String? entryId,
   }) {
     // Closed writes in this process run one after another, so two never race
     // on the same page file.
@@ -567,7 +572,7 @@ final class ClosedAccess {
       // Every check runs again on the page as it is now, and each try takes
       // its own hold.
       for (var attempt = 0; attempt < 2; attempt++) {
-        final r = await _writeOnce(attempt, token, boxId, mode, content, expectRevision);
+        final r = await _writeOnce(attempt, token, boxId, mode, content, expectRevision, entryId);
         if (r != null) return r;
       }
       throw StateError('unreachable');
@@ -588,6 +593,7 @@ final class ClosedAccess {
     AiLinkMode mode,
     String content,
     String? expectRevision,
+    String? entryId,
   ) async {
     const op = 'write_box';
     final r = await _check(token, op);
@@ -660,6 +666,21 @@ final class ClosedAccess {
     _pruneSources(library, page, chain);
 
     final writer = ClosedWriter(dataDir: dataDir, folders: library.folders);
+    // A row about this entry, as extra keys on a line of the access log.
+    Future<bool> logEntry(AiEntryRow row) => writer.appendLog(
+      jsonEncode({
+        ...AiMcpLogEntry(
+          time: row.time,
+          code: code.id,
+          target: AiCodeTarget.box(boxId, page: page.id),
+          op: aiEntryLogOp,
+          app: _clean(app ?? '', aiLinkMaxAppLength),
+          label: _clean(code.label, 200),
+          result: aiMcpResultOk,
+        ).toJson(),
+        ...row.toJson(),
+      }),
+    );
     final aiMode = switch (mode) {
       AiLinkMode.append => AiWriteMode.append,
       AiLinkMode.replaceAi => AiWriteMode.replaceAiText,
@@ -769,22 +790,87 @@ final class ClosedAccess {
       if (next is AiLinkCode) return _Refusal(next, page);
       if (next is _Deny) return _Refusal(next.code, page, next.message, next.result);
       if (expired) return _Refusal(AiLinkCode.busy, page);
+      // ---- The entry (`entry_id`) -----------------------------------------
+      // The logs are read after the bytes: a writer that landed in between has
+      // changed the bytes, so the replacement below fails and the next try
+      // reads its rows.
+      AiEntryRow? row;
+      // A refusal before the replacement: nothing was published.
+      Future<Object?> stop(Object? answer) async {
+        if (row case final r?) await logEntry(r.to(AiEntryState.voided, _clock().toUtc()));
+        return answer;
+      }
+
+      if (entryId != null) {
+        final byApp = await _entryRows(aiEntriesFileName);
+        final byServer = await _entryRows(aiMcpLogFileName);
+        if (byApp == null || byServer == null) return _Refusal(AiLinkCode.busy, page, aiEntryLogText);
+        if (expired) return _Refusal(AiLinkCode.busy, page);
+        final onFile = _revisionIn(bytes, boxId);
+        final hash = aiEntryContentHash(content);
+        final view = aiEntryStanding(
+          [...byApp, ...byServer],
+          code: code.id,
+          box: boxId,
+          entry: entryId,
+          content: hash,
+          now: _clock().toUtc(),
+        );
+        switch (view.standing) {
+          case AiEntryStanding.otherContent:
+            return _Refusal(AiLinkCode.badRequest, page, aiEntryOtherContentText);
+          case AiEntryStanding.landed:
+            return _Written(false, view.row!.after, true);
+          // Only the app can look in its recovery (0235).
+          case AiEntryStanding.kept:
+            return _Refusal(AiLinkCode.busy, page, aiEntryOpenNotedText);
+          case AiEntryStanding.unfinished:
+            if (view.unfinished.any(byApp.contains)) return _Refusal(AiLinkCode.busy, page, aiEntryOpenNotedText);
+            final settled = settleAiEntry(view.unfinished, onFile, held: false);
+            switch (settled.outcome) {
+              case AiEntryOutcome.landed:
+                await logEntry(settled.row!.to(AiEntryState.landed, _clock().toUtc(), after: onFile));
+                return _Written(false, onFile, true);
+              case AiEntryOutcome.unknown:
+                return _Refusal(AiLinkCode.saveFailed, page, aiEntryUnsureText);
+              case AiEntryOutcome.notLanded:
+                break;
+            }
+          case AiEntryStanding.none:
+            break;
+        }
+        final started = AiEntryRow(
+          time: _clock().toUtc(),
+          code: code.id,
+          box: boxId,
+          entry: entryId,
+          content: hash,
+          attempt: _newRev(),
+          state: AiEntryState.started,
+          before: onFile,
+          after: _revisionIn(next as List<int>, boxId),
+        );
+        // Without its row a write could land twice: nothing is written.
+        if (!await logEntry(started)) return _Refusal(AiLinkCode.busy, page, aiEntryLogText);
+        row = started;
+        if (expired) return stop(_Refusal(AiLinkCode.busy, page));
+      }
       // The saved codes are read once more after the page read and the
       // splice, the last wait before the replace: a store that changed under
       // the hold (a synced copy) is honoured. Noted itself can't change it
       // while the hold is kept.
       final last = await _check(token, op, library: library);
-      if (last.error != null) return ClosedWriteResult.response(last.error!);
+      if (last.error != null) return stop(ClosedWriteResult.response(last.error!));
       // A code in the document: its record as these bytes hold it, with the
       // local row read again just now.
       final lastPage = _pageOf(bytes);
-      if (lastPage == null) return _Refusal(AiLinkCode.saveFailed, page);
+      if (lastPage == null) return stop(_Refusal(AiLinkCode.saveFailed, page));
       final lastDenied = doc
           ? _docDenied(lastPage, code.id, boxId, mode, last.view!)
           : (_denied(last.code!, last.view!, boxId, mode, page) ?? _legacyDenied(lastPage, code.id, boxId, chain.metas.skip(1).toList(), page.location.binder));
-      if (lastDenied != null) return _Refusal(lastDenied.code, page, lastDenied.message, lastDenied.result);
+      if (lastDenied != null) return stop(_Refusal(lastDenied.code, page, lastDenied.message, lastDenied.result));
       codeExpires = last.code!.expires;
-      if (expired) return _Refusal(AiLinkCode.busy, page);
+      if (expired) return stop(_Refusal(AiLinkCode.busy, page));
       if (beforeReplace != null) await beforeReplace!(attempt);
       switch (await writer.replacePage(
         page.path!,
@@ -796,10 +882,13 @@ final class ClosedAccess {
       )) {
         case PageReplace.done:
           final wrote = _pageOf(next)?.node(boxId);
-          final wroteJson = wrote is BoxRecord ? _aiBoxJson(wrote) : null;
-          return _Written(wrote is BoxRecord && rolloverDue(wrote), wroteJson == null ? null : boxContentRevision(wroteJson));
+          final revision = _revisionIn(next, boxId);
+          if (row case final r?) await logEntry(r.to(AiEntryState.landed, _clock().toUtc(), after: revision));
+          return _Written(wrote is BoxRecord && rolloverDue(wrote), revision);
         case PageReplace.changed:
-          return attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
+          return stop(attempt == 0 ? null : _Refusal(AiLinkCode.busy, page));
+        // After either of these the page may or may not hold the write: a try
+        // of an entry stays `started`, and the box settles it later.
         case PageReplace.busy:
           return _Refusal(passedExpiry ? AiLinkCode.expired : AiLinkCode.busy, page);
         case PageReplace.refused:
@@ -824,9 +913,38 @@ final class ClosedAccess {
         return done(outcome.code, outcome.page, outcome.message, outcome.result);
       case _Written():
         await _log(writer, code, AiCodeTarget.box(boxId, page: page.id), op, aiMcpResultOk);
-        return ClosedWriteResult.response(AiLinkWritten(box: boxId, rolloverDue: outcome.due, revision: outcome.revision));
+        return ClosedWriteResult.response(
+          AiLinkWritten(box: boxId, rolloverDue: outcome.due, revision: outcome.revision, duplicate: outcome.duplicate),
+        );
       default:
         throw StateError('unreachable');
+    }
+  }
+
+  // The content revision of AI box [boxId] in the page file bytes [bytes].
+  String? _revisionIn(List<int> bytes, String boxId) {
+    final box = _pageOf(bytes)?.node(boxId);
+    final json = box is BoxRecord ? _aiBoxJson(box) : null;
+    return json == null ? null : boxContentRevision(json);
+  }
+
+  // The `entry_id` rows of the log [name] in the data folder: none when the file
+  // isn't there. One that is there but can't be read (the app may hold it
+  // locked) is tried again for up to a second; then null, never taken as empty.
+  Future<List<AiEntryRow>?> _entryRows(String name) async {
+    final path = '${dataDir.path}${Platform.pathSeparator}$name';
+    final waited = Stopwatch()..start();
+    while (true) {
+      try {
+        // Never the running-lock file itself (a synced link to it).
+        final bytes = await (await LockIdentity.of(dataDir)).readBytes(path);
+        if (bytes != null) return parseAiEntryRows(utf8.decode(bytes, allowMalformed: true));
+        if (await FileSystemEntity.type(path) == FileSystemEntityType.notFound) return const [];
+      } on Object {
+        // Tried again below.
+      }
+      if (waited.elapsed >= const Duration(seconds: 1)) return null;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
     }
   }
 
@@ -2818,7 +2936,10 @@ class _Checked {
 }
 
 class _Written {
-  const _Written(this.due, [this.revision]);
+  const _Written(this.due, [this.revision, this.duplicate = false]);
+
+  /// The entry had landed before: nothing was written now.
+  final bool duplicate;
 
   /// The box's content revision as written, when it has one.
   final String? revision;

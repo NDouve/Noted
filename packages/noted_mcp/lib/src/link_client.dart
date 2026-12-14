@@ -67,6 +67,9 @@ final class AiLinkClient {
     'Noted is older than this server, so it cannot check expect_revision. Update Noted, or write without expect_revision.',
   );
 
+  /// The same for a write with an `entry_id`.
+  static AiLinkError get entryNotSupported => AiLinkError(AiLinkCode.notSupported, aiEntryNotSupportedText);
+
   /// The failure for an app of another protocol version: nothing was sent.
   static AiLinkError get otherVersion => AiLinkError(
     AiLinkCode.unknown,
@@ -112,6 +115,9 @@ final class AiLinkClient {
       // relies on one is sent only to an app that says it takes it.
       if (request is AiLinkWriteBox && request.expectRevision != null && !features.contains(aiLinkFeatureRevision)) {
         return revisionNotSupported;
+      }
+      if (request is AiLinkWriteBox && request.entryId != null && !features.contains(aiLinkFeatureEntry)) {
+        return entryNotSupported;
       }
       socket.write('$line\n');
       await socket.flush().timeout(responseTimeout);
