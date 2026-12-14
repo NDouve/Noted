@@ -51,7 +51,7 @@ FlowData approved(FlowData d, TrackerProposal p, {int at = 5000, Set<String> con
 
 TrackerProposalEntry entry(TrackerProposal p) => TrackerProposalEntry.of(p);
 
-TrackerProposal record(String id, {int at = 10, Object? ops, String page = 'pg', String box = 'bx'}) => TrackerProposal.open(
+TrackerProposal record(String id, {int at = 10, Object? ops, String page = 'pg', String box = 'bx'}) => TrackerProposal.filed(
   id: id,
   page: page,
   box: box,
@@ -220,12 +220,12 @@ void main() {
       final move = filed(file(box, [
         {'op': 'move', 'id': 's1', 'parent': 'p2', 'expect': {'parent': 'p1'}},
       ]));
-      expect(deriveTrackerProposalState(move, box: box).status, TrackerProposalStatus.open);
+      expect(deriveTrackerProposalState(move, box: box).status, TrackerProposalStatus.pending);
       final moved = userOps(box, [FlowWireOp.move('s1', {'parent': 'p2'})]);
       final s = deriveTrackerProposalState(move, box: moved);
       expect(s.status, TrackerProposalStatus.outOfDate);
       expect(s.why, contains('s1'));
-      expect(deriveTrackerProposalState(move, box: userOps(moved, [FlowWireOp.move('s1', {'parent': 'p1'})])).status, TrackerProposalStatus.open);
+      expect(deriveTrackerProposalState(move, box: userOps(moved, [FlowWireOp.move('s1', {'parent': 'p1'})])).status, TrackerProposalStatus.pending);
       // A change that would now break a rule.
       final activate = filed(file(tracker(level: 'write', p1Active: false), [
         {'op': 'updateItem', 'id': 'p2', 'fields': {'state': 'active'}, 'expect': {'state': 'later'}},
@@ -248,7 +248,7 @@ void main() {
       final migration = filed(file(flow(items: [item('a')]), [
         {'op': 'setTracker'},
       ]));
-      expect(deriveTrackerProposalState(migration, box: flow(items: [item('a')])).status, TrackerProposalStatus.open);
+      expect(deriveTrackerProposalState(migration, box: flow(items: [item('a')])).status, TrackerProposalStatus.pending);
     });
 
     test('the views list a box\'s open proposals and those decided in the last 30 days', () {
@@ -266,7 +266,7 @@ void main() {
       );
       expect({for (final v in views) v.proposal.id: v.state.status}, {
         p.id: TrackerProposalStatus.applied,
-        'old': TrackerProposalStatus.open,
+        'old': TrackerProposalStatus.pending,
         'rn': TrackerProposalStatus.rejected,
       });
       expect(trackerProposalViews([entry(p)], pageId: 'pg', boxId: 'bx', box: applied, now: 131 * day), isEmpty);
@@ -287,7 +287,7 @@ void main() {
       expect(r.data.trackerApplied.single.at, 777);
       final undone = (applyFlowOps(r.data, r.inverse) as FlowOpsApplied).data;
       expect(undone, box);
-      expect(deriveTrackerProposalState(p, box: undone).status, TrackerProposalStatus.open);
+      expect(deriveTrackerProposalState(p, box: undone).status, TrackerProposalStatus.pending);
       // Redo applies both again.
       final redo = applyFlowOps(undone, (applyFlowOps(r.data, r.inverse) as FlowOpsApplied).inverse) as FlowOpsApplied;
       expect(redo.data, r.data);
@@ -351,7 +351,7 @@ void main() {
       expect(deriveTrackerProposalState(p, box: reload(r.data)).status, TrackerProposalStatus.applied);
       final undone = (applyFlowOps(r.data, r.inverse) as FlowOpsApplied).data;
       expect(reload(undone), box);
-      expect(deriveTrackerProposalState(p, box: reload(undone)).status, TrackerProposalStatus.open);
+      expect(deriveTrackerProposalState(p, box: reload(undone)).status, TrackerProposalStatus.pending);
       // The save failed: recovery replays the same ops from the saved box.
       expect((approveTrackerProposal(reload(box), p, at: 9) as FlowOpsApplied).data, r.data);
     });
@@ -365,7 +365,7 @@ void main() {
       final kept = cleanTrackerProposals([entry(oldP), entry(second)], now: 31 * day + 1, appliedAt: {oldP.id: 31 * day});
       expect(ids(kept), [oldP.id, second.id]);
       final undone = (applyFlowOps(r.data, r.inverse) as FlowOpsApplied).data;
-      expect(deriveTrackerProposalState(oldP, box: undone).status, TrackerProposalStatus.open);
+      expect(deriveTrackerProposalState(oldP, box: undone).status, TrackerProposalStatus.pending);
     });
   });
 

@@ -129,7 +129,7 @@ void main() {
       expect(checks.length, lessThanOrEqualTo(30));
       final proposals = [
         for (var n = 0; n < 200; n++)
-          TrackerProposalView(record('q$n', ops: {'op': 'addItem', 'id': 'z$n', 'title': 'T' * 400}), const TrackerProposalState(TrackerProposalStatus.open)),
+          TrackerProposalView(record('q$n', ops: {'op': 'addItem', 'id': 'z$n', 'title': 'T' * 400}), const TrackerProposalState(TrackerProposalStatus.pending)),
       ];
       final text = flowTrackerText(many, proposals: proposals)!;
       expect(text.length, lessThan(20000));
@@ -396,6 +396,10 @@ void main() {
       })!;
       expect(trackerPhasesBecomingDone(d, p).map((i) => i.id), ['x']);
     });
+  });
+
+  test('the AI text says a state in plain words', () {
+    expect(TrackerProposalStatus.values.map((s) => s.word), ['open', 'out of date', 'applied', 'rejected', 'gone', 'waiting']);
   });
 
   group('R2 a filtered exit line keeps its confirmation', () {
