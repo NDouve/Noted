@@ -211,6 +211,10 @@ const Map<String, (int, String)> _callers = {
     7,
     'open-page steward, inbox and AI writes: the same checks first; replaceBoxData returns 0 for a sealed record',
   ),
+  'app/lib/src/notebook_tracker.dart|replaceBoxData': (
+    1,
+    'approving a tracker proposal on the open page: replaceBoxData returns 0 for a sealed record, and the call throws then ("nothing was changed")',
+  ),
   'app/lib/src/notebook.dart|withLabel': (
     2,
     'set_box_label: labelRefusal answers sealRefusal first, open and closed; setLabel\'s false is notWritable',
