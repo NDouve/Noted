@@ -25,20 +25,54 @@ void showImageMenu(
   menuService.dismiss();
 
   final (left, top, right, bottom) = menuService.getPosition();
+  final style = menuService.style;
 
+  // Noted patch: the menu closes when the editor is disposed, and what its
+  // closures reach (the editor state, with its document and undo history) is
+  // let go when it closes. The text field's state outlives the menu in
+  // Flutter's last text input connection, and these closures with it.
+  EditorState? editor = editorState;
+  SelectionMenuService? service = menuService;
+  OnInsertImage? insert = onInsertImage;
+  var open = true;
   late final OverlayEntry imageMenuEntry;
+
+  void onEditorDisposed() {
+    if (!open) return;
+    imageMenuEntry.remove();
+    keepEditorFocusNotifier.decrease();
+    editor = null;
+    service = null;
+    insert = null;
+    open = false;
+  }
+
+  void release() {
+    if (!open) return;
+    open = false;
+    editor?.onDispose.removeListener(onEditorDisposed);
+    editor = null;
+    service = null;
+    insert = null;
+  }
 
   void insertImage(
     String url,
   ) {
-    if (onInsertImage != null) {
-      onInsertImage(url);
-    } else {
-      editorState.insertImageNode(url);
+    final target = editor;
+    if (!open || target == null) {
+      return;
     }
-    menuService.dismiss();
+    final custom = insert;
+    if (custom != null) {
+      custom(url);
+    } else {
+      target.insertImageNode(url);
+    }
+    service?.dismiss();
     imageMenuEntry.remove();
     keepEditorFocusNotifier.decrease();
+    release();
   }
 
   keepEditorFocusNotifier.increase();
@@ -47,25 +81,29 @@ void showImageMenu(
     right: right,
     top: top,
     bottom: bottom,
-    dismissCallback: () => keepEditorFocusNotifier.decrease(),
+    dismissCallback: () {
+      keepEditorFocusNotifier.decrease();
+      release();
+    },
     builder: (context) => UploadImageMenu(
-      backgroundColor: menuService.style.selectionMenuBackgroundColor,
-      headerColor: menuService.style.selectionMenuItemTextColor,
-      unselectedLabelColor: menuService.style.selectionMenuUnselectedLabelColor,
-      dividerColor: menuService.style.selectionMenuDividerColor,
-      urlInputBorderColor: menuService.style.selectionMenuLinkBorderColor,
-      urlInvalidLinkColor: menuService.style.selectionMenuInvalidLinkColor,
-      uploadButtonColor: menuService.style.selectionMenuButtonColor,
-      uploadButtonBorderColor: menuService.style.selectionMenuButtonBorderColor,
-      uploadButtonTextColor: menuService.style.selectionMenuButtonTextColor,
-      tabIndicatorColor: menuService.style.selectionMenuTabIndicatorColor,
-      uploadIconColor: menuService.style.selectionMenuButtonIconColor,
+      backgroundColor: style.selectionMenuBackgroundColor,
+      headerColor: style.selectionMenuItemTextColor,
+      unselectedLabelColor: style.selectionMenuUnselectedLabelColor,
+      dividerColor: style.selectionMenuDividerColor,
+      urlInputBorderColor: style.selectionMenuLinkBorderColor,
+      urlInvalidLinkColor: style.selectionMenuInvalidLinkColor,
+      uploadButtonColor: style.selectionMenuButtonColor,
+      uploadButtonBorderColor: style.selectionMenuButtonBorderColor,
+      uploadButtonTextColor: style.selectionMenuButtonTextColor,
+      tabIndicatorColor: style.selectionMenuTabIndicatorColor,
+      uploadIconColor: style.selectionMenuButtonIconColor,
       width: MediaQuery.of(context).size.width * 0.3,
       onSubmitted: insertImage,
       onUpload: insertImage,
     ),
   ).build();
   container.insert(imageMenuEntry);
+  editorState.onDispose.addListener(onEditorDisposed);
 }
 
 class UploadImageMenu extends StatefulWidget {

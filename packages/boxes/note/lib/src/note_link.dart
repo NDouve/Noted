@@ -562,10 +562,8 @@ Future<LinkChoice?> showLinkDialog(
   context: context,
   useRootNavigator: true,
   builder: (_) => _LinkDialog(
-    initial: initial,
+    hold: DialogHold(initial: initial, copyHandler: copyHandler, lockSignal: lockSignal),
     canRemove: canRemove,
-    copyHandler: copyHandler,
-    lockSignal: lockSignal,
     privateInput: privateInput,
     linkActions: linkActions,
   ),
@@ -586,20 +584,34 @@ const Map<ShortcutActivator, Intent> _secureCopyShortcuts = {
   SingleActivator(LogicalKeyboardKey.delete, shift: true): _SecureCopyIntent(cut: true),
 };
 
+/// What a dialog takes from its host: the text it shows, the secure copy and the
+/// lock signal. The dialog empties it when it closes. Flutter keeps the state of
+/// the last text field it had, and with it the dialog's widgets, until another
+/// field attaches; without this they would keep an encrypted box (invariant 3).
+class DialogHold {
+  DialogHold({required this.initial, this.copyHandler, this.lockSignal});
+
+  String initial;
+  FutureOr<bool> Function(String text)? copyHandler;
+  Listenable? lockSignal;
+
+  void release() {
+    initial = '';
+    copyHandler = null;
+    lockSignal = null;
+  }
+}
+
 class _LinkDialog extends StatefulWidget {
   const _LinkDialog({
-    required this.initial,
+    required this.hold,
     required this.canRemove,
-    this.copyHandler,
-    this.lockSignal,
     this.privateInput = false,
     this.linkActions = false,
   });
 
-  final String initial;
+  final DialogHold hold;
   final bool canRemove;
-  final FutureOr<bool> Function(String text)? copyHandler;
-  final Listenable? lockSignal;
   final bool privateInput;
   final bool linkActions;
 
@@ -608,20 +620,21 @@ class _LinkDialog extends StatefulWidget {
 }
 
 class _LinkDialogState extends State<_LinkDialog> {
-  late final TextEditingController _controller = TextEditingController(text: widget.initial)
-    ..selection = TextSelection(baseOffset: 0, extentOffset: widget.initial.length);
+  late final TextEditingController _controller = TextEditingController(text: widget.hold.initial)
+    ..selection = TextSelection(baseOffset: 0, extentOffset: widget.hold.initial.length);
 
   @override
   void initState() {
     super.initState();
-    widget.lockSignal?.addListener(_locked);
+    widget.hold.lockSignal?.addListener(_locked);
   }
 
   @override
   void dispose() {
-    widget.lockSignal?.removeListener(_locked);
+    widget.hold.lockSignal?.removeListener(_locked);
     _controller.clear();
     _controller.dispose();
+    widget.hold.release();
     super.dispose();
   }
 
@@ -637,7 +650,7 @@ class _LinkDialogState extends State<_LinkDialog> {
   }
 
   Future<void> _handOver(bool cut) async {
-    final handler = widget.copyHandler;
+    final handler = widget.hold.copyHandler;
     final value = _controller.value;
     final selection = value.selection;
     if (handler == null || !selection.isValid || selection.isCollapsed) return;
@@ -658,7 +671,7 @@ class _LinkDialogState extends State<_LinkDialog> {
   // The pickers read other pages' titles and boxes: never from a dialog that
   // has any sign of being an encrypted box's.
   bool get _pickersOffered =>
-      notedLinkHost != null && widget.lockSignal == null && widget.copyHandler == null && !widget.privateInput;
+      notedLinkHost != null && widget.hold.lockSignal == null && widget.hold.copyHandler == null && !widget.privateInput;
 
   // The page and box pickers: a link by id, so it survives a move or rename.
   Future<void> _pickPage() async {
@@ -682,13 +695,13 @@ class _LinkDialogState extends State<_LinkDialog> {
   // Copy link: the secure copy in an encrypted box (the dialog stays when it
   // refuses), the clipboard otherwise.
   Future<void> _copyLink() async {
-    final handler = widget.copyHandler;
+    final handler = widget.hold.copyHandler;
     var copied = false;
     try {
       if (handler != null) {
-        copied = await handler(widget.initial);
+        copied = await handler(widget.hold.initial);
       } else {
-        await Clipboard.setData(ClipboardData(text: widget.initial));
+        await Clipboard.setData(ClipboardData(text: widget.hold.initial));
         copied = true;
       }
     } on Object {
@@ -705,7 +718,7 @@ class _LinkDialogState extends State<_LinkDialog> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final secure = widget.copyHandler != null;
+    final secure = widget.hold.copyHandler != null;
     final field = TextField(
       key: const ValueKey('link-address'),
       controller: _controller,
@@ -801,22 +814,21 @@ class _LinkDialogState extends State<_LinkDialog> {
 }
 
 /// Wraps a dialog's text field [controller] for a host that locks (an
-/// encrypted box): when [lockSignal] fires the text is cleared and the dialog's
-/// route closes without an answer, and with [copyHandler] copy and cut in the
-/// field go to it (the field's own menu is cut down to [secureFieldMenuBuilder]).
-/// Without both it only passes [child] through.
+/// encrypted box): when [hold]'s lock signal fires the text is cleared and the
+/// dialog's route closes without an answer, and with its copy handler copy and
+/// cut in the field go to it (the field's own menu is cut down to
+/// [menuBuilder]). Without both it only passes [child] through. The dialog that
+/// owns [hold] empties it when it closes.
 class SecureFieldScope extends StatefulWidget {
   const SecureFieldScope({
     super.key,
     required this.controller,
-    required this.copyHandler,
-    required this.lockSignal,
+    required this.hold,
     required this.child,
   });
 
   final TextEditingController controller;
-  final FutureOr<bool> Function(String text)? copyHandler;
-  final Listenable? lockSignal;
+  final DialogHold hold;
   final Widget child;
 
   /// The context menu for the field inside: the plain one, or with
@@ -839,12 +851,12 @@ class _SecureFieldScopeState extends State<SecureFieldScope> {
   @override
   void initState() {
     super.initState();
-    widget.lockSignal?.addListener(_locked);
+    widget.hold.lockSignal?.addListener(_locked);
   }
 
   @override
   void dispose() {
-    widget.lockSignal?.removeListener(_locked);
+    widget.hold.lockSignal?.removeListener(_locked);
     super.dispose();
   }
 
@@ -859,7 +871,7 @@ class _SecureFieldScopeState extends State<SecureFieldScope> {
   }
 
   Future<void> _handOver(bool cut) async {
-    final handler = widget.copyHandler;
+    final handler = widget.hold.copyHandler;
     final controller = widget.controller;
     final value = controller.value;
     final selection = value.selection;
@@ -879,7 +891,7 @@ class _SecureFieldScopeState extends State<SecureFieldScope> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.copyHandler == null) return widget.child;
+    if (widget.hold.copyHandler == null) return widget.child;
     return Shortcuts(
       shortcuts: _secureCopyShortcuts,
       child: Actions(
