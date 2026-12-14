@@ -78,6 +78,55 @@ BoxRecord _rec(CanvasController c, String id) => c.page.node(id)! as BoxRecord;
 
 void main() {
   rGroup();
+  group('putBoxRecord (a box as the page file holds it now)', () {
+    BoxRecord written(CanvasController c, String text) => _rec(c, 'a').withContent(
+      data: RawJson.encode(text),
+      dataVersion: 1,
+      snapshotText: text,
+      newRev: 'from-file',
+    );
+
+    test('puts the record in place as it is, as one undo step, with nothing to save', () {
+      final t = _make(_page([_box('a', 'a'), _box('b', 'b')]));
+      final before = _rec(t.c, 'a');
+      final next = written(t.c, 'new');
+      expect(t.c.putBoxRecord(next), isTrue);
+      expect(_rec(t.c, 'a').toRaw(), next.toRaw(), reason: 'no revision and no stamp of its own');
+      expect(t.saved, isEmpty, reason: 'the file holds it already');
+      t.c.undo();
+      expect(_rec(t.c, 'a').toRaw(), before.toRaw());
+      expect(t.c.canUndo, isFalse, reason: 'one step');
+      expect(t.saved, hasLength(1), reason: 'the undo is the user\'s own change');
+    });
+
+    test('the measurement after it may shrink the box, and only a reflow that moves something is saved', () {
+      final t = _make(_page([_box('a', 'a', h: 200), _box('b', 'b')]));
+      expect(t.c.putBoxRecord(written(t.c, 'short')), isTrue);
+      expect(t.saved, isEmpty);
+      t.c.requestBounds('a', const Bounds(0, 0, 760, 80));
+      expect(_rec(t.c, 'a').bounds.height, 80);
+      t.saved.clear();
+      expect(t.c.putBoxRecord(written(t.c, 'tall').withBounds(const Bounds(0, 0, 760, 160))), isTrue);
+      expect(_y(t.c, 'b'), 184);
+      expect(t.saved, hasLength(1), reason: 'the file doesn\'t have the new place of b');
+    });
+
+    test('refuses a read-only page, a box that is gone and a type the page disallows: nothing changes, no undo step', () {
+      final t = _make(_page([_box('a', 'a'), _box('b', 'b')]));
+      final next = written(t.c, 'new');
+      final page = t.c.page;
+      t.c.readOnly = true;
+      expect(t.c.putBoxRecord(next), isFalse);
+      t.c.readOnly = false;
+      t.c.disallowedTypes = {'test.text'};
+      expect(t.c.putBoxRecord(next), isFalse);
+      t.c.disallowedTypes = {};
+      expect(t.c.putBoxRecord(next.withId('gone')), isFalse);
+      expect(t.c.page, same(page));
+      expect(t.c.canUndo, isFalse);
+    });
+  });
+
   group('reflow', () {
     test('growth pushes later boxes down and saves; shrink and delete let them rise', () {
       final t = _make(_page([_box('a', 'a'), _box('b', 'b'), _box('c', 'c')]));

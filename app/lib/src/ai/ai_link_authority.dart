@@ -692,7 +692,7 @@ class AiLinkAuthority {
     var hit = first.hit;
 
     AiLinkResponse done(AiLinkResponse r) {
-      _log(request, code, r is AiLinkError ? r.wireCode : 'ok');
+      _log(request, code, r is AiLinkError ? r.wireCode : 'ok', duplicate: r is AiLinkWritten && r.duplicate);
       return r;
     }
 
@@ -2124,7 +2124,7 @@ class AiLinkAuthority {
   }
 
   // Logs the request; never throws (the log is a convenience).
-  void _log(AiLinkRequest req, AiCode code, String result) {
+  void _log(AiLinkRequest req, AiCode code, String result, {bool duplicate = false}) {
     final op = req is AiLinkAccess ? req.action.wire : (req is AiLinkSteward ? 'steward_${req.stewardOp}' : req.op);
     try {
       service.log.append(
@@ -2136,6 +2136,8 @@ class AiLinkAuthority {
           app: _appName(req),
           label: code.label,
           result: result,
+          // Nothing was written: the entry had landed before.
+          extra: {if (duplicate) 'duplicate': true},
         ),
       );
       service.changed();

@@ -797,7 +797,7 @@ void main() {
           if ((b as Map)['box'] == boxId) b,
       ];
       expect(listed, [
-        {'page': Ids.binderPriv, 'box': boxId, 'type': 'ai', 'level': 'organize', 'owned': true},
+        {'page': Ids.binderPriv, 'box': boxId, 'type': 'ai', 'level': 'organize', 'owned': true, 'revision': matches(RegExp(r'^[0-9a-f]{16}$'))},
       ]);
     });
 

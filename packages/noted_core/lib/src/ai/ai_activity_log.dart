@@ -8,6 +8,9 @@ import 'dart:io';
 import 'ai_code.dart';
 import 'locked_file.dart';
 
+// For the app's log of `entry_id` appends, kept beside this one the same way.
+export 'locked_file.dart' show withFileLock, writeFileAtomically;
+
 /// The name of the activity log in the app's data folder (next to
 /// settings.json).
 const String aiActivityFileName = 'ai-activity.json';

@@ -220,7 +220,8 @@ void main() {
           'box `aiA` · label: snapshot · sealed: true (changed after sealing)',
         ),
       );
-      expect(page, contains('box `aiB` · label: source\n'));
+      // Not sealed here: its meta line is the label and the content revision.
+      expect(page, contains(RegExp(r'box `aiB` · label: source · revision: [0-9a-f]{16}\n')));
     });
 
     test(
