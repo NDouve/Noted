@@ -381,7 +381,25 @@ extension NotebookTracker on Notebook {
   @visibleForTesting
   static int trackerDeriveRunsForTest = 0;
 
+  /// How many readings of binders' proposals are running now (a test seam).
+  @visibleForTesting
+  static int trackerRefreshesRunningForTest = 0;
+
+  /// Whether a reading of the proposals runs or is about to start (a test seam:
+  /// the notebook is quiet when it is false).
+  @visibleForTesting
+  bool get trackerBusyForTest => trackerRefreshesRunningForTest > 0 || _trackerRefreshTimers.isNotEmpty;
+
   Future<void> _trackerRefreshNow(String binderPath, {bool force = false}) async {
+    NotebookTracker.trackerRefreshesRunningForTest++;
+    try {
+      await _trackerRefreshRead(binderPath, force: force);
+    } finally {
+      NotebookTracker.trackerRefreshesRunningForTest--;
+    }
+  }
+
+  Future<void> _trackerRefreshRead(String binderPath, {bool force = false}) async {
     if (_disposed) return;
     final s = _binders[binderPath];
     if (s == null || !s.available) return;

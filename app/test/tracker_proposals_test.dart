@@ -761,22 +761,34 @@ void main() {
 
     test('G-1: an Undo saved while the boxes are read: the approval is not left applied, and the reading derives what is saved', () async {
       final (page2, box2) = await secondTracker();
+      final fileA = File('$binderPath/$page.canvas');
+      await nb.flush();
+      // The page as it was before the approval: what an Undo, saved by another device, brings back.
+      final undone = fileA.readAsStringSync();
       final a = idOf(await propose(code, page, box, [_idea]));
       final b = idOf(await propose(code, page2, box2, [_idea]));
+      final c = idOf(await propose(code, page2, box2, [
+        {..._idea, 'title': 'Third idea'},
+      ]));
       await nb.refreshTrackerProposals(binderPath);
+      await approveOf(page, box, a);
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.flush();
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, a), TrackerProposalStatus.applied);
+      await until(() => !nb.trackerBusyForTest, what: 'the readings the setup started');
       var fired = false;
       hooks.onRead = (id) async {
         if (id != page2 || fired) return;
         fired = true;
-        nb.current!.undo();
-        await nb.flush();
+        fileA.writeAsStringSync(undone);
+        await nb.checkFile(fileA.path);
       };
-      final runs = NotebookTracker.trackerDeriveRunsForTest;
-      await approveOf(page, box, a);
-      await until(() => fired && NotebookTracker.trackerDeriveRunsForTest > runs, what: 'the reading that the approval started');
-      await nb.flush();
-      expect(flowOf(box).trackerAppliedIds, isEmpty, reason: 'the Undo was saved');
-      expect(statusOf(page, box, a), TrackerProposalStatus.pending, reason: 'what the reading shows is what is saved');
+      // Rejecting one proposal changes the binder file: the boxes are read again.
+      await nb.rejectTrackerProposal(binderPath, c);
+      expect(fired, isTrue);
+      await until(() => !nb.trackerBusyForTest, what: 'every reading to end');
+      expect(statusOf(page, box, a), TrackerProposalStatus.pending, reason: 'the page was replaced during the reading: what is shown is what is saved');
       expect(statusOf(page2, box2, b), TrackerProposalStatus.pending);
       expect(nb.trackerPendingCount(binderPath), 2);
     });
@@ -787,6 +799,7 @@ void main() {
       idOf(await propose(code, page2, box2, [_idea]));
       await nb.refreshTrackerProposals(binderPath);
       await nb.refreshTrackerProposals(binderPath);
+      await until(() => !nb.trackerBusyForTest, what: 'the readings the setup started');
       hooks.reads = 0;
       for (var i = 0; i < 3; i++) {
         await nb.refreshTrackerProposals(binderPath);
