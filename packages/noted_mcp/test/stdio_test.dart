@@ -8,8 +8,10 @@ import 'package:dart_mcp/client.dart';
 import 'package:dart_mcp/stdio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
+import 'package:noted_mcp/noted_mcp.dart' show NotedToolbox;
 
 import 'ai_test.dart' show FakeNoted, codeR;
+import 'closed_test.dart' show codeOf, idWriter, token, writeStore;
 import 'fixture.dart';
 
 // The executable itself, over stdio, as Claude Code starts it.
@@ -34,7 +36,7 @@ void main() {
         )
         .timeout(const Duration(seconds: 90));
     expect(init.serverInfo.name, 'noted');
-    expect(init.serverInfo.version, '0.10.0');
+    expect(init.serverInfo.version, '0.12.0');
     expect(init.capabilities.tools, isNotNull);
     server.notifyInitialized();
     return server;
@@ -108,4 +110,86 @@ void main() {
     expect(fake.requests[0].session, fake.requests[1].session, reason: 'one session per process');
     await server.shutdown();
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  // Regression guard (it passes without the server's own check too: the tool's
+  // input schema already makes the library refuse a non-string): an
+  // expect_revision that is not a string is refused for every mode, and the
+  // write does not land.
+  test('an expect_revision that is not a string is refused, not dropped: the write does not land', () async {
+    final root = Directory.systemTemp.createTempSync('noted_mcp_stdio_expect');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final data = writeFixture(root);
+    writeStore(
+      data,
+      [codeOf(idWriter, const AiCodeTarget.box('aiA', page: Ids.aiOpen), role: 'writer')],
+      {
+        'aiA': {'closedWrites': true, 'writerPermission': 'full'},
+      },
+    );
+    final file = File('${data.path}/pages/${Ids.aiOpen}.canvas');
+    final before = file.readAsStringSync();
+    final server = await connect(data);
+    for (final mode in ['replace', 'append']) {
+      for (final bad in <Object>[
+        7,
+        1234567890123456, // reads as 16 hex characters once turned to text
+        true,
+        {'a': 1},
+        ['0123456789abcdef'],
+      ]) {
+        final out = await server.callTool(
+          CallToolRequest(
+            name: 'write_box',
+            arguments: {'box_id': 'aiA', 'code': token(idWriter), 'mode': mode, 'content': 'x', 'expect_revision': bad},
+          ),
+        );
+        expect(out.isError, isTrue, reason: '$mode $bad');
+        expect(textOf(out), contains('expect_revision'));
+      }
+    }
+    expect(file.readAsStringSync(), before, reason: 'nothing was written');
+    await server.shutdown();
+  }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('two server processes with the same entry: one copy, and a retry in a third is a duplicate', () async {
+    final root = Directory.systemTemp.createTempSync('noted_mcp_stdio_entry');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final data = writeFixture(root);
+    writeStore(
+      data,
+      [codeOf(idWriter, const AiCodeTarget.box('aiA', page: Ids.aiOpen), role: 'writer')],
+      {
+        'aiA': {'closedWrites': true},
+      },
+    );
+    const entry = 'wombat entry';
+    Future<CallToolResult> appendBy(ServerConnection server) => server.callTool(
+      CallToolRequest(
+        name: 'write_box',
+        arguments: {'box_id': 'aiA', 'code': token(idWriter), 'mode': 'append', 'content': entry, 'entry_id': 'e1'},
+      ),
+    );
+    final a = await connect(data);
+    // This process is the second server: it has read both logs, with nothing in
+    // them, when the other one lands.
+    String? byA;
+    final out = await NotedToolbox(
+      data,
+      session: 's',
+      beforeClosedReplace: (attempt) async {
+        if (attempt == 0) byA = textOf(await appendBy(a));
+      },
+    ).writeBox(boxId: 'aiA', code: token(idWriter), mode: 'append', content: entry, entryId: 'e1');
+    expect(byA, startsWith('Written to box aiA.'));
+    expect(out.text, startsWith('Already written.'), reason: 'its swap failed and its second try read the other one\'s rows');
+    final rows = parseAiEntryRows(File('${data.path}/$aiMcpLogFileName').readAsStringSync());
+    expect([for (final r in rows) r.state], [AiEntryState.started, AiEntryState.started, AiEntryState.landed, AiEntryState.voided]);
+    expect(rows.last.attempt, rows.first.attempt, reason: 'it cancelled its own try only');
+    await a.shutdown();
+    final b = await connect(data);
+    expect(textOf(await appendBy(b)), startsWith('Already written.'));
+    await b.shutdown();
+    final box = readPage(File('${data.path}/pages/${Ids.aiOpen}.canvas').readAsStringSync()).node('aiA')! as BoxRecord;
+    expect(entry.allMatches(box.snapshotText), hasLength(1));
+  }, timeout: const Timeout(Duration(minutes: 4)));
 }

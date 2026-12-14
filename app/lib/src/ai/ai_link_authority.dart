@@ -358,7 +358,7 @@ abstract interface class AiLinkHost {
 
   /// The page that holds box [boxId], looking at [hint] first; null if none.
   /// The page's AI access is not looked at: a box is reached by its own code.
-  Future<String?> aiPageOfBox(String boxId, {String? hint});
+  Future<String?> aiPageOfBox(String boxId, {String? hint}); // may throw [AiLookupBusy]
 
   /// What [target] is called on screen, for the question put to the user: a
   /// page's or binder's title, or the first line of a box's saved text (empty
@@ -503,12 +503,15 @@ class StewardHit {
 
 // expired: the question's own timer ended it while it was displayed; cutoffShown:
 // the request's cutoff or deadline passed while it was displayed (both are
-// missed, task 6). none, noTime and cut leave no record.
+// missed, task 6). noTime: the deadline passed before the question was shown, or
+// too little time was left to show it (the AI is told busy; nothing was missed
+// on screen). none, noTime and cut leave no record.
 enum _Answer { allowed, denied, none, noTime, cut, expired, cutoffShown }
 
 /// What a steward's question about a note box's auto-commit or raised level
-/// came to: [missed] means nobody answered while it was displayed.
-enum AiConfirmAnswer { allowed, denied, missed }
+/// came to: [missed] means nobody answered while it was displayed; [unshown]
+/// means the request's time ran out before it was.
+enum AiConfirmAnswer { allowed, denied, missed, unshown }
 
 // What _ask learns that its caller doesn't know: the name it found for the target.
 class _AskInfo {
@@ -692,7 +695,7 @@ class AiLinkAuthority {
     var hit = first.hit;
 
     AiLinkResponse done(AiLinkResponse r) {
-      _log(request, code, r is AiLinkError ? r.wireCode : 'ok');
+      _log(request, code, r is AiLinkError ? r.wireCode : 'ok', duplicate: r is AiLinkWritten && r.duplicate);
       return r;
     }
 
@@ -1036,6 +1039,10 @@ class AiLinkAuthority {
           shown: shown,
         );
         if (confirmed == _Answer.cut || abandoned) return;
+        if (confirmed == _Answer.noTime) {
+          decided = AiLinkResponse.error(AiLinkCode.busy);
+          return;
+        }
         if (confirmed == _Answer.expired || confirmed == _Answer.cutoffShown) {
           decided = AiLinkResponse.error(AiLinkCode.timeout);
           return;
@@ -1079,7 +1086,12 @@ class AiLinkAuthority {
         shown: shown,
       );
       if (answer == _Answer.cut) return; // abandoned: no cooldown, nothing decided
-      // Only a Deny (or no way to ask) starts the pause; a miss does not.
+      // Only a Deny (or no way to ask) starts the pause; a miss does not, and a
+      // question never shown is busy.
+      if (answer == _Answer.noTime) {
+        decided = AiLinkResponse.error(AiLinkCode.busy);
+        return;
+      }
       if (answer == _Answer.expired || answer == _Answer.cutoffShown) {
         decided = AiLinkResponse.error(AiLinkCode.timeout);
         return;
@@ -1261,9 +1273,10 @@ class AiLinkAuthority {
 
   // Asks whether the steward of [code] may add to the note box named [name],
   // whose auto-commit was set on another computer (B8). [AiConfirmAnswer.missed]:
-  // a displayed question nobody answered; no room to ask is a Deny.
+  // a displayed question nobody answered; [AiConfirmAnswer.unshown]: no room or time
+  // to ask (busy, not a refusal).
   Future<AiConfirmAnswer> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {bool closedApp = false}) async {
-    if (!_canWait(code.id)) return AiConfirmAnswer.denied;
+    if (!_canWait(code.id)) return AiConfirmAnswer.unshown;
     _enter(code.id);
     try {
       final answer = await _ask(
@@ -1281,6 +1294,7 @@ class AiLinkAuthority {
       return switch (answer) {
         _Answer.allowed => AiConfirmAnswer.allowed,
         _Answer.expired || _Answer.cutoffShown => AiConfirmAnswer.missed,
+        _Answer.noTime => AiConfirmAnswer.unshown,
         _ => AiConfirmAnswer.denied,
       };
     } finally {
@@ -1525,7 +1539,7 @@ class AiLinkAuthority {
       // time (the question's own end writes the record).
       final answer = await asking.timeout(
         _remaining(deadline),
-        onTimeout: () => (_pendingShown[key]?.open ?? false) ? _Answer.expired : _Answer.none,
+        onTimeout: () => (_pendingShown[key]?.open ?? false) ? _Answer.expired : _Answer.noTime,
       );
       if (answer == _Answer.denied) {
         _denied[code.id] = DateTime.now().add(timings.denyCooldown);
@@ -1533,6 +1547,8 @@ class AiLinkAuthority {
       // The user's own Allow or Deny only.
       if (answer == _Answer.allowed || answer == _Answer.denied) onAnswer?.call(answer == _Answer.allowed);
       if (answer == _Answer.expired || answer == _Answer.cutoffShown) return AiLinkCode.timeout;
+      // Never shown (its deadline passed while it waited): busy, not a refusal.
+      if (answer == _Answer.noTime) return AiLinkCode.busy;
       return answer == _Answer.allowed ? null : AiLinkCode.notApproved;
     } finally {
       // This write's own entry never outlives its request, on any return.
@@ -1748,6 +1764,7 @@ class AiLinkAuthority {
     required AiCodeTarget target,
     String? preview,
     int? writeLength,
+    String? writeMode,
     bool closedApp = false,
     bool settingsChanged = false,
     String? stewardBinder,
@@ -1794,6 +1811,7 @@ class AiLinkAuthority {
           asked: _askedText(
             perWrite: perWrite,
             writeLength: writeLength,
+            writeMode: writeMode,
             reachName: info.reachName,
             stewardBinder: stewardBinder,
             autoCommitName: autoCommitName,
@@ -1836,7 +1854,7 @@ class AiLinkAuthority {
     } on TimeoutException {
       // Never got its turn: the next one still waits for the one on screen.
       unawaited(prev.then((_) => gate.complete()));
-      return isCut ? _Answer.cut : _Answer.none;
+      return isCut ? _Answer.cut : _Answer.noTime;
     }
     // A request cut off in under a second: a question would only flash up.
     bool tooLate() => cutoffAt != null && cutoffAt.difference(DateTime.now()) < _minShown;
@@ -1860,7 +1878,7 @@ class AiLinkAuthority {
     }
     if (time == Duration.zero) {
       gate.complete();
-      return _Answer.none;
+      return _Answer.noTime;
     }
     final expired = Completer<void>();
     // The question's own timer ran out (as opposed to an answer or a cut). When
@@ -1962,6 +1980,7 @@ class AiLinkAuthority {
                 final answer = await _ask(
                   codeId: code.id,
                   writeLength: req.content.length,
+                  writeMode: _modeWords(req.mode),
                   app: _appName(req),
                   write: true,
                   label: code.label,
@@ -1979,6 +1998,13 @@ class AiLinkAuthority {
             },
     );
   }
+
+  // The mode as the missed-approval line words it (never content).
+  String _modeWords(AiLinkMode mode) => switch (mode) {
+        AiLinkMode.append => 'append',
+        AiLinkMode.replaceAi => "replace the AI's part",
+        AiLinkMode.replace => 'replace',
+      };
 
   String _preview(AiLinkWriteBox req) {
     final flat = req.content.replaceAll(RegExp(r'\s+'), ' ').trim();
@@ -2000,7 +2026,12 @@ class AiLinkAuthority {
         final doc = await host.aiLegacyCodeRefusal(code);
         if (doc != null) return AiLinkResponse.error(doc);
       }
-      final page = await host.aiPageOfBox(code.target.id, hint: code.target.page);
+      final String? page;
+      try {
+        page = await host.aiPageOfBox(code.target.id, hint: code.target.page);
+      } on AiLookupBusy {
+        return AiLinkResponse.error(AiLinkCode.busy);
+      }
       if (page == null) return AiLinkResponse.error(AiLinkCode.noBox);
       // A code in the document grants only on its own page (B5).
       if (isDocumentCode(code) && page != code.target.page) return AiLinkResponse.error(AiLinkCode.noBox);
@@ -2049,6 +2080,7 @@ class AiLinkAuthority {
   String _askedText({
     required bool perWrite,
     int? writeLength,
+    String? writeMode,
     String? reachName,
     String? stewardBinder,
     String? autoCommitName,
@@ -2063,7 +2095,8 @@ class AiLinkAuthority {
       text = 'Organize in ${_cleanField(stewardBinder)}';
     } else if (perWrite) {
       final name = reachName == null || reachName.isEmpty ? 'a box' : reachName;
-      text = 'write, ${writeLength ?? 0} characters, to $name';
+      // The mode is part of the line, so it is part of what repeats merge on.
+      text = '${writeMode ?? 'write'}, ${writeLength ?? 0} characters, to $name';
     } else {
       text = 'connect';
     }
@@ -2124,7 +2157,7 @@ class AiLinkAuthority {
   }
 
   // Logs the request; never throws (the log is a convenience).
-  void _log(AiLinkRequest req, AiCode code, String result) {
+  void _log(AiLinkRequest req, AiCode code, String result, {bool duplicate = false}) {
     final op = req is AiLinkAccess ? req.action.wire : (req is AiLinkSteward ? 'steward_${req.stewardOp}' : req.op);
     try {
       service.log.append(
@@ -2136,6 +2169,8 @@ class AiLinkAuthority {
           app: _appName(req),
           label: code.label,
           result: result,
+          // Nothing was written: the entry had landed before.
+          extra: {if (duplicate) 'duplicate': true},
         ),
       );
       service.changed();

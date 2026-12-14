@@ -5,10 +5,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_core/noted_core.dart';
+
+import 'ai_entry_log.dart';
 
 /// A client's app name made fit to show the user: control characters become
 /// spaces, format characters (bidi overrides, zero-width) are dropped. An empty
@@ -74,17 +77,19 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     Duration? pollInterval,
   }) : store = AiAccessStore(_file(dataFolder, aiAccessFileName)),
        log = AiActivityLog(_file(dataFolder, aiActivityFileName)),
-       mcpLog = _file(dataFolder, aiMcpLogFileName) {
+       mcpLog = _file(dataFolder, aiMcpLogFileName),
+       entries = AiEntryLog(_file(dataFolder, aiEntriesFileName), serverLog: _file(dataFolder, aiMcpLogFileName)) {
     if (pollInterval != null) startPolling(pollInterval);
   }
 
-  /// Trims the MCP log, prunes revoked codes and starts watching the files every
+  /// Trims the MCP log and the log of entries, prunes revoked codes and starts watching the files every
   /// [interval]. These write `ai-access.json` and the log, so the app calls it
   /// only once it holds the running lock (it is not in the constructor of the
   /// app's own service). Does nothing if it is already polling.
   void startPolling(Duration interval) {
     if (_poll != null || _disposed) return;
     trimMcpLog();
+    entries.trim();
     pruneRevokedCodes();
     _stamp = _stampOf();
     _poll = Timer.periodic(interval, (_) => _check());
@@ -98,6 +103,10 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   /// The MCP server's access log (`ai-mcp-log.jsonl`): what it did while Noted
   /// wasn't running. The server appends; this service reads it and trims it.
   final File mcpLog;
+
+  /// The log of `entry_id` appends (`ai-entries.jsonl`), by which a retried
+  /// append lands once.
+  final AiEntryLog entries;
 
   /// The page a box is on now, to note it on a new box code (informative).
   /// Null: not recorded.
@@ -278,7 +287,8 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       for (final e in mcpLogEntries())
         // Only entries of a code that exists for this target: the file is
         // appended to by another process, so a stray line shows nothing.
-        if (e.target.kind == kind && e.target.id == id && known[e.code] != null)
+        // A `write_entry` line is the log of entries', not a request.
+        if (e.op != aiEntryLogOp && e.target.kind == kind && e.target.id == id && known[e.code] != null)
           AiActivityEntry(
             time: e.time,
             code: e.code,
@@ -345,7 +355,9 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     }
   }
 
-  /// Keeps the last [keep] lines of the MCP server's log once it holds more.
+  /// Keeps the last [keep] lines of the MCP server's log once it holds more,
+  /// and every `write_entry` line before them that still counts
+  /// ([aiEntryWindow]): without it a retried append could land again.
   /// The file is rewritten in place under a lock on the file itself, so a
   /// server appending at the same moment waits instead of being lost; a line
   /// it was in the middle of writing is kept. A file that can't be opened or
@@ -380,7 +392,17 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
         final lines = ends.length + (bytes.isNotEmpty && bytes.last != 0x0A ? 1 : 0);
         if (lines <= keep) return false;
         final from = ends[lines - keep - 1] + 1;
-        final tail = bytes.sublist(from);
+        final now = entries.now;
+        final tail = BytesBuilder();
+        var start = 0;
+        for (final end in ends) {
+          if (end >= from) break;
+          final line = bytes.sublist(start, end + 1);
+          start = end + 1;
+          if (parseAiEntryRow(utf8.decode(line, allowMalformed: true))?.inWindow(now) ?? false) tail.add(line);
+        }
+        if (tail.length == from) return false;
+        tail.add(bytes.sublist(from));
         // Opened with FileMode.append, the file is still read-write: the kept
         // lines are written over its start and only then is it shortened. A
         // crash part way leaves the kept lines whole (at worst repeated, with
@@ -388,7 +410,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
         // lost.
         try {
           raf.setPositionSync(0);
-          raf.writeFromSync(tail);
+          raf.writeFromSync(tail.toBytes());
           raf.flushSync();
           raf.truncateSync(tail.length);
           raf.flushSync();

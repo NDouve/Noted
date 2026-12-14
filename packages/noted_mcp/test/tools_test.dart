@@ -146,9 +146,12 @@ void main() {
       expect(at, everyElement(greaterThan(0)));
       expect(at, orderedEquals([...at]..sort()), reason: 'top to bottom, then left to right');
       expect(text, contains('**note** · box `note`'));
-      expect(text, contains('**image** · box `img`\n\n[image: A cat on a map]'));
-      expect(text, contains('**drawing** · box `drw`\n\n[drawing]'));
-      expect(text, contains('**file** · box `file`\n\n[file: Itinerary.pdf]'));
+      // A supported box's meta line ends with its content revision (task 7).
+      final bare = text.replaceAll(RegExp(r' · revision: [0-9a-f]{16}'), '');
+      expect(bare, contains('**image** · box `img`\n\n[image: A cat on a map]'));
+      expect(bare, contains('**drawing** · box `drw`\n\n[drawing]'));
+      expect(bare, contains('**file** · box `file`\n\n[file: Itinerary.pdf]'));
+      expect(text, contains(RegExp(r'\*\*image\*\* · box `img` · revision: [0-9a-f]{16}\n')));
     });
 
     test('encrypted and unsupported boxes are placeholders, never their data', () {
@@ -159,7 +162,7 @@ void main() {
     });
 
     test('a note comes out as markdown: headings, styles, lists, links, equations, tables', () {
-      expect(tools.readBox('note').text, '''
+      expect(tools.readBox('note').text.replaceFirst(RegExp(r' · revision: [0-9a-f]{16}'), ''), '''
 **note** · box `note`
 
 ## Trip plan
@@ -223,7 +226,10 @@ E = mc^2
 
   group('read_box', () {
     test('one box by id as read_page shows it; enforcement is the same', () {
-      expect(tools.readBox('img').text, '**image** · box `img`\n\n[image: A cat on a map]');
+      expect(
+        tools.readBox('img').text.replaceFirst(RegExp(r' · revision: [0-9a-f]{16}'), ''),
+        '**image** · box `img`\n\n[image: A cat on a map]',
+      );
       expect(tools.readBox('enc').text, '**encrypted** · box `enc`\n\n[encrypted box]');
       expect(tools.readBox('nope').isError, isTrue);
       expect(tools.readBox('n8').text, noSuchBox('n8'), reason: 'a Privileged page without a grant');

@@ -18,6 +18,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
+import 'support/trouble_world.dart' show until;
 
 // Part C (run 2026-12-07-03): the box menu's steward levels on an AI box, and
 // the one core helper (stewardLevelFor) that caps a level on it.
@@ -299,6 +300,26 @@ void main() {
       expect(missed.single.extra['id'], matches(RegExp(r'^[0-9a-f]{16}$')));
       expect(flashes.first, isTrue);
       expect(flashes.last, isTrue, reason: 'the flash is kept after a miss');
+    });
+
+    test('two parallel move_box calls on a box whose level needs confirming: one question, the second is busy, not a refusal', () async {
+      await boot();
+      final code = await connected();
+      final id = parseAiToken(code)!.id;
+      final box = await makeAi(code);
+      await nb.setStewardLevel(box, id, StewardLevel.read);
+      await nb.setStewardLevel(box, id, StewardLevel.organize);
+      await confirmHere(id, box, StewardLevel.read);
+      asked.clear();
+      final gate = Completer<bool>();
+      decide = (_) => gate.future;
+      final first = move(code, box);
+      await until(() => asked.isNotEmpty);
+      final second = await move(code, box);
+      expectCode(second, AiLinkCode.busy);
+      gate.complete(true);
+      expect((await first).ok, isTrue);
+      expect(asked, hasLength(1), reason: 'one question only');
     });
   });
 

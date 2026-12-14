@@ -112,6 +112,7 @@ void main() {
       expect(r(() => c.commit(_id, 'x')), isNull);
       expect(r(() => c.editBox(_id, 'x', undo: const _SetText('sealed text'))), isNull);
       expect(r(() => c.replaceBoxData({_id: 'x'})), 0);
+      expect(r(() => c.putBoxRecord(_read('"type":"test.note","v":1,"rev":"s2","data":"x"'))), isFalse);
       expect(r(() => c.commitBoxSettings(_id, {'v': 1})), isNull);
       expect(writePage(c.page), before);
       expect(c.canUndo, isFalse);

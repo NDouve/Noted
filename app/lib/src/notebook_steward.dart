@@ -271,25 +271,32 @@ extension NotebookSteward on Notebook {
   Future<T> _stewardPageRead<T>(Future<T> Function() read) async {
     final started = DateTime.now();
     final last = _readLastAt;
-    if (last == null || started.difference(last) > const Duration(seconds: 2)) {
+    // A walk starts its own budget after a quiet 2 s. While a reading waits,
+    // one that comes shares its end, or each would make the others wait longer.
+    if (_readBudgetEnd == null || (_readsWaiting == 0 && (last == null || started.difference(last) > const Duration(seconds: 2)))) {
       _readBudgetEnd = started.add(const Duration(seconds: 10));
     }
     final end = _readBudgetEnd!;
     var told = false;
-    // Woken by the chain going idle or the replace ending, not polled. The last
-    // check is synchronous with the count below.
-    while (DateTime.now().isBefore(end) && _pageGateBlocks()) {
-      if (!told) {
-        told = true;
-        await NotebookSteward.stewardPageReadHookForTest?.call('waiting');
+    _readsWaiting++;
+    try {
+      // Woken by the chain going idle or the replace ending, not polled. The last
+      // check is synchronous with the count below.
+      while (DateTime.now().isBefore(end) && _pageGateBlocks()) {
+        if (!told) {
+          told = true;
+          await NotebookSteward.stewardPageReadHookForTest?.call('waiting');
+        }
+        // Tracked: a notebook that settles waits for a reading held back here.
+        await _inFlight('steward page read wait', () {
+          if (!_chain.insideJob && !_chain.isIdle) return _waitOrDeadline(_chain.idle, end);
+          final ticketEnd = _liveTicketEnd();
+          if (ticketEnd == null) return Future<void>.value();
+          return _waitOrDeadline((_pageWritesSignal ??= Completer<void>()).future, ticketEnd.isBefore(end) ? ticketEnd : end);
+        });
       }
-      // Tracked: a notebook that settles waits for a reading held back here.
-      await _inFlight('steward page read wait', () {
-        if (!_chain.insideJob && !_chain.isIdle) return _waitOrDeadline(_chain.idle, end);
-        final ticketEnd = _liveTicketEnd();
-        if (ticketEnd == null) return Future<void>.value();
-        return _waitOrDeadline((_pageWritesSignal ??= Completer<void>()).future, ticketEnd.isBefore(end) ? ticketEnd : end);
-      });
+    } finally {
+      _readsWaiting--;
     }
     _readLastAt = DateTime.now();
     // No await between the last check of the chain and the count.

@@ -27,6 +27,10 @@ const Map<String, (int, String)> _allowed = {
     2,
     'the AI-link and MCP log files in the data folder, not a page file',
   ),
+  'app/lib/src/ai/ai_entry_log.dart|readAsBytesSync': (
+    2,
+    'the logs of entry_id appends in the data folder (ids and hashes), not a page file',
+  ),
   'app/lib/src/ai/ai_link_server.dart|readAsStringSync': (
     1,
     'the ai-link file (port and secret) of this app, not a page file',
@@ -64,33 +68,6 @@ const Map<String, (int, String)> _userPaths = {
   '_rehome|_binderStore.read': (1, 'user moves a binder'),
   '_checkInstall|readText': (1, 'install check of this app'),
   'saveCopyElsewhere|readText': (1, 'user saves a copy'),
-  // AI-link members: 0257 says an AI-link reading of a page file waits too, but
-  // these call _loadPage bare. Known gap, listed so that it can't grow; a task
-  // that wraps them removes the entries.
-  '_pageBox|_loadPage': (
-    1,
-    'AI-link read, not wrapped in _stewardPageRead (known gap)',
-  ),
-  '_aiPrecheck|_loadPage': (
-    1,
-    'AI-link read, not wrapped in _stewardPageRead (known gap)',
-  ),
-  '_legacyRefusalOn|_loadPage': (
-    1,
-    'AI-link read, not wrapped in _stewardPageRead (known gap)',
-  ),
-  'aiLegacyCodeAsks|_loadPage': (
-    1,
-    'AI-link read, not wrapped in _stewardPageRead (known gap)',
-  ),
-  '_aiFindCodeInner|_loadPage': (
-    1,
-    'AI-link read, not wrapped in _stewardPageRead (known gap)',
-  ),
-  '_aiWriteClosed|_loadPage': (
-    1,
-    'AI-link read, not wrapped in _stewardPageRead (known gap)',
-  ),
 };
 
 /// The source with comments blanked (same length, so offsets hold) and the

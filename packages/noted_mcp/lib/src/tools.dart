@@ -172,7 +172,7 @@ final class NotedTools {
     final nodes = readingOrder(p.page.nodes);
     if (nodes.isEmpty) b.write('\n(This page has no boxes.)\n');
     for (final n in nodes) {
-      b.write('\n${_boxBlock(n)}\n');
+      b.write('\n${_boxBlock(n, p.disallowed)}\n');
     }
     return (text: b.toString(), isError: false);
   }
@@ -185,7 +185,7 @@ final class NotedTools {
     for (final p in visible) {
       if (pageId != null && pageId.isNotEmpty && p.id != pageId) continue;
       for (final n in p.page.nodes) {
-        if (n.id == boxId) return (text: _boxBlock(n), isError: false);
+        if (n.id == boxId) return (text: _boxBlock(n, p.disallowed), isError: false);
       }
     }
     return (text: noSuchBox(boxId), isError: true);
@@ -208,7 +208,7 @@ final class NotedTools {
     if (node is! BoxRecord || node.typeId != aiBoxTypeId) {
       return (text: noSuchBox(grant.box), isError: true);
     }
-    return (text: _boxBlock(node), isError: false);
+    return (text: _boxBlock(node, p!.disallowed), isError: false);
   }
 
   /// The two versions of the note or AI box [boxId] on page [pageId], from the
@@ -251,23 +251,39 @@ final class NotedTools {
     return (mine: mine, theirs: theirs);
   }
 
-  String _boxBlock(CanvasNode n, [Set<String> off = const {}]) =>
-      '**${boxType(n, off)}** · box `${n.id}`${_boxMeta(n)}\n\n${boxText(n, off)}';
+  // [disallowed] is the page's disallowed box types: such a box is shown, as
+  // before (0111), but has no revision.
+  String _boxBlock(CanvasNode n, Set<String> disallowed) =>
+      '**${boxType(n)}** · box `${n.id}`${_boxMeta(n, disallowed)}\n\n${boxText(n)}';
+
+  /// The content revision of box [n] ([boxContentRevision]) as the saved file
+  /// holds it, or null: only for a box this server decodes anyway (a supported
+  /// type and data version that the page allows, not encrypted), and not a
+  /// drawing, whose data is never decoded here. It is the value `write_box`
+  /// takes as `expect_revision`.
+  String? contentRevision(CanvasNode n, [Set<String> disallowed = const {}]) {
+    if (n is! BoxRecord || n.typeId == 'noted.drawing' || isEncrypted(n) || !isSupportedBox(n, disallowed)) return null;
+    final data = _decodeSafe(n);
+    return data is Map ? boxContentRevision(data) : null;
+  }
 
   // The box's label and seal from its saved header (an encrypted box's too;
   // nothing in them is content): ` · label: snapshot · sealed: true`, then a
   // line with `from`, `to`, `reason` and the source. The reason and the source
   // title are plain text, escaped; the title is shown only when this caller
   // can read the source page.
-  String _boxMeta(CanvasNode n) {
+  String _boxMeta(CanvasNode n, Set<String> disallowed) {
     if (n is! BoxRecord) return '';
     final b = StringBuffer();
     final label = n.label;
     if (label != null) b.write(' · label: ${label.name}');
-    if (!n.isSealed) return b.toString();
-    b.write(' · sealed: true');
-    if (n.changedAfterSealing) b.write(' (changed after sealing)');
-    final s = n.seal;
+    if (n.isSealed) {
+      b.write(' · sealed: true');
+      if (n.changedAfterSealing) b.write(' (changed after sealing)');
+    }
+    final revision = contentRevision(n, disallowed);
+    if (revision != null) b.write(' · revision: $revision');
+    final s = n.isSealed ? n.seal : null;
     if (s == null) return b.toString();
     final parts = <String>[
       if (s.from case final from?) 'from: ${_isoTime(from)}',

@@ -137,6 +137,32 @@ void main() {
     return json(out)['box']! as String;
   }
 
+  test('steward_info never decodes a note or flow box of a type the page disallows, and does not list it', () async {
+    install();
+    approve();
+    final flow = await created();
+    final note = json(await call('create_box', {'page_id': Ids.binderPriv, 'content': '# Plan'}))['box']! as String;
+    final raws = [for (final id in [flow, note]) (pageOf(Ids.binderPriv).node(id)! as BoxRecord).data!.text];
+    final decoded = <String>[];
+    Object? counting(RawJson r) {
+      decoded.add(r.text);
+      return r.decode();
+    }
+
+    Future<List<Object?>> listed() async {
+      final r = await ClosedAccess(data, decode: counting).stewardReadGranted(token(_id), 'steward_info', const {});
+      return [for (final b in (r as AiLinkStewardDone).result['boxes']! as List) (b as Map)['box']];
+    }
+
+    expect(await listed(), containsAll([flow, note]));
+    expect(decoded, containsAll(raws), reason: 'allowed here: read');
+    final page = pageOf(Ids.binderPriv);
+    File(pagePath(Ids.binderPriv)).writeAsStringSync(writePage(page.withMeta(page.meta.withBoxType(flowTypeId, false).withBoxType('noted.note', false))));
+    decoded.clear();
+    expect(await listed(), isNot(anyOf(contains(flow), contains(note))), reason: 'the page disallows both types');
+    expect(decoded.where(raws.contains), isEmpty, reason: 'their data is never decoded');
+  });
+
   test('create_box with type flow makes an owned roadmap; edit_box with ops adds and ticks; the log names the ops', () async {
     install();
     approve();
@@ -279,7 +305,7 @@ void main() {
     expect(out.text, isNot(contains('needs Organize')), reason: 'the box allows it; it is not confirmed here');
     expect(text(Ids.binderPriv), before, reason: 'a refusal changes no byte');
     final info = json(await call('steward_info', {}))['boxes']! as List;
-    expect(info, contains(equals({'page': Ids.binderPriv, 'box': id, 'type': 'flow', 'level': 'organize', 'owned': true, 'confirmed': false})));
+    expect(info, contains(equals({'page': Ids.binderPriv, 'box': id, 'type': 'flow', 'level': 'organize', 'owned': true, 'confirmed': false, 'revision': matches(RegExp(r'^[0-9a-f]{16}$'))})));
     approve(levels: [(Ids.binderPriv, id, 'organize')]);
     expect((await call('edit_box', {'page_id': Ids.binderPriv, 'box_id': id, 'ops': [reparent]})).isError, isFalse, reason: 'confirmed here');
   });
@@ -484,11 +510,11 @@ void main() {
     putFlow('mine', user);
     approve(autoCommit: [(Ids.binderPriv, 'mine')]);
     final boxes = json(await call('steward_info', {}))['boxes']! as List;
-    expect(boxes, contains(equals({'page': Ids.binderPriv, 'box': id, 'type': 'flow', 'level': 'organize', 'owned': true})));
-    expect(boxes, contains(equals({'page': Ids.binderPriv, 'box': 'mine', 'type': 'flow', 'level': 'write'})));
+    expect(boxes, contains(equals({'page': Ids.binderPriv, 'box': id, 'type': 'flow', 'level': 'organize', 'owned': true, 'revision': matches(RegExp(r'^[0-9a-f]{16}$'))})));
+    expect(boxes, contains(equals({'page': Ids.binderPriv, 'box': 'mine', 'type': 'flow', 'level': 'write', 'revision': matches(RegExp(r'^[0-9a-f]{16}$'))})));
     approve();
     final pending = json(await call('steward_info', {}))['boxes']! as List;
-    expect(pending, contains(equals({'page': Ids.binderPriv, 'box': 'mine', 'type': 'flow', 'level': 'write', 'confirmed': false})));
+    expect(pending, contains(equals({'page': Ids.binderPriv, 'box': 'mine', 'type': 'flow', 'level': 'write', 'confirmed': false, 'revision': matches(RegExp(r'^[0-9a-f]{16}$'))})));
   });
 
   test('an older app answers an unknown flow op with bad_request: the server says Noted is older; other bad requests show their message', () async {

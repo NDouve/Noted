@@ -656,6 +656,26 @@ class CanvasController extends ChangeNotifier {
     return before.length;
   }
 
+  /// Puts [record], a box as the page file holds it now, in place of the box
+  /// with its id, as one undo step. Nothing is minted (the record keeps its
+  /// `rev`) and nothing is left to save, so [onChanged] is called only when the
+  /// managed layout moved something. Host only. False when nothing was applied:
+  /// a read-only page, or a box that is gone, sealed or of a type the page
+  /// disallows.
+  bool putBoxRecord(BoxRecord record) {
+    if (_readOnly || _disposed) return false;
+    final box = _page.node(record.id);
+    if (box is! BoxRecord || box.isSealed || record.isSealed || _disallowed.contains(box.typeId)) return false;
+    _history.record(PageChange.replaced(box));
+    _mayShrink.add(record.id);
+    final page = _page.replaceNode(record);
+    final shown = _reflowed(page);
+    _page = shown;
+    if (!identical(shown, page)) onChanged?.call(_page);
+    _notify();
+    return true;
+  }
+
   /// Commits [settings] as the `settings` object of box [id] (0239: a code
   /// issued or revoked, a Writer setting changed, a migration), outside the
   /// undo history: settings are never an undo step, and undo or redo of any
