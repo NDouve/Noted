@@ -727,7 +727,7 @@ List<String> describeTrackerOps(
   };
   // A quoted text can't look like another field, or another op's line.
   String quoted(String s, int n) =>
-      '"${cut(s, n).replaceAll('"', r'\"').replaceAll(RegExp('\r\n|[\n\r\v\f\u0085\u2028\u2029]'), '⏎').replaceAll(RegExp('[\u202a-\u202e\u2066-\u2069]'), '\ufffd')}"';
+      '"${flowShowInvisible(cut(s, n).replaceAll('"', r'\"').replaceAll(RegExp('\r\n|[\n\r\v\f\u0085\u2028\u2029]'), '⏎').replaceAll(RegExp('[\u202a-\u202e\u2066-\u2069]'), '\ufffd'))}"';
   String ref(Map<String, String> m, String noun, Object? id) {
     if (id is! String) return cut(jsonEncode(id), 80);
     final t = m[id];
@@ -846,3 +846,40 @@ List<String> describeTrackerOps(
   if (!capped || lines.length <= maxLines) return lines;
   return [...lines.take(maxLines), 'and ${lines.length - maxLines} more ops'];
 }
+
+/// [s] with the characters that look like nothing, or like a plain space, made
+/// visible: a zero-width or invisible character, a left-to-right or
+/// right-to-left mark, a no-break or other odd space, a tab, as `‹U+200B›`; a
+/// space at the start or the end of the text, or beside another space, as `␣`.
+/// Two titles that look the same only until this is applied are told apart.
+String flowShowInvisible(String s) {
+  final runes = s.runes.toList();
+  final b = StringBuffer();
+  for (var i = 0; i < runes.length; i++) {
+    final c = runes[i];
+    if (c == 0x20) {
+      final odd = i == 0 || i == runes.length - 1 || runes[i - 1] == 0x20 || runes[i + 1] == 0x20;
+      b.write(odd ? '␣' : ' ');
+    } else if (_looksLikeNothing(c)) {
+      b.write('‹U+${c.toRadixString(16).toUpperCase().padLeft(4, '0')}›');
+    } else {
+      b.writeCharCode(c);
+    }
+  }
+  return b.toString();
+}
+
+bool _looksLikeNothing(int c) =>
+    c == 0x09 ||
+    c == 0xA0 ||
+    c == 0xAD ||
+    c == 0x34F ||
+    c == 0x61C ||
+    c == 0x1680 ||
+    c == 0x180E ||
+    (c >= 0x2000 && c <= 0x200F) ||
+    c == 0x202F ||
+    c == 0x205F ||
+    (c >= 0x2060 && c <= 0x2064) ||
+    c == 0x3000 ||
+    c == 0xFEFF;

@@ -21,7 +21,7 @@ import 'tracker_support.dart' show flowPriorityLabels, flowTypeTitles;
 /// Text from a proposal as plain text in quotes, on one line: a quote, a line
 /// break or a direction character can't make it look like something else.
 String trackerQuoted(String s) =>
-    '"${s.replaceAll('\\', r'\\').replaceAll('"', r'\"').replaceAll(RegExp(r'\r\n|[\n\r\v\f\u0085\u2028\u2029]'), '⏎').replaceAll(RegExp(r'[\u202A-\u202E\u2066-\u2069]'), '\uFFFD')}"';
+    '"${flowShowInvisible(s.replaceAll('\\', r'\\').replaceAll('"', r'\"').replaceAll(RegExp(r'\r\n|[\n\r\v\f\u0085\u2028\u2029]'), '⏎').replaceAll(RegExp(r'[\u202A-\u202E\u2066-\u2069]'), '\uFFFD'))}"';
 
 String _plain(Object? v) =>
     jsonEncode(v)
@@ -36,53 +36,80 @@ const Map<String, String> _linkKindWords = {
 };
 
 /// One sentence for each op of [ops] (the ops of a proposal), against [box].
-/// The ops are followed in order: a title, a parent or an added item counts
-/// from its line on.
-List<String> trackerOpSentences(List<Object?> ops, FlowData box) =>
-    _Words(box).sentences(ops);
-
-final class _Words {
-  _Words(FlowData box) {
-    for (final i in box.items) {
-      items[i.id] = {...i.fields};
+/// The ops are followed as approval runs them: before an op is worded, the
+/// names are taken from the box as the ops before it leave it, each applied by
+/// the core's own [applyFlowOps]. Once an op doesn't apply, the ones after it
+/// are shown as raw text, since what they name is no longer known.
+List<String> trackerOpSentences(List<Object?> ops, FlowData box) {
+  final out = <String>[];
+  FlowData? state = box;
+  for (final o in ops) {
+    if (o is! Map) {
+      out.add('Not a change: ${_plain(o)}');
+      state = null;
+      continue;
     }
-    for (final s in box.statuses) {
-      statuses[s.id] = s.label;
+    final a = {for (final e in o.entries) '${e.key}': e.value};
+    if (state == null) {
+      out.add('Not checked against the box (an earlier change does not apply): ${_plain(a)}');
+      continue;
     }
-    for (final g in box.groups) {
-      groups[g.id] = g.name;
+    try {
+      out.add(_Words(state).one(a));
+    } on Object {
+      out.add('Unreadable change: ${_plain(a)}');
     }
-    for (final l in box.links) {
-      links[l.id] = '${l.from} → ${l.to}';
-    }
-    firstStatus = box.statuses.isEmpty ? null : box.statuses.first.label;
+    state = _advance(state, a);
   }
+  return out;
+}
 
-  final Map<String, Map<String, Object?>> items = {};
-  final Map<String, String> statuses = {};
-  final Map<String, String> groups = {};
-  final Map<String, String> links = {};
-  String? firstStatus;
+// [state] after the op [a], applied by the core as approval applies it (a
+// `writeReview` stamped); null when it doesn't apply.
+FlowData? _advance(FlowData state, Map<String, Object?> a) {
+  try {
+    var op = FlowWireOp.fromJson(a);
+    if (op.op == 'writeReview') {
+      op = FlowWireOp('writeReview', {'text': op.args['text'], 'at': 0, 'by': ''});
+    }
+    final r = applyFlowOps(state, [op]);
+    return r is FlowOpsApplied ? r.data : null;
+  } on Object {
+    return null;
+  }
+}
 
-  String titleOf(String id) => '${items[id]?['title'] ?? ''}';
+/// The words for the ids of one state of the box (the box as the ops before
+/// the one being worded leave it).
+final class _Words {
+  _Words(this.d);
+
+  final FlowData d;
+
+  String titleOf(String id) => d.itemsById[id]?.title ?? '';
+
+  // The shown form of each item's title, built when a twin is looked for.
+  late final Map<String, List<String>> _byShown = () {
+    final m = <String, List<String>>{};
+    for (final i in d.items) {
+      (m[trackerQuoted(i.title)] ??= []).add(i.id);
+    }
+    return m;
+  }();
 
   // The item [id] as it is shown; with another item of the same displayed title,
   // where it is, and its id when its parent looks the same too.
   String item(Object? id) {
     if (id is! String) return _plain(id);
-    final f = items[id];
-    if (f == null) return 'item ${trackerQuoted(id)}';
-    final base = trackerQuoted(titleOf(id));
-    final same = [
-      for (final e in items.keys)
-        if (trackerQuoted(titleOf(e)) == base) e,
-    ];
+    final i = d.itemsById[id];
+    if (i == null) return 'item ${trackerQuoted(id)}';
+    final base = trackerQuoted(i.title);
+    final same = _byShown[base] ?? const <String>[];
     if (same.length < 2) return base;
     String underOf(String o) {
-      final p = items[o]?['parent'];
-      return p is String && items.containsKey(p)
-          ? 'under ${trackerQuoted(titleOf(p))}'
-          : 'top level';
+      final p = d.itemsById[o]?.parent;
+      final pi = p == null ? null : d.itemsById[p];
+      return pi == null ? 'top level' : 'under ${trackerQuoted(pi.title)}';
     }
 
     final under = underOf(id);
@@ -90,22 +117,43 @@ final class _Words {
     return '$base (${twins > 1 ? '$under, id ${trackerQuoted(id)}' : under})';
   }
 
+  // A status as it is shown; with another status of the same displayed name,
+  // whether it counts as done, and its id when that is equal too.
   String status(Object? id) {
     if (id is! String) return _plain(id);
-    final l = statuses[id];
-    return l == null ? 'status ${trackerQuoted(id)}' : trackerQuoted(l);
+    final s = d.statusesById[id];
+    if (s == null) return 'status ${trackerQuoted(id)}';
+    final base = trackerQuoted(s.label);
+    final same = [
+      for (final o in d.statuses)
+        if (trackerQuoted(o.label) == base) o,
+    ];
+    if (same.length < 2) return base;
+    final kind = s.done ? 'counts as done' : 'does not count as done';
+    final alike = same.where((o) => o.done == s.done).length;
+    return '$base ($kind${alike > 1 ? ', id ${trackerQuoted(id)}' : ''})';
   }
 
+  // A lane as it is shown; with another lane of the same displayed name, its
+  // place (the lanes' places differ).
   String lane(Object? id) {
     if (id is! String) return _plain(id);
-    final l = groups[id];
-    return l == null ? 'lane ${trackerQuoted(id)}' : trackerQuoted(l);
+    final g = d.groupsById[id];
+    if (g == null) return 'lane ${trackerQuoted(id)}';
+    final base = trackerQuoted(g.name);
+    final same = [
+      for (final o in d.groups)
+        if (trackerQuoted(o.name) == base) o,
+    ];
+    if (same.length < 2) return base;
+    return '$base (lane ${d.groups.indexOf(g) + 1} of ${d.groups.length})';
   }
 
+  // A link by the items it joins.
   String link(Object? id) {
     if (id is! String) return _plain(id);
-    final l = links[id];
-    return l == null ? 'link ${trackerQuoted(id)}' : trackerQuoted(l);
+    final l = d.links.where((x) => x.id == id).firstOrNull;
+    return l == null ? 'link ${trackerQuoted(id)}' : '${item(l.from)} → ${item(l.to)}';
   }
 
   String raw(Object? v) => v is String ? trackerQuoted(v) : _plain(v);
@@ -195,16 +243,16 @@ final class _Words {
       if (op != 'setStatus' && a['id'] is String && const {'updateItem', 'removeItem', 'move', 'setDates', 'setBrief'}.contains(op)) a['id']! as String,
     ];
     for (final id in ids) {
-      if (!items.containsKey(id)) return 'An item it changes is no longer in the box';
+      if (!d.itemsById.containsKey(id)) return 'An item it changes is no longer in the box';
     }
     final expect = a['expect'];
     if (expect == null) return null;
     String field(String id, String k, Object? want) {
-      final now = items[id]?[k];
+      final now = d.itemsById[id]?.fields[k];
       final name = item(id);
       if (k == 'parent') {
-        final there = now is String && items.containsKey(now) ? item(now) : 'the top level';
-        final was = want is String && items.containsKey(want) ? item(want) : 'the top level';
+        final there = now is String && d.itemsById.containsKey(now) ? item(now) : 'the top level';
+        final was = want is String && d.itemsById.containsKey(want) ? item(want) : 'the top level';
         return '$name has moved: it is in $there, not in $was';
       }
       if (k == 'order') return '$name has been moved within its list';
@@ -215,8 +263,8 @@ final class _Words {
     if (op == 'setStatus') {
       for (final id in ids) {
         final want = expect is Map ? expect[id] : expect;
-        if (want != null && differs(items[id]?['status'], want)) {
-          return '${item(id)}: Status is ${itemValue('status', items[id]?['status'])} now, not ${itemValue('status', want)}';
+        if (want != null && differs(d.itemsById[id]?.fields['status'], want)) {
+          return '${item(id)}: Status is ${itemValue('status', d.itemsById[id]?.fields['status'])} now, not ${itemValue('status', want)}';
         }
       }
       return null;
@@ -224,26 +272,10 @@ final class _Words {
     if (expect is Map && ids.length == 1) {
       for (final e in expect.entries) {
         final k = '${e.key}';
-        if (differs(items[ids.single]?[k], e.value)) return field(ids.single, k, e.value);
+        if (differs(d.itemsById[ids.single]?.fields[k], e.value)) return field(ids.single, k, e.value);
       }
     }
     return null;
-  }
-
-  List<String> sentences(List<Object?> ops) {
-    final out = <String>[];
-    for (final o in ops) {
-      if (o is! Map) {
-        out.add('Not a change: ${_plain(o)}');
-        continue;
-      }
-      try {
-        out.add(one({for (final e in o.entries) '${e.key}': e.value}));
-      } on Object {
-        out.add('Unreadable change: ${_plain(o)}');
-      }
-    }
-    return out;
   }
 
   String one(Map<String, Object?> a) {
@@ -284,15 +316,11 @@ final class _Words {
             ? ', ${a['after'] == null ? 'first' : 'after ${item(a['after'])}'}'
             : '';
         // A status left out is the box's first one: named.
-        final noStatus = !a.containsKey('status') && firstStatus != null
-            ? ['status ${trackerQuoted(firstStatus!)}, the first']
+        final noStatus = !a.containsKey('status') && d.statuses.isNotEmpty
+            ? ['status ${status(d.statuses.first.id)}, the first']
             : <String>[];
         final text =
             '$head$where$after${parts.isEmpty && noStatus.isEmpty ? '' : ': ${[...parts, ...noStatus].join(', ')}'}${id == null ? '' : ' (id ${raw(id)})'}';
-        if (id is String) {
-          items[id] = {...a}..remove('op');
-          items[id]!.remove('after');
-        }
         return text;
       case 'updateItem':
         final id = a['id'];
@@ -301,9 +329,9 @@ final class _Words {
         if (f is Map) {
           for (final e in f.entries) {
             final key = '${e.key}';
-            final was = items[id]?[key];
+            final was = d.itemsById[id]?.fields[key];
             parts.add(
-              '${itemFieldLabel(key)} ${items[id] == null ? '' : '${itemValue(key, was)} → '}${itemValue(key, e.value)}',
+              '${itemFieldLabel(key)} ${d.itemsById[id] == null ? '' : '${itemValue(key, was)} → '}${itemValue(key, e.value)}',
             );
           }
         } else if (f != null) {
@@ -311,15 +339,6 @@ final class _Words {
         }
         final text =
             'Change ${item(id)}${parts.isEmpty ? '' : ': ${parts.join(', ')}'}${guard(op, a['expect'])}';
-        if (id is String && f is Map && items[id] != null) {
-          for (final e in f.entries) {
-            if (e.value == null) {
-              items[id]!.remove('${e.key}');
-            } else {
-              items[id]!['${e.key}'] = e.value;
-            }
-          }
-        }
         return text;
       case 'removeItem':
         return 'Remove ${item(a['id'])}';
@@ -350,9 +369,6 @@ final class _Words {
         ];
         final text =
             'Move ${item(id)}${parts.isEmpty ? '' : ' ${parts.join(', ')}'}${guard(op, a['expect'])}';
-        if (id is String && items[id] != null && a.containsKey('parent')) {
-          items[id]!['parent'] = a['parent'];
-        }
         return text;
       case 'addLink':
         final kind = a['kind'];
@@ -363,9 +379,6 @@ final class _Words {
         final id = a['id'];
         final text =
             'Link ${item(a['from'])} → ${item(a['to'])} ($kindWords)${label == null ? '' : ', labelled ${raw(label)}'}${id == null ? '' : ' (id ${raw(id)})'}';
-        if (id is String) {
-          links[id] = '${titleOfRef(a['from'])} → ${titleOfRef(a['to'])}';
-        }
         return text;
       case 'updateLink':
         final f = a['fields'];
@@ -399,7 +412,6 @@ final class _Words {
         final id = a['id'];
         final text =
             'Add ${label is String ? 'the status ${trackerQuoted(label)}' : 'a status'}${parts.isEmpty ? '' : ': ${parts.join(', ')}'}${id == null ? '' : ' (id ${raw(id)})'}';
-        if (id is String && label is String) statuses[id] = label;
         return text;
       case 'updateStatus':
         final f = a['fields'];
@@ -424,7 +436,6 @@ final class _Words {
         final id = a['id'];
         final text =
             'Add ${name is String ? 'the lane ${trackerQuoted(name)}' : 'a lane'}${a.containsKey('after') ? ', ${a['after'] == null ? 'first' : 'after ${lane(a['after'])}'}' : ''}${id == null ? '' : ' (id ${raw(id)})'}';
-        if (id is String && name is String) groups[id] = name;
         return text;
       case 'updateGroup':
         final f = a['fields'];
@@ -470,9 +481,6 @@ final class _Words {
     }
     return 'Unknown change: ${_plain(a)}';
   }
-
-  String titleOfRef(Object? id) =>
-      id is String && items.containsKey(id) ? titleOf(id) : '$id';
 }
 
 String _done(Object? v) => v == true
@@ -498,17 +506,15 @@ String trackerStateWords(TrackerProposalState s, {String? outOfDate}) => switch 
 /// `"Fix crash": Priority is P1 now, not P2`; an item an op changes that is
 /// gone from the box; else "the box has changed since".
 String trackerOutOfDateReason(TrackerProposal p, FlowData box) {
-  final w = _Words(box);
+  var state = box;
   for (final o in p.ops ?? const <Object?>[]) {
-    if (o is! Map) continue;
+    if (o is! Map) break;
     final a = {for (final e in o.entries) '${e.key}': e.value};
-    final reason = w.misfit(a);
+    final reason = _Words(state).misfit(a);
     if (reason != null) return reason;
-    try {
-      w.one(a); // the ops are followed in order
-    } on Object {
-      // Not worded: the next op is judged on what is known.
-    }
+    final next = _advance(state, a); // the ops are followed in order
+    if (next == null) break;
+    state = next;
   }
   return 'the box has changed since';
 }
