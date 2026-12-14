@@ -56,19 +56,65 @@ Future<bool> publishExclusive(
   File tmp,
   String target, {
   void Function()? beforeOsCall,
-}) {
-  String folder(String p) => folderOf(p);
-  final targetFolder = folder(target), sourceFolder = folder(tmp.path);
-  return coordinated(
-    CoordinatedWrite([
-      CoordinationIntent(targetFolder, CoordinationKind.write),
-      if (sourceFolder != targetFolder)
-        CoordinationIntent(sourceFolder, CoordinationKind.write),
-      CoordinationIntent(tmp.path, CoordinationKind.move),
-    ]),
-    () => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforeOsCall),
-  );
+}) => coordinated(
+  _publishIntents(tmp, target),
+  () => publishExclusiveUncoordinated(tmp, target, beforeOsCall: beforeOsCall),
+);
+
+// What a publish of [tmp] at [target] tells the coordinator.
+CoordinatedWrite _publishIntents(File tmp, String target) {
+  final targetFolder = folderOf(target), sourceFolder = folderOf(tmp.path);
+  return CoordinatedWrite([
+    CoordinationIntent(targetFolder, CoordinationKind.write),
+    if (sourceFolder != targetFolder) CoordinationIntent(sourceFolder, CoordinationKind.write),
+    CoordinationIntent(tmp.path, CoordinationKind.move),
+  ]);
 }
+
+/// How [publishExclusiveIf] ended. Neither is exported by the package's
+/// libraries.
+enum ExclusivePublish {
+  /// The file is at the target.
+  published,
+
+  /// A file is at the target; the target is untouched and the source stays.
+  exists,
+
+  /// The guard said no right before the OS call: nothing was published, and
+  /// the source stays.
+  refused,
+}
+
+/// Thrown by the `beforeOsCall` hook of a guarded publish when its guard says
+/// no: before the OS call, so nothing was published. A [FileSystemException] so
+/// the publish rethrows it as it is. Not exported by the package's libraries.
+class PublishRefused extends FileSystemException {
+  const PublishRefused() : super('the publish was refused');
+}
+
+/// [publishExclusive] with [stillAllowed] asked inside the coordinated body,
+/// synchronously right before the OS call (nothing awaited between), so an
+/// authority that lapsed during a coordination wait publishes nothing (0229,
+/// 0239). The result tells a refusal from a taken target. A [StorageBusy] from
+/// the coordinator means nothing was written and the guard was not asked.
+Future<ExclusivePublish> publishExclusiveIf(
+  File tmp,
+  String target, {
+  required bool Function() stillAllowed,
+}) => coordinated(_publishIntents(tmp, target), () async {
+  try {
+    final ok = await publishExclusiveUncoordinated(
+      tmp,
+      target,
+      beforeOsCall: () {
+        if (!stillAllowed()) throw const PublishRefused();
+      },
+    );
+    return ok ? ExclusivePublish.published : ExclusivePublish.exists;
+  } on PublishRefused {
+    return ExclusivePublish.refused;
+  }
+});
 
 /// Android's publisher, registered once at start by `useRenamePublishOnAndroid`
 /// (`exclusive_move.dart`, which is outside the MCP server's import graph).

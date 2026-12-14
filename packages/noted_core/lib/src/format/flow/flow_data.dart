@@ -73,6 +73,30 @@ enum FlowZoom {
   final String value;
 }
 
+/// How a flow box's Flowchart is placed (stored as top-level `layout`).
+/// Absent reads as [manual], so a box from before the key doesn't move.
+enum FlowLayoutMode {
+  auto('auto'),
+  manual('manual');
+
+  const FlowLayoutMode(this.value);
+
+  final String value;
+}
+
+/// The Flowchart's direction (stored as top-level `direction`). Absent reads
+/// as [auto]: left to right when the chart has more layers than its widest
+/// layer, else top down.
+enum FlowDirection {
+  auto('auto'),
+  lr('lr'),
+  tb('tb');
+
+  const FlowDirection(this.value);
+
+  final String value;
+}
+
 /// The link kinds a flow knows. A stored link of another kind is kept and
 /// drawn as [depends].
 abstract final class FlowLinkKind {
@@ -247,7 +271,7 @@ final class FlowGroup extends FlowRecord {
 }
 
 /// An item: `{id, title, notes?, status, owner?, start?, end?, progress?,
-/// parent?, group?, color?, shape?, order, pos?}`.
+/// parent?, group?, color?, shape?, order, pos?, pin?}`.
 final class FlowItem extends FlowRecord {
   FlowItem(super.fields);
 
@@ -266,6 +290,7 @@ final class FlowItem extends FlowRecord {
     'shape',
     'order',
     'pos',
+    'pin',
   ];
 
   @override
@@ -313,6 +338,9 @@ final class FlowItem extends FlowRecord {
     if (v is List && v.length == 2 && v[0] is int && v[1] is int) return (v[0] as int, v[1] as int);
     return null;
   }
+
+  /// The user pinned it: Auto-arrange leaves its `pos` alone.
+  bool get pinned => fields['pin'] == true;
 }
 
 /// A link between two items: `{id, from, to, kind, label?}`.
@@ -379,9 +407,10 @@ final class FlowData {
     FlowStatus(const {'id': 'done', 'label': 'Done', 'done': true, 'order': 'd'}),
   ];
 
-  /// A new, empty flow: the timeline at week zoom, with the default statuses.
+  /// A new, empty flow: the timeline at week zoom, with the default statuses,
+  /// laid out automatically.
   factory FlowData.empty() => FlowData(
-    top: {'view': FlowView.timeline.value, 'zoom': FlowZoom.week.value},
+    top: {'view': FlowView.timeline.value, 'zoom': FlowZoom.week.value, 'layout': FlowLayoutMode.auto.value},
     statuses: defaultStatuses(),
   );
 
@@ -484,6 +513,19 @@ final class FlowData {
       if (z.value == v) return z;
     }
     return FlowZoom.week;
+  }
+
+  /// The Flowchart's layout mode: the stored one, or manual.
+  FlowLayoutMode get layoutMode =>
+      top['layout'] == FlowLayoutMode.auto.value ? FlowLayoutMode.auto : FlowLayoutMode.manual;
+
+  /// The Flowchart's direction: the stored one, or auto.
+  FlowDirection get direction {
+    final v = top['direction'];
+    for (final d in FlowDirection.values) {
+      if (d.value == v) return d;
+    }
+    return FlowDirection.auto;
   }
 
   /// The status [item] is shown with: the one it names, or else the first

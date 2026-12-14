@@ -272,7 +272,9 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'start?, end?, owner?, notes?, progress?, after?}, updateItem {id, fields, expect?}, removeItem {id}, '
         'setStatus {ids, status, expect}, setDates {id, start, end}, move {id, parent?, group?, after?}, '
         'addLink {id?, from, to, kind}, updateLink, removeLink, addStatus, updateStatus, removeStatus, addGroup, '
-        'updateGroup, removeGroup. Each is an object with "op". Dates are yyyy-mm-dd.',
+        'updateGroup, removeGroup, setDirection {direction: "auto", "lr" or "tb", expect?}, setLayout {layout: "auto"}. '
+        'Each is an object with "op". Dates are yyyy-mm-dd. Noted lays a flow box out itself: send items, links, lanes (groups) '
+        'and an optional direction, never positions ("pos" and "pin" are refused).',
     items: Schema.object(),
   );
 
@@ -343,7 +345,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
           'flow ops (type "flow", ops), shown as a roadmap by default, or an empty AI box (type "ai"; it takes no content: '
           'ask the user for its Writer code with request_writer_code). One call can hold a whole roadmap: '
           'supply ids, and later ops may name ids from earlier ones (phases are top-level items, steps their '
-          'children). A lost answer may mean the box was made: check with read_page before creating it again.',
+          'children). A flow box is laid out by Noted: send items, links, lanes (groups) and an optional direction, never positions. '
+          'A lost answer may mean the box was made: check with read_page before creating it again.',
       {
         'page_id': _s('The page.'),
         'type': _s('"note" (the default), "flow" or "ai".'),
@@ -363,8 +366,9 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       'edit_box',
       'Writes to a box the user gave this steward "write" or "organize" (steward_info lists them). A note box takes '
           'markdown: "append", or "replace" only while its text is still what this steward last wrote. A flow box '
-          'takes ops: "write" adds items, links, statuses and lanes and changes item fields; "organize" also moves '
-          'items (parent, lane, order, position) and changes links, statuses and lanes. Every change to an existing '
+          'takes ops: "write" adds items, links, statuses and lanes, changes item fields and sets the direction; "organize" also moves '
+          'items (parent, lane, order) and changes links, statuses and lanes. A flow box lays itself out: send items, '
+          'links, lanes (groups) and an optional direction, never positions. Every change to an existing '
           'item needs "expect" with the values read. Nothing is ever removed. The whole list applies or none of it. '
           '"id in use" on a retry means the earlier call went through.',
       {

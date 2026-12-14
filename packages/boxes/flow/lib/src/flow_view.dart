@@ -20,6 +20,7 @@ import 'flow_list.dart';
 import 'flow_module.dart';
 import 'flowchart_layout.dart';
 import 'flowchart_painter.dart';
+import 'link_router.dart' show RouteCache;
 import 'org_chart_view.dart';
 import 'roadmap_view.dart';
 import 'timeline_layout.dart';
@@ -35,7 +36,20 @@ abstract interface class FlowBoxTarget {
 
   /// Sets the status at [index] (by `order`) on the selected items.
   void setStatusAt(int index);
+
+  /// Why Auto-arrange can't run now, or null when it can.
+  String? get autoArrangeBlocked;
+
+  /// Auto-arrange: places the items that aren't pinned by the layered layout,
+  /// as one undo step (a Manual Flowchart).
+  void autoArrange();
 }
+
+/// Why Auto-arrange is off in an Auto box.
+const String flowArrangeAutoText = 'Already laid out automatically';
+
+/// Why Auto-arrange is off outside the Flowchart.
+const String flowArrangeFlowchartOnly = 'Open the Flowchart to arrange it';
 
 /// Commits [ops] to [box] as one undo step: through the page's controller
 /// with a [FlowEdit] when the box is on a page canvas, else through
@@ -126,9 +140,16 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   final TextEditingController _fcEditor = TextEditingController();
   Offset? _fcDoubleTapAt;
   FlowchartLayout? _fcLayout;
+  // The direction an automatic direction last came to (memory only), so a
+  // small edit doesn't turn the chart.
+  FlowDirection? _autoDirection;
   FlowData? _fcLayoutData;
   Set<String>? _fcLayoutOnly;
   Size _fcSize = Size.zero;
+  final RouteCache _routeCache = RouteCache();
+
+  /// The routes reused and computed (for tests).
+  RouteCache get routeCache => _routeCache;
 
   /// The data shown (for tests).
   FlowData get data => _data;
@@ -172,6 +193,10 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     setState(() {
       _scope = phase;
       _drillView = view;
+      // The keyboard acts on the focused item: never one that isn't shown.
+      final only = _only!;
+      _selected.retainAll(only);
+      if (!only.contains(_focusCell?.itemId)) _focusCell = null;
     });
   }
 
@@ -323,9 +348,16 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
 
   // FlowBoxTarget -----------------------------------------------------------
 
-  List<String> get _targets => _selected.isNotEmpty
-      ? [for (final i in _data.items) if (_selected.contains(i.id)) i.id]
-      : [?_focusCell?.itemId];
+  // The items an action applies to: never one a drill-down hides, though it
+  // may still be selected from before.
+  List<String> get _targets {
+    final only = _only;
+    final focus = _focusCell?.itemId;
+    bool shown(String id) => only == null || only.contains(id);
+    return _selected.isNotEmpty
+        ? [for (final i in _data.items) if (_selected.contains(i.id) && shown(i.id)) i.id]
+        : [if (focus != null && shown(focus)) focus];
+  }
 
   @override
   bool get hasSelection => _targets.isNotEmpty;
@@ -772,10 +804,13 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (ids.isEmpty) return;
     final rows = _itemRows;
     final after = rows.indexOf(ids.last);
+    final scope = _scope;
     if (apply([for (final id in ids) FlowWireOp.removeItem(id)])) {
       final rest = [for (final r in _itemRows) r];
       setState(() {
-        _focusCell = rest.isEmpty ? null : FlowCell(rest[(after - ids.length + 1).clamp(0, rest.length - 1)], FlowColumn.title);
+        // The drilled phase itself went, and the drill-down with it: [after]
+        // counted rows of a list no longer shown.
+        _focusCell = rest.isEmpty || (scope != null && ids.contains(scope)) ? null : FlowCell(rest[(after - ids.length + 1).clamp(0, rest.length - 1)], FlowColumn.title);
         _selected.clear();
         if (_focusCell != null) _selected.add(_focusCell!.itemId);
       });
@@ -900,12 +935,73 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (l != null && identical(_fcLayoutData, d) && identical(_fcLayoutOnly, _only)) return l;
     _fcLayoutData = d;
     _fcLayoutOnly = _only;
-    return _fcLayout = layoutFlowchart(d, only: _fcLayoutOnly);
+    final made = layoutFlowchart(d, only: _fcLayoutOnly, previousDirection: _autoDirection, routeCache: _routeCache);
+    if (_only == null && d.layoutMode == FlowLayoutMode.auto && d.direction == FlowDirection.auto) _autoDirection = made.direction;
+    return _fcLayout = made;
+  }
+
+  // The layout of the whole box (not a drill-down's part), as drawn.
+  FlowchartLayout get _fcWhole =>
+      _only == null ? flowchart : layoutFlowchart(_data, previousDirection: _autoDirection, routeCache: _routeCache);
+
+  // The fields a pin or unpin writes to [item], with its place from [at], or
+  // null for none.
+  Map<String, Object?>? _pinFields(FlowItem item, bool pin, {required bool unpin, (int, int)? at}) {
+    final f = <String, Object?>{};
+    if (pin && !item.pinned) f['pin'] = true;
+    if (unpin && item.pinned) f['pin'] = null;
+    if (at != null) f['pos'] = [at.$1, at.$2];
+    return f.isEmpty ? null : f;
+  }
+
+  // The positions a change to a Manual box saves for the items that have none
+  // (and for [moving], moved by [shift]): see [flowMaterializedPositions].
+  Map<String, (int, int)> _materialized({Set<String> moving = const {}, Offset shift = Offset.zero}) =>
+      flowMaterializedPositions(_data, _fcWhole, shown: _only == null ? null : flowchart, moving: moving, shift: shift);
+
+  // The ops that make an Auto box Manual with nothing visible moving: the
+  // shown items (a drill-down's part) where they are drawn, the rest where the
+  // whole box draws them.
+  List<FlowOp> _manualOps({Set<String> moving = const {}, Offset shift = Offset.zero}) =>
+      flowManualOps(_data, _fcWhole, shown: _only == null ? null : flowchart, moving: moving, shift: shift);
+
+  /// Shows [mode] on the Flowchart: saved and synced, not an undo step, in
+  /// both directions. Auto to Manual writes every item's drawn position, so
+  /// nothing jumps; Manual to Auto keeps the positions (ignored).
+  void setLayoutMode(FlowLayoutMode mode) {
+    if (!widget.editable || mode == _data.layoutMode) return;
+    if (mode == FlowLayoutMode.auto) {
+      _setTop({'layout': mode.value});
+    } else {
+      // Only reachable with widget.editable (above), so the commit below
+      // never meets a sealed or read-only box.
+      final r = applyFlowOps(_data, _manualOps());
+      if (r is! FlowOpsApplied) return;
+      widget.box.commit(r.data);
+      setState(() => _data = r.data);
+    }
+  }
+
+  /// Shows the Flowchart in [direction]: saved and synced, not an undo step.
+  void setDirection(FlowDirection direction) => _setTop({'direction': direction.value});
+
+  @override
+  String? get autoArrangeBlocked {
+    if (!widget.editable) return 'This box can\'t be changed';
+    if (_view != FlowView.flowchart) return flowArrangeFlowchartOnly;
+    if (_data.layoutMode == FlowLayoutMode.auto) return flowArrangeAutoText;
+    return null;
+  }
+
+  @override
+  void autoArrange() {
+    if (autoArrangeBlocked != null) return;
+    apply(flowArrangeOps(_data));
   }
 
   // The layout drawn: with the items being dragged moved.
   FlowchartLayout get _fcShown =>
-      _fcMoving.isEmpty || _fcShift == Offset.zero ? flowchart : layoutFlowchart(_data, shifted: _fcMoving, shift: _fcShift, only: _only);
+      flowchart.dragged(_fcMoving, _fcShift);
 
   Offset _fcClamp(Offset s) {
     final b = flowchart.bounds;
@@ -948,7 +1044,9 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     }
     final id = newId();
     final pos = [(p.dx - flowNodeWidth / 2).round(), (p.dy - flowNodeHeight / 2).round()];
-    if (!apply([FlowWireOp.addItem({'id': id, 'title': '', 'pos': pos})])) return;
+    // An Auto box places the new item itself.
+    final auto = _data.layoutMode == FlowLayoutMode.auto;
+    if (!apply([FlowWireOp.addItem({'id': id, 'title': '', if (!auto) 'pos': pos})])) return;
     setState(() {
       _selected
         ..clear()
@@ -988,6 +1086,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (id == null) return;
     if (!_selected.contains(id)) _select(id, toggle: false);
     final ids = _targets;
+    final manual = _data.layoutMode == FlowLayoutMode.manual;
     final g = d.globalPosition;
     final picked = await showMenu<String>(
       context: context,
@@ -995,9 +1094,27 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       items: [
         for (final (shape, label) in const [('box', 'Box'), ('decision', 'Decision'), ('terminal', 'Start or end'), ('note', 'Note')])
           NotedMenuItem<String>(key: ValueKey('flow-shape-$shape'), value: shape, label: label),
+        // Pinned items keep their position in Auto-arrange; pins are for a Manual box.
+        if (manual && ids.any((i) => !(_data.itemsById[i]?.pinned ?? false)))
+          const NotedMenuItem<String>(key: ValueKey('flow-pin'), value: 'pin', label: 'Pin'),
+        if (manual && ids.any((i) => _data.itemsById[i]?.pinned ?? false))
+          const NotedMenuItem<String>(key: ValueKey('flow-unpin'), value: 'unpin', label: 'Unpin'),
       ],
     );
     if (picked == null || !mounted) return;
+    if (picked == 'pin' || picked == 'unpin') {
+      final pin = picked == 'pin';
+      // Saving a pinned item's place must move nothing else: when pinning
+      // needs a pos, every item without one saves where it is drawn (the
+      // hidden ones of a drill-down clear of the shown ones).
+      final at = pin && ids.any((i) => _data.itemsById[i]?.pos == null) ? _materialized() : const <String, (int, int)>{};
+      apply([
+        for (final item in _data.items)
+          if (_pinFields(item, pin && ids.contains(item.id), unpin: !pin && ids.contains(item.id), at: at[item.id]) case final f?)
+            FlowWireOp.updateItem(item.id, f),
+      ]);
+      return;
+    }
     final value = picked == 'box' ? null : picked;
     apply([
       for (final i in ids)
@@ -1062,14 +1179,15 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (kind != _FcDrag.move || moving.isEmpty) return;
     final dx = shift.dx.round(), dy = shift.dy.round();
     if (dx == 0 && dy == 0) return;
-    final l = flowchart;
-    apply([
-      for (final id in moving)
-        if (l.nodes[id] case final Rect r)
-          FlowWireOp.updateItem(id, {
-            'pos': [r.left.round() + dx, r.top.round() + dy],
-          }),
-    ]);
+    // The first drag in an Auto box makes it Manual, one undo step, with every
+    // item where it is drawn.
+    if (_data.layoutMode == FlowLayoutMode.auto) {
+      apply(_manualOps(moving: moving, shift: Offset(dx.toDouble(), dy.toDouble())));
+      return;
+    }
+    // Items without a pos save where they are drawn too, or the next layout
+    // would put them where the dragged item was.
+    apply(flowMaterializeOps(_data, _fcWhole, shown: _only == null ? null : flowchart, moving: moving, shift: Offset(dx.toDouble(), dy.toDouble())));
   }
 
   void _fcPanCancel() {
@@ -1292,6 +1410,10 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                   onFilter: editable ? (f) => setState(() => _filter = f) : null,
                   onZoom: editable ? setZoom : null,
                   onView: editable ? setView : null,
+                  onLayout: editable ? setLayoutMode : null,
+                  onDirection: editable ? setDirection : null,
+                  onArrange: editable ? autoArrange : null,
+                  arrangeBlocked: autoArrangeBlocked,
                   scope: scope?.title,
                   scopeLinks: scope == null || only == null ? 0 : flowLinksLeaving(_data, only),
                   onClearScope: editable && scope != null ? clearScope : null,

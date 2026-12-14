@@ -223,7 +223,9 @@ void main() {
       final d = generated(7, items: 30);
       final r = decodeFlowFile(encodeFlowFile(d));
       expect(r, isA<FlowFileOk>());
-      expect(bytesOf((r as FlowFileOk).data), bytesOf(d));
+      // The file always names the layout mode and direction.
+      final named = d.withTop({'layout': 'manual', 'direction': 'auto'});
+      expect(bytesOf((r as FlowFileOk).data), bytesOf(named));
       expect(isFlowFileName('Plan.NOTED-FLOW.json'), isTrue);
     });
 

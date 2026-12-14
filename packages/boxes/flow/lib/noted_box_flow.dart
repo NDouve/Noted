@@ -15,6 +15,8 @@ export 'src/flow_module.dart';
 export 'src/flow_view.dart';
 export 'src/flowchart_layout.dart';
 export 'src/flowchart_painter.dart';
+export 'src/layered_layout.dart';
+export 'src/link_router.dart';
 export 'src/org_chart_view.dart';
 export 'src/org_layout.dart';
 export 'src/org_painter.dart';
