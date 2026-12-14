@@ -206,10 +206,11 @@ void main() {
       final Future<Object?> answer = switch (dialog) {
         'link' => showLinkDialog(context, initial: _href, canRemove: true, copyHandler: (_) => true, lockSignal: lock),
         'equation' => showMathDialog(context, initial: 'SECRETX', block: true, editor: editor),
+        // A name with a % asks on every system; .exe alone only on Windows.
         _ => () {
           final gone = registerLinkLockSignal(lock);
           addTearDown(gone);
-          return openLink(r'C:\SECRETDIR\SECRETNAME.exe', context: context);
+          return openLink(r'C:\SECRETDIR\SECRETNAME%.exe', context: context);
         }(),
       };
       // ignore: invalid_use_of_visible_for_testing_member, invalid_use_of_protected_member
