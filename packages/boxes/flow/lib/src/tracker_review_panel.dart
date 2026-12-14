@@ -202,7 +202,10 @@ class TrackerReviewPanel extends StatelessWidget {
             if (offReason != null)
               Padding(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2), child: Text(offReason!, style: text.copyWith(color: palette.warning))),
             Expanded(
-              child: ListView(padding: const EdgeInsets.fromLTRB(10, 0, 10, 10), children: children),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+              ),
             ),
           ],
         ),

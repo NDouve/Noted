@@ -1102,7 +1102,10 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
         _moveFocus(0, 1);
       case LogicalKeyboardKey.tab:
         final next = _focusCell == null ? null : _nextCell(_focusCell!, k.isShiftPressed ? -1 : 1);
-        if (next != null) setState(() => _focusCell = next);
+        // Past the first or last cell Tab leaves the list, to the tracker's
+        // controls and the Review panel.
+        if (next == null) return KeyEventResult.ignored;
+        setState(() => _focusCell = next);
       case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
         if (_focusCell != null) _startEdit(_focusCell!);
       case LogicalKeyboardKey.delete || LogicalKeyboardKey.backspace:

@@ -1,0 +1,642 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_flow/noted_box_flow.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'flow_test_support.dart';
+import 'tracker_test_support.dart';
+
+// The tracker's UI on a page canvas: Make tracker, filter and sort, the item
+// editor and phase commands, brief decisions, the Review panel and every
+// control's reason when it is off. Each command is checked for undo and redo.
+void main() {
+  Finder key(String k) => find.byKey(ValueKey(k));
+  FlowModule trackerModule(FlowProposals p) => FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 13, 12)), weekStart: DateTime.monday, proposals: p);
+  Finder inPanel(String text) => find.descendant(of: key('flow-review-panel'), matching: find.text(text));
+
+  Future<void> tap(WidgetTester t, String k) async {
+    await t.ensureVisible(key(k));
+    await t.tap(key(k));
+    await t.pumpAndSettle();
+  }
+
+  Future<void> openReview(WidgetTester t) async {
+    await tap(t, 'flow-review');
+    expect(key('flow-review-panel'), findsOneWidget);
+  }
+
+  group('Make tracker', () {
+    testWidgets('one undo step through setTracker; a tracker offers none', (t) async {
+      final p = await pumpTracker(t, sampleFlow());
+      expect(p.s.makeTrackerBlocked, isNull);
+      p.s.makeTracker();
+      await t.pump();
+      final d = p.saved;
+      expect(d.isTracker, isTrue);
+      expect(d.inbox, isNotNull);
+      expect(d.triage, isNotNull);
+      expect(d.statuses.any((s) => s.id == 'cut'), isTrue);
+      expect(p.s.makeTrackerBlocked, 'This box is a tracker already');
+      await expectUndoRedo(t, p, before: (d) => expect(d.isTracker, isFalse), after: (d) => expect(d.isTracker, isTrue));
+      expect(find.byKey(const ValueKey('flow-review')), findsOneWidget, reason: 'the controls appear once it is a tracker');
+    });
+
+    testWidgets('the command is enabled for a focused box without the mark only', (t) async {
+      final p = await pumpTracker(t, sampleFlow());
+      expect(flowMakeTrackerBlocked(p.s.data, editable: true), isNull);
+      expect(flowMakeTrackerBlocked(p.s.data, editable: false), isNotNull);
+      expect(FlowCommands.makeTracker, 'noted.flow.makeTracker');
+    });
+  });
+
+  group('filter and sort', () {
+    testWidgets('a Type filter and a Priority filter narrow every view; sort reorders; neither is saved', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      expect(key('flow-row-w1'), findsOneWidget);
+      await tap(t, 'flow-filter-type');
+      await tap(t, 'flow-filter-type-bug');
+      expect(p.s.trackerView.type, 'bug');
+      expect(key('flow-row-w1'), findsOneWidget);
+      expect(key('flow-row-w7'), findsOneWidget);
+      expect(key('flow-row-w2'), findsNothing, reason: 'a feature is hidden');
+      expect(key('flow-row-w4'), findsNothing);
+      expect(key('flow-row-p1'), findsOneWidget, reason: 'phases stay, with the matches under them');
+      await tap(t, 'flow-filter-priority');
+      await tap(t, 'flow-filter-priority-p1');
+      expect(key('flow-row-w1'), findsOneWidget);
+      p.s.setTrackerView(FlowTrackerView.none);
+      await t.pump();
+      expect(key('flow-row-w2'), findsOneWidget);
+      expect(p.c.canUndo, isFalse, reason: 'a view setting is no undo step');
+      expect(p.saved.toJson(), trackerFlow().toJson(), reason: 'and is not saved');
+    });
+
+    testWidgets('the filter holds in the Roadmap and the Org chart too', (t) async {
+      final p = await pumpTracker(t, trackerFlow(view: 'roadmap'));
+      final rm = t.state<RoadmapViewState>(find.byType(RoadmapView));
+      expect(rm.layout.byRow.containsKey('w2'), isTrue);
+      p.s.setTrackerView(const FlowTrackerView(type: 'bug'));
+      await t.pump();
+      expect(rm.layout.byRow.containsKey('w2'), isFalse);
+      expect(rm.layout.byRow.containsKey('w7'), isTrue);
+      p.s.setView(FlowView.orgChart);
+      await t.pump();
+      final oc = t.state<OrgChartViewState>(find.byType(OrgChartView));
+      expect(oc.layout.cards.containsKey('w2'), isFalse);
+      expect(oc.layout.cards.containsKey('w1'), isTrue);
+    });
+
+    testWidgets('sort by Priority puts P0 first under a parent; sections and phases keep their place', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      List<String> rows() => [for (final r in p.s.layout.rows) ?r.item?.id];
+      expect(rows().indexOf('w2'), lessThan(rows().indexOf('w6')));
+      p.s.setTrackerView(const FlowTrackerView(sort: FlowTrackerSort.priority));
+      await t.pump();
+      final r = rows();
+      expect(r.indexOf('w2'), lessThan(r.indexOf('w7')), reason: 'P0 before P1');
+      expect(r.indexOf('w7'), lessThan(r.indexOf('w6')), reason: 'P1 before P2');
+      expect(r.indexOf('inbox'), lessThan(r.indexOf('triage')));
+      p.s.setTrackerView(const FlowTrackerView(sort: FlowTrackerSort.type));
+      await t.pump();
+      final byType = rows();
+      expect(byType.indexOf('w7'), lessThan(byType.indexOf('w2')), reason: 'a bug before a feature');
+    });
+  });
+
+  group('the item editor', () {
+    testWidgets('Type, Priority and the suggested phase save as one undo step; undo and redo', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      p.s.setTrackerView(FlowTrackerView.none);
+      // Select the loose idea in the list and open the editor from the bar.
+      await t.tap(key('flow-cell-w4-title'));
+      await t.pump(const Duration(milliseconds: 400));
+      await tap(t, 'flow-edit-item');
+      expect(key('flow-item-dialog'), findsOneWidget);
+      await tap(t, 'flow-type-cleanup');
+      await tap(t, 'flow-priority-p1');
+      await tap(t, 'flow-suggested-p2');
+      await tap(t, 'flow-item-save');
+      expect(key('flow-item-dialog'), findsNothing);
+      final w = p.saved.itemsById['w4']!;
+      expect((w.type, w.priority, w.suggestedPhase), ('cleanup', 'p1', 'p2'));
+      expect(p.c.canUndo, isTrue);
+      await expectUndoRedo(t, p,
+          before: (d) => expect(d.itemsById['w4']!.type, isNull),
+          after: (d) => expect(d.itemsById['w4']!.type, 'cleanup'));
+    });
+
+    testWidgets('a brief\'s fields save with setBrief in the same step', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      p.s.editItem('b1');
+      await t.pumpAndSettle();
+      await t.enterText(key('flow-brief-goal'), 'Be much faster');
+      await tap(t, 'flow-brief-size-M');
+      await tap(t, 'flow-item-save');
+      final b = p.saved.itemsById['b1']!.brief!;
+      expect((b['goal'], b['size']), ('Be much faster', 'M'));
+      await expectUndoRedo(t, p,
+          before: (d) => expect(d.itemsById['b1']!.brief!['goal'], 'Be faster'),
+          after: (d) => expect(d.itemsById['b1']!.brief!['goal'], 'Be much faster'));
+    });
+
+    testWidgets('the exit line and cap of a phase are edited and saved', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      p.s.editItem('p2');
+      await t.pumpAndSettle();
+      await t.enterText(key('flow-phase-exit'), 'Docs and tests done');
+      await t.enterText(key('flow-phase-cap'), '4');
+      await tap(t, 'flow-item-save');
+      final d = p.saved.itemsById['p2']!;
+      expect((d.exit, d.cap), ('Docs and tests done', 4));
+      await expectUndoRedo(t, p, before: (d) => expect(d.itemsById['p2']!.exit, 'Docs done'), after: (d) => expect(d.itemsById['p2']!.cap, 4));
+    });
+  });
+
+  group('phase commands', () {
+    testWidgets('Activate while another phase is Active is refused with the reason shown, then works after Later', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      p.s.editItem('p2');
+      await t.pumpAndSettle();
+      await tap(t, 'flow-phase-active');
+      expect(find.text('Finish or move Phase one first.'), findsOneWidget);
+      expect(p.saved.itemsById['p2']!.trackerState, 'later');
+      expect(p.c.canUndo, isFalse);
+      await tap(t, 'flow-item-close');
+      p.s.editItem('p1');
+      await t.pumpAndSettle();
+      await tap(t, 'flow-phase-later');
+      expect(p.saved.itemsById['p1']!.trackerState, 'later');
+      await expectUndoRedo(t, p,
+          before: (d) => expect(d.itemsById['p1']!.trackerState, 'active'),
+          after: (d) => expect(d.itemsById['p1']!.trackerState, 'later'));
+      await tap(t, 'flow-item-close');
+      p.s.editItem('p2');
+      await t.pumpAndSettle();
+      await tap(t, 'flow-phase-active');
+      expect(p.saved.itemsById['p2']!.trackerState, 'active');
+      await expectUndoRedo(t, p,
+          before: (d) => expect(d.itemsById['p2']!.trackerState, 'later'),
+          after: (d) => expect(d.itemsById['p2']!.trackerState, 'active'));
+    });
+
+    testWidgets('Done: the exit line is shown in full and starts unticked; Mark Done says why it is refused', (t) async {
+      final p = await pumpTracker(t, trackerFlow(p1Closed: true));
+      p.s.editItem('p1');
+      await t.pumpAndSettle();
+      expect(t.widget<TextField>(key('flow-phase-exit')).controller!.text, 'Ship it');
+      expect(t.widget<CheckboxListTile>(key('flow-phase-exit-met')).value, isFalse);
+      await tap(t, 'flow-phase-done');
+      expect(find.text('Confirm Phase one\'s exit line before marking it Done.'), findsOneWidget);
+      expect(p.c.canUndo, isFalse);
+      // Ticking confirms the line: one undo step that sets the hash.
+      await tap(t, 'flow-phase-exit-met');
+      expect(p.saved.itemsById['p1']!.exitConfirmed, isTrue);
+      await expectUndoRedo(t, p,
+          before: (d) => expect(d.itemsById['p1']!.exitConfirmed, isFalse),
+          after: (d) => expect(d.itemsById['p1']!.exitConfirmed, isTrue));
+      await tap(t, 'flow-phase-done');
+      expect(p.saved.itemsById['p1']!.trackerState, 'done');
+      await expectUndoRedo(t, p,
+          before: (d) => expect(d.itemsById['p1']!.trackerState, 'active'),
+          after: (d) => expect(d.itemsById['p1']!.trackerState, 'done'));
+    });
+
+    testWidgets('Done with open items says how many to close or move', (t) async {
+      final p = await pumpTracker(t, trackerFlow(p1Confirmed: true));
+      p.s.editItem('p1');
+      await t.pumpAndSettle();
+      await tap(t, 'flow-phase-done');
+      expect(find.text('Close or move 2 items first.'), findsOneWidget);
+      expect(p.saved.itemsById['p1']!.trackerState, 'active');
+    });
+
+    testWidgets('changing the exit line unticks "Exit line met" with no extra write', (t) async {
+      final p = await pumpTracker(t, trackerFlow(p1Confirmed: true));
+      p.s.editItem('p1');
+      await t.pumpAndSettle();
+      expect(t.widget<CheckboxListTile>(key('flow-phase-exit-met')).value, isTrue);
+      await t.enterText(key('flow-phase-exit'), 'Ship it today');
+      await t.pump();
+      expect(t.widget<CheckboxListTile>(key('flow-phase-exit-met')).onChanged, isNull, reason: 'save the text first');
+      await tap(t, 'flow-item-save');
+      expect(p.saved.itemsById['p1']!.exitConfirmed, isFalse);
+    });
+  });
+
+  group('brief decisions', () {
+    testWidgets('Now moves the ideas into the Active phase: one undo step; refused without one', (t) async {
+      var p = await pumpTracker(t, trackerFlow());
+      await openReview(t);
+      await tap(t, 'flow-brief-now-b1');
+      expect(p.saved.itemsById['i1']!.parent, 'p1');
+      expect(p.saved.itemsById['i2']!.parent, 'p1');
+      expect(p.saved.itemsById['b1']!.briefDecision, 'now');
+      await expectUndoRedo(t, p,
+          before: (d) => expect((d.itemsById['i1']!.parent, d.itemsById['b1']!.briefDecision), ('b1', 'open')),
+          after: (d) => expect(d.itemsById['i2']!.parent, 'p1'));
+      // Without an Active phase.
+      final noActive = trackerFlow().withRecords(FlowKind.item, [
+        for (final i in trackerFlow().items) i.id == 'p1' ? i.withFields({'state': 'later'}) : i,
+      ]);
+      p = await pumpTracker(t, noActive);
+      await openReview(t);
+      await tap(t, 'flow-brief-now-b1');
+      expect(find.text('Make a phase Active first.'), findsOneWidget);
+      expect(p.saved.itemsById['i1']!.parent, 'b1');
+    });
+
+    testWidgets('Later goes to a Later phase, and is refused when there is none', (t) async {
+      var p = await pumpTracker(t, trackerFlow());
+      await openReview(t);
+      await tap(t, 'flow-brief-later-b1');
+      expect(p.saved.itemsById['i1']!.parent, 'p2');
+      await expectUndoRedo(t, p,
+          before: (d) => expect(d.itemsById['i1']!.parent, 'b1'),
+          after: (d) => expect(d.itemsById['i1']!.parent, 'p2'));
+      p = await pumpTracker(t, trackerFlow(later: false));
+      await openReview(t);
+      await tap(t, 'flow-brief-later-b1');
+      expect(find.text('Add a Later phase first.'), findsOneWidget);
+      expect(p.saved.itemsById['i1']!.parent, 'b1');
+    });
+
+    testWidgets('with several Later phases the user picks one', (t) async {
+      final two = trackerFlow();
+      final data = two.withRecords(FlowKind.item, [
+        ...two.items,
+        FlowItem(const {'id': 'p4', 'title': 'Phase four', 'kind': 'phase', 'state': 'later', 'status': 'todo', 'order': 'f'}),
+      ]);
+      final p = await pumpTracker(t, data);
+      await openReview(t);
+      await tap(t, 'flow-brief-later-b1');
+      await t.tap(find.text('Phase four').last);
+      await t.pumpAndSettle();
+      expect(p.saved.itemsById['i2']!.parent, 'p4');
+    });
+
+    testWidgets('Cut sets Cut on the brief and its ideas', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      await openReview(t);
+      await tap(t, 'flow-brief-cut-b1');
+      final d = p.saved;
+      expect([d.itemsById['b1']!.status, d.itemsById['i1']!.status, d.itemsById['i2']!.status], ['cut', 'cut', 'cut']);
+      expect(d.itemsById['b1']!.briefDecision, 'cut');
+      await expectUndoRedo(t, p,
+          before: (d) => expect(d.itemsById['i1']!.status, 'todo'),
+          after: (d) => expect(d.itemsById['i1']!.status, 'cut'));
+    });
+  });
+
+  group('the Review panel', () {
+    testWidgets('lists closed, blocked, stalled, the exit line, promotions, briefs and the last review as plain text', (t) async {
+      final withReview = trackerFlow().withTop({
+        'review': {'at': DateTime(2026, 12, 11).millisecondsSinceEpoch, 'by': 'Steward', 'text': '**bold** and [a link](https://example.com) stay text'},
+      });
+      final p = await pumpTracker(t, withReview);
+      await openReview(t);
+      expect(inPanel('Write docs (2026-12-10)'), findsNothing, reason: 'closed before the last review (11 December)');
+      expect(inPanel('Build chips'), findsNothing);
+      expect(inPanel('Blocked thing'), findsOneWidget);
+      // In progress since 1 November: stalled (more than 14 days).
+      expect(inPanel('Build chips (since 2026-11-01)'), findsOneWidget);
+      expect(find.text('Phase one: exit line not met (not confirmed)'), findsOneWidget);
+      expect(inPanel('Ship it'), findsOneWidget);
+      expect(find.text('Promote me → Phase two'), findsOneWidget);
+      expect(inPanel('Brief: 2 ideas'), findsOneWidget);
+      expect(find.text('**bold** and [a link](https://example.com) stay text'), findsOneWidget);
+      expect(p.c.canUndo, isFalse);
+    });
+
+    testWidgets('closed items since the last review, and the exit line met', (t) async {
+      final d = trackerFlow(p1Closed: true, p1Confirmed: true).withTop({
+        'review': {'at': DateTime(2026, 12, 9).millisecondsSinceEpoch, 'by': 's', 'text': 'x'},
+      });
+      await pumpTracker(t, d);
+      await openReview(t);
+      expect(inPanel('Write docs (2026-12-10)'), findsOneWidget);
+      expect(inPanel('Build chips (2026-12-12)'), findsOneWidget);
+      expect(find.text('Phase one: exit line met'), findsOneWidget);
+    });
+
+    testWidgets('a suggested promotion has a Move button: one undo step', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      await openReview(t);
+      await tap(t, 'flow-move-w5');
+      expect(p.saved.itemsById['w5']!.parent, 'p2');
+      await expectUndoRedo(t, p,
+          before: (d) => expect(d.itemsById['w5']!.parent, 'inbox'),
+          after: (d) => expect(d.itemsById['w5']!.parent, 'p2'));
+    });
+
+    testWidgets('Escape closes it; it works in a 640 px box, in dark mode', (t) async {
+      await pumpTracker(t, trackerFlow(), width: 640, theme: ThemeData.dark());
+      await openReview(t);
+      expect(t.takeException(), isNull);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(key('flow-review-panel'), findsNothing);
+    });
+  });
+
+  group('the checks strip', () {
+    testWidgets('shows what flowTrackerChecks finds', (t) async {
+      await pumpTracker(t, trackerFlow());
+      expect(key('flow-checks-strip'), findsOneWidget);
+      expect(find.textContaining('has 2 open items; its cap is 1'), findsOneWidget);
+      expect(find.textContaining('no Type or no Priority'), findsOneWidget);
+    });
+
+    testWidgets('is computed once per data, not per build', (t) async {
+      final before = trackerChecksRuns;
+      final p = await pumpTracker(t, trackerFlow());
+      final first = trackerChecksRuns;
+      expect(first, greaterThan(before));
+      // Unrelated rebuilds: a filter change, the Review panel opening.
+      p.s.setTrackerView(const FlowTrackerView(sort: FlowTrackerSort.type));
+      await t.pump();
+      await openReview(t);
+      await t.pump();
+      expect(trackerChecksRuns, first, reason: 'no recompute for an unrelated rebuild');
+      p.s.apply([FlowWireOp.updateItem('w4', {'type': 'bug', 'priority': 'p2'})]);
+      await t.pump();
+      expect(trackerChecksRuns, greaterThan(first), reason: 'new data, new checks');
+      expect(find.textContaining('no Type or no Priority'), findsNothing);
+    });
+  });
+
+  group('when the controls are off', () {
+    testWidgets('a newer tracker.v shows the structure and turns every tracker control off', (t) async {
+      final p = await pumpTracker(t, trackerFlow(mark: const {'v': 2}));
+      expect(find.textContaining('made by a newer version of Noted'), findsOneWidget);
+      expect(t.widget<InkWell>(find.descendant(of: key('flow-edit-item'), matching: find.byType(InkWell))).onTap, isNull);
+      await tap(t, 'flow-review');
+      expect(t.widget<TextButton>(key('flow-brief-now-b1')).onPressed, isNull);
+      expect(t.widget<TextButton>(key('flow-move-w5')).onPressed, isNull);
+      expect(key('flow-row-p1'), findsOneWidget, reason: 'the structure shows');
+      p.s.editItem('p1');
+      await t.pumpAndSettle();
+      expect(find.textContaining('made by a newer version of Noted'), findsWidgets);
+      expect(t.widget<FilledButton>(key('flow-item-save')).onPressed, isNull);
+      expect(t.widget<OutlinedButton>(key('flow-phase-later')).onPressed, isNull);
+    });
+
+    test('each reason has its own words', () {
+      final d = trackerFlow();
+      final newer = trackerFlow(mark: const {'v': 3});
+      expect(flowTrackerOffReason(d, editable: true), isNull);
+      expect(flowTrackerOffReason(newer, editable: true), contains('newer version of Noted'));
+      expect(flowTrackerOffReason(d, editable: true, readOnly: true), 'This page is read-only.');
+      expect(flowTrackerOffReason(d, editable: true, hostReason: 'This box is locked.'), 'This box is locked.');
+      expect(flowTrackerOffReason(d, editable: true, hostReason: 'This box is in conflict.'), 'This box is in conflict.');
+      expect(flowTrackerOffReason(d, editable: false), 'This box is shown read-only.');
+    });
+
+    testWidgets('a read-only box and a host-blocked box turn them off with their reasons', (t) async {
+      t.view.physicalSize = const Size(1000, 600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      Future<void> pumpBox(FakeFlowBox box, {String? blocked}) => t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(width: 900, height: 400, child: FlowBoxView(module: FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 13, 12))), box: box, editable: true, blockedReason: blocked)),
+          ),
+        ),
+      );
+      await pumpBox(FakeFlowBox(trackerFlow(), readOnly: true));
+      expect(find.text('This page is read-only.'), findsOneWidget);
+      await pumpBox(FakeFlowBox(trackerFlow()), blocked: 'This box is locked.');
+      expect(find.text('This box is locked.'), findsOneWidget);
+      await pumpBox(FakeFlowBox(trackerFlow()), blocked: 'This box is in conflict.');
+      expect(find.text('This box is in conflict.'), findsOneWidget);
+      expect(t.widget<InkWell>(find.descendant(of: key('flow-edit-item'), matching: find.byType(InkWell))).onTap, isNull);
+    });
+  });
+
+  group('the keyboard', () {
+    testWidgets('Tab reaches the bar\'s controls in order, Enter opens a menu and picks, Space presses a button', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      Future<void> tabTo(String k) async {
+        for (var n = 0; n < 40; n++) {
+          final f = FocusManager.instance.primaryFocus?.context;
+          final e = key(k).evaluate().firstOrNull;
+          if (f != null && e != null && (f == e || _inside(f, e))) return;
+          await t.sendKeyEvent(LogicalKeyboardKey.tab);
+          await t.pump();
+        }
+        fail('Tab never reached $k');
+      }
+
+      await tabTo('flow-filter-type');
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(key('flow-filter-type-bug'), findsOneWidget);
+      await t.tap(key('flow-filter-type-bug'));
+      await t.pumpAndSettle();
+      expect(p.s.trackerView.type, 'bug');
+      await tabTo('flow-review');
+      await t.sendKeyEvent(LogicalKeyboardKey.space);
+      await t.pumpAndSettle();
+      expect(p.s.reviewOpen, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(p.s.reviewOpen, isFalse);
+    });
+
+    testWidgets('every control names itself in a tooltip', (t) async {
+      await pumpTracker(t, trackerFlow());
+      for (final tip in const ['Show only one Type', 'Show only one Priority', 'Sort the items under each parent', 'Open the Review panel']) {
+        expect(find.byTooltip(tip), findsOneWidget, reason: tip);
+      }
+      expect(find.byTooltip('Edit the selected item: Type, Priority and more'), findsOneWidget);
+    });
+  });
+
+  group('the Roadmap', () {
+    testWidgets('Done phases are collapsed and open from the title menu', (t) async {
+      final p = await pumpTracker(t, trackerFlow(view: 'roadmap'));
+      final rm = t.state<RoadmapViewState>(find.byType(RoadmapView));
+      expect(rm.layout.columns.map((c) => c.id), ['inbox', 'triage', 'p1', 'p2', 'p3']);
+      expect(rm.layout.byPhase['p3']!.rows, isEmpty, reason: 'collapsed');
+      expect(rm.layout.byPhase['p3']!.addRow.height, 0);
+      rm.toggleDone('p3');
+      await t.pump();
+      expect(rm.layout.byPhase['p3']!.rows.map((r) => r.item.id), ['w0']);
+      expect(p.c.canUndo, isFalse);
+    });
+
+    testWidgets('the title menu has Edit phase for a tracker\'s phase', (t) async {
+      final p = await pumpTracker(t, trackerFlow(view: 'roadmap'));
+      final rm = t.state<RoadmapViewState>(find.byType(RoadmapView));
+      final r = t.renderObject<RenderBox>(key('flow-roadmap'));
+      final at = r.localToGlobal(rm.contentToLocal(rm.layout.byPhase['p2']!.title.center));
+      await t.tapAt(at);
+      await t.pump(const Duration(milliseconds: 400));
+      await t.pumpAndSettle();
+      await tap(t, 'flow-phase-edit');
+      expect(key('flow-item-dialog'), findsOneWidget);
+      expect(p.c.canUndo, isFalse);
+    });
+  });
+
+  group('proposals', () {
+    TrackerProposal proposal(String id, List<Object?> ops, {String reason = 'Add what the steward found'}) => TrackerProposal.open(
+      id: id,
+      page: 'p',
+      box: 'unused',
+      by: const TrackerProposalBy(steward: 's', code: 'c', label: 'Steward'),
+      at: 1,
+      reason: reason,
+      ops: ops,
+    );
+    Map<String, Object?> add(String id, String title) => {'op': 'addItem', 'id': id, 'title': title, 'parent': 'inbox', 'type': 'bug', 'priority': 'p1'};
+
+    FlowProposals source(ValueNotifier<List<TrackerProposal>> n, List<String> rejected, {bool open = false}) => FlowProposals(
+      recordsFor: (_) => n,
+      reject: (box, p) async {
+        rejected.add(p.id);
+        return null;
+      },
+      open: open ? (box, p) => rejected.add('open ${p.id}') : null,
+    );
+
+    testWidgets('without a source there is no count and no proposals section', (t) async {
+      await pumpTracker(t, trackerFlow());
+      expect(key('flow-proposal-count'), findsNothing);
+      await openReview(t);
+      expect(key('flow-review-proposals'), findsNothing);
+    });
+
+    testWidgets('a count in the header and the section in the panel; Reject goes to the app', (t) async {
+      final n = ValueNotifier([proposal('p00000000000001', [add('n1', 'New bug')])]);
+      final rejected = <String>[];
+      await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, rejected, open: true)));
+      expect(find.text('1 proposal'), findsOneWidget);
+      await openReview(t);
+      expect(find.text('Add what the steward found'), findsOneWidget);
+      expect(find.text('Waiting for your decision'), findsOneWidget);
+      await tap(t, 'flow-proposal-reject-p00000000000001');
+      await tap(t, 'flow-proposal-open-p00000000000001');
+      expect(rejected, ['p00000000000001', 'open p00000000000001']);
+    });
+
+    testWidgets('Approve changes the box only, as one undo step with the id in applied; undo reopens it', (t) async {
+      final n = ValueNotifier([proposal('p00000000000001', [add('n1', 'New bug')])]);
+      final p = await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, [])));
+      await openReview(t);
+      await tap(t, 'flow-proposal-approve-p00000000000001');
+      expect(find.text('1. addItem: title = "New bug", parent = "Inbox", type = "bug", priority = "p1" (status: Not started, the first)'), findsOneWidget);
+      await tap(t, 'flow-approval-approve');
+      expect(p.saved.itemsById['n1']!.title, 'New bug');
+      expect(p.saved.trackerAppliedIds, {'p00000000000001'});
+      expect(key('flow-proposal-p00000000000001'), findsNothing, reason: 'applied: no longer waiting');
+      await expectUndoRedo(t, p,
+          before: (d) {
+            expect(d.itemsById.containsKey('n1'), isFalse);
+            expect(d.trackerAppliedIds, isEmpty);
+          },
+          after: (d) => expect(d.trackerAppliedIds, {'p00000000000001'}));
+      p.c.undo();
+      await t.pump();
+      expect(key('flow-proposal-p00000000000001'), findsOneWidget, reason: 'open again');
+    });
+
+    testWidgets('the approval lists every change, scrollable, and says how many', (t) async {
+      final ops = [for (var k = 0; k < 40; k++) add('m$k', 'Item number $k')];
+      final n = ValueNotifier([proposal('p00000000000001', ops)]);
+      await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, [])));
+      await openReview(t);
+      await tap(t, 'flow-proposal-approve-p00000000000001');
+      expect(find.text('40 changes, all shown:'), findsOneWidget);
+      await t.scrollUntilVisible(find.textContaining('40. addItem: title = "Item number 39"'), 100, scrollable: find.descendant(of: key('flow-approval-lines'), matching: find.byType(Scrollable)));
+      expect(find.textContaining('40. addItem: title = "Item number 39"'), findsOneWidget);
+    });
+
+    testWidgets('items with the same title are told apart by their parent', (t) async {
+      final twin = trackerFlow().withRecords(FlowKind.item, [
+        ...trackerFlow().items,
+        FlowItem(const {'id': 'x1', 'title': 'Fix crash', 'parent': 'p1', 'status': 'todo', 'order': 'z'}),
+      ]);
+      final n = ValueNotifier([
+        proposal('p00000000000001', [
+          {'op': 'updateItem', 'id': 'x1', 'fields': {'priority': 'p0'}, 'expect': {'priority': null}},
+        ]),
+      ]);
+      await pumpTracker(t, twin, module: trackerModule(source(n, [])));
+      await openReview(t);
+      await tap(t, 'flow-proposal-approve-p00000000000001');
+      expect(find.textContaining('(under "Phase one")'), findsOneWidget);
+    });
+
+    testWidgets('a phase becoming Done shows its exit line; Approve stays off until "Exit line met" is ticked', (t) async {
+      final n = ValueNotifier([
+        proposal('p00000000000001', [
+          {'op': 'updateItem', 'id': 'p1', 'fields': {'state': 'done'}, 'expect': {'state': 'active'}},
+        ]),
+      ]);
+      final p = await pumpTracker(t, trackerFlow(p1Closed: true), module: trackerModule(source(n, [])));
+      await openReview(t);
+      await tap(t, 'flow-proposal-approve-p00000000000001');
+      expect(find.text('Ship it'), findsWidgets);
+      expect(t.widget<CheckboxListTile>(key('flow-approval-met-p1')).value, isFalse);
+      expect(t.widget<FilledButton>(key('flow-approval-approve')).onPressed, isNull);
+      await tap(t, 'flow-approval-met-p1');
+      expect(t.widget<FilledButton>(key('flow-approval-approve')).onPressed, isNotNull);
+      await tap(t, 'flow-approval-approve');
+      final d = p.saved.itemsById['p1']!;
+      expect((d.trackerState, d.exitConfirmed), ('done', true), reason: 'the tick set exitConfirmed in the same step');
+      await expectUndoRedo(t, p,
+          before: (d) => expect((d.itemsById['p1']!.trackerState, d.itemsById['p1']!.exitConfirmed), ('active', false)),
+          after: (d) => expect(d.itemsById['p1']!.trackerState, 'done'));
+    });
+
+    testWidgets('an out-of-date proposal says why and offers Reject only', (t) async {
+      final n = ValueNotifier([
+        proposal('p00000000000001', [
+          {'op': 'updateItem', 'id': 'w1', 'fields': {'priority': 'p0'}, 'expect': {'priority': 'p2'}},
+        ]),
+      ]);
+      await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, [])));
+      await openReview(t);
+      expect(find.textContaining('Out of date:'), findsOneWidget);
+      expect(key('flow-proposal-approve-p00000000000001'), findsNothing);
+      expect(key('flow-proposal-reject-p00000000000001'), findsOneWidget);
+    });
+
+    testWidgets('a steward\'s text is plain: markdown and links are shown as typed', (t) async {
+      final n = ValueNotifier([proposal('p00000000000001', [add('n1', '**Big** [x](http://e.example)')], reason: 'Do **this** [now](http://e.example)')]);
+      await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, [])));
+      await openReview(t);
+      expect(find.text('Do **this** [now](http://e.example)'), findsOneWidget);
+      await tap(t, 'flow-proposal-approve-p00000000000001');
+      expect(find.textContaining('"**Big** [x](http://e.example)"'), findsOneWidget);
+    });
+
+    testWidgets('the count and the states are derived once per data and list', (t) async {
+      final n = ValueNotifier([proposal('p00000000000001', [add('n1', 'New bug')])]);
+      final p = await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, [])));
+      final first = trackerProposalDerivations;
+      p.s.setTrackerView(const FlowTrackerView(sort: FlowTrackerSort.type));
+      await t.pump();
+      await openReview(t);
+      expect(trackerProposalDerivations, first, reason: 'an unrelated rebuild derives nothing');
+      n.value = [...n.value, proposal('p00000000000002', [add('n2', 'Another')])];
+      await t.pump();
+      expect(trackerProposalDerivations, greaterThan(first));
+      expect(find.text('2 proposals'), findsOneWidget);
+    });
+  });
+}
+
+bool _inside(BuildContext focus, Element e) {
+  var found = false;
+  focus.visitAncestorElements((a) {
+    if (a == e) found = true;
+    return !found;
+  });
+  return found;
+}
