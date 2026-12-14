@@ -453,7 +453,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       context,
       itemId: id,
       data: () => _data,
-      apply: (ops) => ops.isEmpty ? null : _commit(ops),
+      // The dialog outlives its box (a page switch): a commit then says why not.
+      apply: (ops) => !mounted ? 'This box is gone.' : (ops.isEmpty ? null : _commit(ops)),
       offReason: trackerOffReason,
     );
   }

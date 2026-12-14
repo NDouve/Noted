@@ -157,6 +157,64 @@ void main() {
     });
   });
 
+  group('the item editor and changes made elsewhere', () {
+    testWidgets('Save writes only what was changed in the dialog: a field changed elsewhere is not written back stale', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      p.s.editItem('w4');
+      await t.pumpAndSettle();
+      await tap(t, 'flow-type-cleanup');
+      expect(p.s.apply([FlowWireOp.updateItem('w4', {'priority': 'p0'})]), isTrue, reason: 'an outside change to another field');
+      await t.pumpAndSettle();
+      await tap(t, 'flow-item-save');
+      expect(key('flow-item-dialog'), findsNothing);
+      final w = p.saved.itemsById['w4']!;
+      expect((w.type, w.priority), ('cleanup', 'p0'), reason: 'the dialog still showed no Priority, and left it alone');
+    });
+
+    testWidgets('a field changed in the dialog and elsewhere refuses the save, says so and keeps the text', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      p.s.editItem('b1');
+      await t.pumpAndSettle();
+      await tap(t, 'flow-type-cleanup');
+      await t.enterText(key('flow-brief-goal'), 'My goal');
+      p.s.apply([FlowWireOp.updateItem('b1', {'type': 'bug'})]);
+      await t.pumpAndSettle();
+      await tap(t, 'flow-item-save');
+      expect(key('flow-item-dialog'), findsOneWidget);
+      expect(t.widget<Text>(key('flow-item-error')).data, startsWith('Type changed elsewhere'));
+      expect(t.widget<TextField>(key('flow-brief-goal')).controller!.text, 'My goal');
+      expect(t.widget<ChoiceChip>(key('flow-type-cleanup')).selected, isTrue, reason: 'the choice is kept');
+      final b = p.saved.itemsById['b1']!;
+      expect((b.type, b.brief!['goal']), ('bug', 'Be faster'), reason: 'nothing of the dialog was written');
+    });
+
+    testWidgets('an item that is gone meanwhile says so on Save', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      p.s.editItem('w4');
+      await t.pumpAndSettle();
+      await tap(t, 'flow-type-cleanup');
+      p.s.apply([FlowWireOp.removeItem('w4')]);
+      await t.pumpAndSettle();
+      await tap(t, 'flow-item-save');
+      expect(t.takeException(), isNull);
+      expect(find.text('The item is gone.'), findsOneWidget);
+      expect(key('flow-item-save'), findsNothing);
+      await tap(t, 'flow-item-close');
+      expect(key('flow-item-dialog'), findsNothing);
+    });
+
+    testWidgets('a dialog whose box is gone returns a reason', (t) async {
+      final p = await pumpTracker(t, trackerFlow());
+      p.s.editItem('w4');
+      await t.pumpAndSettle();
+      await tap(t, 'flow-type-cleanup');
+      await t.pumpWidget(const MaterialApp(home: Scaffold(body: SizedBox())));
+      await tap(t, 'flow-item-save');
+      expect(t.takeException(), isNull);
+      expect(t.widget<Text>(key('flow-item-error')).data, 'This box is gone.');
+    });
+  });
+
   group('phase commands', () {
     testWidgets('Activate while another phase is Active is refused with the reason shown, then works after Later', (t) async {
       final p = await pumpTracker(t, trackerFlow());

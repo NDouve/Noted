@@ -54,7 +54,9 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
   @override
   void initState() {
     super.initState();
-    final i = _item!;
+    // The caller opens the dialog for an item that exists; one that is gone by
+    // now is shown as gone.
+    final i = _item ?? FlowItem({'id': widget.itemId, 'title': ''});
     _first = i;
     _type = i.type;
     _priority = i.priority;
@@ -97,40 +99,62 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
 
   String? _text(TextEditingController c) => c.text.trim().isEmpty ? null : c.text;
 
+  // Save writes the fields the user changed since the dialog opened, each only
+  // while the item still holds the value it had then: a field that was changed
+  // elsewhere meanwhile is refused (nothing is written, the text stays) rather
+  // than overwritten with a stale value.
   void _save() {
-    final i = _item!;
-    final d = widget.data();
+    final i = _item;
+    if (i == null) {
+      setState(() => _error = 'The item is gone.');
+      return;
+    }
+    final o = _first;
     final ops = <FlowOp>[];
     final fields = <String, Object?>{};
+    final clashes = <String>[];
+    // [mine] was edited when it differs from [opened]; it is written when the
+    // item still has [opened], and a clash when it has changed since.
+    void edit<T>(String label, T mine, T opened, T now, void Function() write) {
+      if (mine == opened) return;
+      if (now != opened) {
+        clashes.add(label);
+      } else {
+        write();
+      }
+    }
+
     if (i.trackerKind == FlowItemKind.phase) {
-      if (_exit.text != i.exit) fields['exit'] = _exit.text.isEmpty ? null : _exit.text;
       final capText = _cap.text.trim();
       final cap = capText.isEmpty ? null : int.tryParse(capText);
       if (capText.isNotEmpty && (cap == null || cap < 0)) {
         setState(() => _error = 'The cap is a whole number.');
         return;
       }
-      if (cap != (i.fields['cap'] is int ? i.fields['cap'] : null)) fields['cap'] = cap;
+      int? capOf(FlowItem x) => x.fields['cap'] is int ? x.fields['cap']! as int : null;
+      edit('Exit line', _exit.text, o.exit, i.exit, () => fields['exit'] = _exit.text.isEmpty ? null : _exit.text);
+      edit('Cap', cap, capOf(o), capOf(i), () => fields['cap'] = cap);
     } else {
-      if (_type != i.type) fields['type'] = _type;
-      if (_priority != i.priority) fields['priority'] = _priority;
-      if (_suggested != i.suggestedPhase) fields['suggestedPhase'] = _suggested;
+      edit('Type', _type, o.type, i.type, () => fields['type'] = _type);
+      edit('Priority', _priority, o.priority, i.priority, () => fields['priority'] = _priority);
+      edit('Suggested phase', _suggested, o.suggestedPhase, i.suggestedPhase, () => fields['suggestedPhase'] = _suggested);
       if (i.isBrief) {
-        final b = i.brief ?? const {};
+        String? briefOf(FlowItem x, String k) => x.brief?[k] is String ? x.brief![k]! as String : null;
         final brief = <String, Object?>{};
-        void field(String k, String? v) {
-          if (v != (b[k] is String ? b[k] : null)) brief[k] = v;
-        }
-
-        field('goal', _text(_goal));
-        field('outcome', _text(_outcome));
-        field('exit', _text(_briefExit));
-        field('size', _size);
+        void field(String key, String label, String? mine) => edit(label, mine, briefOf(o, key), briefOf(i, key), () => brief[key] = mine);
+        field('goal', 'Goal', _text(_goal));
+        field('outcome', 'Outcome', _text(_outcome));
+        field('exit', 'Exit', _text(_briefExit));
+        field('size', 'Size', _size);
         if (brief.isNotEmpty) ops.add(FlowWireOp.setBrief(i.id, brief));
       }
     }
+    if (clashes.isNotEmpty) {
+      setState(() => _error = '${clashes.join(', ')} changed elsewhere since you opened this. Nothing was saved and your text is kept; close this and open the item again to see the new value.');
+      return;
+    }
     if (fields.isNotEmpty) ops.insert(0, FlowWireOp.updateItem(i.id, fields));
-    if (ops.isEmpty || d.itemsById[i.id] == null) {
+    if (ops.isEmpty) {
       Navigator.of(context).maybePop();
       return;
     }
@@ -160,7 +184,11 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
     final d = widget.data();
     final i = _item;
     if (i == null) {
-      return const AlertDialog(content: Text('The item is gone.'));
+      return AlertDialog(
+        key: const ValueKey('flow-item-dialog'),
+        content: const Text('The item is gone.', key: ValueKey('flow-item-gone')),
+        actions: [TextButton(key: const ValueKey('flow-item-close'), onPressed: () => Navigator.of(context).maybePop(), child: const Text('Close'))],
+      );
     }
     final isPhase = i.trackerKind == FlowItemKind.phase;
     final children = <Widget>[
