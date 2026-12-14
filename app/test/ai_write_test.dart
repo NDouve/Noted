@@ -213,13 +213,14 @@ void main() {
     await deleteTestFolder(root);
   });
 
-  Notebook make({PageStore? store, Directory? recovery, Duration? backoff, Duration? saveDelay}) {
+  Notebook make({PageStore? store, Directory? recovery, Duration? backoff, Duration? saveDelay, Duration? leaveLimit}) {
     final nb = Notebook(
       store ?? PageStore(pages),
       modules,
       backoffFirst: backoff ?? const Duration(seconds: 2),
       backoffMax: backoff ?? const Duration(seconds: 30),
       saveDelay: saveDelay ?? Duration.zero,
+      leaveSaveLimit: leaveLimit ?? const Duration(seconds: 5),
       bindersFile: File('${root.path}/app/binders.json'),
       deviceName: 'TestPC',
       aiAccess: service,
@@ -4186,11 +4187,11 @@ void main() {
 
       // The open page `a` with boxes 'ba' (with a full Writer code) and 'bb',
       // saved, and the revision an AI read of 'ba'.
-      Future<({Notebook nb, String a, String code, String read, _SyncingStore store})> openTwo({Duration? delay}) async {
+      Future<({Notebook nb, String a, String code, String read, _SyncingStore store})> openTwo({Duration? delay, Duration? leaveLimit}) async {
         rec = Directory('${root.path}/rec-first')..createSync();
         final store = _SyncingStore(pages);
         // The autosave's own delay (500 ms) unless the test sets one.
-        final nb = make(store: store, saveDelay: delay ?? const Duration(milliseconds: 500), recovery: rec);
+        final nb = make(store: store, saveDelay: delay ?? const Duration(milliseconds: 500), recovery: rec, leaveLimit: leaveLimit);
         await nb.load();
         final a = nb.currentId!;
         nb.current!.insertBox(box('ba', text: 'old'));
@@ -4203,11 +4204,11 @@ void main() {
       void type(Notebook nb, String id, String text) => nb.current!.replaceBoxData({id: {'by': null, 'text': text}});
 
       // What a fresh notebook over the same files shows of page [a].
-      Future<NotedPage> reloaded(Notebook nb, String a) async {
+      Future<NotedPage> reloaded(Notebook nb, String a, {bool recovery = false}) async {
         await nb.flush();
         nb.dispose();
         opened.remove(nb);
-        final again = make();
+        final again = make(recovery: recovery ? rec : null);
         await again.load();
         await again.open(a);
         return again.current!.page;
@@ -4345,6 +4346,74 @@ void main() {
         final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
         expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
         expect(savedText(t.a), 'ai text');
+      });
+
+      test('the page is left and its saves are cut off while the replace waits: busy, nothing written', () async {
+        final t = await openTwo(leaveLimit: const Duration(milliseconds: 200));
+        final other = await t.nb.createPage();
+        await t.nb.open(t.a);
+        await t.nb.flush();
+        final held = Completer<void>();
+        final waiting = Completer<void>();
+        t.store.pauseBeforeWrite = () {
+          waiting.complete();
+          return held.future;
+        };
+        final w = write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        await waiting.future.timeout(const Duration(seconds: 20));
+        await t.nb.open(other).timeout(const Duration(seconds: 20));
+        held.complete();
+        final r = await w.timeout(const Duration(seconds: 20));
+        expect((r as AiLinkError).code, AiLinkCode.busy);
+        await t.nb.flush();
+        expect(savedText(t.a), 'old');
+      });
+
+      test('the page is deleted while the replace waits: refused, and the page stays deleted (regression guard)', () async {
+        final t = await openTwo();
+        final held = Completer<void>();
+        final waiting = Completer<void>();
+        t.store.pauseBeforeWrite = () {
+          waiting.complete();
+          return held.future;
+        };
+        final w = write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        await waiting.future.timeout(const Duration(seconds: 20));
+        final deleting = t.nb.delete(t.a);
+        await pumpEventQueue();
+        held.complete();
+        final r = await w.timeout(const Duration(seconds: 20));
+        await deleting.timeout(const Duration(seconds: 20));
+        expect(r, isA<AiLinkError>(), reason: 'the delete had begun');
+        expect(fileOf(t.a).existsSync(), isFalse);
+        await t.nb.flush();
+        expect(fileOf(t.a).existsSync(), isFalse, reason: 'nothing brought it back');
+      });
+
+      test('an older recovery entry that the page file replaced stays settled after a replace: a restart brings nothing back', () async {
+        final t = await openTwo();
+        // An added box is kept in recovery by a failed save, then saved, while
+        // its entry can't be deleted; the user deletes the box again.
+        t.nb.current!.insertBox(box('bx', text: 'kept-then-deleted'));
+        t.store.failWrites = accessDenied();
+        await t.nb.flush();
+        t.store.failWrites = null;
+        t.nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+        };
+        await t.nb.retrySave();
+        t.nb.current!.delete('bx');
+        await t.nb.flush();
+        expect(t.nb.supersededCountForTest, 1, reason: 'the entry is marked, not deleted');
+        final mark = t.nb.recoveryStoreForTest!.indexEntries.single.landed;
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: savedRevision(t.a));
+        expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+        // The mark is trusted only for the text it names, so it now names the file
+        // as the replace left it. The entry is still there at the restart.
+        expect(t.nb.recoveryStoreForTest!.indexEntries.single.landed, isNot(mark), reason: 'the mark follows the replace');
+        final page = await reloaded(t.nb, t.a, recovery: true);
+        expect(page.node('bx'), isNull, reason: 'the deleted box is not brought back');
+        expect((page.node('ba')! as BoxRecord).snapshotText, 'ai text');
       });
 
       test('the box is moved before the replace is published: stale, the move stays', () async {
@@ -4624,6 +4693,16 @@ void main() {
     String savedText(String pageId, [String id = 'ba']) => (savedBox(pageId, id).data!.decode()! as Map)['text']! as String;
     String savedRevision(String pageId) => boxContentRevision(savedBox(pageId).data!.decode());
 
+    // [savedText] while a save may be under way: null in the moment a replace
+    // has moved the file aside.
+    String? savedNow(String pageId) {
+      try {
+        return savedText(pageId);
+      } on FileSystemException {
+        return null;
+      }
+    }
+
     const entry = ' wombat';
     int copies(String text) => entry.allMatches(text).length;
 
@@ -4706,8 +4785,8 @@ void main() {
     }
 
     // As [withBox]; with [closed], the page is not the open one.
-    Future<({Notebook nb, String a, String code})> page(bool closed, {PageStore? store}) async {
-      final nb = make(store: store, recovery: recDir());
+    Future<({Notebook nb, String a, String code})> page(bool closed, {PageStore? store, Duration? leaveLimit}) async {
+      final nb = make(store: store, recovery: recDir(), leaveLimit: leaveLimit);
       await nb.load();
       final a = nb.currentId!;
       nb.current!.insertBox(box('ba', text: 'old'));
@@ -4954,6 +5033,36 @@ void main() {
       expect(copies(savedText(a)), 1);
     });
 
+    for (final withId in [true, false]) {
+      test('open page: an append ${withId ? 'with' : 'without'} an entry_id whose save hangs while the page is left is kept, not landed', () async {
+        final store = _SyncingStore(pages);
+        final t = await page(false, store: store, leaveLimit: const Duration(milliseconds: 200));
+        final other = await t.nb.createPage();
+        await t.nb.open(t.a);
+        await t.nb.flush();
+        final held = Completer<void>();
+        final writing = Completer<void>();
+        store.pauseBeforeWrite = () {
+          if (!writing.isCompleted) writing.complete();
+          return held.future;
+        };
+        final first = append(t.nb, t.code, id: withId ? 'e1' : null);
+        await writing.future.timeout(const Duration(seconds: 20));
+        await t.nb.open(other).timeout(const Duration(seconds: 20));
+        // Judged while the save still hangs: the file doesn't hold the entry.
+        expectError(await first.timeout(const Duration(seconds: 20)), AiLinkCode.saveFailed, aiKeptText);
+        expect(savedText(t.a), 'old');
+        if (withId) {
+          expect(states(), ['started', 'kept']);
+          expectError(await append(t.nb, t.code).timeout(const Duration(seconds: 20)), AiLinkCode.saveFailed, aiKeptText);
+        }
+        held.complete();
+        await until(() => savedNow(t.a) == 'old wombat', what: 'the hung save to land');
+        await t.nb.flush();
+        expect(copies(savedText(t.a)), 1);
+      });
+    }
+
     test('closed page: its folder goes away under the write: kept, the retry answers the same, and after the replay there is one copy', () async {
       final store = _SyncingStore(pages);
       final t = await page(true, store: store);
@@ -4966,7 +5075,7 @@ void main() {
       fileOf(t.a).writeAsBytesSync(bytes);
       await t.nb.checkFolders();
       await t.nb.recoverNowForTest();
-      await until(() => copies(savedText(t.a)) == 1, what: 'the kept entry to land');
+      await until(() => savedNow(t.a) == 'old wombat', what: 'the kept entry to land');
       expect(savedText(t.a), 'old wombat');
       expectError(await append(t.nb, t.code), AiLinkCode.saveFailed, aiKeptText);
       expect(savedText(t.a), 'old wombat');

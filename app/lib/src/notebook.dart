@@ -15023,13 +15023,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (c.replaceBoxData({req.box: p.data}) == 0) {
       return AiLinkResponse.error(AiLinkCode.notWritable);
     }
-    final failures = _saveFailures[pageId] ?? 0;
-    await flush();
-    if ((_saveFailures[pageId] ?? 0) != failures) {
-      return AiLinkResponse.error(AiLinkCode.saveFailed, aiKeptText);
-    }
-    final after = await _savedBoxState(pageId, req.box);
+    final after = await _aiSaveOpen(c, req.box);
+    if (after == null) return AiLinkResponse.error(AiLinkCode.saveFailed, aiKeptText);
     return AiLinkWritten(box: req.box, rolloverDue: after.due, revision: after.revision);
+  }
+
+  // Saves the change just made to the box [boxId] of the open page [c], and
+  // answers what the file then holds; null when it isn't known to be there.
+  // Called in the same step as the change. A save that failed kept it in
+  // recovery. A save that hung while the page was left was cut off the chain,
+  // which ends the wait without an error: only the file says then.
+  Future<({bool due, String? revision})?> _aiSaveOpen(CanvasController c, String boxId) async {
+    final pageId = c.page.id;
+    final wrote = _contentRevision(c.page, boxId);
+    final failures = _saveFailures[pageId] ?? 0;
+    final queuedOn = _chain.generation;
+    await flush();
+    if ((_saveFailures[pageId] ?? 0) != failures) return null;
+    final after = await _savedBoxState(pageId, boxId);
+    return _chain.generation != queuedOn && after.revision != wrote ? null : after;
   }
 
   // `entry_id` (run 2026-12-13-02, task 1): an append that is sent again lands
@@ -15165,13 +15177,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         continue; // that waited: everything is checked again
       }
       if (c.replaceBoxData({req.box: data}) == 0) return stop(AiLinkResponse.error(AiLinkCode.notWritable));
-      final failures = _saveFailures[pageId] ?? 0;
-      await flush();
-      if ((_saveFailures[pageId] ?? 0) != failures) {
+      final after = await _aiSaveOpen(c, req.box);
+      if (after == null) {
         await log.append(row!.to(AiEntryState.kept, log.now));
         return AiLinkResponse.error(AiLinkCode.saveFailed, aiKeptText);
       }
-      final after = await _savedBoxState(pageId, req.box);
       await log.append(row!.to(AiEntryState.landed, log.now, after: after.revision));
       return AiLinkWritten(box: req.box, rolloverDue: after.due, revision: after.revision);
     }
