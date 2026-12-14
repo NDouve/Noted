@@ -264,6 +264,8 @@ const ToolbarLayout _insertTools = [
     'app.import',
     'noted.ai.insert',
     'noted.flow.insert',
+    // Acts on the focused flow box.
+    'noted.flow.makeTracker',
     'noted.ai.insertDecisionLog',
     'noted.steward.insert',
     'noted.encrypted.insert',

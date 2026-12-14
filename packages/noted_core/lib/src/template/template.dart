@@ -28,7 +28,9 @@
 /// - `name`: the name shown in the template picker.
 /// - `created`: milliseconds since the epoch.
 /// - `extensions`: an object reserved for later use (AI rules, skills, ...).
-///   This build never reads inside it; its content is kept verbatim.
+///   Its content is kept verbatim. This build reads one key in it,
+///   `stewardRules` ([NotedTemplate.stewardRules]): plain text, at most
+///   [templateStewardRulesLimit] characters.
 /// - kind `"page"`: `page` is the page's file object: its boxes with their
 ///   contents, laid out as in a `.canvas` file. Subpages are not part of it.
 /// - kind `"binder"`: `binder` holds the binder settings
@@ -55,6 +57,8 @@ import 'dart:io';
 import '../ai/box_settings.dart';
 import '../binder/binder.dart';
 import '../box_api/codec_registry.dart';
+import '../format/flow/flow_data.dart';
+import '../format/flow/flow_tracker.dart' show flowDataWithoutTrackerHistory;
 import '../format/page_format.dart';
 import '../json/raw_json.dart';
 import '../model/ids.dart';
@@ -67,6 +71,10 @@ import '../storage/stored_read.dart';
 
 /// The template format version this build reads and writes.
 const int templateFormatVersion = 1;
+
+/// The longest `extensions.stewardRules` this build reads, in characters. A
+/// longer text is not read at all.
+const int templateStewardRulesLimit = 4000;
 
 /// The file extension of template files.
 const String templateExtension = '.notedtemplate';
@@ -152,6 +160,7 @@ final class NotedTemplate {
     required NotedPage page,
     String? id,
     DateTime? created,
+    String? stewardRules,
   }) {
     final top = page.withMeta(page.meta.withPlacement(parentId: null, order: 0));
     return _build(
@@ -159,6 +168,7 @@ final class NotedTemplate {
       kind: TemplateKind.page,
       name: name,
       created: created,
+      extensions: stewardRules == null ? null : RawObject([('stewardRules', RawJson.encode(stewardRules))]).toRaw(),
       body: [('page', RawJson.trusted(_pageText(top)))],
     );
   }
@@ -194,6 +204,7 @@ final class NotedTemplate {
     required TemplateKind kind,
     required String name,
     required DateTime? created,
+    RawJson? extensions,
     required List<(String, RawJson)> body,
   }) {
     final fields = RawObject([
@@ -202,7 +213,7 @@ final class NotedTemplate {
       ('kind', RawJson.encode(kind.name)),
       ('name', RawJson.encode(name)),
       ('created', RawJson.encode((created ?? DateTime.now()).millisecondsSinceEpoch)),
-      ('extensions', const RawJson.trusted('{}')),
+      ('extensions', extensions ?? const RawJson.trusted('{}')),
       ...body,
     ]);
     return _read(fields, null);
@@ -306,6 +317,23 @@ final class NotedTemplate {
 
   /// The reserved `extensions` object, verbatim; null if absent.
   RawJson? get extensions => fields['extensions'];
+
+  /// The text of `extensions.stewardRules`, or null when the key is absent, is
+  /// not a string, is blank, or is longer than [templateStewardRulesLimit]
+  /// characters. Plain text only: it is never interpreted. What it may be used
+  /// for is the app's choice: rules from a template someone else wrote steer
+  /// an AI, so the app fills them only from its own template.
+  String? get stewardRules {
+    final raw = extensions;
+    if (raw == null || !raw.isObject) return null;
+    try {
+      final v = RawObject.parse(raw.text).string('stewardRules');
+      if (v == null || v.trim().isEmpty || v.length > templateStewardRulesLimit) return null;
+      return v;
+    } on FormatException {
+      return null;
+    }
+  }
 
   /// The page of a page template.
   NotedPage get page {
@@ -646,7 +674,13 @@ NotedPage withoutCopiedSettings(
       b = rawBoxForCopy(b);
     } else {
       final settings = live.codec.boxSettings(live.data);
-      final next = settings == null ? null : live.codec.withBoxSettings(live.data, boxSettingsForCopy(settings));
+      var next = settings == null ? null : live.codec.withBoxSettings(live.data, boxSettingsForCopy(settings));
+      // A flow box keeps no record of what happened to the box it came from.
+      final data = next ?? live.data;
+      if (data is FlowData) {
+        final clean = flowDataWithoutTrackerHistory(data);
+        if (!identical(clean, data)) next = clean;
+      }
       if (next != null) b = commitBox(b, live.codec, next);
     }
     if (!identical(b, n)) changed = true;

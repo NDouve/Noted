@@ -213,6 +213,38 @@ void main() {
       expect(File('$folder$sep$_pageA.assets${sep}abc.bin').readAsBytesSync(), List<int>.generate(3000, (i) => i & 0xFF));
       expect(namesIn(parent), ['Shared'], reason: 'no staging folder is left');
     });
+
+    test('N-7: a copy of the binder file that can not be read is left out, and the notice names it', () async {
+      final zip = zipOf([
+        CraftedEntry('Shared/noted-binder.json', binderJson(ai: 'open')),
+        CraftedEntry('Shared/noted-binder (1).json', '{"trackerProposals":[{"reason":"SECRET"}], broken'),
+        CraftedEntry('Shared/$_pageA.canvas', pageText(_pageA, title: 'First', ai: AiAccess.open)),
+      ]);
+      final nb = await started();
+      final r = await opener(nb, zip).run();
+      expect(r.message, contains("Left out, because it can't be read as a binder file: noted-binder (1).json."));
+      expect(File('${r.path}${sep}noted-binder (1).json').existsSync(), isFalse);
+      expect(File('${r.path}$sep$_pageA.canvas').existsSync(), isTrue);
+    });
+
+    test('a zip with trackerProposals in the binder file and in a copy opens without the key', () async {
+      const secret = 'SECRET-PROPOSAL-TEXT';
+      const key = ',"trackerProposals":[{"id":"prop0001","reason":"$secret","state":"open"}]';
+      final zip = zipOf([
+        CraftedEntry('Shared/noted-binder.json', binderJson(ai: 'open', extra: key)),
+        CraftedEntry('Shared/noted-binder (1).json', binderJson(ai: 'open', extra: key)),
+        CraftedEntry('Shared/$_pageA.canvas', pageText(_pageA, title: 'First', ai: AiAccess.open)),
+      ]);
+      final nb = await started();
+      final r = await opener(nb, zip).run();
+      final folder = Directory(r.path!);
+      final files = folder.listSync(recursive: true).whereType<File>().toList();
+      expect(files.length, 3);
+      for (final e in files) {
+        expect(e.readAsStringSync(), isNot(contains(secret)), reason: e.path);
+      }
+      expect(File('${folder.path}${sep}noted-binder (1).json').readAsStringSync(), contains('"binderId"'));
+    });
   });
 
   group('rollback (R-1 and CRC)', () {

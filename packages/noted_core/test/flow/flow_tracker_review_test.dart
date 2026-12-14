@@ -291,7 +291,7 @@ void main() {
       final d = box
           .withRecords(FlowKind.item, [...box.items, item('doing', title: 'Wrong: an item with a status id', order: 'zz')])
           .withRecords(FlowKind.group, [FlowGroup({'id': 'g1', 'name': 'Lane A', 'order': 'a'})]);
-      final long = 'long ' * 100;
+      final long = ('long ' * 100).trimRight();
       final lines = describeTrackerOps([
         {'op': 'setStatus', 'ids': ['s1', 's2'], 'status': 'doing'},
         {'op': 'updateItem', 'id': 's1', 'fields': {'title': 'New title', 'priority': 'p0', 'group': 'g1', 'status': 'doing'}},
@@ -314,6 +314,120 @@ void main() {
         'addLink: from = "Fresh", to = "Item s1", kind = "depends"',
         'removeStatus "Blocked": reassignTo = "In progress"',
       ]);
+    });
+
+    test('telling: every reference to an item of a shared title says where it is, added items counted', () {
+      final d = FlowData(
+        statuses: flowTrackerStatuses(),
+        items: [
+          item('inbox', title: 'Inbox', order: 'a', more: {'kind': 'inbox'}),
+          item('p1', title: 'M1', order: 'b', more: {'kind': 'phase', 'state': 'active'}),
+          item('x1', title: 'Fix', order: 'a', more: {'parent': 'inbox'}),
+          item('x2', title: 'Fix', order: 'a', more: {'parent': 'p1'}),
+          item('y1', title: 'Fix', order: 'b', more: {'parent': 'p1'}),
+          item('z1', title: 'Solo', order: 'c'),
+        ],
+      );
+      final ops = [
+        {'op': 'updateItem', 'id': 'x1', 'fields': {'priority': 'p0'}},
+        {'op': 'setStatus', 'ids': ['x2', 'z1'], 'status': 'doing'},
+        {'op': 'move', 'id': 'z1', 'parent': 'x1', 'after': 'x2'},
+        {'op': 'addItem', 'id': 'n1', 'title': 'Solo', 'parent': 'p1', 'suggestedPhase': 'p1'},
+        {'op': 'updateItem', 'id': 'z1', 'fields': {'parent': 'n1'}},
+        {'op': 'addLink', 'from': 'x1', 'to': 'n1', 'kind': 'depends'},
+      ];
+      expect(describeTrackerOps(ops, box: d, telling: true), [
+        'updateItem "Fix" (under "Inbox"): priority = "p0"',
+        'setStatus: ids = "Fix" (under "M1", id "x2"), "Solo", status = "In progress"',
+        'move "Solo": parent = "Fix" (under "Inbox"), after = "Fix" (under "M1", id "x2")',
+        'addItem: title = "Solo", parent = "M1", suggestedPhase = "M1"',
+        'updateItem "Solo" (under "Fix"): parent = "Solo" (under "M1")',
+        'addLink: from = "Fix" (under "Inbox"), to = "Solo" (under "M1"), kind = "depends"',
+      ]);
+      // Without it nothing changes.
+      expect(describeTrackerOps(ops, box: d).first, 'updateItem "Fix": priority = "p0"');
+    });
+
+    test('telling: twins under two parents that are displayed alike get their ids, two parents titled alike', () {
+      final d = FlowData(
+        statuses: flowTrackerStatuses(),
+        items: [
+          item('a', title: 'Phase', order: 'a'),
+          item('b', title: 'Phase', order: 'b'),
+          item('x1', title: 'Fix', order: 'a', more: {'parent': 'a'}),
+          item('x2', title: 'Fix', order: 'a', more: {'parent': 'b'}),
+        ],
+      );
+      final lines = describeTrackerOps([
+        {'op': 'updateItem', 'id': 'x1', 'fields': {'priority': 'p0'}},
+        {'op': 'updateItem', 'id': 'x2', 'fields': {'priority': 'p0'}},
+      ], box: d, telling: true);
+      expect(lines[0], 'updateItem "Fix" (under "Phase", id "x1"): priority = "p0"');
+      expect(lines[1], 'updateItem "Fix" (under "Phase", id "x2"): priority = "p0"');
+    });
+
+    test('T-5: fillers, variation selectors, tag characters and controls are shown; an emoji keeps its joiner and selector', () {
+      for (final c in [0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0, 0xFE00, 0xFE0E, 0xFE0F, 0xE0100, 0xE01EF, 0xE0001, 0xE007F, 0x01, 0x7F, 0x9F, 0x200D]) {
+        final shown = flowShowInvisible('A${String.fromCharCode(c)}B');
+        expect(shown, contains('‹U+'), reason: 'U+${c.toRadixString(16)} after a letter is shown');
+        expect(shown, isNot(contains(String.fromCharCode(c))));
+      }
+      final family = '\u{1F468}‍\u{1F469}‍\u{1F467}';
+      expect(flowShowInvisible(family), family, reason: 'a joined emoji is as written');
+      expect(flowShowInvisible('❤️ ok'), '❤️ ok');
+      expect(flowShowInvisible('1‍2'), contains('U+200D'), reason: 'digits are no emoji');
+      expect(flowShowInvisible('\u{1F600}‍A'), contains('U+200D'), reason: 'a joiner needs an emoji on both sides');
+    });
+
+    test('U-3: a variation selector after a digit, # or * stays only with the keycap mark after it', () {
+      String s(List<int> r) => String.fromCharCodes(r);
+      for (final base in [0x31, 0x23, 0x2A]) {
+        final keycap = s([base, 0xFE0F, 0x20E3]);
+        expect(flowShowInvisible(keycap), keycap, reason: 'a keycap is as written');
+        expect(flowShowInvisible(s([base, 0xFE0F, 0x32])), contains('U+FE0F'), reason: 'no keycap mark: the selector is shown');
+        expect(flowShowInvisible(s([base, 0xFE0F])), contains('U+FE0F'), reason: 'at the end too');
+      }
+      final heart = s([0x2764, 0xFE0F]);
+      expect(flowShowInvisible('$heart ok'), '$heart ok', reason: 'a heart keeps its selector');
+    });
+
+    test('invisible characters and odd spaces in a title are shown, so look-alike titles differ', () {
+      final d = FlowData(
+        statuses: flowTrackerStatuses(),
+        items: [
+          item('a', title: 'Fix', order: 'a'),
+          item('b', title: 'Fix​', order: 'b'),
+          item('c', title: ' Fix', order: 'c'),
+          item('d', title: 'Fix‎', order: 'd'),
+        ],
+      );
+      final lines = describeTrackerOps([
+        for (final id in ['a', 'b', 'c', 'd']) {'op': 'removeItem', 'id': id},
+      ], box: d);
+      expect(lines.toSet(), hasLength(4), reason: '$lines');
+      expect(lines[1], contains('U+200B'));
+      expect(lines[2], contains('␣Fix'));
+      expect(lines[3], contains('U+200E'));
+    });
+
+    test('flowTrackerText: an ordinary box has a section only for its proposals', () {
+      final plain = FlowData.empty();
+      expect(flowTrackerText(plain), isNull);
+      final p = TrackerProposal.filed(
+        id: 'pm1',
+        page: 'p',
+        box: 'b',
+        by: const TrackerProposalBy(steward: 's', code: 'c', label: 'Steward'),
+        at: 1,
+        reason: 'Make a tracker',
+        ops: const [
+          {'op': 'setTracker'},
+        ],
+      );
+      final text = flowTrackerText(plain, proposals: trackerProposalViews([TrackerProposalEntry.of(p)], pageId: 'p', boxId: 'b', box: plain, now: 2))!;
+      expect(text, startsWith('Proposals (1):'));
+      expect(text, contains('pm1 · open'));
+      expect(text, isNot(contains('Tracker (v')));
     });
 
     test('a saved link names its kind, a review hides a sent author, and setTracker is a sentence', () {

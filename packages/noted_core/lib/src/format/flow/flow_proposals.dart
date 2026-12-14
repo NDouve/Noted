@@ -412,13 +412,14 @@ TrackerProposalState deriveTrackerProposalState(TrackerProposal p, {FlowData? bo
   }
   final r = _tryApproval(box, p, at: 0);
   if (r is FlowOpError) {
-    if (!box.isTracker && !_startsWithSetTracker(p.ops)) return const TrackerProposalState(TrackerProposalStatus.gone);
+    if (!box.isTracker && !startsWithSetTracker(p.ops)) return const TrackerProposalState(TrackerProposalStatus.gone);
     return TrackerProposalState(TrackerProposalStatus.outOfDate, r.message);
   }
   return const TrackerProposalState(TrackerProposalStatus.pending);
 }
 
-bool _startsWithSetTracker(List<Object?>? ops) => ops != null && ops.isNotEmpty && ops.first is Map && (ops.first! as Map)['op'] == 'setTracker';
+/// Whether [ops] start with `setTracker`: a proposal that makes the box a tracker.
+bool startsWithSetTracker(List<Object?>? ops) => ops != null && ops.isNotEmpty && ops.first is Map && (ops.first! as Map)['op'] == 'setTracker';
 
 /// A proposal with its derived state, for display and for `flowAiText`.
 final class TrackerProposalView {
@@ -481,13 +482,21 @@ FlowOpsResult approveTrackerProposal(
   required int at,
   Map<String, String> confirmedExits = const {},
 }) {
+  final r = _applyApproval(data, p, at);
+  if (r is! FlowOpsApplied) return r;
+  return _finishApproval(data, p, r, at, confirmedExits, dry: false);
+}
+
+// The checks of an approval and its ops applied to [data]: the result, or the
+// refusal.
+FlowOpsResult _applyApproval(FlowData data, TrackerProposal p, int at) {
   final ops = p.ops;
   if (ops == null) return const FlowOpError('The proposal is no longer kept');
   if (data.trackerAppliedIds.contains(p.id)) return const FlowOpError('The proposal is applied already');
   if (data.isTracker && data.trackerIsNewer) {
     return const FlowOpError('This tracker was made by a newer version of Noted');
   }
-  if (!data.isTracker && !_startsWithSetTracker(ops)) return const FlowOpError('This flow box is not a tracker');
+  if (!data.isTracker && !startsWithSetTracker(ops)) return const FlowOpError('This flow box is not a tracker');
   // The checks of filing, again: a record a hand or a bug made can't carry
   // what a steward may not propose.
   final why0 = trackerProposeRefusal(data, FlowWireOp('propose', {'reason': p.reason ?? '', 'ops': ops}), callOps: 1);
@@ -498,8 +507,13 @@ FlowOpsResult approveTrackerProposal(
   } on FlowOpError catch (e) {
     return e;
   }
-  final r = applyFlowOps(data, stamped);
-  if (r is! FlowOpsApplied) return r;
+  return applyFlowOps(data, stamped);
+}
+
+// The rest of an approval, on the ops applied ([r]): the exit lines, the id in
+// `applied`, the user's rules and the limit. With [dry] only the verdict
+// matters (the derived state): the result carries no inverse.
+FlowOpsResult _finishApproval(FlowData data, TrackerProposal p, FlowOpsApplied r, int at, Map<String, String> confirmedExits, {required bool dry}) {
   var next = r.data;
   for (final e in confirmedExits.entries) {
     final i = next.itemsById[e.key];
@@ -518,12 +532,18 @@ FlowOpsResult approveTrackerProposal(
   next = next.withTop({flowTrackerKey: {...mark, 'applied': applied}});
   final why = flowTrackerUserRefusal(data, next);
   if (why != null) return FlowOpError(why);
-  // The limit on the final data, with the id in `applied`.
-  final bytes = next.encodedBytes;
-  if (bytes > FlowLimits.bytes && bytes > data.encodedBytes) {
-    return const FlowOpError('a flow holds at most 1 MiB of data');
+  // The limit on the final data, with the id in `applied`. The size of the
+  // applied ops is known already; what is added since (the id and each
+  // confirmed exit line) is a few hundred bytes, so a size well under the limit
+  // needs no second measure of the whole box.
+  final room = 512 + 2 * p.id.length + 160 * confirmedExits.length;
+  if (r.data.encodedBytes + room > FlowLimits.bytes) {
+    final bytes = next.encodedBytes;
+    if (bytes > FlowLimits.bytes && bytes > data.encodedBytes) {
+      return const FlowOpError('a flow holds at most 1 MiB of data');
+    }
   }
-  return FlowOpsApplied(next, flowInverse(data, next));
+  return FlowOpsApplied(next, dry ? const [] : flowInverse(data, next));
 }
 
 // The ops of [p] as approval runs them: a `writeReview` is stamped with [at]
@@ -535,11 +555,20 @@ List<FlowWireOp> _stamped(TrackerProposal p, int at) => [
 
 // The approval as a dry run: a phase the ops mark Done counts as ticked
 // ("Exit line met"), since the tick is the user's, asked at approval.
-FlowOpsResult _tryApproval(FlowData box, TrackerProposal p, {required int at}) =>
-    approveTrackerProposal(box, p, at: at, confirmedExits: {for (final i in trackerPhasesBecomingDone(box, p)) i.id: flowExitHash(i.exit)});
+FlowOpsResult _tryApproval(FlowData box, TrackerProposal p, {required int at}) {
+  final r = _applyApproval(box, p, at);
+  if (r is! FlowOpsApplied) return r;
+  return _finishApproval(box, p, r, at, {for (final i in _phasesBecomingDone(box, r.data)) i.id: flowExitHash(i.exit)}, dry: true);
+}
 
 // The rule of [flowTrackerUserRefusal]: only a phase that was Done already.
 bool _wasDonePhase(FlowItem? i) => i != null && i.trackerKind == FlowItemKind.phase && i.trackerState == FlowPhaseStateValue.done;
+
+// The phases that are Done in [after] and were not in [before].
+List<FlowItem> _phasesBecomingDone(FlowData before, FlowData after) => [
+  for (final ph in after.phases)
+    if (ph.trackerState == FlowPhaseStateValue.done && !_wasDonePhase(before.itemsById[ph.id])) ph,
+];
 
 /// The phases the ops of [p] would mark Done on [data]: the approval's
 /// question shows each one's exit line with the unticked "Exit line met".
@@ -550,10 +579,7 @@ List<FlowItem> trackerPhasesBecomingDone(FlowData data, TrackerProposal p) {
   try {
     final r = applyFlowOps(data, _stamped(p, 0));
     if (r is! FlowOpsApplied) return const [];
-    return [
-      for (final ph in r.data.phases)
-        if (ph.trackerState == FlowPhaseStateValue.done && !_wasDonePhase(data.itemsById[ph.id])) ph,
-    ];
+    return _phasesBecomingDone(data, r.data);
   } on FlowOpError {
     return const [];
   }
@@ -676,9 +702,24 @@ TrackerFiling fileTrackerProposal({
 /// With [capped] (for the AI text) a value is cut, each line is at most
 /// [maxChars] characters, and at most [maxLines] lines are listed ("and N more
 /// ops"); without it nothing is cut.
-List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped = false, int maxLines = 12, int maxChars = 160}) {
+///
+/// With [telling] an item whose title another item has too (in the box, or
+/// added by the proposal) is told apart wherever it is named, as
+/// `"Fix crash" (under "Phase one")` or `(top level)`, and with its id when its
+/// parent has the same title twice. The ops are followed in order: a move or an
+/// added item counts from its line on. Meant for the approval list, not for the
+/// capped AI text.
+List<String> describeTrackerOps(
+  List<Object?> ops, {
+  FlowData? box,
+  bool capped = false,
+  int maxLines = 12,
+  int maxChars = 160,
+  bool telling = false,
+}) {
   String cut(String s, int n) => capped && s.length > n ? '${s.substring(0, n)}…' : s;
   final items = <String, String>{for (final i in box?.items ?? const <FlowItem>[]) i.id: i.title};
+  final parents = <String, String?>{for (final i in box?.items ?? const <FlowItem>[]) i.id: i.parent};
   final statuses = <String, String>{for (final x in box?.statuses ?? const <FlowStatus>[]) x.id: x.label};
   final groups = <String, String>{for (final g in box?.groups ?? const <FlowGroup>[]) g.id: g.name};
   final links = <String, String>{
@@ -686,11 +727,38 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped =
   };
   // A quoted text can't look like another field, or another op's line.
   String quoted(String s, int n) =>
-      '"${cut(s, n).replaceAll('"', r'\"').replaceAll(RegExp('\r\n|[\n\r\v\f\u0085\u2028\u2029]'), '⏎').replaceAll(RegExp('[\u202a-\u202e\u2066-\u2069]'), '\ufffd')}"';
+      '"${flowShowInvisible(cut(s, n).replaceAll('"', r'\"').replaceAll(RegExp('\r\n|[\n\r\v\f\u0085\u2028\u2029]'), '⏎').replaceAll(RegExp('[\u202a-\u202e\u2066-\u2069]'), '\ufffd'))}"';
   String ref(Map<String, String> m, String noun, Object? id) {
     if (id is! String) return cut(jsonEncode(id), 80);
     final t = m[id];
     return t == null ? '$noun ${quoted(id, 40)}' : quoted(t, 60);
+  }
+
+  // The item [id] as `ref` shows it, and with [telling] what tells it from
+  // another item of the same title.
+  String itemRef(Object? id) {
+    final base = ref(items, 'item', id);
+    if (!telling || id is! String) return base;
+    final title = items[id];
+    if (title == null) return base;
+    // Told apart as they are displayed (quoted and cut): two titles that look
+    // the same are twins, and two parents that look the same make equal
+    // "under" labels, so the id is added.
+    String shown(String t) => quoted(t, 60);
+    String underOf(String o) {
+      final parent = parents[o];
+      final p = parent == null ? null : items[parent];
+      return p == null ? 'top level' : 'under ${shown(p)}';
+    }
+
+    final same = [
+      for (final e in items.entries)
+        if (shown(e.value) == shown(title)) e.key,
+    ];
+    if (same.length < 2) return base;
+    final under = underOf(id);
+    final twins = same.where((o) => underOf(o) == under).length;
+    return '$base (${twins > 1 ? '$under, id ${quoted(id, 40)}' : under})';
   }
 
   String val(String op, String key, Object? v) {
@@ -703,15 +771,15 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped =
     }
     switch (key) {
       case 'parent' || 'suggestedPhase' || 'from' || 'to':
-        return ref(items, 'item', v);
+        return itemRef(v);
       case 'status' || 'reassignTo':
         return ref(statuses, 'status', v);
       case 'group':
         return ref(groups, 'lane', v);
       case 'after':
-        return op == 'addStatus' ? ref(statuses, 'status', v) : op == 'addGroup' ? ref(groups, 'lane', v) : ref(items, 'item', v);
+        return op == 'addStatus' ? ref(statuses, 'status', v) : op == 'addGroup' ? ref(groups, 'lane', v) : itemRef(v);
       case 'ids':
-        return v is List ? v.map((x) => ref(items, 'item', x)).join(', ') : cut(jsonEncode(v), 80);
+        return v is List ? v.map(itemRef).join(', ') : cut(jsonEncode(v), 80);
     }
     return v is String ? quoted(v, 80) : cut(jsonEncode(v), 80);
   }
@@ -730,7 +798,7 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped =
     }
     final id = a['id'];
     final target = switch (op) {
-      'updateItem' || 'removeItem' || 'move' || 'setDates' || 'setBrief' => id == null ? '' : ' ${ref(items, 'item', id)}',
+      'updateItem' || 'removeItem' || 'move' || 'setDates' || 'setBrief' => id == null ? '' : ' ${itemRef(id)}',
       'updateLink' || 'removeLink' => id == null ? '' : ' ${ref(links, 'link', id)}',
       'updateStatus' || 'removeStatus' => id == null ? '' : ' ${ref(statuses, 'status', id)}',
       'updateGroup' || 'removeGroup' => id == null ? '' : ' ${ref(groups, 'lane', id)}',
@@ -755,6 +823,15 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped =
       switch (op) {
         case 'addItem' when a['title'] is String:
           items[id] = a['title']! as String;
+          final p = a['parent'];
+          parents[id] = p is String ? p : null;
+        case 'move' when a.containsKey('parent'):
+          final p = a['parent'];
+          parents[id] = p is String ? p : null;
+        case 'updateItem' when a['fields'] is Map:
+          final f = a['fields']! as Map;
+          if (telling && f['title'] is String && items.containsKey(id)) items[id] = f['title']! as String;
+          if (f.containsKey('parent')) parents[id] = f['parent'] is String ? f['parent']! as String : null;
         case 'addStatus' when a['label'] is String:
           statuses[id] = a['label']! as String;
         case 'addGroup' when a['name'] is String:
@@ -769,3 +846,90 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped =
   if (!capped || lines.length <= maxLines) return lines;
   return [...lines.take(maxLines), 'and ${lines.length - maxLines} more ops'];
 }
+
+/// [s] with the characters that look like nothing, or like a plain space, made
+/// visible: a zero-width or invisible character, a left-to-right or
+/// right-to-left mark, a filler, a variation selector, a tag character, a
+/// control character, a no-break or other odd space, a tab, as `‹U+200B›`; a
+/// space at the start or the end of the text, or beside another space, as `␣`.
+/// Two titles that look the same only until this is applied are told apart. An
+/// emoji's own joiner and variation selector (between or after emoji) stay as
+/// they are.
+String flowShowInvisible(String s) {
+  final runes = s.runes.toList();
+  final b = StringBuffer();
+  for (var i = 0; i < runes.length; i++) {
+    final c = runes[i];
+    if (c == 0x20) {
+      final odd = i == 0 || i == runes.length - 1 || runes[i - 1] == 0x20 || runes[i + 1] == 0x20;
+      b.write(odd ? '␣' : ' ');
+    } else if (_looksLikeNothing(c) && !_emojiGlue(runes, i)) {
+      b.write('‹U+${c.toRadixString(16).toUpperCase().padLeft(4, '0')}›');
+    } else {
+      b.writeCharCode(c);
+    }
+  }
+  return b.toString();
+}
+
+// A character that is part of an emoji: a pictograph, a symbol that has an
+// emoji form, or the digit, # or * of a keycap.
+bool _emojiBase(int c) =>
+    (c >= 0x1F000 && c <= 0x1FAFF) ||
+    (c >= 0x2190 && c <= 0x2BFF) ||
+    c == 0xA9 ||
+    c == 0xAE ||
+    c == 0x203C ||
+    c == 0x2049 ||
+    c == 0x2122 ||
+    c == 0x2139 ||
+    c == 0x3030 ||
+    c == 0x303D ||
+    c == 0x3297 ||
+    c == 0x3299 ||
+    c == 0x23 ||
+    c == 0x2A ||
+    (c >= 0x30 && c <= 0x39);
+
+// A pictograph an emoji sequence is joined from (not a digit or an arrow).
+bool _pictograph(int c) => (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF) || (c >= 0x2B00 && c <= 0x2BFF);
+
+// The zero-width joiner between two emoji, and the emoji variation selector
+// (U+FE0F) after one, are how an emoji is written: they stay. After a digit,
+// # or * the selector belongs to a keycap, so it stays only when the keycap
+// mark (U+20E3) follows: in "1<FE0F>2" it hides nothing worth keeping (U-3).
+bool _emojiGlue(List<int> r, int i) {
+  final c = r[i];
+  if (c == 0xFE0F) {
+    if (i == 0 || !_emojiBase(r[i - 1])) return false;
+    final p = r[i - 1];
+    final keycapBase = p == 0x23 || p == 0x2A || (p >= 0x30 && p <= 0x39);
+    return !keycapBase || (i + 1 < r.length && r[i + 1] == 0x20E3);
+  }
+  if (c == 0x200D) return i > 0 && i + 1 < r.length && (_pictograph(r[i - 1]) || r[i - 1] == 0xFE0F) && _pictograph(r[i + 1]);
+  return false;
+}
+
+bool _looksLikeNothing(int c) =>
+    c < 0x20 ||
+    (c >= 0x7F && c <= 0x9F) ||
+    c == 0xAD ||
+    c == 0x34F ||
+    c == 0x61C ||
+    c == 0x115F ||
+    c == 0x1160 ||
+    c == 0x1680 ||
+    (c >= 0x180B && c <= 0x180F) ||
+    (c >= 0x2000 && c <= 0x200F) ||
+    c == 0x202F ||
+    c == 0x205F ||
+    (c >= 0x2060 && c <= 0x206F) ||
+    c == 0x2800 ||
+    c == 0x3000 ||
+    c == 0x3164 ||
+    (c >= 0xFE00 && c <= 0xFE0F) ||
+    c == 0xFEFF ||
+    c == 0xFFA0 ||
+    c == 0xA0 ||
+    (c >= 0xE0000 && c <= 0xE007F) ||
+    (c >= 0xE0100 && c <= 0xE01EF);

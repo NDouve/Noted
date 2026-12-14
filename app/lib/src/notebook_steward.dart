@@ -661,6 +661,7 @@ extension NotebookSteward on Notebook {
   // (rule 2), through a reading that lands what is owed.
   void _stewardCopiesListed(BinderSection s) {
     if (_disposed || !s.available) return;
+    _trackerCopiesListed(s);
     final b = s.saved ?? s.binder;
     if (b == null || !b.hasStewardMember) return;
     if (!s.copies.any((c) => isStewardCopyName(c.name))) return;
@@ -1190,6 +1191,36 @@ extension NotebookSteward on Notebook {
       (st) => st.withRules(rules),
       freshId: newId(),
     );
+  }
+
+  /// Fills the steward rules of the binder at [binderPath] with [text], for a
+  /// page made from a bundled template (design 2026-12-13-01, B8). One binder
+  /// change, reapplied to the bytes read: the rules are written only while they
+  /// are still empty there, and only when the binder already has readable
+  /// steward settings. No `steward` member is ever made for it, and rules that
+  /// are there are never replaced. Returns whether the rules were filled; a
+  /// refusal or failure returns false (the page it is for stays).
+  Future<bool> fillStewardRulesIfEmpty(String binderPath, String text) async {
+    try {
+      final s = _stewardSection(binderPath);
+      if (s == null || s.saved?.steward == null) return false;
+      Map<String, Object?>? written;
+      final out = await _stewardSettingsChange(s, (st) {
+        // Each try: decided on the settings of the bytes just read.
+        written = null;
+        if (!stewardRulesAreEmpty(st.data.rules)) return st;
+        final next = st.withRules(stewardRulesDocumentOf(text));
+        written = next.data.rules;
+        return next;
+      });
+      // A later try may have found no steward settings (this isn't asked
+      // then): only the binder of the try that finished says what was filled.
+      final rules = out.steward?.data.rules;
+      return written != null && rules != null && jsonEncode(rules) == jsonEncode(written);
+    } on Object catch (e) {
+      debugPrint('Filling the steward rules of $binderPath failed: $e');
+      return false;
+    }
   }
 
   /// Sets the default level ("Apply to existing boxes" writes it).

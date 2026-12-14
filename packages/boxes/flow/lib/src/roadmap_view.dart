@@ -14,10 +14,11 @@ import 'package:noted_core/noted_core.dart';
 import 'draft_hook.dart';
 import 'flow_header.dart';
 import 'flow_module.dart';
-import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly;
+import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly, flowClearToMoveText, flowMakeTrackerBlocked;
 import 'roadmap_layout.dart';
 import 'roadmap_painter.dart';
 import 'timeline_painter.dart';
+import 'tracker_support.dart';
 
 /// The views a Roadmap column drills down into.
 const List<FlowView> roadmapDrillViews = [FlowView.timeline, FlowView.flowchart, FlowView.orgChart];
@@ -26,7 +27,17 @@ const List<FlowView> roadmapDrillViews = [FlowView.timeline, FlowView.flowchart,
 /// its subtree as rows, a roll-up header per column. With [editable] false
 /// (the read view) it takes no input. The header is drawn by the caller.
 class RoadmapView extends StatefulWidget {
-  const RoadmapView({super.key, required this.module, required this.box, required this.editable, this.onDrill});
+  const RoadmapView({
+    super.key,
+    required this.module,
+    required this.box,
+    required this.editable,
+    this.onDrill,
+    this.only,
+    this.sort = FlowTrackerSort.stored,
+    this.trackerView = FlowTrackerView.none,
+    this.onEdit,
+  });
 
   final FlowModule module;
   final BoxContext<FlowData> box;
@@ -35,6 +46,19 @@ class RoadmapView extends StatefulWidget {
   /// Called with a phase id and the view chosen from its title's menu
   /// ("Show in Timeline", ...). No menu when null.
   final void Function(String phase, FlowView view)? onDrill;
+
+  /// The ids shown (a tracker's Type and Priority filter), or null for all.
+  final Set<String>? only;
+
+  /// How the work items under each parent are sorted (display only).
+  final FlowTrackerSort sort;
+
+  /// The tracker's filter: a new item gets its Type and Priority, so it shows.
+  final FlowTrackerView trackerView;
+
+  /// Opens the item editor for a phase ("Edit phase..." in its title menu);
+  /// no entry when null.
+  final Future<void> Function(String id)? onEdit;
 
   @override
   State<RoadmapView> createState() => RoadmapViewState();
@@ -90,8 +114,14 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   /// The data shown (for tests).
   FlowData get data => _data;
 
-  /// The selected item ids (for tests).
-  Set<String> get selected => Set.unmodifiable(_selected);
+  /// The selected item ids that are shown (for tests).
+  Set<String> get selected => Set.unmodifiable(_selected.where(_isShown));
+  // The filter's ids: an item it hides is never acted on, though it may still
+  // be selected from before.
+  bool _isShown(String id) => widget.only?.contains(id) ?? true;
+
+  void _dropHidden() => _selected.removeWhere((id) => !_isShown(id));
+
 
   /// The collapsed rows (for tests).
   Set<String> get collapsed => Set.unmodifiable(_collapsed);
@@ -102,11 +132,35 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   /// The current layout (for tests and export).
   RoadmapLayout get layout {
     final l = _layout;
-    if (l != null && identical(_layoutData, _data) && _layoutCollapseVersion == _collapseVersion) return l;
+    if (l != null &&
+        identical(_layoutData, _data) &&
+        _layoutCollapseVersion == _collapseVersion &&
+        identical(_layoutOnly, widget.only) &&
+        _layoutSort == widget.sort) {
+      return l;
+    }
     _layoutData = _data;
     _layoutCollapseVersion = _collapseVersion;
-    return _layout = layoutRoadmap(_data, collapsed: _collapsed);
+    _layoutOnly = widget.only;
+    _layoutSort = widget.sort;
+    return _layout = layoutRoadmap(_data, collapsed: _collapsed, only: widget.only, sort: widget.sort, expandedDone: _expandedDone, foldDone: widget.editable);
   }
+
+  Set<String>? _layoutOnly;
+  FlowTrackerSort? _layoutSort;
+
+  // The Done phases of a tracker the user opened (view state only).
+  final Set<String> _expandedDone = {};
+
+  /// The Done phases shown open (for tests).
+  Set<String> get expandedDone => Set.unmodifiable(_expandedDone);
+
+  /// Opens or folds a tracker's Done phase. View state: not saved, no undo
+  /// step.
+  void toggleDone(String phase) => setState(() {
+    if (!_expandedDone.remove(phase)) _expandedDone.add(phase);
+    _collapseVersion++;
+  });
 
   /// The chart-local position of content point [c].
   Offset contentToLocal(Offset c) => c - _scroll;
@@ -128,6 +182,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
       if (e is _EditTitle && !_data.itemsById.containsKey(e.id)) _edit = null;
       if (e is _AddStep && !_data.itemsById.containsKey(e.phase)) _edit = null;
     }
+    if (!identical(widget.only, oldWidget.only)) _dropHidden();
   }
 
   @override
@@ -222,12 +277,8 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
     final to = at.$1.index + (forward ? 1 : -1);
     if (to < 0 || to >= l.columns.length) return;
     final target = l.columns[to];
-    String? last;
-    for (final r in target.rows) {
-      if (r.depth == 1) last = r.item.id;
-    }
     apply([
-      FlowWireOp.move(id, {'parent': target.id, 'after': last}),
+      FlowWireOp.move(id, {'parent': target.id, 'after': flowLastChildId(_data, target.id)}),
     ]);
   }
 
@@ -235,14 +286,22 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
 
   List<String> get _targets => [
     for (final i in _data.items)
-      if (_selected.contains(i.id)) i.id,
+      if (_selected.contains(i.id) && _isShown(i.id)) i.id,
   ];
 
   @override
-  bool get hasSelection => _selected.isNotEmpty;
+  bool get hasSelection => _targets.isNotEmpty;
 
   @override
   String? get autoArrangeBlocked => flowArrangeFlowchartOnly;
+
+  @override
+  String? get makeTrackerBlocked => flowMakeTrackerBlocked(_data, editable: widget.editable);
+
+  @override
+  void makeTracker() {
+    if (makeTrackerBlocked == null) apply([FlowWireOp.setTracker()]);
+  }
 
   @override
   void autoArrange() {}
@@ -288,20 +347,45 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   Future<void> _drillMenu(String phase, Offset global) async {
     final drill = widget.onDrill;
     if (drill == null) return;
-    final picked = await showMenu<FlowView>(
+    final item = _data.itemsById[phase];
+    final tracked = _data.isTracker && item != null && item.trackerKind != null;
+    final picked = await showMenu<Object>(
       context: context,
       position: RelativeRect.fromLTRB(global.dx, global.dy, global.dx, global.dy),
       items: [
         for (final v in roadmapDrillViews)
-          NotedMenuItem<FlowView>(
+          NotedMenuItem<Object>(
             key: ValueKey('flow-drill-${v.value}'),
             value: v,
             label: 'Show in ${FlowHeader.viewLabel(v)}',
           ),
+        if (tracked && widget.onEdit != null && item.trackerKind == FlowItemKind.phase)
+          const NotedMenuItem<Object>(key: ValueKey('flow-phase-edit'), value: 'edit', label: 'Edit phase…'),
+        if (item != null && flowCanMakePhase(_data, item))
+          const NotedMenuItem<Object>(key: ValueKey('flow-make-phase'), value: 'makePhase', label: 'Make this a phase'),
+        if (tracked && flowIsDonePhase(item))
+          NotedMenuItem<Object>(
+            key: const ValueKey('flow-phase-fold'),
+            value: 'fold',
+            label: _expandedDone.contains(phase) ? 'Fold this Done phase' : 'Open this Done phase',
+          ),
       ],
     );
     if (picked == null || !mounted) return;
-    drill(phase, picked);
+    if (picked is FlowView) {
+      drill(phase, picked);
+    } else if (picked == 'edit') {
+      await widget.onEdit!(phase);
+    } else if (picked == 'fold') {
+      toggleDone(phase);
+    } else if (picked == 'makePhase') {
+      final r = trackerMakePhaseOps(_data, phase);
+      if (r.ops == null) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(r.refusal!)));
+      } else {
+        apply(r.ops!);
+      }
+    }
   }
 
   static String _modifierLabel() =>
@@ -458,6 +542,14 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
     _onPanCancel();
     if (id == null) return;
     if (kind == _Drag.step && drop != null) {
+      // Under a sort the place in a phase isn't the stored one: the drop would
+      // change an order that can't be seen. Into another phase it may go.
+      if (widget.sort != FlowTrackerSort.stored && _data.itemsById[id]?.parent == drop.parent) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..clearSnackBars()
+          ..showSnackBar(const SnackBar(content: Text(flowClearToMoveText)));
+        return;
+      }
       final op = dropOp(id, drop);
       if (op != null) apply([op]);
     } else if (kind == _Drag.column && slot != null) {
@@ -553,23 +645,32 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   }
 
   /// Adds a step titled [title] at the end of [phase]: one undo step.
+  ///
+  /// The end is the stored one, whatever a filter or a sort shows; the new step
+  /// gets the filter's Type and Priority, so it is shown.
   bool addStep(String phase, String title) {
-    final c = layout.byPhase[phase];
-    String? last;
-    for (final r in c?.rows ?? const <RoadmapRow>[]) {
-      if (r.depth == 1) last = r.item.id;
-    }
     final id = newId();
     return apply([
-      FlowWireOp.addItem({'id': id, 'title': title, 'parent': phase, 'after': last}),
+      FlowWireOp.addItem({
+        'id': id,
+        'title': title,
+        'parent': phase,
+        'after': flowLastChildId(_data, phase),
+        ...flowTrackerNewItemFields(_data, widget.trackerView),
+      }),
     ]);
   }
 
-  /// Adds a phase titled [title] after the last one: one undo step.
+  /// Adds a phase titled [title] after the last one: one undo step. In a
+  /// tracker it is a Later phase.
   bool addPhase(String title) {
-    final cols = layout.columns;
     return apply([
-      FlowWireOp.addItem({'id': newId(), 'title': title, 'after': cols.isEmpty ? null : cols.last.id}),
+      FlowWireOp.addItem({
+        'id': newId(),
+        'title': title,
+        'after': flowLastChildId(_data, null),
+        if (_data.isTracker) ...{'kind': FlowItemKind.phase, 'state': FlowPhaseStateValue.later},
+      }),
     ]);
   }
 
@@ -588,10 +689,19 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
     final parent = item.parent ?? l.byRow[id]?.$1.id;
     final n = newId();
     if (!apply([
-      FlowWireOp.addItem({'id': n, 'title': '', 'parent': ?parent, 'after': id}),
+      FlowWireOp.addItem({'id': n, 'title': '', 'parent': ?parent, 'after': id, ...flowTrackerNewItemFields(_data, widget.trackerView)}),
     ])) {
       return;
     }
+    // An editor is never opened without a row: under a filter the row is there
+    // once the box has been built again.
+    if (layout.byRow.containsKey(n)) return _editNew(n);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && layout.byRow.containsKey(n)) _editNew(n);
+    });
+  }
+
+  void _editNew(String n) {
     setState(() {
       _selected
         ..clear()

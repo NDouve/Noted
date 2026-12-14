@@ -20,6 +20,10 @@ abstract final class FlowCommands {
   /// Places the items of the focused Manual Flowchart by the layered layout,
   /// leaving pinned items where they are (one undo step).
   static const String autoArrange = 'noted.flow.autoArrange';
+
+  /// Makes the focused flow box a development tracker (one undo step). Only a
+  /// box without the tracker mark offers it.
+  static const String makeTracker = 'noted.flow.makeTracker';
 }
 
 /// The size of a new flow box.
@@ -52,6 +56,14 @@ List<Command> flowCommands(FlowModule module, CommandHost host) => [
     enabled: () => !host.controller.readOnly && module.focused.value != null && module.focused.value!.autoArrangeBlocked == null,
     listenable: Listenable.merge([host.controller, module.focused]),
     invoke: () => module.focused.value?.autoArrange(),
+  ),
+  Command(
+    id: FlowCommands.makeTracker,
+    label: 'Make tracker',
+    icon: Icons.track_changes,
+    enabled: () => !host.controller.readOnly && module.focused.value != null && module.focused.value!.makeTrackerBlocked == null,
+    listenable: Listenable.merge([host.controller, module.focused]),
+    invoke: () => module.focused.value?.makeTracker(),
   ),
 ];
 

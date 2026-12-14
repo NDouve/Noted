@@ -11,6 +11,7 @@ import 'dart:math' show Random;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_box_flow/noted_box_flow.dart' show trackerOutOfDateReason, trackerStateWords;
 import 'package:noted_core/noted_core.dart';
 // ignore: implementation_imports -- the hidden test seam of the folder walk
 import 'package:noted_core/src/storage/folder_walk.dart' show debugListDir;
@@ -31,6 +32,7 @@ import 'search_scope.dart';
 import 'storage_check.dart';
 
 part 'notebook_steward.dart';
+part 'notebook_tracker.dart';
 
 /// Where page files live in Prototype 1: one local folder (0007).
 ///
@@ -1007,7 +1009,7 @@ class StandaloneFolder {
 
 /// A template found in a templates folder.
 class TemplateItem {
-  const TemplateItem(this.template, this.path, this.binderPath, this.identity, {this.binderId});
+  const TemplateItem(this.template, this.path, this.binderPath, this.identity, {this.binderId, this.builtIn = false});
 
   final NotedTemplate template;
 
@@ -1024,6 +1026,10 @@ class TemplateItem {
   /// The id recorded for the binder when the template was listed: a delete is
   /// refused when the folder holds another binder by then.
   final String? binderId;
+
+  /// A template that ships with the app, not a file: it has no path, and can't
+  /// be changed, renamed or deleted.
+  final bool builtIn;
 }
 
 // What a binder's template work started with (see Notebook._templateSnap).
@@ -1040,12 +1046,15 @@ class UnreadableTemplateItem {
 
 /// The templates available for one use.
 class TemplateListing {
-  const TemplateListing(this.items, this.unreadable);
+  const TemplateListing(this.items, this.unreadable, {this.builtIn = const []});
 
   final List<TemplateItem> items;
   final List<UnreadableTemplateItem> unreadable;
 
-  bool get isEmpty => items.isEmpty && unreadable.isEmpty;
+  /// The templates that ship with the app, listed beside the user's.
+  final List<TemplateItem> builtIn;
+
+  bool get isEmpty => items.isEmpty && unreadable.isEmpty && builtIn.isEmpty;
 }
 
 String _folderName(String path) {
@@ -2568,6 +2577,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _fileStamps.remove(k);
     _baseText.remove(k);
     _stewardFileChanged(k);
+    _trackerFileChanged(k);
   });
   // The text a moved page's file held when it was moved, for a page whose stamp
   // didn't match (2b): `_known` is dropped so the file is read, and this is
@@ -3227,6 +3237,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await _strayCheck(); // O: a folder left behind by a move that stopped
       await _scanAside(); // kept attachments of pages that are listed again
       _stewardAfterLoad(); // pending mirrors, `retired` cleared, the badge
+      _trackerAfterLoad(); // the binders' proposals, read once
     } finally {
       // A load that stopped before the list was read leaves it locked; one
       // that stopped after leaves it pending, until a load succeeds.
@@ -4396,10 +4407,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Removes the temps of [d] (T), keeping those that must stay in the list.
   // Returns the paths a delete kept a copy under (a newer file took the temp's
   // path); the caller lists the folder's copies again when there are any.
-  Future<List<String>> _removeTemps(BinderStore store, String key, BinderDelta d) async {
+  Future<List<String>> _removeTemps(BinderStore store, String key, BinderDelta d, {Map<String, int>? appliedAt}) async {
     final before = [for (final t in d.temps) t.path];
     final keptPaths = <String>[];
-    final stayed = await store.removeTemps(d, currentId: () => _binderIds[key], kept: keptPaths);
+    final stayed = await store.removeTemps(d, currentId: () => _binderIds[key], kept: keptPaths, appliedAt: appliedAt ?? _trackerBinders[store.directory.path]?.appliedAt ?? const {}, clock: () => now().millisecondsSinceEpoch);
     final left = {for (final t in stayed) t.path};
     final kept = _ownKeptTemps[key];
     if (kept != null) {
@@ -9849,7 +9860,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       }
     }
-    return TemplateListing(items, bad);
+    return TemplateListing(items, bad, builtIn: [
+      if (kind == TemplateKind.page)
+        for (final t in bundledPageTemplates())
+          TemplateItem(t, '', null, ContentIdentity.ofBytes(utf8.encode(t.write())), builtIn: true),
+    ]);
   }
 
   /// Saves the page [pageId], as it is now, as a template named [name]:
@@ -10036,6 +10051,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// folder of the new page [toId] in [loc]. The template is looked for in
   /// the binder's templates (if [loc] is a binder) and the app-wide ones.
   Future<void> _copyTemplateAssets(NotedTemplate template, String fromId, String loc, String toId) {
+    if (isBundledTemplate(template)) return Future<void>.value(); // it has no files
     final snap = _templateSnap(_binders.containsKey(loc) ? loc : null);
     return _templateTurn(() async {
       final binder = _binders.containsKey(loc) ? loc : null;
@@ -10177,6 +10193,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// file that was listed, then the files of its assets folder that are
   /// verified attachments, unless another copy of the template may need them.
   Future<void> deleteTemplate(TemplateItem item) async {
+    if (item.builtIn) throw const NotebookException("A built-in template can't be deleted.");
     final inBinder = item.binderPath;
     if (inBinder != null && _binders.containsKey(inBinder) && _isLocked(inBinder)) throw NotebookException(_lockedMessage(inBinder));
     if (_pullOnly(File(item.path).parent.path)) throw NotebookException(pullOnlyMessageFor(File(item.path).parent.path));
@@ -10390,6 +10407,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _touch(loc);
     _metas[page.id] = page.meta;
     _loc[page.id] = loc;
+    // The bundled template's steward rules, into a binder whose rules are
+    // empty. Rules from any other template are never filled: they would steer
+    // an AI, and a template can come from someone else. The page stays whether
+    // or not the fill works.
+    if (isBundledTemplate(template) && _binders.containsKey(loc)) {
+      final rules = template.stewardRules;
+      if (rules != null && await fillStewardRulesIfEmpty(loc, rules)) {
+        _templateNotice('Steward rules filled from the template. Change them in Binder settings → Steward.');
+      }
+    }
     if (focusTitle) requestTitleFocus(page.id);
     await open(page.id);
     return page.id;
@@ -10638,6 +10665,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     _binders.remove(path);
+    _trackerForget(path); // its proposals are not shown any more
     _coverPending.remove(_key(path));
     _coverHalted.remove(_key(path));
     _coverTimers.remove(_key(path))?.cancel();
@@ -11430,13 +11458,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     // B7: a copy whose steward settings count merges them first.
     await _stewardBeforeCopyDelete(path, copyPath, bytes);
+    // Tracker proposals the copy holds are merged into the binder file first.
+    await _trackerBeforeCopyDelete(path, copyPath, bytes);
+    final binderId = _binderIds[key] ?? (s.saved ?? s.binder)?.id;
     _copyDeletes++;
     try {
       await _stewardReadingsIdle();
       await NotebookSteward.copyDeleteStartedHookForTest?.call();
       await _lockRunUngated(Directory(path), () async {
-        final r = await deleteFileIfMatches(copyPath, bytes: bytes);
+        // Only while the binder file holds every proposal the copy holds, read
+        // right before the unlink (a file replaced by a version without them
+        // keeps the copy).
+        final r = await deleteFileIfMatches(
+          copyPath,
+          bytes: bytes,
+          stillRedundant: binderId == null ? null : () => _trackerCopyHeldNow(store, binderId, bytes),
+        );
         if (!r.deleted && r.outcome != DeleteOutcome.absent) {
+          if (binderId != null && !_trackerCopyHeldNow(store, binderId, bytes)) {
+            throw const NotebookException("That copy was kept: it holds proposals the binder file doesn't.");
+          }
           throw const NotebookException('That copy changed, so it was kept.');
         }
         final kept = _ownKeptTemps[key];
@@ -12174,6 +12215,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // the last reading per binder folder, the badge, why migration was skipped,
   // the binders being settled, and what is pending from a click.
   final Map<String, StewardView> _stewardViews = {};
+  // The tracker proposals of each binder (by path) as last derived, and the timers
+  // of their coming reading.
+  final Map<String, TrackerBinderState> _trackerBinders = {};
+  final Map<String, Timer> _trackerRefreshTimers = {};
+  // The holders of each flow box's records that its view listens to, by box id.
+  final Map<String, TrackerRecords> _trackerHolders = {};
+  // The number each reading of a binder takes (issued), and the newest one that
+  // has read its binder file (the one whose result counts).
+  final Map<String, int> _trackerGenIssued = {};
+  final Map<String, int> _trackerGen = {};
+  // The files a landing of copies' records was refused for (by binder): the same
+  // files are not tried again by themselves, only when one changes or the user
+  // reads again.
+  final Map<String, int> _trackerLandRefused = {};
+  // The `trackerProposals` text each binder file last showed (by binder), to see
+  // that a synced file brought proposals.
+  final Map<String, String> _trackerFileMember = {};
+  // The binder file a steward job is publishing through the binder store; null
+  // otherwise. While it is set, a missing binder file at the publish step is
+  // the job's own replace, not another writer's.
+  String? _stewardBinderPublishing;
   final Map<String, ({int count, bool warn})> _stewardBadges = {};
   // Pending re-readings of a binder's steward (a saved inbox change, a
   // deferral running out), by binder path or `defer:` and the path.
@@ -12488,7 +12550,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final held = _stewardStillHolds(hit);
         // The binder file as the job found it: one replaced since (a synced
         // revocation) refuses (Codex R-4).
-        if (binderFilePath != null && fileStamp(binderFilePath) != binderStamp) return AiLinkCode.busy;
+        // The binder store's own publish moves the file aside first: a missing
+        // file then is this job's write (valid only while it publishes).
+        if (binderFilePath != null) {
+          final bs = fileStamp(binderFilePath);
+          if (bs != binderStamp && !(bs == null && _stewardBinderPublishing == binderFilePath)) return AiLinkCode.busy;
+        }
         if (held != null) return held;
       }
       if (hit.inFile && watchPage == null) {
@@ -12925,6 +12992,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return r ?? AiLinkStewardDone({'page': pageId, 'box': id});
     }
     final boxId = str('box_id') ?? '';
+    // A proposal: filed in the binder file, never applied to the box.
+    if (ops.any((o) => o is Map && o['op'] == 'propose')) {
+      return _stewardPropose(args, hit, authorize, ops, pageId, boxId);
+    }
     final write = StewardWrite(content: '', mode: StewardWriteMode.append, code: code, ops: ops);
     // The new data of the flow box on [p] (as it is at the publish step), or
     // the refusal: a box of another type, the ops' own error (a bad request),
@@ -20264,6 +20335,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (section.available) {
         await _takeOwnBinder(section, binder);
+        _trackerBinderChecked(section.path, binder);
       } else {
         await _reopenBinder(section.path);
       }
@@ -25429,6 +25501,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       t.cancel();
     }
     _stewardRefreshTimers.clear();
+    for (final t in _trackerRefreshTimers.values) {
+      t.cancel();
+    }
+    _trackerRefreshTimers.clear();
+    for (final h in _trackerHolders.values.toList()) {
+      h.dispose();
+    }
+    _trackerHolders.clear();
     aiAccess?.removeListener(_aiCodesChanged);
     _ownCopyRefused.clear();
     _pending.clear();

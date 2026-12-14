@@ -260,6 +260,58 @@ void main() {
       expect(t.widget<TextField>(find.byKey(const ValueKey('flow-cell-editor'))).controller!.text, 'Build');
     });
 
+    testWidgets('has the keyboard as soon as it opens, by Enter or a double click', (t) async {
+      await pump(t);
+      bool inEditor() => FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null;
+      await dbl(t, 'a');
+      expect(inEditor(), isTrue, reason: 'double click');
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(inEditor(), isFalse);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      expect(inEditor(), isTrue, reason: 'Enter');
+    });
+
+    for (final shift in [false, true]) {
+      testWidgets('${shift ? 'Shift+Tab' : 'Tab'} from one text cell to the next keeps the next editor open, with the keyboard', (t) async {
+        await pump(t);
+        final from = shift ? 'end' : 'start';
+        await t.tap(find.byKey(ValueKey('flow-cell-a-$from')));
+        await t.pump(const Duration(milliseconds: 400));
+        await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        await t.pumpAndSettle();
+        if (shift) await t.sendKeyDownEvent(LogicalKeyboardKey.shift);
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        if (shift) await t.sendKeyUpEvent(LogicalKeyboardKey.shift);
+        await t.pumpAndSettle();
+        final field = find.byKey(const ValueKey('flow-cell-editor'));
+        expect(field, findsOneWidget);
+        expect(FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>(), isNotNull);
+        final items = box.data.items.length;
+        await t.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await t.pump();
+        expect(box.data.items, hasLength(items), reason: 'Backspace edits the cell');
+        expect(t.widget<TextField>(field).controller!.text, isEmpty, reason: 'the whole text was selected');
+      });
+    }
+
+    testWidgets('going to another app keeps the editor and its text', (t) async {
+      await pump(t);
+      await dbl(t, 'a');
+      await t.enterText(find.byKey(const ValueKey('flow-cell-editor')), 'Half');
+      final commits = box.commits.length;
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await t.pump();
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      await t.pump();
+      expect(t.widget<TextField>(find.byKey(const ValueKey('flow-cell-editor'))).controller!.text, 'Half');
+      expect(box.commits.length, commits);
+      expect(FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>(), isNotNull);
+    }, variant: TargetPlatformVariant.desktop()); // Flutter takes the focus there.
+
     testWidgets('is committed when focus leaves the editor', (t) async {
       await pump(t);
       await dbl(t, 'a');

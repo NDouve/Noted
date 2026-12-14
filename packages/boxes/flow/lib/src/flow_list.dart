@@ -8,6 +8,8 @@ import 'package:noted_core/noted_core.dart';
 
 import 'timeline_layout.dart';
 import 'timeline_painter.dart';
+import 'tracker_chips.dart';
+import 'tracker_support.dart' show flowChipsOf;
 
 /// The columns of the list beside the timeline.
 enum FlowColumn {
@@ -101,6 +103,7 @@ class FlowList extends StatelessWidget {
     this.focus,
     this.editing,
     this.editor,
+    this.editorFocus,
     this.onTapCell,
     this.onEditCell,
     this.onStatusTap,
@@ -123,6 +126,10 @@ class FlowList extends StatelessWidget {
   final FlowCell? editing;
   final TextEditingController? editor;
 
+  /// The open editor's focus node: the view focuses it, since the list itself
+  /// has the focus when an editor opens (`autofocus` doesn't take it then).
+  final FocusNode? editorFocus;
+
   /// A cell was tapped; [toggle] when Ctrl or Cmd was held.
   final void Function(FlowCell cell, {required bool toggle})? onTapCell;
   final void Function(FlowCell cell)? onEditCell;
@@ -132,8 +139,9 @@ class FlowList extends StatelessWidget {
   /// Shift+Tab, 0 for Enter.
   final void Function({required bool commit, required int move})? onEditDone;
 
-  /// The editor lost focus without a tap or key: the draft is saved.
-  final VoidCallback? onEditBlur;
+  /// The editor of this cell lost focus without a tap or key: the draft is
+  /// saved.
+  final void Function(FlowCell cell)? onEditBlur;
 
   /// The touch "+" row at the end.
   final VoidCallback? onAddRow;
@@ -180,17 +188,21 @@ class FlowList extends StatelessWidget {
         height: flowAxisHeight,
         child: ColoredBox(
           color: palette.axis,
-          child: Row(
-            children: [
-              for (final c in FlowColumn.values)
-                SizedBox(
-                  width: c.width,
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 6),
-                    child: Text(c.heading, style: muted, overflow: TextOverflow.ellipsis),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            physics: const NeverScrollableScrollPhysics(),
+            child: Row(
+              children: [
+                for (final c in FlowColumn.values)
+                  SizedBox(
+                    width: c.width,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: Text(c.heading, style: muted, overflow: TextOverflow.ellipsis),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -221,8 +233,12 @@ class FlowList extends StatelessWidget {
         color: lit ? palette.accent.withValues(alpha: 0.12) : null,
         border: Border(bottom: BorderSide(color: palette.grid.withValues(alpha: 0.4))),
       ),
-      child: Row(
-        children: [for (final c in FlowColumn.values) _cell(context, row, item, c, text, muted)],
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const NeverScrollableScrollPhysics(),
+        child: Row(
+          children: [for (final c in FlowColumn.values) _cell(context, row, item, c, text, muted)],
+        ),
       ),
     );
   }
@@ -234,7 +250,7 @@ class FlowList extends StatelessWidget {
     if (editing == cell && editor != null) {
       content = Focus(
         onFocusChange: (has) {
-          if (!has) onEditBlur?.call();
+          if (!has) onEditBlur?.call(cell);
         },
         onKeyEvent: (node, e) {
           if (e is! KeyDownEvent) return KeyEventResult.ignored;
@@ -254,6 +270,7 @@ class FlowList extends StatelessWidget {
           child: TextField(
             key: flowCellEditorKey,
             controller: editor,
+            focusNode: editorFocus,
             autofocus: true,
             style: text,
             decoration: const InputDecoration(isDense: true, border: InputBorder.none, contentPadding: EdgeInsets.symmetric(vertical: 6)),
@@ -283,7 +300,8 @@ class FlowList extends StatelessWidget {
     } else {
       final value = flowCellText(data, item, c);
       final title = c == FlowColumn.title;
-      content = Row(
+      content = LayoutBuilder(
+        builder: (context, box) => Row(
         children: [
           if (title) SizedBox(width: row.depth * 12.0),
           if (title && row.loop) Text('↻ Loop ', style: muted.copyWith(color: palette.warning)),
@@ -294,7 +312,17 @@ class FlowList extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
             ),
           ),
+          if (title && flowChipsOf(data, item).isNotEmpty)
+            // Never smaller than their own size, and the title comes first: the Type
+            // chip shows only when the title keeps 140 px (at text scale 1), the
+            // Priority chip when it keeps 80 px, else none (the tooltip and the
+            // item editor still tell).
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: flowChipWidgets(data, item, palette, room: (box.maxWidth - row.depth * 12.0) / MediaQuery.textScalerOf(context).scale(1), base: DefaultTextStyle.of(context).style),
+            ),
         ],
+        ),
       );
     }
     return SizedBox(

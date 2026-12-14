@@ -1012,6 +1012,7 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
           count: _nb.stewardBadgeOf(b.path).count,
           warn: _nb.stewardBadgeOf(b.path).warn,
           missed: _nb.missedApprovalsOf(b.path).length,
+          proposals: _nb.trackerPendingCount(b.path),
           onTap: () => binderSettings(b),
         ),
         palette: look.palette,

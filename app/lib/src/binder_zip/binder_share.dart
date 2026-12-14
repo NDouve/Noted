@@ -20,7 +20,8 @@ import 'package:noted_core/noted_core.dart';
 import '../attachment_copy.dart' show removeFolderCoordinated;
 import '../notebook.dart';
 import 'binder_set.dart';
-import 'zip_check.dart' show BinderZipException, checkBinderKeys, checkEntryName, checkNameTwins, checkNameUtf8, zipRefused;
+import 'zip_extract.dart' show createNewFile;
+import 'zip_check.dart' show BinderZipException, binderBytesWithoutProposals, checkBinderKeys, checkEntryName, checkNameTwins, checkNameUtf8, zipRefused;
 import 'zip_writer.dart';
 
 /// "Some of this binder's files are still downloading…" (Apple) or "Make
@@ -48,7 +49,11 @@ const String binderZipKeptChangingMessage = 'This binder kept changing. Try agai
 /// A zip a share made, in the app's temp folder, with the identity it was
 /// written with.
 final class BinderZipMade {
-  const BinderZipMade(this.path, this.identity, this.workDir, {this.ownsDir = true});
+  const BinderZipMade(this.path, this.identity, this.workDir, {this.ownsDir = true, this.leftOut = const []});
+
+  /// The binder-file copies left out of the zip because they can't be read
+  /// as a binder (a proposal in one could not be taken out), by name.
+  final List<String> leftOut;
 
   final String path;
   final ContentIdentity identity;
@@ -193,6 +198,8 @@ class BinderZipShare {
   final String _sep = Platform.pathSeparator;
   final Map<String, _Captured> _captured = {};
   final List<CreatedLocal> _locals = [];
+  // The copies of the binder file left out, with the stamp each had.
+  final Map<String, FileStamp> _leftOut = {};
   late Directory _work;
   late String _zip;
 
@@ -250,6 +257,7 @@ class BinderZipShare {
         final changed = <String>[];
         for (final e in now.files.entries) {
           final c = _captured[e.key];
+          if (c == null && _leftOut[e.key] == e.value.stamp) continue;
           if (c == null || c.stamp != e.value.stamp) changed.add(e.key);
         }
         final removed = [for (final k in _captured.keys) if (!now.files.containsKey(k)) k];
@@ -392,7 +400,12 @@ class BinderZipShare {
       switch (c.state) {
         case ZipAddState.added:
           stamps[k] = c.stamp!;
-          copied.add(ZipSource('$topName/$k', c.local!, deflate: _deflates(k)));
+          if (c.local == null) {
+            _leftOut[k] = c.stamp!;
+          } else {
+            _leftOut.remove(k);
+            copied.add(ZipSource('$topName/$k', c.local!, deflate: _deflates(k)));
+          }
         case ZipAddState.missing || ZipAddState.changed:
           break; // the check sees it and the next round reads it again
         case ZipAddState.notDownloaded:
@@ -432,9 +445,41 @@ class BinderZipShare {
       if (id != null) _locals.add(CreatedLocal(dst, id));
       if (c.state == ZipAddState.changed) continue;
       if (c.state == ZipAddState.added && rel.length == 1 && rel.single == binderFileName) _checkBinderKeys(dst);
+      if (c.state == ZipAddState.added && rel.length == 1 && (rel.single == binderFileName || isBinderFileCopyName(rel.single))) {
+        final kept = await _withoutProposals(dst, id!);
+        return (state: c.state, stamp: c.stamp, local: kept);
+      }
       return (state: c.state, stamp: c.stamp, local: c.state == ZipAddState.added ? dst : null);
     }
     return (state: ZipAddState.changed, stamp: null, local: null);
+  }
+
+  // The local copy [dst] of the binder file or one of its copies, written again
+  // without its `trackerProposals` (a new local, the old one removed against
+  // its identity): its path, or null when the copy can't be read as a binder
+  // and is left out. Everything else in it keeps its bytes.
+  Future<String?> _withoutProposals(String dst, ContentIdentity old) async {
+    final read = readStoredSync(dst);
+    if (read is! StoredBytes) throw const BinderZipException("Couldn't read a copy of the binder file. Nothing was saved.");
+    final bytes = read.bytes;
+    final out = binderBytesWithoutProposals(bytes);
+    if (out != null && identical(out, bytes)) return dst;
+    final next = out == null ? null : '${_work.path}$_sep${_copies++}.copy';
+    if (next != null) {
+      createNewFile(next, out!, (id) {
+        _locals.removeWhere((l) => l.path == next);
+        _locals.add(CreatedLocal(next, id));
+      });
+    }
+    _locals.removeWhere((l) => l.path == dst);
+    try {
+      await deleteFileIfMatches(dst, identity: old);
+    } on StorageBusy {
+      _locals.add(CreatedLocal(dst, old));
+    } on FileSystemException {
+      _locals.add(CreatedLocal(dst, old));
+    }
+    return next;
   }
 
   // A round's appends: only the last records the zip's identity ([hash]); an
@@ -517,7 +562,7 @@ class BinderZipShare {
     final identity = _zipIdentity = await finishZipInIsolate(path, at, list);
     // The finished archive, central directory and end record included.
     if (identity.length > archiveLimit) throw const BinderZipException(binderZipTooLargeMessage);
-    return BinderZipMade(zip, identity, _work, ownsDir: workDir == null);
+    return BinderZipMade(zip, identity, _work, ownsDir: workDir == null, leftOut: [for (final k in _leftOut.keys) k]);
   }
 
   // Removes a zip this share built and no longer needs, against the identity

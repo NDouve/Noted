@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async' show unawaited;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:noted_box_ai/noted_box_ai.dart'
@@ -183,6 +185,83 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
             onPressed: () => nb.aiAccess?.dismissMissed(id),
             child: const Text('Dismiss'),
           ),
+        ],
+      ),
+    );
+  }
+
+  // The states a proposal is listed in (the others are decided).
+  static const _proposalListed = {
+    TrackerProposalStatus.pending,
+    TrackerProposalStatus.outOfDate,
+    TrackerProposalStatus.gone,
+    TrackerProposalStatus.waiting,
+  };
+  static const _proposalRows = 20;
+
+  // Text a steward wrote, for a label: one line, no control characters, cut.
+  static String _label(String? text, int max, String ifEmpty) {
+    final one = (text ?? '').replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f  ]+'), ' ').replaceAll(RegExp('[\u202a-\u202e\u2066-\u2069]'), '\ufffd').trim();
+    if (one.isEmpty) return ifEmpty;
+    final runes = one.runes.toList();
+    return runes.length <= max ? one : '${String.fromCharCodes(runes.take(max - 1))}…';
+  }
+
+  // One proposal: its reason on one line; who, when and its state under it;
+  // Open (the box's Review panel) while it waits for a decision, and Reject when
+  // its box or page is not there.
+  Widget _proposalRow(({String page, String box, TrackerProposalView view, String words}) x, TextStyle? muted, TextTheme text, bool ro) {
+    final p = x.view.proposal;
+    final status = x.view.state.status;
+    final d = DateTime.fromMillisecondsSinceEpoch(p.at ?? 0).toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final when = '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}';
+    // The words of the Review panel for the state, one function for both.
+    final state = _label(x.words, 160, status.word);
+    final canOpen = status == TrackerProposalStatus.pending || status == TrackerProposalStatus.outOfDate;
+    final canReject = status == TrackerProposalStatus.gone || status == TrackerProposalStatus.waiting;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        key: ValueKey('steward-proposal-${p.id}'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _label(p.reason, 120, 'A proposal'),
+                  key: ValueKey('steward-proposal-reason-${p.id}'),
+                  style: text.bodyMedium,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  '${_label(p.by?.label, 40, 'Steward')} · $when · $state',
+                  key: ValueKey('steward-proposal-text-${p.id}'),
+                  style: muted,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          if (canOpen)
+            TextButton(
+              key: ValueKey('steward-proposal-open-${p.id}'),
+              onPressed: () {
+                Navigator.of(context).pop();
+                unawaited(nb.openTrackerProposal(x.page, x.box));
+              },
+              child: const Text('Open'),
+            ),
+          if (canReject)
+            TextButton(
+              key: ValueKey('steward-proposal-reject-${p.id}'),
+              onPressed: ro ? null : () => widget.run(() => nb.rejectTrackerProposal(path, p.id)),
+              child: const Text('Reject'),
+            ),
         ],
       ),
     );
@@ -524,6 +603,23 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
           stamp: '${st.data.codes.map((c) => c.id).join(',')}|${st.data.revoked.join(',')}|${view.inBinder?.id}|${nb.stewardPagesStamp(path)}',
         ),
       );
+    }
+
+    // The binder's tracker proposals that need the user: waiting for a decision,
+    // out of date, or whose box or page isn't there (they would stay for ever).
+    final proposals = [
+      for (final x in nb.trackerProposalsOfBinder(path))
+        if (_proposalListed.contains(x.view.state.status)) x,
+    ];
+    if (proposals.isNotEmpty) {
+      children.addAll([
+        SizedBox(height: m.space3),
+        Text('Proposals', key: const ValueKey('steward-proposals'), style: sub),
+        SizedBox(height: m.space1),
+        for (final x in proposals.take(_proposalRows)) _proposalRow(x, muted, text, ro),
+        if (proposals.length > _proposalRows)
+          Text('and ${proposals.length - _proposalRows} more', key: const ValueKey('steward-proposals-more'), style: muted),
+      ]);
     }
 
     // Missed approvals: device-local, apart from the inbox (task 6).

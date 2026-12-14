@@ -7,6 +7,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'timeline_painter.dart';
+import 'tracker_support.dart';
 
 /// The height of the header above the list and the timeline.
 const double flowHeaderHeight = 36;
@@ -30,6 +31,7 @@ class FlowHeader extends StatelessWidget {
     this.scopeLinks = 0,
     this.onClearScope,
     this.total,
+    this.tracker = false,
   });
 
   /// The data whose counts are summarised: the drill-down's subtree while
@@ -39,6 +41,9 @@ class FlowHeader extends StatelessWidget {
   /// The items in the whole box while [data] is a drill-down's subtree
   /// ("5 of 14 items"), else null.
   final int? total;
+
+  /// A tracker: the Inbox, Triage, phases and briefs are not counted as items.
+  final bool tracker;
   final FlowPalette palette;
 
   /// The status id shown alone, or null for all.
@@ -84,8 +89,8 @@ class FlowHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final counts = flowStatusCounts(data);
-    final n = data.items.length;
+    final counts = tracker ? _trackerCounts(data) : flowStatusCounts(data);
+    final n = tracker ? trackerItemCount(data) : data.items.length;
     final style = TextStyle(fontSize: 12, color: palette.text);
     final ordered = [
       for (final s in data.statuses)
@@ -448,4 +453,13 @@ class FlowStatusDot extends StatelessWidget {
   @override
   Widget build(BuildContext context) =>
       Container(width: 10, height: 10, decoration: BoxDecoration(color: color, shape: BoxShape.circle));
+}
+
+Map<String, int> _trackerCounts(FlowData data) {
+  final counts = <String, int>{for (final s in data.statuses) s.id: 0};
+  for (final i in data.items.where(trackerCountsAsItem)) {
+    final s = data.statusOf(i);
+    if (s != null) counts[s.id] = counts[s.id]! + 1;
+  }
+  return counts;
 }

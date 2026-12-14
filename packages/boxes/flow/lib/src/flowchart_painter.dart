@@ -9,6 +9,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'flowchart_layout.dart';
 import 'timeline_painter.dart' show FlowPalette;
+import 'tracker_chips.dart';
 
 /// Paints a flowchart: connectors with arrows under the items' shapes, each
 /// shape with its title and status badge. Coordinates come from [layout];
@@ -197,7 +198,8 @@ class FlowchartPainter extends CustomPainter {
       final sColor = palette.statusColor(data, status);
       final label = data.statusesById[item.status]?.label ?? item.status ?? status?.label ?? '';
       canvas.drawCircle(Offset(badge.left + 6, badge.center.dy), 3.5, Paint()..color = dim ? sColor.withValues(alpha: 0.3) : sColor);
-      _text(canvas, label, Offset(badge.center.dx + 5, badge.center.dy), color: dim ? palette.mutedText.withValues(alpha: 0.4) : palette.mutedText, size: 10, maxWidth: badge.width - 12);
+      final chips = paintFlowChips(canvas, data, item, palette, right: r.right - 6, centreY: badge.center.dy, size: 9, alpha: dim ? 0.4 : 1);
+      _text(canvas, label, Offset(badge.center.dx + 5, badge.center.dy), color: dim ? palette.mutedText.withValues(alpha: 0.4) : palette.mutedText, size: 10, maxWidth: badge.width - 12 - chips);
       if (item.pinned) {
         // The user pinned it: a pin at the top right corner.
         final c = Offset(r.right - 10, r.top + 10);

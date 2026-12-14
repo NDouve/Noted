@@ -27,6 +27,7 @@ Source: `packages/noted_core` (`model/page.dart`, `format/page_format.dart`,
 7. Conflict copies
 8. Compatibility rules
 9. The binder list (`binders.json`)
+10. Template files
 
 ## 1. Principles
 
@@ -447,7 +448,7 @@ and a binder holds at most 50 open ones. A record this build can't read is
 kept byte for byte, not shown and not merged; a binder file copy holding one
 the file lacks is kept. The member is
 additive (the binder format stays 1), and an older build keeps it with every
-other unknown key.
+other unknown key. A `.zip` share and an open of one leave `trackerProposals` out of the binder file and its copies (0201, 0262).
 
 `steward` holds `id` (the id codes are bound to: a migrated box's id, or a
 fresh id), `rules` (a note document), `codes` and `revoked` (as in the steward
@@ -661,3 +662,15 @@ Both are optional. An older build keeps fields it does not know, so it keeps bot
 A file that is locked or damaged is never rewritten, renamed or copied. While it can't be read, binders and extra page folders are hidden and binder and folder changes are refused; the app reads it again and carries on once it can. A file that stays missing is created again as `{"format":1,"binders":[],"binderIds":{}}`, never over another file.
 
 **Phones and tablets (iOS, iPadOS, Android).** The app's folders live inside an app container whose path can change when the app is reinstalled or restored, so a folder inside the app's documents folder is written as `@documents/<path relative to that folder, with forward slashes>` (for example `@documents/Noted/binders/Work`). This applies to the strings in `binders`, `standaloneFolders` and the keys of `binderIds` here, to `defaultPageFolder` and `defaultBinderFolder` in `settings.json`, and to the `folder` field of recovery entries. Folders outside the documents folder stay absolute. When reading, `@documents/...` is joined to the current documents folder (a `..` segment is refused, and the string is kept as written); an absolute path of the form `<old container>/Documents/Noted/...` (an old container that differs from the current one in one folder name, and where the old path no longer exists) is read as the same path in the current container. `format` stays 1. The strings are converted when a file is next saved, not at launch. Desktop builds write absolute paths only, as before.
+
+## 10. Template files
+
+A template is one JSON file, `<templateId>.notedtemplate` (decision 0057; the code documents the fields in `template.dart`): `format`, `templateId`, `kind` (`page` or `binder`), `name`, `created`, `extensions`, and the page object or the binder settings and pages. Unknown fields are kept verbatim.
+
+`extensions` is an object kept verbatim, with one key this build reads:
+
+| Key | Meaning |
+|---|---|
+| `stewardRules` | Text of steward rules, plain text, at most 4000 characters (longer, empty or not a string: ignored). Never read as markdown. The app fills it into the steward rules of a binder only from its own bundled "Development tracker" template, when the binder already has steward settings and its rules are empty. A template from a file is never used to fill rules. |
+
+An older build keeps `extensions` and every other field it does not know. A template made from a page keeps no `tracker.applied`, `review`, codes, owner or levels in its boxes. A flow box that isn't decoded (its type is disallowed on the page, or its data doesn't read) loses only its codes, owner and levels, and keeps `tracker.applied` and `review`. A version recorded in `noted.conflicts` stays as it was stored; making a page from the template drops it.

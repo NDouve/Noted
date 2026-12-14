@@ -67,7 +67,97 @@ Binder binder() => Binder.create(id: 'aa11', title: 'Work', color: binderPalette
 
 List<String> ids(List<TrackerProposalEntry> l) => [for (final e in l) e.record?.id ?? '?'];
 
-void main() {
+void main() {  group('the derived state, as the dry run gives it, equals approval by its public steps', () {
+    // The state as deriveTrackerProposalState computed it before the dry run
+    // shared its one apply: the phases that become Done found by their own
+    // apply, then a full approval with those exit lines ticked.
+    TrackerProposalState byApproval(TrackerProposal p, FlowData box) {
+      if (box.trackerAppliedIds.contains(p.id)) return const TrackerProposalState(TrackerProposalStatus.applied);
+      if (p.isRejected) return const TrackerProposalState(TrackerProposalStatus.rejected);
+      final r = approveTrackerProposal(box, p, at: 0, confirmedExits: {for (final i in trackerPhasesBecomingDone(box, p)) i.id: flowExitHash(i.exit)});
+      if (r is FlowOpError) {
+        final ops = p.ops;
+        final setTracker = ops != null && ops.isNotEmpty && ops.first is Map && (ops.first! as Map)['op'] == 'setTracker';
+        if (!box.isTracker && !setTracker) return const TrackerProposalState(TrackerProposalStatus.gone);
+        return TrackerProposalState(TrackerProposalStatus.outOfDate, r.message);
+      }
+      return const TrackerProposalState(TrackerProposalStatus.pending);
+    }
+
+    TrackerProposal withOps(String id, List<Object?> ops) => TrackerProposal.tryRead({...record(id).json, 'ops': ops})!;
+
+    test('across valid, stale, refused, applied, rejected and phase-changing proposals', () {
+      final done = tracker().withRecords(FlowKind.item, [
+        for (final i in tracker().items) i.id == 's1' ? i.withFields({'status': 'done'}) : i,
+      ]);
+      final confirmed = done.withRecords(FlowKind.item, [
+        for (final i in done.items) i.id == 'p1' ? i.withFields({'exitConfirmed': flowExitHash('Ship it')}) : i,
+      ]);
+      final boxes = {
+        'open': tracker(),
+        'closed work': done,
+        'closed and confirmed': confirmed,
+        'a later active': tracker(p1Active: false),
+        'applied one': tracker().withTop({
+          flowTrackerKey: {'v': 1, 'applied': [{'id': 'applied1', 'at': 5}]},
+        }),
+        'newer': tracker(mark: {'v': 9}),
+        'no tracker': tracker().withTop({flowTrackerKey: null}),
+      };
+      final proposals = <TrackerProposal>[
+        withOps('ok1', [{'op': 'updateItem', 'id': 's1', 'fields': {'priority': 'p0'}, 'expect': {'priority': 'p1'}}]),
+        withOps('stale', [{'op': 'updateItem', 'id': 's1', 'fields': {'priority': 'p0'}, 'expect': {'priority': 'p2'}}]),
+        withOps('late', [
+          {'op': 'addItem', 'id': 'nn1', 'title': 'Fresh', 'parent': 'inbox', 'type': 'bug', 'priority': 'p1'},
+          {'op': 'updateItem', 'id': 's2', 'fields': {'priority': 'p0'}, 'expect': {'priority': 'p2'}},
+          {'op': 'updateItem', 'id': 's1', 'fields': {'priority': 'p0'}, 'expect': {'priority': 'p2'}},
+        ]),
+        withOps('nope', [{'op': 'updateItem', 'id': 'zz', 'fields': {'priority': 'p0'}, 'expect': {'priority': 'p2'}}]),
+        withOps('done', [{'op': 'updateItem', 'id': 'p1', 'fields': {'state': 'done'}, 'expect': {'state': 'active'}}]),
+        withOps('activate', [{'op': 'updateItem', 'id': 'p2', 'fields': {'state': 'active'}, 'expect': {'state': 'later'}}]),
+        withOps('move', [{'op': 'move', 'id': 's1', 'parent': 'p2', 'expect': {'parent': 'p1', 'order': 'a'}}]),
+        withOps('review', [{'op': 'writeReview', 'text': 'All good'}]),
+        withOps('setTracker', [{'op': 'setTracker'}]),
+        withOps('applied1', [{'op': 'writeReview', 'text': 'x'}]),
+        withOps('badop', [{'op': 'nonsense'}]),
+        withOps('bigdone', [
+          {'op': 'updateItem', 'id': 'p1', 'fields': {'state': 'done'}, 'expect': {'state': 'active'}},
+          {'op': 'updateItem', 'id': 'p2', 'fields': {'state': 'active'}, 'expect': {'state': 'later'}},
+        ]),
+        record('rej').rejectedAt(3),
+      ];
+      var n = 0;
+      for (final MapEntry(key: name, value: box) in boxes.entries) {
+        for (final p in proposals) {
+          expect(deriveTrackerProposalState(p, box: box), byApproval(p, box), reason: '${p.id} against $name');
+          n++;
+        }
+      }
+      expect(n, 91);
+      final states = {
+        for (final p in proposals) for (final b in boxes.values) deriveTrackerProposalState(p, box: b).status,
+      };
+      expect(states, containsAll([TrackerProposalStatus.pending, TrackerProposalStatus.outOfDate, TrackerProposalStatus.applied, TrackerProposalStatus.rejected, TrackerProposalStatus.gone]));
+    });
+
+    test('at the size limit: the same verdict as approval', () {
+      var d = tracker();
+      var n = 0;
+      while (d.encodedBytes < FlowLimits.bytes - 30000) {
+        d = d.withRecords(FlowKind.item, [...d.items, item('pad$n', order: 'p${(n++).toString().padLeft(3, '1')}', more: {'notes': 'x' * 20000})]);
+      }
+      for (var gap = 900; gap >= 0; gap -= 100) {
+        var room = FlowLimits.bytes - d.encodedBytes - gap;
+        FlowData last(int k) => d.withRecords(FlowKind.item, [...d.items, item('padlast', order: 'q', more: {'notes': 'y' * k})]);
+        room -= last(room).encodedBytes - (FlowLimits.bytes - gap);
+        final box = last(room);
+        final p = withOps('big$gap', [{'op': 'updateItem', 'id': 's1', 'fields': {'priority': 'p0'}, 'expect': {'priority': 'p1'}}]);
+        expect(deriveTrackerProposalState(p, box: box), byApproval(p, box), reason: 'gap $gap');
+      }
+    });
+  });
+
+
   final box = tracker(level: 'write');
   final addIdea = {'op': 'addItem', 'title': 'Idea', 'type': 'feature', 'priority': 'p2', 'parent': 'inbox'};
 
