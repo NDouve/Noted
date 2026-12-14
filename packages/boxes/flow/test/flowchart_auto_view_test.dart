@@ -7,6 +7,7 @@
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -342,6 +343,69 @@ void main() {
       expect(s.flowchart.nodes['p'], shown['p']);
       expect(s.flowchart.nodes['q'], shown['q']!.shift(const Offset(0, 60)));
       expect(nodesOverlap(s.flowchart), isFalse);
+    });
+
+    // Partly positioned charts (a Manual drag used to save only the dragged
+    // item): what is hidden in a drill-down stays where it is (review B4).
+    FlowData partly({Map<String, Object?> h = const {}, List<FlowItem> more = const []}) => fflow(
+      [
+        fitem('h', more: h),
+        ...more,
+        fitem('p', more: {'pos': [400, 300]}),
+        fitem('q', more: {'parent': 'p', 'pos': [400, 420]}),
+      ],
+      [flink('l1', 'p', 'q')],
+      top: {'view': 'flow', 'layout': 'manual'},
+    );
+
+    Future<void> drillAndDragP(WidgetTester t) async {
+      final s = state(t);
+      s.drill('p', FlowView.flowchart);
+      await t.pump();
+      await drag(t, onChart(t, s.flowchart.nodes['p']!.center), const Offset(0, 20));
+      s.clearScope();
+      await t.pump();
+    }
+
+    testWidgets('a drag of positioned items in a drill-down leaves a hidden item without a pos alone', (t) async {
+      await pump(t, partly());
+      final before = state(t).flowchart.nodes['h'];
+      await drillAndDragP(t);
+      expect(box.data.itemsById['h']!.pos, isNull);
+      expect(state(t).flowchart.nodes['h'], before);
+      expect(box.data.itemsById['p']!.pos, (400, 320));
+    });
+
+    testWidgets('a hidden item that is still selected does not move with a drag in a drill-down', (t) async {
+      await pump(t, partly(h: {'pos': [0, 0]}));
+      final s = state(t);
+      await t.tapAt(onChart(t, s.flowchart.nodes['h']!.topLeft + const Offset(20, 10)));
+      await t.pump(const Duration(milliseconds: 400));
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.tapAt(onChart(t, s.flowchart.nodes['p']!.topLeft + const Offset(20, 10)));
+      await t.pump(const Duration(milliseconds: 400));
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(s.selected, {'h', 'p'});
+      await drillAndDragP(t);
+      expect(box.data.itemsById['h']!.pos, (0, 0));
+      expect(box.data.itemsById['p']!.pos, (400, 320));
+    });
+
+    test('the hidden items without a pos are saved clear of the hidden ones that have one', () {
+      // q has no pos, so a drag in the drill-down saves every place.
+      final bare = fflow(
+        [fitem('h'), fitem('p', more: {'pos': [0, 0]}), fitem('q', more: {'parent': 'p'})],
+        const [],
+        top: {'view': 'flow', 'layout': 'manual'},
+      );
+      Map<String, (int, int)> placed(FlowData d) =>
+          flowMaterializedPositions(d, layoutFlowchart(d), shown: layoutFlowchart(d, only: {'p', 'q'}), moving: {'p'}, shift: const Offset(0, 20));
+      final at = placed(bare)['h']!;
+      final d = bare.withRecords(FlowKind.item, [fitem('g', more: {'pos': [at.$1, at.$2]}), ...bare.items]);
+      final got = placed(d);
+      expect(got.containsKey('g'), isFalse, reason: 'g has a pos and is hidden');
+      Rect rect((int, int) p) => Rect.fromLTWH(p.$1.toDouble(), p.$2.toDouble(), flowNodeWidth, flowNodeHeight);
+      expect(rect(got['h']!).overlaps(rect(at)), isFalse);
     });
   });
   group('pin', () {

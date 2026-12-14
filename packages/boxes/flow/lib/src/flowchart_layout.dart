@@ -452,11 +452,14 @@ List<FlowOp> flowArrangeOps(FlowData data) {
 /// layout drawn (of the shown items only): the shown items take their
 /// positions from it, and the hidden ones from [drawn] moved as one block
 /// clear of the shown block: right of it by two item gaps in a top-down chart,
-/// below it by two layer gaps in a left-to-right one. The items [moving] are
-/// moved by [shift]; they are always written. With [all] (Auto, where `pos` is
-/// ignored) every item is written; otherwise (Manual) only an item without a
-/// `pos` and the ones moving, since the others are already where they are
-/// drawn. Hidden items that have a `pos` stay put.
+/// below it by two layer gaps in a left-to-right one, and further on past a
+/// hidden item that has a `pos`. The items [moving] are moved by [shift] and
+/// always written, but a hidden one (still selected from before) never moves.
+/// With [all] (Auto, where `pos` is ignored) every item is written; otherwise
+/// (Manual) only an item without a `pos` and the ones moving, since the others
+/// are already where they are drawn. A drill-down whose shown items all have a
+/// `pos` writes the moving ones only. Hidden items that have a `pos` stay put,
+/// so a shown item without one can be saved on top of one of them.
 Map<String, (int, int)> flowMaterializedPositions(
   FlowData data,
   FlowchartLayout drawn, {
@@ -466,31 +469,43 @@ Map<String, (int, int)> flowMaterializedPositions(
   bool all = false,
 }) {
   final move = Offset(shift.dx.roundToDouble(), shift.dy.roundToDouble());
-  bool written(FlowItem i) => all || i.pos == null || moving.contains(i.id);
+  final moved = shown == null ? moving : moving.where(shown.nodes.containsKey).toSet();
+  final bare = shown == null || data.items.any((i) => i.pos == null && shown.nodes.containsKey(i.id));
+  bool written(FlowItem i) => all || (bare && i.pos == null) || moved.contains(i.id);
   Rect? shownBlock, hiddenBlock;
+  final inTheWay = <Rect>[];
   var apart = Offset.zero;
   if (shown != null) {
     for (final i in data.items) {
       final s = shown.nodes[i.id];
       if (s != null) {
-        final r = moving.contains(i.id) ? s.shift(move) : s;
+        final r = moved.contains(i.id) ? s.shift(move) : s;
         shownBlock = shownBlock?.expandToInclude(r) ?? r;
       } else if (written(i)) {
         final r = drawn.nodes[i.id];
         if (r == null) continue;
         hiddenBlock = hiddenBlock?.expandToInclude(r) ?? r;
+      } else if (drawn.nodes[i.id] case final Rect r) {
+        inTheWay.add(r);
       }
     }
     if (shownBlock != null && hiddenBlock != null) {
-      apart = drawn.direction == FlowDirection.lr
-          ? Offset(0, (shownBlock.bottom + 2 * flowLayerGap - hiddenBlock.top).roundToDouble())
-          : Offset((shownBlock.right + 2 * flowNodeGap - hiddenBlock.left).roundToDouble(), 0);
+      final down = drawn.direction == FlowDirection.lr;
+      Offset past(Rect r) => down
+          ? Offset(0, (r.bottom + 2 * flowLayerGap - hiddenBlock!.top).roundToDouble())
+          : Offset((r.right + 2 * flowNodeGap - hiddenBlock!.left).roundToDouble(), 0);
+      apart = past(shownBlock);
+      // Nearest first, so one pass clears them all: the block only moves on.
+      inTheWay.sort((a, b) => down ? a.top.compareTo(b.top) : a.left.compareTo(b.left));
+      for (final r in inTheWay) {
+        if (hiddenBlock.shift(apart).overlaps(r)) apart = past(r);
+      }
     }
   }
   final out = <String, (int, int)>{};
   for (final i in data.items) {
     if (!written(i)) continue;
-    final dx = moving.contains(i.id) ? move.dx.round() : 0, dy = moving.contains(i.id) ? move.dy.round() : 0;
+    final dx = moved.contains(i.id) ? move.dx.round() : 0, dy = moved.contains(i.id) ? move.dy.round() : 0;
     if (shown?.nodes[i.id] case final Rect r) {
       out[i.id] = (r.left.round() + dx, r.top.round() + dy);
     } else if (drawn.nodes[i.id] case final Rect r) {
