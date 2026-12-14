@@ -260,12 +260,13 @@ void main() {
       {
         'op': 'updateItem',
         'id': 'w1',
-        'fields': {'title': 'Other'},
+        'fields': {'title': 'Other', 'notes': 'a\u200Bb'},
       },
     ]);
     expect(out[0], 'Remove item "nothing"');
     expect(out[1], startsWith('Not checked against the box'));
     expect(out[1], contains('"Other"'));
+    expect(out[1], contains('U+200B'), reason: 'a hidden character shows in raw text too');
   });
 
   test('titles that look the same only by invisible characters are told apart, visibly', () {

@@ -23,10 +23,11 @@ import 'tracker_support.dart' show flowPriorityLabels, flowTypeTitles;
 String trackerQuoted(String s) =>
     '"${flowShowInvisible(s.replaceAll('\\', r'\\').replaceAll('"', r'\"').replaceAll(RegExp(r'\r\n|[\n\r\v\f\u0085\u2028\u2029]'), '⏎').replaceAll(RegExp(r'[\u202A-\u202E\u2066-\u2069]'), '\uFFFD'))}"';
 
-String _plain(Object? v) =>
-    jsonEncode(v)
-        .replaceAll(RegExp(r'[\u0085\u2028\u2029]'), '⏎')
-        .replaceAll(RegExp(r'[\u202A-\u202E\u2066-\u2069]'), '\uFFFD');
+String _plain(Object? v) => flowShowInvisible(
+  jsonEncode(v)
+      .replaceAll(RegExp(r'[\u0085\u2028\u2029]'), '⏎')
+      .replaceAll(RegExp(r'[\u202A-\u202E\u2066-\u2069]'), '\uFFFD'),
+);
 
 const Map<String, String> _linkKindWords = {
   'depends': 'depends on',
@@ -105,7 +106,7 @@ List<String> trackerOpSentences(List<Object?> ops, FlowData box) {
         'Not a change: ${_plain(ops[n])}'
       else if (states[n] == null)
         if (tooFull.contains(n))
-          'Shown as sent: the box is too full to follow this step by step: ${flowShowInvisible(_plain(maps[n]))}'
+          'Shown as sent: the box is too full to follow this step by step: ${_plain(maps[n])}'
         else
           'Not checked against the box (an earlier change does not apply): ${_plain(maps[n])}'
       else
