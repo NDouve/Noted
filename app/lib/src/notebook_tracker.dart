@@ -19,10 +19,16 @@ final class TrackerBinderState {
     required this.views,
     required this.appliedAt,
     required this.pending,
+    required this.member,
   });
 
   /// What the derivation was made from; the same signature is not derived again.
   final int signature;
+
+  /// The text of the binder file's `trackerProposals` this derivation read (null
+  /// when the file had none): a binder file checked later with another text is
+  /// read again, whatever the last file check saw.
+  final String? member;
 
   /// The merged records, as listed in the binder file after the merge.
   final List<TrackerProposalEntry> entries;
@@ -37,8 +43,145 @@ final class TrackerBinderState {
   final int pending;
 }
 
+/// The records filed for one flow box, as the box's view listens to them
+/// ([FlowProposals.recordsFor]): the list is replaced only when a record in it
+/// changed, and keeps the record objects that did not. Updated after each
+/// derivation; dropped by the notebook when its last listener has left and it
+/// holds nothing (so no box ever opened stays here), and disposed with it.
+final class TrackerRecords extends ChangeNotifier implements ValueListenable<List<TrackerProposal>> {
+  TrackerRecords(this.boxId, this._idle);
+
+  final String boxId;
+  final void Function(TrackerRecords) _idle;
+  List<TrackerProposal> _records = const [];
+
+  /// Set by "Open" in Binder settings: the box's view opens its Review panel
+  /// and sets it back to false.
+  final ValueNotifier<bool> review = ValueNotifier(false);
+
+  @override
+  List<TrackerProposal> get value => _records;
+
+  /// Whether nothing needs this holder: no listener, no record, no request.
+  bool get unused => !hasListeners && _records.isEmpty && !review.value;
+
+  /// Takes [next] when it holds a record that is not in the list already; a
+  /// record equal to one held is kept as that object.
+  void replace(List<TrackerProposal> next) {
+    final byId = {for (final r in _records) r.id: r};
+    final kept = [
+      for (final r in next)
+        byId[r.id] != null && jsonEncode(byId[r.id]!.json) == jsonEncode(r.json) ? byId[r.id]! : r,
+    ];
+    var same = kept.length == _records.length;
+    for (var i = 0; same && i < kept.length; i++) {
+      same = identical(kept[i], _records[i]);
+    }
+    if (same) return;
+    _records = kept;
+    notifyListeners();
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (unused) _idle(this);
+  }
+
+  @override
+  void dispose() {
+    review.dispose();
+    super.dispose();
+  }
+}
+
 extension NotebookTracker on Notebook {
   static String _boxKey(String page, String box) => '$page|$box';
+
+  // The flow box's side of the app (FlowProposals) -----------------------------
+
+  /// The holder of the records filed for box [boxId], for its view to listen to.
+  /// Made on the first call; the notebook drops it when its last listener has
+  /// left and it holds nothing.
+  TrackerRecords trackerRecordsFor(String boxId) {
+    var h = _trackerHolders[boxId];
+    if (h != null) return h;
+    h = _trackerHolders[boxId] = TrackerRecords(boxId, (x) {
+      if (identical(_trackerHolders[x.boxId], x) && x.unused) {
+        _trackerHolders.remove(x.boxId);
+        x.dispose();
+      }
+    });
+    _trackerPublish(only: h);
+    return h;
+  }
+
+  /// How many holders are alive (a test seam: none stays for a box nobody
+  /// listens to).
+  @visibleForTesting
+  int get trackerHoldersForTest => _trackerHolders.length;
+
+  // The records of every holder (or [only]) again from the states last derived.
+  void _trackerPublish({TrackerRecords? only}) {
+    for (final h in only != null ? [only] : _trackerHolders.values.toList()) {
+      h.replace([
+        for (final st in _trackerBinders.values)
+          for (final e in st.views.entries)
+            if (e.key.split('|').last == h.boxId)
+              for (final v in e.value) v.proposal,
+      ]);
+    }
+  }
+
+  /// Rejects [p] for the box's view: null when done, else why not.
+  Future<String?> trackerRejectFor(TrackerProposal p) async {
+    final path = _trackerBinderOf(p.id, p.page);
+    if (path == null) return 'That binder is not available.';
+    try {
+      await rejectTrackerProposal(path, p.id);
+      return null;
+    } on NotebookException catch (e) {
+      return e.message;
+    }
+  }
+
+  /// Approves [shown], the record the box's view showed, with [exitsMet]: null
+  /// when done, else why not.
+  Future<String?> trackerApproveFor(String boxId, TrackerProposal shown, Map<String, String> exitsMet) async {
+    final page = shown.page;
+    if (page == null) return 'That proposal is no longer kept.';
+    try {
+      await approveTrackerProposalOnPage(page, boxId, shown.id, exitsMet: exitsMet, shown: trackerOpsSignature(shown));
+      return null;
+    } on NotebookException catch (e) {
+      return e.message;
+    }
+  }
+
+  /// Why Approve is off for box [boxId] on the open page, or null.
+  String? trackerApproveBlockedFor(String boxId) {
+    final c = _current;
+    return c == null ? null : trackerApproveOffReason(c.page.id, boxId);
+  }
+
+  /// Goes to the page and the box of a proposal and opens its Review panel
+  /// ("Open" in Binder settings). The page opens through [open]; the panel
+  /// opens when the box's view is on screen.
+  Future<void> openTrackerProposal(String pageId, String boxId) async {
+    await open(pageId);
+    if (currentId != pageId || _disposed) return;
+    trackerRecordsFor(boxId).review.value = true;
+  }
+
+  // The binder holding proposal [id] (the page's, else the one that lists it).
+  String? _trackerBinderOf(String id, String? page) {
+    final loc = page == null ? null : _loc[page];
+    if (loc != null && _trackerBinders.containsKey(loc)) return loc;
+    for (final e in _trackerBinders.entries) {
+      if (e.value.entries.any((x) => x.record?.id == id)) return e.key;
+    }
+    return loc;
+  }
 
   // The API for the UI ---------------------------------------------------------
 
@@ -119,21 +262,22 @@ extension NotebookTracker on Notebook {
   /// returns. [exitsMet] maps each phase the ops mark Done to the hash of the
   /// exit text the user was shown ([flowExitHash]). Throws a
   /// [NotebookException] with the reason when nothing was changed. [shown] is
-  /// [trackerOpsSignature] of the record the user was shown: when the record is
-  /// another now, it is refused ("The proposal changed. Look at it again.").
+  /// [trackerOpsSignature] of the record the user was shown, always given: when
+  /// the record is another now, it is refused ("The proposal changed. Look at
+  /// it again."). This is the only way an approval is committed.
   Future<void> approveTrackerProposalOnPage(
     String pageId,
     String boxId,
     String proposalId, {
     Map<String, String> exitsMet = const {},
-    String? shown,
+    required String shown,
   }) async {
     final off = trackerApproveOffReason(pageId, boxId);
     if (off != null) throw NotebookException(off);
     final c = _current!;
     final p = _trackerRecord(pageId, boxId, proposalId);
     if (p == null) throw const NotebookException('That proposal is not there any more.');
-    if (shown != null && shown != trackerOpsSignature(p)) throw const NotebookException('The proposal changed. Look at it again.');
+    if (shown != trackerOpsSignature(p)) throw const NotebookException('The proposal changed. Look at it again.');
     final data = _trackerFlowOf(c.page, boxId)!;
     final r = approveTrackerProposal(data, p, at: now().millisecondsSinceEpoch, confirmedExits: exitsMet);
     if (r is! FlowOpsApplied) throw NotebookException((r as FlowOpError).message);
@@ -210,7 +354,10 @@ extension NotebookTracker on Notebook {
   // its page is expected to arrive, and null data when the box is gone.
   Future<({FlowData? data, bool waiting})> _trackerBoxRead(String binderPath, String pageId, String boxId) async {
     // A page the app knows was deleted (it is in the trash, undo may bring it
-    // back) is gone, not on its way (N-3).
+    // back) is gone, not on its way (N-3). After a restart the app has no list
+    // of what was deleted (the trash is in memory; a deleted page's file is
+    // gone and the binder file lists no pages), so such a page reads as waiting
+    // for the page, with Reject (G-3: not told cheaply, left).
     if (_deleteHolds(pageId)) return (data: null, waiting: false);
     final loc = _loc[pageId];
     if (loc == null) return (data: null, waiting: true);
@@ -245,7 +392,10 @@ extension NotebookTracker on Notebook {
     final fileEntries = binder.trackerProposalEntries;
     if (fileEntries == null) {
       // A member that is no array: nothing is shown; listeners hear of it once.
-      if (_trackerBinders.remove(binderPath) != null) notifyListeners();
+      if (_trackerBinders.remove(binderPath) != null) {
+        _trackerPublish();
+        notifyListeners();
+      }
       return;
     }
     // The copies that count (N1): readable, this binder's, not a temporary or a
@@ -259,39 +409,76 @@ extension NotebookTracker on Notebook {
       if (e != null) copyEntries.add(e);
     }
     final merged = mergeTrackerProposals(fileEntries, copyEntries);
-    // A merge is owed when the copies add something and the cleaned result
-    // differs from the file (N-5): a record the cleanup drops is not written back.
-    final have = _trackerBinders[binderPath];
-    // The boxes the records are for, as saved: when each applied id was applied
-    // is what the cleanup goes by.
+    final member = binder.fields[trackerProposalsKey]?.text;
     final boxes = <String>{
       for (final e in merged.entries)
         if (e.record != null && !e.record!.isTombstone) _boxKey(e.record!.page ?? '', e.record!.box ?? ''),
     };
-    final reads = <String, ({FlowData? data, bool waiting})>{};
-    final appliedAt = <String, int>{};
-    for (final key in boxes) {
-      final parts = key.split('|');
-      final box = reads[key] = await _trackerBoxRead(binderPath, parts.first, parts.last);
-      if (box.data != null) {
-        for (final a in box.data!.trackerApplied) {
-          if (a.at != null) appliedAt[a.id] = a.at!;
-        }
-      }
-    }
-    final cleaned = cleanTrackerProposals(merged.entries, now: now().millisecondsSinceEpoch, appliedAt: appliedAt);
-    final owed = merged.changed && !_sameRaws(cleaned, fileEntries);
     final pages = <String>{
       for (final e in merged.entries)
         if (e.record != null && !e.record!.isTombstone) ?e.record!.page,
     };
-    final c = _current;
-    final sig = Object.hashAll([
-      binder.write(),
-      for (final e in merged.entries) e.raw,
-      for (final id in pages.toList()..sort()) ...[id, _loc[id], _known[Notebook._key(_trackerPagePath(id))], if (c?.page.id == id) identityHashCode(c!.page)],
-    ]);
-    var stillOwed = false;
+    // What a derivation is made from, as it is now: the binder file and its
+    // merged records, and for each page the binder it is in, its file's known
+    // text and (when open) its page object. Taken before the boxes are read, and
+    // again after: a change saved during the reads is read again (G-1).
+    int signature() {
+      final c = _current;
+      return Object.hashAll([
+        binder.write(),
+        for (final e in merged.entries) e.raw,
+        for (final id in pages.toList()..sort()) ...[id, _loc[id], _known[Notebook._key(_trackerPagePath(id))], if (c?.page.id == id) identityHashCode(c!.page)],
+      ]);
+    }
+
+    final have = _trackerBinders[binderPath];
+    if (have != null && have.signature == signature()) {
+      // The same files and pages as the last derivation: nothing is read. Only a
+      // merge the copies owe can still be done, judged by what that derivation
+      // read of the boxes (N-5: a record the cleanup drops is owed to nobody).
+      if (!merged.changed) return;
+      final cleaned = cleanTrackerProposals(merged.entries, now: now().millisecondsSinceEpoch, appliedAt: have.appliedAt);
+      if (_sameRaws(cleaned, fileEntries)) return;
+      final files = Object.hashAll([binder.write(), for (final l in copyEntries) for (final e in l) e.raw]);
+      if (!force && _trackerLandRefused[binderPath] == files) return;
+      if (await _trackerLandMerge(s, binderPath, copyEntries, have.appliedAt)) {
+        _trackerLandRefused.remove(binderPath);
+        await _trackerRefreshNow(binderPath);
+      } else {
+        _trackerLandRefused[binderPath] = files;
+      }
+      return;
+    }
+
+    // The boxes the records are for, as saved: when each applied id was applied
+    // is what the cleanup goes by.
+    var reads = <String, ({FlowData? data, bool waiting})>{};
+    var appliedAt = <String, int>{};
+    var sig = signature();
+    for (var attempt = 0;; attempt++) {
+      reads = {};
+      appliedAt = {};
+      for (final key in boxes) {
+        final parts = key.split('|');
+        final box = reads[key] = await _trackerBoxRead(binderPath, parts.first, parts.last);
+        if (box.data != null) {
+          for (final a in box.data!.trackerApplied) {
+            if (a.at != null) appliedAt[a.id] = a.at!;
+          }
+        }
+      }
+      if (_disposed) return;
+      final after = signature();
+      if (after == sig || attempt >= 4) break;
+      // Something was saved while the boxes were read: what was read may be older
+      // than it. Read again; if it keeps changing, the signature kept is the one
+      // before these reads, so the next reading derives again.
+      sig = after;
+    }
+    // A merge is owed when the copies add something and the cleaned result
+    // differs from the file (N-5): a record the cleanup drops is not written back.
+    final cleaned = cleanTrackerProposals(merged.entries, now: now().millisecondsSinceEpoch, appliedAt: appliedAt);
+    final owed = merged.changed && !_sameRaws(cleaned, fileEntries);
     if (owed) {
       // Refused for these very files: not tried again until one changes (F-2),
       // unless the user reads again.
@@ -299,14 +486,11 @@ extension NotebookTracker on Notebook {
       if (force || _trackerLandRefused[binderPath] != files) {
         if (!await _trackerLandMerge(s, binderPath, copyEntries, appliedAt)) {
           _trackerLandRefused[binderPath] = files;
-          stillOwed = true;
         } else {
           _trackerLandRefused.remove(binderPath);
         }
       }
     }
-    if (have != null && have.signature == sig && !stillOwed && !owed) return;
-    if (have != null && have.signature == sig && owed && !force && _trackerLandRefused.containsKey(binderPath)) return;
     NotebookTracker.trackerDeriveRunsForTest++;
     final views = <String, List<TrackerProposalView>>{};
     var pending = 0;
@@ -322,7 +506,8 @@ extension NotebookTracker on Notebook {
     }
     if (_disposed) return;
     if (have == null && merged.entries.isEmpty) return; // nothing to show, nothing to tell
-    _trackerBinders[binderPath] = TrackerBinderState(signature: sig, entries: merged.entries, views: views, appliedAt: appliedAt, pending: pending);
+    _trackerBinders[binderPath] = TrackerBinderState(signature: sig, entries: merged.entries, views: views, appliedAt: appliedAt, pending: pending, member: member);
+    _trackerPublish();
     notifyListeners();
   }
 
@@ -401,8 +586,12 @@ extension NotebookTracker on Notebook {
     if (_disposed) return;
     final raw = binder.fields[trackerProposalsKey]?.text;
     final before = _trackerFileMember[path];
-    if (raw == null && before == null) return;
-    if (raw == before) return;
+    // An older file that sync puts back after our own write shows what the last
+    // file check saw, but not what the last derivation used (G-2).
+    final used = _trackerBinders[path];
+    final differsFromUsed = used != null && used.member != raw;
+    if (raw == null && before == null && !differsFromUsed) return;
+    if (raw == before && !differsFromUsed) return;
     if (raw == null) {
       _trackerFileMember.remove(path);
     } else {
@@ -451,6 +640,7 @@ extension NotebookTracker on Notebook {
     }
     final delta = BinderDelta(binderId: id, apply: apply, kind: BinderDeltaKind.setting);
     late BinderUpdate result;
+    var changed = false;
     final binderFile = '$path${Platform.pathSeparator}$binderFileName';
     await _lockRunUngated(Directory(path), () async {
       final store = _binderStore(Directory(path));
@@ -474,9 +664,12 @@ extension NotebookTracker on Notebook {
       if (filed != null) delta.filedProposalIds.addAll(filed);
       final applied = _trackerBinders[path]?.appliedAt ?? const <String, int>{};
       final kept = [...result.kept, ...await _removeTemps(store, Notebook._key(path), delta, appliedAt: applied)];
-      if (kept.isNotEmpty || s.copies.isNotEmpty) await _listCopiesLocked(s, store);
+      // Only a change is told: a refresh made from a listener must not start
+      // itself again with every nothing it does. (The listing tells too.)
+      changed = (result is BinderUpdated && (result as BinderUpdated).wrote) || kept.isNotEmpty;
+      if (kept.isNotEmpty || changed && s.copies.isNotEmpty) await _listCopiesLocked(s, store);
     });
-    notifyListeners();
+    if (changed) notifyListeners();
     return result;
   }
 
@@ -657,13 +850,19 @@ extension NotebookTracker on Notebook {
     if (!isStewardCopyName(copyPath.split(RegExp(r'[\\/]')).last)) return;
     final applied = _trackerBinders[binderPath]?.appliedAt ?? const <String, int>{};
     final at = now().millisecondsSinceEpoch;
+    // The copy's ids are passed as held by the copy, which stays: a refused merge
+    // leaves no temp (G-4).
+    final ids = <String>{
+      for (final e in entries)
+        if (e.record != null) e.record!.id,
+    };
     final res = await _trackerUpdate(s, (onDisk) {
       final mine = onDisk.trackerProposalEntries;
       if (mine == null) return onDisk;
       final m = mergeTrackerProposals(mine, [entries]);
       if (!m.changed) return onDisk;
       return onDisk.withTrackerProposals(cleanTrackerProposals(m.entries, now: at, appliedAt: applied));
-    });
+    }, filed: ids);
     if (res is BinderRefused) {
       throw NotebookException("The copy's proposals couldn't be merged into the binder file, so it was kept. ${res.reason}");
     }

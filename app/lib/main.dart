@@ -47,6 +47,7 @@ import 'src/save_trouble_bar.dart';
 import 'src/secure_clipboard.dart';
 import 'src/steward_actions.dart';
 import 'src/title_bar.dart';
+import 'src/tracker_proposals.dart';
 import 'src/webdav_sync.dart';
 import 'src/window_channel.dart';
 
@@ -56,7 +57,9 @@ import 'src/window_channel.dart';
 /// activity log); none when null. [encryptedAccess] is the encrypted box's side
 /// of the app (scopes, secure storage, secure copy, lock all); without it the
 /// box asks for passphrases only and can't be created (no window for dialogs).
-/// [steward] is what the steward box and inbox act through.
+/// [steward] is what the steward box and inbox act through. [flowProposals] is
+/// what the flow box's tracker proposals come from and are decided through
+/// ([flowProposalsOf]); without it the box shows none.
 ///
 /// [encryptedDerive] replaces the encrypted box's Argon2id in tests.
 ModuleRegistry buildModules({
@@ -64,6 +67,7 @@ ModuleRegistry buildModules({
   StewardActions? steward,
   EncryptedBoxAccess? encryptedAccess,
   KekDeriver? encryptedDerive,
+  FlowProposals? flowProposals,
 }) =>
     ModuleRegistry()
       ..register(const NoteModule(), alwaysOn: true, isDefault: true)
@@ -73,7 +77,7 @@ ModuleRegistry buildModules({
       ..register(const ImageModule())
       ..register(const FileModule())
       ..register(AiModule(access: aiAccess))
-      ..register(FlowModule())
+      ..register(FlowModule(proposals: flowProposals))
       ..register(EncryptedModule(access: encryptedAccess, derive: encryptedDerive))
       // The steward's box and inbox (0239); its rules merge as a note does.
       ..register(StewardBoxModule(codec: const StewardBoxCodec(mergeRules: mergeNoteJson), actions: steward))
@@ -329,7 +333,12 @@ Notebook buildAppNotebook({
   );
   return notebook = Notebook(
     PageStore(pagesDirectory ?? defaultPagesDirectory()),
-    buildModules(aiAccess: aiAccess, steward: NotebookStewardActions(() => notebook), encryptedAccess: encrypted),
+    buildModules(
+      aiAccess: aiAccess,
+      steward: NotebookStewardActions(() => notebook),
+      encryptedAccess: encrypted,
+      flowProposals: flowProposalsOf(() => notebook),
+    ),
     bindersFile: binders,
     recoveryDirectory: defaultRecoveryDirectory(binders),
     pickFolder: pickFolderFor(icloud),

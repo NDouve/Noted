@@ -14,11 +14,16 @@ class StewardInboxBadge extends StatelessWidget {
     required this.count,
     required this.warn,
     this.missed = 0,
+    this.proposals = 0,
     this.onTap,
   });
 
   /// Open inbox entries.
   final int count;
+
+  /// Tracker proposals that wait for the user (open or out of date), counted
+  /// into the badge with the entries.
+  final int proposals;
 
   /// Missed approvals (device-local), counted into the badge with the entries.
   final int missed;
@@ -27,18 +32,19 @@ class StewardInboxBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final total = count + missed;
+    final total = count + missed + proposals;
     if (total == 0 && !warn) return const SizedBox.shrink();
     final m = NotedMetrics.of(context);
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+    // One number, and what it is made of in the tip.
+    final parts = [
+      if (count > 0) count == 1 ? '1 inbox entry' : '$count inbox entries',
+      if (proposals > 0) proposals == 1 ? '1 proposal' : '$proposals proposals',
+      if (missed > 0) missed == 1 ? '1 missed approval' : '$missed missed approvals',
+    ];
     final tip = [
-      if (count > 0 && missed > 0)
-        '$count inbox ${count == 1 ? 'entry' : 'entries'} and $missed missed ${missed == 1 ? 'approval' : 'approvals'}'
-      else if (count > 0)
-        count == 1 ? '1 inbox entry' : '$count inbox entries'
-      else if (missed > 0)
-        missed == 1 ? '1 missed approval' : '$missed missed approvals',
+      if (parts.length > 1) '${parts.take(parts.length - 1).join(', ')} and ${parts.last}' else ...parts,
       if (warn) "The steward can't see this binder",
     ].join('. ');
     return Tooltip(

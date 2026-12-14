@@ -156,6 +156,15 @@ void main() {
     ops: ops,
   );
 
+  // Approve with the record as the binder file holds it (what the user was shown).
+  Future<void> approveOf(String page, String box, String id, {Map<String, String> exitsMet = const {}}) => nb.approveTrackerProposalOnPage(
+    page,
+    box,
+    id,
+    exitsMet: exitsMet,
+    shown: NotebookTracker.trackerOpsSignature(savedBinder().trackerProposals.firstWhere((r) => r.id == id)),
+  );
+
   TrackerProposalStatus statusOf(String page, String box, String id) =>
       nb.trackerProposalsFor(page, box).firstWhere((v) => v.proposal.id == id).state.status;
 
@@ -171,7 +180,7 @@ void main() {
       await nb.refreshTrackerProposals(binderPath);
       expect(statusOf(page, box, id), TrackerProposalStatus.pending);
       expect(nb.trackerPendingCount(binderPath), 1);
-      await nb.approveTrackerProposalOnPage(page, box, id);
+      await approveOf(page, box, id);
       expect(flowOf(box).items.where((i) => i.title == 'Idea'), hasLength(1));
       expect(flowOf(box).trackerAppliedIds, {id});
       await nb.refreshTrackerProposals(binderPath);
@@ -202,7 +211,7 @@ void main() {
       await nb.flush();
       await nb.refreshTrackerProposals(binderPath);
       expect(statusOf(page, box, id), TrackerProposalStatus.outOfDate);
-      await expectLater(nb.approveTrackerProposalOnPage(page, box, id), throwsA(isA<NotebookException>()));
+      await expectLater(approveOf(page, box, id), throwsA(isA<NotebookException>()));
       expect(flowOf(box).itemsById['s1']!.title, 'User title');
       expect(flowOf(box).trackerAppliedIds, isEmpty);
     });
@@ -226,7 +235,7 @@ void main() {
       ]));
       await userEdit([FlowWireOp.updateItem('p1', {'state': 'active'})]);
       await nb.refreshTrackerProposals(binderPath);
-      await expectLater(nb.approveTrackerProposalOnPage(page, box, two), throwsA(isA<NotebookException>()));
+      await expectLater(approveOf(page, box, two), throwsA(isA<NotebookException>()));
       final done = idOf(await propose(code, page, box, [
         {'op': 'setStatus', 'ids': ['s1'], 'status': 'done', 'expect': 'doing'},
         {
@@ -238,13 +247,13 @@ void main() {
       ]));
       await nb.refreshTrackerProposals(binderPath);
       expect(nb.trackerPhasesToConfirm(page, box, done).map((i) => i.id), ['p1']);
-      await expectLater(nb.approveTrackerProposalOnPage(page, box, done), throwsA(isA<NotebookException>()));
+      await expectLater(approveOf(page, box, done), throwsA(isA<NotebookException>()));
       await expectLater(
-        nb.approveTrackerProposalOnPage(page, box, done, exitsMet: {'p1': flowExitHash('Another line')}),
+        approveOf(page, box, done, exitsMet: {'p1': flowExitHash('Another line')}),
         throwsA(isA<NotebookException>()),
         reason: 'a hash of text that was not the one shown',
       );
-      await nb.approveTrackerProposalOnPage(page, box, done, exitsMet: {'p1': flowExitHash('Ship it')});
+      await approveOf(page, box, done, exitsMet: {'p1': flowExitHash('Ship it')});
       expect(flowOf(box).itemsById['p1']!.exitConfirmed, isTrue);
       expect(flowOf(box).itemsById['p1']!.trackerState, FlowPhaseStateValue.done);
     });
@@ -254,7 +263,7 @@ void main() {
       await nb.refreshTrackerProposals(binderPath);
       final p = nb.trackerProposalsFor(page, box).single.proposal;
       final before = flowOf(box);
-      await nb.approveTrackerProposalOnPage(page, box, id);
+      await approveOf(page, box, id);
       await nb.flush();
       final hereAt = flowOf(box).trackerApplied.single.at!;
       // The other device approved it too, a minute later, from the same base.
@@ -302,7 +311,7 @@ void main() {
       await nb.refreshTrackerProposals(binderPath);
       nb.current!.setEditing(box, true);
       expect(nb.trackerApproveOffReason(page, box), 'Finish editing this box first.');
-      await expectLater(nb.approveTrackerProposalOnPage(page, box, id), throwsA(isA<NotebookException>()));
+      await expectLater(approveOf(page, box, id), throwsA(isA<NotebookException>()));
       expect(flowOf(box).trackerAppliedIds, isEmpty);
       nb.current!.setEditing(box, false);
       expect(nb.trackerApproveOffReason(page, box), isNull);
@@ -313,7 +322,7 @@ void main() {
       await nb.refreshTrackerProposals(binderPath);
       final b = nb.current!.page.node(box)! as BoxRecord;
       expect(nb.current!.putBoxRecord(b.withConflict(BoxConflict.other(node: b.toRaw(), at: 2000, device: 'PC-B'))), isTrue);
-      await expectLater(nb.approveTrackerProposalOnPage(page, box, id), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('conflict'))));
+      await expectLater(approveOf(page, box, id), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('conflict'))));
       expect(flowOf(box).trackerAppliedIds, isEmpty);
     });
 
@@ -339,7 +348,7 @@ void main() {
       final fileBefore = File('$binderPath/$binderFileName').readAsBytesSync();
       final pageBefore = File('$binderPath/$page.canvas').readAsBytesSync();
       expect(nb.trackerApproveOffReason(page, box), 'This page is read-only.', reason: 'the open page of a pull-only binder is read-only');
-      await expectLater(nb.approveTrackerProposalOnPage(page, box, id), throwsA(isA<NotebookException>()));
+      await expectLater(approveOf(page, box, id), throwsA(isA<NotebookException>()));
       await expectLater(nb.rejectTrackerProposal(binderPath, id), throwsA(isA<NotebookException>()));
       expect(File('$binderPath/$binderFileName').readAsBytesSync(), fileBefore);
       expect(File('$binderPath/$page.canvas').readAsBytesSync(), pageBefore);
@@ -348,15 +357,15 @@ void main() {
     test('a proposal applied already is not applied again', () async {
       final id = idOf(await propose(code, page, box, [_idea]));
       await nb.refreshTrackerProposals(binderPath);
-      await nb.approveTrackerProposalOnPage(page, box, id);
+      await approveOf(page, box, id);
       await expectLater(
-        nb.approveTrackerProposalOnPage(page, box, id),
+        approveOf(page, box, id),
         throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('applied already'))),
       );
       expect(flowOf(box).items.where((i) => i.title == 'Idea'), hasLength(1));
     });
 
-    test('Approve is off, with the reason, for a box in conflict, a sealed box and a tracker of a newer version', () async {
+    test('Approve is off, with the reason, for a box in conflict and a tracker of a newer version', () async {
       final b = nb.current!.page.node(box)! as BoxRecord;
       final conflict = b.withConflict(BoxConflict.other(node: b.toRaw(), at: 2000, device: 'PC-B'));
       expect(nb.current!.putBoxRecord(conflict), isTrue);
@@ -414,7 +423,7 @@ void main() {
       }
 
       // Approved here first, then the rejection (another device's) arrives.
-      await nb.approveTrackerProposalOnPage(page, box, a);
+      await approveOf(page, box, a);
       rewrite(a, DateTime.now().millisecondsSinceEpoch);
       await nb.checkBinderFile(file.path, force: true);
       await nb.refreshTrackerProposals(binderPath);
@@ -424,7 +433,7 @@ void main() {
       await nb.checkBinderFile(file.path, force: true);
       await nb.refreshTrackerProposals(binderPath);
       expect(statusOf(page, box, b), TrackerProposalStatus.rejected);
-      await nb.approveTrackerProposalOnPage(page, box, b);
+      await approveOf(page, box, b);
       await nb.refreshTrackerProposals(binderPath);
       expect(statusOf(page, box, b), TrackerProposalStatus.applied);
     });
@@ -744,7 +753,7 @@ void main() {
       final id = idOf(await propose(code, page, box, [_idea]));
       await nb.refreshTrackerProposals(binderPath);
       final fileBefore = File('$binderPath/$binderFileName').readAsStringSync();
-      await nb.approveTrackerProposalOnPage(page, box, id);
+      await approveOf(page, box, id);
       final onScreen = jsonEncode(flowOf(box).toJson());
       await restarted();
       expect(jsonEncode(flowOf(box).toJson()), onScreen);
@@ -757,7 +766,7 @@ void main() {
       final id = idOf(await propose(code, page, box, [_idea]));
       await nb.refreshTrackerProposals(binderPath);
       final before = jsonEncode(flowOf(box).toJson());
-      await nb.approveTrackerProposalOnPage(page, box, id);
+      await approveOf(page, box, id);
       nb.current!.undo();
       await nb.flush();
       await restarted();
@@ -776,7 +785,7 @@ void main() {
       failing = nb.binders.firstWhere((b) => b.path == binderPath).store as FailStore;
       failing.failWith = const FileSystemException('disk full');
       await nb.refreshTrackerProposals(binderPath);
-      await expectLater(nb.approveTrackerProposalOnPage(page, box, id), throwsA(isA<NotebookException>()));
+      await expectLater(approveOf(page, box, id), throwsA(isA<NotebookException>()));
       final onScreen = jsonEncode(flowOf(box).toJson());
       expect(flowOf(box).trackerAppliedIds, {id}, reason: 'kept on screen');
       final file = readPage(File('$binderPath/$page.canvas').readAsStringSync());
