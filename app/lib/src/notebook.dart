@@ -12222,6 +12222,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The holders of each flow box's records that its view listens to, by box id.
   final Map<String, TrackerRecords> _trackerHolders = {};
   // The number of the latest reading of each binder's proposals (older ones drop their result).
+  // The number each reading of a binder takes (issued), and the newest one that
+  // has read its binder file (the one whose result counts).
+  final Map<String, int> _trackerGenIssued = {};
   final Map<String, int> _trackerGen = {};
   // The files a landing of copies' records was refused for (by binder): the same
   // files are not tried again by themselves, only when one changes or the user

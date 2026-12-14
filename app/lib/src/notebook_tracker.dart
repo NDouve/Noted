@@ -307,17 +307,30 @@ extension NotebookTracker on Notebook {
     // A copy's rejection is merged into the file by a reading; this asks the file.
     final binderPath = _loc[pageId];
     if (binderPath != null && _binders[binderPath]?.available == true) {
-      final read = await _stewardPageRead(() => _binderStore(Directory(binderPath)).read());
+      // A read that hangs (a cloud folder) must not keep every decision off:
+      // it is given a time limit, and the user is told (A-3).
+      final BinderRead read;
+      try {
+        read = await _stewardPageRead(() => _binderStore(Directory(binderPath)).read()).timeout(NotebookTracker.trackerApproveReadLimit);
+      } on TimeoutException {
+        throw const NotebookException("Noted couldn't read the binder file in time, so nothing was changed. Try again.");
+      }
       if (read is BinderFound) {
         final filed = read.binder.trackerProposalEntries?.map((e) => e.record).whereType<TrackerProposal>().where((x) => x.id == proposalId).firstOrNull;
         if (filed != null && (filed.isRejected || filed.isTombstone)) throw const NotebookException('That proposal is no longer waiting.');
       }
     }
+    // An editor may have opened in the box while that read waited: its draft is
+    // the user's own edit, committed first, so no draft is open under the
+    // approval (A-2).
+    if (fromBoxView) _current?.commitOpenEditors();
     final off = trackerApproveOffReason(pageId, boxId, fromBoxView: fromBoxView);
     if (off != null) throw NotebookException(off);
     final c = _current!;
     final p = _trackerRecord(pageId, boxId, proposalId);
     if (p == null) throw const NotebookException('That proposal is not there any more.');
+    // A record a counting copy holds as rejected is not waiting either.
+    if (p.isRejected) throw const NotebookException('That proposal is no longer waiting.');
     if (shown != trackerOpsSignature(p)) throw const NotebookException('The proposal changed. Look at it again.');
     final data = _trackerFlowOf(c.page, boxId)!;
     final r = approveTrackerProposal(data, p, at: now().millisecondsSinceEpoch, confirmedExits: exitsMet);
@@ -433,6 +446,11 @@ extension NotebookTracker on Notebook {
 
   /// How many readings of binders' proposals are running now (a test seam).
   @visibleForTesting
+  /// How long Approve waits for the binder file to be read (a cloud folder can
+  /// hang), then tells the user and changes nothing.
+  @visibleForTesting
+  static Duration trackerApproveReadLimit = const Duration(seconds: 10);
+
   static int trackerRefreshesRunningForTest = 0;
 
   /// Whether a reading of the proposals runs or is about to start (a test seam:
@@ -453,14 +471,16 @@ extension NotebookTracker on Notebook {
     if (_disposed) return;
     final s = _binders[binderPath];
     if (s == null || !s.available) return;
-    // Readings of one binder are ordered: one that ends after a newer one has
-    // started drops its result (H-1), so an older reading never overwrites a
-    // newer one.
-    final gen = _trackerGen[binderPath] = (_trackerGen[binderPath] ?? 0) + 1;
-    bool stale() => _disposed || _trackerGen[binderPath] != gen;
+    // Readings of one binder are ordered by when they started: one that ends
+    // after a newer one has read its file drops its result (H-1), so an older
+    // reading never overwrites a newer one. A newer reading that can't read the
+    // file counts for nothing, so a good older one is kept (A-1).
+    final gen = _trackerGenIssued[binderPath] = (_trackerGenIssued[binderPath] ?? 0) + 1;
+    bool stale() => _disposed || !_trackerGenIssued.containsKey(binderPath) || (_trackerGen[binderPath] ?? 0) > gen;
     final store = _binderStore(Directory(binderPath));
     final read = await _stewardPageRead(() => store.read());
     if (read is! BinderFound || _disposed) return;
+    if (gen > (_trackerGen[binderPath] ?? 0)) _trackerGen[binderPath] = gen;
     final binder = read.binder;
     final fileEntries = binder.trackerProposalEntries;
     if (fileEntries == null) {
@@ -670,6 +690,7 @@ extension NotebookTracker on Notebook {
     _trackerFileMember.remove(path);
     _trackerLandRefused.remove(path);
     _trackerGen.remove(path);
+    _trackerGenIssued.remove(path);
     if (_trackerBinders.remove(path) != null) {
       _trackerPublish();
       notifyListeners();

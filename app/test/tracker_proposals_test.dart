@@ -913,6 +913,88 @@ void main() {
       await sub.cancel();
     });
 
+    test('A-1: a newer reading that can not read the binder file does not make a good older one stale', () async {
+      final (page2, box2) = await secondTracker();
+      idOf(await propose(code, page, box, [_idea]));
+      idOf(await propose(code, page2, box2, [_idea]));
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.refreshTrackerProposals(binderPath);
+      await until(() => !nb.trackerBusyForTest, what: 'the readings the setup started');
+      final h = holdRead(page2);
+      filedBySync(record('sync0001', page2, box2, [_idea]));
+      final older = nb.refreshTrackerProposals(binderPath);
+      await h.held;
+      // The newer reading finds the file unreadable (a sync halfway), and gives up.
+      final file = File('$binderPath/$binderFileName');
+      final good = file.readAsStringSync();
+      file.writeAsStringSync('{ not a binder');
+      await nb.refreshTrackerProposals(binderPath);
+      file.writeAsStringSync(good);
+      h.release();
+      await older;
+      await until(() => !nb.trackerBusyForTest, what: 'every reading to end');
+      expect(statusOf(page2, box2, 'sync0001'), TrackerProposalStatus.pending, reason: 'the older reading read the file well, and nothing newer did');
+    });
+
+    test('A-2: an editor that opened in the box while Approve read the binder file has its draft committed first', () async {
+      final a = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final shown = NotebookTracker.trackerOpsSignature(savedBinder().trackerProposals.firstWhere((r) => r.id == a));
+      var committed = 0;
+      var armed = true;
+      NotebookSteward.stewardPageReadHookForTest = (phase) async {
+        if (phase != 'reading' || !armed) return;
+        armed = false;
+        // The user starts typing in a cell while the read waits.
+        nb.current!.addEditorCommit(() {
+          committed++;
+          final r = applyFlowOps(flowOf(box), [FlowWireOp.updateItem('s1', {'title': 'Typed meanwhile'})]) as FlowOpsApplied;
+          nb.current!.editBox(box, r.data, undo: FlowEdit(r.inverse));
+        });
+      };
+      addTearDown(() => NotebookSteward.stewardPageReadHookForTest = null);
+      await nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true);
+      expect(committed, 1, reason: 'the draft is committed again before the approval');
+      expect(flowOf(box).itemsById['s1']!.title, 'Typed meanwhile');
+      expect(flowOf(box).items.where((i) => i.title == 'Idea'), hasLength(1), reason: 'and the approval went on top of it');
+    });
+
+    test('A-3: a read of the binder file that hangs ends Approve with a message after the time limit', () async {
+      final a = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final shown = NotebookTracker.trackerOpsSignature(savedBinder().trackerProposals.firstWhere((r) => r.id == a));
+      final hang = Completer<void>();
+      var armed = true;
+      NotebookSteward.stewardPageReadHookForTest = (phase) async {
+        if (phase != 'reading' || !armed) return;
+        armed = false;
+        await hang.future;
+      };
+      final was = NotebookTracker.trackerApproveReadLimit;
+      NotebookTracker.trackerApproveReadLimit = const Duration(milliseconds: 200);
+      addTearDown(() {
+        NotebookTracker.trackerApproveReadLimit = was;
+        NotebookSteward.stewardPageReadHookForTest = null;
+      });
+      await expectLater(
+        nb.approveTrackerProposalOnPage(page, box, a, shown: shown),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('in time'))),
+      );
+      expect(flowOf(box).items.where((i) => i.title == 'Idea'), isEmpty);
+      hang.complete();
+    });
+
+    test('A-4: Reject of a proposal this binder does not hold is told, and rejects nothing; of one it holds, rejects it in the file', () async {
+      final a = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final before = File('$binderPath/$binderFileName').readAsStringSync();
+      await expectLater(nb.rejectTrackerProposal(binderPath, 'nobody0001'), throwsA(isA<NotebookException>()));
+      expect(File('$binderPath/$binderFileName').readAsStringSync(), before, reason: 'nothing was written');
+      expect(savedBinder().trackerProposals.firstWhere((r) => r.id == a).isRejected, isFalse);
+      await nb.rejectTrackerProposal(binderPath, a);
+      expect(savedBinder().trackerProposals.firstWhere((r) => r.id == a).isRejected, isTrue);
+    });
+
     test('G-5: a reading of unchanged files and pages reads no page, however often it is asked for', () async {
       final (page2, box2) = await secondTracker();
       idOf(await propose(code, page, box, [_idea]));
