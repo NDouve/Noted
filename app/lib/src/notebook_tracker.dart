@@ -46,9 +46,15 @@ extension NotebookTracker on Notebook {
   /// state, as last read ([refreshTrackerProposals]); empty when none or not
   /// read yet. Listen to the notebook for changes. No work is done here.
   List<TrackerProposalView> trackerProposalsFor(String pageId, String boxId) {
+    final key = _boxKey(pageId, boxId);
     final loc = _loc[pageId];
-    if (loc == null) return const [];
-    return _trackerBinders[loc]?.views[_boxKey(pageId, boxId)] ?? const [];
+    if (loc != null) return _trackerBinders[loc]?.views[key] ?? const [];
+    // A page that has not arrived: whichever binder holds a record for it.
+    for (final b in _trackerBinders.values) {
+      final v = b.views[key];
+      if (v != null) return v;
+    }
+    return const [];
   }
 
   /// The number of proposals of binder [binderPath] that wait for the user

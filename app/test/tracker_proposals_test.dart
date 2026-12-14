@@ -306,6 +306,92 @@ void main() {
     });
   });
 
+  group('copies of the binder file', () {
+    late String code, page, box;
+    setUp(() async {
+      code = await connected();
+      (page, box) = await trackerBox(code);
+      nb.questioner = (q, title) async => true;
+    });
+
+    List<Object?> ops(String title) => [
+      {'op': 'addItem', 'id': 'zz${title.hashCode.abs()}', 'title': title, 'type': 'feature', 'priority': 'p2', 'parent': 'inbox'},
+    ];
+
+    // The path of the listed copy [name], as the notebook lists it.
+    String listed(String name) => nb.binderCopyRows(nb.binders.firstWhere((b) => b.path == binderPath)).firstWhere((r) => r.name == name).path;
+
+    test('a proposal only in a conflict copy is shown, lands in the file, survives the copy\'s deletion and appears once', () async {
+      final r = record('copyonly1', page, box, ops('From a copy'));
+      final copy = writeCopy([r]);
+      await nb.refreshBinderCopies(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(nb.trackerProposalsFor(page, box).map((v) => v.proposal.id), ['copyonly1']);
+      expect(savedBinder().trackerProposals.map((p) => p.id), ['copyonly1'], reason: 'the merge landed in the binder file');
+      expect(await nb.deleteBinderCopy(binderPath, listed('noted-binder-conflict-1.json')), isTrue);
+      expect(copy.existsSync(), isFalse);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(nb.trackerProposalsFor(page, box).map((v) => v.proposal.id), ['copyonly1']);
+    });
+
+    test('a temporary file and a set-aside do not count as copies', () async {
+      final r = record('tempnot1', page, box, ops('From a temp'));
+      final tmp = writeCopy([r], name: 'noted-binder.json.123-1.tmp');
+      await nb.refreshBinderCopies(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(nb.trackerProposalsFor(page, box), isEmpty);
+      expect(savedBinder().trackerProposals, isEmpty);
+      expect(tmp.existsSync(), isTrue);
+    });
+
+    test('the binder file replaced by a version without the record between the merge and the unlink: the copy is kept, then merged again', () async {
+      final r = record('replaced1', page, box, ops('Replaced'));
+      final copy = writeCopy([r]);
+      final withoutRecords = savedBinder().write();
+      await nb.refreshBinderCopies(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(savedBinder().trackerProposals.map((p) => p.id), ['replaced1']);
+      NotebookSteward.copyDeleteStartedHookForTest = () async {
+        // Another device's older binder file arrives, without the record.
+        File('$binderPath/$binderFileName').writeAsStringSync(Binder.parse(withoutRecords).withTrackerProposals(const []).write());
+      };
+      addTearDown(() => NotebookSteward.copyDeleteStartedHookForTest = null);
+      // The store's own bytes: the older file without the member at all.
+      final plain = Binder.parse(savedBinder().write());
+      expect(plain.trackerProposals, isNotEmpty);
+      await expectLater(
+        nb.deleteBinderCopy(binderPath, listed('noted-binder-conflict-1.json')),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('holds proposals'))),
+      );
+      expect(copy.existsSync(), isTrue, reason: 'the copy is the only holder of the record now');
+      NotebookSteward.copyDeleteStartedHookForTest = null;
+      // Reload: the copy and the proposal survive.
+      await nb.refreshBinderCopies(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(nb.trackerProposalsFor(page, box).map((v) => v.proposal.id), ['replaced1']);
+      expect(savedBinder().trackerProposals.map((p) => p.id), ['replaced1']);
+    });
+
+    test('reading again with nothing changed derives nothing again', () async {
+      idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final runs = NotebookTracker.trackerDeriveRunsForTest;
+      await nb.refreshTrackerProposals(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(NotebookTracker.trackerDeriveRunsForTest, runs);
+    });
+
+    test('a proposal for a page that has not arrived is waiting; for a page of another box it is gone', () async {
+      final waiting = record('waiting1', 'pagenotsyncedyet', 'boxnotsyncedyet', ops('Later'));
+      final gone = record('gone0001', page, 'nosuchbox', ops('Nowhere'));
+      writeCopy([waiting, gone]);
+      await nb.refreshBinderCopies(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf('pagenotsyncedyet', 'boxnotsyncedyet', 'waiting1'), TrackerProposalStatus.waiting);
+      expect(statusOf(page, 'nosuchbox', 'gone0001'), TrackerProposalStatus.gone);
+    });
+  });
+
   group('filing', () {
     test('a proposal is stored in the binder file and its id answered; the same ops again answer the same id', () async {
       final code = await connected();
