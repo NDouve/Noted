@@ -2278,7 +2278,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0161 — Baseline scope, 2026-11-14
 - **Date:** 2026-11-14
-- **Status:** Active (decided by the maintainer). Amends 0078's phase lists, as kept in `CLAUDE.md`; amends 0055's exclusion of table import and 0038's note that other storage locations come in later phases. Its out-of-scope list is amended by 0163. Import is built in 0191, except Word pages and slides as images.
+- **Status:** Active (decided by the maintainer). Amends 0078's phase lists, as kept in `CLAUDE.md`; amends 0055's exclusion of table import and 0038's note that other storage locations come in later phases. Its out-of-scope list is amended by 0163 and 0269; its in-scope list is extended by 0269 and 0271. Import is built in 0191, except Word pages and slides as images.
 - **Decision:**
   - **In scope, added:**
     - storage in iCloud Drive, Google Drive and WebDAV alongside OneDrive, for the iPad, Android and browser builds;
@@ -3565,6 +3565,88 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Decision:** the team's reviewer checks every fix before the next Codex round. A diff gets two rounds, and a third only when every finding of round 2 was introduced by round 1's fixes. It merges only with no open P0 or P1.
 - **Rationale:** repeated rounds on one diff cost hours and found smaller and smaller things.
 - **Alternatives considered:** rounds until nothing is found.
+
+## 0269 — Workspace modules: Noted is the workspace
+- **Date:** 2026-12-14
+- **Status:** Active (the maintainer, 2026-12-13). Amends 0161's phase lists, as kept in `CLAUDE.md`, and narrows its exclusion of Excel boxes. Its in-scope list is extended by 0271; the Map box is refined by 0270.
+- **Decision:**
+  - Noted is the workspace: spreadsheets, documents, scratch notes, windows onto project pages and AI notes side by side. New capabilities are modules behind the Box API, with their tools in Noted's one toolbar, never a second toolbar. Standalone versions are not in scope.
+  - **In scope, added:**
+    - the Sheet box, in a narrow form, with no charts of its own;
+    - Visual and Slicer boxes for reporting. The user decides whether one box, a frame or a whole page is the report. Export types are not limited;
+    - the Map box, a simple map that starts with KML/KMZ and shapefiles;
+    - the Plan box, a simple floor plan editor. Turning photos into plans is not a Noted function;
+    - a code block, and a File box that opens and saves plain text and code files in place;
+    - linked Office files, opened in the user's office app;
+    - Focus view, the pane workspace, the command registry and sidecar payloads for large boxes;
+    - slide frames: slides are frames on a page, seen side by side. Links between frames set the order, and a transition is edited on its link. PDF and PNG export first; `.pptx` export later.
+  - **Out of scope:** Word, PowerPoint or Excel clones, and an embedded LibreOffice.
+  - **Starting libraries:** `worksheet`, `excel_plus`, `re_editor`, `flutter_map` and `proj4dart`, each behind Noted's own interface and pinned to an exact version.
+  - Motivating uses: floor plans with outlets, hookups, furniture and issue logs; a mapped property; photos that track marks over time; reports from linked CSV or JSON data.
+  - Nothing here is built yet.
+- **Rationale:** one place for documents, data and AI notes, instead of separate apps.
+- **Alternatives considered:** full Office clones; an embedded LibreOffice; standalone apps beside Noted.
+
+## 0270 — The Map box starts as a 2D map
+- **Date:** 2026-12-14
+- **Status:** Active (the maintainer: 2D first and the globe later; the build team (PM chat), 2026-12-13: the shapefile reader and network use). Refines 0269.
+- **Decision:**
+  - The Map box starts as a 2D map. A 3D globe is a later, separate module, once it works on desktop and mobile.
+  - The Map box has its own shapefile reader. `dart_shp` is not used.
+  - The Map box makes no network requests until the user turns imagery on. It declares every domain it contacts, and its settings text says that tile requests reveal the area viewed. USGS imagery is public domain with attribution, and covers the US only.
+- **Rationale:** MapLibre's Flutter globe and terrain work only on the web today. `dart_shp` is a port of GeoTools, which is LGPL 2.1.
+- **Alternatives considered:** the globe first; `dart_shp`; `shapekit` (ISC, not on Noted's licence list); OpenStreetMap's public tiles.
+
+## 0271 — Collection, capture and windows onto data
+- **Date:** 2026-12-14
+- **Status:** Active (the maintainer, 2026-12-13; the shared foundations: the build team (PM chat), 2026-12-13). Extends 0269's in-scope list.
+- **Decision:**
+  - **The Collection box** is a module of its own, separate from the flow box. The flow box covers org charts, project trackers and Gantt-style plans. Collection organizes and maintains records with its own functions. The two share only a data-source interface.
+  - **Real-world capture** is a core job: audio notes, scanning, image annotation and photo comparison. Transcription and OCR come from outside tools. Camera capture starts with `image_picker`.
+  - **Windows onto data:** a box's data is shown on other pages without copies, read-only first.
+  - A shared data-source interface and one attachment lifecycle are the foundation for all three.
+  - Nothing here is built yet.
+- **Rationale:** these were the strongest candidates in an outside review of module ideas, and they fit the workspace of 0269.
+- **Alternatives considered:** Collection as a view of the flow box; copies of data on each page.
+
+## 0272 — Code aliases for the MCP connector
+- **Date:** 2026-12-14
+- **Status:** Active (the maintainer, 2026-12-13). Design and build pending.
+- **Decision:** a code can be saved on the user's machine under a name, and an AI passes only that name. Codes never appear in chat text, prompts, reports or logs. Noted saves an alias only when the user chooses to, and replacing or revoking a code updates or removes its aliases. An unknown alias, or one whose code is revoked or expired, is refused the same way as a bad code.
+- **Rationale:** using a code meant pasting it into a chat, where it stays in the transcript.
+- **Alternatives considered:** codes in chat text; files dropped into cloud storage for Noted to pick up (rejected: writes go through the connector).
+
+## 0273 — The template catalog
+- **Date:** 2026-12-14
+- **Status:** Active (the maintainer: who builds the catalog; the build team (PM chat), 2026-12-13: licences and checks).
+- **Decision:**
+  - Catalog templates are built outside the Noted team, in a separate private repository, against template contract 1. The Noted team keeps the contract, the validator, the import tests and the integration.
+  - Catalog data is CC0. Catalog READMEs and docs are MPL-2.0.
+  - Every batch passes the import test before it is offered in Noted. Defects are reported by template id and version.
+- **Rationale:** the catalog grows in parallel with the app, and the contract keeps it compatible.
+- **Alternatives considered:** templates written by the build team.
+
+## 0274 — Curator stage 2
+- **Date:** 2026-12-14
+- **Status:** Active (the maintainer: the product direction, 2026-12-13; the build team (PM chat): the order and the identity requirement).
+- **Decision:** curator stage 2 follows the approved spec (`runs/designs/2026-12-13-curator-stage-2-spec.md` in the build repository), in four parts: 2A foundation, 2B execution, 2C adaptive and 2D validation and adoption. It starts after the development tracker and the catalog import. 2A designs an operation identity that survives sync; the device-local `entry_id` log (0264) isn't enough.
+- **Rationale:** curation runs on several devices, so an operation must be recognized everywhere it syncs.
+- **Alternatives considered:** reusing the local `entry_id` log.
+
+## 0275 — How the workspace modules are built
+- **Date:** 2026-12-14
+- **Status:** Active (the build team: the planning chat and the PM chat, 2026-12-13 and 2026-12-14). The maintainer can change the order.
+- **Decision:**
+  - **Order:** the File box and code block; Focus view, the pane workspace and the command registry; sidecar payloads and linked Office files; Sheet; Visual and Slicer; slide frames and Present mode; Plan; Map; then the data-source foundation with Collection, capture and windows onto data.
+  - **Built together:** Sheet and Plan with Focus view and the command registry; Sheet with the pane workspace and sidecar payloads; slide frames with container boxes and box-to-box links.
+  - **Frames:** a frame is a box that holds boxes. Unsupported box types inside it pass through byte for byte (invariant 2). A frame with two outgoing links follows the first unless another is picked.
+  - **Reports** first read linked CSV or JSON exports. Live feeds come later.
+  - **Plan box limit:** scale from one known length; walls with snapping and dimensions; doors and windows; named rooms with area; symbols and furniture; layers (structure, electrical, plumbing, furniture); an optional tracing image; pins that link to pages; PNG and PDF export; a text model an AI can read over MCP. Not 3D, constraints, curves, DXF or photo-to-plan. It doesn't build on `flutter_map`.
+  - **Encryption:** nothing derived from an encrypted box (formula values, a visual's data, thumbnails, sidecars, extracted text, search terms, map or plan text models) is cached, indexed or exported in the clear. A visual or slicer bound to an encrypted source shows locked and holds no values while locked. Each module's design note checks this.
+  - **Packages:** each approved package gets a licence check, an exact pin and a regression test before use.
+  - **Specs:** formula, Plan and slide details are settled in each module's design note, from the prepared specs and test cases in `runs/designs/prep/` of the build repository.
+- **Rationale:** shared foundations first, so each module reuses them.
+- **Alternatives considered:** building each module on its own.
 
 ---
 

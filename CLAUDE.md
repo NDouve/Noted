@@ -86,13 +86,18 @@ When the maintainer says **curate**, update `docs/decisions.md` and nothing else
 - sharing and opening a binder as a plain `.zip` of its folder
 - the browser version (a static web build, no server)
 - the flow box (`noted.flow`): one model of items, statuses and links, shown as Timeline, Flowchart, Org chart and Roadmap, and written by the steward, with CSV and JSON import and PNG, CSV, JSON and text export (built on its own branch; merged after the steward and encrypted boxes, 0240, 0245)
+- code aliases for the MCP connector (0272)
+- the workspace modules (0269, 0275): the Sheet box (narrow, no charts), Visual and Slicer boxes, the Map box (2D first, 0270), the Plan box, the code block and File box, linked Office files, Focus view, the pane workspace and sidecar payloads, and slide frames
+- the Collection box, real-world capture and read-only windows onto data, on a shared data-source interface (0271)
+- curator stage 2 (0274), after the development tracker and the catalog import
 
 **Out of scope until the maintainer starts the next phase:**
 - binder passwords and binder encryption
 - per-AI rules, tiers and lanes
 - other integrations, Microsoft sign-in for anything beyond OneDrive sync, and Google sign-in for anything beyond Google Drive
 - Dropbox and other storage providers
-- full Word, PowerPoint and Excel boxes
+- Word, PowerPoint and Excel clones, and an embedded LibreOffice
+- the Map box's 3D globe (a later module, 0270)
 - customizable toolbars (user-arranged or scripted)
 - reMarkable
 
