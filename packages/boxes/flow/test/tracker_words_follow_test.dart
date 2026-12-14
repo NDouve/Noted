@@ -7,6 +7,7 @@
 // look the same are told apart, and what looks the same only by invisible
 // characters is made visible.
 
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -53,7 +54,7 @@ void main() {
     ]);
     expect(
       out[2],
-      'Set the status of "Fix crash" to "Not started"',
+      'Set the status of "Fix crash" to "Not started" (counts as done)',
       reason: 'the status with the id `done` is called Not started now',
     );
     final d = applyFlowOps(box, [
@@ -149,7 +150,7 @@ void main() {
     expect(out[1], 'Move "X" into lane "Crew"');
     expect(
       out[2],
-      'Move "X" into lane "Team"',
+      'Move "X" into lane "Team" (lane 2 of 2)',
       reason: 'only one lane is called Team now',
     );
     expect(out[3], contains('"Review" (does not count as done)'));
@@ -402,7 +403,7 @@ void main() {
         final nm = names[rnd.nextInt(names.length)];
         final itemId = pick(state.items.map((i) => i.id));
         final statusId = pick(state.statuses.map((s) => s.id));
-        final r = rnd.nextInt(10);
+        final r = rnd.nextInt(12);
         Map<String, Object?> op;
         List<(String, String)> ref;
         switch (r) {
@@ -457,6 +458,19 @@ void main() {
             final parent = pick(state.items.map((i) => i.id));
             op = {'op': 'move', 'id': itemId, 'parent': parent};
             ref = [('item', itemId), ('item', parent)];
+          case 10:
+            op = {'op': 'removeItem', 'id': itemId};
+            ref = [('item', itemId)];
+          case 11:
+            final to = pick(state.items.map((i) => i.id));
+            op = {
+              'op': 'addLink',
+              'id': 'l$n',
+              'from': itemId,
+              'to': to,
+              'kind': 'depends',
+            };
+            ref = [('item', itemId), ('item', to)];
           default:
             op = {
               'op': 'updateItem',
@@ -490,13 +504,82 @@ void main() {
           if (alike > 1) {
             expect(
               sentence,
-              contains('${trackerQuoted(label)} ('),
+              anyOf(
+                contains('${trackerQuoted(label)} ('),
+                contains('the new ${trackerQuoted(label)}'),
+                contains('the existing ${trackerQuoted(label)}'),
+              ),
               reason: 'seed $seed: $sentence: twins of "$label" are told apart',
             );
           }
         }
         ops.add(op);
         state = (res).data;
+      }
+      // The whole proposal: an id on a line is also on the line that adds it (or
+      // the thing was in the box); a mark ("the new …") is on the line that adds
+      // it; and two lines about different things never read the same.
+      final lines = trackerOpSentences(ops, start);
+      final before = {
+        for (final i in start.items) i.id,
+        for (final s in start.statuses) s.id,
+        for (final g in start.groups) g.id,
+        for (final l in start.links) l.id,
+      };
+      for (var k = 0; k < lines.length; k++) {
+        for (final mt in RegExp(r'id "([^"]+)"').allMatches(lines[k])) {
+          final id = mt.group(1)!;
+          if (before.contains(id)) continue;
+          final adder = [
+            for (var j = 0; j <= k; j++)
+              if (ops[j]['id'] == id) j,
+          ];
+          expect(
+            adder,
+            isNotEmpty,
+            reason:
+                'seed $seed: line ${k + 1} shows id "$id" that nothing introduced: ${lines.join(' | ')}',
+          );
+          expect(
+            lines[adder.first],
+            contains('id "$id"'),
+            reason:
+                'seed $seed: the line that adds "$id" carries the id: ${lines.join(' | ')}',
+          );
+        }
+        for (final mt in RegExp(
+          r'the new (?:status |lane )?("(?:[^"\\]|\\.)*")',
+        ).allMatches(lines[k])) {
+          final q = mt.group(1)!;
+          // By its name at the time (a thing renamed since is the one the add line named).
+          final earlier = [
+            for (var j = 0; j <= k; j++)
+              if (lines[j].startsWith('Add the new ') ||
+                  (ops[j]['op'] == 'setTracker' &&
+                      lines[j].contains('the new ')))
+                j,
+          ];
+          expect(
+            earlier,
+            isNotEmpty,
+            reason:
+                'seed $seed: line ${k + 1} calls something "the new $q" that no earlier line marks: ${lines.join(' | ')}',
+          );
+        }
+      }
+      for (var a = 0; a < lines.length; a++) {
+        if (ops[a]['op'].toString().startsWith('add')) continue;
+        for (var b = a + 1; b < lines.length; b++) {
+          if (ops[b]['op'].toString().startsWith('add')) continue;
+          if (lines[a] == lines[b]) {
+            expect(
+              jsonEncode(ops[a]),
+              jsonEncode(ops[b]),
+              reason:
+                  'seed $seed: lines ${a + 1} and ${b + 1} read the same about different things: ${lines[a]}',
+            );
+          }
+        }
       }
       accepted++;
     }
@@ -524,26 +607,210 @@ void main() {
         ),
       ),
     );
-    final bare = FlowData(statuses: FlowData.defaultStatuses(), groups: const [], items: [item('a', 'A', 'a')], links: const []);
+    final bare = FlowData(
+      statuses: FlowData.defaultStatuses(),
+      groups: const [],
+      items: [item('a', 'A', 'a')],
+      links: const [],
+    );
     expect(
       say([
         {'op': 'setTracker', 'inbox': 'ibx', 'triage': 'trg', 'cut': 'cutx'},
       ], bare).single,
       'Make this box a tracker: adds an Inbox, a Triage and a Cut status where missing',
     );
-    final twins = say([
+    // Nothing later tells them apart: nothing is marked.
+    final quiet = say([
       {'op': 'addItem', 'id': 'n1', 'title': 'Fix crash', 'parent': 'inbox'},
       {'op': 'addStatus', 'id': 's9', 'label': 'Done'},
     ]);
     expect(
-      twins[0],
+      quiet[0],
+      'Add "Fix crash" to "Inbox": status "Not started", the first',
+    );
+    expect(quiet[1], 'Add the status "Done"');
+  });
+
+  test('T-1: the new and the existing one are told apart in words, and the line that adds the new one carries the mark', () {
+    final out = say([
+      {'op': 'addItem', 'id': 'n1', 'title': 'Fix crash', 'parent': 'inbox'},
+      {'op': 'addStatus', 'id': 's9', 'label': 'Done'},
+      {'op': 'move', 'id': 'n1', 'parent': 'triage'},
+      {
+        'op': 'updateItem',
+        'id': 'w1',
+        'fields': {'priority': 'p0'},
+      },
+      {
+        'op': 'setStatus',
+        'ids': ['w4'],
+        'status': 's9',
+      },
+      {
+        'op': 'setStatus',
+        'ids': ['w4'],
+        'status': 'done',
+      },
+    ]);
+    expect(out[0], startsWith('Add the new "Fix crash" to "Inbox"'));
+    expect(out[1], 'Add the new status "Done"');
+    expect(out[2], 'Move the new "Fix crash" to "Triage"');
+    expect(out[3], startsWith('Change the existing "Fix crash"'));
+    expect(out[4], 'Set the status of "Loose idea" to the new "Done"');
+    expect(out[5], 'Set the status of "Loose idea" to the existing "Done"');
+    expect(
+      out.join('\n'),
+      isNot(contains('id "')),
+      reason: 'no id where words tell them apart',
+    );
+  });
+
+  test('T-1: an id only between two that are new, or two that were there, and the adding line carries it', () {
+    final out = say([
+      {'op': 'addItem', 'id': 'n1', 'title': 'Twin', 'parent': 'inbox'},
+      {'op': 'addItem', 'id': 'n2', 'title': 'Twin', 'parent': 'inbox'},
+      {
+        'op': 'updateItem',
+        'id': 'n1',
+        'fields': {'priority': 'p0'},
+      },
+    ]);
+    expect(
+      out[0],
       endsWith('(id "n1")'),
-      reason: 'another item reads the same',
+      reason: 'a later line shows the id of n1',
     );
     expect(
-      twins[1],
-      endsWith('(id "s9")'),
-      reason: 'another status reads the same',
+      out[1],
+      isNot(contains('id "')),
+      reason: 'nothing shows n2 by its id',
+    );
+    expect(out[2], contains('id "n1"'));
+  });
+
+  test("T-1: setTracker's Inbox, Triage and Cut against items of the same name in a plain box", () {
+    final plain = FlowData(
+      statuses: FlowData.defaultStatuses(),
+      groups: const [],
+      items: [item('a', 'Inbox', 'a'), item('b', 'Triage', 'b')],
+      links: const [],
+    );
+    final out = say([
+      {'op': 'setTracker', 'inbox': 'ibx', 'triage': 'trg', 'cut': 'cutx'},
+      {'op': 'addItem', 'id': 'n1', 'title': 'Idea', 'parent': 'ibx'},
+      {'op': 'move', 'id': 'a', 'parent': 'trg'},
+    ], plain);
+    expect(out[1], startsWith('Add "Idea" to the new "Inbox"'));
+    expect(out[2], 'Move the existing "Inbox" to the new "Triage"');
+    expect(
+      out[0],
+      contains('the new "Inbox"'),
+      reason: 'the line that adds them carries the mark',
+    );
+    expect(out[0], contains('the new "Triage"'));
+    expect(
+      out[0],
+      isNot(contains('the new status')),
+      reason: 'only what a later line calls by a mark',
+    );
+  });
+
+  test('T-2: links with the same ends are told apart by kind and label, then by words, then by id', () {
+    final d = FlowData(
+      statuses: FlowData.defaultStatuses(),
+      groups: const [],
+      items: [item('a', 'Alpha', 'a'), item('b', 'Beta', 'b')],
+      links: [
+        FlowLink(const {'id': 'l1', 'from': 'a', 'to': 'b', 'kind': 'depends'}),
+        FlowLink(const {
+          'id': 'l2',
+          'from': 'a',
+          'to': 'b',
+          'kind': 'leads',
+          'label': 'x',
+        }),
+        FlowLink(const {
+          'id': 'l3',
+          'from': 'a',
+          'to': 'b',
+          'kind': 'leads',
+          'label': 'x',
+        }),
+      ],
+    );
+    final out = say([
+      {'op': 'removeLink', 'id': 'l1'},
+      {'op': 'removeLink', 'id': 'l2'},
+      {'op': 'removeLink', 'id': 'l3'},
+    ], d);
+    expect(out[0], 'Remove the link "Alpha" → "Beta" (depends on)');
+    expect(
+      out[1],
+      'Remove the link "Alpha" → "Beta" (leads to, labelled "x", id "l2")',
+    );
+    expect(
+      out[2],
+      'Remove the link "Alpha" → "Beta"',
+    );
+  });
+
+  test('T-3: the size limit is judged on the whole proposal, as Approve does, not after each op', () {
+    // A box near its 1 MiB limit: the first op grows it past the limit, the
+    // second shrinks it again. Applied together (as Approve does) it is fine.
+    final big = 'x' * 450;
+    final d = FlowData(
+      statuses: FlowData.defaultStatuses(),
+      groups: const [],
+      items: [
+        for (var i = 0; i < 1900; i++)
+          item('i$i', 'Item $i', i.toString().padLeft(5, '0'), {'notes': big}),
+      ],
+      links: const [],
+    );
+    final size = d.encodedBytes;
+    expect(
+      size,
+      greaterThan(FlowLimits.bytes - 60000),
+      reason: 'the box is built close to the limit',
+    );
+    final grow = 'y' * 20000;
+    final ops = <Map<String, Object?>>[
+      for (var k = 0; k < 3; k++)
+        {
+          'op': 'updateItem',
+          'id': 'i$k',
+          'fields': {'notes': grow},
+        },
+      for (var k = 0; k < 3; k++)
+        {
+          'op': 'updateItem',
+          'id': 'i$k',
+          'fields': {'notes': 'short'},
+        },
+      {
+        'op': 'updateItem',
+        'id': 'i10',
+        'fields': {'title': 'Renamed after'},
+      },
+      {
+        'op': 'updateItem',
+        'id': 'i10',
+        'fields': {'title': 'Renamed again'},
+      },
+    ];
+    final whole = applyFlowOps(d, [
+      for (final o in ops) FlowWireOp.fromJson(o),
+    ]);
+    expect(
+      whole,
+      isA<FlowOpsApplied>(),
+      reason: 'Approve applies the ops together: the size is judged at the end',
+    );
+    final out = say(ops, d);
+    expect(
+      out.last,
+      'Change "Renamed after": Title "Renamed after" → "Renamed again"',
+      reason: out.join(' | '),
     );
   });
 }
