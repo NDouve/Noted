@@ -165,6 +165,43 @@ void main() {
     expect(AppFlowyClipboard.lastText, isNull);
   });
 
+  for (final button in ['link-copy', 'link-open']) {
+    testWidgets('$button pressed between the lock and the next frame does nothing', (t) async {
+      final opened = <String>[];
+      final before = linkOpener;
+      linkOpener = (u) async => opened.add(u);
+      addTearDown(() => linkOpener = before);
+      await open(t);
+      access.copies.clear();
+      final press = t.widget<ButtonStyleButton>(k(button)).onPressed!;
+      access.lockAllNow();
+      await Future<void>.value();
+      press();
+      await frames(t, 12);
+      await t.pumpAndSettle();
+      expect(access.copies, isEmpty);
+      expect(opened, isEmpty);
+      expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
+      expect(k('link-address'), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  for (final state in [AppLifecycleState.hidden, AppLifecycleState.paused]) {
+    testWidgets('a lock while the window is ${state.name} takes the open link dialog away', (t) async {
+      await open(t);
+      t.binding.handleAppLifecycleStateChanged(state);
+      addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      access.lockAllNow();
+      // Only frames something asked for, as the engine draws them.
+      for (var i = 0; i < 10 && WidgetsBinding.instance.hasScheduledFrame; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      expect(k('link-address'), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+  }
+
   testWidgets('a lock inside the wait for a second click: no menu, no error afterwards', (t) async {
     await open(t);
     // Close the first dialog, click again and lock before the 200 ms are up.

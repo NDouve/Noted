@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_note/src/note_link.dart' show linkTextSpanDecorator;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -345,7 +346,7 @@ void main() {
       await close(t);
       await frames(t);
       expect(key, findsNothing);
-      expect(editor.selection, Selection.single(path: [0], startOffset: 4, endOffset: 20), reason: 'the link stays selected');
+      expect(editor.selection, Selection.collapsed(Position(path: [0], offset: 20)), reason: 'at the end of the link: typing does not replace it');
       expect(t.testTextInput.hasAnyClients, isTrue, reason: 'the editor has the keyboard');
     });
 
@@ -365,4 +366,59 @@ void main() {
       expect(t.testTextInput.hasAnyClients, isTrue);
     });
   }
+
+  testWidgets('clicks on two links within 200 ms are two first clicks: neither link opens', (t) async {
+    Map<String, Object?> para(String text, String href) => {
+      'type': 'paragraph',
+      'data': {
+        'delta': [
+          {
+            'insert': text,
+            'attributes': {'href': href},
+          },
+        ],
+      },
+    };
+    final editor = EditorState(
+      document: Document.fromJson({
+        'document': {
+          'type': 'page',
+          'children': [para('one', 'https://one.example'), para('two', 'https://two.example')],
+        },
+      }),
+    );
+    addTearDown(editor.dispose);
+    final menus = <String>[];
+    final decorate = linkTextSpanDecorator(
+      editor,
+      onMenu: (_, node, _, _) async => menus.add(node.delta!.toPlainText()),
+    );
+    late BuildContext context;
+    await t.pumpWidget(
+      Builder(
+        builder: (c) {
+          context = c;
+          return const SizedBox();
+        },
+      ),
+    );
+    void click(int n) {
+      final node = editor.document.root.children[n];
+      final op = node.delta!.single as TextInsert;
+      const plain = TextSpan(text: '');
+      final span = decorate(context, node, 0, op, plain, plain) as TextSpan;
+      (span.recognizer! as TapGestureRecognizer).onTap!();
+    }
+
+    click(0);
+    await t.pump(const Duration(milliseconds: 50));
+    click(1);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pump();
+    expect(opened, isEmpty);
+    expect(menus, ['two']);
+    click(1);
+    click(1);
+    expect(opened, ['https://two.example']);
+  });
 }

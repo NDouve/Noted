@@ -106,6 +106,9 @@ const Duration linkMenuDelay = Duration(milliseconds: 200);
 /// the open menu must live with the editor, not in a span.
 class _LinkClicks {
   Timer? timer;
+
+  /// The link the timer belongs to: a click on another link is a first click.
+  String? link;
   bool menuOpen = false;
 }
 
@@ -117,7 +120,7 @@ final Expando<_LinkClicks> _linkClicks = Expando<_LinkClicks>('link clicks');
 /// [linkMenuDelay], a click with Ctrl or Cmd held, or a click in a note that
 /// can't be edited opens the link; a single click selects it and, after the
 /// delay, calls [onMenu] (Noted's own link dialog; one is open at a time). A
-/// click with Shift held only extends the selection. Nothing runs on a
+/// click with Shift held does neither. Nothing runs on a
 /// disposed editor.
 TextSpanDecoratorForAttribute linkTextSpanDecorator(
   EditorState editor, {
@@ -129,7 +132,9 @@ TextSpanDecoratorForAttribute linkTextSpanDecorator(
   final recognizer = TapGestureRecognizer()
     ..onTap = () async {
       if (editor.isDisposed || clicks.menuOpen) return;
-      final second = clicks.timer?.isActive ?? false;
+      final link = '${node.path}:$index';
+      final second = (clicks.timer?.isActive ?? false) && clicks.link == link;
+      clicks.link = link;
       clicks.timer?.cancel();
       if (HardwareKeyboard.instance.isShiftPressed) return;
       if (second ||
@@ -154,6 +159,8 @@ TextSpanDecoratorForAttribute linkTextSpanDecorator(
             clicks.menuOpen = false;
           }
         });
+        // A selection that was the link already draws no frame by itself.
+        WidgetsBinding.instance.scheduleFrame();
       });
     };
   return TextSpan(
@@ -311,13 +318,17 @@ Future<void> editLinkIn(
   if (choice == null) {
     linkLog('insert link skipped: dialog gave no address');
     // Escape or Cancel: the editor gets back its selection (and with it the
-    // keyboard), unless the box was locked or the editor has gone.
+    // keyboard), unless the box was locked or the editor has gone. A click on
+    // the link had selected all of it: the caret goes to its end instead, so
+    // typing doesn't replace the link.
     final back = editorNow == null ? editor : editorNow();
     if (!locked && selectedBefore != null && back != null && !back.isDisposed && anchor != null && anchor.holdsIn(back, selection)) {
-      back.updateSelectionWithReason(selectedBefore, reason: SelectionUpdateReason.uiEvent);
+      back.updateSelectionWithReason(linkActions ? Selection.collapsed(selection.end) : selectedBefore, reason: SelectionUpdateReason.uiEvent);
     }
     return;
   }
+  // An answer given after the lock (its dialog draws one more frame) is dropped.
+  if (locked) return;
   if (choice is OpenLink) {
     if (current != null) await openLink(current, context: context.mounted ? context : null);
     return;
@@ -674,6 +685,8 @@ class _LinkDialogState extends State<_LinkDialog> {
     scheduleMicrotask(() {
       if (!mounted) return;
       _controller.clear();
+      // Not `release()`: the last frame's field stays private.
+      widget.hold.initial = '';
       _leave(context);
     });
   }
@@ -724,6 +737,8 @@ class _LinkDialogState extends State<_LinkDialog> {
   // Copy link: the secure copy in an encrypted box (the dialog stays when it
   // refuses), the clipboard otherwise.
   Future<void> _copyLink() async {
+    // Locked: nothing left to copy.
+    if (widget.hold.initial.isEmpty) return;
     final handler = widget.hold.copyHandler;
     var copied = false;
     try {
@@ -899,6 +914,7 @@ class _SecureFieldScopeState extends State<SecureFieldScope> {
     scheduleMicrotask(() {
       if (!mounted) return;
       widget.controller.clear();
+      widget.hold.initial = '';
       _leave(context);
     });
   }
@@ -943,16 +959,23 @@ class _SecureFieldScopeState extends State<SecureFieldScope> {
 }
 
 /// Takes the dialog's route off a frame after a lock cleared its fields, so
-/// the frames that draw it closing show them empty. Nothing runs if a
-/// frame never comes: the host forces one (see the encrypted box).
+/// the frames that draw it closing show them empty. A hidden window draws no
+/// frames by itself, so both the frame that takes it off and the one that
+/// draws the page without it are asked for.
 void _leave(BuildContext context) {
   final route = ModalRoute.of(context);
   if (route == null || !route.isActive) return;
   final nav = Navigator.of(context);
   WidgetsBinding.instance.addPostFrameCallback((_) {
     if (route.isActive) nav.removeRoute(route);
+    _askFrame();
   });
-  WidgetsBinding.instance.scheduleFrame();
+  _askFrame();
+}
+
+void _askFrame() {
+  final binding = WidgetsBinding.instance;
+  binding.framesEnabled ? binding.scheduleFrame() : binding.scheduleForcedFrame();
 }
 
 /// Empties [controllers] as a route closes by any way (a button, Escape, a tap
