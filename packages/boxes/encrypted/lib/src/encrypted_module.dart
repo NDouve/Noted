@@ -526,6 +526,7 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
     controller: c,
     autofocus: autofocus,
     obscureText: true,
+    autofillHints: null,
     autocorrect: false,
     enableSuggestions: false,
     enableIMEPersonalizedLearning: false,
@@ -535,6 +536,20 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
 
   @override
   Widget build(BuildContext context) {
+    // Emptied as the route closes by any way, so the frames that draw it
+    // closing, and the field Flutter keeps after it, hold no passphrase. The
+    // answer was read from the controller before the pop.
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) return;
+        _first.clear();
+        _second.clear();
+      },
+      child: _dialog(context),
+    );
+  }
+
+  Widget _dialog(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return AlertDialog(
       key: const ValueKey('enc-passphrase-dialog'),
@@ -646,7 +661,13 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   /// the box locked or went away.
   final LockPulse _auxiliaryLock = LockPulse();
 
-  final FocusNode _editorArea = FocusNode(canRequestFocus: false, skipTraversal: true);
+  FocusNode _editorArea = FocusNode(canRequestFocus: false, skipTraversal: true);
+
+  /// Nodes taken out at a lock, until the frame that removes the editor is
+  /// done: a focus node keeps the context of the widget it was attached to, so
+  /// a node that was in the unlocked editor's tree keeps that tree. Each is
+  /// disposed after the frame.
+  final List<FocusNode> _retiredAreas = [];
   bool _refocus = false;
 
   /// The page this box is on, when it is on a canvas.
@@ -680,12 +701,29 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     if (live != null && (live..remove(this)).isEmpty) _live.remove(widget.box.boxId);
     _drop();
     _auxiliaryLock.dispose();
+    for (final node in _retiredAreas) {
+      node.dispose();
+    }
+    _retiredAreas.clear();
+    // A closure still alive (a dialog's copy handler) may keep this state; it
+    // must not keep the node that kept the editor's tree. A disposed node
+    // that was never attached has no context.
     _editorArea.dispose();
+    _editorArea = FocusNode()..dispose();
     super.dispose();
   }
 
   void _onLockAll() {
     if (_unlocked) _lock();
+    // A window that is hidden or paused draws no frames, and the editor stays
+    // in the tree until one is drawn: ask for one, and for another, because what
+    // was open over the editor is taken off as the editor goes.
+    final binding = WidgetsBinding.instance;
+    if (binding.framesEnabled) return;
+    binding.addPostFrameCallback((_) {
+      if (!binding.framesEnabled) binding.scheduleForcedFrame();
+    });
+    binding.scheduleForcedFrame();
   }
 
   /// Opens the box with the scope [kek]: unwraps its data key and decrypts its
@@ -780,6 +818,19 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
     _drop();
     _error = error;
     _generation++;
+    _retireEditorArea();
+  }
+
+  // The focus node of the editor that is going: a new one takes its place for
+  // the next unlock, and the old one is disposed once the frame that removes
+  // the editor has run.
+  void _retireEditorArea() {
+    final old = _editorArea;
+    _editorArea = FocusNode(canRequestFocus: false, skipTraversal: true);
+    _retiredAreas.add(old);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_retiredAreas.remove(old)) old.dispose();
+    });
   }
 
   @override

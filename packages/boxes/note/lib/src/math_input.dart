@@ -41,12 +41,18 @@ final CharacterShortcutEvent noteSlashCommand = noteSlashCommandWith(
   SelectionMenuStyle.light,
 );
 
-/// The slash menu drawn with [style] (the app passes the theme's).
-CharacterShortcutEvent noteSlashCommandWith(SelectionMenuStyle style) =>
-    customSlashCommand([
-      ...standardSelectionMenuItems,
-      mathMenuItem,
-    ], style: style);
+/// The slash menu drawn with [style] (the app passes the theme's). Without
+/// [images] it has no Image item: appflowy's image menu has an address field
+/// that is neither private input nor behind the secure copy, so an encrypted
+/// box doesn't offer it (invariant 3, 0247).
+CharacterShortcutEvent noteSlashCommandWith(
+  SelectionMenuStyle style, {
+  bool images = true,
+}) => customSlashCommand([
+  for (final item in standardSelectionMenuItems)
+    if (images || !item.keywords.contains('image')) item,
+  mathMenuItem,
+], style: style);
 
 /// The slash-menu entry for a block equation.
 final SelectionMenuItem mathMenuItem = SelectionMenuItem(

@@ -179,7 +179,6 @@ void main() {
     await nb.open(page);
     await settleNotebooks(notebooks: [nb]);
     await nb.aiPageOfBox('no-such-box', hint: other); // ends at once
-    nb.ageReadBudgetForTest(const Duration(seconds: 9));
     Duration? left;
     Future<String?>? reading;
     final waits = Completer<void>();
@@ -189,6 +188,9 @@ void main() {
     };
     for (final g in gates) {
       g.beforeReplaceOnce = () async {
+        // Aged here, where no reading runs: one of the setup that ended after the
+        // ageing would count as the walk this reading belongs to.
+        if (nb.readsWaitingForTest == 0) nb.ageReadBudgetForTest(const Duration(seconds: 9));
         reading = Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other));
         await waits.future.guard('the read did not wait');
         left = nb.readBudgetEndForTest!.difference(DateTime.now());

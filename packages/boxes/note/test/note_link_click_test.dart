@@ -1,0 +1,453 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// A click on a link opens Noted's own link dialog (open, edit, copy, remove),
+// never appflowy's link menu, which lives in the root overlay where no lock
+// reaches it (invariant 3, decisions 0247 and 0250).
+
+
+import 'dart:async';
+
+import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:appflowy_editor/src/editor/toolbar/desktop/items/link/link_menu.dart' show LinkMenu;
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_note/src/note_link.dart' show linkTextSpanDecorator;
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+const _href = 'https://click.example/a';
+
+final class _Pulse extends ChangeNotifier {
+  void fire() => notifyListeners();
+}
+
+final class _LinkModule extends BoxModule<NoteData> {
+  _LinkModule(this.options);
+
+  final NoteEditorOptions options;
+
+  @override
+  BoxCodec<NoteData> get codec => const NoteCodec();
+
+  @override
+  Widget buildEditor(BuildContext context, BoxContext<NoteData> box) =>
+      NoteEditorView(box: box, editable: true, options: options);
+
+  @override
+  Widget buildView(BuildContext context, BoxContext<NoteData> box) => NoteEditorView(box: box, editable: false);
+}
+
+BoxRecord _note() {
+  const codec = NoteCodec();
+  final data = NoteData({
+    'document': {
+      'type': 'page',
+      'children': [
+        {
+          'type': 'paragraph',
+          'data': {
+            'delta': [
+              {'insert': 'see '},
+              {
+                'insert': 'the linked words',
+                'attributes': {'href': _href},
+              },
+              {'insert': ' end'},
+            ],
+          },
+        },
+      ],
+    },
+  });
+  return BoxRecord.create(
+    id: 'n',
+    typeId: NoteCodec.id,
+    dataVersion: 1,
+    bounds: const Bounds(100, 100, 400, 40),
+    data: RawJson.encode(codec.encode(data)),
+    snapshotText: codec.snapshotText(data),
+    rev: 'r',
+  );
+}
+
+void main() {
+  late CanvasController c;
+  late List<MethodCall> platform;
+  late List<String> opened;
+
+  setUp(() {
+    platform = [];
+    opened = [];
+    AppFlowyClipboard.lastText = null;
+    final before = linkOpener;
+    linkOpener = (url) async => opened.add(url);
+    addTearDown(() => linkOpener = before);
+  });
+
+  Future<void> frames(WidgetTester t, [int n = 6]) async {
+    for (var i = 0; i < n; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+  }
+
+  Future<void> pump(WidgetTester t, {NoteEditorOptions options = const NoteEditorOptions(), bool show = true}) async {
+    t.view.physicalSize = const Size(1200, 800);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      platform.add(call);
+      return null;
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    final modules = ModuleRegistry()..register(_LinkModule(options), alwaysOn: true, isDefault: true);
+    c = CanvasController(NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(_note()), modules);
+    await t.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: noteLocalizationsDelegates,
+        home: Scaffold(body: PageCanvas(controller: c)),
+      ),
+    );
+    await t.pumpAndSettle();
+  }
+
+  PageCanvasState canvas(WidgetTester t) => t.state<PageCanvasState>(find.byType(PageCanvas));
+
+  Offset onLink(WidgetTester t) {
+    final b = c.page.node('n')!.bounds!;
+    return canvas(t).view!.toScreen(Offset(b.x + 80, b.y + 14)) + const Offset(0, CommandToolbar.height);
+  }
+
+  // The first click makes the editor; the second one lands on the link.
+  Future<EditorState> editNote(WidgetTester t) async {
+    final b = c.page.node('n')!.bounds!;
+    await t.tapAt(canvas(t).view!.toScreen(Offset(b.x + 380, b.y + 14)) + const Offset(0, CommandToolbar.height));
+    await frames(t);
+    expect(c.editingId, 'n');
+    return t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).editorState;
+  }
+
+  Future<void> clickLink(WidgetTester t) async {
+    await t.tapAt(onLink(t));
+    // Past the wait for a second click, then the frame that shows the dialog.
+    await t.pump(const Duration(milliseconds: 220));
+    await frames(t);
+  }
+
+  List<Map<String, Object?>> delta(EditorState e) =>
+      e.document.root.children.first.delta!.toJson().cast<Map<String, Object?>>();
+
+  final key = find.byKey(const ValueKey('link-address'));
+
+  testWidgets('a click on a link opens Noted\'s dialog with the address and its actions', (t) async {
+    await pump(t);
+    await editNote(t);
+    await clickLink(t);
+    expect(key, findsOneWidget);
+    expect(t.widget<TextField>(key).controller!.text, _href);
+    expect(find.byKey(const ValueKey('link-open')), findsOneWidget);
+    expect(find.byKey(const ValueKey('link-copy')), findsOneWidget);
+    expect(find.byKey(const ValueKey('link-remove')), findsOneWidget);
+    // Nothing of appflowy's menu: its field, its buttons.
+    expect(find.byType(LinkMenu), findsNothing);
+    expect(find.byType(EditableText), findsOneWidget);
+  });
+
+  testWidgets('Open link opens the address', (t) async {
+    await pump(t);
+    await editNote(t);
+    await clickLink(t);
+    await t.tap(find.byKey(const ValueKey('link-open')));
+    await frames(t);
+    expect(opened, [_href]);
+    expect(key, findsNothing);
+  });
+
+  testWidgets('Copy link in an ordinary note writes the clipboard', (t) async {
+    await pump(t);
+    await editNote(t);
+    await clickLink(t);
+    await t.tap(find.byKey(const ValueKey('link-copy')));
+    await frames(t);
+    final sets = platform.where((m) => m.method == 'Clipboard.setData').toList();
+    expect(sets, hasLength(1));
+    expect((sets.single.arguments as Map)['text'], _href);
+    expect(key, findsNothing);
+  });
+
+  testWidgets('Copy link with a copy handler goes to it, never the clipboard', (t) async {
+    final copied = <String>[];
+    await pump(t, options: NoteEditorOptions(copyHandler: (text) {
+      copied.add(text);
+      return true;
+    }));
+    await editNote(t);
+    await clickLink(t);
+    await t.tap(find.byKey(const ValueKey('link-copy')));
+    await frames(t);
+    expect(copied, [_href]);
+    expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
+    expect(AppFlowyClipboard.lastText, isNull);
+  });
+
+  testWidgets('a refused secure copy keeps the dialog and writes nothing', (t) async {
+    final copied = <String>[];
+    await pump(t, options: NoteEditorOptions(copyHandler: (text) {
+      copied.add(text);
+      return false;
+    }));
+    await editNote(t);
+    await clickLink(t);
+    await t.tap(find.byKey(const ValueKey('link-copy')));
+    await frames(t);
+    expect(copied, [_href]);
+    expect(key, findsOneWidget);
+    expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
+  });
+
+  testWidgets('a copy that ends after the dialog was dismissed closes nothing else', (t) async {
+    final done = Completer<bool>();
+    var asked = 0;
+    await pump(t, options: NoteEditorOptions(copyHandler: (text) {
+      asked++;
+      return done.future;
+    }));
+    await editNote(t);
+    await clickLink(t);
+    final nav = t.state<NavigatorState>(find.byType(Navigator).first);
+    unawaited(nav.push(MaterialPageRoute<void>(builder: (_) => const Text('a page above'))));
+    await t.pumpAndSettle();
+    nav.pop();
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('link-copy')));
+    await t.tap(find.byKey(const ValueKey('link-copy')));
+    expect(asked, 1, reason: 'one copy at a time');
+    await t.tap(find.text('Cancel'));
+    await t.pump(const Duration(milliseconds: 10));
+    expect(key, findsOneWidget, reason: 'drawn closing');
+    done.complete(true);
+    await t.pump();
+    await t.pumpAndSettle();
+    expect(key, findsNothing);
+    expect(find.byType(PageCanvas), findsOneWidget);
+  });
+
+  testWidgets('Remove link takes the link off the text', (t) async {
+    await pump(t);
+    final editor = await editNote(t);
+    await clickLink(t);
+    await t.tap(find.byKey(const ValueKey('link-remove')));
+    await frames(t);
+    expect(delta(editor), [
+      {'insert': 'see the linked words end'},
+    ]);
+  });
+
+  testWidgets('editing the address in the dialog changes the link', (t) async {
+    await pump(t);
+    final editor = await editNote(t);
+    await clickLink(t);
+    await t.enterText(key, 'other.example');
+    await t.tap(find.byKey(const ValueKey('link-save')));
+    await frames(t);
+    expect(delta(editor)[1]['attributes'], {'href': 'https://other.example'});
+  });
+
+  testWidgets('a second click, or Ctrl+click, opens the link without the dialog', (t) async {
+    await pump(t);
+    await editNote(t);
+    await t.tapAt(onLink(t));
+    await t.pump(const Duration(milliseconds: 40));
+    await t.tapAt(onLink(t));
+    await frames(t);
+    expect(opened, [_href]);
+    expect(key, findsNothing);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.tapAt(onLink(t));
+    await frames(t);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    expect(opened, [_href, _href]);
+    expect(key, findsNothing);
+  });
+
+  testWidgets('the lock closes the dialog and clears the address', (t) async {
+    final lock = _Pulse();
+    addTearDown(lock.dispose);
+    await pump(t, options: NoteEditorOptions(lockSignal: lock, copyHandler: (_) => true, privateInput: true));
+    await editNote(t);
+    await clickLink(t);
+    expect(key, findsOneWidget);
+    final controller = t.widget<TextField>(key).controller!;
+    lock.fire();
+    await frames(t);
+    expect(key, findsNothing);
+    expect(controller.text, isEmpty);
+    expect(find.byType(EditableText), findsNothing);
+  });
+
+  testWidgets('in an encrypted box the field turns keyboard learning off', (t) async {
+    await pump(t, options: NoteEditorOptions(copyHandler: (_) => true, privateInput: true));
+    await editNote(t);
+    await clickLink(t);
+    final field = t.widget<EditableText>(find.byType(EditableText));
+    expect(field.enableIMEPersonalizedLearning, isFalse);
+    expect(field.enableSuggestions, isFalse);
+    expect(field.autocorrect, isFalse);
+  });
+
+  testWidgets('the wait for a second click ends harmlessly when the editor is gone first', (t) async {
+    await pump(t);
+    await editNote(t);
+    await t.tapAt(onLink(t));
+    await t.pump(const Duration(milliseconds: 50));
+    // The note goes back to its light view, and its editor is disposed.
+    c.delete('n');
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    await frames(t);
+    expect(t.takeException(), isNull);
+    expect(key, findsNothing);
+  });
+
+  testWidgets('appflowy\'s link menu can\'t be opened from Noted: its entry point goes to the dialog', (t) async {
+    await pump(t);
+    final editor = await editNote(t);
+    editor.selection = Selection.single(path: [0], startOffset: 4, endOffset: 20);
+    await frames(t);
+    final context = t.element(find.byType(AppFlowyEditor));
+    showLinkMenu(context, editor, editor.selection!, true);
+    await frames(t);
+    expect(find.byType(LinkMenu), findsNothing);
+    expect(key, findsOneWidget);
+  });
+
+  for (final kind in [PointerDeviceKind.mouse, PointerDeviceKind.touch]) {
+    testWidgets('a double click (${kind.name}) opens the link and no dialog', (t) async {
+      await pump(t);
+      await editNote(t);
+      await t.tapAt(onLink(t), kind: kind);
+      await t.pump(const Duration(milliseconds: 80));
+      await t.tapAt(onLink(t), kind: kind);
+      await t.pump(const Duration(milliseconds: 300));
+      await frames(t);
+      expect(opened, [_href]);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('a single click (${kind.name}) opens exactly one dialog', (t) async {
+      await pump(t);
+      await editNote(t);
+      await t.tapAt(onLink(t), kind: kind);
+      await t.pump(const Duration(milliseconds: 220));
+      await frames(t);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(opened, isEmpty);
+    });
+  }
+
+  testWidgets('a click with Shift held opens no dialog and no link', (t) async {
+    await pump(t);
+    final editor = await editNote(t);
+    editor.selection = Selection.collapsed(Position(path: [0], offset: 1));
+    await t.pump();
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await t.tapAt(onLink(t), kind: PointerDeviceKind.mouse);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await t.pump(const Duration(milliseconds: 300));
+    await frames(t);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(opened, isEmpty);
+  });
+
+  for (final (how, close) in <(String, Future<void> Function(WidgetTester t))>[
+    ('Escape', (t) => t.sendKeyEvent(LogicalKeyboardKey.escape)),
+    ('Cancel', (t) => t.tap(find.text('Cancel'))),
+  ]) {
+    testWidgets('$how in the link dialog (click) puts the selection and the keyboard back', (t) async {
+      await pump(t);
+      final editor = await editNote(t);
+      await clickLink(t);
+      expect(key, findsOneWidget);
+      await close(t);
+      await frames(t);
+      expect(key, findsNothing);
+      expect(editor.selection, Selection.collapsed(Position(path: [0], offset: 20)), reason: 'at the end of the link: typing does not replace it');
+      expect(t.testTextInput.hasAnyClients, isTrue, reason: 'the editor has the keyboard');
+    });
+
+    testWidgets('$how in the link dialog (Ctrl+K) puts the selection and the keyboard back', (t) async {
+      await pump(t);
+      final editor = await editNote(t);
+      editor.selection = Selection.collapsed(Position(path: [0], offset: 2));
+      await frames(t);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await frames(t);
+      expect(key, findsOneWidget);
+      await close(t);
+      await frames(t);
+      expect(editor.selection, Selection.collapsed(Position(path: [0], offset: 2)));
+      expect(t.testTextInput.hasAnyClients, isTrue);
+    });
+  }
+
+  testWidgets('clicks on two links within 200 ms are two first clicks: neither link opens', (t) async {
+    Map<String, Object?> para(String text, String href) => {
+      'type': 'paragraph',
+      'data': {
+        'delta': [
+          {
+            'insert': text,
+            'attributes': {'href': href},
+          },
+        ],
+      },
+    };
+    final editor = EditorState(
+      document: Document.fromJson({
+        'document': {
+          'type': 'page',
+          'children': [para('one', 'https://one.example'), para('two', 'https://two.example')],
+        },
+      }),
+    );
+    addTearDown(editor.dispose);
+    final menus = <String>[];
+    final decorate = linkTextSpanDecorator(
+      editor,
+      onMenu: (_, node, _, _) async => menus.add(node.delta!.toPlainText()),
+    );
+    late BuildContext context;
+    await t.pumpWidget(
+      Builder(
+        builder: (c) {
+          context = c;
+          return const SizedBox();
+        },
+      ),
+    );
+    void click(int n) {
+      final node = editor.document.root.children[n];
+      final op = node.delta!.single as TextInsert;
+      const plain = TextSpan(text: '');
+      final span = decorate(context, node, 0, op, plain, plain) as TextSpan;
+      (span.recognizer! as TapGestureRecognizer).onTap!();
+    }
+
+    click(0);
+    await t.pump(const Duration(milliseconds: 50));
+    click(1);
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pump();
+    expect(opened, isEmpty);
+    expect(menus, ['two']);
+    click(1);
+    click(1);
+    expect(opened, ['https://two.example']);
+  });
+}

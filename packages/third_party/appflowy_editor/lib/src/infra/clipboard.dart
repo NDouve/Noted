@@ -24,8 +24,8 @@ class AppFlowyClipboard {
       return;
     }
 
-    lastText = text;
-
+    // Noted patch: [lastText] is no longer set. It was a static that kept the
+    // last text copied (decrypted text, in an encrypted box) for the app's life.
     return Clipboard.setData(
       ClipboardData(
         text: text,
