@@ -7,6 +7,7 @@ import 'dart:convert';
 import '../../model/ids.dart';
 import 'flow_data.dart';
 import 'flow_dates.dart';
+import 'flow_tracker.dart';
 import 'flow_tree.dart';
 
 const String _digits = '0123456789abcdefghijklmnopqrstuvwxyz';
@@ -51,7 +52,10 @@ sealed class FlowOp {
 
 const Set<String> _itemFields = {
   'title', 'notes', 'status', 'owner', 'start', 'end', 'progress', //
-  'parent', 'group', 'color', 'shape', 'pos', 'pin',
+  'parent', 'group', 'color', 'shape', 'pos', 'pin', //
+  // The development tracker's fields (flow_tracker.dart). `brief` is set by
+  // `setBrief` only.
+  'kind', 'state', 'exit', 'exitConfirmed', 'cap', 'type', 'priority', 'suggestedPhase',
 };
 const Set<String> _linkFields = {'from', 'to', 'kind', 'label'};
 const Set<String> _statusFields = {'label', 'color', 'done'};
@@ -76,6 +80,13 @@ const Map<String, Set<String>> flowWireOps = {
   'removeGroup': {'id'},
   'setDirection': {'direction', 'expect'},
   'setLayout': {'layout', 'expect'},
+  // The development tracker (flow_tracker.dart). `setTracker` is the user's
+  // (or an approved proposal's), `propose` is filed by Noted and never
+  // applied as an op.
+  'setTracker': {'inbox', 'triage', 'cut'},
+  'setBrief': {'id', 'goal', 'outcome', 'exit', 'size', 'decision', 'expect'},
+  'writeReview': {'text', 'at', 'by'},
+  'propose': {'reason', 'ops'},
 };
 
 /// A change as sent on the wire: `{"op": "setStatus", "ids": [...],
@@ -129,6 +140,10 @@ final class FlowWireOp extends FlowOp {
       FlowWireOp('setDirection', {'direction': direction.value, if (expect != null) 'expect': expect.value});
   static FlowWireOp setLayout(FlowLayoutMode layout, {FlowLayoutMode? expect}) =>
       FlowWireOp('setLayout', {'layout': layout.value, if (expect != null) 'expect': expect.value});
+  static FlowWireOp setTracker({String? inbox, String? triage, String? cut}) =>
+      FlowWireOp('setTracker', {'inbox': ?inbox, 'triage': ?triage, 'cut': ?cut});
+  static FlowWireOp setBrief(String id, Map<String, Object?> fields, {Map<String, Object?>? expect}) =>
+      FlowWireOp('setBrief', {'id': id, ...fields, 'expect': ?expect});
 }
 
 /// Reads a wire op list (`[{"op": ...}, ...]`). Throws [FlowOpError].
@@ -392,6 +407,29 @@ Object? _itemValue(_Work w, String op, String itemId, String key, Object? v) {
         throw FlowOpError('$op: "pos" is not [x, y] in whole numbers');
       }
       return [v[0], v[1]];
+    case 'kind':
+      if (v is! String || !FlowItemKind.all.contains(v)) throw FlowOpError('$op: "kind" is inbox, triage or phase');
+      return v;
+    case 'state':
+      if (v is! String || !FlowPhaseStateValue.all.contains(v)) throw FlowOpError('$op: "state" is active, later or done');
+      return v;
+    case 'exit':
+      return _text(op, key, v, FlowLimits.title);
+    case 'exitConfirmed':
+      if (!isFlowExitHash(v)) throw FlowOpError('$op: "exitConfirmed" is the 16-hex hash of the exit line');
+      return v;
+    case 'cap':
+      if (v is! int || v < 1 || v > 1000) throw FlowOpError('$op: "cap" is a whole number from 1 to 1000');
+      return v;
+    case 'type':
+      if (v is! String || !flowTrackerTypes.contains(v)) throw FlowOpError('$op: "type" is feature, bug, cleanup or flake');
+      return v;
+    case 'priority':
+      if (v is! String || !flowTrackerPriorities.contains(v)) throw FlowOpError('$op: "priority" is p0, p1 or p2');
+      return v;
+    case 'suggestedPhase':
+      if (v is! String || !isValidFlowId(v)) throw FlowOpError('$op: "suggestedPhase" is a phase id');
+      return v;
   }
   throw FlowOpError('$op: unknown field "$key"');
 }
@@ -629,8 +667,99 @@ void _applyWire(_Work w, FlowWireOp o) {
       }
       _checkTopExpect(op, w, a, 'layout', FlowLayoutMode.manual.value);
       w.top['layout'] = m;
+    case 'setTracker':
+      _setTracker(w, a);
+    case 'setBrief':
+      if (w.top[flowTrackerKey] is! Map) throw const FlowOpError('setBrief: this flow box is not a tracker');
+      final id = _idOf(op, a, items, 'item');
+      final f = items[id]!;
+      _checkExpect(op, id, f, a);
+      final brief = <String, Object?>{if (f['brief'] is Map) ...(f['brief']! as Map).cast<String, Object?>()};
+      for (final k in const ['goal', 'outcome', 'exit', 'size', 'decision']) {
+        if (!a.containsKey(k)) continue;
+        final v = a[k];
+        if (v == null) {
+          brief.remove(k);
+          continue;
+        }
+        switch (k) {
+          case 'size':
+            if (v is! String || !flowBriefSizes.contains(v)) throw const FlowOpError('setBrief: "size" is S, M or L');
+          case 'decision':
+            if (v is! String || !flowBriefDecisions.contains(v)) {
+              throw const FlowOpError('setBrief: "decision" is open, now, later or cut');
+            }
+          default:
+            _text(op, k, v, FlowLimits.title * 4);
+        }
+        brief[k] = v;
+      }
+      f['brief'] = brief;
+    case 'writeReview':
+      if (w.top[flowTrackerKey] is! Map) throw const FlowOpError('writeReview: this flow box is not a tracker');
+      final at = a['at'], by = a['by'];
+      if (at is! int || at < 0 || by is! String) {
+        throw const FlowOpError('writeReview: Noted adds the time and who wrote it');
+      }
+      w.top[flowReviewKey] = {'at': at, 'by': _text(op, 'by', by, FlowLimits.owner), 'text': _text(op, 'text', a['text'], FlowLimits.notes)};
+    case 'propose':
+      throw const FlowOpError('propose: a proposal is filed by Noted, alone in its call; it is never applied as an op');
     default:
       throw FlowOpError('unknown op "$op"');
+  }
+}
+
+// Makes the box a tracker: the mark, an Inbox and a Triage when it has none,
+// and the Cut status when it has none. An id the op names is used (a proposal
+// has them fixed when filed); else 'inbox', 'triage' and 'cut', or a new id
+// when those are taken.
+void _setTracker(_Work w, Map<String, Object?> a) {
+  final mark = w.top[flowTrackerKey];
+  if (mark is Map) {
+    final v = mark['v'];
+    if (v is! int || v > flowTrackerVersion) {
+      throw const FlowOpError('setTracker: this tracker was made by a newer version of Noted');
+    }
+  } else {
+    w.top[flowTrackerKey] = <String, Object?>{'v': flowTrackerVersion};
+  }
+  final items = w.of(FlowKind.item), statuses = w.of(FlowKind.status);
+  String idFor(String key, String preferred, Map<String, Object?> taken) {
+    final given = a[key];
+    if (given != null) {
+      if (given is! String || !isValidFlowId(given)) throw FlowOpError('setTracker: "$given" is not a valid id');
+      if (taken.containsKey(given)) throw FlowOpError('setTracker: the id "$given" is in use');
+      return given;
+    }
+    return taken.containsKey(preferred) ? _newIdIn(taken) : preferred;
+  }
+
+  String? after;
+  for (final (kind, key, title) in const [
+    (FlowItemKind.inbox, 'inbox', 'Inbox'),
+    (FlowItemKind.triage, 'triage', 'Triage'),
+  ]) {
+    final have = items.values.where((f) => f['kind'] == kind).toList()..sort((x, y) => _orderOf(x).compareTo(_orderOf(y)));
+    if (have.isNotEmpty) {
+      after = have.first['id'] as String;
+      continue;
+    }
+    final id = idFor(key, key, items);
+    final first = statuses.values.toList()..sort((x, y) => _orderOf(x).compareTo(_orderOf(y)));
+    if (first.isEmpty) throw const FlowOpError('setTracker: the flow has no statuses');
+    items[id] = {
+      'id': id,
+      'title': title,
+      'status': first.first['id'],
+      'order': _placeAmong('setTracker', _siblingsOf(w, null), {'after': after}),
+      'kind': kind,
+    };
+    after = id;
+  }
+  final hasCut = statuses.values.any((f) => f['id'] == 'cut' || (f['label'] is String && (f['label']! as String).trim().toLowerCase() == 'cut'));
+  if (!hasCut) {
+    final id = idFor('cut', 'cut', statuses);
+    statuses[id] = {'id': id, 'label': 'Cut', 'done': true, 'order': _placeAmong('setTracker', statuses.values.toList(), const {})};
   }
 }
 
@@ -645,7 +774,7 @@ void _checkTopExpect(String op, _Work w, Map<String, Object?> a, String key, Str
 }
 
 /// The item fields an `expect` may name.
-const Set<String> flowExpectFields = {..._itemFields, 'order'};
+const Set<String> flowExpectFields = {..._itemFields, 'order', 'brief'};
 
 // Refuses [op] on item [id] (fields [f]) when its `expect` names a value the
 // item doesn't hold now.
