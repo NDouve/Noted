@@ -144,7 +144,7 @@ TrackerPage? lastTrackerPage;
 /// there now ([records]) are checked, the approval is applied through
 /// [approveTrackerProposal] and committed as one undo step on the page
 /// [pumpTracker] pumped last. [blocked] is why Approve is off, if it is.
-Future<String?> Function(String, TrackerProposal, Map<String, String>, void Function()) trackerApproveSource(
+Future<String?> Function(String, TrackerProposal, Map<String, String>, String? Function()) trackerApproveSource(
   ValueListenable<List<TrackerProposal>> records, {
   String? Function()? blocked,
 }) =>
@@ -153,6 +153,7 @@ Future<String?> Function(String, TrackerProposal, Map<String, String>, void Func
       if (blocked?.call() case final why?) return why;
       final now = records.value.where((r) => r.id == shown.id).firstOrNull;
       if (now == null || jsonEncode(now.ops) != jsonEncode(shown.ops)) return 'The proposal changed. Look at it again.';
+      if (commitDraft() case final why?) return why;
       final r = approveTrackerProposal(page.saved, shown, at: 1, confirmedExits: exitsMet);
       if (r is! FlowOpsApplied) return (r as FlowOpError).message;
       if (page.c.editBox(boxId, r.data, undo: FlowEdit(r.inverse)) == null) return "This box can't be changed now.";

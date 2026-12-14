@@ -784,6 +784,107 @@ void main() {
       expect(p.saved.itemsById['w4']!.title, 'Loose idea', reason: 'the draft was a step of its own');
     });
 
+    // R-2: the Roadmap has drafts of its own (a step title, a new step); the
+    // view's commitDraft commits them too, before the approval is decided.
+    Future<void> openRoadmapEditor(WidgetTester t, TrackerPage p, Offset Function(RoadmapViewState rm) where, {bool twice = true}) async {
+      final rm = t.state<RoadmapViewState>(find.byType(RoadmapView));
+      final r = t.renderObject<RenderBox>(key('flow-roadmap'));
+      final at = r.localToGlobal(rm.contentToLocal(where(rm)));
+      await t.tapAt(at);
+      if (twice) {
+        await t.pump(const Duration(milliseconds: 50));
+        await t.tapAt(at);
+      }
+      await t.pump(const Duration(milliseconds: 400));
+    }
+
+    testWidgets('a Roadmap title draft is kept before the approval, which then sees the box as it is', (t) async {
+      // The proposal expects the title the draft is about to change.
+      final n = ValueNotifier([
+        proposal('pr1', [
+          {'op': 'updateItem', 'id': 'w1', 'fields': {'title': 'Crash fixed'}, 'expect': {'title': 'Fix crash'}},
+        ]),
+      ]);
+      final p = await pumpTracker(t, trackerFlow(view: 'roadmap'), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      await openReview(t);
+      await openRoadmapEditor(t, p, (rm) {
+        final row = rm.layout.byRow['w1']!.$2;
+        return Offset(row.textLeft + 20, row.rect.center.dy);
+      });
+      await t.enterText(key('flow-roadmap-editor'), 'Typed title');
+      expect(p.saved.itemsById['w1']!.title, 'Fix crash', reason: 'still a draft');
+      await t.ensureVisible(key('flow-proposal-approve-pr1'));
+      t.widget<FilledButton>(key('flow-proposal-approve-pr1')).onPressed!();
+      expect(p.saved.itemsById['w1']!.title, 'Typed title', reason: 'kept before anything else, not left to a blur');
+      await t.pump();
+      await tap(t, 'flow-approval-approve');
+      expect(p.saved.itemsById['w1']!.title, 'Typed title', reason: 'the proposal expected the old title: nothing of it is applied');
+    });
+
+    testWidgets('a Flowchart title draft is kept before the approval, and the approval is checked against it', (t) async {
+      final n = ValueNotifier([
+        proposal('pf1', [
+          {'op': 'updateItem', 'id': 'w1', 'fields': {'title': 'Crash fixed'}, 'expect': {'title': 'Fix crash'}},
+        ]),
+      ]);
+      final p = await pumpTracker(t, trackerFlow(view: 'flow'), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      final chart = t.renderObject<RenderBox>(key('flow-flowchart'));
+      final at = chart.localToGlobal(p.s.flowchart.nodes['w1']!.center - p.s.flowchartScroll);
+      await t.tapAt(at);
+      await t.pump(const Duration(milliseconds: 50));
+      await t.tapAt(at);
+      await t.pump(const Duration(milliseconds: 400));
+      await t.enterText(key('flow-node-editor'), 'Typed node');
+      // The panel opens with no pointer: a tap on it would blur the editor.
+      p.s.setReview(true);
+      await t.pump();
+      expect(p.saved.itemsById['w1']!.title, 'Fix crash', reason: 'still a draft');
+      await t.ensureVisible(key('flow-proposal-approve-pf1'));
+      t.widget<FilledButton>(key('flow-proposal-approve-pf1')).onPressed!();
+      expect(p.saved.itemsById['w1']!.title, 'Typed node', reason: 'kept before anything else, not left to a blur');
+      await t.pump();
+      await tap(t, 'flow-approval-approve');
+      expect(p.saved.itemsById['w1']!.title, 'Typed node', reason: 'the proposal expected the old title: nothing of it is applied');
+    });
+
+
+    testWidgets('a Roadmap new-step draft is kept before the approval', (t) async {
+      final n = ValueNotifier([proposal('pr1', [add('n1', 'New bug')])]);
+      final p = await pumpTracker(t, trackerFlow(view: 'roadmap'), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      await openReview(t);
+      await openRoadmapEditor(t, p, (rm) => rm.layout.byPhase['p1']!.addRow.centerLeft.translate(8, 0), twice: false);
+      await t.enterText(key('flow-roadmap-editor'), 'Typed step');
+      expect(p.saved.items.where((i) => i.title == 'Typed step'), isEmpty, reason: 'still a draft');
+      await t.ensureVisible(key('flow-proposal-approve-pr1'));
+      t.widget<FilledButton>(key('flow-proposal-approve-pr1')).onPressed!();
+      expect(p.saved.items.where((i) => i.title == 'Typed step' && i.parent == 'p1'), hasLength(1));
+      await t.pump();
+      expect(key('flow-roadmap-editor'), findsNothing);
+    });
+
+    testWidgets('U-1: a status renamed while the question is open stops the approval: "The box changed. Look at it again."', (t) async {
+      final n = ValueNotifier([
+        proposal('pu1', [
+          {'op': 'setStatus', 'ids': ['w1'], 'status': 'doing', 'expect': 'todo'},
+        ]),
+      ]);
+      final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      await openReview(t);
+      await t.ensureVisible(key('flow-proposal-approve-pu1'));
+      await tap(t, 'flow-proposal-approve-pu1');
+      expect(key('flow-approval-approve'), findsOneWidget);
+      // The status the question names gets another name, from outside.
+      final data = p.saved;
+      final renamed = data.withRecords(FlowKind.status, [
+        for (final s in data.statuses) s.id == 'doing' ? FlowStatus({...s.fields, 'label': 'Under way'}) : s,
+      ]);
+      expect(p.c.editBox(trackerBoxId, renamed), isNotNull);
+      await t.pump();
+      await tap(t, 'flow-approval-approve');
+      expect(find.text('The box changed. Look at it again.'), findsOneWidget);
+      expect(p.saved.itemsById['w1']!.status, 'todo', reason: 'nothing was applied');
+    });
+
     testWidgets('the Proposals section comes first when one waits; sections with nothing to say share one muted line at the end', (t) async {
       final n = ValueNotifier([proposal('po1', [add('n1', 'New bug')])]);
       await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));

@@ -399,11 +399,13 @@ final class FlowProposals {
   /// Approves [shown], the record the user was shown for the box [boxId], with
   /// the phases whose exit line the user ticked (phase id to [flowExitHash] of
   /// the line shown): null when it was approved, else why not. The app commits
+  /// it, as one undo step and saved, and refuses a record that is another now;
   /// the box's view commits nothing of the box itself. [commitDraft] is the view's
   /// own: the app calls it, once nothing refuses the approval and just before it
   /// reads the box, so a draft opened while it waited is kept first, as the
-  /// user's own edit, and no other box's draft is touched.
-  final Future<String?> Function(String boxId, TrackerProposal shown, Map<String, String> exitsMet, void Function() commitDraft) approve;
+  /// user's own edit, and no other box's draft is touched. It returns why the
+  /// approval must not go on (the box is not as the question showed it), else null.
+  final Future<String?> Function(String boxId, TrackerProposal shown, Map<String, String> exitsMet, String? Function() commitDraft) approve;
 
   /// Set to true by the app when the box's Review panel should open (Binder
   /// settings' "Open"): the view opens it and sets it back to false. A request

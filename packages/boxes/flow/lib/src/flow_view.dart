@@ -556,7 +556,10 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     // What is typed in a cell or a title is the user's own edit: kept first, so
     // no editor is open under the approval (the app's commit asks for that).
     commitDraft();
-    final confirmed = await showTrackerApprovalDialog(context, view: v, data: _data);
+    final data = _data;
+    final ops = v.proposal.ops ?? const <Object?>[];
+    final shown = trackerApprovalLines(ops, data);
+    final confirmed = await showTrackerApprovalDialog(context, view: v, data: data);
     if (confirmed == null || !mounted) return false;
     final src = widget.module.proposals;
     if (src == null) return false;
@@ -568,8 +571,14 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     }
     // The app commits (one undo step, saved, every reason it may be off) and
     // refuses a record that is another now than the one shown; the box takes
-    // the committed data from the page, as for any outside change.
-    final why = await src.approve(widget.box.boxId, v.proposal, confirmed, commitDraft);
+    // the committed data from the page, as for any outside change. Just before
+    // it reads the box, a draft is kept and the changes are worded again on the
+    // box as it is: other words than the question showed (a status or a lane
+    // renamed or moved meanwhile, the draft itself) and nothing is approved (U-1).
+    final why = await src.approve(widget.box.boxId, v.proposal, confirmed, () {
+      commitDraft();
+      return listEquals(shown, trackerApprovalLines(ops, _data)) ? null : 'The box changed. Look at it again.';
+    });
     if (why != null) {
       if (mounted) _notice(why);
       return false;
@@ -921,12 +930,14 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     hookDraft();
   }
 
-  /// The notebook is about to save and close the page: an open draft (a cell
-  /// or a flowchart title) is committed now.
+  /// The notebook is about to save and close the page, or an approval is about
+  /// to look at the box: an open draft (a cell, a flowchart title, a Roadmap
+  /// title or step) is committed now (R-2). The Roadmap commits its own.
   @override
   void commitDraft() {
     if (_editing != null) _editDone(commit: true, move: 0, refocus: false);
     if (_fcEditing != null) _fcEditDone(commit: true, refocus: false);
+    _rmKey?.currentState?.commitDraft();
   }
 
   Offset _cellGlobal(FlowCell cell) {

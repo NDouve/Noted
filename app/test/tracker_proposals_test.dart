@@ -966,12 +966,31 @@ void main() {
         // The user typed in a cell while the file was read: the draft lands first.
         final r = applyFlowOps(flowOf(box), [FlowWireOp.updateItem('s1', {'title': 'Typed meanwhile'})]) as FlowOpsApplied;
         nb.current!.editBox(box, r.data, undo: FlowEdit(r.inverse));
+        return null;
       });
       expect(committed, 1, reason: 'the draft is committed again before the approval');
       expect(other, 0, reason: "another box's draft is left alone");
       expect(flowOf(box).itemsById['s1']!.title, 'Typed meanwhile');
       expect(flowOf(box).items.where((i) => i.title == 'Idea'), hasLength(1), reason: 'and the approval went on top of it');
     });
+
+    test('U-1: a draft that makes the box another than the question showed stops the approval, the draft stays', () async {
+      final a = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final shown = NotebookTracker.trackerOpsSignature(savedBinder().trackerProposals.firstWhere((r) => r.id == a));
+      await expectLater(
+        nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: () {
+          final r = applyFlowOps(flowOf(box), [FlowWireOp.updateItem('s1', {'title': 'Typed meanwhile'})]) as FlowOpsApplied;
+          nb.current!.editBox(box, r.data, undo: FlowEdit(r.inverse));
+          return 'The box changed. Look at it again.';
+        }),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'The box changed. Look at it again.')),
+      );
+      expect(flowOf(box).itemsById['s1']!.title, 'Typed meanwhile', reason: "the user's draft is kept");
+      expect(flowOf(box).items.where((i) => i.title == 'Idea'), isEmpty);
+      expect(flowOf(box).trackerAppliedIds, isEmpty);
+    });
+
 
     test('T-6: an approval that is refused commits no draft', () async {
       final a = idOf(await propose(code, page, box, [_idea]));
@@ -983,11 +1002,11 @@ void main() {
       );
       var committed = 0;
       await expectLater(
-        nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: () => committed++),
+        nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: () { committed++; return null; }),
         throwsA(isA<NotebookException>()),
       );
       await expectLater(
-        nb.approveTrackerProposalOnPage(page, box, 'nosuchproposal', shown: shown, fromBoxView: true, commitDraft: () => committed++),
+        nb.approveTrackerProposalOnPage(page, box, 'nosuchproposal', shown: shown, fromBoxView: true, commitDraft: () { committed++; return null; }),
         throwsA(isA<NotebookException>()),
       );
       expect(committed, 0);
@@ -1042,7 +1061,7 @@ void main() {
         damage(File('$binderPath/$binderFileName'));
         var committed = 0;
         await expectLater(
-          nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: () => committed++),
+          nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: () { committed++; return null; }),
           throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('Try again'))),
         );
         expect(committed, 0);

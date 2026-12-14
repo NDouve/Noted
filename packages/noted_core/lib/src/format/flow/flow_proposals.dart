@@ -895,10 +895,17 @@ bool _emojiBase(int c) =>
 bool _pictograph(int c) => (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF) || (c >= 0x2B00 && c <= 0x2BFF);
 
 // The zero-width joiner between two emoji, and the emoji variation selector
-// (U+FE0F) after one, are how an emoji is written: they stay.
+// (U+FE0F) after one, are how an emoji is written: they stay. After a digit,
+// # or * the selector belongs to a keycap, so it stays only when the keycap
+// mark (U+20E3) follows: in "1<FE0F>2" it hides nothing worth keeping (U-3).
 bool _emojiGlue(List<int> r, int i) {
   final c = r[i];
-  if (c == 0xFE0F) return i > 0 && _emojiBase(r[i - 1]);
+  if (c == 0xFE0F) {
+    if (i == 0 || !_emojiBase(r[i - 1])) return false;
+    final p = r[i - 1];
+    final keycapBase = p == 0x23 || p == 0x2A || (p >= 0x30 && p <= 0x39);
+    return !keycapBase || (i + 1 < r.length && r[i + 1] == 0x20E3);
+  }
   if (c == 0x200D) return i > 0 && i + 1 < r.length && (_pictograph(r[i - 1]) || r[i - 1] == 0xFE0F) && _pictograph(r[i + 1]);
   return false;
 }

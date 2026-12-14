@@ -379,6 +379,18 @@ void main() {
       expect(flowShowInvisible('\u{1F600}‍A'), contains('U+200D'), reason: 'a joiner needs an emoji on both sides');
     });
 
+    test('U-3: a variation selector after a digit, # or * stays only with the keycap mark after it', () {
+      String s(List<int> r) => String.fromCharCodes(r);
+      for (final base in [0x31, 0x23, 0x2A]) {
+        final keycap = s([base, 0xFE0F, 0x20E3]);
+        expect(flowShowInvisible(keycap), keycap, reason: 'a keycap is as written');
+        expect(flowShowInvisible(s([base, 0xFE0F, 0x32])), contains('U+FE0F'), reason: 'no keycap mark: the selector is shown');
+        expect(flowShowInvisible(s([base, 0xFE0F])), contains('U+FE0F'), reason: 'at the end too');
+      }
+      final heart = s([0x2764, 0xFE0F]);
+      expect(flowShowInvisible('$heart ok'), '$heart ok', reason: 'a heart keeps its selector');
+    });
+
     test('invisible characters and odd spaces in a title are shown, so look-alike titles differ', () {
       final d = FlowData(
         statuses: flowTrackerStatuses(),
