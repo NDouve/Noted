@@ -4,28 +4,37 @@
 
 <#
 .SYNOPSIS
-  Runs the integration suite (app/integration_test, decision 0088) on
-  Windows, with a scratch APPDATA when another Noted is already running.
+  Runs the Windows integration suite (app/integration_test, decision 0088),
+  one test file per `flutter test` run, with a scratch APPDATA and
+  LOCALAPPDATA.
 
 .DESCRIPTION
-  The Windows runner (windows/runner/main.cpp) takes a single-instance mutex
-  keyed on the data folder (%APPDATA%\Noted). The test app inherits the
-  APPDATA of `flutter test`, so with the maintainer's Noted open, the test
-  app would find that mutex, hand over to the running Noted and exit before
-  Dart starts: the suite hangs or fails with no test output. The runner
-  decides this in native code, so the harness (Dart) can't change it; this
-  launcher does. It computes the same key as the runner, and when the mutex
-  exists (or can't be opened), sets APPDATA to a new scratch folder for the
-  run and removes it afterwards. The tests keep all their data in their own
-  temp folders either way (Env.assertIsolated), so nothing real is touched.
+  Run it from app/. Without arguments it runs every *_test.dart directly in
+  integration_test. integration_test/android is for the Android emulator and is
+  never passed on Windows. Each file runs alone, one after another, in its own
+  `flutter test <file> -d windows`, never as a folder. The exit code is 1 if
+  any file failed (the others still run), and the summary names each file's
+  result.
 
-  Run it from app/. Without arguments it runs the whole suite. Test files and
-  `--long` options replace `integration_test` in
-  `flutter test integration_test -d windows`, so give a test file or folder with
-  an option (without one, flutter runs app/test). Any other argument that starts
-  with a single dash is refused (exit 2): PowerShell would take `-d` for an
-  abbreviation of -DryRun and the run would do nothing, so the script reads
-  its arguments itself and knows only -DryRun. The device is always windows.
+  Arguments: test files and folders (a folder is expanded to its *_test.dart
+  files, without any android folder) and `--long` options, which are passed to
+  every run (for example `--plain-name "step 112-116"`). integration_test/android,
+  in any spelling (slashes, case, `.` and `..` parts), is refused by name
+  (exit 2). Any other argument that starts with a single dash is refused
+  (exit 2): PowerShell would take `-d` for an abbreviation of -DryRun and the
+  run would do nothing, so the script reads its arguments itself and knows only
+  -DryRun. The device is always windows.
+
+  APPDATA and LOCALAPPDATA are always new scratch folders, whether or not
+  another Noted is running: the test app takes its data folder from APPDATA
+  (the Windows runner's single-instance mutex is keyed on it, so with the real
+  one a running Noted would take over the launch) and writes under
+  LOCALAPPDATA (the MCP alias store), and a test app must never touch the real
+  ones. The pub cache lives under LOCALAPPDATA by default, so PUB_CACHE is
+  pointed at the real one (LOCALAPPDATA\Pub\Cache) unless it is already set.
+  The three variables are restored afterwards, also on failure, and only the
+  scratch folders the script made are removed. The tests keep their own data in
+  temp folders either way (Env.assertIsolated).
 
   Before the build, a build/windows/x64/CMakeCache.txt that names a C or C++
   compiler or a linker that no longer exists (a Visual Studio update moves
@@ -33,7 +42,7 @@
   again. Nothing else is deleted.
 
 .PARAMETER DryRun
-  Print which APPDATA would be used ("real" or "scratch") and stop.
+  Print the `flutter test` runs that would happen, then "scratch", and stop.
 
 .EXAMPLE
   powershell -File scripts\run-integration-tests.ps1 integration_test\checklist_test.dart
@@ -50,42 +59,26 @@ foreach ($a in $args) {
   else { $TestArgs += "$a" }
 }
 
-# The runner's DataFolderKey: FNV-1a 64 over the UTF-16 code units (low byte,
-# then high byte) of the lower-cased full path of the data folder, as 16 hex
-# digits.
-function Get-DataFolderKey([string]$AppData, [string]$HomeDir) {
-  if ($AppData) { $dir = Join-Path $AppData 'Noted' }
-  else { if (-not $HomeDir) { $HomeDir = '.' }; $dir = Join-Path $HomeDir '.noted' }
-  $path = [IO.Path]::GetFullPath($dir)
-  while ($path.Length -gt 3 -and $path.EndsWith('\')) { $path = $path.Substring(0, $path.Length - 1) }
-  # Only A-Z: the runner's towlower runs in the C locale and leaves other letters alone.
-  $path = [regex]::Replace($path, '[A-Z]', { param($m) $m.Value.ToLowerInvariant() })
-  $mod = [Numerics.BigInteger]::Pow(2, 64)
-  $prime = [Numerics.BigInteger]::Parse('1099511628211')
-  $h = [Numerics.BigInteger]::Parse('1469598103934665603')
-  foreach ($c in $path.ToCharArray()) {
-    $u = [int]$c
-    $h = [Numerics.BigInteger]::Remainder(([Numerics.BigInteger]($h -bxor ([Numerics.BigInteger]($u -band 0xff)))) * $prime, $mod)
-    $h = [Numerics.BigInteger]::Remainder(([Numerics.BigInteger]($h -bxor ([Numerics.BigInteger](($u -shr 8) -band 0xff)))) * $prime, $mod)
+# The path's segments, lower-cased, with `.`, empty parts and trailing dots and
+# spaces dropped and `..` resolved: how Windows reads the name.
+function Get-PathSegments([string]$Path) {
+  $out = New-Object Collections.Generic.List[string]
+  foreach ($p in ($Path -split '[\\/]')) {
+    if ($p -ne '..') { $p = $p.TrimEnd('.', ' ').ToLowerInvariant() }
+    if ($p -eq '') { continue }
+    if ($p -eq '..') { if ($out.Count -gt 0) { $out.RemoveAt($out.Count - 1) }; continue }
+    $out.Add($p)
   }
-  $bytes = $h.ToByteArray()
-  $hex = ''
-  for ($i = 7; $i -ge 0; $i--) { $hex += ('{0:x2}' -f $(if ($i -lt $bytes.Length) { $bytes[$i] } else { 0 })) }
-  $hex
+  , $out.ToArray()
 }
 
-# True when a Noted holds the single-instance mutex for [Key], or something
-# holds it that can't be opened (the runner treats both as "already running").
-function Test-NotedRunning([string]$Key) {
-  $m = $null
-  try {
-    if ([Threading.Mutex]::TryOpenExisting("Local\Noted.SingleInstance.v1.$Key", [ref]$m)) { return $true }
-    return $false
-  } catch [UnauthorizedAccessException] {
-    return $true
-  } finally {
-    if ($m) { $m.Dispose() }
+# True when the path names integration_test/android or something inside it.
+function Test-AndroidPath([string]$Path) {
+  $seg = Get-PathSegments $Path
+  for ($i = 0; $i -lt $seg.Count - 1; $i++) {
+    if ($seg[$i] -eq 'integration_test' -and $seg[$i + 1] -eq 'android') { return $true }
   }
+  $false
 }
 
 # Deletes build/windows/x64/CMakeCache.txt (and CMakeFiles beside it) when it
@@ -111,33 +104,75 @@ function Remove-StaleCmakeCache([string]$AppDir) {
   $true
 }
 
+# Runs every test file alone and returns the exit code: 0, 1 when a file
+# failed, 2 for a refused argument or nothing to run.
+function Invoke-IntegrationRun([string[]]$TestArgs, [bool]$DryRun) {
+  $files = New-Object Collections.Generic.List[string]
+  $options = New-Object Collections.Generic.List[string]
+  $given = $false
+  foreach ($a in $TestArgs) {
+    if ($a -match '^-') { $options.Add($a); continue }
+    if (Test-AndroidPath $a) {
+      [Console]::Error.WriteLine("Refused '$a': integration_test/android is for the Android emulator and is never run on Windows.")
+      return 2
+    }
+    if (Test-Path -LiteralPath $a -PathType Container) {
+      $given = $true
+      $base = $a.TrimEnd('\', '/')
+      $root = (Resolve-Path -LiteralPath $a).Path.TrimEnd('\')
+      foreach ($f in @(Get-ChildItem -LiteralPath $a -Recurse -File -Filter '*_test.dart' | Sort-Object FullName)) {
+        $rel = $f.FullName.Substring($root.Length).TrimStart('\')
+        if (@((Get-PathSegments $rel) | Select-Object -SkipLast 1) -contains 'android') { continue }
+        $files.Add($base + '\' + $rel)
+      }
+    }
+    elseif ($a -match '(?i)\.dart$') { $given = $true; $files.Add($a) }
+    else { $options.Add($a) }  # an option's value, such as the "foo bar" of --name
+  }
+  if (-not $given -and (Test-Path -LiteralPath 'integration_test' -PathType Container)) {
+    foreach ($f in @(Get-ChildItem -LiteralPath 'integration_test' -File -Filter '*_test.dart' | Sort-Object Name)) { $files.Add('integration_test\' + $f.Name) }
+  }
+  $files = @($files | Select-Object -Unique)
+  if ($files.Count -eq 0) {
+    [Console]::Error.WriteLine('No integration test files found (run it from app/).')
+    return 2
+  }
+  if ($DryRun) {
+    foreach ($f in $files) { "flutter test $f $($options -join ' ') -d windows" | Out-Host }
+    'scratch' | Out-Host
+    return 0
+  }
+
+  Remove-StaleCmakeCache (Get-Location).Path | Out-Null
+
+  $names = 'APPDATA', 'LOCALAPPDATA', 'PUB_CACHE'
+  $old = @{}
+  foreach ($n in $names) { $old[$n] = [Environment]::GetEnvironmentVariable($n) }
+  $tmp = [IO.Path]::GetTempPath()
+  $scratchApp = Join-Path $tmp ('noted_it_appdata_' + [guid]::NewGuid().ToString('N'))
+  $scratchLocal = Join-Path $tmp ('noted_it_localappdata_' + [guid]::NewGuid().ToString('N'))
+  $made = @()
+  $results = @()
+  try {
+    if (-not $old['PUB_CACHE'] -and $old['LOCALAPPDATA']) { $env:PUB_CACHE = Join-Path $old['LOCALAPPDATA'] 'Pub\Cache' }
+    foreach ($d in $scratchApp, $scratchLocal) { New-Item -ItemType Directory -Force $d | Out-Null; $made += $d }
+    $env:APPDATA = $scratchApp
+    $env:LOCALAPPDATA = $scratchLocal
+    foreach ($f in $files) {
+      # Out-Host keeps flutter's output out of this function's return value.
+      & flutter test $f @options -d windows | Out-Host
+      $results += [pscustomobject]@{ File = $f; Exit = $LASTEXITCODE }
+    }
+  } finally {
+    foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $old[$n]) }
+    foreach ($d in $made) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
+  }
+  Write-Host 'Integration test summary:'
+  foreach ($r in $results) { Write-Host ('  {0}  {1}' -f $(if ($r.Exit -eq 0) { 'PASS' } else { "FAIL (exit $($r.Exit))" }), $r.File) }
+  if (@($results | Where-Object { $_.Exit -ne 0 }).Count -gt 0) { return 1 }
+  0
+}
+
 if ($MyInvocation.InvocationName -eq '.') { return }
 
-$key = Get-DataFolderKey $env:APPDATA $env:HOME
-$scratch = $null
-if (Test-NotedRunning $key) {
-  $scratch = Join-Path ([IO.Path]::GetTempPath()) ('noted_it_appdata_' + [guid]::NewGuid().ToString('N'))
-  Write-Host 'Another Noted is running: using a scratch APPDATA for this run.'
-}
-if ($DryRun) {
-  if ($scratch) { 'scratch' } else { 'real' }
-  return
-}
-
-Remove-StaleCmakeCache (Split-Path -Parent $PSScriptRoot) | Out-Null
-
-$oldAppData = $env:APPDATA
-try {
-  if ($scratch) {
-    New-Item -ItemType Directory -Force $scratch | Out-Null
-    $env:APPDATA = $scratch
-  }
-  # @(...) outside: an `if` gives a one-element array back as a string, which
-  # splats one character per argument.
-  $targets = @(if ($TestArgs) { $TestArgs } else { 'integration_test' })
-  & flutter test @targets -d windows
-  exit $LASTEXITCODE
-} finally {
-  $env:APPDATA = $oldAppData
-  if ($scratch -and (Test-Path $scratch)) { Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue }
-}
+exit (Invoke-IntegrationRun $TestArgs $DryRun)

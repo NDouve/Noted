@@ -4,9 +4,11 @@
 
 <#
 .SYNOPSIS
-  Pester tests (Pester 3.4) for run-integration-tests.ps1: the data-folder
-  key matches the runner's, and a held mutex selects the scratch APPDATA.
-  No Noted and no flutter is started (the script runs with -DryRun).
+  Pester tests (Pester 3.4) for run-integration-tests.ps1: one flutter run per
+  test file, integration_test/android never passed, APPDATA and LOCALAPPDATA
+  always scratch and restored. No Noted and no real flutter is started: the
+  script runs with -DryRun or with a fake flutter that logs its arguments and
+  environment.
 
   Run: Invoke-Pester app\scripts\test\run-integration-tests.tests.ps1
 #>
@@ -18,56 +20,94 @@ function Get-Fn([string]$Name) {
   . ([scriptblock]::Create($fn.Extent.Text))
 }
 
-Describe 'run-integration-tests' {
-  It 'computes the same key as the runner (FNV-1a 64 over the lower-cased UTF-16 path)' {
-    . Get-Fn 'Get-DataFolderKey'
-    # Expected value computed with an independent Dart implementation.
-    Get-DataFolderKey 'C:\Noted-Test' $null | Should Be '4546243bda8c5781'
-  }
+# An app folder with test files (including one in android/ and one that isn't
+# a *_test.dart) and a fake flutter that appends "<file>|<args>|APPDATA|
+# LOCALAPPDATA|PUB_CACHE" to %FAKE_LOG% and exits 1 for a file named *fail*.
+function New-FakeApp {
+  $dir = Join-Path ([IO.Path]::GetTempPath()) ('noted-it-fake-' + [guid]::NewGuid().ToString('N'))
+  $it = Join-Path $dir 'app\integration_test'
+  New-Item -ItemType Directory -Force (Join-Path $it 'android'), (Join-Path $dir 'app\scripts'), (Join-Path $dir 'bin') | Out-Null
+  foreach ($f in 'a_test.dart', 'b_fail_test.dart', 'c_test.dart', 'perf_benchmark.dart', 'android\first_launch_save_test.dart') { Set-Content (Join-Path $it $f) 'x' }
+  Copy-Item $script (Join-Path $dir 'app\scripts\run.ps1')
+  Set-Content (Join-Path $dir 'bin\flutter.cmd') @(
+    '@echo off',
+    'echo %2^|%*^|%APPDATA%^|%LOCALAPPDATA%^|%PUB_CACHE%>>"%FAKE_LOG%"',
+    'echo %2| findstr "fail" >nul && exit /b 1',
+    'exit /b 0')
+  $dir
+}
 
-  It 'lower-cases only A-Z, as towlower in the C locale does (a non-ASCII capital stays)' {
-    . Get-Fn 'Get-DataFolderKey'
-    # Independent Dart value for the path c:\noted-test-U+00C4\noted.
-    Get-DataFolderKey ('C:\Noted-Test-' + [char]0xC4) $null | Should Be 'c278048cb0a08228'
-  }
-
-  It 'uses the real APPDATA when no Noted holds the mutex' {
-    $old = $env:APPDATA
-    try {
-      $env:APPDATA = 'C:\Noted-Test-Free'
-      (& $script -DryRun | Select-Object -Last 1) | Should Be 'real'
-    } finally { $env:APPDATA = $old }
-  }
-
-  It 'uses a scratch APPDATA when the single-instance mutex is held' {
-    $old = $env:APPDATA
-    $m = New-Object Threading.Mutex($true, 'Local\Noted.SingleInstance.v1.4546243bda8c5781')
-    try {
-      $env:APPDATA = 'C:\Noted-Test'
-      (& $script -DryRun | Select-Object -Last 1) | Should Be 'scratch'
-    } finally {
-      $env:APPDATA = $old
-      $m.ReleaseMutex(); $m.Dispose()
+# Runs the script in a child process from the fake app folder. Lines are the
+# fake flutter's log, one per invocation.
+function Invoke-Fake([string[]]$ScriptArgs, [switch]$NoFlutter) {
+  $dir = New-FakeApp
+  $names = 'PATH', 'FAKE_LOG', 'APPDATA', 'LOCALAPPDATA', 'PUB_CACHE'
+  $old = @{}; foreach ($n in $names) { $old[$n] = [Environment]::GetEnvironmentVariable($n) }
+  try {
+    $log = Join-Path $dir 'log.txt'
+    $env:FAKE_LOG = $log
+    if ($NoFlutter) { $env:PATH = "$env:SystemRoot\System32" } else { $env:PATH = (Join-Path $dir 'bin') + ';' + $env:PATH }
+    $env:APPDATA = 'C:\Noted-Test-Real\AppData'
+    $env:LOCALAPPDATA = 'C:\Noted-Test-Real\Local'
+    $env:PUB_CACHE = $null
+    $ErrorActionPreference = 'Continue'
+    Push-Location (Join-Path $dir 'app')
+    try { $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'app\scripts\run.ps1') @ScriptArgs 2>&1 } finally { Pop-Location }
+    $code = $LASTEXITCODE
+    [pscustomobject]@{
+      Exit = $code
+      Out = (@($out | ForEach-Object { "$_" }) -join "`n")
+      Lines = @(if (Test-Path $log) { Get-Content $log })
     }
+  } finally {
+    foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $old[$n]) }
+    Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
   }
+}
 
+# Invoke-IntegrationRun in this process, so the environment after it can be
+# seen. Returns the code, the environment afterwards and the log.
+function Invoke-InProcess([switch]$NoFlutter) {
+  . Get-Fn 'Get-PathSegments'; . Get-Fn 'Test-AndroidPath'; . Get-Fn 'Remove-StaleCmakeCache'; . Get-Fn 'Invoke-IntegrationRun'
+  $dir = New-FakeApp
+  $names = 'PATH', 'FAKE_LOG', 'APPDATA', 'LOCALAPPDATA', 'PUB_CACHE'
+  $old = @{}; foreach ($n in $names) { $old[$n] = [Environment]::GetEnvironmentVariable($n) }
+  try {
+    $log = Join-Path $dir 'log.txt'
+    $env:FAKE_LOG = $log
+    if ($NoFlutter) { $env:PATH = "$env:SystemRoot\System32" } else { $env:PATH = (Join-Path $dir 'bin') + ';' + $env:PATH }
+    $env:APPDATA = 'C:\Noted-Test-Real\AppData'
+    $env:LOCALAPPDATA = 'C:\Noted-Test-Real\Local'
+    $env:PUB_CACHE = $null
+    $code = $null; $threw = $false
+    Push-Location (Join-Path $dir 'app')
+    try {
+      try { $code = @(Invoke-IntegrationRun @() $false 6>$null)[-1] } catch { $threw = $true; $msg = "$_" }
+    } finally { Pop-Location }
+    [pscustomobject]@{
+      Code = $code; Threw = $threw; Msg = $msg
+      AppData = $env:APPDATA; Local = $env:LOCALAPPDATA; Pub = $env:PUB_CACHE
+      Lines = @(if (Test-Path $log) { Get-Content $log })
+    }
+  } finally {
+    foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $old[$n]) }
+    Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+  }
+}
+
+Describe 'run-integration-tests' {
   # The script in a child process: exit codes and output of its argument handling.
   function Invoke-Script([string[]]$ScriptArgs) {
-    $old = $env:APPDATA
-    try {
-      $env:APPDATA = 'C:\Noted-Test-Free'
-      # CI runs with "stop", which would turn the child's error output into an exception here.
-      $ErrorActionPreference = 'Continue'
-      $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $script @ScriptArgs 2>&1
-      [pscustomobject]@{ Exit = $LASTEXITCODE; Out = (@($out | ForEach-Object { "$_" }) -join "`n") }
-    } finally { $env:APPDATA = $old }
+    $ErrorActionPreference = 'Continue'
+    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $script @ScriptArgs 2>&1
+    [pscustomobject]@{ Exit = $LASTEXITCODE; Out = (@($out | ForEach-Object { "$_" }) -join "`n") }
   }
 
   It 'refuses -d windows instead of taking -d for -DryRun' {
     $r = Invoke-Script @('-d', 'windows')
     $r.Exit | Should Not Be 0
     $r.Out | Should Match "Unknown argument '-d'"
-    $r.Out | Should Not Match '(?m)^real\s*$'
+    $r.Out | Should Not Match '(?m)^scratch\s*$'
   }
 
   It 'refuses other single-dash arguments, also an abbreviation of -DryRun' {
@@ -75,42 +115,115 @@ Describe 'run-integration-tests' {
     (Invoke-Script @('-x', 'a_test.dart')).Exit | Should Not Be 0
   }
 
-  It 'keeps -DryRun, in any case and beside a test file, working' {
+  It 'keeps -DryRun, in any case and beside a test file, working, and it says scratch' {
     $r = Invoke-Script @('-dryrun', 'integration_test\a_test.dart')
     $r.Exit | Should Be 0
-    $r.Out | Should Match '(?m)^real\s*$'
+    $r.Out | Should Match '(?m)^scratch\s*$'
   }
 
+  Context 'integration_test/android is never passed' {
+    It 'is not in the plan without arguments' {
+      $r = Invoke-Fake @()
+      ($r.Lines -join "`n") | Should Not Match 'android'
+      $r.Lines.Count | Should Be 3
+    }
 
-  # A copy of the script in an empty app folder, with a flutter that only
-  # prints its arguments, one per line in brackets.
-  function Invoke-WithFakeFlutter([string[]]$ScriptArgs) {
-    $dir = Join-Path ([IO.Path]::GetTempPath()) ('noted-it-args-' + [guid]::NewGuid().ToString('N'))
-    $oldPath = $env:PATH; $oldAppData = $env:APPDATA
-    try {
-      New-Item -ItemType Directory -Force (Join-Path $dir 'app\scripts'), (Join-Path $dir 'bin') | Out-Null
-      Copy-Item $script (Join-Path $dir 'app\scripts\run.ps1')
-      Set-Content (Join-Path $dir 'bin\flutter.cmd') @('@echo off', ':next', 'if "%~1"=="" exit /b 0', 'echo [%~1]', 'shift', 'goto next')
-      $env:PATH = (Join-Path $dir 'bin') + ';' + $env:PATH
-      $env:APPDATA = 'C:\Noted-Test-Free'
-      $out = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'app\scripts\run.ps1') @ScriptArgs 2>&1
-      (@($out | ForEach-Object { "$_" }) -join '')
-    } finally {
-      $env:PATH = $oldPath; $env:APPDATA = $oldAppData
-      Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+    It 'is not in the plan for the folder' {
+      $r = Invoke-Fake @('integration_test')
+      ($r.Lines -join "`n") | Should Not Match 'android'
+      $r.Lines.Count | Should Be 3
+    }
+
+    It 'is refused by name, in any spelling, and flutter never starts' {
+      foreach ($p in 'integration_test\android\first_launch_save_test.dart', 'integration_test/android/first_launch_save_test.dart',
+        'integration_test\android', 'integration_test/android/', 'INTEGRATION_TEST\Android\First_Launch_Save_Test.dart',
+        '.\integration_test\.\android\x_test.dart', 'integration_test\suites\..\android\x_test.dart',
+        'integration_test//android//x_test.dart', 'integration_test\android.\x_test.dart') {
+        $r = Invoke-Fake @($p)
+        $r.Exit | Should Be 2
+        $r.Out | Should Match 'Refused'
+        $r.Lines.Count | Should Be 0
+      }
+    }
+
+    It 'is refused when it is given among other files' {
+      $r = Invoke-Fake @('integration_test\a_test.dart', 'integration_test/android/first_launch_save_test.dart')
+      $r.Exit | Should Be 2
+      $r.Lines.Count | Should Be 0
     }
   }
 
-  It 'runs the whole suite without arguments' {
-    Invoke-WithFakeFlutter @() | Should Be '[test][integration_test][-d][windows]'
+  Context 'one flutter run per file' {
+    It 'runs each file alone, in order, never as a folder' {
+      $r = Invoke-Fake @()
+      $r.Lines.Count | Should Be 3
+      $r.Lines[0] | Should Match '^integration_test\\a_test\.dart\|test integration_test\\a_test\.dart -d windows\|'
+      $r.Lines[1] | Should Match '^integration_test\\b_fail_test\.dart\|'
+      $r.Lines[2] | Should Match '^integration_test\\c_test\.dart\|'
+    }
+
+    It 'runs one given file alone, with options for every run' {
+      $r = Invoke-Fake @('integration_test\a_test.dart', '--name', 'foo bar')
+      $r.Lines.Count | Should Be 1
+      $r.Lines[0] | Should Match '^integration_test\\a_test\.dart\|test integration_test\\a_test\.dart --name "foo bar" -d windows\|'
+      $r = Invoke-Fake @('integration_test\a_test.dart', 'integration_test\c_test.dart', '--plain-name', 'x')
+      $r.Lines.Count | Should Be 2
+    }
+
+    It 'fails the run when one file fails, still runs the rest and names each result' {
+      $r = Invoke-Fake @()
+      $r.Exit | Should Be 1
+      $r.Lines.Count | Should Be 3
+      $r.Out | Should Match 'PASS\s+integration_test\\a_test\.dart'
+      $r.Out | Should Match 'FAIL \(exit 1\)\s+integration_test\\b_fail_test\.dart'
+      $r.Out | Should Match 'PASS\s+integration_test\\c_test\.dart'
+    }
+
+    It 'succeeds when every file passes' {
+      (Invoke-Fake @('integration_test\a_test.dart', 'integration_test\c_test.dart')).Exit | Should Be 0
+    }
   }
 
-  It 'passes one test file whole' {
-    Invoke-WithFakeFlutter @('integration_test\checklist_test.dart') | Should Be '[test][integration_test\checklist_test.dart][-d][windows]'
-  }
+  Context 'scratch APPDATA and LOCALAPPDATA' {
+    It 'says scratch with -DryRun even with no Noted running' {
+      $r = Invoke-Script @('-DryRun', 'a_test.dart')
+      $r.Out | Should Match '(?m)^scratch\s*$'
+    }
 
-  It 'passes a test file and an option whose value has a space' {
-    Invoke-WithFakeFlutter @('integration_test\a_test.dart', '--name', 'foo bar') | Should Be '[test][integration_test\a_test.dart][--name][foo bar][-d][windows]'
+    It 'gives flutter new scratch folders, always, and the real pub cache' {
+      $r = Invoke-Fake @('integration_test\a_test.dart', 'integration_test\c_test.dart')
+      $tmp = [IO.Path]::GetTempPath()
+      $f = $r.Lines | ForEach-Object { , ($_ -split '\|') }
+      $f[0][-3] | Should Match 'noted_it_appdata_[0-9a-f]{32}$'
+      $f[0][-2] | Should Match 'noted_it_localappdata_[0-9a-f]{32}$'
+      $f[0][-3].StartsWith($tmp) | Should Be $true
+      $f[0][-1] | Should Be 'C:\Noted-Test-Real\Local\Pub\Cache'
+    }
+
+    It 'restores both after success and removes only its folders' {
+      $r = Invoke-InProcess
+      "$($r.Msg)" | Should BeNullOrEmpty
+      $r.AppData | Should Be 'C:\Noted-Test-Real\AppData'
+      $r.Local | Should Be 'C:\Noted-Test-Real\Local'
+      $r.Pub | Should BeNullOrEmpty
+    }
+
+    It 'restores both after a failing file' {
+      $r = Invoke-InProcess
+      $r.Code | Should Be 1
+      $r.AppData | Should Be 'C:\Noted-Test-Real\AppData'
+      $r.Local | Should Be 'C:\Noted-Test-Real\Local'
+    }
+
+    It 'restores both when flutter cannot be started, and removes the scratch folders' {
+      $before = @(Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'noted_it_*appdata_*').Count
+      $r = Invoke-InProcess -NoFlutter
+      $r.Threw | Should Be $true
+      $r.AppData | Should Be 'C:\Noted-Test-Real\AppData'
+      $r.Local | Should Be 'C:\Noted-Test-Real\Local'
+      $r.Pub | Should BeNullOrEmpty
+      @(Get-ChildItem ([IO.Path]::GetTempPath()) -Filter 'noted_it_*appdata_*').Count | Should Be $before
+    }
   }
 
   Context 'Remove-StaleCmakeCache' {
