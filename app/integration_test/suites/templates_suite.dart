@@ -55,7 +55,10 @@ void templatesSuite() {
         await s.pump(500);
         await t.tap(find.text('Delete').last);
         await s.pump(800);
-        expect(find.text('There are no templates yet.'), findsOneWidget);
+        // Only the built-in template is left (it has no delete button, 0263).
+        expect(find.text('Built in'), findsOneWidget);
+        expect(find.text('My plan'), findsNothing);
+        expect(find.byTooltip('Delete template'), findsNothing);
         expect(_tpl(s.env.templates), isEmpty);
         await t.tap(find.text('Cancel'));
         await s.pump(400);
