@@ -13,7 +13,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:noted_core/noted_core.dart';
@@ -21,6 +20,7 @@ import 'package:noted_core/noted_core.dart';
 import '../attachment_copy.dart' show removeFolderCoordinated;
 import '../notebook.dart';
 import 'binder_set.dart';
+import 'zip_extract.dart' show createNewFile;
 import 'zip_check.dart' show BinderZipException, binderBytesWithoutProposals, checkBinderKeys, checkEntryName, checkNameTwins, checkNameUtf8, zipRefused;
 import 'zip_writer.dart';
 
@@ -459,14 +459,17 @@ class BinderZipShare {
   // its identity): its path, or null when the copy can't be read as a binder
   // and is left out. Everything else in it keeps its bytes.
   Future<String?> _withoutProposals(String dst, ContentIdentity old) async {
-    final bytes = Uint8List.fromList(File(dst).readAsBytesSync());
+    final read = readStoredSync(dst);
+    if (read is! StoredBytes) throw const BinderZipException("Couldn't read a copy of the binder file. Nothing was saved.");
+    final bytes = read.bytes;
     final out = binderBytesWithoutProposals(bytes);
     if (out != null && identical(out, bytes)) return dst;
     final next = out == null ? null : '${_work.path}$_sep${_copies++}.copy';
     if (next != null) {
-      File(next).createSync(exclusive: true);
-      File(next).writeAsBytesSync(out!, flush: true);
-      _locals.add(CreatedLocal(next, ContentIdentity.ofBytes(out)));
+      createNewFile(next, out!, (id) {
+        _locals.removeWhere((l) => l.path == next);
+        _locals.add(CreatedLocal(next, id));
+      });
     }
     _locals.removeWhere((l) => l.path == dst);
     try {
