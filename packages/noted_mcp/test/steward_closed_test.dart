@@ -435,6 +435,28 @@ void main() {
     return StewardInboxData.decode((page.node('inb')! as BoxRecord).data!.decode());
   }
 
+  test('a steward box of a type its page disallows is never decoded, so its code is not found (bad_code)', () async {
+    install();
+    approve();
+    final decoded = <String>[];
+    Object? counting(RawJson r) {
+      decoded.add(r.text);
+      return r.decode();
+    }
+
+    final file = File(pagePath(Ids.binderPage));
+    final raw = (readPage(file.readAsStringSync()).node('stw')! as BoxRecord).data!.text;
+    Future<AiLinkResponse> info() => ClosedAccess(data, decode: counting).stewardReadGranted(token(_id), 'steward_info', const {});
+    expect(await info(), isA<AiLinkStewardDone>());
+    expect(decoded, contains(raw), reason: 'allowed here: read');
+    decoded.clear();
+    final home = readPage(file.readAsStringSync());
+    file.writeAsStringSync(writePage(home.withMeta(home.meta.withBoxType(stewardBoxTypeId, false))));
+    final r = await info();
+    expect((r as AiLinkError).code, AiLinkCode.badCode, reason: 'the code is in a box that is not read, so it is not found');
+    expect(decoded, isNot(contains(raw)), reason: 'its data is never decoded');
+  });
+
   test('an inbox on another page honours that page\'s box-type restriction, not the steward page\'s (R-3)', () async {
     install(entries: [entry('e1', 'open')]);
     approve();

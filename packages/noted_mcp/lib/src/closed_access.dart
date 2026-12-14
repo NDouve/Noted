@@ -1222,15 +1222,17 @@ final class ClosedAccess {
   // the steward (0239, 0241)
 
   // A steward box found in the library, with its decoded data when this build
-  // reads its version.
+  // reads its version and the page and binder allow its type: a box of a type
+  // that isn't allowed is never decoded (0111, 0166), so its data is null.
   List<({LibraryPage page, BoxRecord box, StewardBoxData? data})> _stewardBoxes(NotedLibrary library) {
     final out = <({LibraryPage page, BoxRecord box, StewardBoxData? data})>[];
     for (final p in library.pages) {
       if (p.location.binder == null) continue;
+      bool? allowed;
       for (final n in p.page.nodes) {
         if (n is! BoxRecord || n.typeId != stewardBoxTypeId) continue;
         StewardBoxData? data;
-        final json = _boxJson(n, stewardBoxTypeId, stewardBoxVersion);
+        final json = (allowed ??= effectiveBoxTypeAllowed(stewardBoxTypeId, _chain(library, p).metas, binder: p.location.binder).allowed) ? _boxJson(n, stewardBoxTypeId, stewardBoxVersion) : null;
         if (json != null) {
           try {
             data = StewardBoxData.decode(json);
