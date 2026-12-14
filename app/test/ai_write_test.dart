@@ -83,6 +83,28 @@ class _Module extends BoxModule<Map<String, Object?>> {
   Widget buildView(BuildContext context, BoxContext<Map<String, Object?>> box) => Text('${box.data['text']}');
 }
 
+/// A store whose reads of a page fail with [failReads] once armed, after
+/// [allow] reads have gone through.
+class _ReadFailStore extends PageStore {
+  _ReadFailStore(super.directory);
+
+  Object? failReads;
+  int allow = 0;
+
+  @override
+  Future<String> readText(String pageId) {
+    final f = failReads;
+    if (f != null) {
+      if (allow > 0) {
+        allow--;
+      } else {
+        throw f;
+      }
+    }
+    return super.readText(pageId);
+  }
+}
+
 /// A store that deletes its folder right after it has loaded a page for the
 /// [vanishOnLoad]th time.
 class _VanishingStore extends PageStore {
@@ -1058,6 +1080,67 @@ void main() {
       expect(attention.missed, isTrue);
       expect(flashes, [true, true]);
       expect(File('${data.path}/$aiActivityFileName').readAsStringSync(), '{"format":2,"entries":[]}');
+    });
+  });
+
+  group('a page that can not be read now (B-4)', () {
+    // A closed page `c` holding box `ba`, in a store whose reads can be made to
+    // fail; the code is approved.
+    Future<({Notebook nb, _ReadFailStore store, String c, String hinted})> unreadable() async {
+      final store = _ReadFailStore(pages);
+      final nb = make(store: store, recovery: Directory('${root.path}/rec'));
+      await nb.load();
+      final c = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final hinted = await service.issue(AiCodeTarget.box('ba', page: c), role: AiCodeRole.writer, label: 'Hinted');
+      await service.setWriterPermission('ba', AiWriterPermission.full);
+      await nb.createPage(); // c is closed
+      await nb.handleAiLink(req('ba', hinted, content: 'warm up'));
+      return (nb: nb, store: store, c: c, hinted: hinted);
+    }
+
+    final unreadablePage = const FileSystemException('locked');
+
+    test('the box lookup: the page named by the code can not be read: busy, not no_box', () async {
+      final t = await unreadable();
+      t.store.failReads = unreadablePage;
+      expect(await codeOf(t.nb, req('ba', t.hinted, content: 'x')), AiLinkCode.busy);
+      await expectLater(t.nb.aiPageOfBox('ba', hint: t.c), throwsA(isA<AiLookupBusy>()));
+      t.store.failReads = null;
+      expect((await t.nb.handleAiLink(req('ba', t.hinted, content: 'x'))).ok, isTrue);
+    });
+
+    test('the check before a question: the page can not be read: busy, not no_box', () async {
+      final t = await unreadable();
+      await service.setAskBeforeWrite('ba', true);
+      // Armed when the lookup of the box starts: it reads the page, the check does not.
+      t.nb.aiLookupHook = (_) async {
+        t.store.failReads = unreadablePage;
+        t.store.allow = 1;
+      };
+      expect(await codeOf(t.nb, req('ba', t.hinted, content: 'x')), AiLinkCode.busy);
+      expect(asked.where((r) => r.perWrite), isEmpty);
+    });
+
+    test('the write to a closed page: the page can not be read: busy, not no_box', () async {
+      final t = await unreadable();
+      t.nb.aiLookupHook = (_) async {
+        t.store.failReads = unreadablePage;
+        t.store.allow = 1; // the lookup reads the page, the write does not
+      };
+      expect(await codeOf(t.nb, req('ba', t.hinted, content: 'x')), AiLinkCode.busy);
+      t.nb.aiLookupHook = null;
+      t.store.failReads = null;
+      expect((await t.nb.handleAiLink(req('ba', t.hinted, content: 'x'))).ok, isTrue);
+    });
+
+    test('an older build\'s code asks before a write when its page can not be read', () async {
+      final t = await unreadable();
+      t.store.failReads = unreadablePage;
+      expect(await t.nb.aiLegacyCodeAsks(stored(t.hinted), t.c), isTrue);
+      t.store.failReads = null;
+      expect(await t.nb.aiLegacyCodeAsks(stored(t.hinted), t.c), isFalse);
     });
   });
 

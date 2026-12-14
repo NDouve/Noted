@@ -358,7 +358,7 @@ abstract interface class AiLinkHost {
 
   /// The page that holds box [boxId], looking at [hint] first; null if none.
   /// The page's AI access is not looked at: a box is reached by its own code.
-  Future<String?> aiPageOfBox(String boxId, {String? hint});
+  Future<String?> aiPageOfBox(String boxId, {String? hint}); // may throw [AiLookupBusy]
 
   /// What [target] is called on screen, for the question put to the user: a
   /// page's or binder's title, or the first line of a box's saved text (empty
@@ -2026,7 +2026,12 @@ class AiLinkAuthority {
         final doc = await host.aiLegacyCodeRefusal(code);
         if (doc != null) return AiLinkResponse.error(doc);
       }
-      final page = await host.aiPageOfBox(code.target.id, hint: code.target.page);
+      final String? page;
+      try {
+        page = await host.aiPageOfBox(code.target.id, hint: code.target.page);
+      } on AiLookupBusy {
+        return AiLinkResponse.error(AiLinkCode.busy);
+      }
       if (page == null) return AiLinkResponse.error(AiLinkCode.noBox);
       // A code in the document grants only on its own page (B5).
       if (isDocumentCode(code) && page != code.target.page) return AiLinkResponse.error(AiLinkCode.noBox);

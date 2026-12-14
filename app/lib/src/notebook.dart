@@ -11714,6 +11714,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   @override
+  /// Throws [AiLookupBusy] when a page that is the hint or was last known to hold
+  /// the box can not be read.
   Future<String?> aiPageOfBox(String boxId, {String? hint}) async => (await _findBox(boxId, hint))?.pageId;
 
   // The page that holds box [boxId] and the box as that one read saw it (the
@@ -11724,7 +11726,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (hint != null && _loc.containsKey(hint)) {
       if (c != null && c.page.id == hint) {
         if (open is BoxRecord) return (pageId: hint, box: open);
-      } else if (await _pageBox(hint, boxId) case final b?) {
+      } else if (await _pageBox(hint, boxId, isHint: true) case final b?) {
         return (pageId: hint, box: b);
       }
     }
@@ -11737,16 +11739,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return null;
   }
 
-  Future<BoxRecord?> _pageBox(String pageId, String boxId) async {
+  // A page that can not be read (not one that is gone) which is the hint or was
+  // last known to hold the box is [AiLookupBusy]: the box may be there.
+  Future<BoxRecord?> _pageBox(String pageId, String boxId, {bool isHint = false}) async {
     final loc = _loc[pageId];
     if (loc == null) return null;
     try {
       final n = (await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId))).node(boxId);
       return n is BoxRecord ? n : null;
-    } on Object {
-      return null; // not readable: not found
+    } on Object catch (e) {
+      if (_unreadableHolds(e, pageId, boxId, isHint)) throw const AiLookupBusy();
+      return null; // gone, or not a page that held it: not found
     }
   }
+
+  // Whether a failed read of page [pageId] leaves open that it holds [boxId]: the
+  // page is there (a file that is missing is gone, not unreadable) and is the
+  // hint or was last known to hold the box.
+  bool _unreadableHolds(Object e, String pageId, String boxId, bool isHint) =>
+      e is! PathNotFoundException && (isHint || (_aiBoxesSeen[pageId]?.contains(boxId) ?? false));
 
   @override
   Future<String?> aiTargetName(AiCodeTarget target) async {
@@ -11757,7 +11768,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return _binders.values.where((b) => b.binder?.id == target.id).firstOrNull?.title;
       case AiCodeTargetKind.box:
         // One read: the lookup hands back the box it found.
-        final found = await _findBox(target.id, target.page);
+        final ({String pageId, BoxRecord box})? found;
+        try {
+          found = await _findBox(target.id, target.page);
+        } on AiLookupBusy {
+          return null; // the page may hold it: no name yet
+        }
         if (found == null) return null;
         // The box's saved plain-text snapshot: what a reader of the page sees.
         for (final line in found.box.snapshotText.split(RegExp(r'\r?\n'))) {
@@ -11879,8 +11895,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (known != null) return known;
     }
     await aiLookupHook?.call(request);
-    final pageId = await aiPageOfBox(request.box, hint: code.target.page);
-    if (pageId == null) return AiLinkResponse.error(AiLinkCode.noBox);
+    final String? found;
+    try {
+      found = await aiPageOfBox(request.box, hint: code.target.page);
+    } on AiLookupBusy {
+      // The box's page can not be read now: it may be there.
+      return AiLinkResponse.error(AiLinkCode.busy);
+    }
+    if (found == null) return AiLinkResponse.error(AiLinkCode.noBox);
+    final pageId = found;
     if (confirm != null) {
       // Ask only about a write that would go through, outside the queue so a
       // question that waits doesn't hold up other requests.
@@ -11919,8 +11942,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } else {
       try {
         page = await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
-      } on Object {
-        return AiLinkResponse.error(AiLinkCode.noBox);
+      } on Object catch (e) {
+        // The box was found on this page: one that can not be read now may hold
+        // it (busy); one that is gone does not.
+        return AiLinkResponse.error(e is PathNotFoundException ? AiLinkCode.noBox : AiLinkCode.busy);
       }
     }
     final no = _aiPrepare(page, loc, readOnly, code, req, recheck, saved: c == null || c.page.id != pageId).error;
@@ -14691,8 +14716,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (loc == null) return false;
       try {
         page = await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
-      } on Object {
-        return false;
+      } on Object catch (e) {
+        // Unreadable: it may ask, so the question is asked; a page that is gone does not.
+        return e is! PathNotFoundException;
       }
     }
     return _legacyHit(page, code)?.access.askBeforeWrite ?? false;
@@ -14738,8 +14764,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final NotedPage page;
       try {
         page = await _stewardPageRead(() => _loadPage(_storeOf(loc), id));
-      } on Object {
-        continue; // not readable: not found there
+      } on Object catch (e) {
+        // Last known to hold the code and not readable now: it may be there (busy).
+        if (id == hint && e is! PathNotFoundException) throw const AiLookupBusy();
+        continue; // gone, or not where it was: not found there
       }
       // Opened while this read the file: the open page is what counts.
       if (_current?.page.id == id) {
@@ -15411,8 +15439,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     try {
       st = _storeOf(loc);
       page = await _stewardPageRead(() => _loadPage(st, pageId));
-    } on Object {
-      return AiLinkResponse.error(AiLinkCode.noBox);
+    } on Object catch (e) {
+      return AiLinkResponse.error(e is PathNotFoundException ? AiLinkCode.noBox : AiLinkCode.busy);
     }
     final p = _aiPrepare(page, loc, false, code, req, recheck, saved: true);
     if (p.error != null) return p.error!;
