@@ -15137,12 +15137,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final log = aiAccess?.entries;
     if (log == null || !await log.ready()) return AiLinkResponse.error(AiLinkCode.busy, aiEntryLogText);
     final attempt = newId();
-    if (_aiEntryView(req, code, except: attempt)?.standing == AiEntryStanding.unfinished) {
+    bool unsettled() => _aiEntryView(req, code, except: attempt)?.standing == AiEntryStanding.unfinished;
+    if (unsettled()) {
       // The file decides about an earlier try: what waits is saved first, or it
       // would be neither the box before nor the one after.
       await flush();
     }
-    final onFile = (await _savedBoxState(pageId, req.box)).revision;
+    RawJson? onScreen() => switch (c.page.node(req.box)) {
+      final BoxRecord b => b.toRaw(),
+      _ => null,
+    };
+    // What the file holds, and the box on screen when that was read. A synced
+    // version that arrives later may hold an earlier try, so one is settled
+    // only by a read that is newer than every other wait.
+    RawJson? seen;
+    String? onFile;
+    Future<void> look() async {
+      seen = onScreen();
+      onFile = (await _savedBoxState(pageId, req.box)).revision;
+    }
+
+    await look();
     AiEntryRow? row;
     RawJson? shown; // the box the row and [data] were made from
     Object? data;
@@ -15160,6 +15175,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (_trouble.isTrouble && _trouble.pageId == pageId) return stop(_aiTroubled());
       final p = _aiPrepare(c.page, loc, c.readOnly, code, req, recheck);
       if (p.error != null) return stop(p.error);
+      if (seen != onScreen() && unsettled()) {
+        await look();
+        continue; // the screen changed during the read: it may be older
+      }
       final entry = _aiEntryCheck(pageId, req, code, onFile, except: attempt);
       if (entry.landed case final l?) await log.append(l);
       if (entry.no != null) return stop(entry.no);
@@ -15177,6 +15196,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         );
         if (!await log.append(started)) return stop(AiLinkResponse.error(AiLinkCode.busy, aiEntryLogText));
         row = started;
+        if (unsettled()) await look();
         continue; // that waited: everything is checked again
       }
       if (c.replaceBoxData({req.box: data}) == 0) return stop(AiLinkResponse.error(AiLinkCode.notWritable));

@@ -118,6 +118,16 @@ class _SyncingStore extends PageStore {
   /// While set, every save fails with it.
   Object? failWrites;
 
+  /// Told of every page text read, once it is done.
+  void Function()? onRead;
+
+  @override
+  Future<String> readText(String pageId) async {
+    final text = await super.readText(pageId);
+    onRead?.call();
+    return text;
+  }
+
   /// As [_VanishingStore]: the folder is deleted right after the
   /// [vanishOnLoad]th load.
   int loads = 0;
@@ -5040,6 +5050,41 @@ void main() {
       expectError(await append(again, code), AiLinkCode.saveFailed, aiKeptText);
       expect(copies(savedText(a)), 1);
     });
+
+    for (final noticed in [true, false]) {
+      test('open page: an earlier try that a sync delivers while the started row waits is a duplicate (${noticed ? 'on screen' : 'not yet on screen'})', () async {
+        final store = _SyncingStore(pages);
+        final t = await page(false, store: store);
+        final disk = readPage(fileOf(t.a).readAsStringSync());
+        final synced = disk.replaceNode(
+          (disk.node('ba')! as BoxRecord).withContent(
+            data: RawJson.encode({'by': null, 'text': 'old wombat'}),
+            dataVersion: 1,
+            snapshotText: 'old wombat',
+            newRev: 'sync-rev',
+          ),
+        );
+        final landed = boxContentRevision((synced.node('ba')! as BoxRecord).data!.decode());
+        earlier(t.code, 'started', before: savedRevision(t.a), after: landed);
+        final way = Directory('${appLog().path}.lock')..createSync(); // the started row waits
+        final looked = Completer<void>();
+        store.onRead = () {
+          if (!looked.isCompleted) looked.complete();
+        };
+        final r = append(t.nb, t.code);
+        await looked.future;
+        fileOf(t.a).writeAsStringSync(writePage(synced));
+        if (noticed) {
+          await t.nb.checkFile(fileOf(t.a).path);
+          expect(dataOf(t.nb, 'ba')['text'], 'old wombat');
+        }
+        way.deleteSync();
+        expectDuplicate(await r, revision: landed);
+        await t.nb.flush();
+        expect(copies(savedText(t.a)), 1);
+        expect(copies(dataOf(t.nb, 'ba')['text'] as String), noticed ? 1 : 0);
+      });
+    }
 
     for (final withId in [true, false]) {
       test('closed page: an append ${withId ? 'with' : 'without'} an entry_id that merges with a synced addition answers with its own revision, so a replace that names it is stale', () async {
