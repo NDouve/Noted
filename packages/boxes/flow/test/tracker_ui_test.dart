@@ -858,8 +858,15 @@ void main() {
         await tap(t, 'flow-proposal-approve-p00000000000001');
         expect(t.takeException(), isNull, reason: 'nothing overflows');
         expect(t.getSize(key('flow-approval-lines')).height, greaterThanOrEqualTo(flowApprovalListMinHeight));
-        expect(t.getSize(key('flow-approval-reason-area')).height, lessThanOrEqualTo(120));
-        expect(t.getSize(key('flow-approval-exit-area')).height, lessThanOrEqualTo(170));
+        // Where the window has the room the parts scroll each in its own area, within
+        // their caps; where it has not (the list would keep under its five lines) the
+        // whole question scrolls as one.
+        final whole = find.byKey(const ValueKey('flow-approval-all')).evaluate().isNotEmpty;
+        if (h >= 900) expect(whole, isFalse, reason: 'the window has the room');
+        if (!whole) {
+          expect(t.getSize(key('flow-approval-reason-area')).height, lessThanOrEqualTo(120));
+          expect(t.getSize(key('flow-approval-exit-area')).height, lessThanOrEqualTo(170));
+        }
         expect(t.getRect(key('flow-approval-dialog')).bottom, lessThanOrEqualTo(h));
         expect(find.text('40 changes, all shown:'), findsNothing, reason: 'the proposal has 41 ops');
         expect(find.text('41 changes, all shown:'), findsOneWidget);
