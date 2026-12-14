@@ -31,6 +31,7 @@ import 'search_scope.dart';
 import 'storage_check.dart';
 
 part 'notebook_steward.dart';
+part 'notebook_tracker.dart';
 
 /// Where page files live in Prototype 1: one local folder (0007).
 ///
@@ -2568,6 +2569,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _fileStamps.remove(k);
     _baseText.remove(k);
     _stewardFileChanged(k);
+    _trackerFileChanged(k);
   });
   // The text a moved page's file held when it was moved, for a page whose stamp
   // didn't match (2b): `_known` is dropped so the file is read, and this is
@@ -4396,10 +4398,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Removes the temps of [d] (T), keeping those that must stay in the list.
   // Returns the paths a delete kept a copy under (a newer file took the temp's
   // path); the caller lists the folder's copies again when there are any.
-  Future<List<String>> _removeTemps(BinderStore store, String key, BinderDelta d) async {
+  Future<List<String>> _removeTemps(BinderStore store, String key, BinderDelta d, {Map<String, int>? appliedAt}) async {
     final before = [for (final t in d.temps) t.path];
     final keptPaths = <String>[];
-    final stayed = await store.removeTemps(d, currentId: () => _binderIds[key], kept: keptPaths);
+    final stayed = await store.removeTemps(d, currentId: () => _binderIds[key], kept: keptPaths, appliedAt: appliedAt ?? _trackerBinders[store.directory.path]?.appliedAt ?? const {}, clock: () => now().millisecondsSinceEpoch);
     final left = {for (final t in stayed) t.path};
     final kept = _ownKeptTemps[key];
     if (kept != null) {
@@ -11430,13 +11432,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     // B7: a copy whose steward settings count merges them first.
     await _stewardBeforeCopyDelete(path, copyPath, bytes);
+    // Tracker proposals the copy holds are merged into the binder file first.
+    await _trackerBeforeCopyDelete(path, copyPath, bytes);
+    final binderId = _binderIds[key] ?? (s.saved ?? s.binder)?.id;
     _copyDeletes++;
     try {
       await _stewardReadingsIdle();
       await NotebookSteward.copyDeleteStartedHookForTest?.call();
       await _lockRunUngated(Directory(path), () async {
-        final r = await deleteFileIfMatches(copyPath, bytes: bytes);
+        // Only while the binder file holds every proposal the copy holds, read
+        // right before the unlink (a file replaced by a version without them
+        // keeps the copy).
+        final r = await deleteFileIfMatches(
+          copyPath,
+          bytes: bytes,
+          stillRedundant: binderId == null ? null : () => _trackerCopyHeldNow(store, binderId, bytes),
+        );
         if (!r.deleted && r.outcome != DeleteOutcome.absent) {
+          if (binderId != null && !_trackerCopyHeldNow(store, binderId, bytes)) {
+            throw const NotebookException("That copy was kept: it holds proposals the binder file doesn't.");
+          }
           throw const NotebookException('That copy changed, so it was kept.');
         }
         final kept = _ownKeptTemps[key];
@@ -12148,6 +12163,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // the last reading per binder folder, the badge, why migration was skipped,
   // the binders being settled, and what is pending from a click.
   final Map<String, StewardView> _stewardViews = {};
+  // The tracker proposals of each binder (by path) as last derived, and the timers
+  // of their coming reading.
+  final Map<String, TrackerBinderState> _trackerBinders = {};
+  final Map<String, Timer> _trackerRefreshTimers = {};
+  // The binder file a steward job is publishing through the binder store; null
+  // otherwise. While it is set, a missing binder file at the publish step is
+  // the job's own replace, not another writer's.
+  String? _stewardBinderPublishing;
   final Map<String, ({int count, bool warn})> _stewardBadges = {};
   // Pending re-readings of a binder's steward (a saved inbox change, a
   // deferral running out), by binder path or `defer:` and the path.
@@ -12462,7 +12485,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final held = _stewardStillHolds(hit);
         // The binder file as the job found it: one replaced since (a synced
         // revocation) refuses (Codex R-4).
-        if (binderFilePath != null && fileStamp(binderFilePath) != binderStamp) return AiLinkCode.busy;
+        // The binder store's own publish moves the file aside first: a missing
+        // file then is this job's write (valid only while it publishes).
+        if (binderFilePath != null) {
+          final bs = fileStamp(binderFilePath);
+          if (bs != binderStamp && !(bs == null && _stewardBinderPublishing == binderFilePath)) return AiLinkCode.busy;
+        }
         if (held != null) return held;
       }
       if (hit.inFile && watchPage == null) {
@@ -12899,6 +12927,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return r ?? AiLinkStewardDone({'page': pageId, 'box': id});
     }
     final boxId = str('box_id') ?? '';
+    // A proposal: filed in the binder file, never applied to the box.
+    if (ops.any((o) => o is Map && o['op'] == 'propose')) {
+      return _stewardPropose(args, hit, authorize, ops, pageId, boxId);
+    }
     final write = StewardWrite(content: '', mode: StewardWriteMode.append, code: code, ops: ops);
     // The new data of the flow box on [p] (as it is at the publish step), or
     // the refusal: a box of another type, the ops' own error (a bad request),

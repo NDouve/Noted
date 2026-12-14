@@ -1,0 +1,210 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Tracker proposals through the running app (design 2026-12-13-02,
+// revision 2): filing by a steward into the binder file, the authorization
+// asked again at the publish, reading with copies, Approve and Reject, and the
+// check every deletion of a binder copy makes.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted_box_flow/noted_box_flow.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/binder_seams.dart';
+import 'support/notebook_folder.dart';
+
+const _idea = {'op': 'addItem', 'title': 'Idea', 'type': 'feature', 'priority': 'p2', 'parent': 'inbox'};
+
+void main() {
+  const codec = FlowCodec();
+  late Directory root;
+  late Directory data;
+  late Notebook nb;
+  late AiAccessService service;
+  late String binderPath;
+  late Seams seams;
+
+  Future<Notebook> openNotebook({AiAccessService? access}) async {
+    final n = Notebook(
+      PageStore(Directory('${data.path}/pages')),
+      buildModules(aiAccess: access),
+      saveDelay: Duration.zero,
+      bindersFile: File('${data.path}/binders.json'),
+      aiAccess: access,
+      binderStoreFactory: (d) => SeamStore(d, seams),
+    );
+    n.aiApprover = (r) async => true;
+    await n.load();
+    return n;
+  }
+
+  setUp(() async {
+    seams = Seams();
+    root = await Directory.systemTemp.createTemp('noted_tracker_proposals');
+    data = await Directory('${root.path}/data').create();
+    await Directory('${data.path}/pages').create();
+    service = AiAccessService(dataFolder: data);
+    nb = await openNotebook(access: service);
+    final folder = await Directory('${root.path}/Work').create();
+    binderPath = (await nb.addBinder(folder.path)).path;
+    await nb.setBinderAiAccess(binderPath, AiAccess.open);
+    final page = await nb.createPage(binderPath: binderPath);
+    await nb.open(page);
+  });
+  tearDown(() async {
+    await nb.flush();
+    nb.dispose();
+    service.dispose();
+    await deleteTestFolder(root);
+  });
+
+  String? boxOf(String typeId) {
+    for (final n in nb.current!.page.nodes) {
+      if (n is BoxRecord && n.typeId == typeId) return n.id;
+    }
+    return null;
+  }
+
+  Future<AiLinkResponse> tool(String code, String op, [Map<String, Object?> args = const {}]) =>
+      nb.handleAiLink(AiLinkSteward(code: code, session: 's', app: 'Test', stewardOp: op, args: args));
+
+  Future<String> connected() async {
+    await nb.insertSteward();
+    await nb.setStewardClosedWrites(boxOf(stewardBoxTypeId)!, true);
+    final code = await nb.connectSteward(boxOf(stewardBoxTypeId)!, 'Mine');
+    expect((await tool(code, 'steward_info')).ok, isTrue);
+    return code;
+  }
+
+  FlowItem item(String id, String title, String order, [Map<String, Object?> more = const {}]) =>
+      FlowItem({'id': id, 'title': title, 'status': 'todo', 'order': order, ...more});
+
+  // A tracker made on the steward's flow box (the code owns it, so Organize),
+  // by the user's own edit.
+  Future<(String page, String box)> trackerBox(String code) async {
+    final page = nb.currentId!;
+    final made = await tool(code, 'create_flow_box', {
+      'page_id': page,
+      'ops': [
+        {'op': 'addItem', 'id': 'x', 'title': 'x'},
+      ],
+    });
+    expect(made, isA<AiLinkStewardDone>(), reason: '$made');
+    final box = (made as AiLinkStewardDone).result['box']! as String;
+    final existing = FlowData.fromJson(codec.encode(codec.decode((nb.current!.page.node(box)! as BoxRecord).data!.decode(), 1))! as Map<String, Object?>);
+    final tracker = FlowData(
+      top: {'view': 'roadmap', 'layout': 'auto', 'tracker': {'v': 1}, 'settings': existing.top['settings']},
+      statuses: flowTrackerStatuses(),
+      items: [
+        item('inbox', 'Inbox', 'a', {'kind': 'inbox'}),
+        item('triage', 'Triage', 'b', {'kind': 'triage'}),
+        item('p1', 'M1', 'c', {'kind': 'phase', 'state': 'active', 'exit': 'Ship it'}),
+        item('p2', 'M2', 'd', {'kind': 'phase', 'state': 'later'}),
+        item('s1', 'Step', 'a', {'parent': 'p1', 'status': 'doing', 'type': 'feature', 'priority': 'p1'}),
+      ],
+    );
+    expect(nb.current!.replaceBoxData({box: codec.decode(tracker.toJson(), 1)}), 1);
+    await nb.flush();
+    return (page, box);
+  }
+
+  FlowData flowOf(String box) => codec.decode((nb.current!.page.node(box)! as BoxRecord).data!.decode(), 1);
+
+  Binder savedBinder() => Binder.parse(File('$binderPath/$binderFileName').readAsStringSync());
+
+  Future<AiLinkResponse> propose(String code, String page, String box, List<Object?> ops, {String reason = 'Because'}) =>
+      tool(code, 'edit_flow_box', {
+        'page_id': page,
+        'box_id': box,
+        'ops': [
+          {'op': 'propose', 'reason': reason, 'ops': ops},
+        ],
+      });
+
+  String idOf(AiLinkResponse r) {
+    expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+    return (r as AiLinkStewardDone).result['proposal']! as String;
+  }
+
+  List<String> tempsIn(String folder) => [
+    for (final f in Directory(folder).listSync())
+      if (f is File && f.path.split(RegExp(r'[\\/]')).last.endsWith('.tmp')) f.path,
+  ];
+
+  group('filing', () {
+    test('a proposal is stored in the binder file and its id answered; the same ops again answer the same id', () async {
+      final code = await connected();
+      final (page, box) = await trackerBox(code);
+      final first = idOf(await propose(code, page, box, [_idea]));
+      final second = idOf(await propose(code, page, box, [_idea]));
+      expect(second, first);
+      final records = savedBinder().trackerProposals;
+      expect(records.map((r) => r.id), [first]);
+      expect(records.single.page, page);
+      expect(records.single.box, box);
+      expect(records.single.by!.label, 'Mine');
+      // The box itself is untouched.
+      expect(flowOf(box).items.where((i) => i.title == 'Idea'), isEmpty);
+      expect(tempsIn(binderPath), isEmpty);
+    });
+
+    test('refused: Read level, a removal, exitConfirmed, and the 51st open one', () async {
+      final code = await connected();
+      final (page, box) = await trackerBox(code);
+      await nb.setStewardLevel(box, parseAiToken(code)!.id, StewardLevel.read);
+      final readOnly = await propose(code, page, box, [_idea]);
+      expect((readOnly as AiLinkError).code, AiLinkCode.notPermitted);
+      await nb.setStewardLevel(box, parseAiToken(code)!.id, StewardLevel.write);
+      final removal = await propose(code, page, box, [
+        {'op': 'removeItem', 'id': 's1'},
+      ]);
+      expect(removal.ok, isFalse, reason: '$removal');
+      final confirmed = await propose(code, page, box, [
+        {
+          'op': 'updateItem',
+          'id': 'p1',
+          'fields': {'exitConfirmed': 'abcdabcdabcdabcd'},
+          'expect': {'exitConfirmed': null},
+        },
+      ]);
+      expect(confirmed.ok, isFalse, reason: '$confirmed');
+      expect(savedBinder().trackerProposals, isEmpty);
+      for (var n = 0; n < trackerProposalMaxOpen; n++) {
+        idOf(await propose(code, page, box, [
+          {..._idea, 'title': 'Idea $n'},
+        ]));
+      }
+      final over = await propose(code, page, box, [
+        {..._idea, 'title': 'One too many'},
+      ]);
+      expect(over.ok, isFalse, reason: '$over');
+      expect(savedBinder().trackerProposals.length, trackerProposalMaxOpen);
+    });
+
+    test('a code withdrawn while the write waits for the publish: refused, nothing stored, the temp removed', () async {
+      final code = await connected();
+      final (page, box) = await trackerBox(code);
+      final hold = seams.holdNext();
+      final job = propose(code, page, box, [_idea]);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      // The revocation is committed on the open page at once; its save waits
+      // behind the job on the chain.
+      final revoked = nb.revokeSteward(boxOf(stewardBoxTypeId)!, parseAiToken(code)!.id);
+      hold.complete();
+      final r = await job;
+      await revoked;
+      expect(r.ok, isFalse, reason: '$r');
+      expect((r as AiLinkError).code, isIn([AiLinkCode.badCode, AiLinkCode.notApproved]));
+      expect(savedBinder().trackerProposals, isEmpty);
+      expect(tempsIn(binderPath), isEmpty);
+    });
+  });
+}

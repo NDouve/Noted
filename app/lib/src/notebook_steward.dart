@@ -657,6 +657,7 @@ extension NotebookSteward on Notebook {
   // (rule 2), through a reading that lands what is owed.
   void _stewardCopiesListed(BinderSection s) {
     if (_disposed || !s.available) return;
+    _trackerCopiesListed(s);
     final b = s.saved ?? s.binder;
     if (b == null || !b.hasStewardMember) return;
     if (!s.copies.any((c) => isStewardCopyName(c.name))) return;
