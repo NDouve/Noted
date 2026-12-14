@@ -291,7 +291,7 @@ void main() {
       final d = box
           .withRecords(FlowKind.item, [...box.items, item('doing', title: 'Wrong: an item with a status id', order: 'zz')])
           .withRecords(FlowKind.group, [FlowGroup({'id': 'g1', 'name': 'Lane A', 'order': 'a'})]);
-      final long = 'long ' * 100;
+      final long = ('long ' * 100).trimRight();
       final lines = describeTrackerOps([
         {'op': 'setStatus', 'ids': ['s1', 's2'], 'status': 'doing'},
         {'op': 'updateItem', 'id': 's1', 'fields': {'title': 'New title', 'priority': 'p0', 'group': 'g1', 'status': 'doing'}},
@@ -364,6 +364,25 @@ void main() {
       ], box: d, telling: true);
       expect(lines[0], 'updateItem "Fix" (under "Phase", id "x1"): priority = "p0"');
       expect(lines[1], 'updateItem "Fix" (under "Phase", id "x2"): priority = "p0"');
+    });
+
+    test('invisible characters and odd spaces in a title are shown, so look-alike titles differ', () {
+      final d = FlowData(
+        statuses: flowTrackerStatuses(),
+        items: [
+          item('a', title: 'Fix', order: 'a'),
+          item('b', title: 'Fix​', order: 'b'),
+          item('c', title: ' Fix', order: 'c'),
+          item('d', title: 'Fix‎', order: 'd'),
+        ],
+      );
+      final lines = describeTrackerOps([
+        for (final id in ['a', 'b', 'c', 'd']) {'op': 'removeItem', 'id': id},
+      ], box: d);
+      expect(lines.toSet(), hasLength(4), reason: '$lines');
+      expect(lines[1], contains('U+200B'));
+      expect(lines[2], contains('␣Fix'));
+      expect(lines[3], contains('U+200E'));
     });
 
     test('flowTrackerText: an ordinary box has a section only for its proposals', () {
