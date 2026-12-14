@@ -104,90 +104,125 @@ class TrackerReviewPanel extends StatelessWidget {
 
     void heading(String t, {Key? key}) => children.add(Padding(padding: const EdgeInsets.only(top: 12, bottom: 2), child: Text(t, key: key, style: head)));
     void line(String t, {Key? key}) => children.add(Text(t, key: key, style: muted));
-    void list(List<FlowItem> items, String empty, {String Function(FlowItem)? extra}) {
-      if (items.isEmpty) {
-        line(empty);
-        return;
-      }
+
+    // What has nothing to say shares one muted line at the end, so the sections
+    // with something to decide are on screen first.
+    final nothing = <String>[];
+    final empties = <String>[];
+
+    void listOf(List<FlowItem> items, {String Function(FlowItem)? extra}) {
       for (final i in items.take(flowReviewListLimit)) {
         children.add(Text('${flowOneLine(i.title.isEmpty ? 'Untitled' : i.title)}${extra == null ? '' : extra(i)}', style: text));
       }
       if (items.length > flowReviewListLimit) line('and ${items.length - flowReviewListLimit} more');
     }
 
-    heading(review.last == null ? 'Closed (no review written yet)' : 'Closed since the last review', key: const ValueKey('flow-review-closed'));
-    list(review.closed, 'Nothing closed.', extra: (i) => i.end == null ? '' : ' (${i.end})');
-    heading('Blocked', key: const ValueKey('flow-review-blocked'));
-    list(review.blocked, 'Nothing is blocked.');
-    heading('Stalled (In progress for more than $flowStalledDays days)', key: const ValueKey('flow-review-stalled'));
-    list(review.stalled, 'Nothing has stalled.', extra: (i) => ' (since ${i.start})');
-    heading('Active phase', key: const ValueKey('flow-review-exit'));
-    final a = review.active;
-    if (a == null) {
-      line('No phase is Active.');
-    } else {
-      line('${flowOneLine(a.title)}: exit line ${review.exitMet ? 'met' : 'not met'}'
-          '${a.exit.isEmpty ? ' (no exit line)' : a.exitConfirmed ? '' : ' (not confirmed)'}', key: const ValueKey('flow-review-exit-state'));
-      if (a.exit.isNotEmpty) line(a.exit);
+    void closedBlockedStalled() {
+      if (review.closed.isEmpty) {
+        nothing.add('closed');
+      } else {
+        heading(review.last == null ? 'Closed (no review written yet)' : 'Closed since the last review', key: const ValueKey('flow-review-closed'));
+        listOf(review.closed, extra: (i) => i.end == null ? '' : ' (${i.end})');
+      }
+      if (review.blocked.isEmpty) {
+        nothing.add('blocked');
+      } else {
+        heading('Blocked', key: const ValueKey('flow-review-blocked'));
+        listOf(review.blocked);
+      }
+      if (review.stalled.isEmpty) {
+        nothing.add('stalled');
+      } else {
+        heading('Stalled (In progress for more than $flowStalledDays days)', key: const ValueKey('flow-review-stalled'));
+        listOf(review.stalled, extra: (i) => ' (since ${i.start})');
+      }
     }
 
-    heading('Suggested promotions', key: const ValueKey('flow-review-promotions'));
-    if (review.promotions.isEmpty) line('None.');
-    for (final (item, phase) in review.promotions.take(flowReviewListLimit)) {
-      children.add(
-        Row(
-          children: [
-            Expanded(child: Text('${flowOneLine(item.title)} → ${flowOneLine(phase.title)}', style: text)),
-            TextButton(
-              key: ValueKey('flow-move-${item.id}'),
-              onPressed: on ? () => actions.onMove(item.id, phase.id) : null,
-              child: const Text('Move'),
-            ),
-          ],
-        ),
-      );
-    }
-    if (review.promotions.length > flowReviewListLimit) line('and ${review.promotions.length - flowReviewListLimit} more');
-
-    heading('Open briefs', key: const ValueKey('flow-review-briefs'));
-    if (review.briefs.isEmpty) line('None.');
-    for (final b in review.briefs.take(flowReviewListLimit)) {
-      final later = flowLaterPhases(data);
-      children.add(Text(flowOneLine(b.title), style: text));
-      final goal = b.brief?['goal'];
-      if (goal is String && goal.isNotEmpty) children.add(Text(goal, style: muted, maxLines: 3, overflow: TextOverflow.ellipsis));
-      children.add(
-        Wrap(
-          spacing: 4,
-          children: [
-            TextButton(key: ValueKey('flow-brief-now-${b.id}'), onPressed: on ? () => actions.onBrief(b.id, 'now', null) : null, child: const Text('Now')),
-            if (later.length > 1)
-              PopupMenuButton<String>(
-                key: ValueKey('flow-brief-later-${b.id}'),
-                tooltip: 'Later: pick a phase',
-                enabled: on,
-                onSelected: (p) => actions.onBrief(b.id, 'later', p),
-                itemBuilder: (_) => [for (final p in later) PopupMenuItem<String>(value: p.id, child: Text(flowOneLine(p.title)))],
-                child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10), child: Text('Later', style: TextStyle(color: on ? palette.accent : palette.mutedText))),
-              )
-            else
-              TextButton(key: ValueKey('flow-brief-later-${b.id}'), onPressed: on ? () => actions.onBrief(b.id, 'later', null) : null, child: const Text('Later')),
-            TextButton(key: ValueKey('flow-brief-cut-${b.id}'), onPressed: on ? () => actions.onBrief(b.id, 'cut', null) : null, child: const Text('Cut')),
-          ],
-        ),
-      );
+    void activePhase() {
+      heading('Active phase', key: const ValueKey('flow-review-exit'));
+      final a = review.active;
+      if (a == null) {
+        line('No phase is Active.');
+      } else {
+        line('${flowOneLine(a.title)}: exit line ${review.exitMet ? 'met' : 'not met'}'
+            '${a.exit.isEmpty ? ' (no exit line)' : a.exitConfirmed ? '' : ' (not confirmed)'}', key: const ValueKey('flow-review-exit-state'));
+        if (a.exit.isNotEmpty) line(a.exit);
+      }
     }
 
-    // An ordinary flow box with a proposal that makes it a tracker has only the
-    // Proposals section: the others are about a tracker's items.
-    if (ordinary) children.clear();
+    void promotions() {
+      if (review.promotions.isEmpty) {
+        empties.add('No suggested promotions.');
+        return;
+      }
+      heading('Suggested promotions', key: const ValueKey('flow-review-promotions'));
+      for (final (item, phase) in review.promotions.take(flowReviewListLimit)) {
+        children.add(
+          Row(
+            children: [
+              Expanded(child: Text('${flowOneLine(item.title)} → ${flowOneLine(phase.title)}', style: text)),
+              TextButton(
+                key: ValueKey('flow-move-${item.id}'),
+                onPressed: on ? () => actions.onMove(item.id, phase.id) : null,
+                child: const Text('Move'),
+              ),
+            ],
+          ),
+        );
+      }
+      if (review.promotions.length > flowReviewListLimit) line('and ${review.promotions.length - flowReviewListLimit} more');
+    }
+
+    void briefs() {
+      if (review.briefs.isEmpty) {
+        empties.add('No open briefs.');
+        return;
+      }
+      heading('Open briefs', key: const ValueKey('flow-review-briefs'));
+      for (final b in review.briefs.take(flowReviewListLimit)) {
+        final later = flowLaterPhases(data);
+        children.add(Text(flowOneLine(b.title), style: text));
+        final goal = b.brief?['goal'];
+        if (goal is String && goal.isNotEmpty) children.add(Text(goal, style: muted, maxLines: 3, overflow: TextOverflow.ellipsis));
+        children.add(
+          Wrap(
+            spacing: 4,
+            children: [
+              TextButton(key: ValueKey('flow-brief-now-${b.id}'), onPressed: on ? () => actions.onBrief(b.id, 'now', null) : null, child: const Text('Now')),
+              if (later.length > 1)
+                PopupMenuButton<String>(
+                  key: ValueKey('flow-brief-later-${b.id}'),
+                  tooltip: 'Later: pick a phase',
+                  enabled: on,
+                  onSelected: (p) => actions.onBrief(b.id, 'later', p),
+                  itemBuilder: (_) => [for (final p in later) PopupMenuItem<String>(value: p.id, child: Text(flowOneLine(p.title)))],
+                  child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10), child: Text('Later', style: TextStyle(color: on ? palette.accent : palette.mutedText))),
+                )
+              else
+                TextButton(key: ValueKey('flow-brief-later-${b.id}'), onPressed: on ? () => actions.onBrief(b.id, 'later', null) : null, child: const Text('Later')),
+              TextButton(key: ValueKey('flow-brief-cut-${b.id}'), onPressed: on ? () => actions.onBrief(b.id, 'cut', null) : null, child: const Text('Cut')),
+            ],
+          ),
+        );
+      }
+    }
+
     final ps = proposals;
-    if (ps != null) {
-      heading('Proposals', key: const ValueKey('flow-review-proposals'));
+    final waiting = ps != null &&
+        ps.any((v) => v.state.status == TrackerProposalStatus.pending || v.state.status == TrackerProposalStatus.outOfDate);
+
+    void proposalsSection() {
+      if (ps == null) return;
       final shown = [
         for (final v in ps)
           if (v.state.status != TrackerProposalStatus.applied && v.state.status != TrackerProposalStatus.rejected) v,
       ];
+      if (shown.isEmpty && !ordinary) {
+        // Nothing to decide: kept in its place, as a muted line at the end.
+        empties.add(checking ? 'Checking the proposals…' : 'No proposals waiting.');
+        return;
+      }
+      heading('Proposals', key: const ValueKey('flow-review-proposals'));
       if (shown.isEmpty) line(checking ? 'Checking the proposals…' : 'None waiting.');
       if (shown.isNotEmpty && approveBlocked != null) line(approveBlocked!);
       for (final v in shown) {
@@ -195,14 +230,31 @@ class TrackerReviewPanel extends StatelessWidget {
       }
     }
 
-    final last = review.last;
-    if (!ordinary) {
+    // An ordinary flow box with a proposal that makes it a tracker has only the
+    // Proposals section: the others are about a tracker's items.
+    if (ordinary) {
+      proposalsSection();
+    } else {
+      if (waiting) proposalsSection();
+      closedBlockedStalled();
+      activePhase();
+      promotions();
+      briefs();
+      if (!waiting) proposalsSection();
+      final last = review.last;
       heading('Last review', key: const ValueKey('flow-review-last'));
       if (last == null) {
         line('None written yet.');
       } else {
         line('${_date(last.at)}${last.by.isEmpty ? '' : ' by ${flowOneLine(last.by)}'}');
         children.add(Text(last.text, key: const ValueKey('flow-review-text'), style: text));
+      }
+      final parts = [
+        if (nothing.isNotEmpty) 'Nothing ${nothing.length == 1 ? nothing.single : '${nothing.sublist(0, nothing.length - 1).join(', ')} or ${nothing.last}'}.',
+        ...empties,
+      ];
+      if (parts.isNotEmpty) {
+        children.add(Padding(padding: const EdgeInsets.only(top: 12), child: Text(parts.join(' '), key: const ValueKey('flow-review-nothing'), style: muted)));
       }
     }
 

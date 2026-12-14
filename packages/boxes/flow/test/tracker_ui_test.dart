@@ -752,6 +752,22 @@ void main() {
       expect(p.saved.itemsById['w4']!.title, 'Loose idea', reason: 'the draft was a step of its own');
     });
 
+    testWidgets('the Proposals section comes first when one waits; sections with nothing to say share one muted line at the end', (t) async {
+      final n = ValueNotifier([proposal('po1', [add('n1', 'New bug')])]);
+      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      await openReview(t);
+      final proposals = t.getTopLeft(key('flow-review-proposals')).dy;
+      expect(proposals, lessThan(t.getTopLeft(key('flow-review-exit')).dy), reason: 'a proposal waits: first');
+      expect(proposals, lessThan(t.getTopLeft(key('flow-review-last')).dy));
+      n.value = [];
+      await t.pump();
+      await t.pump();
+      expect(key('flow-review-proposals'), findsNothing, reason: 'nothing waits: no section, a line at the end');
+      final line = t.widget<Text>(key('flow-review-nothing')).data!;
+      expect(line, contains('No proposals waiting.'));
+      expect(t.getTopLeft(key('flow-review-nothing')).dy, greaterThan(t.getTopLeft(key('flow-review-last')).dy));
+    });
+
     testWidgets('without a source there is no count and no proposals section', (t) async {
       await pumpTracker(t, trackerFlow());
       expect(key('flow-proposal-count'), findsNothing);
