@@ -313,12 +313,13 @@ class FlowList extends StatelessWidget {
             ),
           ),
           if (title && flowChipsOf(data, item).isNotEmpty)
-            // Never smaller than their own size: up to 60% of the column, and when
-            // that is too narrow the Priority is shown alone, then none (the
-            // tooltip and the item editor still tell).
+            // Never smaller than their own size, and the title comes first: the Type
+            // chip shows only when the title keeps 140 px (at text scale 1), the
+            // Priority chip when it keeps 80 px, else none (the tooltip and the
+            // item editor still tell).
             Row(
               mainAxisSize: MainAxisSize.min,
-              children: flowChipWidgets(data, item, palette, room: (box.maxWidth - row.depth * 12.0) * 0.6 / MediaQuery.textScalerOf(context).scale(1)),
+              children: flowChipWidgets(data, item, palette, room: (box.maxWidth - row.depth * 12.0) / MediaQuery.textScalerOf(context).scale(1), base: DefaultTextStyle.of(context).style),
             ),
         ],
         ),

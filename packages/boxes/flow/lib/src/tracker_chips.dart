@@ -11,8 +11,8 @@ import 'tracker_support.dart';
 const double _padX = 5;
 const double _gap = 3;
 
-TextPainter _chipText(String t, Color color, double size) => TextPainter(
-  text: TextSpan(text: t, style: TextStyle(color: color, fontSize: size, fontWeight: FontWeight.w600)),
+TextPainter _chipText(String t, Color color, double size, [TextStyle? base]) => TextPainter(
+  text: TextSpan(text: t, style: (base ?? const TextStyle()).copyWith(color: color, fontSize: size, fontWeight: FontWeight.w600)),
   textDirection: TextDirection.ltr,
   maxLines: 1,
 )..layout();
@@ -54,15 +54,20 @@ double paintFlowChips(Canvas canvas, FlowData data, FlowItem item, FlowPalette p
 }
 
 /// The chips of [item] as widgets for the list: each one's [title] in a
-/// tooltip, the text its own label. They keep their own size: with [room] too
-/// small for both, the Priority alone is shown, and with too little for that,
-/// none (the tooltip and the item editor still say). [room] null shows all.
-List<Widget> flowChipWidgets(FlowData data, FlowItem item, FlowPalette palette, {double? room}) {
+/// tooltip, the text its own label. They keep their own size, and the title
+/// comes first: [room] is the width the title and the chips share, at text
+/// scale 1. Both chips show when the title keeps [flowTitleRoomForType] of it,
+/// else the Priority alone when the title keeps [flowTitleRoomForPriority],
+/// else none (the tooltip and the item editor still say). [room] null shows all.
+List<Widget> flowChipWidgets(FlowData data, FlowItem item, FlowPalette palette, {double? room, TextStyle? base}) {
   var chips = flowChipsOf(data, item);
   if (room != null) {
-    double width(List<(String, String)> cs) => cs.fold(0.0, (w, c) => w + _chipText(c.$1, Colors.black, flowListChipSize).width + 2 * 4 + 2 + 3);
-    if (width(chips) > room && chips.length > 1) chips = chips.where((c) => c.$1 == flowPriorityLabels[item.priority]).toList();
-    if (width(chips) > room) chips = const [];
+    double width(List<(String, String)> cs) => cs.fold(0.0, (w, c) => w + _chipText(c.$1, Colors.black, flowListChipSize, base).width + 2 * 4 + 2 + 3);
+    final priority = chips.where((c) => c.$1 == flowPriorityLabels[item.priority]).toList();
+    final hasType = chips.length > priority.length;
+    if (room - width(chips) < (hasType ? flowTitleRoomForType : flowTitleRoomForPriority)) {
+      chips = priority.isNotEmpty && room - width(priority) >= flowTitleRoomForPriority ? priority : const [];
+    }
   }
   return [
     for (final (text, title) in chips)
@@ -86,3 +91,8 @@ List<Widget> flowChipWidgets(FlowData data, FlowItem item, FlowPalette palette, 
 
 /// The chips' text size in the list (never scaled down).
 const double flowListChipSize = 9;
+
+/// The width the title keeps (at text scale 1, scaled with the text) for the
+/// Type chip to show next to it, and for the Priority chip.
+const double flowTitleRoomForType = 140;
+const double flowTitleRoomForPriority = 80;

@@ -31,16 +31,95 @@ void main() {
   final data = trackerFlow();
   final item = data.itemsById['w2']!; // Feature, P0
 
-  test('room for both: both; too narrow for both: the Priority alone; too narrow for that: none', () {
-    expect(flowChipWidgets(data, item, palette), hasLength(2), reason: 'no limit: both');
-    expect(flowChipWidgets(data, item, palette, room: 400), hasLength(2));
-    final one = flowChipWidgets(data, item, palette, room: 40);
-    expect(one, hasLength(1));
-    expect(flowChipWidgets(data, item, palette, room: 10), isEmpty);
-  });
+  // The chips for [room], as the list builds them (with the text style it
+  // draws in), and the width they take once drawn.
+  Future<(List<Widget>, double)> shown(WidgetTester t, double? room) async {
+    late List<Widget> chips;
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) {
+              chips = flowChipWidgets(
+                data,
+                item,
+                palette,
+                room: room,
+                base: DefaultTextStyle.of(context).style,
+              );
+              return Align(
+                alignment: Alignment.topLeft,
+                child: Row(mainAxisSize: MainAxisSize.min, children: chips),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    return (
+      chips,
+      chips.isEmpty ? 0.0 : t.getSize(find.byType(Row).last).width,
+    );
+  }
 
-  testWidgets('the chips shown are never drawn smaller than their own size', (t) async {
-    await t.pumpWidget(MaterialApp(home: Scaffold(body: Row(children: flowChipWidgets(data, item, palette, room: 400)))));
+  testWidgets(
+    'the title comes first: both chips only when it keeps 140 px, the Priority alone when it keeps 80, else none',
+    (t) async {
+      final (all, both) = await shown(t, null);
+      expect(all, hasLength(2), reason: 'no limit: both');
+      expect(
+        (await shown(t, both + flowTitleRoomForType + 2)).$1,
+        hasLength(2),
+      );
+      final (one, p) = await shown(t, both + flowTitleRoomForType - 2);
+      expect(
+        one,
+        hasLength(1),
+        reason: 'the title would keep under 140 px: the Priority alone',
+      );
+      expect(
+        (await shown(t, p + flowTitleRoomForPriority + 2)).$1,
+        hasLength(1),
+      );
+      expect(
+        (await shown(t, p + flowTitleRoomForPriority - 2)).$1,
+        isEmpty,
+        reason: 'the title would keep under 80 px',
+      );
+    },
+  );
+
+  testWidgets(
+    'in the list: at text scale 1 the Priority chip shows in the 144 px title column, the Type chip does not; at scale 2 neither',
+    (t) async {
+      await pumpTracker(t, trackerFlow());
+      expect(find.byKey(const ValueKey('flow-chip-w2-P0')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('flow-chip-w2-Feature')),
+        findsNothing,
+        reason: 'the title would keep under 140 px',
+      );
+      t.platformDispatcher.textScaleFactorTestValue = 2.0;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await pumpTracker(t, trackerFlow());
+      expect(
+        find.byKey(const ValueKey('flow-chip-w2-P0')),
+        findsNothing,
+        reason: 'the title would keep under 80 px, scaled with the text',
+      );
+    },
+  );
+
+  testWidgets('the chips shown are never drawn smaller than their own size', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Row(children: flowChipWidgets(data, item, palette, room: 900)),
+        ),
+      ),
+    );
     for (final text in t.widgetList<Text>(find.byType(Text))) {
       expect(text.style!.fontSize, flowListChipSize);
     }
