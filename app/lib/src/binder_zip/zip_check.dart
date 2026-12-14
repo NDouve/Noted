@@ -322,3 +322,19 @@ Uint8List? guardedBinderBytes(Uint8List bytes) {
     return null;
   }
 }
+
+/// The binder file [bytes] without its top-level `trackerProposals` (a proposal
+/// is for the people of this binder's devices: a share and an open keep it
+/// out), every other byte kept (0165), or [bytes] themselves when the file has
+/// no such member. Null when the file can't be read as a binder.
+Uint8List? binderBytesWithoutProposals(Uint8List bytes) {
+  try {
+    final b = Binder.parse(utf8.decode(bytes));
+    if (!b.fields.containsKey(trackerProposalsKey)) return bytes;
+    return Uint8List.fromList(utf8.encode(Binder.tryRead(b.fields.remove(trackerProposalsKey))!.write()));
+  } on FormatException {
+    return null;
+  } on BinderFormatException {
+    return null;
+  }
+}

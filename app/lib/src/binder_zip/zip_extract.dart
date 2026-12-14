@@ -17,6 +17,7 @@ import 'package:noted_core/noted_core.dart';
 
 import '../import/import_limits.dart';
 import '../import/zip_reader.dart';
+import 'binder_set.dart' show isBinderFileCopyName;
 import 'zip_check.dart';
 
 /// A file this open created, with the identity of the bytes it wrote there.
@@ -136,7 +137,7 @@ ZipExtraction extractBinderZip(String zipPath, String staging, BinderZipPlan pla
       var made = false;
       final index = out.files.length;
       try {
-        createNewFile(p, data, (id) {
+        createNewFile(p, f.relative.length == 1 && isBinderFileCopyName(f.relative.single) ? (binderBytesWithoutProposals(data) ?? data) : data, (id) {
           if (!made) {
             made = true;
             out.files.add(CreatedFile(p, id));

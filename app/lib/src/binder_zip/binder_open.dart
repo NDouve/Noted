@@ -143,6 +143,10 @@ class BinderZipOpen {
       bytes = g;
     }
 
+    // A proposal is for the devices of the binder it was filed in: the key is
+    // dropped from the binder file, whatever the zip carries.
+    bytes = binderBytesWithoutProposals(bytes) ?? (throw zipRefused("its binder file can't be read"));
+
     final zipStem = _stem(zip);
     final name = binderZipFolderName([?plan.top, zipStem, binderFolderName(plan.title)]);
     final parentPath = Directory(parent).absolute.path;

@@ -8,6 +8,7 @@
 // attachments held open outside it, and the publish.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -787,6 +788,47 @@ void main() {
       expect(await save(), 'Saved Work.zip.');
       final zipped = zipFiles(target);
       expect(zipped.keys.toSet(), diskFiles(w.folder).keys.toSet());
+    });
+  });
+
+  group('tracker proposals stay out of the zip', () {
+    const secret = 'SECRET-PROPOSAL-TEXT';
+    const records =
+        '[{"id":"prop0001","page":"a1b2c3d4e5f60718","box":"trk","by":{"steward":"s","code":"c","label":"L"},'
+        '"at":1700000000000,"reason":"$secret","ops":[{"op":"addItem","title":"$secret"}],"state":"open"}]';
+
+    String withRecords(String text) =>
+        Binder.tryRead(Binder.parse(text).fields.set(trackerProposalsKey, RawJson.trusted(records)))!.write();
+
+    test('the binder file and its copies are shared without trackerProposals, every other byte kept; the folder is not written', () async {
+      final w = await world();
+      final f = w.folder.path;
+      final file = File('$f$sep$binderFileName');
+      final plain = file.readAsStringSync();
+      file.writeAsStringSync(withRecords(plain));
+      File('$f${sep}noted-binder (1).json').writeAsStringSync(withRecords(plain));
+      // A copy that can't be read as a binder is left out, and named.
+      File('$f${sep}noted-binder (2).json').writeAsStringSync('{"trackerProposals":$records, broken');
+      final before = diskFiles(w.folder);
+      final made = await share(w.nb, w.b).run();
+      final zipped = zipFiles(made.path);
+      final raw = File(made.path).readAsBytesSync();
+      expect(zipped['Work/$binderFileName'], Uint8List.fromList(utf8.encode(plain)), reason: 'the file as it was without the member');
+      expect(zipped['Work/noted-binder (1).json'], Uint8List.fromList(utf8.encode(plain)));
+      expect(zipped.keys, isNot(contains('Work/noted-binder (2).json')));
+      expect(made.leftOut, ['noted-binder (2).json']);
+      for (final e in zipped.entries) {
+        expect(utf8.decode(e.value, allowMalformed: true), isNot(contains(secret)), reason: e.key);
+      }
+      expect(latin1.decode(raw), isNot(contains(secret)));
+      final after = diskFiles(w.folder);
+      expect(after.keys.toSet(), before.keys.toSet());
+      for (final k in before.keys) {
+        expect(after[k], before[k], reason: '$k: nothing in the binder folder is written');
+      }
+      expect(file.readAsStringSync(), contains(secret), reason: 'the local file keeps its proposals');
+      await made.remove();
+      expect(work.listSync(), isEmpty, reason: 'every local copy is removed');
     });
   });
 
