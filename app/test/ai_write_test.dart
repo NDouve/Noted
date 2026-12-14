@@ -1026,8 +1026,8 @@ void main() {
           return true;
         },
         attention: attention,
-        // The lookup of what the code reaches uses up the whole request time.
-        timings: const AiLinkTimings(deadline: Duration(milliseconds: 200)),
+        // No time is left when its turn comes.
+        timings: const AiLinkTimings(deadline: Duration.zero),
       );
       final r = await authority.handle(AiLinkDescribeCode(code: code, session: 's', app: 'Claude Code'));
       expect((r as AiLinkError).code, AiLinkCode.busy);
@@ -1587,7 +1587,7 @@ void main() {
       expect(dataOf(nb, 'ba')['text'], 'old', reason: 'the editor is untouched');
     });
 
-    test('a hung save: the closed page of a queued AI write is busy, and another AI call answers on the new chain', () async {
+    test('a hung save: a queued AI write finds its box once the cut frees the chain, and another AI call answers on the new chain', () async {
       final store = FailStore(pages);
       final nb = make(store: store, recovery: Directory('${root.path}/rec'));
       await nb.load();
@@ -1606,7 +1606,9 @@ void main() {
       final first = nb.handleAiLink(req('ba', code, content: 'one')); // queued behind it
       await Future<void>.delayed(const Duration(milliseconds: 100));
       await nb.createPage(folderPath: folder.path); // leaving a cuts the hung save
-      expect(nb.isBusy(c), isTrue, reason: 'a job of the closed page is on the old chain');
+      // The queued write looks for its box first, and that read waits for the hung
+      // save chain (0257), so it has queued no job of the closed page yet: it does
+      // when the cut frees the chain.
       // An AI link call that reads a page runs on the new chain (the AI writes
       // themselves queue one after another, so the hung one holds the next).
       final saved = await nb.aiSavedPage(a).timeout(const Duration(seconds: 3));

@@ -11741,7 +11741,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final loc = _loc[pageId];
     if (loc == null) return null;
     try {
-      final n = (await _loadPage(_storeOf(loc), pageId)).node(boxId);
+      final n = (await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId))).node(boxId);
       return n is BoxRecord ? n : null;
     } on Object {
       return null; // not readable: not found
@@ -11918,7 +11918,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       readOnly = c.readOnly;
     } else {
       try {
-        page = await _loadPage(_storeOf(loc), pageId);
+        page = await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
       } on Object {
         return AiLinkResponse.error(AiLinkCode.noBox);
       }
@@ -14643,7 +14643,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final loc = _loc[pageId];
       if (loc == null) return null;
       try {
-        page = await _loadPage(_storeOf(loc), pageId);
+        page = await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
       } on Object {
         // Can't tell: not a no-objection. A page the code doesn't name matters
         // only if it was last known to hold the box.
@@ -14690,7 +14690,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final loc = _loc[pageId];
       if (loc == null) return false;
       try {
-        page = await _loadPage(_storeOf(loc), pageId);
+        page = await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
       } on Object {
         return false;
       }
@@ -14737,7 +14737,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (loc == null) continue;
       final NotedPage page;
       try {
-        page = await _loadPage(_storeOf(loc), id);
+        page = await _stewardPageRead(() => _loadPage(_storeOf(loc), id));
       } on Object {
         continue; // not readable: not found there
       }
@@ -15397,7 +15397,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final NotedPage page;
     try {
       st = _storeOf(loc);
-      page = await _loadPage(st, pageId);
+      page = await _stewardPageRead(() => _loadPage(st, pageId));
     } on Object {
       return AiLinkResponse.error(AiLinkCode.noBox);
     }

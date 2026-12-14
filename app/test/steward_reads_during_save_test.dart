@@ -100,6 +100,36 @@ void main() {
     expect(saved.nodes.whereType<BoxRecord>().length, before + 1, reason: 'the save landed');
   });
 
+  test('an AI-link read of a closed page during a page save waits for it (0257), and the save lands', () async {
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(page);
+    await settleNotebooks(notebooks: [nb]);
+    final phases = <String>[];
+    final arrived = Completer<void>();
+    NotebookSteward.stewardPageReadHookForTest = (phase) {
+      phases.add(phase);
+      if (!arrived.isCompleted) arrived.complete();
+      return null;
+    };
+    Future<String?>? reading;
+    var readersAtRename = -1;
+    for (final g in gates) {
+      g.beforeReplaceOnce = () async {
+        // Looking for a box on the closed page reads its file (_pageBox).
+        reading = Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other));
+        await arrived.future.guard('the AI-link read did not start or wait');
+        readersAtRename = nb.stewardPageReadersForTest;
+      };
+    }
+    nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 200, 40)));
+    await nb.flush();
+    expect(reading, isNotNull, reason: 'the save ran its replace');
+    expect(phases.first, 'waiting', reason: 'the read waited for the save, not the other way round');
+    expect(readersAtRename, 0, reason: 'no page file was open for the read while the save replaced it');
+    await reading!.guard('the AI-link read did not finish');
+    expect(phases, contains('reading'));
+  });
+
   test('a save queued while a reading is under way waits for it', () async {
     final held = Completer<void>();
     final release = Completer<void>();
