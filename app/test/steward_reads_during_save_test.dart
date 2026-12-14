@@ -135,6 +135,7 @@ void main() {
     final other = await nb.createPage(binderPath: binderPath);
     await nb.open(page);
     await settleNotebooks(notebooks: [nb]);
+    nb.resetReadBudgetForTest(); // earlier readings of the setup are not this walk
     final waiting = <String>[];
     NotebookSteward.stewardPageReadHookForTest = (phase) {
       if (phase == 'waiting') waiting.add(phase);

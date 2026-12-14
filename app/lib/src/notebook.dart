@@ -15732,6 +15732,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   DateTime? get readBudgetEndForTest => _readBudgetEnd;
 
+  /// Forgets the read budget, so the next reading starts a new one.
+  @visibleForTesting
+  void resetReadBudgetForTest() {
+    _readBudgetEnd = null;
+    _readLastAt = null;
+  }
+
   // Deletes of a binder copy running now; steward readings wait for them.
   int _copyDeletes = 0;
 
