@@ -55,11 +55,25 @@
   The %APPDATA% to use (default: the environment's).
 
 .PARAMETER LocalAppData
-  The %LOCALAPPDATA% to use (default: the environment's).
+  The %LOCALAPPDATA% to use (default: the environment's). The MCP copy goes
+  here, and the packaged Claude desktop's config is looked for here.
+
+.PARAMETER ClaudeCommand
+  The Claude Code command to run (default: claude).
+
+.PARAMETER ClaudeConfigDir
+  Claude Code's configuration folder (its CLAUDE_CONFIG_DIR, which holds
+  .claude.json and so the MCP list) for this run; default: the environment's,
+  else Claude Code's own.
+
+  Every path the script changes can be passed, so a test can aim all of them
+  at a scratch folder: -AppData, -LocalAppData, -DesktopConfig,
+  -ClaudeConfigDir and -ClaudeCommand. Unknown arguments are refused.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File register-mcp.ps1
 #>
+[CmdletBinding()]
 param(
   [string]$Exe,
   [ValidatePattern('^[A-Za-z0-9_-]+$')][string]$Name = 'noted',
@@ -70,7 +84,9 @@ param(
   [switch]$SkipDesktop,
   [string]$DesktopConfig,
   [string]$AppData = $env:APPDATA,
-  [string]$LocalAppData = $env:LOCALAPPDATA
+  [string]$LocalAppData = $env:LOCALAPPDATA,
+  [string]$ClaudeCommand = 'claude',
+  [string]$ClaudeConfigDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -299,9 +315,11 @@ function Test-PackagedProcess {
 # Finds the file Claude desktop reads. Returns $null when Claude desktop is
 # not installed for this user. Path, Kind (explicit, packaged, classic) and
 # Other (the file of the other kind, if any).
-#   * Packaged (MSIX) install: the app's %APPDATA% is private to the package,
-#     so its Roaming\Claude is <LocalAppData>\Packages\Claude_*\LocalCache\
-#     Roaming\Claude. When that file exists the app reads it.
+#   * Packaged (Microsoft Store) install: Windows redirects the app's
+#     %APPDATA%\Claude into the package, to <LocalAppData>\Packages\Claude_*\
+#     LocalCache\Roaming\Claude, so Developer > Open App Config File opens
+#     that copy and the app reads it; %APPDATA%\Claude is not used (it may not
+#     exist). When the copy exists, it is the file.
 #   * Classic install, or a packaged app that has not saved its own copy yet:
 #     <AppData>\Claude.
 function Get-DesktopConfigTarget([string]$AppData, [string]$LocalAppData, [string]$Override) {
@@ -398,21 +416,28 @@ if (-not $NoCopy) {
 }
 
 if (-not $PrintOnly -and -not $SkipCode) {
-  $claude = Get-Command claude -ErrorAction SilentlyContinue
+  $claude = Get-Command $ClaudeCommand -ErrorAction SilentlyContinue
   if ($claude) {
     # Replace an earlier registration with the same name (this also drops a
     # token an older registration held). ("No MCP server named ..." on stderr
     # when there is none: not an error here.)
     $previous = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
+    $oldConfigDir = $env:CLAUDE_CONFIG_DIR
+    if ($ClaudeConfigDir) { $env:CLAUDE_CONFIG_DIR = $ClaudeConfigDir }
     try {
-      & claude mcp remove $Name -s $Scope 2>&1 | Out-Null
-    } catch {
-      # Nothing to remove.
+      $ErrorActionPreference = 'Continue'
+      try {
+        & $ClaudeCommand mcp remove $Name -s $Scope 2>&1 | Out-Null
+      } catch {
+        # Nothing to remove.
+      }
+      $ErrorActionPreference = $previous
+      & $ClaudeCommand mcp add $Name -s $Scope -- $Exe
+      if ($LASTEXITCODE -ne 0) { throw "claude mcp add failed ($LASTEXITCODE)" }
+    } finally {
+      $ErrorActionPreference = $previous
+      $env:CLAUDE_CONFIG_DIR = $oldConfigDir
     }
-    $ErrorActionPreference = $previous
-    & claude mcp add $Name -s $Scope -- $Exe
-    if ($LASTEXITCODE -ne 0) { throw "claude mcp add failed ($LASTEXITCODE)" }
     Write-Host "Registered '$Name' with Claude Code ($Scope scope): $Exe"
   } else {
     Write-Host "Claude Code (the 'claude' command) was not found; skipped. Install it, or add the server by hand:"

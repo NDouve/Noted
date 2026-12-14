@@ -18,6 +18,8 @@
   Run: Invoke-Pester app\scripts\test\register-mcp.tests.ps1
 #>
 $scripts = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'ScratchGuard.ps1')
+$script:realBefore = Get-RealTargetSnapshot
 
 # Returns Update-McpCopy's definition as a script block to dot-source,
 # without running the script.
@@ -44,6 +46,17 @@ function Get-PrintedCommand([string]$Out) {
 }
 
 function Read-Text([string]$Path) { [IO.File]::ReadAllText($Path) }
+
+# Every target parameter of register-mcp.ps1, under one scratch folder, with a
+# fake `claude` that logs to <scratch>\fakebin\claude.log.
+function Get-RegisterTargets([string]$App) {
+  @{
+    AppData         = Join-Path $App 'roaming'
+    LocalAppData    = Join-Path $App 'local'
+    ClaudeCommand   = New-FakeClaude (Join-Path $App 'fakebin')
+    ClaudeConfigDir = Join-Path $App 'claudecfg'
+  }
+}
 
 foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
   Describe "Update-McpCopy in $name" {
@@ -133,20 +146,19 @@ foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
 
 Describe 'register-mcp.ps1' {
   BeforeEach {
-    $script:oldLocal = $env:LOCALAPPDATA
     $script:app = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force (Join-Path $script:app 'scripts') | Out-Null
     $script:reg = Join-Path $script:app 'scripts\register-mcp.ps1'
     Copy-Item (Join-Path $scripts 'register-mcp.ps1') $script:reg
     $script:release = Join-Path $script:app 'build\windows\x64\runner\Release\noted_mcp.exe'
     $script:held = Join-Path $script:app 'build\noted_mcp.new.exe'
-    $env:LOCALAPPDATA = Join-Path $script:app 'local'
+    $script:local = Join-Path $script:app 'local'
   }
-  AfterEach { $env:LOCALAPPDATA = $script:oldLocal }
 
   function Run-Register([hashtable]$More = @{}) {
-    # -PrintOnly: never reaches the claude CLI.
-    (& $script:reg -PrintOnly @More *>&1 | Out-String -Width 4000)
+    # -PrintOnly: never reaches the claude CLI (a fake is passed anyway).
+    $p = @{ PrintOnly = $true } + (Get-RegisterTargets $script:app) + $More
+    (Invoke-ScratchScript $script:reg $p $script:app | Out-String -Width 4000)
   }
 
   It 'warns with -NoCopy that the build-output exe is registered in place' {
@@ -155,7 +167,7 @@ Describe 'register-mcp.ps1' {
     $out | Should Match '-NoCopy: .* is registered in place'
     $out | Should Match 'blocks rebuilding'
     $out | Should Match 'replace'
-    Test-Path (Join-Path $env:LOCALAPPDATA 'Noted\mcp\noted_mcp.exe') | Should Be $false
+    Test-Path (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') | Should Be $false
   }
 
   It 'does not print the -NoCopy warning when it copies' {
@@ -163,7 +175,7 @@ Describe 'register-mcp.ps1' {
     $out = Run-Register
     $out | Should Not Match '-NoCopy'
     $out | Should Match 'Copied noted_mcp.exe'
-    $dest = Join-Path $env:LOCALAPPDATA 'Noted\mcp\noted_mcp.exe'
+    $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
     Read-Text $dest | Should Be 'exe'
     Get-PrintedCommand $out | Should Be $dest
   }
@@ -201,7 +213,7 @@ Describe 'register-mcp.ps1' {
 
   It 'registers the held copy path and keeps it when a process holds the copy' {
     New-Exe $script:release 'new'
-    $dest = Join-Path $env:LOCALAPPDATA 'Noted\mcp\noted_mcp.exe'
+    $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
     New-Exe $dest 'old'
     $h = Hold $dest
     try { $out = Run-Register } finally { $h.Dispose() }
@@ -212,15 +224,10 @@ Describe 'register-mcp.ps1' {
 }
 
 Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
-  # Every path is under $TestDrive, passed explicitly; APPDATA and LOCALAPPDATA
-  # are pointed there too, so nothing can fall back to the real ones. -SkipCode
-  # keeps the real `claude` CLI out of it, and a fake `claude` function shadows
-  # it, so a script that ignores -SkipCode still cannot reach the real one.
+  # Every path is under $TestDrive and passed explicitly (Invoke-ScratchScript
+  # refuses a run without them and points the environment there too), and
+  # `claude` is a fake that logs its calls.
   BeforeEach {
-    $global:ClaudeCalls = 0
-    function global:claude { $global:ClaudeCalls++; $global:LASTEXITCODE = 0 }
-    $script:oldLocal = $env:LOCALAPPDATA
-    $script:oldRoam = $env:APPDATA
     $script:app = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force (Join-Path $script:app 'scripts') | Out-Null
     $script:reg = Join-Path $script:app 'scripts\register-mcp.ps1'
@@ -228,8 +235,9 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
     $script:roam = Join-Path $script:app 'roaming'
     $script:local = Join-Path $script:app 'local'
     New-Item -ItemType Directory -Force $script:roam, $script:local | Out-Null
-    $env:APPDATA = $script:roam
-    $env:LOCALAPPDATA = $script:local
+    $script:fakeClaude = New-FakeClaude (Join-Path $script:app 'fakebin')
+    $script:claudeLog = Join-Path $script:app 'fakebin\claude.log'
+    $script:claudeCfg = Join-Path $script:app 'claudecfg'
     $script:exe = Join-Path $script:app 'noted_mcp.exe'
     New-Exe $script:exe 'exe'
     $script:pkgDir = Join-Path $script:local 'Packages\Claude_abc123\LocalCache\Roaming\Claude'
@@ -237,15 +245,12 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
     $script:realDir = Join-Path $script:roam 'Claude'
     $script:realCfg = Join-Path $script:realDir 'claude_desktop_config.json'
   }
-  AfterEach {
-    $env:LOCALAPPDATA = $script:oldLocal; $env:APPDATA = $script:oldRoam
-    Remove-Item function:\claude -Force -ErrorAction SilentlyContinue
-    Remove-Variable ClaudeCalls -Scope Global -ErrorAction SilentlyContinue
-  }
-
   function Run-Desktop([hashtable]$More = @{}) {
-    (& $script:reg -Exe $script:exe -NoCopy -SkipCode -AppData $script:roam -LocalAppData $script:local @More *>&1 | Out-String -Width 4000)
+    $p = @{ Exe = $script:exe; NoCopy = $true; SkipCode = $true; AppData = $script:roam; LocalAppData = $script:local; ClaudeCommand = $script:fakeClaude; ClaudeConfigDir = $script:claudeCfg }
+    foreach ($k in $More.Keys) { $p[$k] = $More[$k] }
+    (Invoke-ScratchScript $script:reg $p $script:app | Out-String -Width 4000)
   }
+  function Claude-Calls { @(if (Test-Path $script:claudeLog) { Get-Content $script:claudeLog }) }
   function Put([string]$Path, [byte[]]$Bytes) {
     New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
     [IO.File]::WriteAllBytes($Path, $Bytes)
@@ -337,7 +342,22 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
   It 'does not call Claude Code with -SkipCode' {
     Put $script:pkgCfg (Utf8 $other)
     Run-Desktop | Out-Null
-    $global:ClaudeCalls | Should Be 0
+    (Claude-Calls).Count | Should Be 0
+  }
+
+  It 'registers with the Claude Code command and config folder it is given' {
+    $oldCfg = $env:CLAUDE_CONFIG_DIR
+    Run-Desktop @{ SkipCode = $false; SkipDesktop = $true } | Out-Null
+    $calls = Claude-Calls
+    $calls.Count | Should Be 2
+    $calls[0] | Should Be "$($script:claudeCfg)|mcp remove noted -s user"
+    $calls[1] | Should Be "$($script:claudeCfg)|mcp add noted -s user -- $($script:exe)"
+    $env:CLAUDE_CONFIG_DIR | Should Be $oldCfg
+  }
+
+  It 'refuses an argument it does not know' {
+    { Run-Desktop @{ SkipCodee = $true } } | Should Throw
+    (Claude-Calls).Count | Should Be 0
   }
 
   It 'writes nothing with -PrintOnly' {
@@ -408,7 +428,6 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
 
 Describe 'package-windows.ps1' {
   BeforeEach {
-    $script:oldLocal = $env:LOCALAPPDATA
     $script:app = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $s =Join-Path $script:app 'scripts'
     New-Item -ItemType Directory -Force $s | Out-Null
@@ -420,7 +439,6 @@ Describe 'package-windows.ps1' {
     $script:release = Join-Path $script:app 'build\windows\x64\runner\Release'
     New-Exe (Join-Path $script:release 'noted.exe') 'app'
     $script:local = Join-Path $script:app 'local'
-    $env:LOCALAPPDATA = $script:local
     $global:FakeDartArgs = $null
     $global:FakeDartContent = 'compiled'
     function global:git { 'abc1234' }
@@ -434,15 +452,17 @@ Describe 'package-windows.ps1' {
       $global:LASTEXITCODE = 0
     }
   }
+  function Run-Pkg([hashtable]$More = @{}) {
+    Invoke-ScratchScript $script:pkg ($More + @{ LocalAppData = $script:local }) $script:app
+  }
   AfterEach {
-    $env:LOCALAPPDATA = $script:oldLocal
     # The fakes this Describe defines.
     Remove-Item function:\dart, function:\flutter, function:\git -Force -ErrorAction SilentlyContinue
     Remove-Variable FakeDartArgs, FakeDartContent, GitCalls, FlutterCwd, FakeRepoRoot -Scope Global -ErrorAction SilentlyContinue
   }
 
   It 'builds the zip and refreshes the copy' {
-    & $script:pkg -SkipBuild *>&1 | Out-Null
+    Run-Pkg @{ SkipBuild = $true } | Out-Null
     Test-Path (Join-Path $script:app 'build\Noted-windows-x64.zip') | Should Be $true
     Read-Text (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') | Should Be 'compiled'
   }
@@ -451,7 +471,7 @@ Describe 'package-windows.ps1' {
     $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
     New-Exe $dest 'old'
     $h = Hold $dest
-    try { $out = (& $script:pkg -SkipBuild *>&1 | Out-String -Width 4000) } finally { $h.Dispose() }
+    try { $out = (Run-Pkg @{ SkipBuild = $true } | Out-String -Width 4000) } finally { $h.Dispose() }
     $out | Should Match 'NOT refreshed because a process holds it'
     Read-Text $dest | Should Be 'old'
     Test-Path (Join-Path $script:app 'build\Noted-windows-x64.zip') | Should Be $true
@@ -460,7 +480,7 @@ Describe 'package-windows.ps1' {
   It 'still builds the zip when the copy cannot be made' {
     # LOCALAPPDATA is a file, so the folder cannot be created.
     Set-Content $script:local 'not a folder'
-    & $script:pkg -SkipBuild *>&1 | Out-Null
+    Run-Pkg @{ SkipBuild = $true } | Out-Null
     Test-Path (Join-Path $script:app 'build\Noted-windows-x64.zip') | Should Be $true
   }
 
@@ -469,7 +489,7 @@ Describe 'package-windows.ps1' {
     New-Exe $rel 'running'
     $global:FakeDartContent = 'fresh'
     $h = Hold $rel
-    try { & $script:pkg -SkipBuild *>&1 | Out-Null } finally { $h.Dispose() }
+    try { Run-Pkg @{ SkipBuild = $true } | Out-Null } finally { $h.Dispose() }
     $global:FakeDartArgs[$global:FakeDartArgs.IndexOf('-o') + 1] | Should Be (Join-Path $script:app 'build\noted_mcp.new.exe')
     Read-Text $rel | Should Be 'running'
     Read-Text (Join-Path $script:app 'build\package\Noted\noted_mcp.exe') | Should Be 'fresh'
@@ -510,7 +530,7 @@ Describe 'package-windows.ps1' {
     Set-WorktreeFakes
     $exe = Join-Path $script:release 'noted.exe'
     $h = Hold $exe
-    try { & $script:pkg *>&1 | Out-Null } finally { $h.Dispose() }
+    try { Run-Pkg | Out-Null } finally { $h.Dispose() }
     $adds = @($global:GitCalls | Where-Object { $_ -match ' worktree add --detach ' })
     $adds.Count | Should Be 1
     @($global:GitCalls | Where-Object { $_ -match ' worktree remove --force ' }).Count | Should Be 1
@@ -527,9 +547,85 @@ Describe 'package-windows.ps1' {
 
   It 'builds in place when nothing holds the release exe' {
     Set-WorktreeFakes
-    & $script:pkg *>&1 | Out-Null
+    Run-Pkg | Out-Null
     @($global:GitCalls | Where-Object { $_ -match ' worktree ' }).Count | Should Be 0
     $global:FlutterCwd[0] | Should Be $script:app
     Read-Text (Join-Path $script:app 'build\package\Noted\noted.exe') | Should Be 'new build'
+  }
+}
+
+Describe 'the scratch guard' {
+  $testDir = Join-Path $scripts 'test'
+
+  function Get-Launches([string]$Code) {
+    $p = Join-Path $TestDrive ([guid]::NewGuid().ToString('N') + '.ps1')
+    [IO.File]::WriteAllText($p, $Code)
+    @(Get-UnsafeLaunches $p)
+  }
+
+  It 'finds no suite that starts a script outside Invoke-ScratchScript and Invoke-ScratchPowerShell' {
+    $files = @(Get-ChildItem $testDir -Filter '*.tests.ps1')
+    $files.Count | Should BeGreaterThan 1
+    foreach ($f in $files) { @(Get-UnsafeLaunches $f.FullName) -join '; ' | Should BeNullOrEmpty }
+  }
+
+  It 'flags a script called directly, a program started, and an Update-McpCopy with no root' {
+    Get-Launches '& $script:reg -PrintOnly' | Should Match 'directly'
+    Get-Launches '& $script:pkg -SkipBuild *>&1' | Should Match 'directly'
+    Get-Launches '& $ps -NoProfile -File $script' | Should Match 'directly'
+    Get-Launches 'powershell -File x.ps1' | Should Match "starts a program with 'powershell'"
+    Get-Launches 'Start-Process notepad' | Should Match 'starts a program'
+    Get-Launches '& .\register-mcp.ps1 -PrintOnly' | Should Match 'directly'
+    Get-Launches 'Update-McpCopy $src' | Should Match 'without an explicit root'
+  }
+
+  It 'accepts the helpers, a function-only call and a dot-sourced script block' {
+    Get-Launches 'Invoke-ScratchScript $script:reg @{} $x' | Should BeNullOrEmpty
+    Get-Launches 'Invoke-ScratchPowerShell $s @() $x' | Should BeNullOrEmpty
+    Get-Launches 'Update-McpCopy $src $root' | Should BeNullOrEmpty
+    Get-Launches '. ([scriptblock]::Create($t))' | Should BeNullOrEmpty
+  }
+
+  It 'refuses a run that forgets a target parameter' {
+    $s = Join-Path $TestDrive 'register-mcp.ps1'
+    Set-Content $s '# fake'
+    $p = @{ AppData = (Join-Path $TestDrive 'a'); LocalAppData = (Join-Path $TestDrive 'l'); ClaudeCommand = (Join-Path $TestDrive 'c.cmd') }
+    { Invoke-ScratchScript $s $p $TestDrive } | Should Throw '-ClaudeConfigDir was not passed'
+  }
+
+  It 'refuses a path outside the temp folder, or on a real target, and a script it does not know' {
+    $s = Join-Path $TestDrive 'package-windows.ps1'
+    Set-Content $s '# fake'
+    { Invoke-ScratchScript $s @{ LocalAppData = 'C:\Windows' } $TestDrive } | Should Throw 'outside the temp folder'
+    $real = Join-Path $global:NotedRealEnv.LocalAppData 'Noted\mcp'
+    { Invoke-ScratchScript $s @{ LocalAppData = $real } $TestDrive } | Should Throw 'scratch guard'
+    { Assert-ScratchPath (Join-Path $global:NotedRealEnv.UserProfile '.claude.json') 'x' } | Should Throw 'scratch guard'
+    $other = Join-Path $TestDrive 'other.ps1'
+    Set-Content $other '# fake'
+    { Invoke-ScratchScript $other @{} $TestDrive } | Should Throw 'not a known script'
+  }
+
+  It 'points APPDATA, LOCALAPPDATA, USERPROFILE and CLAUDE_CONFIG_DIR at scratch for the run, and restores them' {
+    $probe = Join-Path $TestDrive 'probe.ps1'
+    Set-Content $probe '"$env:APPDATA|$env:LOCALAPPDATA|$env:USERPROFILE|$env:CLAUDE_CONFIG_DIR"; Set-Content (Join-Path $env:USERPROFILE ".claude.json") "x"'
+    $before = @($env:APPDATA, $env:LOCALAPPDATA, $env:USERPROFILE, $env:CLAUDE_CONFIG_DIR)
+    $snap = Get-RealTargetSnapshot
+    $seen = @(Invoke-ScratchScript $probe @{} $TestDrive -Targets @())
+    foreach ($v in ($seen[0] -split '\|')) { Assert-ScratchPath $v 'seen' }
+    Test-Path (Join-Path ($seen[0] -split '\|')[2] '.claude.json') | Should Be $true
+    @($env:APPDATA, $env:LOCALAPPDATA, $env:USERPROFILE, $env:CLAUDE_CONFIG_DIR) -join '|' | Should Be ($before -join '|')
+    Assert-RealTargetsUntouched $snap
+  }
+
+  It 'fails when a real target changes' {
+    $snap = Get-RealTargetSnapshot
+    $snap[@($snap.Keys)[0]] = 'tampered'
+    { Assert-RealTargetsUntouched $snap } | Should Throw 'a real target changed'
+  }
+}
+
+Describe 'the real targets' {
+  It 'were not touched by this suite' {
+    Assert-RealTargetsUntouched $script:realBefore
   }
 }

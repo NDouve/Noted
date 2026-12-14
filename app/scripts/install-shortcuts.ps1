@@ -44,10 +44,13 @@
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File install-shortcuts.ps1 -ResetIconCache
 #>
+[CmdletBinding()]
 param(
   [string]$ExePath,
   [switch]$Uninstall,
-  [switch]$ResetIconCache
+  [switch]$ResetIconCache,
+  # Where -ResetIconCache looks for the icon cache (default: the environment's).
+  [string]$LocalAppData = $env:LOCALAPPDATA
 )
 
 $ErrorActionPreference = 'Stop'
@@ -159,10 +162,10 @@ if ($ResetIconCache) {
   Write-Host 'Restarting Explorer to clear the icon cache...'
   Stop-Process -Name explorer -Force -Confirm:$false
   Start-Sleep -Seconds 2
-  $cache = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Explorer'
+  $cache = Join-Path $LocalAppData 'Microsoft\Windows\Explorer'
   Get-ChildItem $cache -Filter 'iconcache*.db' -ErrorAction SilentlyContinue |
     Remove-Item -Force -Confirm:$false -ErrorAction SilentlyContinue
-  Remove-Item (Join-Path $env:LOCALAPPDATA 'IconCache.db') -Force -Confirm:$false -ErrorAction SilentlyContinue
+  Remove-Item (Join-Path $LocalAppData 'IconCache.db') -Force -Confirm:$false -ErrorAction SilentlyContinue
   if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
   Write-Host 'Icon cache cleared.'
 } else {

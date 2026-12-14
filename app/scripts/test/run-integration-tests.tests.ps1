@@ -13,6 +13,14 @@
   Run: Invoke-Pester app\scripts\test\run-integration-tests.tests.ps1
 #>
 $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'run-integration-tests.ps1'
+. (Join-Path $PSScriptRoot 'ScratchGuard.ps1')
+$script:realBefore = Get-RealTargetSnapshot
+
+# What the script sees as "the real" APPDATA and LOCALAPPDATA in these tests:
+# folders that do not exist, under the temp folder.
+$fakeReal = Join-Path ([IO.Path]::GetTempPath()) 'noted-test-real'
+$fakeRealApp = Join-Path $fakeReal 'AppData'
+$fakeRealLocal = Join-Path $fakeReal 'Local'
 
 function Get-Fn([string]$Name) {
   $ast = [Management.Automation.Language.Parser]::ParseFile($script, [ref]$null, [ref]$null)
@@ -41,20 +49,13 @@ function New-FakeApp {
 # Runs the script in a child process from a folder of the fake app (WorkDir,
 # relative to app\). Lines are the fake flutter's log, one per invocation.
 function Invoke-Fake([string[]]$ScriptArgs, [switch]$NoFlutter, [string]$WorkDir = '') {
-  $ps = (Get-Command powershell).Source
   $dir = New-FakeApp
-  $names = 'PATH', 'FAKE_LOG', 'APPDATA', 'LOCALAPPDATA', 'PUB_CACHE'
-  $old = @{}; foreach ($n in $names) { $old[$n] = [Environment]::GetEnvironmentVariable($n) }
   try {
     $log = Join-Path $dir 'log.txt'
-    $env:FAKE_LOG = $log
-    if ($NoFlutter) { $env:PATH = "$env:SystemRoot\System32" } else { $env:PATH = (Join-Path $dir 'bin') + ';' + $env:PATH }
-    $env:APPDATA = 'C:\Noted-Test-Real\AppData'
-    $env:LOCALAPPDATA = 'C:\Noted-Test-Real\Local'
-    $env:PUB_CACHE = $null
+    $path = if ($NoFlutter) { "$env:SystemRoot\System32" } else { (Join-Path $dir 'bin') + ';' + $env:PATH }
+    $extra = @{ FAKE_LOG = $log; PATH = $path; APPDATA = $fakeRealApp; LOCALAPPDATA = $fakeRealLocal; PUB_CACHE = $null }
     $ErrorActionPreference = 'Continue'
-    Push-Location (Join-Path (Join-Path $dir 'app') $WorkDir)
-    try { $out = & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'app\scripts\run.ps1') @ScriptArgs 2>&1 } finally { Pop-Location }
+    $out = Invoke-ScratchPowerShell (Join-Path $dir 'app\scripts\run.ps1') $ScriptArgs $dir $extra (Join-Path (Join-Path $dir 'app') $WorkDir)
     $code = $LASTEXITCODE
     [pscustomobject]@{
       Exit = $code
@@ -62,7 +63,6 @@ function Invoke-Fake([string[]]$ScriptArgs, [switch]$NoFlutter, [string]$WorkDir
       Lines = @(if (Test-Path $log) { Get-Content $log })
     }
   } finally {
-    foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $old[$n]) }
     Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
   }
 }
@@ -82,8 +82,10 @@ function Invoke-InProcess([switch]$NoFlutter, [string[]]$RunArgs = @()) {
     $log = Join-Path $dir 'log.txt'
     $env:FAKE_LOG = $log
     if ($NoFlutter) { $env:PATH = "$env:SystemRoot\System32" } else { $env:PATH = (Join-Path $dir 'bin') + ';' + $env:PATH }
-    $env:APPDATA = 'C:\Noted-Test-Real\AppData'
-    $env:LOCALAPPDATA = 'C:\Noted-Test-Real\Local'
+    Assert-ScratchPath $fakeRealApp 'fake APPDATA'
+    Assert-ScratchPath $fakeRealLocal 'fake LOCALAPPDATA'
+    $env:APPDATA = $fakeRealApp
+    $env:LOCALAPPDATA = $fakeRealLocal
     $env:PUB_CACHE = $null
     $env:FLUTTER_SUPPRESS_ANALYTICS = 'false'
     $code = $null; $threw = $false; $msg = $null
@@ -110,9 +112,7 @@ function Invoke-InProcess([switch]$NoFlutter, [string[]]$RunArgs = @()) {
 Describe 'run-integration-tests' {
   # The script in a child process: exit codes and output of its argument handling.
   function Invoke-Script([string[]]$ScriptArgs) {
-    $ErrorActionPreference = 'Continue'
-    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $script @ScriptArgs 2>&1
-    [pscustomobject]@{ Exit = $LASTEXITCODE; Out = (@($out | ForEach-Object { "$_" }) -join "`n") }
+    Invoke-Fake $ScriptArgs
   }
 
   It 'refuses -d windows instead of taking -d for -DryRun' {
@@ -272,9 +272,7 @@ Describe 'run-integration-tests' {
     It 'keeps a comma in an unquoted value of a call from PowerShell' {
       $dir = New-FakeApp
       try {
-        $ps = (Get-Command powershell).Source
-        Push-Location (Join-Path $dir 'app')
-        try { $out = & $ps -NoProfile -ExecutionPolicy Bypass -Command "& .\scripts\run.ps1 -DryRun --plain-name=a,b integration_test\a_test.dart" 2>&1 } finally { Pop-Location }
+        $out = Invoke-ScratchPowerShellCommand '& .\scripts\run.ps1 -DryRun --plain-name=a,b integration_test\a_test.dart' $dir (Join-Path $dir 'app')
         (@($out | ForEach-Object { "$_" }) -join "`n") | Should Match 'a_test\.dart --plain-name=a,b -d windows'
       } finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
     }
@@ -302,7 +300,7 @@ Describe 'run-integration-tests' {
       $f[0][-4] | Should Match 'noted_it_appdata_[0-9a-f]{32}$'
       $f[0][-3] | Should Match 'noted_it_localappdata_[0-9a-f]{32}$'
       $f[0][-4].StartsWith($tmp) | Should Be $true
-      $f[0][-2] | Should Be 'C:\Noted-Test-Real\Local\Pub\Cache'
+      $f[0][-2] | Should Be (Join-Path $fakeRealLocal 'Pub\Cache')
       $f[0][-1] | Should Be 'true'
     }
 
@@ -313,8 +311,8 @@ Describe 'run-integration-tests' {
       $r.Seen.Count | Should Be 4
       $r.ScratchGone | Should Be $true
       $r.NeighbourKept | Should Be $true
-      $r.AppData | Should Be 'C:\Noted-Test-Real\AppData'
-      $r.Local | Should Be 'C:\Noted-Test-Real\Local'
+      $r.AppData | Should Be $fakeRealApp
+      $r.Local | Should Be $fakeRealLocal
       $r.Pub | Should BeNullOrEmpty
       $r.Analytics | Should Be 'false'
     }
@@ -324,8 +322,8 @@ Describe 'run-integration-tests' {
       $r.Code | Should Be 1
       $r.ScratchGone | Should Be $true
       $r.NeighbourKept | Should Be $true
-      $r.AppData | Should Be 'C:\Noted-Test-Real\AppData'
-      $r.Local | Should Be 'C:\Noted-Test-Real\Local'
+      $r.AppData | Should Be $fakeRealApp
+      $r.Local | Should Be $fakeRealLocal
       $r.Analytics | Should Be 'false'
     }
 
@@ -333,8 +331,8 @@ Describe 'run-integration-tests' {
       $r = Invoke-InProcess -NoFlutter
       $r.Threw | Should Be $false
       $r.Code | Should Be 1
-      $r.AppData | Should Be 'C:\Noted-Test-Real\AppData'
-      $r.Local | Should Be 'C:\Noted-Test-Real\Local'
+      $r.AppData | Should Be $fakeRealApp
+      $r.Local | Should Be $fakeRealLocal
       $r.Pub | Should BeNullOrEmpty
       $r.Analytics | Should Be 'false'
       $r.NeighbourKept | Should Be $true
@@ -415,5 +413,11 @@ Describe 'run-integration-tests' {
     }
 
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+  }
+}
+
+Describe 'the real targets' {
+  It 'were not touched by this suite' {
+    Assert-RealTargetsUntouched $script:realBefore
   }
 }
