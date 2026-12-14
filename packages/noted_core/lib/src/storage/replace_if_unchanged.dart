@@ -13,7 +13,7 @@ import '../merge/conflict_copy.dart';
 import 'coordination.dart';
 import 'dataless.dart';
 import 'drop_verified.dart';
-import 'exclusive_publish.dart' show publishExclusiveUncoordinated;
+import 'exclusive_publish.dart' show PublishRefused, publishExclusiveUncoordinated;
 import 'stored_read.dart';
 
 export 'drop_verified.dart' show isSharingViolation, verifiedSuffix;
@@ -335,13 +335,6 @@ Future<ReplaceResult> replaceIfUnchanged(
   );
 }
 
-// Thrown by the publish hook of [_publishAllowed] when `stillAllowed` says no:
-// before the OS call, so nothing was published. A [FileSystemException] so the
-// publish rethrows it as it is.
-class _PublishRefused extends FileSystemException {
-  const _PublishRefused() : super('the publish was refused');
-}
-
 /// [publishExclusiveUncoordinated] with the retries of a replace, and with
 /// [stillAllowed] asked right before the OS call. Null: refused, nothing
 /// published.
@@ -362,10 +355,10 @@ Future<bool?> _publishAllowed(
         target,
         beforeOsCall: () {
           beforePublish?.call();
-          if (!stillAllowed()) throw const _PublishRefused();
+          if (!stillAllowed()) throw const PublishRefused();
         },
       );
-    } on _PublishRefused {
+    } on PublishRefused {
       refused = true;
       return false;
     }

@@ -95,6 +95,7 @@ export 'src/storage/exclusive_publish.dart'
         debugLinkCalls,
         debugLinkErrno,
         debugPublishAsAndroid,
+        PublishRefused,
         nonLinkPublisher,
         publishExclusiveUncoordinated,
         windowsPath;
