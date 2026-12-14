@@ -430,7 +430,7 @@ void main() {
       expect(tempsIn(binderPath), isEmpty, reason: 'N-4: a refused Reject leaves no temp');
     });
 
-    test('approve here and reject there, in both orders: the box says applied', () async {
+    test('approve here and reject there: approved first, the box says applied; rejected first, Approve is refused', () async {
       final a = idOf(await propose(code, page, box, [_idea]));
       final b = idOf(await propose(code, page, box, [
         {..._idea, 'title': 'Other idea'},
@@ -451,14 +451,14 @@ void main() {
       await nb.checkBinderFile(file.path, force: true);
       await nb.refreshTrackerProposals(binderPath);
       expect(statusOf(page, box, a), TrackerProposalStatus.applied);
-      // The other order: rejected in the file first, then approved here.
+      // The other order: rejected in the file first, then approved here: refused
+      // (Approve asks the file as it is now), and the box is not changed.
       rewrite(b, DateTime.now().millisecondsSinceEpoch);
       await nb.checkBinderFile(file.path, force: true);
       await nb.refreshTrackerProposals(binderPath);
       expect(statusOf(page, box, b), TrackerProposalStatus.rejected);
-      await approveOf(page, box, b);
-      await nb.refreshTrackerProposals(binderPath);
-      expect(statusOf(page, box, b), TrackerProposalStatus.applied);
+      await expectLater(approveOf(page, box, b), throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('no longer waiting'))));
+      expect(statusOf(page, box, b), TrackerProposalStatus.rejected);
     });
   });
 
