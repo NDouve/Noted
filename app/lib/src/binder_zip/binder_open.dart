@@ -143,6 +143,10 @@ class BinderZipOpen {
       bytes = g;
     }
 
+    // A proposal is for the devices of the binder it was filed in: the key is
+    // dropped from the binder file, whatever the zip carries.
+    bytes = binderBytesWithoutProposals(bytes) ?? (throw zipRefused("its binder file can't be read"));
+
     final zipStem = _stem(zip);
     final name = binderZipFolderName([?plan.top, zipStem, binderFolderName(plan.title)]);
     final parentPath = Directory(parent).absolute.path;
@@ -172,6 +176,7 @@ class BinderZipOpen {
         made
           ..files.addAll(x.files)
           ..folders.addAll(x.folders)
+          ..leftOut.addAll(x.leftOut)
           ..binderIdentity = x.binderIdentity;
         why = x.failure;
         if (x.detail != null) debugPrint('Opening ${zip.split(RegExp(r'[\\/]')).last} stopped: ${x.detail}');
@@ -194,7 +199,7 @@ class BinderZipOpen {
       if (await _rollback(made)) throw BinderZipException('Not opened. Part of it is left in ${staging.path}.');
       throw folderNotMade("it couldn't be finished");
     }
-    return _add(folder, plan, patched);
+    return _add(folder, plan, patched, List.of(made.leftOut));
   }
 
   static String _stem(String path) {
@@ -268,7 +273,7 @@ class BinderZipOpen {
   }
 
   // Step 7: the add, with the Guarded backstop.
-  Future<BinderZipOpened> _add(String folder, BinderZipPlan plan, bool patched) async {
+  Future<BinderZipOpened> _add(String folder, BinderZipPlan plan, bool patched, List<String> leftOut) async {
     await afterRename?.call(folder);
     await notebook.binderZipFolderMade(folder);
     await beforeAdd?.call(folder);
@@ -313,6 +318,8 @@ class BinderZipOpen {
       if (skipped == 1) "1 other file wasn't opened.",
       if (skipped > 1) "$skipped other files weren't opened.",
     ];
+    final left = binderCopiesLeftOutNotice(leftOut).trim();
+    if (left.isNotEmpty) parts.add(left);
     if (added) notebook.showCover(section.path);
     return BinderZipOpened(parts.join(' '), path: section.path);
   }

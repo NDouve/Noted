@@ -87,6 +87,20 @@ void main() {
       expect(await store.update(title('Other')), isA<BinderUpdated>());
     });
 
+    test('removeTemps keeps a temp holding a record the binder file lacks, unless the delta filed it', () async {
+      final d = file(record('p1'));
+      final r = await store.update(d, stillAllowed: () => false);
+      expect((r as BinderRefused).kind, BinderRefusal.denied);
+      expect(d.temps, isNotEmpty, reason: 'the temp of the refused change is still there');
+      var kept = await store.removeTemps(d);
+      expect(kept, isNotEmpty, reason: 'the file lacks p1: the temp stays');
+      expect(names().where((n) => n.endsWith('.tmp')), isNotEmpty);
+      d.filedProposalIds.add('p1');
+      kept = await store.removeTemps(d);
+      expect(kept, isEmpty);
+      expect(names().where((n) => n.endsWith('.tmp')), isEmpty);
+    });
+
     test('the filing is reapplied to the list on disk: a record another device added meanwhile is kept', () async {
       final r = await store.update(
         file(record('mine')),

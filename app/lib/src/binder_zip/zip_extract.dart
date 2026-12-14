@@ -17,6 +17,7 @@ import 'package:noted_core/noted_core.dart';
 
 import '../import/import_limits.dart';
 import '../import/zip_reader.dart';
+import 'binder_set.dart' show isBinderFileCopyName;
 import 'zip_check.dart';
 
 /// A file this open created, with the identity of the bytes it wrote there.
@@ -34,6 +35,10 @@ final class ZipExtraction {
 
   final List<CreatedFile> files = [];
   final List<String> folders = [];
+
+  /// Copies of the binder file not written, because they can't be read as a
+  /// binder file.
+  final List<String> leftOut = [];
 
   /// The reason for "can't be opened", or null when every file was written.
   String? failure;
@@ -132,11 +137,22 @@ ZipExtraction extractBinderZip(String zipPath, String staging, BinderZipPlan pla
         out.failure = '${f.relative.join('/')} is damaged';
         return out;
       }
+      Uint8List written = data;
+      if (f.relative.length == 1 && isBinderFileCopyName(f.relative.single)) {
+        // A copy of the binder file without its proposals; one that can't be
+        // read as a binder is left out, and named.
+        final cleaned = binderBytesWithoutProposals(data);
+        if (cleaned == null) {
+          out.leftOut.add(f.relative.single);
+          continue;
+        }
+        written = cleaned;
+      }
       final p = at(f.relative);
       var made = false;
       final index = out.files.length;
       try {
-        createNewFile(p, data, (id) {
+        createNewFile(p, written, (id) {
           if (!made) {
             made = true;
             out.files.add(CreatedFile(p, id));

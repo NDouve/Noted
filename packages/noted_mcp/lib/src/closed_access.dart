@@ -23,6 +23,10 @@ const String closedWritesOffText =
     "This box doesn't take writes while Noted is closed. Open Noted and try again, "
     'or ask the user to allow it in the box.';
 
+/// What a steward is told when it sends `propose` while Noted is closed. The
+/// server never writes the binder file, which holds the proposals.
+const String stewardProposeClosedText = 'Open Noted to file a proposal, or add an inbox entry (add_inbox_entry).';
+
 /// What a steward is told when its binder's steward box is of a version this
 /// build doesn't read.
 const String stewardNeedsUpdateText = 'This steward box was made by a newer version of Noted. Update Noted and its AI server.';
@@ -1996,6 +2000,8 @@ final class ClosedAccess {
     final List<Object?> flowOps = ops ?? const [];
     if (op == 'create_flow_box' || op == 'edit_flow_box') {
       if (ops == null) return AiLinkError(AiLinkCode.badRequest, 'A flow box is written with ops, a list.');
+      // A proposal is filed by the running app only.
+      if (flowOps.any((o) => o is Map && o['op'] == 'propose')) return AiLinkError(AiLinkCode.notWritable, stewardProposeClosedText);
       if (args.containsKey('content')) return AiLinkError(AiLinkCode.badRequest, 'A flow box takes ops, not content.');
       final mode = args['mode'];
       if (mode != null && mode != 'ops') return AiLinkError(AiLinkCode.badRequest, 'A flow box takes no mode (or "ops").');
@@ -2532,6 +2538,29 @@ final class ClosedAccess {
             });
           }
         }
+        // The proposals for the boxes this steward reaches, by derived state
+        // (the open ones, and those decided in the last 30 days), counted from
+        // the binder file and its counting copies; none when there are none.
+        final proposals = <String, int>{'open': 0, 'out of date': 0, 'applied': 0, 'rejected': 0};
+        final clock = DateTime.now().millisecondsSinceEpoch;
+        for (final p in reach) {
+          if (p.location.proposals.isEmpty) continue;
+          for (final n in p.page.nodes) {
+            if (n is! BoxRecord || n.typeId != flowTypeId || n.dataVersion != flowDataVersion) continue;
+            if (!effectiveBoxTypeAllowed(n.typeId, _chain(library, p).metas, binder: p.location.binder).allowed) continue;
+            final json = _boxJson(n, n.typeId, n.dataVersion);
+            final FlowData flow;
+            try {
+              flow = FlowData.fromJson(json);
+            } on FormatException {
+              continue;
+            }
+            for (final v in trackerProposalViews(p.location.proposals, pageId: p.id, boxId: n.id, box: flow, now: clock)) {
+              final word = v.state.status.word;
+              if (proposals.containsKey(word)) proposals[word] = proposals[word]! + 1;
+            }
+          }
+        }
         return AiLinkStewardDone({
           'label': c.code.label,
           'rules': noteToMarkdown(c.data.rules),
@@ -2540,6 +2569,7 @@ final class ClosedAccess {
           'inbox': c.inbox?.id,
           if (c.twoBoxes) 'problem': stewardTwoBoxesText,
           'boxes': own,
+          if (proposals.values.any((n) => n > 0)) 'proposals': proposals,
         });
     }
   }

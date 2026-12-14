@@ -139,6 +139,12 @@ final class BinderDelta {
 
   /// The temporary files written for this delta so far.
   final List<BinderTemp> temps;
+
+  /// The ids of tracker proposals this delta adds to the binder file. When
+  /// the change is refused (or never lands), its temporary file holds records
+  /// the file never had; [BinderStore.removeTemps] leaves these out of the
+  /// check that the file holds the temp's records.
+  final Set<String> filedProposalIds = <String>{};
 }
 
 /// The result of [BinderStore.update].
@@ -509,10 +515,17 @@ class BinderStore {
   /// Paths a delete kept a copy under (not at the temp's own path) are added to
   /// [kept].
   /// Returns the temps that stayed; removed ones leave [BinderDelta.temps].
+  ///
+  /// A temp that holds tracker proposal records ([appliedAt] and [now] as in
+  /// [fileHoldsTrackerRecordsSync]) goes only while the binder file holds them
+  /// too, except those [BinderDelta.filedProposalIds] names: the change that
+  /// would have added them didn't land.
   Future<List<BinderTemp>> removeTemps(
     BinderDelta d, {
     String? Function()? currentId,
     List<String>? kept,
+    Map<String, int> appliedAt = const {},
+    int Function()? clock,
   }) async {
     final stayed = <BinderTemp>[];
     for (final t in List<BinderTemp>.of(d.temps)) {
@@ -520,7 +533,17 @@ class BinderStore {
         final r = await deleteFileIfMatches(
           t.path,
           bytes: t.bytes,
-          stillRedundant: () => fileHoldsBinderSync(d.binderId ?? currentId?.call() ?? t.binderId),
+          stillRedundant: () {
+            final id = d.binderId ?? currentId?.call() ?? t.binderId;
+            return fileHoldsBinderSync(id) &&
+                fileHoldsCopyRecordsSync(
+                  id,
+                  t.bytes,
+                  appliedAt: appliedAt,
+                  now: (clock ?? () => DateTime.now().millisecondsSinceEpoch)(),
+                  except: d.filedProposalIds,
+                );
+          },
           beforeFinalCheck: beforeFinalCheck,
           afterFinalRead: afterFinalRead,
         );
@@ -577,6 +600,34 @@ class BinderStore {
     } on Object {
       return false;
     }
+  }
+
+  /// [fileHoldsTrackerRecordsSync] for a copy given as its [copyBytes]: the
+  /// records of its `trackerProposals`, less those with an id in [except]. A
+  /// copy with none to hold needs nothing of the file (so the only readable
+  /// copy of a binder can still be deleted by the user); bytes that are no
+  /// binder have none. A copy whose member can't be read holds a record the
+  /// file can't be shown to have: it is kept.
+  bool fileHoldsCopyRecordsSync(
+    String binderId,
+    List<int> copyBytes, {
+    Map<String, int> appliedAt = const {},
+    required int now,
+    Set<String> except = const {},
+  }) {
+    final List<TrackerProposalEntry>? entries;
+    try {
+      entries = Binder.parse(utf8.decode(copyBytes)).trackerProposalEntries;
+    } on Object {
+      return true;
+    }
+    if (entries == null) return false;
+    final owed = [
+      for (final e in entries)
+        if (e.record == null || !except.contains(e.record!.id)) e,
+    ];
+    if (owed.isEmpty) return true;
+    return fileHoldsTrackerRecordsSync(binderId, owed, appliedAt: appliedAt, now: now);
   }
 
   /// Whether a set-aside copy of the binder file stands in the folder.

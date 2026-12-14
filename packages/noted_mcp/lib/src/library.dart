@@ -72,12 +72,16 @@ final class LibraryPage {
 
 /// A folder of pages: a standalone folder, or a binder.
 final class LibraryLocation {
-  LibraryLocation(this.path, {this.binder});
+  LibraryLocation(this.path, {this.binder, this.proposals = const []});
 
   final String path;
 
   /// The binder, for a binder folder.
   final Binder? binder;
+
+  /// The tracker proposals of the binder: its file's records merged by id with
+  /// those of its counting copies ([NotedLibrary.stewardCopies]), as saved.
+  final List<TrackerProposalEntry> proposals;
 
   String get name => binder == null ? 'Pages' : (binder!.title.trim().isEmpty ? 'Binder' : binder!.title.trim());
 }
@@ -303,7 +307,12 @@ final class NotedLibrary {
         if (standalone.contains(path)) unusableShared.add(path);
         continue;
       }
-      final loc = LibraryLocation(path, binder: binder);
+      final copies = await stewardCopies(identity, path);
+      final proposals = mergeTrackerProposals(binder.trackerProposalEntries ?? const [], [
+        for (final c in copies)
+          if (c.binder != null && c.binder!.id == binder.id) ...[?c.binder!.trackerProposalEntries],
+      ]).entries;
+      final loc = LibraryLocation(path, binder: binder, proposals: proposals);
       binderLocations.add(loc);
       final own = [for (final (p, file) in choosePages(scanOf(path).found)) (p, loc, file)];
       final made = _withAccess(
