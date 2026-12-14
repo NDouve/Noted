@@ -345,6 +345,17 @@ void main() {
       expect(File('$binderPath/$page.canvas').readAsBytesSync(), pageBefore);
     });
 
+    test('a proposal applied already is not applied again', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      await nb.approveTrackerProposalOnPage(page, box, id);
+      await expectLater(
+        nb.approveTrackerProposalOnPage(page, box, id),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('applied already'))),
+      );
+      expect(flowOf(box).items.where((i) => i.title == 'Idea'), hasLength(1));
+    });
+
     test('Approve is off, with the reason, for a box in conflict, a sealed box and a tracker of a newer version', () async {
       final b = nb.current!.page.node(box)! as BoxRecord;
       final conflict = b.withConflict(BoxConflict.other(node: b.toRaw(), at: 2000, device: 'PC-B'));
@@ -594,6 +605,52 @@ void main() {
       await nb.refreshTrackerProposals(binderPath);
       expect(seams.updates, updates, reason: 'nothing to write');
       expect(file.readAsBytesSync(), bytes);
+    });
+
+    test('a copy of another binder does not count: nothing shown, nothing merged', () async {
+      final r = record('foreign01', page, box, ops('Another binder\'s'));
+      final b = savedBinder().withTrackerProposals([TrackerProposalEntry.of(r)]);
+      File('$binderPath/noted-binder-conflict-9.json').writeAsStringSync(b.write().replaceAll(savedBinder().id, 'ffffffffffffffff'));
+      await nb.refreshBinderCopies(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(nb.trackerProposalsFor(page, box), isEmpty);
+      expect(savedBinder().trackerProposals, isEmpty);
+    });
+
+    test('deleting a copy lands the merge first, even when the listing had not: the proposal is in the file afterwards', () async {
+      final r = record('beforedel1', page, box, ops('Held by a copy'));
+      final copy = writeCopy([r]);
+      seams.failMoves = 1000;
+      await nb.refreshBinderCopies(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      seams.failMoves = 0;
+      expect(savedBinder().trackerProposals, isEmpty, reason: 'the landing was refused');
+      expect(await nb.deleteBinderCopy(binderPath, listed('noted-binder-conflict-1.json')), isTrue);
+      expect(copy.existsSync(), isFalse);
+      expect(savedBinder().trackerProposals.map((p) => p.id), ['beforedel1']);
+    });
+
+    test('Reject of a record only a copy holds writes it rejected into the file', () async {
+      final r = record('copyrej01', page, box, ops('Only in a copy'));
+      writeCopy([r]);
+      seams.failMoves = 1000;
+      await nb.refreshBinderCopies(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      seams.failMoves = 0;
+      expect(nb.trackerProposalsFor(page, box).single.proposal.id, 'copyrej01');
+      await nb.rejectTrackerProposal(binderPath, 'copyrej01');
+      expect(savedBinder().trackerProposals.single.isRejected, isTrue);
+    });
+
+    test('Reject cleans by the 30-day rules: an old rejected record in the file becomes a tombstone', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      final old = record('oldrej001', page, box, ops('Rejected long ago')).rejectedAt(DateTime.now().millisecondsSinceEpoch - 40 * const Duration(days: 1).inMilliseconds);
+      final b = savedBinder();
+      File('$binderPath/$binderFileName').writeAsStringSync(b.withTrackerProposals([...b.trackerProposalEntries!, TrackerProposalEntry.of(old)]).write());
+      await nb.refreshTrackerProposals(binderPath);
+      await nb.rejectTrackerProposal(binderPath, id);
+      final kept = savedBinder().trackerProposalEntries!.firstWhere((e) => e.record?.id == 'oldrej001');
+      expect((jsonDecode(kept.raw) as Map).keys.toSet(), {'id', 'state', 'decidedAt'});
     });
 
     test('a temporary file and a set-aside do not count as copies', () async {
