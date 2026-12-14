@@ -130,7 +130,7 @@ void main() {
       });
 
   String idOf(AiLinkResponse r) {
-    expect(r, isA<AiLinkStewardDone>(), reason: '$r');
+    expect(r, isA<AiLinkStewardDone>(), reason: r is AiLinkError ? r.message : '$r');
     return (r as AiLinkStewardDone).result['proposal']! as String;
   }
 
@@ -138,6 +138,173 @@ void main() {
     for (final f in Directory(folder).listSync())
       if (f is File && f.path.split(RegExp(r'[\\/]')).last.endsWith('.tmp')) f.path,
   ];
+
+  // A copy of the binder file as a sync client would leave it, holding
+  // [records] in its trackerProposals.
+  File writeCopy(List<TrackerProposal> records, {String name = 'noted-binder-conflict-1.json'}) {
+    final b = savedBinder().withTrackerProposals([for (final r in records) TrackerProposalEntry.of(r)]);
+    return File('$binderPath/$name')..writeAsStringSync(b.write());
+  }
+
+  TrackerProposal record(String id, String page, String box, List<Object?> ops) => TrackerProposal.open(
+    id: id,
+    page: page,
+    box: box,
+    by: const TrackerProposalBy(steward: 'st', code: 'cd', label: 'Mine'),
+    at: DateTime.now().millisecondsSinceEpoch,
+    reason: 'Because',
+    ops: ops,
+  );
+
+  TrackerProposalStatus statusOf(String page, String box, String id) =>
+      nb.trackerProposalsFor(page, box).firstWhere((v) => v.proposal.id == id).state.status;
+
+  group('approve and reject', () {
+    late String code, page, box;
+    setUp(() async {
+      code = await connected();
+      (page, box) = await trackerBox(code);
+    });
+
+    test('Approve is one commit and one undo step; Undo reopens the proposal; Redo applies it again', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, id), TrackerProposalStatus.open);
+      expect(nb.trackerPendingCount(binderPath), 1);
+      await nb.approveTrackerProposalOnPage(page, box, id);
+      expect(flowOf(box).items.where((i) => i.title == 'Idea'), hasLength(1));
+      expect(flowOf(box).trackerAppliedIds, {id});
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, id), TrackerProposalStatus.applied);
+      nb.current!.undo();
+      await nb.flush();
+      expect(flowOf(box).items.where((i) => i.title == 'Idea'), isEmpty);
+      expect(flowOf(box).trackerAppliedIds, isEmpty, reason: 'the ops and the id are taken back together');
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, id), TrackerProposalStatus.open);
+      nb.current!.redo();
+      await nb.flush();
+      expect(flowOf(box).items.where((i) => i.title == 'Idea'), hasLength(1));
+      expect(flowOf(box).trackerAppliedIds, {id});
+    });
+
+    test('data that moved on: nothing changes, the proposal shows out of date', () async {
+      final id = idOf(await propose(code, page, box, [
+        {
+          'op': 'updateItem',
+          'id': 's1',
+          'fields': {'title': 'Renamed'},
+          'expect': {'title': 'Step'},
+        },
+      ]));
+      final moved = applyFlowOps(flowOf(box), [FlowWireOp.updateItem('s1', {'title': 'User title'})]) as FlowOpsApplied;
+      nb.current!.editBox(box, moved.data, undo: FlowEdit(moved.inverse));
+      await nb.flush();
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, id), TrackerProposalStatus.outOfDate);
+      await expectLater(nb.approveTrackerProposalOnPage(page, box, id), throwsA(isA<NotebookException>()));
+      expect(flowOf(box).itemsById['s1']!.title, 'User title');
+      expect(flowOf(box).trackerAppliedIds, isEmpty);
+    });
+
+    test('a second Active phase is refused; Done needs the exit line ticked, with the text that was shown', () async {
+      Future<void> userEdit(List<FlowWireOp> ops) async {
+        final r = applyFlowOps(flowOf(box), ops) as FlowOpsApplied;
+        nb.current!.editBox(box, r.data, undo: FlowEdit(r.inverse));
+        await nb.flush();
+      }
+
+      // Legal when filed (M1 is later), not when approved (M1 active again).
+      await userEdit([FlowWireOp.updateItem('p1', {'state': 'later'})]);
+      final two = idOf(await propose(code, page, box, [
+        {
+          'op': 'updateItem',
+          'id': 'p2',
+          'fields': {'state': 'active'},
+          'expect': {'state': 'later'},
+        },
+      ]));
+      await userEdit([FlowWireOp.updateItem('p1', {'state': 'active'})]);
+      await nb.refreshTrackerProposals(binderPath);
+      await expectLater(nb.approveTrackerProposalOnPage(page, box, two), throwsA(isA<NotebookException>()));
+      final done = idOf(await propose(code, page, box, [
+        {'op': 'setStatus', 'ids': ['s1'], 'status': 'done', 'expect': 'doing'},
+        {
+          'op': 'updateItem',
+          'id': 'p1',
+          'fields': {'state': 'done'},
+          'expect': {'state': 'active'},
+        },
+      ]));
+      await nb.refreshTrackerProposals(binderPath);
+      expect(nb.trackerPhasesToConfirm(page, box, done).map((i) => i.id), ['p1']);
+      await expectLater(nb.approveTrackerProposalOnPage(page, box, done), throwsA(isA<NotebookException>()));
+      await expectLater(
+        nb.approveTrackerProposalOnPage(page, box, done, exitsMet: {'p1': flowExitHash('Another line')}),
+        throwsA(isA<NotebookException>()),
+        reason: 'a hash of text that was not the one shown',
+      );
+      await nb.approveTrackerProposalOnPage(page, box, done, exitsMet: {'p1': flowExitHash('Ship it')});
+      expect(flowOf(box).itemsById['p1']!.exitConfirmed, isTrue);
+      expect(flowOf(box).itemsById['p1']!.trackerState, FlowPhaseStateValue.done);
+    });
+
+    test('Approve is off, with the reason, for another page or a box that is gone', () async {
+      expect(nb.trackerApproveOffReason(page, box), isNull);
+      expect(nb.trackerApproveOffReason('no-such-page', box), isNotNull);
+      expect(nb.trackerApproveOffReason(page, 'no-such-box'), contains('gone'));
+    });
+
+    test('Reject is a change of the binder file only; the box is untouched', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final boxBefore = jsonEncode(flowOf(box).toJson());
+      await nb.rejectTrackerProposal(binderPath, id);
+      expect(savedBinder().trackerProposals.single.isRejected, isTrue);
+      expect(jsonEncode(flowOf(box).toJson()), boxBefore);
+      expect(statusOf(page, box, id), TrackerProposalStatus.rejected);
+    });
+
+    test('Reject is refused, with the store reason, when the binder file can not be moved aside', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      seams.failMoves = 10;
+      await expectLater(nb.rejectTrackerProposal(binderPath, id), throwsA(isA<NotebookException>()));
+      seams.failMoves = 0;
+      expect(savedBinder().trackerProposals.single.isRejected, isFalse);
+    });
+
+    test('approve here and reject there, in both orders: the box says applied', () async {
+      final a = idOf(await propose(code, page, box, [_idea]));
+      final b = idOf(await propose(code, page, box, [
+        {..._idea, 'title': 'Other idea'},
+      ]));
+      await nb.refreshTrackerProposals(binderPath);
+      final file = File('$binderPath/$binderFileName');
+      void rewrite(String id, int at) {
+        file.writeAsStringSync(
+          savedBinder().withTrackerProposals([
+            for (final r in savedBinder().trackerProposals) TrackerProposalEntry.of(r.id == id ? r.rejectedAt(at) : r),
+          ]).write(),
+        );
+      }
+
+      // Approved here first, then the rejection (another device's) arrives.
+      await nb.approveTrackerProposalOnPage(page, box, a);
+      rewrite(a, DateTime.now().millisecondsSinceEpoch);
+      await nb.checkBinderFile(file.path, force: true);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, a), TrackerProposalStatus.applied);
+      // The other order: rejected in the file first, then approved here.
+      rewrite(b, DateTime.now().millisecondsSinceEpoch);
+      await nb.checkBinderFile(file.path, force: true);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, b), TrackerProposalStatus.rejected);
+      await nb.approveTrackerProposalOnPage(page, box, b);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, b), TrackerProposalStatus.applied);
+    });
+  });
 
   group('filing', () {
     test('a proposal is stored in the binder file and its id answered; the same ops again answer the same id', () async {
