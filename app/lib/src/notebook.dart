@@ -15464,7 +15464,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       return entry?.no ?? e.response;
     }
-    if (row != null) await log!.append(row.to(AiEntryState.landed, log.now, after: _contentRevision(saved, req.box)));
+    // The revision of what this write made, never of a merge with a synced
+    // version, whose text this AI has not read (as [_aiSaveOpen]).
+    final revision = _contentRevision(next, req.box);
+    if (row != null) await log!.append(row.to(AiEntryState.landed, log.now, after: revision));
     final metaChanged = saved.meta != page.meta;
     _metas[pageId] = saved.meta;
     _touch(loc);
@@ -15473,7 +15476,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return AiLinkWritten(
       box: req.box,
       rolloverDue: wrote is BoxRecord && rolloverDue(wrote),
-      revision: _contentRevision(saved, req.box),
+      revision: revision,
     );
   }
 
