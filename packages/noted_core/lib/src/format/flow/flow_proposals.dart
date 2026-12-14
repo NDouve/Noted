@@ -385,7 +385,7 @@ TrackerProposalState deriveTrackerProposalState(TrackerProposal p, {FlowData? bo
   if (box == null) {
     return TrackerProposalState(waiting ? TrackerProposalStatus.waiting : TrackerProposalStatus.gone);
   }
-  final r = approveTrackerProposal(box, p, at: 0);
+  final r = _tryApproval(box, p, at: 0);
   if (r is FlowOpError) {
     if (!box.isTracker && !_startsWithSetTracker(p.ops)) return const TrackerProposalState(TrackerProposalStatus.gone);
     return TrackerProposalState(TrackerProposalStatus.outOfDate, r.message);
@@ -490,6 +490,11 @@ FlowOpsResult approveTrackerProposal(
   if (why != null) return FlowOpError(why);
   return FlowOpsApplied(next, flowInverse(data, next));
 }
+
+// The approval as a dry run: a phase the ops mark Done counts as ticked
+// ("Exit line met"), since the tick is the user's, asked at approval.
+FlowOpsResult _tryApproval(FlowData box, TrackerProposal p, {required int at}) =>
+    approveTrackerProposal(box, p, at: at, confirmedExits: {for (final i in trackerPhasesBecomingDone(box, p)) i.id});
 
 /// The phases the ops of [p] would mark Done on [data]: the approval's
 /// question shows each one's exit line with the unticked "Exit line met".
@@ -608,7 +613,7 @@ TrackerFiling fileTrackerProposal({
   if (utf8.encode(jsonEncode(record.json)).length > trackerProposalMaxBytes) {
     return const TrackerFilingRefused('The proposal is larger than 64 KiB. Wait for the user, or split it.');
   }
-  final tried = approveTrackerProposal(box, record, at: now);
+  final tried = _tryApproval(box, record, at: now);
   if (tried is FlowOpError) return TrackerFilingRefused("The proposal's ops don't apply to the box: ${tried.message}");
   return TrackerFiled(record);
 }
