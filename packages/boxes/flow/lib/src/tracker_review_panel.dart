@@ -223,7 +223,7 @@ class TrackerReviewPanel extends StatelessWidget {
     final s = v.state;
     final changes = describeTrackerOps(p.ops ?? const [], box: data).length;
     final String status = switch (s.status) {
-      TrackerProposalStatus.open => 'Waiting for your decision',
+      TrackerProposalStatus.pending => 'Waiting for your decision',
       TrackerProposalStatus.outOfDate => 'Out of date: ${s.why ?? 'the box has changed'}',
       TrackerProposalStatus.gone => 'The box is gone',
       TrackerProposalStatus.waiting => 'Waiting for the page',
@@ -238,11 +238,11 @@ class TrackerReviewPanel extends StatelessWidget {
         children: [
           Text(p.reason ?? '', key: ValueKey('flow-proposal-reason-${p.id}'), style: text),
           Text('${p.by?.label ?? ''} · $changes ${changes == 1 ? 'change' : 'changes'}', style: muted),
-          Text(status, key: ValueKey('flow-proposal-status-${p.id}'), style: muted.copyWith(color: s.status == TrackerProposalStatus.open ? palette.accent : palette.warning)),
+          Text(status, key: ValueKey('flow-proposal-status-${p.id}'), style: muted.copyWith(color: s.status == TrackerProposalStatus.pending ? palette.accent : palette.warning)),
           Wrap(
             spacing: 4,
             children: [
-              if (s.status == TrackerProposalStatus.open)
+              if (s.status == TrackerProposalStatus.pending)
                 FilledButton(key: ValueKey('flow-proposal-approve-${p.id}'), onPressed: on && approveBlocked == null ? () => actions.onApprove(v) : null, child: const Text('Approve…')),
               OutlinedButton(key: ValueKey('flow-proposal-reject-${p.id}'), onPressed: () => actions.onReject(v), child: const Text('Reject')),
               if (actions.onOpen != null) TextButton(key: ValueKey('flow-proposal-open-${p.id}'), onPressed: () => actions.onOpen!(v), child: const Text('Open')),

@@ -484,7 +484,7 @@ void main() {
   });
 
   group('proposals', () {
-    TrackerProposal proposal(String id, List<Object?> ops, {String reason = 'Add what the steward found'}) => TrackerProposal.open(
+    TrackerProposal proposal(String id, List<Object?> ops, {String reason = 'Add what the steward found'}) => TrackerProposal.filed(
       id: id,
       page: 'p',
       box: 'unused',

@@ -422,7 +422,7 @@ List<TrackerProposalView> trackerProposalViewsOf(FlowData d, List<TrackerProposa
 
 /// The proposals that wait for the user: open, or out of date.
 int trackerPendingCount(List<TrackerProposalView> views) =>
-    views.where((v) => v.state.status == TrackerProposalStatus.open || v.state.status == TrackerProposalStatus.outOfDate).length;
+    views.where((v) => v.state.status == TrackerProposalStatus.pending || v.state.status == TrackerProposalStatus.outOfDate).length;
 
 // ---------------------------------------------------------------------------
 // The Roadmap's columns
