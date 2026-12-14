@@ -39,6 +39,35 @@ const pass = 'first passphrase';
 
 Object? pinned; // the positive control
 
+/// The slash menu of an encrypted box has no Image item (the menu's address
+/// field is neither private input nor behind the secure copy), but the
+/// vendored menu still must let go of the editor, so the tests open it by
+/// running appflowy's own Image item.
+final class _StubMenu implements SelectionMenuService {
+  @override
+  Alignment get alignment => Alignment.topLeft;
+  @override
+  Offset get offset => Offset.zero;
+  @override
+  SelectionMenuStyle get style => SelectionMenuStyle.light;
+  @override
+  void dismiss() {}
+  @override
+  Future<void> show() async {}
+  @override
+  (double?, double?, double?, double?) getPosition() => (100, 100, null, null);
+}
+
+Future<void> showImageMenuOf(WidgetTester t) async {
+  final item = standardSelectionMenuItems.firstWhere((i) => i.keywords.contains('image'));
+  final editor = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).editorState;
+  await item.handler(editor, _StubMenu(), t.element(find.byType(AppFlowyEditor)));
+  for (var i = 0; i < 8; i++) {
+    await t.pump(const Duration(milliseconds: 50));
+  }
+  expect(find.byType(UploadImageMenu), findsOneWidget);
+}
+
 void main() {
   late FakeEncryptedAccess access;
   late ModuleRegistry modules;
@@ -183,17 +212,10 @@ void main() {
         expect(find.byType(SelectionMenuWidget), findsOneWidget);
       },
     ),
-    'image menu open (slash menu, Image)': (
+    'image menu open (appflowy\'s Image item)': (
       table: false,
       run: (t) async {
-        final slash = t
-            .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
-            .characterShortcutEvents
-            .singleWhere((e) => e.character == '/');
-        await slash.execute(ed(t));
-        await frames(t);
-        await t.tap(find.text(AppFlowyEditorL10n.current.image));
-        await frames(t);
+        await showImageMenuOf(t);
         expect(find.byType(UploadImageMenu), findsOneWidget);
       },
     ),
@@ -306,14 +328,7 @@ void main() {
       expect(k('math-source'), findsOneWidget);
     },
     'the image menu': (t) async {
-      final slash = t
-          .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
-          .characterShortcutEvents
-          .singleWhere((e) => e.character == '/');
-      await slash.execute(ed(t));
-      await frames(t);
-      await t.tap(find.text(AppFlowyEditorL10n.current.image));
-      await frames(t);
+      await showImageMenuOf(t);
       expect(find.byType(UploadImageMenu), findsOneWidget);
     },
   };

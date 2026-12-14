@@ -526,6 +526,7 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
     controller: c,
     autofocus: autofocus,
     obscureText: true,
+    autofillHints: null,
     autocorrect: false,
     enableSuggestions: false,
     enableIMEPersonalizedLearning: false,
@@ -535,6 +536,20 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
 
   @override
   Widget build(BuildContext context) {
+    // Emptied as the route closes by any way, so the frames that draw it
+    // closing, and the field Flutter keeps after it, hold no passphrase. The
+    // answer was read from the controller before the pop.
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) return;
+        _first.clear();
+        _second.clear();
+      },
+      child: _dialog(context),
+    );
+  }
+
+  Widget _dialog(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return AlertDialog(
       key: const ValueKey('enc-passphrase-dialog'),

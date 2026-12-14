@@ -11,7 +11,7 @@ import 'package:flutter_math_fork/flutter_math.dart';
 import 'note_codec.dart';
 import 'note_editor_state.dart';
 import 'note_find.dart';
-import 'note_link.dart' show DialogHold, SecureFieldScope;
+import 'note_link.dart' show DialogHold, SecureFieldScope, emptiedOnPop;
 
 /// LaTeX equations in a note, as blocks and inside text.
 ///
@@ -170,7 +170,7 @@ class _MathDialogState extends State<_MathDialog> {
     return SecureFieldScope(
       controller: _controller,
       hold: widget.hold,
-      child: _dialog(context, style),
+      child: emptiedOnPop([_controller], _dialog(context, style)),
     );
   }
 
@@ -185,6 +185,7 @@ class _MathDialogState extends State<_MathDialog> {
           children: [
             TextField(
               key: const ValueKey('math-source'),
+              autofillHints: null,
               controller: _controller,
               autofocus: true,
               minLines: 1,

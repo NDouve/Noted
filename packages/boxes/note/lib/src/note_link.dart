@@ -659,8 +659,7 @@ class _LinkDialogState extends State<_LinkDialog> {
     scheduleMicrotask(() {
       if (!mounted) return;
       _controller.clear();
-      final route = ModalRoute.of(context);
-      if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+      _leave(context);
     });
   }
 
@@ -732,10 +731,10 @@ class _LinkDialogState extends State<_LinkDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final secure = widget.hold.copyHandler != null;
     final field = TextField(
       key: const ValueKey('link-address'),
+      autofillHints: null,
       controller: _controller,
       autofocus: true,
       keyboardType: TextInputType.url,
@@ -757,6 +756,11 @@ class _LinkDialogState extends State<_LinkDialog> {
             )
           : (context, state) => AdaptiveTextSelectionToolbar.editableText(editableTextState: state),
     );
+    return emptiedOnPop([_controller], _dialog(field, secure));
+  }
+
+  Widget _dialog(Widget field, bool secure) {
+    final scheme = Theme.of(context).colorScheme;
     return AlertDialog(
       title: Text(widget.canRemove ? 'Edit link' : 'Insert link'),
       content: SizedBox(
@@ -880,8 +884,7 @@ class _SecureFieldScopeState extends State<SecureFieldScope> {
     scheduleMicrotask(() {
       if (!mounted) return;
       widget.controller.clear();
-      final route = ModalRoute.of(context);
-      if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+      _leave(context);
     });
   }
 
@@ -923,6 +926,33 @@ class _SecureFieldScopeState extends State<SecureFieldScope> {
     );
   }
 }
+
+/// Takes the dialog's route off a frame after a lock cleared its fields, so
+/// the frames that draw it closing show them empty. Nothing runs if a
+/// frame never comes: the host forces one (see the encrypted box).
+void _leave(BuildContext context) {
+  final route = ModalRoute.of(context);
+  if (route == null || !route.isActive) return;
+  final nav = Navigator.of(context);
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (route.isActive) nav.removeRoute(route);
+  });
+  WidgetsBinding.instance.scheduleFrame();
+}
+
+/// Empties [controllers] as a route closes by any way (a button, Escape, a tap
+/// outside, the system's back), so the frames that draw it closing, and the
+/// text field Flutter keeps after it, hold nothing. The answer is read from
+/// the controllers before the route pops.
+Widget emptiedOnPop(List<TextEditingController> controllers, Widget child) => PopScope(
+  onPopInvokedWithResult: (didPop, _) {
+    if (!didPop) return;
+    for (final c in controllers) {
+      c.clear();
+    }
+  },
+  child: child,
+);
 
 /// The image formats pasted beside a note rather than into it.
 const Set<String> pastedImageExtensions = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'};
