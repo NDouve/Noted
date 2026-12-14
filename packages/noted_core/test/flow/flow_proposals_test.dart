@@ -133,7 +133,8 @@ void main() {
       expect(m.ops!.single, {'op': 'setTracker', 'inbox': 'inbox', 'triage': 'triage', 'cut': 'cut'});
       expect(filed(file(approved(plain, m), [
         {'op': 'setTracker'},
-      ])).ops!.single, {'op': 'setTracker'});
+      ])).ops!.single, allOf(containsPair('op', 'setTracker'), contains('inbox'), contains('triage'), contains('cut')),
+          reason: 'fixed even when nothing is missing now');
     });
 
     test('ops equal to an open proposal\'s for the same box answer with its id and store nothing', () {

@@ -101,6 +101,23 @@ void main() {
     });
   });
 
+  group('the ids of a setTracker are fixed when the proposal is filed', () {
+    for (final (what, first) in [
+      ('clears the Inbox', {'op': 'updateItem', 'id': 'inbox', 'fields': {'kind': null}, 'expect': {'kind': 'inbox'}}),
+      ('clears the Triage', {'op': 'updateItem', 'id': 'triage', 'fields': {'kind': null}, 'expect': {'kind': 'triage'}}),
+    ]) {
+      test('one that first $what: two approvals merge as equal, with one Inbox and one Triage', () {
+        final p = filed(file(box, [first, {'op': 'setTracker'}]));
+        final a = approveForTest(box, p), b = approveForTest(box, p);
+        for (final m in [merged(box, a, b), merged(box, b, a)]) {
+          expect(m!.itemsOfKind('inbox'), hasLength(1));
+          expect(m.itemsOfKind('triage'), hasLength(1));
+          expect(m.items.length, a.items.length);
+        }
+      });
+    }
+  });
+
   group('B5 checks and text stay bounded at the item limit', () {
     test('2000 near-identical Inbox titles: few checks, short tracker text, a bounded proposals part', () {
       final many = tracker(more: [
