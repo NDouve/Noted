@@ -5413,7 +5413,22 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
           ...b.tree.roots.expand((r) => [r.id, ...b.tree.descendantsOf(r.id)]),
       };
       expect(listed, model.keys.toSet(), reason: '$where: the pages a fresh notebook lists');
-      expect((await other.pendingRecovery()).entries, isEmpty);
+      // A merged conflict copy's entry stays until its re-check (0183), and the
+      // re-check does not run in a folder held for another binder (0184: its
+      // pages are read-only, nothing is written). Only the live notebook knows
+      // the entry's mark (memory only), so a fresh launch lists it as a kept
+      // edit that waits for the hold to clear. Any other entry, or one of an
+      // unheld folder, still fails.
+      final left = [
+        for (final e in (await other.pendingRecovery()).entries)
+          if (!(nb.consumedCopiesForTest.containsKey(e.gen) && nb.holdOfFolder(e.folder) != null)) e,
+      ];
+      expect(
+        left,
+        isEmpty,
+        reason:
+            '$where: a fresh notebook has recovery entries: ${[for (final e in left) '${_short(e.pageId)}@${_xName(e.folder)} gen ${e.gen} consumedLive=${nb.consumedCopiesForTest.containsKey(e.gen)} busy=${nb.isBusy(e.pageId)} open=${nb.currentId == e.pageId}']}',
+      );
     } finally {
       other.dispose();
     }
