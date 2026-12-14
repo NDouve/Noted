@@ -227,37 +227,18 @@ TrackerOpsResult trackerPromoteOps(FlowData d, String id, String phaseId) {
 
 /// The lines of the approval list: [describeTrackerOps] uncapped, one line
 /// per op, with what the ops don't say. An item added without a status gets
-/// the first status; an item whose title another item shares is told apart by
-/// its parent (and its id when the parent has the same title twice).
+/// the first status, and an item whose title another item shares is told apart
+/// wherever it is named (by its parent, and its id when the parent has the same
+/// title twice).
 List<String> trackerApprovalLines(List<Object?> ops, FlowData box) {
-  final lines = describeTrackerOps(ops, box: box);
+  final lines = describeTrackerOps(ops, box: box, telling: true);
   if (lines.length != ops.length) return lines;
   final first = box.statuses.isEmpty ? null : box.statuses.first;
-  String? where(String id) {
-    final item = box.itemsById[id];
-    if (item == null) return null;
-    final same = [
-      for (final o in box.items)
-        if (o.title == item.title) o,
-    ];
-    if (same.length < 2) return null;
-    final p = box.itemsById[item.parent];
-    final under = p == null ? 'top level' : 'under "${flowOneLine(p.title)}"';
-    final twins = same.where((o) => o.parent == item.parent).length;
-    return twins > 1 ? '$under, id ${item.id}' : under;
-  }
-
   return [
     for (final (n, line) in lines.indexed)
-      () {
-        final o = ops[n];
-        if (o is! Map) return line;
-        final extra = <String>[
-          if (o['op'] == 'addItem' && o['status'] == null && first != null) 'status: ${flowOneLine(first.label)}, the first',
-          if (o['id'] is String && o['op'] != 'addItem') ?where(o['id']! as String),
-        ];
-        return extra.isEmpty ? line : '$line (${extra.join('; ')})';
-      }(),
+      ops[n] is Map && (ops[n]! as Map)['op'] == 'addItem' && (ops[n]! as Map)['status'] == null && first != null
+          ? '$line (status: ${flowOneLine(first.label)}, the first)'
+          : line,
   ];
 }
 

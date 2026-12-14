@@ -316,6 +316,38 @@ void main() {
       ]);
     });
 
+    test('telling: every reference to an item of a shared title says where it is, added items counted', () {
+      final d = FlowData(
+        statuses: flowTrackerStatuses(),
+        items: [
+          item('inbox', title: 'Inbox', order: 'a', more: {'kind': 'inbox'}),
+          item('p1', title: 'M1', order: 'b', more: {'kind': 'phase', 'state': 'active'}),
+          item('x1', title: 'Fix', order: 'a', more: {'parent': 'inbox'}),
+          item('x2', title: 'Fix', order: 'a', more: {'parent': 'p1'}),
+          item('y1', title: 'Fix', order: 'b', more: {'parent': 'p1'}),
+          item('z1', title: 'Solo', order: 'c'),
+        ],
+      );
+      final ops = [
+        {'op': 'updateItem', 'id': 'x1', 'fields': {'priority': 'p0'}},
+        {'op': 'setStatus', 'ids': ['x2', 'z1'], 'status': 'doing'},
+        {'op': 'move', 'id': 'z1', 'parent': 'x1', 'after': 'x2'},
+        {'op': 'addItem', 'id': 'n1', 'title': 'Solo', 'parent': 'p1', 'suggestedPhase': 'p1'},
+        {'op': 'updateItem', 'id': 'z1', 'fields': {'parent': 'n1'}},
+        {'op': 'addLink', 'from': 'x1', 'to': 'n1', 'kind': 'depends'},
+      ];
+      expect(describeTrackerOps(ops, box: d, telling: true), [
+        'updateItem "Fix" (under "Inbox"): priority = "p0"',
+        'setStatus: ids = "Fix" (under "M1", id "x2"), "Solo", status = "In progress"',
+        'move "Solo": parent = "Fix" (under "Inbox"), after = "Fix" (under "M1", id "x2")',
+        'addItem: title = "Solo", parent = "M1", suggestedPhase = "M1"',
+        'updateItem "Solo" (under "Fix"): parent = "Solo" (under "M1")',
+        'addLink: from = "Fix" (under "Inbox"), to = "Solo" (under "M1"), kind = "depends"',
+      ]);
+      // Without it nothing changes.
+      expect(describeTrackerOps(ops, box: d).first, 'updateItem "Fix": priority = "p0"');
+    });
+
     test('a saved link names its kind, a review hides a sent author, and setTracker is a sentence', () {
       final d = box.withRecords(FlowKind.link, [FlowLink({'id': 'l1', 'from': 's1', 'to': 's2', 'kind': 'depends'})]);
       expect(

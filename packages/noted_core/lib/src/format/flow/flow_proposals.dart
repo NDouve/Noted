@@ -676,9 +676,24 @@ TrackerFiling fileTrackerProposal({
 /// With [capped] (for the AI text) a value is cut, each line is at most
 /// [maxChars] characters, and at most [maxLines] lines are listed ("and N more
 /// ops"); without it nothing is cut.
-List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped = false, int maxLines = 12, int maxChars = 160}) {
+///
+/// With [telling] an item whose title another item has too (in the box, or
+/// added by the proposal) is told apart wherever it is named, as
+/// `"Fix crash" (under "Phase one")` or `(top level)`, and with its id when its
+/// parent has the same title twice. The ops are followed in order: a move or an
+/// added item counts from its line on. Meant for the approval list, not for the
+/// capped AI text.
+List<String> describeTrackerOps(
+  List<Object?> ops, {
+  FlowData? box,
+  bool capped = false,
+  int maxLines = 12,
+  int maxChars = 160,
+  bool telling = false,
+}) {
   String cut(String s, int n) => capped && s.length > n ? '${s.substring(0, n)}…' : s;
   final items = <String, String>{for (final i in box?.items ?? const <FlowItem>[]) i.id: i.title};
+  final parents = <String, String?>{for (final i in box?.items ?? const <FlowItem>[]) i.id: i.parent};
   final statuses = <String, String>{for (final x in box?.statuses ?? const <FlowStatus>[]) x.id: x.label};
   final groups = <String, String>{for (final g in box?.groups ?? const <FlowGroup>[]) g.id: g.name};
   final links = <String, String>{
@@ -693,6 +708,25 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped =
     return t == null ? '$noun ${quoted(id, 40)}' : quoted(t, 60);
   }
 
+  // The item [id] as `ref` shows it, and with [telling] what tells it from
+  // another item of the same title.
+  String itemRef(Object? id) {
+    final base = ref(items, 'item', id);
+    if (!telling || id is! String) return base;
+    final title = items[id];
+    if (title == null) return base;
+    final same = [
+      for (final e in items.entries)
+        if (e.value == title) e.key,
+    ];
+    if (same.length < 2) return base;
+    final parent = parents[id];
+    final p = parent == null ? null : items[parent];
+    final under = p == null ? 'top level' : 'under ${quoted(p, 60)}';
+    final twins = same.where((o) => parents[o] == parent).length;
+    return '$base (${twins > 1 ? '$under, id ${quoted(id, 40)}' : under})';
+  }
+
   String val(String op, String key, Object? v) {
     if (v == null) {
       return switch (key) {
@@ -703,15 +737,15 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped =
     }
     switch (key) {
       case 'parent' || 'suggestedPhase' || 'from' || 'to':
-        return ref(items, 'item', v);
+        return itemRef(v);
       case 'status' || 'reassignTo':
         return ref(statuses, 'status', v);
       case 'group':
         return ref(groups, 'lane', v);
       case 'after':
-        return op == 'addStatus' ? ref(statuses, 'status', v) : op == 'addGroup' ? ref(groups, 'lane', v) : ref(items, 'item', v);
+        return op == 'addStatus' ? ref(statuses, 'status', v) : op == 'addGroup' ? ref(groups, 'lane', v) : itemRef(v);
       case 'ids':
-        return v is List ? v.map((x) => ref(items, 'item', x)).join(', ') : cut(jsonEncode(v), 80);
+        return v is List ? v.map(itemRef).join(', ') : cut(jsonEncode(v), 80);
     }
     return v is String ? quoted(v, 80) : cut(jsonEncode(v), 80);
   }
@@ -730,7 +764,7 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped =
     }
     final id = a['id'];
     final target = switch (op) {
-      'updateItem' || 'removeItem' || 'move' || 'setDates' || 'setBrief' => id == null ? '' : ' ${ref(items, 'item', id)}',
+      'updateItem' || 'removeItem' || 'move' || 'setDates' || 'setBrief' => id == null ? '' : ' ${itemRef(id)}',
       'updateLink' || 'removeLink' => id == null ? '' : ' ${ref(links, 'link', id)}',
       'updateStatus' || 'removeStatus' => id == null ? '' : ' ${ref(statuses, 'status', id)}',
       'updateGroup' || 'removeGroup' => id == null ? '' : ' ${ref(groups, 'lane', id)}',
@@ -755,6 +789,15 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped =
       switch (op) {
         case 'addItem' when a['title'] is String:
           items[id] = a['title']! as String;
+          final p = a['parent'];
+          parents[id] = p is String ? p : null;
+        case 'move' when a.containsKey('parent'):
+          final p = a['parent'];
+          parents[id] = p is String ? p : null;
+        case 'updateItem' when a['fields'] is Map:
+          final f = a['fields']! as Map;
+          if (telling && f['title'] is String && items.containsKey(id)) items[id] = f['title']! as String;
+          if (f.containsKey('parent')) parents[id] = f['parent'] is String ? f['parent']! as String : null;
         case 'addStatus' when a['label'] is String:
           statuses[id] = a['label']! as String;
         case 'addGroup' when a['name'] is String:

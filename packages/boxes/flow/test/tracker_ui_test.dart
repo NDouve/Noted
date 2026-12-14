@@ -620,6 +620,29 @@ void main() {
       expect(find.textContaining('(under "Phase one")'), findsOneWidget);
     });
 
+    testWidgets('a twin is told apart wherever it is named: parent, after, ids, and an item the proposal adds', (t) async {
+      final twin = trackerFlow().withRecords(FlowKind.item, [
+        ...trackerFlow().items,
+        FlowItem(const {'id': 'x1', 'title': 'Fix crash', 'parent': 'p1', 'status': 'todo', 'order': 'z'}),
+      ]);
+      final n = ValueNotifier([
+        proposal('p00000000000001', [
+          {'op': 'move', 'id': 'w5', 'parent': 'inbox', 'after': 'w1', 'expect': {'parent': 'inbox', 'order': 'c'}},
+          {'op': 'setStatus', 'ids': ['w1', 'x1'], 'status': 'doing', 'expect': 'todo'},
+          {'op': 'addItem', 'id': 'n1', 'title': 'Loose idea', 'parent': 'triage'},
+          {'op': 'move', 'id': 'w4', 'parent': 'x1', 'expect': {'parent': 'inbox', 'order': 'b'}},
+          {'op': 'move', 'id': 'n1', 'parent': 'p2'},
+        ]),
+      ]);
+      await pumpTracker(t, twin, boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      await openReview(t);
+      await tap(t, 'flow-proposal-approve-p00000000000001');
+      expect(find.textContaining('after = "Fix crash" (under "Inbox")'), findsOneWidget);
+      expect(find.textContaining('ids = "Fix crash" (under "Inbox"), "Fix crash" (under "Phase one")'), findsOneWidget);
+      expect(find.textContaining('move "Loose idea" (under "Inbox"): parent = "Fix crash" (under "Phase one")'), findsOneWidget);
+      expect(find.textContaining('move "Loose idea" (under "Triage"): parent = "Phase two"'), findsOneWidget, reason: 'the added item counts');
+    });
+
     testWidgets('a phase becoming Done shows its exit line; Approve stays off until "Exit line met" is ticked', (t) async {
       final n = ValueNotifier([
         proposal('p00000000000001', [
