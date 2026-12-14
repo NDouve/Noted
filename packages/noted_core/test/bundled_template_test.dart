@@ -312,6 +312,11 @@ void main() {
         expect(out.data!.text, '{"tracker":{"v":1},"statuses":[],"items":[]}');
       });
 
+      test('a value that is the key\'s own name goes with its key', () {
+        final out = strip('{"review":"review","tracker":{"v":1,"applied":"applied"},"items":[]}');
+        expect(out.data!.text, '{"tracker":{"v":1},"items":[]}');
+      });
+
       test('data that does not read as a flow loses them too, and its snapshot', () {
         const twice = ',"items":[{"id":"a"},{"id":"a"}]}';
         final out = strip('{"tracker":{"v":1,"applied":[1]},"review":{"text":"A review"}$twice');

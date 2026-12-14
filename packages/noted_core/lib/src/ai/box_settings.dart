@@ -660,7 +660,7 @@ RawJson rawBoxDataForCopy(RawJson data, {bool dropRollover = false}) {
 // found by its text; the value becomes null then.
 (int, int, String) _dropEdit(String text, String key, int start, int end) {
   final keyText = jsonEncode(key);
-  final k = text.lastIndexOf(keyText, start);
+  final k = text.lastIndexOf(keyText, start - 1);
   if (k < 0 || text.substring(k + keyText.length, start).trim() != ':') return (start, end, 'null');
   var from = k;
   var to = end;
