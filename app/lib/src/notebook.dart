@@ -12404,6 +12404,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (b != null) {
         final confirmed = await confirmAutoCommit(b.name, b.level);
         if (confirmed == AiConfirmAnswer.missed) return AiLinkResponse.error(AiLinkCode.timeout);
+        if (confirmed == AiConfirmAnswer.unshown) return AiLinkResponse.error(AiLinkCode.busy);
         if (confirmed != AiConfirmAnswer.allowed) return AiLinkResponse.error(AiLinkCode.notApproved);
         try {
           aiAccess?.store.confirmStewardLevelFor(binder: hit.binderId, steward: hit.boundId, page: pageArg, box: str('box_id')!, level: b.level);

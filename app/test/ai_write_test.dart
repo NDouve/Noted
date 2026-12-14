@@ -989,9 +989,51 @@ void main() {
       expect(pageFiles(), before);
       final m = missed();
       expect(m, hasLength(1));
-      expect(m.single.extra['asked'], 'write, 17 characters, to old');
+      expect(m.single.extra['asked'], 'replace, 17 characters, to old');
       expect(jsonEncode(m.single.toJson()), isNot(contains('secret')));
       expect(attention.missed, isTrue);
+    });
+
+    test('the record names the mode: an append and a replace of one length are two rows, repeats of one mode merge', () async {
+      timings = const AiLinkTimings(approval: Duration(milliseconds: 150));
+      final t = await withBox();
+      await service.setAskBeforeWrite('ba', true);
+      answer = (r) => r.perWrite ? Completer<bool>().future : Future.value(true);
+      Future<AiLinkCode?> send(AiLinkMode mode) => codeOf(t.nb, req('ba', t.code, content: 'a secret sentence', mode: mode));
+      expect(await send(AiLinkMode.append), AiLinkCode.timeout);
+      expect(await send(AiLinkMode.replace), AiLinkCode.timeout);
+      expect(await send(AiLinkMode.replaceAi), AiLinkCode.timeout);
+      expect(await send(AiLinkMode.append), AiLinkCode.timeout);
+      final m = missed();
+      // A merged repeat is the latest entry, so compare as a map.
+      expect({for (final e in m) e.extra['asked']: e.extra['count']}, {
+        'append, 17 characters, to old': 2,
+        'replace, 17 characters, to old': null,
+        "replace the AI's part, 17 characters, to old": null,
+      });
+      expect(m, hasLength(3));
+      expect(jsonEncode(m.map((e) => e.toJson()).toList()), isNot(contains('secret')));
+    });
+
+    test('a question whose deadline passes before it is shown: busy, no record, no flash kept', () async {
+      final code = await issue('ba');
+      final log = service.log;
+      final authority = AiLinkAuthority(
+        service: service,
+        host: _NeverNamesHost(),
+        approver: (r) async {
+          asked.add(r);
+          return true;
+        },
+        attention: attention,
+        // The lookup of what the code reaches uses up the whole request time.
+        timings: const AiLinkTimings(deadline: Duration(milliseconds: 200)),
+      );
+      final r = await authority.handle(AiLinkDescribeCode(code: code, session: 's', app: 'Claude Code'));
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+      expect(asked, isEmpty);
+      expect(log.entries().where((e) => e.op == AiActivityOp.approvalMissed), isEmpty);
+      expect(attention.missed, isFalse);
     });
 
     test('too little time left to ask: busy, no record, and no flash is kept', () async {
