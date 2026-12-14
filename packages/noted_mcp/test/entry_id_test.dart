@@ -140,7 +140,7 @@ void main() {
     expect(page().readAsStringSync(), before);
   });
 
-  test('after 24 hours the id counts as new', () async {
+  test('after 24 hours the id counts as new (regression guard)', () async {
     await append();
     final later = await append(clock: () => DateTime.now().add(const Duration(hours: 24, minutes: 1)));
     expect(later.text, startsWith('Written to box aiA.'));
