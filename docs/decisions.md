@@ -3243,7 +3243,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0239 — The steward
 - **Date:** 2026-11-09 (recorded 2026-12-06)
-- **Status:** Active (the maintainer, 2026-11-09; in scope since 0240). The build design is pending; each prerequisite below needs its own decision. Amended by 0255 (steward setup and the inbox move into Binder settings; the steward box is retired)
+- **Status:** Active (the maintainer, 2026-11-09; in scope since 0240). The build design is pending; each prerequisite below needs its own decision. Amended by 0255 (steward setup and the inbox move into Binder settings; the steward box is retired) and 0262 (pending proposals for a development tracker are kept in the binder file, not private to their user)
 - **Decision:**
   - **What it is:** the outside-the-box AI module (the "AI module" of earlier notes, renamed). An AI chosen and run by the user that organizes a binder: creates pages and boxes, moves and arranges them, summarizes and edits, works in any box it is allowed to, and writes in boxes it creates. Filing only into AI boxes is an interim starting point, not the intended design.
   - **Scope:** binder-only. One steward per binder, set up by a steward box in the binder that holds all its rules. A standalone page that wants one goes in a binder, even a one-page binder. Page-level and multi-binder stewards are later modules.
@@ -3487,6 +3487,18 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Decision:** CI runs a push to a `run/*` branch on that branch merged with the current `main`. A merge conflict or unrelated history fails the run with its own message, naming the files.
 - **Rationale:** branches built in parallel passed on their own and failed together once merged.
 - **Alternatives considered:** testing only after the merge (the failure then lands on `main`).
+
+## 0262 — The development tracker in the flow box
+- **Date:** 2026-12-13
+- **Status:** Active (the maintainer: the tracker, and that its proposals live in the binder file; the build team (PM), run 2026-12-13-02: the rest). Design notes `2026-12-13-01-t10-flow-tracker` and `2026-12-13-02-t7-flow-tracker`. `noted_core` holds the format, the merge and the rules.
+- **Decision:**
+  - A flow box with a `tracker` mark holds an Inbox, a Triage and phases. At most one phase is Active. A phase is Done only when its items are closed and the user has confirmed its exit line; only the user confirms it.
+  - A steward or an AI works on items inside phases and files ideas, but proposes a change to the structure instead of making it.
+  - **Proposals** are kept in the binder file (`trackerProposals`), so every device sees them, and a `.zip` share leaves them out. The box records which were applied, in the same change as their ops, so the two files can't disagree about it. "Out of date" is computed, never stored.
+  - Every id a proposal adds is fixed when it is filed, so two approvals of one proposal merge as equal.
+  - A rejected proposal leaves a small record that stays, so an old copy can't reopen it. An applied one is dropped 30 days after its approval.
+- **Rationale:** a tracker whose structure is only a convention drifts. A proposal in the binder file reaches the user on any device without a new file kind.
+- **Alternatives considered:** proposals private to their user (0239; he could decide only on the device that held them); a stored "applied" state in the binder file (a sync of one file without the other would lie).
 
 ---
 
