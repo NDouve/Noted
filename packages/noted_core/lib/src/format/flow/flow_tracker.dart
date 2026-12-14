@@ -575,8 +575,9 @@ bool _structureChanged(FlowData a, FlowData b) {
 // Resolving ids
 
 /// [ops] with every id they would make fixed: an `addItem`, `addLink`,
-/// `addStatus` or `addGroup` without an id gets one, and so does the section
-/// or status a `setTracker` would seed. Every approval, on any device, then
+/// `addStatus` or `addGroup` without an id gets one, and so does each section
+/// and status a `setTracker` may seed (one it finds in place is not used:
+/// only the box and the ops before it, at approval, tell what is missing). Every approval, on any device, then
 /// runs the same ops, and two approvals of one addition merge as equal.
 /// [ops] are checked by the caller; one that isn't a list of wire ops is
 /// returned as it is.
@@ -593,9 +594,6 @@ List<Object?> flowResolveOpIds(FlowData data, List<Object?> ops) {
     return id;
   }
 
-  // Sections and the Cut status a setTracker seeds, as the op would.
-  var haveInbox = data.inbox != null, haveTriage = data.triage != null;
-  var haveCut = _hasCut(data.statuses.map((s) => (s.id, s.label)));
   final out = <Object?>[];
   for (final o in ops) {
     if (o is! Map) {
@@ -617,25 +615,15 @@ List<Object?> flowResolveOpIds(FlowData data, List<Object?> ops) {
       } else if (id is String) {
         taken[kind]!.add(id);
       }
-      // An item that is a section makes the setTracker after it seed none.
-      if (kind == FlowKind.item && m['kind'] == FlowItemKind.inbox) haveInbox = true;
-      if (kind == FlowKind.item && m['kind'] == FlowItemKind.triage) haveTriage = true;
     } else if (m['op'] == 'setTracker') {
-      if (!haveInbox && m['inbox'] == null) m['inbox'] = fresh(FlowKind.item, 'inbox');
-      if (!haveTriage && m['triage'] == null) m['triage'] = fresh(FlowKind.item, 'triage');
-      if (!haveCut && m['cut'] == null) m['cut'] = fresh(FlowKind.status, 'cut');
-      haveInbox = haveTriage = haveCut = true;
+      if (m['inbox'] == null) m['inbox'] = fresh(FlowKind.item, 'inbox');
+      if (m['triage'] == null) m['triage'] = fresh(FlowKind.item, 'triage');
+      if (m['cut'] == null) m['cut'] = fresh(FlowKind.status, 'cut');
     }
     out.add(m);
   }
   return out;
 }
-
-bool _hasCut(Iterable<(String, String)> statuses) =>
-    statuses.any((s) => s.$1 == 'cut' || s.$2.trim().toLowerCase() == 'cut');
-
-/// Whether the status list (id, label) already has a Cut status.
-bool flowHasCutStatus(FlowData data) => _hasCut(data.statuses.map((s) => (s.id, s.label)));
 
 // ---------------------------------------------------------------------------
 // Checks
