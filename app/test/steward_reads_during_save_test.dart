@@ -135,7 +135,6 @@ void main() {
     final other = await nb.createPage(binderPath: binderPath);
     await nb.open(page);
     await settleNotebooks(notebooks: [nb]);
-    nb.resetReadBudgetForTest(); // earlier readings of the setup are not this walk
     final waiting = <String>[];
     NotebookSteward.stewardPageReadHookForTest = (phase) {
       if (phase == 'waiting') waiting.add(phase);
@@ -146,13 +145,16 @@ void main() {
     final reads = <Future<String?>>[];
     for (final g in gates) {
       g.beforeReplaceOnce = () async {
+        // Readings of the setup are not this walk: its budget starts with the first read.
+        nb.resetReadBudgetForTest();
+        final w0 = waiting.length;
         reads.add(Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other)));
-        await until(() => waiting.length == 1, what: 'the first read to wait');
+        await until(() => waiting.length > w0, what: 'the first read to wait');
         first = nb.readBudgetEndForTest;
         // A moment later, by the clock, a second read comes.
         await until(() => DateTime.now().isAfter(first!.subtract(const Duration(seconds: 10))), what: 'the clock to move on');
         reads.add(Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other)));
-        await until(() => waiting.length == 2, what: 'the second read to wait');
+        await until(() => waiting.length > w0 + 1, what: 'the second read to wait');
         second = nb.readBudgetEndForTest;
       };
     }
