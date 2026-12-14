@@ -7,6 +7,9 @@ import 'dart:convert';
 import 'ai_code.dart';
 import 'ai_link.dart';
 
+// The rows of `entry_id` appends, which the server writes as lines of this log.
+export 'ai_entry_log.dart';
+
 /// The name of the MCP server's access log, beside `ai-access.json` in the
 /// app's data folder (run 2026-11-01-03). The server appends to it, one JSON
 /// object per line, and never edits or deletes a line. Noted merges the

@@ -41,11 +41,15 @@
 ///     Writer permission decides which are allowed, else `not_permitted`),
 ///     `content` (markdown), and optionally `expect_revision` (a content
 ///     revision from a read, [boxContentRevision]; only `replace` and
-///     `replace_ai` use it). Answer: `{"ok":true,"box":BOX_ID}`, with
+///     `replace_ai` use it), and for an `append` `entry_id` (1 to 64 letters,
+///     digits, `-` and `_`: a retry with the same id lands once, run
+///     2026-12-13-02). Answer: `{"ok":true,"box":BOX_ID}`, with
 ///     `"revision"` (the box's content revision as saved) when it has one; the
 ///     answer gives no page id or title (an AI sees boxes by id only). A write
 ///     whose `expect_revision` isn't the revision of the box it would replace
-///     is `stale` and changes nothing.
+///     is `stale` and changes nothing. An entry that had landed before is
+///     answered with `"duplicate":true` and the revision it landed at, and
+///     nothing is written.
 ///   - `access`: `action` (`read_box`|`read_page`|`list_pages`|`search`) and
 ///     optionally `target`. The app checks the code, its expiry and its
 ///     approval (once per code, 0108 as amended), logs the action, and answers with a grant: either
@@ -96,6 +100,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show Hmac, sha256;
+
+import 'ai_entry_log.dart' show isAiEntryId;
 
 /// The name of the file in the app's data folder that holds the port.
 const String aiLinkFileName = 'ai-link.json';
@@ -226,8 +232,12 @@ String aiLinkProof(List<int> secret, String challenge, int port) =>
 /// `revision` (task 7).
 const String aiLinkFeatureRevision = 'revision1';
 
+/// The feature that says the app writes an append with an `entry_id` once (run
+/// 2026-12-13-02).
+const String aiLinkFeatureEntry = 'entry1';
+
 /// What this build of the app takes beyond the base protocol.
-const List<String> aiLinkFeatures = [aiLinkFeatureRevision];
+const List<String> aiLinkFeatures = [aiLinkFeatureRevision, aiLinkFeatureEntry];
 
 /// The proof line (without the newline) the app answers a hello with.
 /// [features] is [aiLinkFeatures] for the app; an empty list is left out.
@@ -388,6 +398,11 @@ sealed class AiLinkRequest {
         if (json.containsKey('expect_revision') && expect != null && (expect is! String || expect.length > 64)) {
           return const AiLinkMalformed('expect_revision must be text of at most 64 characters.');
         }
+        final entry = json['entry_id'];
+        if (entry != null) {
+          if (entry is! String || !isAiEntryId(entry)) return const AiLinkMalformed(aiEntryIdText);
+          if (mode != AiLinkMode.append) return const AiLinkMalformed(aiEntryAppendOnlyText);
+        }
         return AiLinkWriteBox(
           code: code,
           session: session,
@@ -396,6 +411,7 @@ sealed class AiLinkRequest {
           mode: mode,
           content: content,
           expectRevision: expect as String?,
+          entryId: entry as String?,
         );
       case 'access':
         final action = AiLinkAction.fromWire(json['action']);
@@ -459,6 +475,7 @@ final class AiLinkWriteBox extends AiLinkRequest {
     required this.mode,
     required this.content,
     this.expectRevision,
+    this.entryId,
   });
 
   final String box;
@@ -473,6 +490,11 @@ final class AiLinkWriteBox extends AiLinkRequest {
   /// [aiLinkFeatureRevision].
   final String? expectRevision;
 
+  /// The AI's own id for this append ([isAiEntryId]): sent again, the entry is
+  /// not written twice. Only for an append, and not sent to an app that lacks
+  /// [aiLinkFeatureEntry].
+  final String? entryId;
+
   @override
   String get op => 'write_box';
 
@@ -482,6 +504,7 @@ final class AiLinkWriteBox extends AiLinkRequest {
     'mode': mode.wire,
     'content': content,
     if (expectRevision != null) 'expect_revision': expectRevision,
+    if (entryId != null) 'entry_id': entryId,
   };
 }
 
@@ -760,7 +783,7 @@ sealed class AiLinkResponse {
   const AiLinkResponse();
 
   /// The answer to a `write_box`.
-  const factory AiLinkResponse.written({required String box, bool rolloverDue, String? revision}) = AiLinkWritten;
+  const factory AiLinkResponse.written({required String box, bool rolloverDue, String? revision, bool duplicate}) = AiLinkWritten;
 
   /// The answer to an `access`.
   const factory AiLinkResponse.granted(AiLinkGrant grant) = AiLinkGranted;
@@ -832,7 +855,12 @@ sealed class AiLinkResponse {
       final box = json['box'];
       final revision = json['revision'];
       return box is String
-          ? AiLinkWritten(box: box, rolloverDue: json['rollover_due'] == true, revision: revision is String ? revision : null)
+          ? AiLinkWritten(
+              box: box,
+              rolloverDue: json['rollover_due'] == true,
+              revision: revision is String ? revision : null,
+              duplicate: json['duplicate'] == true,
+            )
           : null;
     }
     if (json['ok'] != false) return null;
@@ -850,7 +878,7 @@ sealed class AiLinkResponse {
 
 /// A write went through.
 final class AiLinkWritten extends AiLinkResponse {
-  const AiLinkWritten({required this.box, this.rolloverDue = false, this.revision});
+  const AiLinkWritten({required this.box, this.rolloverDue = false, this.revision, this.duplicate = false});
 
   final String box;
 
@@ -863,12 +891,19 @@ final class AiLinkWritten extends AiLinkResponse {
   /// for a box that has one. Absent on the wire when null.
   final String? revision;
 
+  /// The entry (`entry_id`) had landed before and nothing was written now;
+  /// [revision] is then the one it landed at, not the box's current one, so it
+  /// can't be used to replace text the AI never read. Absent on the wire when
+  /// false.
+  final bool duplicate;
+
   @override
   String encode() => jsonEncode({
     'ok': true,
     'box': box,
     if (rolloverDue) 'rollover_due': true,
     if (revision != null) 'revision': revision,
+    if (duplicate) 'duplicate': true,
   });
 }
 
@@ -1048,3 +1083,35 @@ String? aiStaleRevisionIn(String message) {
   final m = RegExp(r'\(now revision ([0-9a-f]{16})\)').firstMatch(message);
   return m?.group(1);
 }
+
+/// `save_failed` when the app holds the change on screen or in recovery: sent
+/// again, an append would land twice. The same text on both sides of the link.
+const String aiKeptText = "Noted kept the change on screen but couldn't save it; don't retry an append.";
+
+/// `save_failed` when a replace may or may not have reached the file.
+const String aiReplaceUnsureText =
+    "The page couldn't be saved, and Noted can't tell whether the change was written. Read the box again before another try.";
+
+/// `save_failed` for an entry whose earlier try never said how it ended, on a
+/// box that has changed since.
+const String aiEntryUnsureText =
+    "Noted can't tell whether this entry was written. Read the box; if it is missing, send it with a new entry_id.";
+
+/// `bad_request` for an `entry_id` used before with other content.
+const String aiEntryOtherContentText = 'This entry_id was used with other content.';
+
+/// `bad_request` for an `entry_id` of another form, and for one with a replace.
+const String aiEntryIdText = 'entry_id must be 1 to 64 letters, digits, "-" or "_".';
+const String aiEntryAppendOnlyText = 'entry_id is only for mode "append".';
+
+/// `busy` when the log of entries can't be read or written: nothing is written
+/// without it.
+const String aiEntryLogText = "Noted's log of entries can't be read or written right now, so nothing was written. Try again in a moment.";
+
+/// `busy` from the server while Noted is closed, for an entry the app started
+/// or kept: only the app can look in its recovery.
+const String aiEntryOpenNotedText = 'Open Noted: it may still hold this entry.';
+
+/// `not_supported` for an `entry_id` sent to an older app.
+const String aiEntryNotSupportedText =
+    'Noted is older than this server, so it cannot check entry_id. Update Noted, or write without entry_id.';
