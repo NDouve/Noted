@@ -23,6 +23,9 @@ const double flowApprovalListMinHeight = 96;
 /// scrolls as one instead of in parts.
 const double flowApprovalCompactHeight = 620;
 
+/// The same for the window's width (the question is 460 px wide in itself).
+const double flowApprovalCompactWidth = 560;
+
 /// What the Review panel asks of the box.
 class TrackerReviewActions {
   const TrackerReviewActions({
@@ -337,10 +340,11 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
     final lines = trackerApprovalLines(p.ops ?? const [], widget.data);
     final done = trackerPhasesBecomingDone(widget.data, p);
     final ready = done.every((x) => _ticked.contains(x.id));
-    final height = MediaQuery.sizeOf(context).height;
-    // In a short window, or with large text, the parts don't fit one above the
+    final Size(:width, :height) = MediaQuery.sizeOf(context);
+    // In a short or narrow window, or with large text, the parts don't fit one above the
     // other: the changes, the exit lines and the reason scroll as one, in full.
-    final compact = height / (MediaQuery.textScalerOf(context).scale(100) / 100) < flowApprovalCompactHeight;
+    final scale = MediaQuery.textScalerOf(context).scale(100) / 100;
+    final compact = height / scale < flowApprovalCompactHeight || width / scale < flowApprovalCompactWidth;
     final reasonMax = (height * 0.16).clamp(56.0, 120.0);
     final exitMax = (height * 0.2).clamp(72.0, 170.0);
     Widget area({required String label, required double maxHeight, required ScrollController controller, required Key key, required Widget child}) => compact

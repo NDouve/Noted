@@ -936,17 +936,30 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
 
   // The editor lost focus without a tap or key (a shortcut, another box):
   // the draft is saved, once, and focus is left where it went.
-  void _editBlur() {
+  void _editBlur(FlowCell cell) {
     if (_editing == null) return;
     // Not while the tree is being built or torn down; and not when focus
-    // only moved to another cell's editor.
+    // only moved to another cell's editor, which may not have it yet.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _editing == null) return;
+      if (!mounted || _editing != cell || _appAway) return;
       final next = FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<TextField>();
       if (next?.key == flowCellEditorKey) return;
       _editDone(commit: true, move: 0, refocus: false);
     });
   }
+
+  // The same for a flowchart title's editor.
+  void _fcEditBlur(String id) => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!mounted || _fcEditing != id || _editorFocus.hasFocus || _appAway) return;
+    _fcEditDone(commit: true, refocus: false);
+  });
+
+  // The user went to another app: Flutter takes the focus then and gives it
+  // back later, so the editor stays open. (A page that closes saves the draft.)
+  bool get _appAway => switch (WidgetsBinding.instance.lifecycleState) {
+    null || AppLifecycleState.resumed => false,
+    _ => true,
+  };
 
   @override
   void deactivate() {
@@ -1613,17 +1626,28 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
           child: Material(
             color: palette.background,
             child: CallbackShortcuts(
-              bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => _fcEditDone(commit: false)},
-              child: TextField(
-                key: const ValueKey('flow-node-editor'),
-                controller: _fcEditor,
-                focusNode: _editorFocus,
-                autofocus: true,
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: palette.text),
-                decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
-                onSubmitted: (_) => _fcEditDone(commit: true),
-                onTapOutside: (_) => _fcEditDone(commit: true),
+              bindings: {
+                const SingleActivator(LogicalKeyboardKey.escape): () => _fcEditDone(commit: false),
+                const SingleActivator(LogicalKeyboardKey.tab): () => _fcEditDone(commit: true),
+                const SingleActivator(LogicalKeyboardKey.tab, shift: true): () => _fcEditDone(commit: true),
+              },
+              child: Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onFocusChange: (has) {
+                  if (!has) _fcEditBlur(editing!);
+                },
+                child: TextField(
+                  key: const ValueKey('flow-node-editor'),
+                  controller: _fcEditor,
+                  focusNode: _editorFocus,
+                  autofocus: true,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: palette.text),
+                  decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
+                  onSubmitted: (_) => _fcEditDone(commit: true),
+                  onTapOutside: (_) => _fcEditDone(commit: true),
+                ),
               ),
             ),
           ),
