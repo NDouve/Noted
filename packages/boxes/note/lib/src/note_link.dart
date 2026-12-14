@@ -101,43 +101,58 @@ final class OpenLink extends LinkChoice {
 /// link) before it opens the link menu.
 const Duration linkMenuDelay = Duration(milliseconds: 200);
 
+/// What the clicks on one editor's links share. The text spans are rebuilt
+/// after every click (the selection changes), so the first click's timer and
+/// the open menu must live with the editor, not in a span.
+class _LinkClicks {
+  Timer? timer;
+  bool menuOpen = false;
+}
+
+final Expando<_LinkClicks> _linkClicks = Expando<_LinkClicks>('link clicks');
+
 /// Noted's handling of clicks on linked text, in place of appflowy's
 /// `defaultTextSpanDecoratorForAttribute`, whose link menu lives in the root
-/// overlay where no lock can reach it (invariant 3). A second click, a click
-/// with Ctrl or Cmd held, or a click in a note that can't be edited opens the
-/// link; a single click selects it and, after [linkMenuDelay], calls [onMenu]
-/// (Noted's own link dialog). Nothing runs on a disposed editor.
+/// overlay where no lock can reach it (invariant 3). A second click within
+/// [linkMenuDelay], a click with Ctrl or Cmd held, or a click in a note that
+/// can't be edited opens the link; a single click selects it and, after the
+/// delay, calls [onMenu] (Noted's own link dialog; one is open at a time). A
+/// click with Shift held only extends the selection. Nothing runs on a
+/// disposed editor.
 TextSpanDecoratorForAttribute linkTextSpanDecorator(
   EditorState editor, {
-  required void Function(BuildContext context, Node node, int index, int length) onMenu,
+  required Future<void> Function(BuildContext context, Node node, int index, int length) onMenu,
 }) => (context, node, index, text, before, after) {
   final href = text.attributes?[AppFlowyRichTextKeys.href];
   if (href is! String) return before;
-  Timer? timer;
-  var taps = 0;
+  final clicks = _linkClicks[editor] ??= _LinkClicks();
   final recognizer = TapGestureRecognizer()
     ..onTap = () async {
-      if (editor.isDisposed) return;
-      taps += 1;
-      timer?.cancel();
-      if (taps == 2 ||
+      if (editor.isDisposed || clicks.menuOpen) return;
+      final second = clicks.timer?.isActive ?? false;
+      clicks.timer?.cancel();
+      if (HardwareKeyboard.instance.isShiftPressed) return;
+      if (second ||
           !editor.editable ||
           HardwareKeyboard.instance.isControlPressed ||
           HardwareKeyboard.instance.isMetaPressed) {
-        taps = 0;
         await editorLaunchUrl(href);
         return;
       }
-      timer = Timer(linkMenuDelay, () {
-        taps = 0;
+      clicks.timer = Timer(linkMenuDelay, () {
         if (editor.isDisposed) return;
         editor.updateSelectionWithReason(
           Selection.single(path: node.path, startOffset: index, endOffset: index + text.text.length),
           reason: SelectionUpdateReason.uiEvent,
         );
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (editor.isDisposed || !context.mounted) return;
-          onMenu(context, node, index, text.text.length);
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          if (editor.isDisposed || !context.mounted || clicks.menuOpen) return;
+          clicks.menuOpen = true;
+          try {
+            await onMenu(context, node, index, text.text.length);
+          } finally {
+            clicks.menuOpen = false;
+          }
         });
       });
     };

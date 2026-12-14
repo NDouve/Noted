@@ -9,6 +9,7 @@
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/toolbar/desktop/items/link/link_menu.dart' show LinkMenu;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -292,5 +293,43 @@ void main() {
     await frames(t);
     expect(find.byType(LinkMenu), findsNothing);
     expect(key, findsOneWidget);
+  });
+
+  for (final kind in [PointerDeviceKind.mouse, PointerDeviceKind.touch]) {
+    testWidgets('a double click (${kind.name}) opens the link and no dialog', (t) async {
+      await pump(t);
+      await editNote(t);
+      await t.tapAt(onLink(t), kind: kind);
+      await t.pump(const Duration(milliseconds: 80));
+      await t.tapAt(onLink(t), kind: kind);
+      await t.pump(const Duration(milliseconds: 300));
+      await frames(t);
+      expect(opened, [_href]);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
+    testWidgets('a single click (${kind.name}) opens exactly one dialog', (t) async {
+      await pump(t);
+      await editNote(t);
+      await t.tapAt(onLink(t), kind: kind);
+      await t.pump(const Duration(milliseconds: 220));
+      await frames(t);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(opened, isEmpty);
+    });
+  }
+
+  testWidgets('a click with Shift held opens no dialog and no link', (t) async {
+    await pump(t);
+    final editor = await editNote(t);
+    editor.selection = Selection.collapsed(Position(path: [0], offset: 1));
+    await t.pump();
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await t.tapAt(onLink(t), kind: PointerDeviceKind.mouse);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await t.pump(const Duration(milliseconds: 300));
+    await frames(t);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(opened, isEmpty);
   });
 }

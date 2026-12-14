@@ -386,21 +386,19 @@ class _NoteEditorState extends State<_NoteEditor>
 
   // A single click on a link (see [linkTextSpanDecorator]): Noted's link dialog
   // with Open, Copy and Remove, closed by the box's lock like the Ctrl+K one.
-  void _linkClicked(BuildContext _, Node node, int index, int length) {
+  Future<void> _linkClicked(BuildContext _, Node node, int index, int length) async {
     final editor = _editor;
     if (!mounted || !widget.editable || editor == null || editor.isDisposed) return;
     final boxId = widget.box.boxId;
     final canvas = _canvasOf(this);
-    unawaited(
-      editLinkIn(
-        context,
-        editor,
-        editorNow: () => _liveEditorOf(boxId, canvas),
-        copyHandler: widget.options.copyHandler,
-        lockSignal: widget.options.lockSignal,
-        privateInput: widget.options.privateInput,
-        linkActions: true,
-      ),
+    await editLinkIn(
+      context,
+      editor,
+      editorNow: () => _liveEditorOf(boxId, canvas),
+      copyHandler: widget.options.copyHandler,
+      lockSignal: widget.options.lockSignal,
+      privateInput: widget.options.privateInput,
+      linkActions: true,
     );
   }
 
