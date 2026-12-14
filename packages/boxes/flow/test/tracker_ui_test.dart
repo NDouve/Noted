@@ -728,16 +728,18 @@ void main() {
       final n = ValueNotifier([proposal('pd1', [add('n1', 'New bug')])]);
       final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
       p.s.setTrackerView(FlowTrackerView.none);
+      await openReview(t);
       await t.tap(key('flow-cell-w4-title'));
       await t.pump(const Duration(milliseconds: 400));
       await t.sendKeyEvent(LogicalKeyboardKey.enter);
       await t.pump();
       await t.enterText(key('flow-cell-editor'), 'Typed draft');
       expect(p.saved.itemsById['w4']!.title, 'Loose idea', reason: 'still a draft');
-      await openReview(t);
-      await tap(t, 'flow-proposal-approve-pd1');
+      // Approve is pressed with the editor still open (no pointer, no frame in between).
+      t.widget<FilledButton>(key('flow-proposal-approve-pd1')).onPressed!();
+      expect(p.saved.itemsById['w4']!.title, 'Typed draft', reason: 'the draft is kept before anything else, not left to a blur');
+      await t.pump();
       await tap(t, 'flow-approval-approve');
-      expect(p.saved.itemsById['w4']!.title, 'Typed draft', reason: 'the draft was kept first');
       expect(p.saved.itemsById['n1']!.title, 'New bug');
       p.c.undo();
       await t.pump();
