@@ -344,9 +344,16 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
 
   // FlowBoxTarget -----------------------------------------------------------
 
-  List<String> get _targets => _selected.isNotEmpty
-      ? [for (final i in _data.items) if (_selected.contains(i.id)) i.id]
-      : [?_focusCell?.itemId];
+  // The items an action applies to: never one a drill-down hides, though it
+  // may still be selected from before.
+  List<String> get _targets {
+    final only = _only;
+    final focus = _focusCell?.itemId;
+    bool shown(String id) => only == null || only.contains(id);
+    return _selected.isNotEmpty
+        ? [for (final i in _data.items) if (_selected.contains(i.id) && shown(i.id)) i.id]
+        : [if (focus != null && shown(focus)) focus];
+  }
 
   @override
   bool get hasSelection => _targets.isNotEmpty;

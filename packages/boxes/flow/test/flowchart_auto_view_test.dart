@@ -407,6 +407,56 @@ void main() {
       Rect rect((int, int) p) => Rect.fromLTWH(p.$1.toDouble(), p.$2.toDouble(), flowNodeWidth, flowNodeHeight);
       expect(rect(got['h']!).overlaps(rect(at)), isFalse);
     });
+
+    testWidgets('pinning in a drill-down leaves a hidden item that is still selected alone', (t) async {
+      await pump(t, partly(more: [fitem('a')]));
+      final s = state(t);
+      await t.tapAt(onChart(t, s.flowchart.nodes['h']!.topLeft + const Offset(20, 10)));
+      await t.pump(const Duration(milliseconds: 400));
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.tapAt(onChart(t, s.flowchart.nodes['p']!.topLeft + const Offset(20, 10)));
+      await t.pump(const Duration(milliseconds: 400));
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(s.selected, {'h', 'p'});
+      s.drill('p', FlowView.flowchart);
+      await t.pump();
+      await rightClick(t, onChart(t, s.flowchart.nodes['p']!.center));
+      await t.tap(find.byKey(const ValueKey('flow-pin')));
+      await t.pumpAndSettle();
+      expect(box.data.itemsById['p']!.pinned, isTrue);
+      expect(box.data.itemsById['h']!.pinned, isFalse);
+    });
+
+    testWidgets('two linked items on one place, a third touching them: the link has a route and the chart paints', (t) async {
+      await pump(
+        t,
+        fflow(
+          [fitem('a', more: {'pos': [0, 0]}), fitem('b', more: {'pos': [0, 0]}), fitem('c', more: {'pos': [flowNodeWidth.round(), 0]})],
+          [flink('l1', 'a', 'b')],
+          top: {'view': 'flow', 'layout': 'manual'},
+        ),
+      );
+      expect(t.takeException(), isNull);
+      expect(state(t).flowchart.edges.single.points.length, greaterThan(1));
+    });
+
+    testWidgets('Delete in a drill-down keeps a hidden item that is still selected', (t) async {
+      await pump(t, partly(more: [fitem('a')]));
+      final s = state(t);
+      await t.tapAt(onChart(t, s.flowchart.nodes['h']!.topLeft + const Offset(20, 10)));
+      await t.pump(const Duration(milliseconds: 400));
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.tapAt(onChart(t, s.flowchart.nodes['p']!.topLeft + const Offset(20, 10)));
+      await t.pump(const Duration(milliseconds: 400));
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(s.selected, {'h', 'p'});
+      s.drill('p', FlowView.flowchart);
+      await t.pump();
+      await t.sendKeyEvent(LogicalKeyboardKey.delete);
+      await t.pumpAndSettle();
+      expect(box.data.itemsById.keys, isNot(contains('p')));
+      expect(box.data.itemsById.keys, contains('h'));
+    });
   });
   group('pin', () {
     Future<void> rightClick(WidgetTester t, Offset at) async {

@@ -432,7 +432,9 @@ List<RoutedEdge> _routeLinks(
     for (final soft in [if (!walled) false, true]) {
       final path = grid.search(b.stubA, _dirOf(b.sideA), b.stubB, (_dirOf(b.sideB) + 2) % 4, ia, ib, ra, rb, soft: soft, maxExpansions: soft ? math.min(maxExpansions, routeSoftExpansions) : maxExpansions);
       if (path != null) {
-        route = _tidy([b.portA, ...path, b.portB]);
+        // Two ends on one place can share their port: that is no line.
+        final tidy = _tidy([b.portA, ...path, b.portB]);
+        if (tidy.length > 1) route = tidy;
         break;
       }
     }
