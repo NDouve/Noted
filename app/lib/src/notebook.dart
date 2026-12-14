@@ -15690,7 +15690,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<Object, DateTime> _pageTickets = {};
   Completer<void>? _pageWritesSignal;
   // One wait budget for a walk of readings, not 10 s per page read: it starts
-  // with a reading after a quiet 2 s and ends 10 s later.
+  // with a reading once the last budget has ended and a quiet 2 s has passed, and
+  // ends 10 s later; readings that come meanwhile share its end.
   DateTime? _readBudgetEnd;
   DateTime? _readLastAt;
   // The end of the wait the jobs share while readers are under way: set when
@@ -15699,6 +15700,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   @visibleForTesting
   int get stewardPageReadersForTest => _stewardPageReaders;
+
+  @visibleForTesting
+  DateTime? get readBudgetEndForTest => _readBudgetEnd;
 
   // Deletes of a binder copy running now; steward readings wait for them.
   int _copyDeletes = 0;

@@ -14,6 +14,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
+import 'support/trouble_world.dart' show until;
 
 // A steward's reading of page files never holds a page open while a save of
 // this notebook replaces it (errno 32 on Windows made the save fail), and a
@@ -128,6 +129,39 @@ void main() {
     expect(readersAtRename, 0, reason: 'no page file was open for the read while the save replaced it');
     await reading!.guard('the AI-link read did not finish');
     expect(phases, contains('reading'));
+  });
+
+  test('a reading that comes while others wait for the save shares their 10 s budget instead of restarting it', () async {
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(page);
+    await settleNotebooks(notebooks: [nb]);
+    final waiting = <String>[];
+    NotebookSteward.stewardPageReadHookForTest = (phase) {
+      if (phase == 'waiting') waiting.add(phase);
+      return null;
+    };
+    DateTime? first;
+    DateTime? second;
+    final reads = <Future<String?>>[];
+    for (final g in gates) {
+      g.beforeReplaceOnce = () async {
+        reads.add(Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other)));
+        await until(() => waiting.length == 1, what: 'the first read to wait');
+        first = nb.readBudgetEndForTest;
+        // A moment later, by the clock, a second read comes.
+        await until(() => DateTime.now().isAfter(first!.subtract(const Duration(seconds: 10))), what: 'the clock to move on');
+        reads.add(Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other)));
+        await until(() => waiting.length == 2, what: 'the second read to wait');
+        second = nb.readBudgetEndForTest;
+      };
+    }
+    nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 200, 40)));
+    await nb.flush();
+    expect(first, isNotNull);
+    expect(second, first, reason: 'the second read waits within the first read\'s budget');
+    for (final r in reads) {
+      await r.guard('a read did not finish');
+    }
   });
 
   test('a save queued while a reading is under way waits for it', () async {

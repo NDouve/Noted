@@ -271,7 +271,10 @@ extension NotebookSteward on Notebook {
   Future<T> _stewardPageRead<T>(Future<T> Function() read) async {
     final started = DateTime.now();
     final last = _readLastAt;
-    if (last == null || started.difference(last) > const Duration(seconds: 2)) {
+    // A new budget starts only when the last one has ended and the walk is over
+    // (a quiet 2 s): a reading that comes while one runs shares its end.
+    final current = _readBudgetEnd;
+    if (current == null || (!started.isBefore(current) && (last == null || started.difference(last) > const Duration(seconds: 2)))) {
       _readBudgetEnd = started.add(const Duration(seconds: 10));
     }
     final end = _readBudgetEnd!;
