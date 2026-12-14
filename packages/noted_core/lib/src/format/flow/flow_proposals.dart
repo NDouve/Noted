@@ -659,22 +659,52 @@ TrackerFiling fileTrackerProposal({
 }
 
 /// A plain-text line for each op of [ops], for the list of changes a proposal
-/// shows: what the op does, with the titles of the items it names (from [box],
-/// or from an earlier `addItem` of the proposal), the values it sets, where a
-/// move goes (a move to the top level says so), the text of a review and both
-/// ends of a link. Text from a proposal is shown as plain text. At most
-/// [maxLines] lines, each at most [maxChars] characters; the rest is counted
-/// ("and N more").
-List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, int maxLines = 12, int maxChars = 160}) {
-  String cut(String s, int n) => s.length <= n ? s : '${s.substring(0, n)}…';
-  final titles = <String, String>{};
-  String name(Object? id) {
-    if (id is! String) return 'the top level';
-    return '"${cut(titles[id] ?? box?.itemsById[id]?.title ?? id, 60)}"';
+/// shows. Every op and every field it sets is listed, with items, statuses,
+/// lanes and links named by their titles (from [box], or from an earlier
+/// `addItem`, `addStatus`, `addGroup` or `addLink` of the proposal) each in
+/// its own list; a move to the top level says so. Text from a proposal is
+/// shown as plain text. Only the `expect` guards are left out.
+///
+/// With [capped] (for the AI text) a value is cut, each line is at most
+/// [maxChars] characters, and at most [maxLines] lines are listed ("and N more
+/// ops"); without it nothing is cut.
+List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped = false, int maxLines = 12, int maxChars = 160}) {
+  String cut(String s, int n) => capped && s.length > n ? '${s.substring(0, n)}…' : s;
+  final items = <String, String>{for (final i in box?.items ?? const <FlowItem>[]) i.id: i.title};
+  final statuses = <String, String>{for (final x in box?.statuses ?? const <FlowStatus>[]) x.id: x.label};
+  final groups = <String, String>{for (final g in box?.groups ?? const <FlowGroup>[]) g.id: g.name};
+  final links = <String, String>{
+    for (final l in box?.links ?? const <FlowLink>[]) l.id: '${items[l.from] ?? l.from} → ${items[l.to] ?? l.to} (${l.kind})',
+  };
+  String ref(Map<String, String> m, String noun, Object? id) {
+    if (id is! String) return cut(jsonEncode(id), 80);
+    final t = m[id];
+    return t == null ? '$noun ${cut(id, 40)}' : '"${cut(t, 60)}"';
   }
 
-  String value(Object? v) => v is String ? '"${cut(v, 80)}"' : cut(jsonEncode(v), 80);
-  String fields(Object? f) => f is Map ? f.entries.map((e) => '${e.key} = ${value(e.value)}').join(', ') : '';
+  String val(String op, String key, Object? v) {
+    if (v == null) {
+      return switch (key) {
+        'parent' => 'the top level',
+        'after' => 'first',
+        _ => 'cleared',
+      };
+    }
+    switch (key) {
+      case 'parent' || 'suggestedPhase' || 'from' || 'to':
+        return ref(items, 'item', v);
+      case 'status' || 'reassignTo':
+        return ref(statuses, 'status', v);
+      case 'group':
+        return ref(groups, 'lane', v);
+      case 'after':
+        return op == 'addStatus' ? ref(statuses, 'status', v) : op == 'addGroup' ? ref(groups, 'lane', v) : ref(items, 'item', v);
+      case 'ids':
+        return v is List ? v.map((x) => ref(items, 'item', x)).join(', ') : cut(jsonEncode(v), 80);
+    }
+    return v is String ? '"${cut(v, 80)}"' : cut(jsonEncode(v), 80);
+  }
+
   final lines = <String>[];
   for (final o in ops) {
     if (o is! Map) {
@@ -682,37 +712,44 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, int maxLines 
       continue;
     }
     final a = {for (final e in o.entries) '${e.key}': e.value};
-    final String line;
-    switch (a['op']) {
-      case 'addItem':
-        if (a['id'] is String && a['title'] is String) titles[a['id']! as String] = a['title']! as String;
-        line = 'addItem ${value(a['title'])}'
-            '${a['parent'] != null ? ' under ${name(a['parent'])}' : ''}'
-            '${[for (final k in const ['kind', 'state', 'type', 'priority', 'status']) if (a[k] != null) '$k ${a[k]}'].map((s) => ' · $s').join()}';
-      case 'updateItem':
-        line = 'updateItem ${name(a['id'])}: ${fields(a['fields'])}';
-      case 'setStatus':
-        final ids = a['ids'];
-        line = 'setStatus ${a['status']} for ${ids is List ? ids.map(name).join(', ') : '?'}';
-      case 'move':
-        line = 'move ${name(a['id'])}'
-            '${a.containsKey('parent') ? ' to ${a['parent'] == null ? 'the top level' : name(a['parent'])}' : ''}'
-            '${a['after'] != null ? ' after ${name(a['after'])}' : ''}';
-      case 'setDates':
-        line = 'setDates ${name(a['id'])}: ${value(a['start'])} → ${value(a['end'])}';
-      case 'addLink':
-        line = 'addLink ${name(a['from'])} → ${name(a['to'])} (${a['kind']})';
-      case 'writeReview':
-        line = 'writeReview: ${value(a['text'])}';
-      case 'setBrief':
-        line = 'setBrief ${name(a['id'])}: ${fields({for (final k in const ['goal', 'outcome', 'exit', 'size', 'decision']) if (a.containsKey(k)) k: a[k]})}';
-      case 'addStatus' || 'addGroup':
-        line = '${a['op']} ${value(a['label'] ?? a['name'])}';
-      default:
-        line = '${a['op']}${a['id'] is String ? ' ${name(a['id'])}' : ''}${a['fields'] is Map ? ': ${fields(a['fields'])}' : ''}';
+    final op = '${a['op']}';
+    final id = a['id'];
+    final target = switch (op) {
+      'updateItem' || 'removeItem' || 'move' || 'setDates' || 'setBrief' => id == null ? '' : ' ${ref(items, 'item', id)}',
+      'updateLink' || 'removeLink' => id == null ? '' : ' ${ref(links, 'link', id)}',
+      'updateStatus' || 'removeStatus' => id == null ? '' : ' ${ref(statuses, 'status', id)}',
+      'updateGroup' || 'removeGroup' => id == null ? '' : ' ${ref(groups, 'lane', id)}',
+      _ => '',
+    };
+    final parts = <String>[];
+    for (final e in a.entries) {
+      if (e.key == 'op' || e.key == 'expect') continue;
+      if (e.key == 'id' && target.isNotEmpty) continue;
+      if (e.key == 'id' && (op.startsWith('add'))) continue;
+      if (e.key == 'fields' && e.value is Map) {
+        for (final f in (e.value! as Map).entries) {
+          parts.add('${f.key} = ${val(op, '${f.key}', f.value)}');
+        }
+        continue;
+      }
+      parts.add('${e.key} = ${val(op, e.key, e.value)}');
     }
+    // Later ops of the proposal can name what this one adds.
+    if (id is String) {
+      switch (op) {
+        case 'addItem' when a['title'] is String:
+          items[id] = a['title']! as String;
+        case 'addStatus' when a['label'] is String:
+          statuses[id] = a['label']! as String;
+        case 'addGroup' when a['name'] is String:
+          groups[id] = a['name']! as String;
+        case 'addLink':
+          links[id] = '${items[a['from']] ?? a['from']} → ${items[a['to']] ?? a['to']} (${a['kind']})';
+      }
+    }
+    final line = '$op$target${parts.isEmpty ? '' : ': ${parts.join(', ')}'}';
     lines.add(cut(line, maxChars));
   }
-  if (lines.length <= maxLines) return lines;
+  if (!capped || lines.length <= maxLines) return lines;
   return [...lines.take(maxLines), 'and ${lines.length - maxLines} more ops'];
 }

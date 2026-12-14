@@ -345,7 +345,7 @@ String? flowTrackerText(
       final p = v.proposal;
       final why = v.state.why == null ? '' : ': ${one(v.state.why!)}';
       b.write('\n- ${p.id} · ${v.state.status.name}$why · by ${_cut(one(p.by?.label ?? ''), 80)} · ${_cut(one(p.reason ?? ''), 300)}');
-      for (final line in describeTrackerOps(p.ops ?? const [], box: data, maxLines: 8)) {
+      for (final line in describeTrackerOps(p.ops ?? const [], box: data, capped: true, maxLines: 8)) {
         b.write('\n    - ${one(line)}');
       }
     }

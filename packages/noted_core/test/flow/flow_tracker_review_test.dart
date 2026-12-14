@@ -255,26 +255,41 @@ void main() {
   });
 
   group('N8 the list of changes shows what they do', () {
-    test('values, titles, the top level, the review text and both link ends; bounded', () {
+    test('every op and field, each id looked up in its own list; nothing is cut', () {
+      final d = box
+          .withRecords(FlowKind.item, [...box.items, item('doing', title: 'Wrong: an item with a status id', order: 'zz')])
+          .withRecords(FlowKind.group, [FlowGroup({'id': 'g1', 'name': 'Lane A', 'order': 'a'})]);
+      final long = 'long ' * 100;
       final lines = describeTrackerOps([
-        {'op': 'setStatus', 'ids': ['s1', 's2'], 'status': 'blocked'},
-        {'op': 'updateItem', 'id': 's1', 'fields': {'title': 'New title', 'priority': 'p0'}},
+        {'op': 'setStatus', 'ids': ['s1', 's2'], 'status': 'doing'},
+        {'op': 'updateItem', 'id': 's1', 'fields': {'title': 'New title', 'priority': 'p0', 'group': 'g1', 'status': 'doing'}},
         {'op': 'move', 'id': 's1', 'parent': null},
-        {'op': 'move', 'id': 's2', 'parent': 'p2'},
-        {'op': 'writeReview', 'text': 'All quiet'},
-        {'op': 'addItem', 'id': 'n1', 'title': 'Fresh'},
+        {'op': 'move', 'id': 's2', 'parent': 'p2', 'after': 's1'},
+        {'op': 'writeReview', 'text': long},
+        {'op': 'addItem', 'id': 'n1', 'title': 'Fresh', 'parent': 'inbox', 'exit': 'Done when X', 'cap': 4, 'start': '2026-01-01', 'end': '2026-02-01', 'owner': 'Me', 'notes': 'Some notes', 'status': 'blocked'},
+        {'op': 'addStatus', 'id': 'st', 'label': 'Review', 'done': true},
         {'op': 'addLink', 'from': 'n1', 'to': 's1', 'kind': 'depends'},
-      ], box: box);
+        {'op': 'removeStatus', 'id': 'blocked', 'reassignTo': 'doing'},
+      ], box: d);
       expect(lines, [
-        'setStatus blocked for "Item s1", "Item s2"',
-        'updateItem "Item s1": title = "New title", priority = "p0"',
-        'move "Item s1" to the top level',
-        'move "Item s2" to "M2"',
-        'writeReview: "All quiet"',
-        'addItem "Fresh"',
-        'addLink "Fresh" → "Item s1" (depends)',
+        'setStatus: ids = "Item s1", "Item s2", status = "In progress"',
+        'updateItem "Item s1": title = "New title", priority = "p0", group = "Lane A", status = "In progress"',
+        'move "Item s1": parent = the top level',
+        'move "Item s2": parent = "M2", after = "Item s1"',
+        'writeReview: text = "$long"',
+        'addItem: title = "Fresh", parent = "Inbox", exit = "Done when X", cap = 4, start = "2026-01-01", end = "2026-02-01", owner = "Me", notes = "Some notes", status = "Blocked"',
+        'addStatus: label = "Review", done = true',
+        'addLink: from = "Fresh", to = "Item s1", kind = "depends"',
+        'removeStatus "Blocked": reassignTo = "In progress"',
       ]);
-      final many = describeTrackerOps([for (var n = 0; n < 50; n++) {'op': 'updateItem', 'id': 's1', 'fields': {'notes': 'x' * 500}}], box: box);
+    });
+
+    test('the capped form for the AI text cuts values and lines', () {
+      final many = describeTrackerOps(
+        [for (var n = 0; n < 50; n++) {'op': 'updateItem', 'id': 's1', 'fields': {'notes': 'x' * 500}}],
+        box: box,
+        capped: true,
+      );
       expect(many.length, 13);
       expect(many.last, 'and 38 more ops');
       expect(many.first.length, lessThanOrEqualTo(161));
