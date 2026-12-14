@@ -675,6 +675,14 @@ void main() {
           .commands(_Host(c))
           .singleWhere((x) => x.id == FlowCommands.makeTracker);
 
+      testWidgets('has an icon of its own: not the checklist the Home tab uses, not the Review button\'s', (t) async {
+        final p = await pumpTracker(t, sampleFlow());
+        final icon = makeTracker(p.module, p.c).icon;
+        expect(icon, Icons.track_changes);
+        expect(icon, isNot(Icons.checklist_rounded));
+        expect(icon, isNot(Icons.fact_check_outlined));
+      });
+
       testWidgets(
         'enabled for a focused box that is no tracker; invoking makes it one, in one undo step',
         (t) async {

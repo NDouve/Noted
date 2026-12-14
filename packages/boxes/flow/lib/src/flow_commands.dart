@@ -60,7 +60,7 @@ List<Command> flowCommands(FlowModule module, CommandHost host) => [
   Command(
     id: FlowCommands.makeTracker,
     label: 'Make tracker',
-    icon: Icons.checklist_rounded,
+    icon: Icons.track_changes,
     enabled: () => !host.controller.readOnly && module.focused.value != null && module.focused.value!.makeTrackerBlocked == null,
     listenable: Listenable.merge([host.controller, module.focused]),
     invoke: () => module.focused.value?.makeTracker(),
