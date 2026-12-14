@@ -99,6 +99,12 @@ class _ReadFailStore extends PageStore {
   Object? failReads;
   int allow = 0;
 
+  /// The drive is gone: neither the folder nor the one that holds it exists.
+  bool missing = false;
+
+  @override
+  Directory get directory => missing ? Directory('${super.directory.path}/../no-drive/pages') : super.directory;
+
   @override
   Future<String> readText(String pageId) {
     final f = failReads;
@@ -1127,6 +1133,25 @@ void main() {
       await expectLater(t.nb.aiPageOfBox('ba', hint: t.c), throwsA(isA<AiLookupBusy>()));
       t.store.failReads = null;
       expect((await t.nb.handleAiLink(req('ba', t.hinted, content: 'x'))).ok, isTrue);
+    });
+
+    test('a hint that can not be read does not hide the box on the open page', () async {
+      final t = await unreadable();
+      final old = t.nb.currentId!;
+      await t.nb.open(t.c); // the box's page is open; the hint is another one
+      t.store.failReads = unreadablePage;
+      expect(await t.nb.aiPageOfBox('ba', hint: old), t.c);
+    });
+
+    test('the drive that holds the page is gone: busy; only its folder is gone: no_box', () async {
+      final t = await unreadable();
+      final gone = PathNotFoundException('${pages.path}/${t.c}.canvas', const OSError('not found', 3));
+      t.store.failReads = gone;
+      t.store.missing = true;
+      expect(await codeOf(t.nb, req('ba', t.hinted, content: 'x')), AiLinkCode.busy);
+      expect(await t.nb.aiLegacyCodeAsks(stored(t.hinted), t.c), isTrue);
+      t.store.missing = false;
+      expect(await codeOf(t.nb, req('ba', t.hinted, content: 'x')), AiLinkCode.noBox);
     });
 
     test('the check before a question: the page can not be read: busy, not no_box', () async {
@@ -4495,12 +4520,15 @@ void main() {
         expect(after, isNot(contains('lost update')));
       });
 
-      test('an append, then a replace naming the revision it returned: sync changed the box before the publish: stale, nothing written', () async {
+      test('an append, then a replace naming the revision it returned: sync changed the box before the append\'s publish: stale, nothing written', () async {
         final t = await openTwo();
+        _Codec.joins = true;
+        addTearDown(() => _Codec.joins = false);
+        t.store.beforeWrite = () => syncWrites(t.a, 'old plus sync');
         final appended = await write(t.nb, t.code, 'append', ' more');
         expect(appended.ok, isTrue, reason: appended is AiLinkError ? appended.message : '');
         final returned = json(appended)['revision']! as String;
-        t.store.beforeWrite = () => syncWrites(t.a, 'old plus sync');
+        expect(writePage(await reloaded(t.nb, t.a)), contains('plus sync'), reason: 'merged into the append');
 
         final r = await write(t.nb, t.code, 'replace', 'lost update', expect: returned);
 

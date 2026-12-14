@@ -2,10 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:convert';
-
-import 'package:crypto/crypto.dart';
-
+import '../../ai/ai_code_format.dart' show aiKeyHash;
 import '../../model/ids.dart';
 import 'flow_data.dart';
 import 'flow_ops.dart';
@@ -81,7 +78,7 @@ bool isFlowExitHash(Object? v) => v is String && _hash16.hasMatch(v);
 /// The 16-hex hash of an exit line's text. `exitConfirmed` holds it: the line
 /// counts as confirmed only while it equals the hash of the current `exit`, so
 /// any edit to the text, local, by a steward or through a merge, unconfirms it.
-String flowExitHash(String exit) => sha256.convert(utf8.encode(exit)).toString().substring(0, 16);
+String flowExitHash(String exit) => aiKeyHash(exit).substring(0, 16);
 
 /// One entry of `tracker.applied`: a proposal applied to this box, at [at]
 /// (milliseconds since the epoch, the approval time).

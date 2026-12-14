@@ -52,16 +52,16 @@ final class TrackerProposalBy {
   Map<String, Object?> toJson() => {'steward': steward, 'code': code, 'label': label};
 }
 
-/// The stored state of a proposal: `open`, or `rejected` (a tombstone is a
-/// rejected record without its content).
-enum TrackerProposalRecordState { open, rejected }
+/// The stored state of a proposal: pending (`"open"` in the file), or rejected
+/// (a tombstone is a rejected record without its content).
+enum TrackerProposalRecordState { pending, rejected }
 
 /// One readable record of `trackerProposals`. Unknown keys are kept.
 final class TrackerProposal {
   TrackerProposal._(this.json, this.id, this.state, this.page, this.box, this.by, this.at, this.reason, this.ops, this.decidedAt);
 
   /// A new open proposal.
-  factory TrackerProposal.open({
+  factory TrackerProposal.filed({
     required String id,
     required String page,
     required String box,
@@ -88,7 +88,7 @@ final class TrackerProposal {
     final id = j['id'];
     if (id is! String || !isValidFlowId(id)) return null;
     final state = switch (j['state']) {
-      'open' => TrackerProposalRecordState.open,
+      'open' => TrackerProposalRecordState.pending,
       'rejected' => TrackerProposalRecordState.rejected,
       _ => null,
     };
@@ -358,8 +358,8 @@ bool binderHoldsTrackerRecords(
 
 /// What a proposal is now, derived from its record and the box.
 enum TrackerProposalStatus {
-  /// Can be approved.
-  open,
+  /// Open: can be approved.
+  pending,
 
   /// Its ops no longer apply to the box ([TrackerProposalState.why]).
   outOfDate,
@@ -374,7 +374,14 @@ enum TrackerProposalStatus {
   gone,
 
   /// The box isn't here yet (its page has not synced): "Waiting for the page".
-  waiting,
+  waiting;
+
+  /// The state in plain words, for the AI text.
+  String get word => switch (this) {
+    pending => 'open',
+    outOfDate => 'out of date',
+    _ => name,
+  };
 }
 
 final class TrackerProposalState {
@@ -408,7 +415,7 @@ TrackerProposalState deriveTrackerProposalState(TrackerProposal p, {FlowData? bo
     if (!box.isTracker && !_startsWithSetTracker(p.ops)) return const TrackerProposalState(TrackerProposalStatus.gone);
     return TrackerProposalState(TrackerProposalStatus.outOfDate, r.message);
   }
-  return const TrackerProposalState(TrackerProposalStatus.open);
+  return const TrackerProposalState(TrackerProposalStatus.pending);
 }
 
 bool _startsWithSetTracker(List<Object?>? ops) => ops != null && ops.isNotEmpty && ops.first is Map && (ops.first! as Map)['op'] == 'setTracker';
@@ -649,7 +656,7 @@ TrackerFiling fileTrackerProposal({
   while (taken.contains(id)) {
     id = newId();
   }
-  final record = TrackerProposal.open(id: id, page: pageId, box: boxId, by: by, at: now, reason: reason, ops: resolved);
+  final record = TrackerProposal.filed(id: id, page: pageId, box: boxId, by: by, at: now, reason: reason, ops: resolved);
   if (utf8.encode(jsonEncode(record.json)).length > trackerProposalMaxBytes) {
     return const TrackerFilingRefused('The proposal is larger than 64 KiB. Wait for the user, or split it.');
   }
