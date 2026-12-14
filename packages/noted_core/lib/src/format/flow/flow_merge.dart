@@ -7,6 +7,7 @@ import 'dart:convert';
 import '../../ai/box_settings.dart' show mergeBoxSettings;
 import '../../box_api/box_codec.dart';
 import 'flow_data.dart';
+import 'flow_tracker.dart';
 
 /// Fields that never conflict: when both sides changed one, mine wins.
 const Set<String> flowPresentationFields = {'pos', 'order', 'color', 'shape', 'view', 'zoom', 'layout', 'direction', 'pin'};
@@ -187,15 +188,105 @@ bool _overLimits(FlowData d) =>
 /// three versions and merged by rule ([mergeBoxSettings]); a settings
 /// conflict (both sides changed one this build can't read) is [Conflicted].
 ///
+/// The tracker's top-level keys merge by rule, not as one value:
+/// - `tracker` merges by key, and `tracker.applied` (the proposals applied to
+///   the box, `{id, at}`) three-way as a set: an entry removed on one side (an
+///   undo) stays removed, one added on either side is kept, and the same id on
+///   both sides keeps the later `at`;
+/// - `review` takes the one with the later `at` (it never conflicts);
+/// - a result with more than one Active phase is [Conflicted], unless a side
+///   already had more than one (an import or an older build's data).
+///
 /// For a [Merged] result, swapping [mine] and [theirs] gives equal objects;
 /// only presentation values may differ.
 MergeResult<FlowData> flowMerge(FlowData base, FlowData mine, FlowData theirs) {
   final settings = mergeBoxSettings(base.top[flowSettingsKey], mine.top[flowSettingsKey], theirs.top[flowSettingsKey]);
   if (!settings.ok) return const Conflicted<FlowData>();
-  FlowData bare(FlowData d) => d.top.containsKey(flowSettingsKey) ? d.withTop(const {flowSettingsKey: null}) : d;
+  final tracker = _mergeTrackerMark(base, mine, theirs);
+  if (tracker == null) return const Conflicted<FlowData>();
+  final review = _mergeReview(base, mine, theirs);
+  const ruled = [flowSettingsKey, flowTrackerKey, flowReviewKey];
+  FlowData bare(FlowData d) => d.top.keys.any(ruled.contains) ? d.withTop({for (final k in ruled) k: null}) : d;
   final r = _mergeBare(bare(base), bare(mine), bare(theirs));
-  if (r is! Merged<FlowData> || settings.value == null) return r;
-  return Merged(r.data.withTop({flowSettingsKey: settings.value}));
+  if (r is! Merged<FlowData>) return r;
+  var data = r.data;
+  if (settings.value != null) data = data.withTop({flowSettingsKey: settings.value});
+  if (tracker.present) data = data.withTop({flowTrackerKey: tracker.value});
+  if (review.present) data = data.withTop({flowReviewKey: review.value});
+  if (data.activePhases.length > 1 && mine.activePhases.length <= 1 && theirs.activePhases.length <= 1) {
+    return const Conflicted<FlowData>();
+  }
+  return Merged(data);
+}
+
+/// A merged top-level value that may be absent.
+typedef _Top = ({bool present, Object? value});
+
+// The `tracker` mark of the merge, or null on a conflict.
+_Top? _mergeTrackerMark(FlowData base, FlowData mine, FlowData theirs) {
+  final bv = _get(base.top, flowTrackerKey), mv = _get(mine.top, flowTrackerKey), tv = _get(theirs.top, flowTrackerKey);
+  _Top of(Object? v) => (present: !identical(v, _absent), value: identical(v, _absent) ? null : v);
+  if (_eq(mv, tv) || _eq(tv, bv)) return of(mv);
+  if (_eq(mv, bv)) return of(tv);
+  if (mv is! Map || tv is! Map || (bv is! Map && !identical(bv, _absent))) return null;
+  Map<String, Object?> plain(Object? m) => {for (final e in (m as Map).entries) '${e.key}': e.value};
+  final b = bv is Map ? plain(bv) : null, m = plain(mv), t = plain(tv);
+  List<Object?> applied(Map<String, Object?>? x) => x?['applied'] is List ? List<Object?>.of(x!['applied']! as List) : <Object?>[];
+  Map<String, Object?> rest(Map<String, Object?>? x) => x == null ? {} : ({...x}..remove('applied'));
+  final Map<String, Object?> merged;
+  try {
+    merged = _mergeFields(b == null ? null : rest(b), rest(m), rest(t));
+  } on _Conflict {
+    return null;
+  }
+  final list = _mergeApplied(applied(b), applied(m), applied(t));
+  if (list.isNotEmpty || m.containsKey('applied') || t.containsKey('applied')) merged['applied'] = list;
+  return (present: true, value: merged);
+}
+
+// `tracker.applied` of three versions, merged as a set by id. Entries that
+// aren't `{id, at}` objects are kept whole, as values.
+List<Object?> _mergeApplied(List<Object?> base, List<Object?> mine, List<Object?> theirs) {
+  String key(Object? e) => e is Map && e['id'] is String ? 'i:${e['id']}' : 'v:${jsonEncode(_sortedKeys(e))}';
+  Map<String, Object?> by(List<Object?> l) => {for (final e in l) key(e): e};
+  final b = by(base), m = by(mine), t = by(theirs);
+  int at(Object? e) => e is Map && e['at'] is int ? e['at']! as int : 0;
+  final out = <String, Object?>{};
+  for (final k in {...b.keys, ...m.keys, ...t.keys}) {
+    final me = m[k], te = t[k], be = b[k];
+    if (m.containsKey(k) && t.containsKey(k)) {
+      if (_eq(me, te)) {
+        out[k] = me;
+      } else if (at(me) != at(te)) {
+        out[k] = at(me) > at(te) ? me : te;
+      } else {
+        // The same time, different content: the smaller encoding, whichever side.
+        final x = jsonEncode(_sortedKeys(me)), y = jsonEncode(_sortedKeys(te));
+        out[k] = x.compareTo(y) <= 0 ? me : te;
+      }
+    } else if (m.containsKey(k) || t.containsKey(k)) {
+      final kept = m.containsKey(k) ? me : te;
+      // Added on one side, or changed there (approved again) after the other
+      // side removed it; an unchanged one the other side removed stays removed.
+      if (be == null || !_eq(kept, be)) out[k] = kept;
+    }
+  }
+  final keys = out.keys.toList()..sort();
+  return [for (final k in keys) out[k]];
+}
+
+// `review`: the value with the later `at`, never a conflict.
+_Top _mergeReview(FlowData base, FlowData mine, FlowData theirs) {
+  final bv = _get(base.top, flowReviewKey), mv = _get(mine.top, flowReviewKey), tv = _get(theirs.top, flowReviewKey);
+  _Top of(Object? v) => (present: !identical(v, _absent), value: identical(v, _absent) ? null : v);
+  if (_eq(mv, tv) || _eq(tv, bv)) return of(mv);
+  if (_eq(mv, bv)) return of(tv);
+  if (identical(mv, _absent)) return of(tv);
+  if (identical(tv, _absent)) return of(mv);
+  int at(Object? v) => v is Map && v['at'] is int ? v['at']! as int : -1;
+  if (at(mv) != at(tv)) return of(at(mv) > at(tv) ? mv : tv);
+  final x = jsonEncode(_sortedKeys(mv)), y = jsonEncode(_sortedKeys(tv));
+  return of(x.compareTo(y) <= 0 ? mv : tv);
 }
 
 MergeResult<FlowData> _mergeBare(FlowData base, FlowData mine, FlowData theirs) {

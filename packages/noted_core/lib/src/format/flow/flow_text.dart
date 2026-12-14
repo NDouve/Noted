@@ -5,7 +5,9 @@
 import 'dart:convert';
 
 import 'flow_data.dart';
+import 'flow_proposals.dart';
 import 'flow_rollup.dart';
+import 'flow_tracker.dart';
 import 'flow_tree.dart';
 
 /// Whether the depends link from [a] to [b] is violated: with
@@ -88,6 +90,8 @@ String flowItemLine(FlowData data, FlowItem item) {
   final status = data.statusesById[item.status];
   final b = StringBuffer('[${status?.label ?? item.status ?? data.statusOf(item)?.label ?? ''}] ');
   b.write(flowOneLine(item.title));
+  if (item.type != null) b.write(' · ${item.type}');
+  if (item.priority != null) b.write(' · ${item.priority}');
   if (item.owner != null) b.write(' · owner ${flowOneLine(item.owner!)}');
   final s = item.start, e = item.end;
   if (s != null || e != null) {
@@ -170,6 +174,17 @@ String flowSnapshot(FlowData data) {
       for (final e in row.item.unknownFields) {
         b.write('\n$indent  ${e.key}: ${flowOneLine(_json(e.value))}');
       }
+      // The tracker's fields (a Type or Priority this build doesn't know too).
+      for (final k in const ['kind', 'state', 'exit', 'exitConfirmed', 'cap', 'suggestedPhase', 'brief']) {
+        final v = row.item.fields[k];
+        if (v != null) b.write('\n$indent  $k: ${flowOneLine(_json(v))}');
+      }
+      for (final k in const ['type', 'priority']) {
+        final v = row.item.fields[k];
+        if (v != null && (k == 'type' ? row.item.type : row.item.priority) == null) {
+          b.write('\n$indent  $k: ${flowOneLine(_json(v))}');
+        }
+      }
       // A known field holding a value of the wrong type still shows.
       for (final k in const ['title', 'status', 'owner', 'start', 'end', 'parent', 'group']) {
         final v = row.item.fields[k];
@@ -243,7 +258,10 @@ String _filterLinks(String text, String? Function(String href)? linkTarget) {
 /// fenced `json` block, both without `settings`. The fence is one backtick longer than the longest run
 /// of backticks in the data, and at least three. Links in notes go through
 /// [linkTarget] in both parts (the MCP server's filter; none in the app).
-String flowAiText(FlowData data, {String? Function(String href)? linkTarget}) {
+///
+/// A tracker adds, between the snapshot and the data, [flowTrackerText]: its
+/// structure, [proposals] with their derived state, and the checks.
+String flowAiText(FlowData data, {String? Function(String href)? linkTarget, List<TrackerProposalView> proposals = const []}) {
   var shown = data.top.containsKey(flowSettingsKey) ? data.withTop(const {flowSettingsKey: null}) : data;
   if (linkTarget != null) {
     shown = shown.withRecords(FlowKind.item, [
@@ -260,5 +278,52 @@ String flowAiText(FlowData data, {String? Function(String href)? linkTarget}) {
   var snapshot = flowSnapshot(shown);
   // Always says how the Flowchart is placed, even for a box with no stored key.
   if (!shown.top.containsKey('layout') && !shown.top.containsKey('direction')) snapshot += '\n${flowLayoutLine(shown)}';
-  return '$snapshot\n\n${fence}json\n$json\n$fence';
+  final tracker = flowTrackerText(shown, proposals: proposals, linkTarget: linkTarget);
+  return '$snapshot\n\n${tracker == null ? '' : '$tracker\n\n'}${fence}json\n$json\n$fence';
+}
+
+/// The tracker section of the AI text, or null for a box that is not a
+/// tracker: sections and phases (state, open items against the cap, exit line
+/// and whether it is confirmed, dates), the [proposals] (open ones and those
+/// decided lately, each with its derived state and the changes it holds, as
+/// plain text) and the checks.
+String? flowTrackerText(FlowData data, {List<TrackerProposalView> proposals = const [], String? Function(String href)? linkTarget}) {
+  if (!data.isTracker) return null;
+  String one(String s) => flowOneLine(_filterLinks(s, linkTarget));
+  final b = StringBuffer('Tracker (v${data.trackerVersion ?? '?'}):');
+  for (final s in [...data.itemsOfKind(FlowItemKind.inbox), ...data.itemsOfKind(FlowItemKind.triage)]) {
+    final n = data.itemsUnder(s.id).where((i) => !i.isBrief).length;
+    b.write('\n- ${s.trackerKind == FlowItemKind.inbox ? 'Inbox' : 'Triage'} "${flowOneLine(s.title)}": $n ${n == 1 ? 'item' : 'items'}');
+  }
+  for (final p in data.phases) {
+    final open = data.itemsUnder(p.id).where((i) => !i.isBrief && !data.isClosed(i)).length;
+    b.write('\n- Phase "${flowOneLine(p.title)}" · ${p.trackerState ?? 'no state'} · $open open of cap ${p.cap}');
+    b.write(p.exit.isEmpty ? ' · no exit line' : ' · exit "${flowOneLine(p.exit)}" (${p.exitConfirmed ? 'confirmed' : 'not confirmed'})');
+    if (p.start != null || p.end != null) b.write(' · ${p.start ?? '?'} → ${p.end ?? '?'}');
+  }
+  final briefs = [for (final i in data.items) if (i.isBrief) i];
+  for (final i in briefs) {
+    b.write('\n- Brief "${flowOneLine(i.title)}" · decision ${i.briefDecision}');
+  }
+  final review = data.trackerReview;
+  if (review != null) b.write('\nLast review (${review.at}, ${one(review.by)}): ${one(review.text)}');
+  if (proposals.isNotEmpty) {
+    b.write('\nProposals (${proposals.length}):');
+    for (final v in proposals) {
+      final p = v.proposal;
+      final why = v.state.why == null ? '' : ': ${one(v.state.why!)}';
+      b.write('\n- ${p.id} · ${v.state.status.name}$why · by ${one(p.by?.label ?? '')} · ${one(p.reason ?? '')}');
+      for (final line in describeTrackerOps(p.ops ?? const [])) {
+        b.write('\n    - ${one(line)}');
+      }
+    }
+  }
+  final checks = flowTrackerChecks(data);
+  if (checks.isNotEmpty) {
+    b.write('\nChecks (${checks.length}):');
+    for (final c in checks) {
+      b.write('\n- ${flowOneLine(c.message)}');
+    }
+  }
+  return b.toString();
 }

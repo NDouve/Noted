@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../ai/ai_access.dart';
+import '../format/flow/flow_proposals.dart';
 import '../model/box_types.dart';
 import '../storage/coordination.dart';
 import '../storage/dataless.dart';
@@ -60,6 +61,10 @@ enum BinderRefusal {
   /// The file, or a binder-file aside of a replace in progress, is there but
   /// can't be read or replaced now.
   inUse,
+
+  /// The caller's `stillAllowed` said no at the publish (the steward's code
+  /// was withdrawn while the write waited). Not tried again.
+  denied,
 }
 
 /// A temporary file [BinderStore.update] wrote beside the binder file. It is
@@ -314,10 +319,17 @@ class BinderStore {
   ///
   /// Temporary files are never deleted here; see [removeTemps].
   ///
+  /// [stillAllowed], when given, is asked once, synchronously, right before the
+  /// publish (see [replaceIfUnchanged]; it must not await or throw): when it
+  /// says no, nothing is written and the result is [BinderRefusal.denied], with
+  /// no further try. It is for a write made on someone's authority (a steward's)
+  /// that may have been withdrawn while the write waited.
+  ///
   /// [beforeMoveAside], [afterRead], [beforePublish] and [beforeRestore] are
   /// the seams of [replaceIfUnchanged], run on every try.
   Future<BinderUpdate> update(
     BinderDelta d, {
+    bool Function()? stillAllowed,
     void Function()? beforeMoveAside,
     void Function()? afterRead,
     void Function()? beforePublish,
@@ -437,6 +449,7 @@ class BinderStore {
           beforeRestore: beforeRestore,
           beforeFinalCheck: beforeFinalCheck,
           afterFinalRead: afterFinalRead,
+          stillAllowed: stillAllowed,
         );
       } on StorageBusy {
         // The folder's coordination refused: nothing was written. Not "in use
@@ -449,6 +462,13 @@ class BinderStore {
         last = inUse(e);
         if (attempt < tries) await Future<void>.delayed(retryDelay);
         continue;
+      }
+      // A refusal by [stillAllowed] first: the file is as it was (or, when the
+      // original couldn't be put back, kept), and it is not a change to retry.
+      if (r.refused) {
+        if (r.keptPath != null) kept.add(r.keptPath!);
+        kept.addAll(r.alsoKept);
+        return BinderRefused(BinderRefusal.denied, 'This change is no longer allowed', kept: kept);
       }
       switch (r.outcome) {
         case ReplaceOutcome.replaced:
@@ -528,6 +548,28 @@ class BinderStore {
       final r = readStoredSync(file.path);
       if (r is! StoredBytes) return false;
       return Binder.parse(utf8.decode(r.bytes)).id == binderId;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Whether the binder file is present, readable, has id [binderId] and holds
+  /// every record of [copy] (the elements of a copy's `trackerProposals`) at
+  /// the same or a later state ([binderHoldsTrackerRecords]), read
+  /// synchronously: the check a copy's deletion passes to `stillRedundant`. A
+  /// file that is missing, unreadable, another binder's, or whose member is not
+  /// an array holds nothing.
+  bool fileHoldsTrackerRecordsSync(
+    String binderId,
+    List<TrackerProposalEntry> copy, {
+    Set<String> appliedIds = const {},
+  }) {
+    try {
+      final r = readStoredSync(file.path);
+      if (r is! StoredBytes) return false;
+      final b = Binder.parse(utf8.decode(r.bytes));
+      if (b.id != binderId) return false;
+      return binderHoldsTrackerRecords(b.trackerProposalEntries, copy, appliedIds: appliedIds);
     } on Object {
       return false;
     }
