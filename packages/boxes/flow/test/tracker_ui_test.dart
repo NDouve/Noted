@@ -823,7 +823,7 @@ void main() {
       final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
       await openReview(t);
       await tap(t, 'flow-proposal-approve-p00000000000001');
-      expect(find.text('1. Add "New bug" to "Inbox": Type Bug, Priority P1, status "Not started", the first (id "n1")'), findsOneWidget);
+      expect(find.text('1. Add "New bug" to "Inbox": Type Bug, Priority P1, status "Not started", the first'), findsOneWidget);
       await tap(t, 'flow-approval-approve');
       expect(p.saved.itemsById['n1']!.title, 'New bug');
       expect(p.saved.trackerAppliedIds, {'p00000000000001'});

@@ -209,6 +209,7 @@ void main() {
       'updateStatus': inner('addStatus', {'id', 'after'}),
       'updateGroup': inner('addGroup', {'id', 'after'}),
     };
+    const ownIds = {'addItem.id', 'addLink.id', 'addStatus.id', 'addGroup.id', 'setTracker.inbox', 'setTracker.triage', 'setTracker.cut'};
     for (final op in flowWireOps.keys.where((o) => o != 'propose')) {
       for (final field in flowWireOps[op]!) {
         if (field == 'op') continue;
@@ -230,6 +231,10 @@ void main() {
               reason: '$op fields.$f is in the sentence',
             );
           }
+        } else if (ownIds.contains('$op.$field')) {
+          // The id a steward gives what the op adds is the box's bookkeeping: not
+          // shown (only where it tells twins apart, tested below).
+          expect(text, isNot(contains(probe)), reason: '$op.$field is not shown');
         } else {
           expect(
             text,

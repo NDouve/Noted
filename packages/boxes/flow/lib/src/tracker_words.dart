@@ -156,6 +156,11 @@ final class _Words {
     return l == null ? 'link ${trackerQuoted(id)}' : '${item(l.from)} → ${item(l.to)}';
   }
 
+  // The id a steward gave what an op adds: shown only when another of the same
+  // kind reads the same ([twin]), where it is the last way to tell them apart,
+  // or when it is no text (shown raw).
+  String _idIf(Object? id, bool twin) => id == null || (id is String && !twin) ? '' : ' (id ${raw(id)})';
+
   String raw(Object? v) => v is String ? trackerQuoted(v) : _plain(v);
 
   // The words for a value of item field [key].
@@ -320,7 +325,7 @@ final class _Words {
             ? ['status ${status(d.statuses.first.id)}, the first']
             : <String>[];
         final text =
-            '$head$where$after${parts.isEmpty && noStatus.isEmpty ? '' : ': ${[...parts, ...noStatus].join(', ')}'}${id == null ? '' : ' (id ${raw(id)})'}';
+            '$head$where$after${parts.isEmpty && noStatus.isEmpty ? '' : ': ${[...parts, ...noStatus].join(', ')}'}${_idIf(id, title is String && (_byShown[trackerQuoted(title)]?.isNotEmpty ?? false))}';
         return text;
       case 'updateItem':
         final id = a['id'];
@@ -378,7 +383,7 @@ final class _Words {
         final label = a['label'];
         final id = a['id'];
         final text =
-            'Link ${item(a['from'])} → ${item(a['to'])} ($kindWords)${label == null ? '' : ', labelled ${raw(label)}'}${id == null ? '' : ' (id ${raw(id)})'}';
+            'Link ${item(a['from'])} → ${item(a['to'])} ($kindWords)${label == null ? '' : ', labelled ${raw(label)}'}${_idIf(id, d.links.any((l) => l.from == a['from'] && l.to == a['to']))}';
         return text;
       case 'updateLink':
         final f = a['fields'];
@@ -411,7 +416,7 @@ final class _Words {
         ];
         final id = a['id'];
         final text =
-            'Add ${label is String ? 'the status ${trackerQuoted(label)}' : 'a status'}${parts.isEmpty ? '' : ': ${parts.join(', ')}'}${id == null ? '' : ' (id ${raw(id)})'}';
+            'Add ${label is String ? 'the status ${trackerQuoted(label)}' : 'a status'}${parts.isEmpty ? '' : ': ${parts.join(', ')}'}${_idIf(id, label is String && d.statuses.any((s) => trackerQuoted(s.label) == trackerQuoted(label)))}';
         return text;
       case 'updateStatus':
         final f = a['fields'];
@@ -435,7 +440,7 @@ final class _Words {
         final name = a['name'];
         final id = a['id'];
         final text =
-            'Add ${name is String ? 'the lane ${trackerQuoted(name)}' : 'a lane'}${a.containsKey('after') ? ', ${a['after'] == null ? 'first' : 'after ${lane(a['after'])}'}' : ''}${id == null ? '' : ' (id ${raw(id)})'}';
+            'Add ${name is String ? 'the lane ${trackerQuoted(name)}' : 'a lane'}${a.containsKey('after') ? ', ${a['after'] == null ? 'first' : 'after ${lane(a['after'])}'}' : ''}${_idIf(id, name is String && d.groups.any((g) => trackerQuoted(g.name) == trackerQuoted(name)))}';
         return text;
       case 'updateGroup':
         final f = a['fields'];
@@ -457,12 +462,8 @@ final class _Words {
       case 'setLayout':
         return 'Set the layout to ${raw(a['layout'])}${guard(op, a['expect'])}';
       case 'setTracker':
-        final parts = [
-          if (a.containsKey('inbox')) 'Inbox item ${raw(a['inbox'])}',
-          if (a.containsKey('triage')) 'Triage item ${raw(a['triage'])}',
-          if (a.containsKey('cut')) 'Cut status ${raw(a['cut'])}',
-        ];
-        return 'Make this box a tracker: adds an Inbox, a Triage and a Cut status where missing${parts.isEmpty ? '' : ' (${parts.join(', ')})'}';
+        // The ids are the box's own bookkeeping: not shown.
+        return 'Make this box a tracker: adds an Inbox, a Triage and a Cut status where missing';
       case 'setBrief':
         final parts = [
           for (final k in const ['goal', 'outcome', 'exit', 'size', 'decision'])

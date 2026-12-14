@@ -502,4 +502,48 @@ void main() {
     }
     expect(accepted, 2000);
   });
+
+  test('an id is shown only where it tells twins apart', () {
+    final plain = say([
+      {'op': 'addItem', 'id': 'n1', 'title': 'Brand new', 'parent': 'inbox'},
+      {'op': 'addStatus', 'id': 's9', 'label': 'Shipped'},
+      {'op': 'addGroup', 'id': 'g9', 'name': 'Crew'},
+      {'op': 'addLink', 'id': 'l9', 'from': 'w1', 'to': 'w4'},
+    ]);
+    expect(
+      plain.join('\n'),
+      isNot(
+        anyOf(
+          contains('n1'),
+          contains('s9'),
+          contains('g9'),
+          contains('l9'),
+          contains('ibx'),
+          contains('trg'),
+          contains('cutx'),
+        ),
+      ),
+    );
+    final bare = FlowData(statuses: FlowData.defaultStatuses(), groups: const [], items: [item('a', 'A', 'a')], links: const []);
+    expect(
+      say([
+        {'op': 'setTracker', 'inbox': 'ibx', 'triage': 'trg', 'cut': 'cutx'},
+      ], bare).single,
+      'Make this box a tracker: adds an Inbox, a Triage and a Cut status where missing',
+    );
+    final twins = say([
+      {'op': 'addItem', 'id': 'n1', 'title': 'Fix crash', 'parent': 'inbox'},
+      {'op': 'addStatus', 'id': 's9', 'label': 'Done'},
+    ]);
+    expect(
+      twins[0],
+      endsWith('(id "n1")'),
+      reason: 'another item reads the same',
+    );
+    expect(
+      twins[1],
+      endsWith('(id "s9")'),
+      reason: 'another status reads the same',
+    );
+  });
 }
