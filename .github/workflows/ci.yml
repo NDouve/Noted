@@ -92,6 +92,9 @@ jobs:
           if ($r.FailedCount -gt 0) { exit 1 }
           $r = Invoke-Pester app/scripts/test/run-integration-tests.tests.ps1 -PassThru
           if ($r.FailedCount -gt 0) { exit 1 }
+          # Without this the step ends with the exit code of the last program a
+          # test ran, and some tests run one that must fail.
+          exit 0
 
       # Every package that has a test/ directory: app, packages/* and
       # packages/boxes/*. All of them depend on Flutter's test framework, so

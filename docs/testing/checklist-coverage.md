@@ -4,11 +4,13 @@ The hands-on checklist (steps 1 to 206, plus the search and binder-from-template
 
 ## How to run
 
-From `app/`:
+From `app/`, on Windows:
 
-    flutter test integration_test -d windows
+    powershell -File scripts\run-integration-tests.ps1
 
-This builds the Windows app, starts it and runs every `*_test.dart` in `integration_test/`: `checklist_test.dart` (all suites, one entry point), `link_log_test.dart`, `link_replaced_test.dart` and `android/first_launch_save_test.dart` (for the Android emulator job in CI). To run one test, add `--plain-name "step 112-116"`. Plain `flutter test` in `app/` only runs `app/test/` and does not touch `integration_test/`.
+This builds the Windows app and runs every `*_test.dart` directly in `integration_test/` (`checklist_test.dart`, all suites in one entry point, `link_log_test.dart`, `link_replaced_test.dart`), each file alone in its own `flutter test <file> -d windows`, one after another. The exit code is 1 if any file failed, and the summary names each file's result. To run one test, give its file and an option, for example `integration_test\checklist_test.dart "--plain-name=step 112-116"`. Option values are always given with `=`: a separate value argument is refused.
+
+Do not run `flutter test integration_test -d windows` as a folder, and never pass `integration_test/android/` on Windows: that file (`first_launch_save_test.dart`) is for the Android emulator job in CI, and the script refuses it by name. The script also gives every run a new scratch APPDATA and LOCALAPPDATA (a running Noted would otherwise take over the launch through the single-instance mutex, and the test app must not write the real folders), with the pub cache kept at the real one. Plain `flutter test` in `app/` only runs `app/test/` and does not touch `integration_test/`.
 
 Files:
 
