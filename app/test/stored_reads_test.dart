@@ -48,6 +48,9 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/icloud_folders.dart::IcloudFolders._readList::readAsBytes': (count: 2, reason: _appState),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService._rawLog::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService.mcpLogEntries::readAsBytesSync': (count: 1, reason: _appState),
+  // The log of entry_id appends and the MCP server's log: in app data, never synced.
+  'app/lib/src/ai/ai_entry_log.dart::AiEntryLog._read::readAsBytesSync': (count: 1, reason: _appState),
+  'app/lib/src/ai/ai_entry_log.dart::AiEntryLog.trim::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_link_server.dart::AiLinkServer._ownsFile::readAsStringSync': (count: 1, reason: _appState),
   'packages/noted_core/lib/src/ai/ai_access_store.dart::AiAccessStore.read::readAsStringSync': (count: 1, reason: _appState),
   'packages/noted_core/lib/src/ai/ai_activity_log.dart::AiActivityLog._read::readAsStringSync': (count: 1, reason: _appState),
@@ -134,6 +137,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/export/export_write.dart::ExportWriter._copyTo::open': (count: 1, reason: _writeOnly),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService._hasRevoked::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService.trimMcpLog::openSync': (count: 1, reason: _writeOnly),
+  'app/lib/src/ai/ai_entry_log.dart::AiEntryLog._write::openSync': (count: 1, reason: 'the append to the log of entry_id appends in app data; reads only its last byte'),
   'app/lib/src/ai/ai_running_lock.dart::AiRunningLock._tryOnce::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/recovery_lock.dart::RecoveryLock._tryOnce::openSync': (count: 1, reason: _writeOnly),
   'packages/noted_core/lib/src/ai/locked_file.dart::withFileLock::openSync': (count: 1, reason: _writeOnly),

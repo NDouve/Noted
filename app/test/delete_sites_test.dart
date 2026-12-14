@@ -442,6 +442,7 @@ const List<Site> writeSites = [
     "$_tempMark: the export's staging temp streamed from a file (.NAME.noted-export-RANDOM.tmp), published by publishExclusive or removed by deleteFileIfMatches",
   ),
   ('app/lib/src/ai/ai_access_service.dart', 'raf = mcpLog.openSync(mode: FileMode.append);', 2, '$_outsideMark: the MCP access log in app data'),
+  ('app/lib/src/ai/ai_entry_log.dart', 'final raf = file.openSync(mode: FileMode.append);', 1, '$_outsideMark: the log of entry_id appends in app data, only appended to'),
   ('app/lib/src/ai/ai_link_server.dart', 'file.parent.createSync(recursive: true);', 1, _appState),
   ('app/lib/src/ai/ai_link_server.dart', 'tmp.writeAsStringSync(', 1, _appTemp),
   ('app/lib/src/ai/ai_running_lock.dart', 'if (!dataFolder.existsSync()) dataFolder.createSync(recursive: true);', 1, _appState),

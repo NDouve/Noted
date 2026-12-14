@@ -208,7 +208,7 @@ const Map<String, (int, String)> _callers = {
     '_showReplaced: the AI replace that landed, judged by _aiTargetRefusal on the file\'s box and the screen\'s; putBoxRecord returns false for a sealed record',
   ),
   'app/lib/src/notebook.dart|replaceBoxData': (
-    6,
+    7,
     'open-page steward, inbox and AI writes: the same checks first; replaceBoxData returns 0 for a sealed record',
   ),
   'app/lib/src/notebook.dart|withLabel': (

@@ -5477,6 +5477,9 @@ const _aiKind = 'ai:replaceExpectRevisionDuringPublish';
 /// The other scripted kinds of AI sequences, each with seeds of its own.
 const _aiEditsKind = 'ai:replaceExpectRevisionWithEdits';
 
+// The kind of the AI sequences with a retried append.
+const _aiRetryKind = 'ai:appendRetriedAfterSaveFail';
+
 String _xName(String path) => path.split(RegExp(r'[\\/]')).last;
 
 /// The folder at [path] holds exactly [files] (name to bytes).
@@ -5588,6 +5591,8 @@ extension _XSteps on _Run {
         return _xAiReplaceExpect(kind);
       case _aiEditsKind:
         return _xAiReplaceWithEdits(kind);
+      case _aiRetryKind:
+        return _xAiAppendRetried(kind);
       case 'delete:inPlaceRenamed':
       case 'delete:inPlaceUndo':
       case 'delete:inPlaceKilled':
@@ -7112,6 +7117,62 @@ extension _XSteps on _Run {
     return kind;
   }
 
+  // `ai:appendRetriedAfterSaveFail` (design 2026-12-13-02, revision 2): an
+  // append with an `entry_id` whose save fails is kept, and the AI sends it
+  // again: while the save still fails, and after it works, without and with a
+  // restart of the app between the two. The box holds one copy every time.
+  Future<String?> _xAiAppendRetried(String kind) async {
+    await _removeDups();
+    final id = model.keys.elementAt(rng.nextInt(model.length));
+    final m = model[id]!;
+    final (:boxId, :code) = await _xAiBox(id);
+    BoxRecord onDisk() => _disk(id).node(boxId)! as BoxRecord;
+    for (final restart in [false, true]) {
+      final text = 'entry ${restart ? 'two' : 'one'} $seed';
+      Future<void> retry(String when) async {
+        final r = await nb.handleAiLink(
+          AiLinkWriteBox(code: code, session: 'reload', box: boxId, mode: AiLinkMode.append, content: text, entryId: 'e-$restart'),
+        );
+        expect(r, isA<AiLinkError>(), reason: 'seed $seed: $kind: $when');
+        expect((r as AiLinkError).message, aiKeptText, reason: 'seed $seed: $kind: $when');
+      }
+
+      final st = storeOf(m.loc);
+      st.publishFailures = 1000;
+      await retry('the append whose save fails');
+      await retry('sent again while the save fails');
+      if (restart) {
+        await nb.flush();
+        _drop();
+        _aiService?.dispose();
+        _aiService = null; // what the app only remembered is gone
+        st.publishFailures = 0;
+        nb = _make();
+        _spare.add(nb);
+        await nb.load();
+        nb.aiApprover = (_) async => true;
+      } else {
+        st.publishFailures = 0;
+        await nb.retrySave(); // now, not after its backoff
+      }
+      await nb.open(id);
+      await nb.flush();
+      await _awaitRecoverySettled('seed $seed, $kind');
+      await retry('sent again after the save');
+      await nb.flush();
+      expect(text.allMatches(_textOf(onDisk())), hasLength(1), reason: 'seed $seed: $kind: one copy, restart: $restart');
+      m.boxes[boxId] = _val(onDisk());
+      await _settle();
+      await verify('$kind (${restart ? 'with' : 'without'} a restart)', fresh: true);
+      if (nb.currentId != id) await nb.open(id);
+    }
+    // The steps after this one edit the model's boxes as notes.
+    nb.current!.delete(boxId);
+    m.boxes.remove(boxId);
+    await nb.flush();
+    return kind;
+  }
+
   // A listing of the page's folder that fails counts as the page: kept.
   Future<String?> _xListingFails(String kind) async {
     final d = await _xDeleted(1, inPlace: false, locs: {'pages'});
@@ -7271,7 +7332,7 @@ const _expectedKinds = {
   'delete:restoredBeforeWatcherQuit', 'delete:trashRestoredBeforeWatcherExpiry', //
   'delete:trashRestoredBeforeWatcherQuit', 'delete:restoredMidExpiry', 'delete:expiryKeptThenRestored', //
   'delete:expiryHeld', 'delete:expiryListingFails', 'delete:subpageOtherFolder', 'kept:replaceTarget', //
-  'ai:replaceExpectRevisionDuringPublish', 'ai:replaceExpectRevisionWithEdits', //
+  'ai:replaceExpectRevisionDuringPublish', 'ai:replaceExpectRevisionWithEdits', 'ai:appendRetriedAfterSaveFail', //
   'drop:sameLengthRewrite', //
   'merge:originalHoldsOtherPage', //
 };
@@ -7733,6 +7794,15 @@ void main() {
     test(
       'AI sequence with edits in another box, seed $seed: the files and a fresh notebook equal the model',
       () => sequence(seed, ai: true, aiKind: _aiEditsKind),
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
+
+  // A retried append with an `entry_id` (design 2026-12-13-02, revision 2).
+  for (final seed in [7201, 7202]) {
+    test(
+      'AI sequence with a retried append, seed $seed: the files and a fresh notebook equal the model',
+      () => sequence(seed, ai: true, aiKind: _aiRetryKind),
       timeout: const Timeout(Duration(minutes: 3)),
     );
   }

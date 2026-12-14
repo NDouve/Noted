@@ -27,6 +27,10 @@ const Map<String, (int, String)> _allowed = {
     2,
     'the AI-link and MCP log files in the data folder, not a page file',
   ),
+  'app/lib/src/ai/ai_entry_log.dart|readAsBytesSync': (
+    2,
+    'the logs of entry_id appends in the data folder (ids and hashes), not a page file',
+  ),
   'app/lib/src/ai/ai_link_server.dart|readAsStringSync': (
     1,
     'the ai-link file (port and secret) of this app, not a page file',

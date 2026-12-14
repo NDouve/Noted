@@ -406,9 +406,13 @@ class _NotDownloaded implements Exception {
 }
 
 class _SaveRefused implements Exception {
-  const _SaveRefused(this.response);
+  const _SaveRefused(this.response, {this.entry = AiEntryState.voided});
 
   final AiLinkResponse response;
+
+  /// How the try of an `entry_id` append ended: void when nothing was published
+  /// for certain, kept when recovery holds it, null when that can't be told.
+  final AiEntryState? entry;
 }
 
 /// A map that tells its owner which key changed, so [Notebook._fileStamps] can drop
@@ -11688,8 +11692,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   void _countSaveFailure(String pageId) => _saveFailures[pageId] = (_saveFailures[pageId] ?? 0) + 1;
 
-  static const String _keptMessage = "Noted kept the change on screen but couldn't save it; don't retry an append.";
-
   @override
   Future<bool> aiWaitLoaded(Duration timeout) async {
     try {
@@ -11863,6 +11865,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!await aiWaitLoaded(left.isNegative ? Duration.zero : left)) return AiLinkResponse.error(AiLinkCode.busy);
     final refusal = recheck();
     if (refusal != null) return AiLinkResponse.error(refusal);
+    if (request.entryId != null) {
+      // A retry of an entry that landed, or that the app holds, is answered
+      // before anything else is asked: its page may be gone or unsaved, and the
+      // user is not asked twice. The code is verified again after the wait, so
+      // a withdrawn one never learns what landed.
+      final readable = await aiAccess?.entries.ready() ?? false;
+      final gone = recheck();
+      if (gone != null) return AiLinkResponse.error(gone);
+      final view = readable ? _aiEntryView(request, code) : null;
+      if (view == null) return AiLinkResponse.error(AiLinkCode.busy, aiEntryLogText);
+      final known = _aiEntryAnswer(request, view);
+      if (known != null) return known;
+    }
     await aiLookupHook?.call(request);
     final pageId = await aiPageOfBox(request.box, hint: code.target.page);
     if (pageId == null) return AiLinkResponse.error(AiLinkCode.noBox);
@@ -11932,7 +11947,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   ) async {
     for (var attempt = 0; attempt < 2; attempt++) {
       final c = _current;
-      if (c != null && c.page.id == pageId) return _aiWriteOpen(c, code, req, recheck);
+      if (c != null && c.page.id == pageId) {
+        if (req.entryId == null) return _aiWriteOpen(c, code, req, recheck);
+        final r = await _aiAppendOpen(c, code, req, recheck);
+        if (r != null) return r;
+        continue; // the page was left before anything was applied
+      }
       final queuedOn = _chain.generation;
       final r = await _afterSaves(
         () => _aiWriteClosed(pageId, code, req, recheck, queuedOn),
@@ -15006,10 +15026,156 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final failures = _saveFailures[pageId] ?? 0;
     await flush();
     if ((_saveFailures[pageId] ?? 0) != failures) {
-      return AiLinkResponse.error(AiLinkCode.saveFailed, _keptMessage);
+      return AiLinkResponse.error(AiLinkCode.saveFailed, aiKeptText);
     }
     final after = await _savedBoxState(pageId, req.box);
     return AiLinkWritten(box: req.box, rolloverDue: after.due, revision: after.revision);
+  }
+
+  // `entry_id` (run 2026-12-13-02, task 1): an append that is sent again lands
+  // once, by a local log of what each try came to ([AiEntryLog]).
+
+  // What the logs say about the entry of [req], the rows of its try [except]
+  // aside; null when a log can't be read. Synchronous.
+  AiEntryView? _aiEntryView(AiLinkWriteBox req, AiCode code, {String? except}) {
+    final log = aiAccess?.entries;
+    final rows = log?.rows();
+    if (log == null || rows == null) return null;
+    return aiEntryStanding(
+      rows,
+      code: code.id,
+      box: req.box,
+      entry: req.entryId!,
+      content: aiEntryContentHash(req.content),
+      now: log.now,
+      except: except,
+    );
+  }
+
+  // The answer to [req] that [view] settles by itself; null: none.
+  AiLinkResponse? _aiEntryAnswer(AiLinkWriteBox req, AiEntryView view) => switch (view.standing) {
+    AiEntryStanding.otherContent => AiLinkResponse.error(AiLinkCode.badRequest, aiEntryOtherContentText),
+    AiEntryStanding.landed => AiLinkWritten(box: req.box, revision: view.row!.after, duplicate: true),
+    AiEntryStanding.kept => AiLinkResponse.error(AiLinkCode.saveFailed, aiKeptText),
+    AiEntryStanding.none || AiEntryStanding.unfinished => null,
+  };
+
+  // The check of the entry of [req] right before it is written: the answer when
+  // it is not to be, else null. [onFile] is the content revision of the box as
+  // the page file holds it, which settles a try that never said how it ended;
+  // [landed] is then the row to add for it. Synchronous, so it stands at the
+  // write it is made for.
+  ({AiLinkResponse? no, AiEntryRow? landed}) _aiEntryCheck(
+    String pageId,
+    AiLinkWriteBox req,
+    AiCode code,
+    String? onFile, {
+    String? except,
+  }) {
+    final view = _aiEntryView(req, code, except: except);
+    if (view == null) return (no: AiLinkResponse.error(AiLinkCode.busy, aiEntryLogText), landed: null);
+    if (view.standing != AiEntryStanding.unfinished) return (no: _aiEntryAnswer(req, view), landed: null);
+    final rec = _recovery;
+    // Anything of the page in recovery that isn't in the file yet, a held back
+    // AI write included, may be this entry.
+    final held =
+        rec != null &&
+        rec.indexEntries.any(
+          (e) =>
+              e.pageId == pageId && !rec.isLanded(e.gen) && !_superseded.containsKey(e.gen) && !_consumedCopies.containsKey(e.gen),
+        );
+    final settled = settleAiEntry(view.unfinished, onFile, held: held);
+    return switch (settled.outcome) {
+      AiEntryOutcome.landed => (
+        no: AiLinkWritten(box: req.box, revision: onFile, duplicate: true),
+        landed: settled.row!.to(AiEntryState.landed, aiAccess!.entries.now, after: onFile),
+      ),
+      AiEntryOutcome.notLanded => (no: null, landed: null),
+      AiEntryOutcome.unknown => (no: AiLinkResponse.error(AiLinkCode.saveFailed, aiEntryUnsureText), landed: null),
+    };
+  }
+
+  // The first row of a try of the entry of [req].
+  AiEntryRow _aiEntryStarted(AiLinkWriteBox req, AiCode code, String attempt, {String? before, String? saved, String? after}) => AiEntryRow(
+    time: aiAccess!.entries.now,
+    code: code.id,
+    box: req.box,
+    entry: req.entryId!,
+    content: aiEntryContentHash(req.content),
+    attempt: attempt,
+    state: AiEntryState.started,
+    before: before,
+    saved: saved,
+    after: after,
+  );
+
+  // An append with an `entry_id` to the open page [c]: the check, a `started`
+  // row, the check again in the same step as the change, the save, and a row
+  // for what came of it. Null: the page was left before anything was applied.
+  Future<AiLinkResponse?> _aiAppendOpen(
+    CanvasController c,
+    AiCode code,
+    AiLinkWriteBox req,
+    AiLinkCode? Function() recheck,
+  ) async {
+    final pageId = c.page.id;
+    final log = aiAccess?.entries;
+    if (log == null || !await log.ready()) return AiLinkResponse.error(AiLinkCode.busy, aiEntryLogText);
+    final attempt = newId();
+    if (_aiEntryView(req, code, except: attempt)?.standing == AiEntryStanding.unfinished) {
+      // The file decides about an earlier try: what waits is saved first, or it
+      // would be neither the box before nor the one after.
+      await flush();
+    }
+    final onFile = (await _savedBoxState(pageId, req.box)).revision;
+    AiEntryRow? row;
+    RawJson? shown; // the box the row and [data] were made from
+    Object? data;
+    Future<AiLinkResponse?> stop(AiLinkResponse? answer) async {
+      if (row case final r?) await log.append(r.to(AiEntryState.voided, log.now));
+      return answer;
+    }
+
+    for (var turn = 0; turn < _maxWriteTries; turn++) {
+      // From here to the change nothing is awaited.
+      if (_disposed || !identical(_current, c)) return stop(null);
+      final loc = _loc[pageId];
+      if (loc == null) return stop(AiLinkResponse.error(AiLinkCode.noBox));
+      if (_issuingNow(pageId, req.box)) return stop(AiLinkResponse.error(AiLinkCode.busy, _issuingBusyText));
+      if (_trouble.isTrouble && _trouble.pageId == pageId) return stop(_aiTroubled());
+      final p = _aiPrepare(c.page, loc, c.readOnly, code, req, recheck);
+      if (p.error != null) return stop(p.error);
+      final entry = _aiEntryCheck(pageId, req, code, onFile, except: attempt);
+      if (entry.landed case final l?) await log.append(l);
+      if (entry.no != null) return stop(entry.no);
+      final now = (c.page.node(req.box)! as BoxRecord).toRaw();
+      if (shown != now) {
+        shown = now;
+        data = p.data;
+        final started = _aiEntryStarted(
+          req,
+          code,
+          attempt,
+          before: _contentRevision(c.page, req.box),
+          saved: onFile,
+          after: boxContentRevision(RawJson.encode(p.codec!.encode(p.data)).decode()),
+        );
+        if (!await log.append(started)) return stop(AiLinkResponse.error(AiLinkCode.busy, aiEntryLogText));
+        row = started;
+        continue; // that waited: everything is checked again
+      }
+      if (c.replaceBoxData({req.box: data}) == 0) return stop(AiLinkResponse.error(AiLinkCode.notWritable));
+      final failures = _saveFailures[pageId] ?? 0;
+      await flush();
+      if ((_saveFailures[pageId] ?? 0) != failures) {
+        await log.append(row!.to(AiEntryState.kept, log.now));
+        return AiLinkResponse.error(AiLinkCode.saveFailed, aiKeptText);
+      }
+      final after = await _savedBoxState(pageId, req.box);
+      await log.append(row!.to(AiEntryState.landed, log.now, after: after.revision));
+      return AiLinkWritten(box: req.box, rolloverDue: after.due, revision: after.revision);
+    }
+    return stop(AiLinkResponse.error(AiLinkCode.busy, 'The box keeps changing, so nothing was written to it.'));
   }
 
   // A replace with `expect_revision` on the open page [c] (task 7): published
@@ -15034,9 +15200,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       pages: {pageId},
     );
   }
-
-  static const String _replaceUnsureText =
-      "The page couldn't be saved, and Noted can't tell whether the change was written. Read the box again before another try.";
 
   // The save-chain job of [_aiReplaceOpen]. It never counts a page save failure
   // and keeps nothing in recovery (the AI still has the text), and it awaits
@@ -15152,7 +15315,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           debugPrint('Reading $path back failed: $e');
         }
         if (back == text) return failed("The page couldn't be saved");
-        if (back != out) return AiLinkResponse.error(AiLinkCode.saveFailed, _replaceUnsureText);
+        if (back != out) return AiLinkResponse.error(AiLinkCode.saveFailed, aiReplaceUnsureText);
         _noteAiBoxes(candidate);
         _known[key] = out;
         _pathId[key] = pageId;
@@ -15227,6 +15390,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (_isBusy(pageId) && !heldByItsOwnQueue) {
       return AiLinkResponse.error(AiLinkCode.busy, 'Noted is still trying to save this page. Try again in a moment.');
     }
+    final log = req.entryId == null ? null : aiAccess?.entries;
+    if (req.entryId != null && (log == null || !await log.ready())) return AiLinkResponse.error(AiLinkCode.busy, aiEntryLogText);
     final PageStore st;
     final NotedPage page;
     try {
@@ -15237,6 +15402,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final p = _aiPrepare(page, loc, false, code, req, recheck, saved: true);
     if (p.error != null) return p.error!;
+    if (log != null) {
+      final entry = _aiEntryCheck(pageId, req, code, _contentRevision(page, req.box));
+      if (entry.landed case final l?) await log.append(l);
+      if (entry.no != null) return entry.no;
+    }
     final box = page.node(req.box)! as BoxRecord;
     final next = page.replaceNode(
       commitBox(
@@ -15247,6 +15417,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         at: deviceName == null ? null : DateTime.now().millisecondsSinceEpoch,
       ),
     );
+    AiEntryRow? row;
+    if (log != null) {
+      row = _aiEntryStarted(req, code, newId(), before: _contentRevision(page, req.box), after: _contentRevision(next, req.box));
+      if (!await log.append(row)) return AiLinkResponse.error(AiLinkCode.busy, aiEntryLogText);
+    }
+    // What the check of the entry said last, when it is what refused.
+    ({AiLinkResponse? no, AiEntryRow? landed})? entry;
     final NotedPage saved;
     try {
       saved = await _saveClosedPage(
@@ -15254,13 +15431,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         st,
         page,
         next,
-        (merged, onFile) => _aiGate(merged, loc, false, code, req, recheck, against: onFile),
+        (merged, onFile) {
+          entry = null;
+          final refused = _aiGate(merged, loc, false, code, req, recheck, against: onFile);
+          if (refused != null || row == null) return refused;
+          // Against the file about to be replaced, never the merge.
+          final e = _aiEntryCheck(pageId, req, code, _contentRevision(onFile, req.box), except: row.attempt);
+          if (e.no == null) return null;
+          entry = e;
+          return AiLinkCode.busy;
+        },
         // What a kept answer records: the authority the write was made under.
         RecoveryAiOrigin(code: code.id, hash: code.hash, box: req.box, mode: req.mode.name),
       );
     } on _SaveRefused catch (e) {
-      return e.response;
+      if (row != null) {
+        if (entry?.landed case final l?) await log!.append(l);
+        if (e.entry case final state?) await log!.append(row.to(state, log.now));
+      }
+      return entry?.no ?? e.response;
     }
+    if (row != null) await log!.append(row.to(AiEntryState.landed, log.now, after: _contentRevision(saved, req.box)));
     final metaChanged = saved.meta != page.meta;
     _metas[pageId] = saved.meta;
     _touch(loc);
@@ -15279,11 +15470,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The change is kept as an AI-origin entry of its own (0229, amended): in its
   // own slot, folding and deleting nothing, with the authority it was made under
   // recorded in the same write. Replay checks that authority again.
-  Future<AiLinkResponse> _keptAnswer(String loc, PageStore st, NotedPage toSave, NotedPage base, RecoveryAiOrigin origin) async {
+  Future<_SaveRefused> _keptAnswer(String loc, PageStore st, NotedPage toSave, NotedPage base, RecoveryAiOrigin origin) async {
     final out = await _keepForRecovery(loc, st, toSave, base: base, ai: origin);
     return out.safe
-        ? AiLinkResponse.error(AiLinkCode.saveFailed, _keptMessage)
-        : AiLinkResponse.error(AiLinkCode.saveFailed, 'The change could not be saved or kept, so nothing was written.');
+        ? _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed, aiKeptText), entry: AiEntryState.kept)
+        : _SaveRefused(
+            AiLinkResponse.error(AiLinkCode.saveFailed, 'The change could not be saved or kept, so nothing was written.'),
+            entry: null,
+          );
   }
 
   // Reads the file of a closed page: null text if it is not there. Throws
@@ -15397,14 +15591,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (w.denied != null) throw _SaveRefused(_aiRefusal(toSave, origin.box, w.denied!, staleOn: onFile));
         if (!w.landed) continue;
       } on FolderUnavailableException {
-        throw _SaveRefused(await _keptAnswer(loc, st, toSave, recoveryBase, origin));
+        throw await _keptAnswer(loc, st, toSave, recoveryBase, origin);
       } on NotebookException {
-        throw _SaveRefused(AiLinkResponse.error(AiLinkCode.locked));
+        throw _SaveRefused(AiLinkResponse.error(AiLinkCode.locked), entry: null);
       } on FileSystemException {
         if (await st.directory.exists()) {
-          throw _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed));
+          throw _SaveRefused(AiLinkResponse.error(AiLinkCode.saveFailed), entry: null);
         }
-        throw _SaveRefused(await _keptAnswer(loc, st, toSave, recoveryBase, origin));
+        throw await _keptAnswer(loc, st, toSave, recoveryBase, origin);
       }
       // Landed: this app's own deletes and AI access stand against a later
       // redo of a consumed copy (taken from mine, not from what was written).
