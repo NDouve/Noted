@@ -20,6 +20,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/binder_seams.dart';
 import 'support/notebook_folder.dart';
+import 'support/trouble_world.dart' show FailStore;
 
 const _idea = {'op': 'addItem', 'title': 'Idea', 'type': 'feature', 'priority': 'p2', 'parent': 'inbox'};
 
@@ -389,6 +390,99 @@ void main() {
       await nb.refreshTrackerProposals(binderPath);
       expect(statusOf('pagenotsyncedyet', 'boxnotsyncedyet', 'waiting1'), TrackerProposalStatus.waiting);
       expect(statusOf(page, 'nosuchbox', 'gone0001'), TrackerProposalStatus.gone);
+    });
+  });
+
+  group('reload equivalence', () {
+    late String code, page, box;
+    setUp(() async {
+      code = await connected();
+      (page, box) = await trackerBox(code);
+    });
+
+    // The notebook as a fresh start reads it from the folders.
+    Future<Notebook> restarted({PageStore Function(Directory)? storeFactory}) async {
+      await nb.flush();
+      nb.dispose();
+      service.dispose();
+      service = AiAccessService(dataFolder: data);
+      final n = Notebook(
+        PageStore(Directory('${data.path}/pages')),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: File('${data.path}/binders.json'),
+        aiAccess: service,
+        storeFactory: storeFactory ?? PageStore.new,
+        binderStoreFactory: (d) => SeamStore(d, seams),
+      );
+      n.aiApprover = (r) async => true;
+      await n.load();
+      nb = n;
+      await nb.open(page);
+      return n;
+    }
+
+    test('approve, then reload: applied, the data is the same, the binder file is unchanged', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final fileBefore = File('$binderPath/$binderFileName').readAsStringSync();
+      await nb.approveTrackerProposalOnPage(page, box, id);
+      final onScreen = jsonEncode(flowOf(box).toJson());
+      await restarted();
+      expect(jsonEncode(flowOf(box).toJson()), onScreen);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, id), TrackerProposalStatus.applied);
+      expect(File('$binderPath/$binderFileName').readAsStringSync(), fileBefore, reason: 'an approval writes only the page');
+    });
+
+    test('approve and undo, then reload: open again, nothing applied', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final before = jsonEncode(flowOf(box).toJson());
+      await nb.approveTrackerProposalOnPage(page, box, id);
+      nb.current!.undo();
+      await nb.flush();
+      await restarted();
+      expect(jsonEncode(flowOf(box).toJson()), before);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, id), TrackerProposalStatus.open);
+    });
+
+    test('a failed save, then a restart: the recovery entry replays the ops and the id together', () async {
+      final id = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      // Restart on a store that fails its saves.
+      FailStore? failing;
+      await restarted(storeFactory: (d) => FailStore(d));
+      // The binder's page store is the one the notebook made for the binder.
+      failing = nb.binders.firstWhere((b) => b.path == binderPath).store as FailStore;
+      failing.failWith = const FileSystemException('disk full');
+      await nb.refreshTrackerProposals(binderPath);
+      await expectLater(nb.approveTrackerProposalOnPage(page, box, id), throwsA(isA<NotebookException>()));
+      final onScreen = jsonEncode(flowOf(box).toJson());
+      expect(flowOf(box).trackerAppliedIds, {id}, reason: 'kept on screen');
+      final file = readPage(File('$binderPath/$page.canvas').readAsStringSync());
+      final saved = codec.decode((file.node(box)! as BoxRecord).data!.decode(), 1);
+      expect(saved.trackerAppliedIds, isEmpty, reason: 'the file still holds the older box');
+      // The app ends here; the next start finds the recovery entry.
+      nb.dispose();
+      service.dispose();
+      service = AiAccessService(dataFolder: data);
+      nb = Notebook(
+        PageStore(Directory('${data.path}/pages')),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: File('${data.path}/binders.json'),
+        aiAccess: service,
+        binderStoreFactory: (d) => SeamStore(d, seams),
+      );
+      nb.aiApprover = (r) async => true;
+      await nb.load();
+      await nb.open(page);
+      await nb.flush();
+      expect(jsonEncode(flowOf(box).toJson()), onScreen, reason: 'the replay holds the ops and the id together');
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, id), TrackerProposalStatus.applied);
     });
   });
 
