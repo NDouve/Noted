@@ -392,7 +392,7 @@ List<FlowTrackerCheck> trackerChecksOf(FlowData d) {
 /// filed for the box, and what the user can do with them here. Without it the
 /// Review panel has no proposals section.
 final class FlowProposals {
-  const FlowProposals({required this.recordsFor, required this.reject, this.open, this.approveBlocked});
+  const FlowProposals({required this.recordsFor, required this.reject, this.show, this.approveBlocked});
 
   /// The records filed for the flow box [boxId] (its page's; tombstones and
   /// other boxes' records are skipped here). The list is replaced, never
@@ -404,7 +404,7 @@ final class FlowProposals {
   final Future<String?> Function(String boxId, TrackerProposal p) reject;
 
   /// Goes to the proposal in the binder's settings, where there is one.
-  final void Function(String boxId, TrackerProposal p)? open;
+  final void Function(String boxId, TrackerProposal p)? show;
 
   /// Why no proposal can be approved for the box now (it is in conflict), or
   /// null. Asked when the panel is built and again when the user approves.

@@ -1823,9 +1823,9 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                               onBrief: (id, decision, later) => _decide(() async => _applyBuilt(trackerBriefOps(_data, id, decision, laterPhase: later))),
                               onApprove: _approve,
                               onReject: _reject,
-                              onOpen: widget.module.proposals?.open == null
+                              onOpen: widget.module.proposals?.show == null
                                   ? null
-                                  : (v) => widget.module.proposals!.open!(widget.box.boxId, v.proposal),
+                                  : (v) => widget.module.proposals!.show!(widget.box.boxId, v.proposal),
                             ),
                           ),
                         ),

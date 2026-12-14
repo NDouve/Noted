@@ -554,7 +554,7 @@ void main() {
         rejected.add(p.id);
         return null;
       },
-      open: open ? (box, p) => rejected.add('open ${p.id}') : null,
+      show: open ? (box, p) => rejected.add('open ${p.id}') : null,
     );
 
     testWidgets('a box in conflict: Approve is off with the reason, Reject is on', (t) async {
