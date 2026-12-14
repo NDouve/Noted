@@ -54,22 +54,35 @@ double paintFlowChips(Canvas canvas, FlowData data, FlowItem item, FlowPalette p
 }
 
 /// The chips of [item] as widgets for the list: each one's [title] in a
-/// tooltip, the text its own label.
-List<Widget> flowChipWidgets(FlowData data, FlowItem item, FlowPalette palette) => [
-  for (final (text, title) in flowChipsOf(data, item))
-    Padding(
-      padding: const EdgeInsets.only(left: 3),
-      child: Tooltip(
-        message: title,
-        child: Container(
-          key: ValueKey('flow-chip-${item.id}-$text'),
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: text == flowPriorityLabels['p0'] ? palette.warning : palette.grid),
+/// tooltip, the text its own label. They keep their own size: with [room] too
+/// small for both, the Priority alone is shown, and with too little for that,
+/// none (the tooltip and the item editor still say). [room] null shows all.
+List<Widget> flowChipWidgets(FlowData data, FlowItem item, FlowPalette palette, {double? room}) {
+  var chips = flowChipsOf(data, item);
+  if (room != null) {
+    double width(List<(String, String)> cs) => cs.fold(0.0, (w, c) => w + _chipText(c.$1, Colors.black, flowListChipSize).width + 2 * 4 + 2 + 3);
+    if (width(chips) > room && chips.length > 1) chips = chips.where((c) => c.$1 == flowPriorityLabels[item.priority]).toList();
+    if (width(chips) > room) chips = const [];
+  }
+  return [
+    for (final (text, title) in chips)
+      Padding(
+        padding: const EdgeInsets.only(left: 3),
+        child: Tooltip(
+          message: title,
+          child: Container(
+            key: ValueKey('flow-chip-${item.id}-$text'),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: text == flowPriorityLabels['p0'] ? palette.warning : palette.grid),
+            ),
+            child: Text(text, style: TextStyle(fontSize: flowListChipSize, fontWeight: FontWeight.w600, color: text == flowPriorityLabels['p0'] ? palette.warning : palette.mutedText)),
           ),
-          child: Text(text, style: TextStyle(fontSize: 9, fontWeight: FontWeight.w600, color: text == flowPriorityLabels['p0'] ? palette.warning : palette.mutedText)),
         ),
       ),
-    ),
-];
+  ];
+}
+
+/// The chips' text size in the list (never scaled down).
+const double flowListChipSize = 9;
