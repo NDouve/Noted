@@ -8,6 +8,7 @@ import '../../ai/box_settings.dart';
 import '../../steward/steward_write.dart';
 import 'flow_data.dart';
 import 'flow_ops.dart';
+import 'flow_tracker.dart';
 
 // A steward's writes to a flow box (design 2026-12-07-flow-roadmap-and-
 // steward-writes, with the review's rulings and the maintainer's steward
@@ -34,13 +35,18 @@ String _opLabel(FlowWireOp o) {
 /// removal).
 StewardLevel? stewardFlowLevelFor(FlowWireOp o) {
   if (_removeOps.contains(o.op)) return null;
+  // Making a tracker is never a steward's.
+  if (o.op == 'setTracker') return null;
   // A position on a new item is layout, as on an existing one.
   if (o.op == 'addItem' && (o.args.containsKey('pos') || o.args.containsKey('pin'))) return StewardLevel.organize;
   if (_addOps.contains(o.op) ||
       o.op == 'setStatus' ||
       o.op == 'setDates' ||
       o.op == 'setDirection' ||
-      o.op == 'setLayout') {
+      o.op == 'setLayout' ||
+      o.op == 'setBrief' ||
+      o.op == 'writeReview' ||
+      o.op == 'propose') {
     return StewardLevel.write;
   }
   if (o.op == 'updateItem') {
@@ -76,7 +82,7 @@ String? stewardFlowLayoutRefusal(FlowWireOp o, {required bool auto}) {
 /// The item fields [o] changes on an existing item, which its `expect` must
 /// name: every field of an `updateItem`, the status of a `setStatus`, the
 /// dates a `setDates` sets, and a `move`'s parent, group and order.
-Set<String> _changed(FlowWireOp o) {
+Set<String> flowOpChangedFields(FlowWireOp o) {
   final a = o.args;
   switch (o.op) {
     case 'updateItem':
@@ -84,6 +90,9 @@ Set<String> _changed(FlowWireOp o) {
       return {if (f is Map) for (final k in f.keys) '$k'};
     case 'setStatus':
       return const {'status'};
+    case 'setBrief':
+      // Without an id it describes the brief Noted makes from several ideas.
+      return a['id'] == null ? const {} : const {'brief'};
     case 'setDates':
       return {for (final k in const ['start', 'end']) if (a.containsKey(k)) k};
     case 'move':
@@ -97,7 +106,7 @@ Set<String> _changed(FlowWireOp o) {
 }
 
 /// Whether [o] carries an `expect` for every field it changes.
-bool _expects(FlowWireOp o, Set<String> changed) {
+bool flowOpHasExpect(FlowWireOp o, Set<String> changed) {
   if (changed.isEmpty) return true;
   final e = o.args['expect'];
   if (o.op == 'setStatus') {
@@ -164,10 +173,19 @@ String? stewardFlowRefusal(
     return 'This box was set up by a newer version of Noted, so it can only be read.';
   }
   if (ops.isEmpty) return 'There are no ops to apply.';
+  if (data.isTracker && data.trackerIsNewer) {
+    return 'This tracker was made by a newer version of Noted, so it can only be read.';
+  }
   final levels = stewardLevelsFor(raw, code, confirmedHere, steward: steward);
   String? pending;
   var auto = data.layoutMode == FlowLayoutMode.auto;
   for (final o in ops) {
+    if (o.op == 'propose') {
+      final why = trackerProposeRefusal(data, o, callOps: ops.length);
+      if (why != null) return why;
+    }
+    final structure = flowStructureRefusal(o);
+    if (structure != null) return structure;
     final needed = stewardFlowLevelFor(o);
     if (needed == null) {
       return '${_opLabel(o)}: a steward never deletes. File a delete request (request_delete) instead.';
@@ -175,8 +193,8 @@ String? stewardFlowRefusal(
     final layoutWhy = stewardFlowLayoutRefusal(o, auto: auto);
     if (layoutWhy != null) return layoutWhy;
     if (o.op == 'setLayout') auto = true;
-    final changed = _changed(o);
-    if (!_expects(o, changed)) {
+    final changed = flowOpChangedFields(o);
+    if (!flowOpHasExpect(o, changed)) {
       return '${_opLabel(o)}: a steward\'s change to an existing item needs "expect" with the value it read of ${changed.join(', ')}.';
     }
     final why = stewardLevelRefusal(needed, levels.stored, levels.confirmed, _opLabel(o));
@@ -193,7 +211,12 @@ String? stewardFlowRefusal(
 /// ([parseFlowOps], so no restore op comes from outside), then applied all or
 /// nothing ([applyFlowOps]). Settings are never touched. The caller checks
 /// the rights first ([stewardFlowRefusal]).
-FlowOpsResult applyStewardFlowWrite(FlowData data, StewardWrite write) {
+///
+/// A tracker's rules are enforced here ([stewardTrackerOps],
+/// [stewardTrackerResultRefusal]): placement in Inbox or Triage, grouping into
+/// a brief, and no structure of the user's. [now] (milliseconds since the
+/// epoch, the clock when null) stamps a `writeReview`.
+FlowOpsResult applyStewardFlowWrite(FlowData data, StewardWrite write, {int? now}) {
   final ops = write.ops;
   if (ops == null) return const FlowOpError(stewardFlowNeedsOpsText);
   final List<FlowWireOp> parsed;
@@ -202,7 +225,12 @@ FlowOpsResult applyStewardFlowWrite(FlowData data, StewardWrite write) {
   } on FlowOpError catch (e) {
     return e;
   }
-  return applyFlowOps(data, parsed);
+  final ruled = stewardTrackerOps(data, parsed, code: write.code, now: now ?? DateTime.now().millisecondsSinceEpoch);
+  if (ruled.refusal != null) return FlowOpError(ruled.refusal!);
+  final r = applyFlowOps(data, ruled.ops!);
+  if (r is! FlowOpsApplied) return r;
+  final why = stewardTrackerResultRefusal(data, r.data);
+  return why == null ? r : FlowOpError(why);
 }
 
 /// The data of a flow box the steward of [code] creates: the empty flow
@@ -231,7 +259,11 @@ FlowOpsResult stewardNewFlowData(List<Object?> ops, {required String code, Strin
     final why = stewardFlowLayoutRefusal(o, auto: true);
     if (why != null) return FlowOpError(why);
   }
-  final r = applyFlowOps(base, parsed);
+  // The tracker's rules: a new box is no tracker, so only the structure
+  // refusals apply.
+  final ruled = stewardTrackerOps(base, parsed, code: code, now: DateTime.now().millisecondsSinceEpoch);
+  if (ruled.refusal != null) return FlowOpError(ruled.refusal!);
+  final r = applyFlowOps(base, ruled.ops!);
   if (r is! FlowOpsApplied) return r;
   return FlowOpsApplied(r.data, const []);
 }
