@@ -2541,7 +2541,7 @@ final class ClosedAccess {
         // The proposals for the boxes this steward reaches, by derived state
         // (the open ones, and those decided in the last 30 days), counted from
         // the binder file and its counting copies; none when there are none.
-        final proposals = <String, int>{'open': 0, 'outOfDate': 0, 'applied': 0, 'rejected': 0};
+        final proposals = <String, int>{'open': 0, 'out of date': 0, 'applied': 0, 'rejected': 0};
         final clock = DateTime.now().millisecondsSinceEpoch;
         for (final p in reach) {
           if (p.location.proposals.isEmpty) continue;
@@ -2556,18 +2556,8 @@ final class ClosedAccess {
               continue;
             }
             for (final v in trackerProposalViews(p.location.proposals, pageId: p.id, boxId: n.id, box: flow, now: clock)) {
-              switch (v.state.status) {
-                case TrackerProposalStatus.open:
-                  proposals['open'] = proposals['open']! + 1;
-                case TrackerProposalStatus.outOfDate:
-                  proposals['outOfDate'] = proposals['outOfDate']! + 1;
-                case TrackerProposalStatus.applied:
-                  proposals['applied'] = proposals['applied']! + 1;
-                case TrackerProposalStatus.rejected:
-                  proposals['rejected'] = proposals['rejected']! + 1;
-                case TrackerProposalStatus.gone || TrackerProposalStatus.waiting:
-                  break;
-              }
+              final word = v.state.status.word;
+              if (proposals.containsKey(word)) proposals[word] = proposals[word]! + 1;
             }
           }
         }

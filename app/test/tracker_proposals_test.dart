@@ -146,7 +146,7 @@ void main() {
     return File('$binderPath/$name')..writeAsStringSync(b.write());
   }
 
-  TrackerProposal record(String id, String page, String box, List<Object?> ops) => TrackerProposal.open(
+  TrackerProposal record(String id, String page, String box, List<Object?> ops) => TrackerProposal.filed(
     id: id,
     page: page,
     box: box,
@@ -169,7 +169,7 @@ void main() {
     test('Approve is one commit and one undo step; Undo reopens the proposal; Redo applies it again', () async {
       final id = idOf(await propose(code, page, box, [_idea]));
       await nb.refreshTrackerProposals(binderPath);
-      expect(statusOf(page, box, id), TrackerProposalStatus.open);
+      expect(statusOf(page, box, id), TrackerProposalStatus.pending);
       expect(nb.trackerPendingCount(binderPath), 1);
       await nb.approveTrackerProposalOnPage(page, box, id);
       expect(flowOf(box).items.where((i) => i.title == 'Idea'), hasLength(1));
@@ -181,7 +181,7 @@ void main() {
       expect(flowOf(box).items.where((i) => i.title == 'Idea'), isEmpty);
       expect(flowOf(box).trackerAppliedIds, isEmpty, reason: 'the ops and the id are taken back together');
       await nb.refreshTrackerProposals(binderPath);
-      expect(statusOf(page, box, id), TrackerProposalStatus.open);
+      expect(statusOf(page, box, id), TrackerProposalStatus.pending);
       nb.current!.redo();
       await nb.flush();
       expect(flowOf(box).items.where((i) => i.title == 'Idea'), hasLength(1));
@@ -444,7 +444,7 @@ void main() {
       await restarted();
       expect(jsonEncode(flowOf(box).toJson()), before);
       await nb.refreshTrackerProposals(binderPath);
-      expect(statusOf(page, box, id), TrackerProposalStatus.open);
+      expect(statusOf(page, box, id), TrackerProposalStatus.pending);
     });
 
     test('a failed save, then a restart: the recovery entry replays the ops and the id together', () async {

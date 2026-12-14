@@ -274,7 +274,7 @@ extension NotebookTracker on Notebook {
       final list = trackerProposalViews(merged.entries, pageId: parts.first, boxId: parts.last, box: box.data, now: t, waiting: box.waiting);
       views[key] = list;
       for (final v in list) {
-        if (v.state.status == TrackerProposalStatus.open || v.state.status == TrackerProposalStatus.outOfDate) pending++;
+        if (v.state.status == TrackerProposalStatus.pending || v.state.status == TrackerProposalStatus.outOfDate) pending++;
       }
     }
     if (_disposed) return;

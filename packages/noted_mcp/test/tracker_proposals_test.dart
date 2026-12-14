@@ -119,7 +119,7 @@ void main() {
     File(pagePath(page)).writeAsStringSync(writePage(pageOf(page).insertNode(box)));
   }
 
-  TrackerProposal record(String id, String page, String box, String title, {String reason = 'Because', String? text}) => TrackerProposal.open(
+  TrackerProposal record(String id, String page, String box, String title, {String reason = 'Because', String? text}) => TrackerProposal.filed(
     id: id,
     page: page,
     box: box,
@@ -188,7 +188,7 @@ void main() {
   test('an out-of-date proposal says why; a decided one older than 30 days is not listed', () async {
     install();
     putTracker(Ids.binderPriv, 'trk');
-    final stale = TrackerProposal.open(
+    final stale = TrackerProposal.filed(
       id: 'stale001',
       page: Ids.binderPriv,
       box: 'trk',
@@ -207,7 +207,7 @@ void main() {
     final old = record('old00001', Ids.binderPriv, 'trk', 'Old').rejectedAt(DateTime.now().subtract(const Duration(days: 40)).millisecondsSinceEpoch);
     store([stale, old]);
     final text = (await tools()).readBox('trk', pageId: Ids.binderPriv).text;
-    expect(text, contains('stale001 · outOfDate'));
+    expect(text, contains('stale001 · out of date'));
     expect(text, isNot(contains('old00001')));
   });
 
