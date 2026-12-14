@@ -89,7 +89,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0009 — Encrypted boxes
 - **Date:** 2026-10-24
-- **Status:** Active
+- **Status:** Active. Extended by 0267.
 - **Decision:** An encrypted box always appears encrypted to any AI, even while it's unlocked on screen. The protection comes from encryption, not from filtering.
   - In memory and on disk, the page model holds encrypted content only as ciphertext. Plaintext exists only in the box's on-screen editor state.
   - The MCP server is a separate executable with no key access and no decryption code. AI sees a placeholder, never ciphertext.
@@ -659,7 +659,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0057 — Templates, first level
 - **Date:** 2026-10-25
-- **Status:** Active
+- **Status:** Active. Extended by 0263.
 - **Decision:**
   - **File:** one JSON file per template, `<templateId>.notedtemplate`: `{"format":1,"templateId":"<16 hex>","kind":"page"|"binder","name":"…","created":<ms>,"extensions":{},…}`.
     - A page template adds `"page":<a complete page file object>`.
@@ -1530,7 +1530,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0108 — Per-box AI codes and their safeguards
 - **Date:** 2026-11-01
-- **Status:** Active, amended by 0115 (approval per code, not per session) and 0117 (Writer permissions, closed-app writes) and 0123 (revoked codes keep their history) (approved by the maintainer; supersedes 0105 and the owner and *Connected AI* parts of 0104); approval wording amended by 0225
+- **Status:** Active, amended by 0115 (approval per code, not per session) and 0117 (Writer permissions, closed-app writes) and 0123 (revoked codes keep their history) (approved by the maintainer; supersedes 0105 and the owner and *Connected AI* parts of 0104); approval wording amended by 0225. Extended by 0264.
 - **Decision:**
   - **Rules live in the AI box.** Page and binder settings never govern what happens inside an AI box. An AI box is reachable through its own codes whatever its page's AI access (0109).
   - **Connecting:** in an AI box, *Connect a chat* → *Writer* or *Reader* → a label the user types (for example "Feedback – work chat") and an optional expiry (none, 1, 7 or 30 days). Noted shows the code once, titled "Code for <label>", with *Copy*; the dialog can't be dismissed by accident while the code shows, nor while it is being issued.
@@ -1647,7 +1647,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0116 — Reading while Noted is closed, and the server's access log
 - **Date:** 2026-11-01
-- **Status:** Active (approved by the maintainer; amends 0110); amended by 0144 and 0225 (ai-link/3)
+- **Status:** Active (approved by the maintainer; amends 0110); amended by 0144 and 0225 (ai-link/3). Extended by 0264.
 - **Decision:**
   - **Is Noted running?** The app holds an exclusive OS lock on `noted-running.lock` in its data folder for its whole life (opened without truncating; a few quick retries at start, then every 3 s, with a banner "Noted can't tell AI tools it's running…" while it isn't held). `noted_mcp` treats Noted as running if that lock is held, or if `ai-link.json`'s port answers the nonce greeting. Only when neither holds is Noted closed. When Noted is running but its link doesn't answer, the server answers "Noted is running but didn't answer; try again." and never falls back to the closed path.
   - **Closed-app reads:** `noted_mcp` verifies Reader and Writer codes itself against the saved `ai-access.json`: SHA-256 of the key in constant time, expiry, approval, role and target. It computes the same grants as the app (0110) from saved files: Privileged pages a page or binder code covers (one tree over all standalone folders, one per binder), minus Guarded and tightened pages and locked or unreadable binders; a box code reads that box only, with no page information. A missing store answers the "Open Noted" message; a damaged one "Noted can't read its codes. Open Noted to fix it."
@@ -2873,7 +2873,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0204 — Undo and redo never revert over a change made elsewhere
 - **Date:** 2026-12-01
-- **Status:** Active (the build team (PM), run 2026-11-30-01, from the reviewed note `2026-11-30-01-t2-undo-outside` revision 3)
+- **Status:** Active (the build team (PM), run 2026-11-30-01, from the reviewed note `2026-11-30-01-t2-undo-outside` revision 3). Extended by 0265.
 - **Decision:**
   - **The rule.** A page undo or redo step puts back a value only if the page still holds what this window last left there. When a change made elsewhere has replaced that value, the step is refused: nothing is reverted or written, and Noted says "Not undone: this was changed elsewhere since." (or "Not redone: …"). The other version stays on the page.
   - **"Elsewhere"** is everything that reaches the open page from outside this window: a merge of the page's file (another device, another editor, the MCP server writing while Noted was closed, a conflict copy, the page's own conflict copy) and a header read back after a write to the page while it was closed. This window's own edits, recorded or not (typing in a note box included), and AI writes made through the app are not.
@@ -3085,7 +3085,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0225 — The AI link proves the app before any code is sent: `ai-link/3`
 - **Date:** 2026-12-04
-- **Status:** Active (approved by the maintainer on 2026-12-04; details decided by the build team (PM) from the reviewed note `2026-12-04-02-t3-ai-link-handshake`, run 2026-12-04-02, task 3); amends 0106 ("Local link"), 0108 and 0115 (the approval question), 0110 ("Link protocol"), 0116 ("Is Noted running?", "Code") and 0144 (what "its link answers" means)
+- **Status:** Active (approved by the maintainer on 2026-12-04; details decided by the build team (PM) from the reviewed note `2026-12-04-02-t3-ai-link-handshake`, run 2026-12-04-02, task 3); amends 0106 ("Local link"), 0108 and 0115 (the approval question), 0110 ("Link protocol"), 0116 ("Is Noted running?", "Code") and 0144 (what "its link answers" means). Extended by 0264.
 - **Decision:**
   - **File.** `ai-link.json` is `{"format":2,"port","pid","secret"}`: a random 32-byte secret, new at each launch, that is never sent. The app writes it through a temp file and rename and deletes it on exit only while it holds this launch's secret.
   - **Handshake.** The app greets with the version only (`{"noted":"ai-link/3"}`). The client sends a hello with a fresh random 32-byte challenge; the app answers with the HMAC-SHA256 of the challenge and the port, keyed by the secret. The client compares it in constant time and only then sends the request on the same connection. The client gives greeting and proof one 2 s deadline after connecting; the greeting, hello and proof lines are at most 4 KiB, and the request stays at 1 MiB (0110). The app sends nothing but the greeting until one well-formed hello arrives, and drops a connection that sends a request first, a second hello, or bytes before the proof is written.
@@ -3244,7 +3244,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0239 — The steward
 - **Date:** 2026-11-09 (recorded 2026-12-06)
-- **Status:** Active (the maintainer, 2026-11-09; in scope since 0240). The build design is pending; each prerequisite below needs its own decision. Amended by 0255 (steward setup and the inbox move into Binder settings; the steward box is retired) and 0262 (pending proposals for a development tracker are kept in the binder file, not private to their user)
+- **Status:** Active (the maintainer, 2026-11-09; in scope since 0240). The build design is pending; each prerequisite below needs its own decision. Amended by 0255 (steward setup and the inbox move into Binder settings; the steward box is retired) and 0262 (pending proposals for a development tracker are kept in the binder file, not private to their user). Extended by 0263.
 - **Decision:**
   - **What it is:** the outside-the-box AI module (the "AI module" of earlier notes, renamed). An AI chosen and run by the user that organizes a binder: creates pages and boxes, moves and arranges them, summarizes and edits, works in any box it is allowed to, and writes in boxes it creates. Filing only into AI boxes is an interim starting point, not the intended design.
   - **Scope:** binder-only. One steward per binder, set up by a steward box in the binder that holds all its rules. A standalone page that wants one goes in a binder, even a one-page binder. Page-level and multi-binder stewards are later modules.
@@ -3322,7 +3322,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0247 — Secure copy and locking, as built
 - **Date:** 2026-12-07
-- **Status:** Active (the build team: the PM, run 2026-12-07-01, from the run's reviews). Refines 0009 and 0010; refined by 0250.
+- **Status:** Active (the build team: the PM, run 2026-12-07-01, from the run's reviews). Refines 0009 and 0010; refined by 0250. Extended by 0267.
 - **Decision:**
   - Cut in an encrypted box deletes the selection only after the secure copy reports success; where secure copy is off (Linux, web) or fails, the text stays.
   - The box's own Lock clears the secure copy; the auto-lock timer runs while any passphrase key is held, whether or not a box is on screen.
@@ -3358,7 +3358,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0250 — Locks, drafts, copies, the clipboard, a page opened mid-replace, scope discovery: as built
 - **Date:** 2026-12-08
-- **Status:** Active (the build team: the PM, run 2026-12-08-01, from the run's reviews and the PM chat's answers of 2026-12-07 and 2026-12-08). Refines 0010, 0166, 0244, 0246 and 0247.
+- **Status:** Active (the build team: the PM, run 2026-12-08-01, from the run's reviews and the PM chat's answers of 2026-12-07 and 2026-12-08). Refines 0010, 0166, 0244, 0246 and 0247. Extended by 0267.
 - **Decision:**
   - **Locking closes every question from an unlocked box.** "Open this file?" and "Open this link?" close on lock, and a launch already past the question is dropped. The table menu inside the box closes too. Because a link's click can't be tied to one box, any encrypted box locking closes a pending question, including one from a plain note. A source test lists every dialog, route and menu reachable from an encrypted box, and fails when a new one isn't wired to the lock.
   - **Open drafts commit before a page closes.** Before a page is captured for saving and closed (switching page, a new page, closing, quitting), each box's inline editor that holds an unsubmitted draft commits it: the flow box's timeline cell, flowchart title and roadmap step. An encrypted box registers none (invariant 3). One editor's failure loses only its own draft. Box API 0.21.
@@ -3380,7 +3380,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0251 — The encrypted editor opens its input without keyboard learning
 - **Date:** 2026-12-08
-- **Status:** Active (patching the editor signed off by the maintainer, 2026-12-08; the location and the approach by the build team: the PM, run 2026-12-08-02). Builds on 0247 and 0250.
+- **Status:** Active (patching the editor signed off by the maintainer, 2026-12-08; the location and the approach by the build team: the PM, run 2026-12-08-02). Builds on 0247 and 0250. Extended by 0267.
 - **Decision:**
   - On every platform the encrypted box's editor attaches its text input with `enableIMEPersonalizedLearning`, `enableSuggestions` and `autocorrect` off, as its link and equation dialogs already did. Plain note boxes keep the editor's default input.
   - Upstream `appflowy_editor` (checked at `cabdd281`) still builds its own `TextInputConfiguration`, so the pinned commit `01eccc6e` (6.1.0) is vendored as `packages/third_party/appflowy_editor`, used under MPL-2.0. It keeps upstream's licence file and files as they are, without the example, test and documentation folders.
@@ -3445,7 +3445,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0257 — Steward reads wait for page saves; sealed boxes take no layout change
 - **Date:** 2026-12-10
-- **Status:** Active (the build team: the PM, run 2026-12-08-02, from the run's reviews). Refines 0255 and 0256.
+- **Status:** Active (the build team: the PM, run 2026-12-08-02, from the run's reviews). Refines 0255 and 0256. Extended by 0266.
 - **Decision:**
   - **The steward's reads of page and binder files and the app's page writes wait for each other.** A steward or AI-link reading of a page file outside the save queue waits for the queue to go idle and for page writes under way. A page save, closed-page write or delete waits for readings under way, before it takes the folder lock, and goes before readings that start after it. Every wait is bounded (10 s per write, one 10 s budget per walk of readings); past the bound the old behaviour applies, and writes still use publish-if-unchanged.
   - **Sealed boxes take no layout command.** Pin, Area, Move in flow and Return to layout are off on a sealed box, in the app and over MCP. A layout change that still reaches a sealed box (a drag, a reflow, a merge) keeps its `rev`, because the seal certifies the `rev`; `layout` is geometry, which a seal allows to change.
@@ -3455,7 +3455,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0258 — The slash menu lets go of a locked box's editor state
 - **Date:** 2026-12-13
-- **Status:** Active (the build team: the PM, run 2026-12-13-01, from an accepted Codex finding). Follows invariant 3.
+- **Status:** Active (the build team: the PM, run 2026-12-13-01, from an accepted Codex finding). Follows invariant 3. Extended by 0267.
 - **Decision:** the note editor's slash menu is bound to its editor's lifecycle. A dismiss, and the disposal of its editor state, clear the menu's shared items and its global service, and a dismiss cancels a menu still waiting for its first frame. The encrypted box keeps the slash menu: locking it, with the menu open or not, leaves no reference to the unlocked editor state. Vendored editor patch 2 (`packages/third_party/appflowy_editor/PATCHES.md`).
 - **Rationale:** the menu's shared items and global service held the unlocked editor state after lock, so plaintext stayed reachable past lock.
 - **Alternatives considered:** turning the slash menu off in encrypted boxes (loses a basic editing tool); clearing the menu only on lock (misses a menu shown while the lock runs).
@@ -3475,9 +3475,9 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Date:** 2026-12-13
 - **Status:** Active (the build team: the PM, run 2026-12-13-01; design `2026-12-13-01-t6-approval-flash` revision 2, reviewed by Codex). Amends 0108, 0110 and 0115. MCP server 0.10.0.
 - **Decision:**
-  - While an approval question is waiting and Noted is not in front, the taskbar button flashes (Windows `FlashWindowEx`; macOS asks for attention). It stops when the question is answered or ends, and starts again when Noted goes to the background with a question still waiting.
-  - A question that was shown and got no answer in time answers the AI `timeout` (a new link code: "No answer in time. You can ask again."). `not_approved` now means Deny only. A miss sets no cooldown. A question cut before it was shown still answers `busy`.
-  - Each missed question is kept once as an `approval_missed` record in the local `ai-activity.json`: what was asked (mode, box name and length; never content), merged with repeats of the same question within 10 minutes. Up to 100 undismissed records are kept outside the 1000-entry cap.
+  - While an approval question is waiting and Noted is not in front, the taskbar button flashes (Windows `FlashWindowEx`; macOS asks for attention). It stops when the question is answered, and starts again when Noted goes to the background with a question still waiting. After a missed question it goes on until Noted comes to the front.
+  - A question that was shown and got no answer in time answers the AI `timeout` (a new link code: "No answer in time. You can ask again."). `not_approved` now means Deny only. A miss sets no cooldown. A question that was never shown answers `busy` and is not a miss.
+  - Each missed question is kept once as an `approval_missed` record in the local `ai-activity.json`: what was asked (mode, box name and length; never content), merged with repeats of the same question in the same mode within 10 minutes. Its notice names the mode. Up to 100 undismissed records are kept outside the 1000-entry cap.
   - Missed approvals are listed above the inbox in Binder settings → Steward, with Dismiss, and the binder's steward badge counts them. A box's activity shows "Missed: no answer in time".
 - **Rationale:** a question asked while the user was in another window timed out unseen, and the AI was told the user had refused.
 - **Alternatives considered:** inbox entries for missed questions (the inbox is synced in the binder file, and the record is device-local); a cooldown after a miss (punishes the AI for the user being away).
@@ -3498,8 +3498,73 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Proposals** are kept in the binder file (`trackerProposals`), so every device sees them. A `.zip` share leaves the key out of the binder file and its copies, and opening a `.zip` drops it (an exception to 0201's byte-for-byte copy). A proposal is filed only through the running app; with Noted closed the server refuses it, and reads list the proposals from the binder file and its copies. The box records which were applied, in the same change as their ops, so the two files can't disagree about it. "Out of date" is computed, never stored.
   - Every id a proposal adds is fixed when it is filed, so two approvals of one proposal merge as equal.
   - A rejected proposal leaves a small record that stays, so an old copy can't reopen it. An applied one is dropped 30 days after its approval.
+  - The approval question words every op as a sentence, each judged on the box as the ops before it leave it, with hidden characters shown. What is approved is what was shown: Approve is refused when the binder can't be read, or when the box changed under the question so that a sentence differs. The user's open draft in that box is kept first.
+  - A proposal whose first op makes a tracker can be filed for a plain flow box.
 - **Rationale:** a tracker whose structure is only a convention drifts. A proposal in the binder file reaches the user on any device without a new file kind.
 - **Alternatives considered:** proposals private to their user (0239; he could decide only on the device that held them); a stored "applied" state in the binder file (a sync of one file without the other would lie).
+
+## 0263 — The Development tracker template and its steward rules
+- **Date:** 2026-12-14
+- **Status:** Active (the build team: the PM, run 2026-12-13-02; designs `2026-12-13-01-t10-flow-tracker` and `2026-12-13-02-t7-flow-tracker`). Extends 0057, 0239 and 0262.
+- **Decision:**
+  - A page template "Development tracker" ships with the app, built in code from the tracker's own functions. It is listed with the user's templates, marked built in, and can't be overwritten, renamed or deleted.
+  - A template's `extensions.stewardRules` (plain text, at most 4000 characters) is the first use of the `extensions` key that 0057 reserved. Older builds keep it.
+  - A page made from the built-in template fills the binder's steward rules, only when the binder already has steward settings and its rules are empty. The check runs on the bytes being replaced. Rules from any other template are read but never used.
+  - A template made from a page keeps no applied proposals and no last review. A flow box that isn't decoded (its type is disallowed on the page, or its data doesn't read) keeps them, because only its settings may change (0250).
+- **Rationale:** steward rules steer an AI, and a template can come from someone else.
+- **Alternatives considered:** a template file shipped as an asset (it could drift from the tracker's rules); filling the rules from any template; creating steward settings that the user never set up.
+
+## 0264 — AI writes can name a revision and an entry
+- **Date:** 2026-12-14
+- **Status:** Active (the maintainer's PM chat: `entry_id` as a local log; the build team (the PM), runs 2026-12-13-01 and 2026-12-13-02: the rest; designs `2026-12-13-01-t7-revisions-entry-ids` and `2026-12-13-02-t1-entry-log`). Extends 0108, 0116 and 0225.
+- **Decision:**
+  - Reads of a box give its content revision. `write_box` takes `expect_revision`: the write is refused as `stale` when the box's saved content has another one. It is judged on the file being replaced, on open and closed pages.
+  - `write_box` with `append` takes `entry_id`. The same append sent again with the same id within 24 hours lands at most once. When Noted can't tell whether the first try landed, it says so and doesn't write again.
+  - The entries are kept in a local log of ids and hashes, never in a page: the app's `ai-entries.jsonl` and the closed server's own access log. It is per device.
+  - The revision an append answers with is that of the write itself, not of a later writer's change.
+  - Known limit: if sync delivers the first try in the moment between the last check and the save of a retry, and the box also gained other text, the entry can land twice.
+- **Rationale:** an AI that lost an answer sent the same text twice, and a replace could overwrite what the AI had never read.
+- **Alternatives considered:** entry ids in the page file (a format change that syncs to every device).
+
+## 0265 — Flow boxes lay out a Flowchart by themselves
+- **Date:** 2026-12-14
+- **Status:** Active (the build team: the PM, runs 2026-12-13-01 and 2026-12-13-02; design `2026-12-13-01-t9-flow-auto-layout`). Extends 0204.
+- **Decision:**
+  - A Flowchart is Auto or Manual. In Auto, Noted places the items in layers and routes the links around them, downward or to the right; a pinned item keeps its place. In Manual, the places are the user's. Auto-arrange returns a Manual chart to Auto.
+  - A steward sets the layout and the direction, but no positions in an Auto box.
+  - Switching to Manual, pinning and dragging save a place for every item that had none, so nothing jumps.
+- **Rationale:** charts made by an AI had no usable positions, and links crossed the items.
+- **Alternatives considered:** letting an AI write the positions (it can't see the result).
+
+## 0266 — Page reads for an AI link wait for page saves too
+- **Date:** 2026-12-14
+- **Status:** Active (the build team: the PM, run 2026-12-13-02). Extends 0257.
+- **Decision:**
+  - The AI link's reads of page files go through the same gate as the steward's. A lookup has its own 10 s budget; readings that come while one waits share its end.
+  - A page that can't be read now answers `busy` when the box or the code may be on it. It is never taken as "no such box".
+  - The closed MCP server checks that a box's type is allowed on its page before it decodes it.
+  - The steward's `create_page` asks again whether it is still allowed after waiting for iCloud, before it publishes.
+- **Rationale:** these reads had been left out of 0257 as known gaps.
+- **Alternatives considered:** a separate gate for the AI link (two gates could wait for each other).
+
+## 0267 — Nothing keeps a locked encrypted editor
+- **Date:** 2026-12-14
+- **Status:** Active (the build team: the PM, run 2026-12-13-02). Extends 0009, 0247, 0250, 0251 and 0258.
+- **Decision:**
+  - After a lock nothing in the app reaches the box's editor, its undo history, or the text of a dialog that was open over it. Permanent tests force a garbage collection and check that the editor is gone after every way a box ends.
+  - A click on a link opens Noted's own link dialog in every note, instead of the editor package's menu, which no lock could close. A double click, or a click with Ctrl or Cmd held, opens the link.
+  - A dialog that takes a passphrase or an encrypted box's text empties its fields as it closes, however it closes. A lock closes it, also when the lock comes before its first frame or while Noted is hidden.
+  - A lock while Noted is hidden asks for the frames that take the editor off the screen. Whether each system draws them then is *unverified* on devices.
+  - The slash menu of an encrypted box has no Image item, because the editor package's image menu has an ordinary address field. Images already in a box still show.
+- **Rationale:** Flutter keeps the last text input connection, and the editor package kept menus and timers; each held the decrypted text after a lock (invariant 3).
+- **Alternatives considered:** patching the image menu's field (a large change to the vendored editor); emptying the document when an editor is disposed (the note still reads it for a frame, and typing was lost).
+
+## 0268 — At most two Codex rounds on a run's diff
+- **Date:** 2026-12-14
+- **Status:** Active (the maintainer's PM chat, 2026-12-13).
+- **Decision:** the team's reviewer checks every fix before the next Codex round. A diff gets two rounds, and a third only when every finding of round 2 was introduced by round 1's fixes. It merges only with no open P0 or P1.
+- **Rationale:** repeated rounds on one diff cost hours and found smaller and smaller things.
+- **Alternatives considered:** rounds until nothing is found.
 
 ---
 
