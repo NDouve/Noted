@@ -151,7 +151,7 @@ extension NotebookTracker on Notebook {
     final page = shown.page;
     if (page == null) return 'That proposal is no longer kept.';
     try {
-      await approveTrackerProposalOnPage(page, boxId, shown.id, exitsMet: exitsMet, shown: trackerOpsSignature(shown));
+      await approveTrackerProposalOnPage(page, boxId, shown.id, exitsMet: exitsMet, shown: trackerOpsSignature(shown), fromBoxView: true);
       return null;
     } on NotebookException catch (e) {
       return e.message;
@@ -161,7 +161,7 @@ extension NotebookTracker on Notebook {
   /// Why Approve is off for box [boxId] on the open page, or null.
   String? trackerApproveBlockedFor(String boxId) {
     final c = _current;
-    return c == null ? null : trackerApproveOffReason(c.page.id, boxId);
+    return c == null ? null : trackerApproveOffReason(c.page.id, boxId, fromBoxView: true);
   }
 
   /// Goes to the page and the box of a proposal and opens its Review panel
@@ -220,8 +220,11 @@ extension NotebookTracker on Notebook {
 
   /// Why Approve is off for box [boxId] on page [pageId], or null when it can
   /// be pressed: the box is in conflict, or the page is locked, read-only or
-  /// pull-only, or not open, or the tracker is from a newer version.
-  String? trackerApproveOffReason(String pageId, String boxId) {
+  /// pull-only, or not open, or the tracker is from a newer version, or an editor
+  /// is open in it. [fromBoxView]: asked for the box's own view, which has seen
+  /// that none of its editors is open; the box's focus alone (the Approve button
+  /// is in the box) is then not editing.
+  String? trackerApproveOffReason(String pageId, String boxId, {bool fromBoxView = false}) {
     final c = _current;
     if (c == null || c.page.id != pageId) return 'Open the page first.';
     final loc = _loc[pageId];
@@ -234,7 +237,7 @@ extension NotebookTracker on Notebook {
     if (node.isConflicted) return 'This box is in conflict. Resolve it first.';
     // An editor open in the box (a cell, a title, a drag): refused, as for a
     // steward's write, so nothing typed can be lost under the commit.
-    if (c.editingId == boxId) return 'Finish editing this box first.';
+    if (c.editingId == boxId && !fromBoxView) return 'Finish editing this box first.';
     if (node.isSealed || isEncryptedBox(node)) return 'This box is locked.';
     final data = _trackerFlowOf(c.page, boxId);
     if (data == null) return "This box can't be read.";
@@ -264,15 +267,17 @@ extension NotebookTracker on Notebook {
   /// [NotebookException] with the reason when nothing was changed. [shown] is
   /// [trackerOpsSignature] of the record the user was shown, always given: when
   /// the record is another now, it is refused ("The proposal changed. Look at
-  /// it again."). This is the only way an approval is committed.
+  /// it again."). This is the only way an approval is committed. [fromBoxView]
+  /// is as for [trackerApproveOffReason].
   Future<void> approveTrackerProposalOnPage(
     String pageId,
     String boxId,
     String proposalId, {
     Map<String, String> exitsMet = const {},
     required String shown,
+    bool fromBoxView = false,
   }) async {
-    final off = trackerApproveOffReason(pageId, boxId);
+    final off = trackerApproveOffReason(pageId, boxId, fromBoxView: fromBoxView);
     if (off != null) throw NotebookException(off);
     final c = _current!;
     final p = _trackerRecord(pageId, boxId, proposalId);
@@ -595,6 +600,18 @@ extension NotebookTracker on Notebook {
         }()),
       ),
     );
+  }
+
+  // After a load: each available binder whose file holds proposals is read once
+  // (G-2: the badge and the boxes show the count after a restart without any
+  // click); never awaited by the load.
+  void _trackerAfterLoad() {
+    for (final s in _binders.values.toList()) {
+      final b = s.saved ?? s.binder;
+      if (b == null || !s.available || b.fields[trackerProposalsKey]?.text == null) continue;
+      final path = s.path;
+      _spawnOutside(() => unawaited(_track('tracker reading of $path', _trackerRefreshNow(path))));
+    }
   }
 
   // A binder file was read and taken: when its `trackerProposals` differ from

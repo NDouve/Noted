@@ -537,6 +537,9 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   String? get _approveBlocked => widget.module.proposals?.approveBlocked?.call(widget.box.boxId);
 
   Future<void> _approve(TrackerProposalView v) => _decide(() async {
+    // What is typed in a cell or a title is the user's own edit: kept first, so
+    // no editor is open under the approval (the app's commit asks for that).
+    commitDraft();
     final confirmed = await showTrackerApprovalDialog(context, view: v, data: _data);
     if (confirmed == null || !mounted) return false;
     final src = widget.module.proposals;
