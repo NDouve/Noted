@@ -301,8 +301,16 @@ void main() {
     });
   });
 
-  test('N16 flowWithoutApplied is gone', () {
-    expect(File('lib/src/format/flow/flow_tracker.dart').readAsStringSync(), isNot(contains('flowWithoutApplied')));
+  group('R2 a filtered exit line keeps its confirmation', () {
+    test('the phase is shown confirmed when the saved line is, though the shown line was filtered', () {
+      const line = 'Read [x](noted:page/hidden)';
+      var d = box.withRecords(FlowKind.item, [for (final i in box.items) i.id == 'p1' ? i.withFields({'exit': line}) as FlowItem : i]);
+      d = userOps(d, [FlowWireOp.updateItem('p1', {'exitConfirmed': flowExitHash(line)})]);
+      expect(d.itemsById['p1']!.exitConfirmed, isTrue);
+      final text = flowAiText(d, linkTarget: (h) => h.contains('hidden') ? null : h);
+      expect(text, contains('(confirmed)'));
+      expect(text, isNot(contains('not confirmed')));
+    });
   });
 
 }

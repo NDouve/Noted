@@ -293,7 +293,10 @@ String flowAiText(FlowData data, {String? Function(String href)? linkTarget, Lis
   var snapshot = flowSnapshot(shown);
   // Always says how the Flowchart is placed, even for a box with no stored key.
   if (!shown.top.containsKey('layout') && !shown.top.containsKey('direction')) snapshot += '\n${flowLayoutLine(shown)}';
-  final tracker = flowTrackerText(shown, proposals: proposals, linkTarget: linkTarget);
+  // Whether an exit line is confirmed is worked out from the saved data: the
+  // text shown may be filtered, and its hash then differs.
+  final confirmed = {for (final p in data.phases) if (p.exitConfirmed) p.id};
+  final tracker = flowTrackerText(shown, proposals: proposals, linkTarget: linkTarget, confirmedPhases: confirmed);
   return '$snapshot\n\n${tracker == null ? '' : '$tracker\n\n'}${fence}json\n$json\n$fence';
 }
 
@@ -307,8 +310,14 @@ String _cut(String s, int n) => s.length <= n ? s : '${s.substring(0, n)}…';
 /// tracker: sections and phases (state, open items against the cap, exit line
 /// and whether it is confirmed, dates), the [proposals] (open ones and those
 /// decided lately, each with its derived state and the changes it holds, as
-/// plain text) and the checks.
-String? flowTrackerText(FlowData data, {List<TrackerProposalView> proposals = const [], String? Function(String href)? linkTarget}) {
+/// plain text) and the checks. [confirmedPhases], when given, are the phases
+/// whose exit line is confirmed in the saved data (the default is read from [data]).
+String? flowTrackerText(
+  FlowData data, {
+  List<TrackerProposalView> proposals = const [],
+  String? Function(String href)? linkTarget,
+  Set<String>? confirmedPhases,
+}) {
   if (!data.isTracker) return null;
   String one(String s) => flowOneLine(_filterLinks(s, linkTarget));
   final b = StringBuffer('Tracker (v${data.trackerVersion ?? '?'}):');
@@ -319,7 +328,7 @@ String? flowTrackerText(FlowData data, {List<TrackerProposalView> proposals = co
   for (final p in data.phases.take(_textRows)) {
     final open = data.itemsUnder(p.id).where((i) => !i.isBrief && !data.isClosed(i)).length;
     b.write('\n- Phase "${flowOneLine(p.title)}" · ${p.trackerState ?? 'no state'} · $open open of cap ${p.cap}');
-    b.write(p.exit.isEmpty ? ' · no exit line' : ' · exit "${flowOneLine(p.exit)}" (${p.exitConfirmed ? 'confirmed' : 'not confirmed'})');
+    b.write(p.exit.isEmpty ? ' · no exit line' : ' · exit "${flowOneLine(p.exit)}" (${(confirmedPhases?.contains(p.id) ?? p.exitConfirmed) ? 'confirmed' : 'not confirmed'})');
     if (p.start != null || p.end != null) b.write(' · ${p.start ?? '?'} → ${p.end ?? '?'}');
   }
   if (data.phases.length > _textRows) b.write('\nand ${data.phases.length - _textRows} more phases');
