@@ -113,5 +113,6 @@ export 'src/storage/page_store.dart';
 export 'src/storage/quick_xor_hash.dart';
 export 'src/storage/replace_if_unchanged.dart';
 export 'src/storage/stored_read.dart';
+export 'src/template/bundled_templates.dart';
 export 'src/template/template.dart';
 export 'src/tree/page_tree.dart';
