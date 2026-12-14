@@ -1,0 +1,154 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// BinderStore.update with stillAllowed (the steward's authorization asked
+// again at the binder publish, 0229) and the check that the binder file still
+// holds a copy's tracker proposals (design 2026-12-13-02, revision 2).
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core.dart';
+
+TrackerProposal record(String id) => TrackerProposal.filed(
+  id: id,
+  page: 'pg',
+  box: 'bx',
+  by: const TrackerProposalBy(steward: 's', code: 'c', label: 'L'),
+  at: 1,
+  reason: 'r',
+  ops: [
+    {'op': 'addItem', 'id': 'n$id', 'title': 'T'},
+  ],
+);
+
+void main() {
+  late Directory dir;
+  late BinderStore store;
+  late Binder original;
+
+  File binderFile() => File('${dir.path}/$binderFileName');
+  List<String> names() => [for (final e in dir.listSync()) e.path.split(RegExp(r'[\\/]')).last]..sort();
+
+  BinderDelta title(String t) => BinderDelta(binderId: original.id, kind: BinderDeltaKind.cover, apply: (b) => b.withTitle(t));
+
+  BinderDelta file(TrackerProposal p) => BinderDelta(
+    binderId: original.id,
+    kind: BinderDeltaKind.setting,
+    apply: (b) => b.withTrackerProposals([...?b.trackerProposalEntries, TrackerProposalEntry.of(p)]),
+  );
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('noted_binder_denied');
+    store = BinderStore(dir, retryDelay: Duration.zero);
+    original = Binder.create(id: 'aa11', title: 'Work', color: binderPalette.first);
+    expect(await store.create(original), BinderCreated.created);
+  });
+  tearDown(() async => dir.delete(recursive: true));
+
+  group('stillAllowed', () {
+    test('says no at the publish: denied, nothing written, no retry, the file as it was', () async {
+      final before = binderFile().readAsBytesSync();
+      var asked = 0, tries = 0;
+      final r = await store.update(
+        title('New'),
+        stillAllowed: () {
+          asked++;
+          return false;
+        },
+        beforeMoveAside: () => tries++,
+      );
+      expect(r, isA<BinderRefused>());
+      expect((r as BinderRefused).kind, BinderRefusal.denied);
+      expect(asked, 1);
+      expect(tries, 1, reason: 'not tried again');
+      expect(binderFile().readAsBytesSync(), before);
+      expect(r.kept, isEmpty);
+      expect(names().where((n) => n.contains('.cas-')), isEmpty);
+    });
+
+    test('a steward\'s filing whose code is withdrawn while the write waits is denied, and the record is not stored', () async {
+      var allowed = true;
+      final r = await store.update(
+        file(record('p1')),
+        stillAllowed: () => allowed,
+        beforeMoveAside: () => allowed = false,
+      );
+      expect((r as BinderRefused).kind, BinderRefusal.denied);
+      expect(Binder.parse(binderFile().readAsStringSync()).hasTrackerProposals, isFalse);
+    });
+
+    test('says yes: the change lands; without the argument nothing changes', () async {
+      final r = await store.update(file(record('p1')), stillAllowed: () => true);
+      expect(r, isA<BinderUpdated>());
+      expect(Binder.parse(binderFile().readAsStringSync()).trackerProposals.map((p) => p.id), ['p1']);
+      expect(await store.update(title('Other')), isA<BinderUpdated>());
+    });
+
+    test('the filing is reapplied to the list on disk: a record another device added meanwhile is kept', () async {
+      final r = await store.update(
+        file(record('mine')),
+        beforeMoveAside: () {
+          final b = Binder.parse(binderFile().readAsStringSync());
+          binderFile().writeAsStringSync(b.withTrackerProposals([TrackerProposalEntry.of(record('theirs'))]).write());
+        },
+      );
+      expect(r, isA<BinderUpdated>());
+      expect(Binder.parse(binderFile().readAsStringSync()).trackerProposals.map((p) => p.id), ['theirs', 'mine']);
+    });
+  });
+
+  group('the check before a copy is deleted', () {
+    String copyName() => 'noted-binder-conflict-1.json';
+
+    Future<DeleteResult> deleteCopy(List<TrackerProposalEntry> entries, List<int> bytes, {Future<void> Function(String)? beforeFinalCheck}) =>
+        deleteFileIfMatches(
+          '${dir.path}/${copyName()}',
+          bytes: bytes,
+          stillRedundant: () => store.fileHoldsTrackerRecordsSync(original.id, entries, now: 1),
+          beforeFinalCheck: beforeFinalCheck,
+        );
+
+    test('the binder file holds the records: the copy is deleted', () async {
+      final p = TrackerProposalEntry.of(record('p1'));
+      binderFile().writeAsStringSync(original.withTrackerProposals([p]).write());
+      final bytes = utf8.encode(original.withTrackerProposals([p]).withTitle('Copy').write());
+      File('${dir.path}/${copyName()}').writeAsBytesSync(bytes);
+      expect((await deleteCopy([p], bytes)).outcome, DeleteOutcome.deleted);
+      expect(names(), [binderFileName]);
+    });
+
+    test('the binder file replaced by a version without the record between the merge and the unlink: the copy survives', () async {
+      final p = TrackerProposalEntry.of(record('p1'));
+      binderFile().writeAsStringSync(original.withTrackerProposals([p]).write());
+      final bytes = utf8.encode(original.withTrackerProposals([p]).withTitle('Copy').write());
+      File('${dir.path}/${copyName()}').writeAsBytesSync(bytes);
+      final r = await deleteCopy(
+        [p],
+        bytes,
+        beforeFinalCheck: (_) async => binderFile().writeAsStringSync(original.write()),
+      );
+      expect(r.outcome, isNot(DeleteOutcome.deleted));
+      // The copy's bytes are still on disk.
+      expect(
+        [for (final e in dir.listSync().whereType<File>()) if (!e.path.endsWith(binderFileName)) e.readAsBytesSync().length],
+        [bytes.length],
+      );
+    });
+
+    test('a binder file that is missing, unreadable, another binder\'s or with a member that isn\'t a list holds nothing', () {
+      final p = [TrackerProposalEntry.of(record('p1'))];
+      binderFile().deleteSync();
+      expect(store.fileHoldsTrackerRecordsSync(original.id, p, now: 1), isFalse);
+      binderFile().writeAsStringSync('{oops');
+      expect(store.fileHoldsTrackerRecordsSync(original.id, p, now: 1), isFalse);
+      binderFile().writeAsStringSync(original.withTrackerProposals(p).write());
+      expect(store.fileHoldsTrackerRecordsSync(original.id, p, now: 1), isTrue);
+      expect(store.fileHoldsTrackerRecordsSync('other', p, now: 1), isFalse);
+      binderFile().writeAsStringSync(original.write().replaceFirst('{', '{"trackerProposals":{},'));
+      expect(store.fileHoldsTrackerRecordsSync(original.id, p, now: 1), isFalse);
+    });
+  });
+}

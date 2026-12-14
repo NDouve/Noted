@@ -194,6 +194,38 @@ back to the same bytes.
 
 `layout` is `auto` or `manual` (absent reads as `manual`): in Auto the Flowchart is placed by Noted and `pos` is ignored; in Manual it is drawn from `pos`. `direction` is `lr`, `tb` or `auto` (absent reads as `auto`). `pin: true` on an item (Manual only) keeps it where it is when the Flowchart is arranged. All three are presentation fields: on a merge this side wins, with no conflict. Both new keys are additive and `v` stays 1. A `.noted-flow.json` export always writes `layout` and `direction`; importing a file with no `layout` gives a Manual box.
 
+A flow box can be a development tracker. All of this is additive: the data
+version stays 1, and an older build keeps every key below (as an unknown key
+at the item or top level, after the known keys, in stored order).
+
+- Top-level `tracker`: `{"v": 1, "applied": [{"id", "at"}]}`. Its presence makes
+  the box a tracker; a newer `v` (or one that can't be read) makes the
+  structure read-only. `applied` lists the proposals applied to this box (the
+  `trackerProposals` of the binder file, below) with the approval time `at`
+  (milliseconds since the epoch). An entry leaves it only through Undo. On a
+  merge it is merged three-way as a set by `id` (an entry the base held and a
+  side lacks stays removed, even when the other side changed its `at`; an
+  addition on either side is kept; the later `at` wins when both sides hold
+  it). A mark with a newer or unreadable `v`, or an `applied` that is no list,
+  merges as one value. A copy of the box keeps `applied` as it is.
+- Top-level `review`: `{"at", "by", "text"}`, the last review written. On a
+  merge the later `at` wins, with no conflict.
+- Items carry, besides the fields above: `kind` (`inbox`, `triage` or
+  `phase`), a phase's `state` (`active`, `later` or `done`), `exit` (the exit
+  line, plain text), `exitConfirmed` (the 16-hex SHA-256 prefix of the exit text
+  the user confirmed: the line counts as confirmed only while it equals the
+  hash of the current `exit`), `cap` (whole number, 10 when absent), `type`
+  (`feature`, `bug`, `cleanup` or `flake`), `priority` (`p0`, `p1` or `p2`),
+  `suggestedPhase` (a phase id) and, on a brief, `brief`
+  (`{"goal"?, "outcome"?, "exit"?, "size"?: "S"|"M"|"L", "decision"?:
+  "open"|"now"|"later"|"cut"}`; its children are its ideas). All are
+  content fields: different changes on two sides conflict.
+- A tracker's statuses are Not started, In progress, Blocked, Done (`done`) and
+  Cut (`done`); closed means a done status. "Later" and "Done" are views over
+  phases in those states, not items.
+- A merge whose result has more than one Active phase is a conflict, unless a
+  side already had more than one.
+
 A flow box exports to a `.noted-flow.json` file,
 `{"format": "noted-flow", "v": 1, "data": <the box's data>}`. Importing one
 makes a flow box with the same data; a newer `v`, invalid data or data over a
@@ -398,6 +430,24 @@ by `\n`.
 | `boxTypes` | object | `{"<type id>": true\|false}`, as in the page header. Only `false` restricts a type; `true` is stored but has no effect. |
 | `ai` | string | The binder's AI access setting, as in the page header. |
 | `steward` | object | The binder's steward settings, below. Absent until a steward is connected or a steward box is migrated. |
+| `trackerProposals` | array | What stewards and AIs asked of the binder's trackers (flow boxes with a `tracker` member), kept here so every device sees them. Below. Optional. |
+
+`trackerProposals` holds records
+`{"id", "page", "box", "by": {"steward", "code", "label"}, "at", "reason",
+"ops", "state": "open"|"rejected", "decidedAt"?}` (times in milliseconds since
+the epoch; `ops` are flow wire ops with every id fixed when the proposal was
+filed), and tombstones `{"id", "state": "rejected", "decidedAt"}`. A record that
+is applied has no state of its own: its `id` is in the box's `tracker.applied`.
+"Out of date" is computed from the box, never stored. Records merge by `id`
+across the binder file and its copies: a rejected record beats an open one, the
+earlier `decidedAt` is kept, and a tombstone beats a full record. A full record
+whose proposal was applied is dropped 30 days after the approval; a rejected
+one becomes a tombstone after 30 days and stays. One proposal is at most 64 KiB
+and a binder holds at most 50 open ones. A record this build can't read is
+kept byte for byte, not shown and not merged; a binder file copy holding one
+the file lacks is kept. The member is
+additive (the binder format stays 1), and an older build keeps it with every
+other unknown key.
 
 `steward` holds `id` (the id codes are bound to: a migrated box's id, or a
 fresh id), `rules` (a note document), `codes` and `revoked` (as in the steward

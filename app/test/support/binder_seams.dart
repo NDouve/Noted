@@ -100,6 +100,7 @@ class SeamStore extends BinderStore {
   @override
   Future<BinderUpdate> update(
     BinderDelta d, {
+    bool Function()? stillAllowed,
     void Function()? beforeMoveAside,
     void Function()? afterRead,
     void Function()? beforePublish,
@@ -127,6 +128,7 @@ class SeamStore extends BinderStore {
     }
     return super.update(
       d,
+      stillAllowed: stillAllowed,
       beforeMoveAside: () {
         if (seams.failMoves > 0) {
           seams.failMoves--;

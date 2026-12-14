@@ -291,6 +291,18 @@ final class FlowItem extends FlowRecord {
     'order',
     'pos',
     'pin',
+    // The development tracker's fields (flow_tracker.dart), last: an older
+    // build keeps them as unknown keys after the known ones, in stored order,
+    // so it writes the same bytes.
+    'kind',
+    'state',
+    'exit',
+    'exitConfirmed',
+    'cap',
+    'type',
+    'priority',
+    'suggestedPhase',
+    'brief',
   ];
 
   @override
