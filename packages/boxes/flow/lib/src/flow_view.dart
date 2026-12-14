@@ -3,9 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:convert' show jsonEncode;
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show TargetPlatform, ValueListenable, defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show TargetPlatform, ValueListenable, defaultTargetPlatform, listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -134,6 +135,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   FlowCell? _focusCell;
   FlowCell? _editing;
   final TextEditingController _editor = TextEditingController();
+  // The focus of the open cell editor or flowchart title editor (one at a time).
+  final FocusNode _editorFocus = FocusNode(debugLabel: 'flow editor');
   String? _filter;
   late int _today;
   Timer? _midnight;
@@ -243,7 +246,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   List<TrackerProposal>? _viewsRecords;
   bool _viewsQueued = false;
 
-  bool get _viewsFresh => _viewsData != null && flowSameForProposals(_viewsData!, _data) && identical(_viewsRecords, _records?.value ?? const <TrackerProposal>[]);
+  bool get _viewsFresh => _viewsData != null && flowSameForProposals(_viewsData!, _data) && listEquals(_viewsRecords, _records?.value ?? const <TrackerProposal>[]);
 
   List<TrackerProposalView> _proposalViews() {
     if (!_viewsFresh && !_viewsQueued) {
@@ -365,6 +368,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (identical(widget.module.focused.value, this)) widget.module.focused.value = null;
     _focus.dispose();
     _editor.dispose();
+    _editorFocus.dispose();
     _fcEditor.dispose();
     super.dispose();
   }
@@ -543,6 +547,17 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (confirmed == null || !mounted) return false;
     if (_approveBlocked case final why?) {
       _notice(why);
+      return false;
+    }
+    // What was shown is what is applied: the record may have been rejected,
+    // withdrawn or replaced while the question was open.
+    final now = (_records?.value ?? const <TrackerProposal>[]).where((p) => p.id == v.proposal.id).firstOrNull;
+    if (now == null || now.isRejected || now.isTombstone) {
+      _notice('That proposal is no longer waiting.');
+      return false;
+    }
+    if (jsonEncode(now.ops) != jsonEncode(v.proposal.ops)) {
+      _notice('The proposal changed. Look at it again.');
       return false;
     }
     final r = approveTrackerProposal(_data, v.proposal, at: widget.module.clock.now().millisecondsSinceEpoch, confirmedExits: confirmed);
@@ -846,6 +861,11 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     setState(() => _focusCell = cell);
   }
 
+  // Puts the keyboard in the editor that has just been opened, once it is there.
+  void _focusEditor() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (mounted && (_editing != null || _fcEditing != null)) _editorFocus.requestFocus();
+  });
+
   void _startEdit(FlowCell cell) {
     if (!widget.editable) return;
     // Another cell is being edited: its draft is saved first (Escape is the
@@ -864,6 +884,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       _editor.text = flowCellEditText(item, cell.column);
       _editor.selection = TextSelection(baseOffset: 0, extentOffset: _editor.text.length);
     });
+    _focusEditor();
     hookDraft();
   }
 
@@ -1132,8 +1153,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   }
 
   // Moves focus out of the list to the first control of the box (the last, going
-  // [back]): the bar's, or the Review panel's when it is open. Focus never
-  // leaves the box this way, so no key meant for the list can reach the page.
+  // [back]): the bar's, or the Review panel's when it is open.
   void _tabToControls({required bool back}) {
     // In reading order: by row (8 px bands), then from the left.
     final controls = [
@@ -1148,10 +1168,12 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   }
 
   // Delete and Backspace in a tracker never reach the page canvas, which would
-  // remove the box: what no control of the box takes stops here.
+  // remove the box: what no control of the box takes stops here. A text field
+  // in the box needs both: Flutter's editing shortcuts sit above this handler.
   KeyEventResult _boxKey(FocusNode node, KeyEvent e) {
     if (!_data.isTracker || !widget.editable) return KeyEventResult.ignored;
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
+    if (FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null) return KeyEventResult.ignored;
     final k = e.logicalKey;
     return k == LogicalKeyboardKey.delete || k == LogicalKeyboardKey.backspace ? KeyEventResult.handled : KeyEventResult.ignored;
   }
@@ -1391,6 +1413,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       _fcEditor.text = item.title;
       _fcEditor.selection = TextSelection(baseOffset: 0, extentOffset: _fcEditor.text.length);
     });
+    _focusEditor();
     hookDraft();
   }
 
@@ -1594,6 +1617,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
               child: TextField(
                 key: const ValueKey('flow-node-editor'),
                 controller: _fcEditor,
+                focusNode: _editorFocus,
                 autofocus: true,
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 12, color: palette.text),
@@ -1670,6 +1694,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       focus: editable ? _focusCell : null,
       editing: editable ? _editing : null,
       editor: _editor,
+      editorFocus: _editorFocus,
       onTapCell: editable ? _tapCell : null,
       onEditCell: editable ? _startEdit : null,
       onStatusTap: editable ? (id, g) => _statusMenu(_selected.contains(id) ? _targets : [id], g) : null,

@@ -260,6 +260,19 @@ void main() {
       expect(t.widget<TextField>(find.byKey(const ValueKey('flow-cell-editor'))).controller!.text, 'Build');
     });
 
+    testWidgets('has the keyboard as soon as it opens, by Enter or a double click', (t) async {
+      await pump(t);
+      bool inEditor() => FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() != null;
+      await dbl(t, 'a');
+      expect(inEditor(), isTrue, reason: 'double click');
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(inEditor(), isFalse);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      expect(inEditor(), isTrue, reason: 'Enter');
+    });
+
     testWidgets('is committed when focus leaves the editor', (t) async {
       await pump(t);
       await dbl(t, 'a');

@@ -19,6 +19,10 @@ const int flowProposalReasonLines = 4;
 /// and the exit lines above and below it hold.
 const double flowApprovalListMinHeight = 96;
 
+/// Below this window height, divided by the text scale, the whole question
+/// scrolls as one instead of in parts.
+const double flowApprovalCompactHeight = 620;
+
 /// What the Review panel asks of the box.
 class TrackerReviewActions {
   const TrackerReviewActions({
@@ -334,54 +338,41 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
     final done = trackerPhasesBecomingDone(widget.data, p);
     final ready = done.every((x) => _ticked.contains(x.id));
     final height = MediaQuery.sizeOf(context).height;
+    // In a short window, or with large text, the parts don't fit one above the
+    // other: the changes, the exit lines and the reason scroll as one, in full.
+    final compact = height / (MediaQuery.textScalerOf(context).scale(100) / 100) < flowApprovalCompactHeight;
     final reasonMax = (height * 0.16).clamp(56.0, 120.0);
     final exitMax = (height * 0.2).clamp(72.0, 170.0);
-    return AlertDialog(
-      key: const ValueKey('flow-approval-dialog'),
-      title: const Text('Approve this proposal?'),
-      content: SizedBox(
-        width: 460,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _area(
-              context,
-              label: 'The steward\'s reason',
-              maxHeight: reasonMax,
-              controller: _reasonScroll,
-              key: const ValueKey('flow-approval-reason-area'),
-              child: Text(p.reason ?? '', key: const ValueKey('flow-approval-reason')),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 8, bottom: 4),
-              child: Text('${lines.length} ${lines.length == 1 ? 'change' : 'changes'}, all shown:', key: const ValueKey('flow-approval-count')),
-            ),
-            Flexible(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: flowApprovalListMinHeight),
-                child: Scrollbar(
-                  controller: _scroll,
-                  thumbVisibility: true,
-                  child: ListView.builder(
-                    key: const ValueKey('flow-approval-lines'),
-                    controller: _scroll,
-                    shrinkWrap: true,
-                    itemCount: lines.length,
-                    itemBuilder: (_, n) => Padding(padding: const EdgeInsets.symmetric(vertical: 2), child: Text('${n + 1}. ${lines[n]}')),
-                  ),
-                ),
-              ),
-            ),
-            if (done.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              _area(
-                context,
-                label: done.length == 1 ? 'Becomes Done' : 'Become Done',
-                maxHeight: exitMax,
-                controller: _exitScroll,
-                key: const ValueKey('flow-approval-exit-area'),
-                child: Column(
+    Widget area({required String label, required double maxHeight, required ScrollController controller, required Key key, required Widget child}) => compact
+        ? Column(
+            key: key,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [Text(label, style: Theme.of(context).textTheme.labelMedium), const SizedBox(height: 2), child],
+          )
+        : _area(context, label: label, maxHeight: maxHeight, controller: controller, key: key, child: child);
+    Widget line(int n) => Padding(padding: const EdgeInsets.symmetric(vertical: 2), child: Text('${n + 1}. ${lines[n]}'));
+    final reason = area(
+      label: 'The steward\'s reason',
+      maxHeight: reasonMax,
+      controller: _reasonScroll,
+      key: const ValueKey('flow-approval-reason-area'),
+      child: Text(p.reason ?? '', key: const ValueKey('flow-approval-reason')),
+    );
+    final count = Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 4),
+      child: Text('${lines.length} ${lines.length == 1 ? 'change' : 'changes'}, all shown:', key: const ValueKey('flow-approval-count')),
+    );
+    final exits = done.isEmpty
+        ? null
+        : Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: area(
+              label: done.length == 1 ? 'Becomes Done' : 'Become Done',
+              maxHeight: exitMax,
+              controller: _exitScroll,
+              key: const ValueKey('flow-approval-exit-area'),
+              child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     for (final ph in done) ...[
@@ -398,8 +389,57 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
                     ],
                   ],
                 ),
+            ),
+          );
+    return AlertDialog(
+      key: const ValueKey('flow-approval-dialog'),
+      title: const Text('Approve this proposal?'),
+      content: SizedBox(
+        width: 460,
+        child: compact
+            ? Scrollbar(
+                controller: _scroll,
+                thumbVisibility: true,
+                child: SingleChildScrollView(
+                  key: const ValueKey('flow-approval-all'),
+                  controller: _scroll,
+                  padding: const EdgeInsets.only(right: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      count,
+                      Column(
+                        key: const ValueKey('flow-approval-lines'),
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [for (var n = 0; n < lines.length; n++) line(n)],
+                      ),
+                      ?exits,
+                      const SizedBox(height: 8),
+                      reason,
+                    ],
+                  ),
+                ),
+              )
+            : Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            reason,
+            count,
+            Flexible(
+              child: Scrollbar(
+                controller: _scroll,
+                thumbVisibility: true,
+                child: ListView.builder(
+                  key: const ValueKey('flow-approval-lines'),
+                  controller: _scroll,
+                  shrinkWrap: true,
+                  itemCount: lines.length,
+                  itemBuilder: (_, n) => line(n),
+                ),
               ),
-            ],
+            ),
+            ?exits,
           ],
         ),
       ),

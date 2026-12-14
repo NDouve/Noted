@@ -396,7 +396,8 @@ final class FlowProposals {
 
   /// The records filed for the flow box [boxId] (its page's; tombstones and
   /// other boxes' records are skipped here). The list is replaced, never
-  /// changed in place.
+  /// changed in place, and keeps the same record objects while they are the
+  /// same: the states are derived again when a record in it is another object.
   final ValueListenable<List<TrackerProposal>> Function(String boxId) recordsFor;
 
   /// Rejects [p]: null when it was rejected, else why not (the binder file is

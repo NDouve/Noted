@@ -17,6 +17,14 @@ import 'tracker_test_support.dart';
 // position is never saved from the rows shown.
 void main() {
   Finder key(String k) => find.byKey(ValueKey(k));
+
+  // The place of a Roadmap row's title on the screen (rows are painted).
+  Offset roadmapRow(WidgetTester t, String id) {
+    final rm = t.state<RoadmapViewState>(find.byType(RoadmapView));
+    final row = rm.layout.byRow[id]!.$2;
+    return t.renderObject<RenderBox>(key('flow-roadmap')).localToGlobal(rm.contentToLocal(Offset(row.textLeft + 20, row.rect.center.dy)));
+  }
+
   const features = FlowTrackerView(type: 'feature');
 
   group('a filter leaves hidden items selected', () {
@@ -174,6 +182,41 @@ void main() {
       },
     );
   });
+  testWidgets('Roadmap: Ctrl+Enter under a filter adds one row in view, with its editor open', (t) async {
+    final before = trackerFlow(view: 'roadmap');
+    final p = await pumpTracker(t, before);
+    p.s.setTrackerView(const FlowTrackerView(type: 'bug'));
+    await t.pump();
+    final rm = t.state<RoadmapViewState>(find.byType(RoadmapView));
+    await t.tapAt(roadmapRow(t, 'w7'));
+    await t.pump(const Duration(milliseconds: 400));
+    expect(rm.selected, {'w7'});
+    rm.addBelow();
+    await t.pump();
+    await t.pump();
+    final id = newIds(p, before).single;
+    expect(p.saved.itemsById[id]!.type, 'bug');
+    expect(rm.selected, {id});
+    expect(find.descendant(of: find.byType(RoadmapView), matching: find.byType(EditableText)), findsOneWidget, reason: 'the editor has its row');
+  });
+
+  testWidgets('Roadmap: a step dropped in its own phase under a sort stays, with the notice', (t) async {
+    final p = await pumpTracker(t, trackerFlow(view: 'roadmap'));
+    p.s.setTrackerView(const FlowTrackerView(sort: FlowTrackerSort.priority));
+    await t.pump();
+    final from = roadmapRow(t, 'w2');
+    final to = roadmapRow(t, 'w6') + const Offset(0, 12);
+    final g = await t.startGesture(from);
+    for (var n = 1; n <= 8; n++) {
+      await g.moveTo(Offset.lerp(from, to, n / 8)!);
+      await t.pump();
+    }
+    await g.up();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text('Clear the filter or sort to move items'), findsOneWidget);
+    expect(p.c.canUndo, isFalse);
+  });
+
   group('positions and ends come from the stored order', () {
     // Drags the first item that is in view.
     Future<void> dragChart(WidgetTester t, TrackerPage p) async {
@@ -427,6 +470,34 @@ void main() {
         expect(p.saved.items.length, trackerFlow().items.length);
       },
     );
+
+    for (final view in ['timeline', 'roadmap']) {
+      testWidgets('a tracker: Backspace and Delete edit a title in the $view', (t) async {
+        final p = await pumpTracker(t, trackerFlow(view: view));
+        if (view == 'timeline') {
+          await t.tap(key('flow-cell-w1-title'));
+          await t.pump(const Duration(milliseconds: 400));
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        } else {
+          await t.tapAt(roadmapRow(t, 'w1'));
+          await t.pump(const Duration(milliseconds: 400));
+          await t.sendKeyEvent(LogicalKeyboardKey.enter);
+        }
+        await t.pumpAndSettle();
+        final field = find.descendant(of: find.byType(FlowBoxView), matching: find.byType(EditableText));
+        expect(field, findsOneWidget);
+        final c = t.widget<EditableText>(field).controller;
+        c.value = const TextEditingValue(text: 'abcdef', selection: TextSelection.collapsed(offset: 3));
+        await t.pump();
+        await t.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await t.pump();
+        expect(c.text, 'abdef');
+        await t.sendKeyEvent(LogicalKeyboardKey.delete);
+        await t.pump();
+        expect(c.text, 'abef');
+        expect(p.c.page.node(p.boxId), isNotNull);
+      });
+    }
 
     testWidgets(
       'a tracker: Delete with a control focused in the Roadmap leaves the box',

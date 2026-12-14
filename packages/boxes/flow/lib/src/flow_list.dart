@@ -103,6 +103,7 @@ class FlowList extends StatelessWidget {
     this.focus,
     this.editing,
     this.editor,
+    this.editorFocus,
     this.onTapCell,
     this.onEditCell,
     this.onStatusTap,
@@ -124,6 +125,10 @@ class FlowList extends StatelessWidget {
   final FlowCell? focus;
   final FlowCell? editing;
   final TextEditingController? editor;
+
+  /// The open editor's focus node: the view focuses it, since the list itself
+  /// has the focus when an editor opens (`autofocus` doesn't take it then).
+  final FocusNode? editorFocus;
 
   /// A cell was tapped; [toggle] when Ctrl or Cmd was held.
   final void Function(FlowCell cell, {required bool toggle})? onTapCell;
@@ -264,6 +269,7 @@ class FlowList extends StatelessWidget {
           child: TextField(
             key: flowCellEditorKey,
             controller: editor,
+            focusNode: editorFocus,
             autofocus: true,
             style: text,
             decoration: const InputDecoration(isDense: true, border: InputBorder.none, contentPadding: EdgeInsets.symmetric(vertical: 6)),

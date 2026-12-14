@@ -14,7 +14,7 @@ import 'package:noted_core/noted_core.dart';
 import 'draft_hook.dart';
 import 'flow_header.dart';
 import 'flow_module.dart';
-import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly, flowMakeTrackerBlocked;
+import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly, flowClearToMoveText, flowMakeTrackerBlocked;
 import 'roadmap_layout.dart';
 import 'roadmap_painter.dart';
 import 'timeline_painter.dart';
@@ -542,6 +542,14 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
     _onPanCancel();
     if (id == null) return;
     if (kind == _Drag.step && drop != null) {
+      // Under a sort the place in a phase isn't the stored one: the drop would
+      // change an order that can't be seen. Into another phase it may go.
+      if (widget.sort != FlowTrackerSort.stored && _data.itemsById[id]?.parent == drop.parent) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..clearSnackBars()
+          ..showSnackBar(const SnackBar(content: Text(flowClearToMoveText)));
+        return;
+      }
       final op = dropOp(id, drop);
       if (op != null) apply([op]);
     } else if (kind == _Drag.column && slot != null) {
@@ -685,8 +693,15 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
     ])) {
       return;
     }
-    // An editor is never opened without a row.
-    if (!layout.byRow.containsKey(n)) return;
+    // An editor is never opened without a row: under a filter the row is there
+    // once the box has been built again.
+    if (layout.byRow.containsKey(n)) return _editNew(n);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && layout.byRow.containsKey(n)) _editNew(n);
+    });
+  }
+
+  void _editNew(String n) {
     setState(() {
       _selected
         ..clear()

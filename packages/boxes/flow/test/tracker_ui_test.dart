@@ -585,6 +585,69 @@ void main() {
       expect(p.saved.itemsById.containsKey('n1'), isFalse);
     });
 
+    for (final (what, change) in [
+      ('withdrawn', (ValueNotifier<List<TrackerProposal>> n) => n.value = const []),
+      ('replaced by other ops', (ValueNotifier<List<TrackerProposal>> n) => n.value = [proposal('pr1', [add('n2', 'Another')])]),
+    ]) {
+      testWidgets('a proposal $what while its question is open is not approved', (t) async {
+        final n = ValueNotifier([proposal('pr1', [add('n1', 'New one')])]);
+        final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+        await openReview(t);
+        await tap(t, 'flow-proposal-approve-pr1');
+        change(n);
+        await t.pump();
+        await t.tap(key('flow-approval-approve'));
+        await t.pumpAndSettle();
+        expect(p.saved.itemsById.keys, isNot(anyOf(contains('n1'), contains('n2'))));
+        expect(p.c.canUndo, isFalse);
+      });
+    }
+
+    testWidgets('a new list of the same records derives nothing again', (t) async {
+      final r = proposal('pr1', [add('n1', 'New one')]);
+      final n = ValueNotifier([r]);
+      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      final runs = trackerProposalDerivations;
+      for (var k = 0; k < 5; k++) {
+        n.value = [r];
+        await t.pump();
+      }
+      expect(trackerProposalDerivations, runs);
+    });
+
+    for (final (size, scale) in [(const Size(640, 480), 1.0), (const Size(640, 480), 2.0), (const Size(800, 600), 2.0), (const Size(1280, 720), 2.0)]) {
+      testWidgets('the changes show in a ${size.width.round()} x ${size.height.round()} window at text size $scale, and the tick can be reached', (t) async {
+        final data = trackerFlow(p1Closed: true, p1Confirmed: true);
+        final long = data.withRecords(FlowKind.item, [for (final i in data.items) i.id == 'p1' ? i.withFields({'exit': 'Exit ${'y ' * 900}', 'exitConfirmed': null}) : i]);
+        final ops = [
+          for (var k = 0; k < 10; k++) add('m$k', 'Item $k'),
+          {'op': 'updateItem', 'id': 'p1', 'fields': {'state': 'done'}, 'expect': {'state': 'active'}},
+        ];
+        final n = ValueNotifier([proposal('p00000000000001', ops, reason: 'r ' * 900)]);
+        await pumpTracker(t, long, boxId: trackerBoxId, module: trackerModule(source(n, [])));
+        await openReview(t);
+        await t.ensureVisible(key('flow-proposal-approve-p00000000000001'));
+        await t.tap(key('flow-proposal-approve-p00000000000001'));
+        t.view.physicalSize = size;
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        await t.pumpAndSettle();
+        final dialog = t.getRect(key('flow-approval-dialog'));
+        expect(dialog.bottom, lessThanOrEqualTo(size.height));
+        final first = t.getRect(find.textContaining('1. addItem').first);
+        final approve = t.getRect(key('flow-approval-approve'));
+        expect(first.top, greaterThan(0));
+        expect(first.top + 20, lessThan(approve.top), reason: 'the first change is in view, above the buttons');
+        expect(t.widget<FilledButton>(key('flow-approval-approve')).onPressed, isNull);
+        await t.ensureVisible(key('flow-approval-met-p1'));
+        await t.pumpAndSettle();
+        await t.tap(key('flow-approval-met-p1'));
+        await t.pump();
+        expect(t.widget<FilledButton>(key('flow-approval-approve')).onPressed, isNotNull);
+        expect(key('flow-approval-approve').hitTestable(), findsOneWidget);
+      });
+    }
+
     testWidgets('a record of another box is neither listed, counted nor approvable', (t) async {
       final other = TrackerProposal.filed(
         id: 'p00000000000009',
