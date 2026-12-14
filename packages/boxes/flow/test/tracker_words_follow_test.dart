@@ -813,4 +813,44 @@ void main() {
       reason: out.join(' | '),
     );
   });
+
+  test('U-2: ops after a step the box is too full for are shown as sent, with invisible characters made visible', () {
+    final big = 'x' * 450;
+    final d = FlowData(
+      statuses: FlowData.defaultStatuses(),
+      groups: const [],
+      items: [
+        for (var i = 0; i < 1900; i++)
+          item('i$i', 'Item $i', i.toString().padLeft(5, '0'), {'notes': big}),
+      ],
+      links: const [],
+    );
+    final zw = String.fromCharCode(0x200B);
+    final ops = <Map<String, Object?>>[
+      for (var k = 0; k < 6; k++)
+        {
+          'op': 'updateItem',
+          'id': 'i$k',
+          'fields': {'notes': 'y' * 20000},
+        },
+      {
+        'op': 'updateItem',
+        'id': 'i1',
+        'fields': {'title': 'A${zw}B'},
+      },
+      {
+        'op': 'updateItem',
+        'id': 'i2',
+        'fields': {'title': 'Later'},
+      },
+    ];
+    expect(applyFlowOps(d, [for (final o in ops) FlowWireOp.fromJson(o)]), isNot(isA<FlowOpsApplied>()));
+    final out = say(ops, d);
+    for (final n in [6, 7]) {
+      expect(out[n], startsWith('Shown as sent: the box is too full to follow this step by step'), reason: out.join(' | '));
+    }
+    expect(out[6], contains('A‹U+200B›B'), reason: 'raw text, with the invisible character shown');
+    expect(out[6], isNot(contains(zw)));
+    expect(out.where((s) => s.startsWith('Not checked')), isEmpty);
+  });
 }

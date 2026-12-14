@@ -58,6 +58,10 @@ List<String> trackerOpSentences(List<Object?> ops, FlowData box) {
   FlowData? state = box;
   var skipTo = -1; // ops up to this index went through one joint apply
   FlowData? joint;
+  // A size limit stopped the step by step and no joint apply followed: the ops
+  // from there can't be followed, and the lines say so (U-2).
+  var full = false;
+  final tooFull = <int>{};
   for (var n = 0; n < ops.length; n++) {
     final o = ops[n];
     if (o is! Map) {
@@ -70,6 +74,7 @@ List<String> trackerOpSentences(List<Object?> ops, FlowData box) {
     maps.add(a);
     if (state == null || n <= skipTo) {
       states.add(null);
+      if (full || n <= skipTo) tooFull.add(n);
       if (n == skipTo) state = joint;
       continue;
     }
@@ -79,6 +84,7 @@ List<String> trackerOpSentences(List<Object?> ops, FlowData box) {
     if (next == null && limit) {
       // Approve applies all the ops at once and checks the box's size at the end:
       // an op that only passes through a size over the limit is judged so too.
+      joint = null;
       for (var k = n + 1; k < ops.length; k++) {
         joint = _advanceAll(states[n]!, [for (var j = n; j <= k; j++) ops[j]]);
         if (joint != null) {
@@ -86,6 +92,7 @@ List<String> trackerOpSentences(List<Object?> ops, FlowData box) {
           break;
         }
       }
+      if (joint == null) full = true;
     }
   }
   // What the names were at any point of the proposal: two things that carry one
@@ -97,7 +104,10 @@ List<String> trackerOpSentences(List<Object?> ops, FlowData box) {
       if (maps[n] == null)
         'Not a change: ${_plain(ops[n])}'
       else if (states[n] == null)
-        'Not checked against the box (an earlier change does not apply): ${_plain(maps[n])}'
+        if (tooFull.contains(n))
+          'Shown as sent: the box is too full to follow this step by step: ${flowShowInvisible(_plain(maps[n]))}'
+        else
+          'Not checked against the box (an earlier change does not apply): ${_plain(maps[n])}'
       else
         _word(() => _Words(states[n]!, marks, ever).one(maps[n]!), maps[n]!),
   ];
