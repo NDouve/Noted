@@ -872,7 +872,9 @@ final String _goodName = attachmentFileName(contentHash(_goodBytes), 'bin');
 // One sequence
 
 class _Run {
-  _Run(this.seed, {this.mobile = false, this.android = false, bool ai = false}) : ai = ai || _xOnly == _aiKind, rng = Random(seed);
+  _Run(this.seed, {this.mobile = false, this.android = false, bool ai = false, this.aiKind = _aiKind})
+    : ai = ai || _xOnly == _aiKind,
+      rng = Random(seed);
 
   final int seed;
 
@@ -890,6 +892,9 @@ class _Run {
   /// task 7): the notebook has an AI access service, and the scripted step is
   /// that kind alone. Its own seeds, so the seeds before it keep their walks.
   final bool ai;
+
+  /// The scripted kind an AI sequence runs.
+  final String aiKind;
   final Random rng;
   final List<String> trace = [];
 
@@ -5469,6 +5474,9 @@ const _xKinds = [
 /// among [_xKinds], which would change what every other seed draws.
 const _aiKind = 'ai:replaceExpectRevisionDuringPublish';
 
+/// The other scripted kinds of AI sequences, each with seeds of its own.
+const _aiEditsKind = 'ai:replaceExpectRevisionWithEdits';
+
 String _xName(String path) => path.split(RegExp(r'[\\/]')).last;
 
 /// The folder at [path] holds exactly [files] (name to bytes).
@@ -5486,7 +5494,7 @@ extension _XSteps on _Run {
   Future<void> _xStep(int n) async {
     final sorted = [..._xKinds]..shuffle(_xrng);
     sorted.sort((a, b) => (_xTried[a] ?? 0).compareTo(_xTried[b] ?? 0));
-    for (final k in ai ? [_aiKind] : (_xOnly.isEmpty ? sorted : [_xOnly])) {
+    for (final k in ai ? [aiKind] : (_xOnly.isEmpty ? sorted : [_xOnly])) {
       if (_xSkip.split(',').contains(k)) continue;
       trace.add('x $k');
       String? ran;
@@ -5578,6 +5586,8 @@ extension _XSteps on _Run {
         return _xSplitDelete(kind);
       case 'ai:replaceExpectRevisionDuringPublish':
         return _xAiReplaceExpect(kind);
+      case _aiEditsKind:
+        return _xAiReplaceWithEdits(kind);
       case 'delete:inPlaceRenamed':
       case 'delete:inPlaceUndo':
       case 'delete:inPlaceKilled':
@@ -6998,6 +7008,107 @@ extension _XSteps on _Run {
     return kind;
   }
 
+  // An AI box on page [id], which is open when this returns, with the Writer
+  // code of one connection (full Writer permission).
+  Future<({String boxId, String code})> _xAiBox(String id) async {
+    await nb.open(id);
+    expect(nb.current!.readOnly, isFalse, reason: 'seed $seed: the page is open for editing');
+    final boxId = ((seed * 100000 + ++_boxCounter) + 0x1000000000000000).toRadixString(16);
+    nb.current!.insertBox(
+      BoxRecord.create(
+        id: boxId,
+        typeId: aiBoxTypeId,
+        dataVersion: 1,
+        bounds: const Bounds(300, 700, 200, 40),
+        data: RawJson.encode({
+          'document': {
+            'type': 'page',
+            'children': [
+              {
+                'type': 'paragraph',
+                'data': {
+                  'delta': [
+                    {'insert': 'ai start'},
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+        snapshotText: 'ai start',
+        rev: 'airev$seed',
+      ),
+    );
+    await nb.flush();
+    final code = await _ai.connect(boxId, role: AiCodeRole.writer, label: 'reload');
+    await _ai.setWriterPermission(boxId, AiWriterPermission.full);
+    nb.aiApprover = (_) async => true;
+    await nb.flush();
+    return (boxId: boxId, code: code);
+  }
+
+  // `ai:replaceExpectRevisionWithEdits` (design 2026-12-13-01, revision 3.1): an
+  // AI replaces its box on the open page, naming the revision it read, while the
+  // user's edits of other boxes are unsaved: made before the write, and while it
+  // is being published. The file doesn't change (the replace lands), then it
+  // does (`stale`, what the other writer left stays). The user's boxes are on
+  // the screen, in the file and in a fresh notebook every time.
+  Future<String?> _xAiReplaceWithEdits(String kind) async {
+    await _removeDups();
+    final id = model.keys.elementAt(rng.nextInt(model.length));
+    final m = model[id]!;
+    final (:boxId, :code) = await _xAiBox(id);
+    BoxRecord onDisk() => _disk(id).node(boxId)! as BoxRecord;
+    String revision() => boxContentRevision(onDisk().data!.decode());
+    for (final changed in [false, true]) {
+      final text = changed ? 'must not land' : 'replaced';
+      final read = revision();
+      _addBox(m, nb.current!); // unsaved when the write arrives
+      // At the publish of the replace: the first write after the pending edits'.
+      var fired = false;
+      storeOf(m.loc).beforeWrite = () {
+        storeOf(m.loc).beforeWrite = () {
+          fired = true;
+          _addBox(m, nb.current!);
+          if (!changed) return;
+          final page = _disk(id);
+          final b = page.node(boxId)! as BoxRecord;
+          final next = applyAiWrite(
+            (b.data!.decode()! as Map).cast<String, Object?>(),
+            const AiWrite(connectionId: 'other', content: 'sync arrival', mode: AiWriteMode.append),
+          );
+          _externalWriteSync(
+            id,
+            page.replaceNode(b.withContent(data: RawJson.encode(next), dataVersion: 1, snapshotText: 'sync arrival', newRev: 'syncedits$seed')),
+          );
+        };
+      };
+      final r = await nb.handleAiLink(
+        AiLinkWriteBox(code: code, session: 'reload', box: boxId, mode: AiLinkMode.replace, content: text, expectRevision: read),
+      );
+      storeOf(m.loc).beforeWrite = null;
+      expect(fired, isTrue, reason: 'seed $seed: $kind: the edit came at the publish of the replace');
+      if (changed) {
+        expect(r, isA<AiLinkError>(), reason: 'seed $seed: $kind: the replace over a changed file is refused');
+        expect((r as AiLinkError).wireCode, 'stale');
+      } else {
+        expect(r, isA<AiLinkWritten>(), reason: 'seed $seed: $kind: ${r is AiLinkError ? r.message : ''}');
+      }
+      await nb.flush();
+      expect(_textOf(onDisk()), changed ? allOf(contains('sync arrival'), isNot(contains(text))) : contains(text));
+      expect((nb.current!.page.node(boxId)! as BoxRecord).isConflicted, isFalse, reason: 'seed $seed: $kind: nobody edited the AI box on the screen');
+      m.boxes[boxId] = _val(onDisk());
+      await _settle();
+      await verify('$kind (${changed ? 'changed' : 'unchanged'} file)', fresh: true);
+      if (nb.currentId != id) await nb.open(id);
+    }
+    // The steps after this one edit the model's boxes as notes.
+    nb.current!.delete(boxId);
+    m.boxes.remove(boxId);
+    await nb.flush();
+    return kind;
+  }
+
   // A listing of the page's folder that fails counts as the page: kept.
   Future<String?> _xListingFails(String kind) async {
     final d = await _xDeleted(1, inPlace: false, locs: {'pages'});
@@ -7157,7 +7268,7 @@ const _expectedKinds = {
   'delete:restoredBeforeWatcherQuit', 'delete:trashRestoredBeforeWatcherExpiry', //
   'delete:trashRestoredBeforeWatcherQuit', 'delete:restoredMidExpiry', 'delete:expiryKeptThenRestored', //
   'delete:expiryHeld', 'delete:expiryListingFails', 'delete:subpageOtherFolder', 'kept:replaceTarget', //
-  'ai:replaceExpectRevisionDuringPublish', //
+  'ai:replaceExpectRevisionDuringPublish', 'ai:replaceExpectRevisionWithEdits', //
   'drop:sameLengthRewrite', //
   'merge:originalHoldsOtherPage', //
 };
@@ -7438,11 +7549,11 @@ void main() {
   // done it copies and keeps the originals, which the `move:copy*` and
   // `move:deleteOriginal*` kinds model as a page kept in both places (`_dups`).
 
-  Future<void> sequence(int seed, {bool mobile = false, bool android = false, bool ai = false, void Function()? presets}) async {
+  Future<void> sequence(int seed, {bool mobile = false, bool android = false, bool ai = false, String aiKind = _aiKind, void Function()? presets}) async {
     if (!android && !ai) _started++;
     _resetTried();
     presets?.call();
-    final run = _Run(seed, mobile: mobile, android: android, ai: ai);
+    final run = _Run(seed, mobile: mobile, android: android, ai: ai, aiKind: aiKind);
     try {
       await run.start();
       for (var i = 1; i <= _steps; i++) {
@@ -7450,7 +7561,7 @@ void main() {
       }
       await run.nb.flush();
       await run.verify('end', fresh: true);
-      if (ai) expect(run.kinds, contains(_aiKind), reason: 'the AI kind never ran');
+      if (ai) expect(run.kinds, contains(aiKind), reason: 'the AI kind never ran');
       if (_xOnly.isNotEmpty) expect(run.kinds, contains(_xOnly), reason: 'the forced kind never ran (its preconditions were not met)');
       if (android) expect(androidLinkCalls, greaterThan(0), reason: 'the sequence never published through the Android path');
       if (const bool.fromEnvironment('RELOAD_TRACE')) debugPrint(run.trace.join('\n'));
@@ -7612,6 +7723,16 @@ void main() {
     () => sequence(7001, ai: true, android: true),
     timeout: const Timeout(Duration(minutes: 3)),
   );
+
+  // The open page's conditional write with the user's edits around it (design
+  // 2026-12-13-01, revision 3.1).
+  for (final seed in [7101, 7102]) {
+    test(
+      'AI sequence with edits in another box, seed $seed: the files and a fresh notebook equal the model',
+      () => sequence(seed, ai: true, aiKind: _aiEditsKind),
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
 
   test('the seeds reach every kind of step', () {
     if (_troubleOnly.isNotEmpty || _started < _seeds.length + _extraSeeds) {

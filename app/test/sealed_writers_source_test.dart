@@ -21,6 +21,7 @@ final Map<String, RegExp> _writers = {
   'commit': RegExp(r'\.commit\('),
   'editBox': RegExp(r'\.editBox\('),
   'replaceBoxData': RegExp(r'\.replaceBoxData\('),
+  'putBoxRecord': RegExp(r'\.putBoxRecord\('),
   'commitBoxSettings': RegExp(r'\.commitBoxSettings\('),
   'withLabel': RegExp(r'\.withLabel\('),
   'withRawLabel': RegExp(r'\.withRawLabel\('),
@@ -199,8 +200,12 @@ const Map<String, (int, String)> _callers = {
     'orphan reassign skips a sealed box (_stewardOrphanSkip, sealedBoxText) and _stewardPublishBox returns null for one',
   ),
   'app/lib/src/notebook.dart|commitBox': (
-    5,
-    'closed steward writes and the AI write: _stewardLive is null for a sealed box, written() answers sealRefusal, _aiTargetRefusal refuses it',
+    6,
+    'closed steward writes and the AI writes (the closed page\'s, and the open page\'s replace with expect_revision, made from the file\'s box): _stewardLive is null for a sealed box, written() answers sealRefusal, _aiTargetRefusal refuses it',
+  ),
+  'app/lib/src/notebook.dart|putBoxRecord': (
+    1,
+    '_showReplaced: the AI replace that landed, judged by _aiTargetRefusal on the file\'s box and the screen\'s; putBoxRecord returns false for a sealed record',
   ),
   'app/lib/src/notebook.dart|replaceBoxData': (
     6,
