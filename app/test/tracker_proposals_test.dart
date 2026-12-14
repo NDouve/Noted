@@ -306,6 +306,68 @@ void main() {
     });
   });
 
+  group('cleanup by the 30-day rules', () {
+    late String code, page, box;
+    final day = const Duration(days: 1).inMilliseconds;
+    setUp(() async {
+      code = await connected();
+      (page, box) = await trackerBox(code);
+    });
+
+    Map<String, Object?>? stored(String id) {
+      final raw = savedBinder().trackerProposalEntries!.where((e) => e.record?.id == id);
+      return raw.isEmpty ? null : jsonDecode(raw.single.raw) as Map<String, Object?>;
+    }
+
+    test('a proposal written cleans: an old applied record goes, an old rejected one becomes a tombstone, a tombstone stays', () async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final applied = record('appl0001', page, box, [_idea]);
+      final rejected = record('rejd0001', page, box, [_idea]).rejectedAt(now - 40 * day);
+      final tomb = record('tomb0001', page, box, [_idea]).rejectedAt(now - 100 * day).tombstone;
+      final recent = record('rcnt0001', page, box, [_idea]).rejectedAt(now - 5 * day);
+      // The box says appl0001 was applied 40 days ago.
+      final top = {
+        ...flowOf(box).top,
+        'tracker': {
+          'v': 1,
+          'applied': [
+            {'id': 'appl0001', 'at': now - 40 * day},
+          ],
+        },
+      };
+      final marked = FlowData(top: top, statuses: flowOf(box).statuses, items: flowOf(box).items);
+      expect(nb.current!.replaceBoxData({box: codec.decode(marked.toJson(), 1)}), 1);
+      await nb.flush();
+      writeCopy([applied, rejected, tomb, recent]);
+      await nb.refreshBinderCopies(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      idOf(await propose(code, page, box, [_idea]));
+      expect(stored('appl0001'), isNull, reason: 'applied more than 30 days ago');
+      final r = stored('rejd0001')!;
+      expect(r.keys.toSet(), {'id', 'state', 'decidedAt'}, reason: 'rejected more than 30 days ago: a tombstone');
+      expect(stored('tomb0001')!.keys.toSet(), {'id', 'state', 'decidedAt'}, reason: 'a tombstone stays');
+      expect(stored('rcnt0001')!.containsKey('ops'), isTrue, reason: 'rejected 5 days ago: kept whole');
+    });
+
+    test('nothing written to trackerProposals, nothing cleaned: reading leaves the binder file as it is', () async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final old = record('rejd0002', page, box, [_idea]).rejectedAt(now - 40 * day);
+      idOf(await propose(code, page, box, [_idea]));
+      final file = File('$binderPath/$binderFileName');
+      // The old record arrives with a copy; merging it in is a write of the
+      // member, so it may be cleaned then. Once it is in, reading again writes nothing.
+      writeCopy([old]);
+      await nb.refreshBinderCopies(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      final bytes = file.readAsBytesSync();
+      final stamp = file.lastModifiedSync();
+      await nb.refreshTrackerProposals(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(file.readAsBytesSync(), bytes);
+      expect(file.lastModifiedSync(), stamp);
+    });
+  });
+
   group('copies of the binder file', () {
     late String code, page, box;
     setUp(() async {
