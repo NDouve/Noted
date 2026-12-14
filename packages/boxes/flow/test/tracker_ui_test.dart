@@ -593,6 +593,36 @@ void main() {
       expect(key('flow-proposal-p00000000000001'), findsOneWidget, reason: 'open again');
     });
 
+    for (final h in [900.0, 700.0]) {
+      testWidgets('a long reason and a long exit line leave the list of changes its room, in a ${h.round()} px window', (t) async {
+        // A reason whose lines look like a list of changes, and an exit line of 2,000 characters.
+        final reason = [for (var k = 1; k <= 30; k++) '$k. addItem: title = "Fake change $k"'].join('\n') + '\n${'x' * 800}';
+        final data = trackerFlow(p1Closed: true, p1Confirmed: true);
+        final long = data.withRecords(FlowKind.item, [for (final i in data.items) i.id == 'p1' ? i.withFields({'exit': 'Exit ${'y' * 2000}', 'exitConfirmed': null}) : i]);
+        final ops = [
+          for (var k = 0; k < 40; k++) add('m$k', 'Item number $k'),
+          {'op': 'updateItem', 'id': 'p1', 'fields': {'state': 'done'}, 'expect': {'state': 'active'}},
+        ];
+        final n = ValueNotifier([proposal('p00000000000001', ops, reason: reason)]);
+        await pumpTracker(t, long, boxId: trackerBoxId, module: trackerModule(source(n, [])));
+        t.view.physicalSize = Size(1400, h);
+        await openReview(t);
+        await tap(t, 'flow-proposal-approve-p00000000000001');
+        expect(t.takeException(), isNull, reason: 'nothing overflows');
+        expect(t.getSize(key('flow-approval-lines')).height, greaterThanOrEqualTo(flowApprovalListMinHeight));
+        expect(t.getSize(key('flow-approval-reason-area')).height, lessThanOrEqualTo(120));
+        expect(t.getSize(key('flow-approval-exit-area')).height, lessThanOrEqualTo(170));
+        expect(t.getRect(key('flow-approval-dialog')).bottom, lessThanOrEqualTo(h));
+        expect(find.text('40 changes, all shown:'), findsNothing, reason: 'the proposal has 41 ops');
+        expect(find.text('41 changes, all shown:'), findsOneWidget);
+        // The fake lines are inside the reason's own area, not among the changes.
+        expect(find.descendant(of: key('flow-approval-lines'), matching: find.textContaining('Fake change')), findsNothing);
+        // The tick and Approve stay reachable.
+        await tap(t, 'flow-approval-met-p1');
+        expect(t.widget<FilledButton>(key('flow-approval-approve')).onPressed, isNotNull);
+      });
+    }
+
     testWidgets('the approval lists every change, scrollable, and says how many', (t) async {
       final ops = [for (var k = 0; k < 40; k++) add('m$k', 'Item number $k')];
       final n = ValueNotifier([proposal('p00000000000001', ops)]);

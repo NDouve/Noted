@@ -11,6 +11,10 @@ import 'tracker_support.dart';
 /// How many lines a Review list shows before it says "and N more".
 const int flowReviewListLimit = 20;
 
+/// The least height the approval's list of changes keeps, whatever the reason
+/// and the exit lines above and below it hold.
+const double flowApprovalListMinHeight = 96;
+
 /// What the Review panel asks of the box.
 class TrackerReviewActions {
   const TrackerReviewActions({
@@ -275,11 +279,43 @@ class TrackerApprovalDialog extends StatefulWidget {
 class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
   final Set<String> _ticked = {};
   final ScrollController _scroll = ScrollController();
+  final ScrollController _reasonScroll = ScrollController();
+  final ScrollController _exitScroll = ScrollController();
 
   @override
   void dispose() {
     _scroll.dispose();
+    _reasonScroll.dispose();
+    _exitScroll.dispose();
     super.dispose();
+  }
+
+  // A labelled area that scrolls when its text is taller than [maxHeight], so
+  // a long text can't push the list of changes out of the dialog.
+  Widget _area(BuildContext context, {required String label, required double maxHeight, required ScrollController controller, required Widget child, Key? key}) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: theme.textTheme.labelMedium),
+        const SizedBox(height: 2),
+        // A Material, so a tile inside paints its ink on it.
+        Material(
+          color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+          shape: RoundedRectangleBorder(side: BorderSide(color: theme.dividerColor), borderRadius: BorderRadius.circular(4)),
+          child: ConstrainedBox(
+            key: key,
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: Scrollbar(
+              controller: controller,
+              thumbVisibility: true,
+              child: SingleChildScrollView(controller: controller, padding: const EdgeInsets.all(6), child: SizedBox(width: double.infinity, child: child)),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -288,6 +324,9 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
     final lines = trackerApprovalLines(p.ops ?? const [], widget.data);
     final done = trackerPhasesBecomingDone(widget.data, p);
     final ready = done.every((x) => _ticked.contains(x.id));
+    final height = MediaQuery.sizeOf(context).height;
+    final reasonMax = (height * 0.16).clamp(56.0, 120.0);
+    final exitMax = (height * 0.2).clamp(72.0, 170.0);
     return AlertDialog(
       key: const ValueKey('flow-approval-dialog'),
       title: const Text('Approve this proposal?'),
@@ -297,35 +336,59 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(p.reason ?? '', key: const ValueKey('flow-approval-reason')),
+            _area(
+              context,
+              label: 'The steward\'s reason',
+              maxHeight: reasonMax,
+              controller: _reasonScroll,
+              key: const ValueKey('flow-approval-reason-area'),
+              child: Text(p.reason ?? '', key: const ValueKey('flow-approval-reason')),
+            ),
             Padding(
               padding: const EdgeInsets.only(top: 8, bottom: 4),
               child: Text('${lines.length} ${lines.length == 1 ? 'change' : 'changes'}, all shown:', key: const ValueKey('flow-approval-count')),
             ),
             Flexible(
-              child: Scrollbar(
-                controller: _scroll,
-                thumbVisibility: true,
-                child: ListView.builder(
-                  key: const ValueKey('flow-approval-lines'),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: flowApprovalListMinHeight),
+                child: Scrollbar(
                   controller: _scroll,
-                  shrinkWrap: true,
-                  itemCount: lines.length,
-                  itemBuilder: (_, n) => Padding(padding: const EdgeInsets.symmetric(vertical: 2), child: Text('${n + 1}. ${lines[n]}')),
+                  thumbVisibility: true,
+                  child: ListView.builder(
+                    key: const ValueKey('flow-approval-lines'),
+                    controller: _scroll,
+                    shrinkWrap: true,
+                    itemCount: lines.length,
+                    itemBuilder: (_, n) => Padding(padding: const EdgeInsets.symmetric(vertical: 2), child: Text('${n + 1}. ${lines[n]}')),
+                  ),
                 ),
               ),
             ),
-            for (final ph in done) ...[
+            if (done.isNotEmpty) ...[
               const SizedBox(height: 8),
-              Text('${flowOneLine(ph.title)} becomes Done. Its exit line:'),
-              Text(ph.exit.isEmpty ? '(no exit line)' : ph.exit, key: ValueKey('flow-approval-exit-${ph.id}')),
-              CheckboxListTile(
-                key: ValueKey('flow-approval-met-${ph.id}'),
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                title: const Text('Exit line met'),
-                value: _ticked.contains(ph.id),
-                onChanged: ph.exit.isEmpty ? null : (v) => setState(() => v == true ? _ticked.add(ph.id) : _ticked.remove(ph.id)),
+              _area(
+                context,
+                label: done.length == 1 ? 'Becomes Done' : 'Become Done',
+                maxHeight: exitMax,
+                controller: _exitScroll,
+                key: const ValueKey('flow-approval-exit-area'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final ph in done) ...[
+                      Text('${flowOneLine(ph.title)} becomes Done. Its exit line:'),
+                      Text(ph.exit.isEmpty ? '(no exit line)' : ph.exit, key: ValueKey('flow-approval-exit-${ph.id}')),
+                      CheckboxListTile(
+                        key: ValueKey('flow-approval-met-${ph.id}'),
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        title: const Text('Exit line met'),
+                        value: _ticked.contains(ph.id),
+                        onChanged: ph.exit.isEmpty ? null : (v) => setState(() => v == true ? _ticked.add(ph.id) : _ticked.remove(ph.id)),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ],
           ],

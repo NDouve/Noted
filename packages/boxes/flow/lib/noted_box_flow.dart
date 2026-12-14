@@ -22,7 +22,7 @@ export 'src/org_layout.dart';
 export 'src/org_painter.dart';
 export 'src/tracker_bar.dart' show FlowTrackerBar, flowTrackerBarHeight, flowTrackerStripHeight;
 export 'src/tracker_item_dialog.dart' show TrackerApply, TrackerItemDialog, showTrackerItemDialog;
-export 'src/tracker_review_panel.dart' show TrackerApprovalDialog, TrackerReviewActions, TrackerReviewPanel, showTrackerApprovalDialog;
+export 'src/tracker_review_panel.dart' show TrackerApprovalDialog, TrackerReviewActions, flowApprovalListMinHeight, TrackerReviewPanel, showTrackerApprovalDialog;
 export 'src/tracker_support.dart';
 export 'src/roadmap_layout.dart';
 export 'src/roadmap_painter.dart';
