@@ -1199,13 +1199,19 @@ extension NotebookSteward on Notebook {
     try {
       final s = _stewardSection(binderPath);
       if (s == null || s.saved?.steward == null) return false;
-      var filled = false;
-      await _stewardSettingsChange(s, (st) {
+      Map<String, Object?>? written;
+      final out = await _stewardSettingsChange(s, (st) {
         // Each try: decided on the settings of the bytes just read.
-        filled = stewardRulesAreEmpty(st.data.rules);
-        return filled ? st.withRules(stewardRulesDocumentOf(text)) : st;
+        written = null;
+        if (!stewardRulesAreEmpty(st.data.rules)) return st;
+        final next = st.withRules(stewardRulesDocumentOf(text));
+        written = next.data.rules;
+        return next;
       });
-      return filled;
+      // A later try may have found no steward settings (this isn't asked
+      // then): only the binder of the try that finished says what was filled.
+      final rules = out.steward?.data.rules;
+      return written != null && rules != null && jsonEncode(rules) == jsonEncode(written);
     } on Object catch (e) {
       debugPrint('Filling the steward rules of $binderPath failed: $e');
       return false;

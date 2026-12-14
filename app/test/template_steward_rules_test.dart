@@ -20,6 +20,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted/src/template_dialogs.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/binder_seams.dart';
 import 'support/notebook_folder.dart';
 
 const String filledNotice =
@@ -32,15 +33,18 @@ void main() {
   late String binderPath;
   late List<String> notices;
   late StreamSubscription<String> noticeSub;
+  late Seams seams;
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('noted_template_rules');
+    seams = Seams();
     data = await Directory('${root.path}/data').create();
     nb = Notebook(
       PageStore(await Directory('${data.path}/pages').create()),
       buildModules(),
       saveDelay: Duration.zero,
       bindersFile: File('${data.path}/binders.json'),
+      binderStoreFactory: (d) => SeamStore(d, seams),
     );
     await nb.load();
     binderPath = (await nb.addBinder(
@@ -300,6 +304,21 @@ void main() {
       );
       await nb.createPageFromTemplate(await bundled(), binderPath: binderPath);
       expect(rulesText(savedBinder()), 'Arrived first.');
+      expect(notices, isEmpty);
+    });
+
+    test('a fill whose second try finds no steward settings says nothing (Codex run-diff-20 R-1)', () async {
+      final without = binderFile().readAsStringSync();
+      await withSteward();
+      // Sync puts an older binder file back between the first try's read and its publish.
+      var tries = 0;
+      seams.beforeMoveAside = () {
+        if (tries++ == 0) binderFile().writeAsStringSync(without);
+      };
+      await nb.createPageFromTemplate(await bundled(), binderPath: binderPath);
+      seams.beforeMoveAside = null;
+      expect(tries, greaterThan(0), reason: 'the seam ran');
+      expect(binderFile().readAsStringSync(), isNot(contains('"steward"')));
       expect(notices, isEmpty);
     });
 
