@@ -59,6 +59,17 @@ const Map<String, ({int count, String reason})> exempt = {
 
 final RegExp _wired = RegExp(r'\blockSignal\s*:\s*(?!null\b)[A-Za-z_(]');
 
+/// Whether the dialog in [call] is given a `DialogHold` made just before it, in
+/// the same function, with a non-null lock signal.
+bool _heldWired(String text, int start, String call) {
+  final hold = RegExp(r'\bhold\s*:\s*(\w+)\b(?!\s*\()').firstMatch(call)?.group(1);
+  if (hold == null) return false;
+  final made = text.lastIndexOf(RegExp('\\b$hold\\s*=\\s*DialogHold\\('), start);
+  if (made < 0 || text.substring(made, start).contains('\n}')) return false;
+  final end = _callEnd(text, text.indexOf('DialogHold', made));
+  return end > 0 && _wired.hasMatch(text.substring(made, end));
+}
+
 /// The name of the top-level declaration that holds [offset].
 String enclosing(String source, int offset) {
   final lines = source.substring(0, offset).split('\n');
@@ -120,7 +131,7 @@ List<String> unwired(String file, String source, {Map<String, int>? used}) {
     final call = text.substring(start, end < 0 ? m.end : end);
     // A name that isn't a call (a type annotation, a doc comment) is skipped.
     if (end < 0 && !isArg) continue;
-    if (_wired.hasMatch(call)) continue;
+    if (_wired.hasMatch(call) || _heldWired(text, start, call)) continue;
     final allowed = exempt[key];
     if (allowed != null) {
       used?.update(key, (n) => n + 1, ifAbsent: () => 1);
@@ -205,6 +216,11 @@ void main() {
       'Widget f() => PopupMenuButton<int>(itemBuilder: (_) => []);',
       'final c = Navigator.of(context, rootNavigator: true).context;',
       'void f(c) => showDialog<void>(context: c, builder: (_) => D(lockSignal: null));',
+      // A hold without a signal, with a null one, one of another function, or none.
+      'void f(c) {\n  final h = DialogHold(initial: "a");\n  showDialog<void>(context: c, builder: (_) => D(hold: h));\n}',
+      'void f(c) {\n  final h = DialogHold(initial: "a", lockSignal: null);\n  showDialog<void>(context: c, builder: (_) => D(hold: h));\n}',
+      'void g() {\n  final h = DialogHold(initial: "a", lockSignal: s);\n}\nvoid f(c, h) {\n  showDialog<void>(context: c, builder: (_) => D(hold: h));\n}',
+      'void f(c, h) => showDialog<void>(context: c, builder: (_) => D(hold: h));',
       // The root overlay: not under any route, so no route closes it.
       'void f(c) => Overlay.of(c, rootOverlay: true).insert(OverlayEntry(builder: (_) => const Text("a")));',
       'final e = OverlayEntry(builder: (_) => const Text("a"));',

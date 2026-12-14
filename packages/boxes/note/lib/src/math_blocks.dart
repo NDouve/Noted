@@ -125,18 +125,16 @@ Future<String?> showMathDialog(
   EditorState? editor,
 }) {
   final options = editor is NoteEditorState ? editor.options : null;
+  final hold = DialogHold(
+    initial: initial,
+    copyHandler: options?.copyHandler,
+    lockSignal: options?.lockSignal,
+  );
   return showDialog<String>(
     context: context,
     useRootNavigator: true,
-    builder: (_) => _MathDialog(
-      hold: DialogHold(
-        initial: initial,
-        copyHandler: options?.copyHandler,
-        lockSignal: options?.lockSignal,
-      ),
-      block: block,
-    ),
-  );
+    builder: (_) => _MathDialog(hold: hold, block: block),
+  ).whenComplete(hold.answered);
 }
 
 class _MathDialog extends StatefulWidget {

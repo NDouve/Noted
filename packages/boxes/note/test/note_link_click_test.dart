@@ -7,6 +7,8 @@
 // reaches it (invariant 3, decisions 0247 and 0250).
 
 
+import 'dart:async';
+
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/toolbar/desktop/items/link/link_menu.dart' show LinkMenu;
 import 'package:flutter/gestures.dart';
@@ -205,6 +207,33 @@ void main() {
     expect(copied, [_href]);
     expect(key, findsOneWidget);
     expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
+  });
+
+  testWidgets('a copy that ends after the dialog was dismissed closes nothing else', (t) async {
+    final done = Completer<bool>();
+    var asked = 0;
+    await pump(t, options: NoteEditorOptions(copyHandler: (text) {
+      asked++;
+      return done.future;
+    }));
+    await editNote(t);
+    await clickLink(t);
+    final nav = t.state<NavigatorState>(find.byType(Navigator).first);
+    unawaited(nav.push(MaterialPageRoute<void>(builder: (_) => const Text('a page above'))));
+    await t.pumpAndSettle();
+    nav.pop();
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('link-copy')));
+    await t.tap(find.byKey(const ValueKey('link-copy')));
+    expect(asked, 1, reason: 'one copy at a time');
+    await t.tap(find.text('Cancel'));
+    await t.pump(const Duration(milliseconds: 10));
+    expect(key, findsOneWidget, reason: 'drawn closing');
+    done.complete(true);
+    await t.pump();
+    await t.pumpAndSettle();
+    expect(key, findsNothing);
+    expect(find.byType(PageCanvas), findsOneWidget);
   });
 
   testWidgets('Remove link takes the link off the text', (t) async {

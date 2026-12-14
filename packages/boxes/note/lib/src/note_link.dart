@@ -533,8 +533,22 @@ class _LockWatch {
   }
 }
 
+/// A lock signal that remembers it fired: a listener added later hears it too
+/// (in a microtask). A dialog listens from its first build, a frame or more
+/// after it was asked for, and a lock in between must still close it.
 class _Pulse extends ChangeNotifier {
-  void fire() => notifyListeners();
+  bool _hasFired = false;
+
+  void fire() {
+    _hasFired = true;
+    notifyListeners();
+  }
+
+  @override
+  void addListener(VoidCallback listener) {
+    super.addListener(listener);
+    if (_hasFired) scheduleMicrotask(listener);
+  }
 }
 
 /// The name of the file [path] stands for as the system will see it: fully
@@ -599,16 +613,19 @@ Future<LinkChoice?> showLinkDialog(
   Listenable? lockSignal,
   bool privateInput = false,
   bool linkActions = false,
-}) => showDialog<LinkChoice>(
-  context: context,
-  useRootNavigator: true,
-  builder: (_) => _LinkDialog(
-    hold: DialogHold(initial: initial, copyHandler: copyHandler, lockSignal: lockSignal),
-    canRemove: canRemove,
-    privateInput: privateInput,
-    linkActions: linkActions,
-  ),
-);
+}) {
+  final hold = DialogHold(initial: initial, copyHandler: copyHandler, lockSignal: lockSignal);
+  return showDialog<LinkChoice>(
+    context: context,
+    useRootNavigator: true,
+    builder: (_) => _LinkDialog(
+      hold: hold,
+      canRemove: canRemove,
+      privateInput: privateInput,
+      linkActions: linkActions,
+    ),
+  ).whenComplete(hold.answered);
+}
 
 class _SecureCopyIntent extends Intent {
   const _SecureCopyIntent({required this.cut});
@@ -630,14 +647,38 @@ const Map<ShortcutActivator, Intent> _secureCopyShortcuts = {
 /// the last text field it had, and with it the dialog's widgets, until another
 /// field attaches; without this they would keep an encrypted box (invariant 3).
 class DialogHold {
-  DialogHold({required this.initial, this.copyHandler, this.lockSignal});
+  /// Made when the dialog is asked for, not when it is built: a lock in between
+  /// is heard ([lockSignal] tells a later listener too).
+  DialogHold({required this.initial, this.copyHandler, Listenable? lockSignal}) : _host = lockSignal {
+    if (lockSignal == null) return;
+    this.lockSignal = _pulse;
+    lockSignal.addListener(_locked);
+  }
+
+  Listenable? _host;
+  final _Pulse _pulse = _Pulse();
 
   String initial;
   FutureOr<bool> Function(String text)? copyHandler;
+
+  /// Fires when the host's does; null when it has none.
   Listenable? lockSignal;
 
-  void release() {
+  void _locked() {
     initial = '';
+    _pulse.fire();
+  }
+
+  /// The dialog has its answer, and may still be drawn closing: the text goes
+  /// and the host is let go, [copyHandler] stays so the field stays private.
+  void answered() {
+    initial = '';
+    _host?.removeListener(_locked);
+    _host = null;
+  }
+
+  void release() {
+    answered();
     copyHandler = null;
     lockSignal = null;
   }
@@ -736,9 +777,12 @@ class _LinkDialogState extends State<_LinkDialog> {
 
   // Copy link: the secure copy in an encrypted box (the dialog stays when it
   // refuses), the clipboard otherwise.
+  bool _copying = false;
+
   Future<void> _copyLink() async {
-    // Locked: nothing left to copy.
-    if (widget.hold.initial.isEmpty) return;
+    // Locked: nothing left to copy. One copy at a time.
+    if (widget.hold.initial.isEmpty || _copying) return;
+    _copying = true;
     final handler = widget.hold.copyHandler;
     var copied = false;
     try {
@@ -751,7 +795,10 @@ class _LinkDialogState extends State<_LinkDialog> {
     } on Object {
       copied = false;
     }
-    if (copied && mounted) Navigator.of(context).pop();
+    _copying = false;
+    // Only this dialog: it may have been closed while the copy was made, and it
+    // stays mounted while it is drawn closing.
+    if (copied && mounted && (ModalRoute.of(context)?.isCurrent ?? false)) Navigator.of(context).pop();
   }
 
   void _save() {

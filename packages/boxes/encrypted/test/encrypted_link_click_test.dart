@@ -18,6 +18,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_encrypted/src/seal.dart';
 import 'package:noted_box_note/noted_box_note.dart';
+// ignore: implementation_imports
+import 'package:noted_box_note/src/math_blocks.dart' show showMathDialog;
+// ignore: implementation_imports
+import 'package:noted_box_note/src/note_editor_state.dart';
+// ignore: implementation_imports
+import 'package:noted_box_note/src/note_link.dart' show openLink, registerLinkLockSignal, showLinkDialog;
 import 'package:noted_canvas/noted_canvas.dart';
 
 import 'support.dart';
@@ -183,6 +189,40 @@ void main() {
       expect(opened, isEmpty);
       expect(platform.where((m) => m.method == 'Clipboard.setData'), isEmpty);
       expect(k('link-address'), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  for (final dialog in ['link', 'equation', 'program']) {
+    testWidgets('a lock between the request for the $dialog dialog and its first frame: it never shows the text', (t) async {
+      await open(t);
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      final lock = ChangeNotifier();
+      addTearDown(lock.dispose);
+      final editor = NoteEditorState(document: Document.blank(), options: NoteEditorOptions(copyHandler: (_) => true, lockSignal: lock));
+      addTearDown(editor.dispose);
+      final context = key.currentContext!;
+      final Future<Object?> answer = switch (dialog) {
+        'link' => showLinkDialog(context, initial: _href, canRemove: true, copyHandler: (_) => true, lockSignal: lock),
+        'equation' => showMathDialog(context, initial: 'SECRETX', block: true, editor: editor),
+        _ => () {
+          final gone = registerLinkLockSignal(lock);
+          addTearDown(gone);
+          return openLink(r'C:\SECRETDIR\SECRETNAME.exe', context: context);
+        }(),
+      };
+      // ignore: invalid_use_of_visible_for_testing_member, invalid_use_of_protected_member
+      lock.notifyListeners();
+      for (var i = 0; i < 12; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+        // The question's first frame is fully transparent (its fade starts).
+        if (dialog != 'program' || i > 0) expect(find.textContaining('SECRET'), findsNothing);
+        expect([for (final f in fields(t)) if (f.isNotEmpty) f], isEmpty);
+      }
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      await answer;
       expect(t.takeException(), isNull);
     });
   }
