@@ -193,6 +193,10 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     setState(() {
       _scope = phase;
       _drillView = view;
+      // The keyboard acts on the focused item: never one that isn't shown.
+      final only = _only!;
+      _selected.retainAll(only);
+      if (!only.contains(_focusCell?.itemId)) _focusCell = null;
     });
   }
 
@@ -800,10 +804,13 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (ids.isEmpty) return;
     final rows = _itemRows;
     final after = rows.indexOf(ids.last);
+    final scope = _scope;
     if (apply([for (final id in ids) FlowWireOp.removeItem(id)])) {
       final rest = [for (final r in _itemRows) r];
       setState(() {
-        _focusCell = rest.isEmpty ? null : FlowCell(rest[(after - ids.length + 1).clamp(0, rest.length - 1)], FlowColumn.title);
+        // The drilled phase itself went, and the drill-down with it: [after]
+        // counted rows of a list no longer shown.
+        _focusCell = rest.isEmpty || (scope != null && ids.contains(scope)) ? null : FlowCell(rest[(after - ids.length + 1).clamp(0, rest.length - 1)], FlowColumn.title);
         _selected.clear();
         if (_focusCell != null) _selected.add(_focusCell!.itemId);
       });

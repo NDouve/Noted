@@ -434,7 +434,7 @@ List<RoutedEdge> _routeLinks(
       if (path != null) {
         // Two ends on one place can share their port: that is no line.
         final tidy = _tidy([b.portA, ...path, b.portB]);
-        if (tidy.length > 1) route = tidy;
+        if (tidy.any((p) => p != tidy.first)) route = tidy;
         break;
       }
     }

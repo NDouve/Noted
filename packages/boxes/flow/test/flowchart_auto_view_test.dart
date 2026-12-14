@@ -457,6 +457,50 @@ void main() {
       expect(box.data.itemsById.keys, isNot(contains('p')));
       expect(box.data.itemsById.keys, contains('h'));
     });
+
+    testWidgets('a drill-down starts with no hidden item focused or selected', (t) async {
+      await pump(t, partly(more: [fitem('a')]));
+      final s = state(t);
+      await t.tapAt(onChart(t, s.flowchart.nodes['h']!.topLeft + const Offset(20, 10)));
+      await t.pump(const Duration(milliseconds: 400));
+      expect(s.selected, {'h'});
+      s.drill('p', FlowView.timeline);
+      await t.pump();
+      expect(s.selected, isEmpty);
+      final before = box.data;
+      await t.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await t.pump();
+      expect(box.data.toJson(), before.toJson(), reason: 'h was not indented or moved');
+    });
+
+    testWidgets('deleting the drilled phase selects nothing, so a second Delete removes nothing', (t) async {
+      await pump(t, partly(more: [fitem('a')]));
+      final s = state(t);
+      s.drill('p', FlowView.flowchart);
+      await t.pump();
+      await t.tapAt(onChart(t, s.flowchart.nodes['p']!.topLeft + const Offset(20, 10)));
+      await t.pump(const Duration(milliseconds: 400));
+      await t.sendKeyEvent(LogicalKeyboardKey.delete);
+      await t.pumpAndSettle();
+      expect(box.data.itemsById.keys, isNot(contains('p')));
+      expect(s.selected, isEmpty);
+      final left = box.data.itemsById.keys.toSet();
+      await t.sendKeyEvent(LogicalKeyboardKey.delete);
+      await t.pumpAndSettle();
+      expect(box.data.itemsById.keys.toSet(), left);
+    });
+
+    test('two linked items on one place draw a visible link', () {
+      final d = fflow(
+        [fitem('a', more: {'pos': [0, 0]}), fitem('b', more: {'pos': [0, 0]})],
+        [flink('l1', 'a', 'b')],
+        top: {'view': 'flow', 'layout': 'manual'},
+      );
+      expect(layoutFlowchart(d).edges.single.points.toSet().length, greaterThan(1));
+    });
   });
   group('pin', () {
     Future<void> rightClick(WidgetTester t, Offset at) async {
