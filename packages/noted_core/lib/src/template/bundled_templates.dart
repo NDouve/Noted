@@ -16,7 +16,6 @@ import '../format/flow/flow_data.dart';
 import '../format/flow/flow_ops.dart';
 import '../format/flow/flow_text.dart' show flowSnapshot;
 import '../format/flow/flow_tracker.dart';
-import '../format/note_markdown.dart' show noteToMarkdown;
 import '../json/raw_json.dart';
 import '../model/bounds.dart';
 import '../model/page.dart';
