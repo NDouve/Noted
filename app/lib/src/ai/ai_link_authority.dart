@@ -1273,9 +1273,10 @@ class AiLinkAuthority {
 
   // Asks whether the steward of [code] may add to the note box named [name],
   // whose auto-commit was set on another computer (B8). [AiConfirmAnswer.missed]:
-  // a displayed question nobody answered; no room to ask is a Deny.
+  // a displayed question nobody answered; [AiConfirmAnswer.unshown]: no room or time
+  // to ask (busy, not a refusal).
   Future<AiConfirmAnswer> _askAutoCommit(String app, AiCode code, String name, StewardLevel level, DateTime deadline, {bool closedApp = false}) async {
-    if (!_canWait(code.id)) return AiConfirmAnswer.denied;
+    if (!_canWait(code.id)) return AiConfirmAnswer.unshown;
     _enter(code.id);
     try {
       final answer = await _ask(
