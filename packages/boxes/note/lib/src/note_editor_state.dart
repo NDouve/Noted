@@ -52,6 +52,18 @@ class NoteEditorState extends EditorState {
   /// resize started from.
   final Map<String, double> _widths = {};
 
+  /// Backstop for an encrypted box (invariant 3): nothing but this editor holds
+  /// its document, so when it is disposed the undo and redo history, which
+  /// keeps the text of every step, goes too, and so does the document's
+  /// content (the editor package's `Node.dispose`).
+  @override
+  void dispose() {
+    undoManager.undoStack.clear();
+    undoManager.redoStack.clear();
+    _widths.clear();
+    super.dispose();
+  }
+
   static const String _height = 'height';
   static const String _width = 'width';
   static const String _colsHeight = 'colsHeight';

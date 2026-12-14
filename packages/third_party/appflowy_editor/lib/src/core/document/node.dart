@@ -115,6 +115,18 @@ final class Node extends ChangeNotifier with LinkedListEntry<Node> {
     notifyListeners();
   }
 
+  /// Noted patch: a disposed node lets go of its children and attributes (the
+  /// text), without telling its listeners. [Document.dispose] disposes every
+  /// node of the document it belongs to, and the document is not used after.
+  @override
+  void dispose() {
+    super.dispose();
+    _children.clear();
+    _cacheChildren = null;
+    _attributes = const {};
+    extraInfos = null;
+  }
+
   /// Update the attributes of the node.
   ///
   void updateAttributes(Attributes attributes) {
