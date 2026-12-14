@@ -11721,12 +11721,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // The page that holds box [boxId] and the box as that one read saw it (the
   // open page's, or the page loaded once from its store).
   Future<({String pageId, BoxRecord box})?> _findBox(String boxId, String? hint) async {
+    // A page that may hold it can't be read: only when no other page has it.
+    AiLookupBusy? unread;
+    Future<BoxRecord?> on(String id, {bool isHint = false}) async {
+      try {
+        return await _pageBox(id, boxId, isHint: isHint);
+      } on AiLookupBusy catch (e) {
+        unread ??= e;
+        return null;
+      }
+    }
+
     final c = _current;
     final open = c?.page.node(boxId);
     if (hint != null && _loc.containsKey(hint)) {
       if (c != null && c.page.id == hint) {
         if (open is BoxRecord) return (pageId: hint, box: open);
-      } else if (await _pageBox(hint, boxId, isHint: true) case final b?) {
+      } else if (await on(hint, isHint: true) case final b?) {
         return (pageId: hint, box: b);
       }
     }
@@ -11734,8 +11745,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (c != null && now is BoxRecord) return (pageId: c.page.id, box: now);
     for (final e in _loc.entries.toList()) {
       if (e.key == currentId || e.key == hint) continue;
-      if (await _pageBox(e.key, boxId) case final b?) return (pageId: e.key, box: b);
+      if (await on(e.key) case final b?) return (pageId: e.key, box: b);
     }
+    if (unread case final e?) throw e;
     return null;
   }
 
@@ -11754,10 +11766,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // Whether a failed read of page [pageId] leaves open that it holds [boxId]: the
-  // page is there (a file that is missing is gone, not unreadable) and is the
-  // hint or was last known to hold the box.
+  // page isn't gone, and is the hint or was last known to hold the box.
   bool _unreadableHolds(Object e, String pageId, String boxId, bool isHint) =>
-      e is! PathNotFoundException && (isHint || (_aiBoxesSeen[pageId]?.contains(boxId) ?? false));
+      !_pageFileGone(e, pageId) && (isHint || (_aiBoxesSeen[pageId]?.contains(boxId) ?? false));
+
+  // Whether a failed read of page [pageId] says that its file is gone. Not when
+  // even the folder that holds its folder is missing: the drive isn't there.
+  bool _pageFileGone(Object e, String pageId) {
+    if (e is! PathNotFoundException) return false;
+    final loc = _loc[pageId];
+    if (loc == null) return true;
+    final folder = _storeOf(loc).directory;
+    return folder.existsSync() || folder.parent.existsSync();
+  }
 
   @override
   Future<String?> aiTargetName(AiCodeTarget target) async {
@@ -11945,7 +11966,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       } on Object catch (e) {
         // The box was found on this page: one that can not be read now may hold
         // it (busy); one that is gone does not.
-        return AiLinkResponse.error(e is PathNotFoundException ? AiLinkCode.noBox : AiLinkCode.busy);
+        return AiLinkResponse.error(_pageFileGone(e, pageId) ? AiLinkCode.noBox : AiLinkCode.busy);
       }
     }
     final no = _aiPrepare(page, loc, readOnly, code, req, recheck, saved: c == null || c.page.id != pageId).error;
@@ -14718,7 +14739,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         page = await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
       } on Object catch (e) {
         // Unreadable: it may ask, so the question is asked; a page that is gone does not.
-        return e is! PathNotFoundException;
+        return !_pageFileGone(e, pageId);
       }
     }
     return _legacyHit(page, code)?.access.askBeforeWrite ?? false;
@@ -14766,7 +14787,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         page = await _stewardPageRead(() => _loadPage(_storeOf(loc), id));
       } on Object catch (e) {
         // Last known to hold the code and not readable now: it may be there (busy).
-        if (id == hint && e is! PathNotFoundException) throw const AiLookupBusy();
+        if (id == hint && !_pageFileGone(e, id)) throw const AiLookupBusy();
         continue; // gone, or not where it was: not found there
       }
       // Opened while this read the file: the open page is what counts.
@@ -15460,7 +15481,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       st = _storeOf(loc);
       page = await _stewardPageRead(() => _loadPage(st, pageId));
     } on Object catch (e) {
-      return AiLinkResponse.error(e is PathNotFoundException ? AiLinkCode.noBox : AiLinkCode.busy);
+      return AiLinkResponse.error(_pageFileGone(e, pageId) ? AiLinkCode.noBox : AiLinkCode.busy);
     }
     final p = _aiPrepare(page, loc, false, code, req, recheck, saved: true);
     if (p.error != null) return p.error!;
@@ -15741,9 +15762,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<Object, DateTime> _pageTickets = {};
   Completer<void>? _pageWritesSignal;
   // One wait budget for a walk of readings, not 10 s per page read: it starts
-  // with a reading once the last budget has ended and a quiet 2 s has passed, and
-  // ends 10 s later; readings that come meanwhile share its end.
+  // with a reading after a quiet 2 s in which none waits, and ends 10 s later;
+  // readings that come while one waits share its end.
   DateTime? _readBudgetEnd;
+  int _readsWaiting = 0;
   DateTime? _readLastAt;
   // The end of the wait the jobs share while readers are under way: set when
   // the first reader starts, so k queued jobs wait 10 s together, not k * 10.
@@ -15755,11 +15777,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   DateTime? get readBudgetEndForTest => _readBudgetEnd;
 
-  /// Forgets the read budget, so the next reading starts a new one.
+  /// Moves the read budget and the last reading [by] into the past.
   @visibleForTesting
-  void resetReadBudgetForTest() {
-    _readBudgetEnd = null;
-    _readLastAt = null;
+  void ageReadBudgetForTest(Duration by) {
+    _readBudgetEnd = _readBudgetEnd?.subtract(by);
+    _readLastAt = _readLastAt?.subtract(by);
   }
 
   // Deletes of a binder copy running now; steward readings wait for them.
