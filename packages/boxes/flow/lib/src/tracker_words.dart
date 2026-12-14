@@ -186,6 +186,50 @@ final class _Words {
     return ' (only if ${entries()} now)';
   }
 
+  // The first thing about op [a] that the box (as followed so far) no longer
+  // meets, in words; null when there is nothing to say.
+  String? misfit(Map<String, Object?> a) {
+    final op = a['op'];
+    final ids = <String>[
+      if (op == 'setStatus' && a['ids'] is List) ...(a['ids']! as List).whereType<String>(),
+      if (op != 'setStatus' && a['id'] is String && const {'updateItem', 'removeItem', 'move', 'setDates', 'setBrief'}.contains(op)) a['id']! as String,
+    ];
+    for (final id in ids) {
+      if (!items.containsKey(id)) return 'An item it changes is no longer in the box';
+    }
+    final expect = a['expect'];
+    if (expect == null) return null;
+    String field(String id, String k, Object? want) {
+      final now = items[id]?[k];
+      final name = item(id);
+      if (k == 'parent') {
+        final there = now is String && items.containsKey(now) ? item(now) : 'the top level';
+        final was = want is String && items.containsKey(want) ? item(want) : 'the top level';
+        return '$name has moved: it is in $there, not in $was';
+      }
+      if (k == 'order') return '$name has been moved within its list';
+      return '$name: ${itemFieldLabel(k)} is ${itemValue(k, now)} now, not ${itemValue(k, want)}';
+    }
+
+    bool differs(Object? x, Object? y) => jsonEncode(x) != jsonEncode(y);
+    if (op == 'setStatus') {
+      for (final id in ids) {
+        final want = expect is Map ? expect[id] : expect;
+        if (want != null && differs(items[id]?['status'], want)) {
+          return '${item(id)}: Status is ${itemValue('status', items[id]?['status'])} now, not ${itemValue('status', want)}';
+        }
+      }
+      return null;
+    }
+    if (expect is Map && ids.length == 1) {
+      for (final e in expect.entries) {
+        final k = '${e.key}';
+        if (differs(items[ids.single]?[k], e.value)) return field(ids.single, k, e.value);
+      }
+    }
+    return null;
+  }
+
   List<String> sentences(List<Object?> ops) {
     final out = <String>[];
     for (final o in ops) {
@@ -204,8 +248,9 @@ final class _Words {
 
   String one(Map<String, Object?> a) {
     final op = a['op'];
-    if (op is! String || !flowWireOps.containsKey(op))
+    if (op is! String || !flowWireOps.containsKey(op)) {
       return 'Unknown change: ${_plain(a)}';
+    }
     final known = flowWireOps[op]!;
     // A field this build has no words for: shown raw, never left out.
     final extra = [
@@ -305,8 +350,9 @@ final class _Words {
         ];
         final text =
             'Move ${item(id)}${parts.isEmpty ? '' : ' ${parts.join(', ')}'}${guard(op, a['expect'])}';
-        if (id is String && items[id] != null && a.containsKey('parent'))
+        if (id is String && items[id] != null && a.containsKey('parent')) {
           items[id]!['parent'] = a['parent'];
+        }
         return text;
       case 'addLink':
         final kind = a['kind'];
@@ -317,8 +363,9 @@ final class _Words {
         final id = a['id'];
         final text =
             'Link ${item(a['from'])} → ${item(a['to'])} ($kindWords)${label == null ? '' : ', labelled ${raw(label)}'}${id == null ? '' : ' (id ${raw(id)})'}';
-        if (id is String)
+        if (id is String) {
           links[id] = '${titleOfRef(a['from'])} → ${titleOfRef(a['to'])}';
+        }
         return text;
       case 'updateLink':
         final f = a['fields'];
@@ -433,3 +480,35 @@ String _done(Object? v) => v == true
     : v == false
     ? 'does not count as done'
     : 'done ${_plain(v)}';
+
+/// The state of a proposal in the words the Review panel and Binder settings
+/// both use. [outOfDate] is [trackerOutOfDateReason], when the box is at hand.
+String trackerStateWords(TrackerProposalState s, {String? outOfDate}) => switch (s.status) {
+  TrackerProposalStatus.pending => 'Waiting for your decision',
+  TrackerProposalStatus.outOfDate => 'Out of date: ${outOfDate ?? 'the box has changed since'}',
+  TrackerProposalStatus.gone => 'The box is gone',
+  TrackerProposalStatus.waiting => 'Waiting for the page',
+  TrackerProposalStatus.applied => 'Applied',
+  TrackerProposalStatus.rejected => 'Rejected',
+};
+
+/// Why [p] no longer fits [box], in plain words and without ids or op names:
+/// the first guard (`expect`) of its ops that the box no longer meets, as
+/// `"Make the list" has moved: it is in "Triage", not in "Inbox"` or
+/// `"Fix crash": Priority is P1 now, not P2`; an item an op changes that is
+/// gone from the box; else "the box has changed since".
+String trackerOutOfDateReason(TrackerProposal p, FlowData box) {
+  final w = _Words(box);
+  for (final o in p.ops ?? const <Object?>[]) {
+    if (o is! Map) continue;
+    final a = {for (final e in o.entries) '${e.key}': e.value};
+    final reason = w.misfit(a);
+    if (reason != null) return reason;
+    try {
+      w.one(a); // the ops are followed in order
+    } on Object {
+      // Not worded: the next op is judged on what is known.
+    }
+  }
+  return 'the box has changed since';
+}

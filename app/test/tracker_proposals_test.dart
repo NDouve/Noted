@@ -234,6 +234,8 @@ void main() {
       await nb.flush();
       await nb.refreshTrackerProposals(binderPath);
       expect(statusOf(page, box, id), TrackerProposalStatus.outOfDate);
+      // Binder settings gives the state in the words of the Review panel: the item and the field, no ids.
+      expect(nb.trackerProposalsOfBinder(binderPath).single.words, 'Out of date: "User title": Title is "User title" now, not "Step"');
       await expectLater(approveOf(page, box, id), throwsA(isA<NotebookException>()));
       expect(flowOf(box).itemsById['s1']!.title, 'User title');
       expect(flowOf(box).trackerAppliedIds, isEmpty);

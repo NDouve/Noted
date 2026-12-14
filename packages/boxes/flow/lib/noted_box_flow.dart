@@ -24,6 +24,7 @@ export 'src/tracker_bar.dart' show FlowTrackerBar, flowTrackerBarHeight, flowTra
 export 'src/tracker_item_dialog.dart' show TrackerApply, TrackerItemDialog, showTrackerItemDialog;
 export 'src/tracker_review_panel.dart' show TrackerApprovalDialog, TrackerReviewActions, flowApprovalListMinHeight, flowProposalReasonLines, TrackerReviewPanel, showTrackerApprovalDialog;
 export 'src/tracker_support.dart';
+export 'src/tracker_words.dart' show trackerOpSentences, trackerOutOfDateReason, trackerStateWords;
 export 'src/roadmap_layout.dart';
 export 'src/roadmap_painter.dart';
 export 'src/roadmap_view.dart';

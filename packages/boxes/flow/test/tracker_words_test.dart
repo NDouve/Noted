@@ -213,7 +213,7 @@ void main() {
       for (final field in flowWireOps[op]!) {
         if (field == 'op') continue;
         final probe = 'zzprobe-$op-$field';
-        final Object? value = switch (field) {
+        final value = switch (field) {
           'fields' => {for (final f in nested[op]!) f: 'zzprobe-$op-fields-$f'},
           'ids' => [probe],
           'expect' => {'zzfield': probe},
@@ -239,5 +239,111 @@ void main() {
         }
       }
     }
+  });
+
+  TrackerProposal proposalOf(List<Object?> ops) => TrackerProposal.filed(
+    id: 'p00000000000001',
+    page: 'p',
+    box: 'b',
+    by: const TrackerProposalBy(steward: 's', code: 'c', label: 'Steward'),
+    at: 1,
+    reason: 'r',
+    ops: ops,
+  );
+
+  group('out of date, in words', () {
+    test('a field that changed names the item and the field, without ids or op names', () {
+      final why = trackerOutOfDateReason(
+        proposalOf([
+          {
+            'op': 'updateItem',
+            'id': 'w1',
+            'fields': {'priority': 'p0'},
+            'expect': {'priority': 'p2'},
+          },
+        ]),
+        box,
+      );
+      expect(why, '"Fix crash": Priority is P1 now, not P2');
+    });
+
+    test('an item that moved says where it is and where it was', () {
+      final why = trackerOutOfDateReason(
+        proposalOf([
+          {
+            'op': 'move',
+            'id': 'w1',
+            'parent': 'p1',
+            'expect': {'parent': 'triage'},
+          },
+        ]),
+        box,
+      );
+      expect(why, '"Fix crash" has moved: it is in "Inbox", not in "Triage"');
+    });
+
+    test(
+      'a status that changed, an item that is gone, and what has no words',
+      () {
+        expect(
+          trackerOutOfDateReason(
+            proposalOf([
+              {
+                'op': 'setStatus',
+                'ids': ['w1'],
+                'status': 'doing',
+                'expect': 'done',
+              },
+            ]),
+            box,
+          ),
+          '"Fix crash": Status is "Not started" now, not "Done"',
+        );
+        expect(
+          trackerOutOfDateReason(
+            proposalOf([
+              {'op': 'removeItem', 'id': 'zz'},
+            ]),
+            box,
+          ),
+          'An item it changes is no longer in the box',
+        );
+        expect(
+          trackerOutOfDateReason(proposalOf([]), box),
+          'the box has changed since',
+        );
+      },
+    );
+
+    test('one function gives the state its words for the panel and Binder settings', () {
+      expect(
+        trackerStateWords(
+          const TrackerProposalState(TrackerProposalStatus.pending),
+        ),
+        'Waiting for your decision',
+      );
+      expect(
+        trackerStateWords(
+          const TrackerProposalState(TrackerProposalStatus.waiting),
+        ),
+        'Waiting for the page',
+      );
+      expect(
+        trackerStateWords(
+          const TrackerProposalState(TrackerProposalStatus.gone),
+        ),
+        'The box is gone',
+      );
+      expect(
+        trackerStateWords(
+          const TrackerProposalState(
+            TrackerProposalStatus.outOfDate,
+            'raw ids',
+          ),
+          outOfDate: 'words',
+        ),
+        'Out of date: words',
+      );
+    });
   });
 }

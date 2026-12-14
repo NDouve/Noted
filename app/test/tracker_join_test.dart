@@ -436,7 +436,7 @@ void main() {
       expect(find.text('Because the steward found it'), findsOneWidget);
       expect(
         t.widget<Text>(key('steward-proposal-text-$id')).data,
-        allOf(contains('Mine'), contains('open')),
+        allOf(contains('Mine'), contains('Waiting for your decision')),
       );
       expect(
         key('steward-proposal-reject-$id'),

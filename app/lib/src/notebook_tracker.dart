@@ -20,6 +20,7 @@ final class TrackerBinderState {
     required this.appliedAt,
     required this.pending,
     required this.member,
+    this.words = const {},
   });
 
   /// What the derivation was made from; the same signature is not derived again.
@@ -29,6 +30,9 @@ final class TrackerBinderState {
   /// when the file had none): a binder file checked later with another text is
   /// read again, whatever the last file check saw.
   final String? member;
+
+  /// The state of each proposal (by id) in the words of the Review panel.
+  final Map<String, String> words;
 
   /// The merged records, as listed in the binder file after the merge.
   final List<TrackerProposalEntry> entries;
@@ -227,9 +231,9 @@ extension NotebookTracker on Notebook {
 
   /// The proposals of every box of binder [binderPath], with their views, as
   /// last read: for the binder's list ("Open" goes to the box).
-  List<({String page, String box, TrackerProposalView view})> trackerProposalsOfBinder(String binderPath) => [
+  List<({String page, String box, TrackerProposalView view, String words})> trackerProposalsOfBinder(String binderPath) => [
     for (final e in (_trackerBinders[binderPath]?.views ?? const <String, List<TrackerProposalView>>{}).entries)
-      for (final v in e.value) (page: e.key.split('|').first, box: e.key.split('|').last, view: v),
+      for (final v in e.value) (page: e.key.split('|').first, box: e.key.split('|').last, view: v, words: _trackerBinders[binderPath]!.words[v.proposal.id] ?? trackerStateWords(v.state)),
   ];
 
   /// Reads binder [binderPath]'s proposals (the binder file and its counting
@@ -563,6 +567,7 @@ extension NotebookTracker on Notebook {
     if (stale()) return; // a newer reading has started: its result is the one kept
     NotebookTracker.trackerDeriveRunsForTest++;
     final views = <String, List<TrackerProposalView>>{};
+    final words = <String, String>{};
     var pending = 0;
     final t = now().millisecondsSinceEpoch;
     for (final key in boxes) {
@@ -572,11 +577,12 @@ extension NotebookTracker on Notebook {
       views[key] = list;
       for (final v in list) {
         if (v.state.status == TrackerProposalStatus.pending || v.state.status == TrackerProposalStatus.outOfDate) pending++;
+        words[v.proposal.id] = trackerStateWords(v.state, outOfDate: v.state.status == TrackerProposalStatus.outOfDate && box.data != null ? trackerOutOfDateReason(v.proposal, box.data!) : null);
       }
     }
     if (stale()) return;
     if (have == null && merged.entries.isEmpty) return; // nothing to show, nothing to tell
-    _trackerBinders[binderPath] = TrackerBinderState(signature: sig, entries: merged.entries, views: views, appliedAt: appliedAt, pending: pending, member: member);
+    _trackerBinders[binderPath] = TrackerBinderState(signature: sig, entries: merged.entries, views: views, appliedAt: appliedAt, pending: pending, member: member, words: words);
     _trackerPublish();
     notifyListeners();
   }

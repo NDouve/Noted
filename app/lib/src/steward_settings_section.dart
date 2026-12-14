@@ -210,15 +210,14 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
   // One proposal: its reason on one line; who, when and its state under it;
   // Open (the box's Review panel) while it waits for a decision, and Reject when
   // its box or page is not there.
-  Widget _proposalRow(({String page, String box, TrackerProposalView view}) x, TextStyle? muted, TextTheme text, bool ro) {
+  Widget _proposalRow(({String page, String box, TrackerProposalView view, String words}) x, TextStyle? muted, TextTheme text, bool ro) {
     final p = x.view.proposal;
     final status = x.view.state.status;
     final d = DateTime.fromMillisecondsSinceEpoch(p.at ?? 0).toLocal();
     String two(int n) => n.toString().padLeft(2, '0');
     final when = '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}';
-    final state = status == TrackerProposalStatus.outOfDate && x.view.state.why != null
-        ? '${status.word}: ${_label(x.view.state.why, 80, '')}'
-        : status.word;
+    // The words of the Review panel for the state, one function for both.
+    final state = _label(x.words, 160, status.word);
     final canOpen = status == TrackerProposalStatus.pending || status == TrackerProposalStatus.outOfDate;
     final canReject = status == TrackerProposalStatus.gone || status == TrackerProposalStatus.waiting;
     return Padding(

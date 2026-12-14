@@ -974,7 +974,7 @@ void main() {
       ]);
       await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
       await openReview(t);
-      expect(find.textContaining('Out of date:'), findsOneWidget);
+      expect(find.text('Out of date: "Fix crash": Priority is P1 now, not P2'), findsOneWidget, reason: 'the item and the field in words, no ids or op names');
       expect(key('flow-proposal-approve-p00000000000001'), findsNothing);
       expect(key('flow-proposal-reject-p00000000000001'), findsOneWidget);
     });

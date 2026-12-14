@@ -7,6 +7,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'timeline_painter.dart';
 import 'tracker_support.dart';
+import 'tracker_words.dart';
 
 /// How many lines a Review list shows before it says "and N more".
 const int flowReviewListLimit = 20;
@@ -302,14 +303,7 @@ class TrackerReviewPanel extends StatelessWidget {
     final p = v.proposal;
     final s = v.state;
     final changes = (p.ops ?? const []).length;
-    final String status = switch (s.status) {
-      TrackerProposalStatus.pending => 'Waiting for your decision',
-      TrackerProposalStatus.outOfDate => 'Out of date: ${s.why ?? 'the box has changed'}',
-      TrackerProposalStatus.gone => 'The box is gone',
-      TrackerProposalStatus.waiting => 'Waiting for the page',
-      TrackerProposalStatus.applied => 'Applied',
-      TrackerProposalStatus.rejected => 'Rejected',
-    };
+    final String status = trackerStateWords(s, outOfDate: s.status == TrackerProposalStatus.outOfDate ? trackerOutOfDateReason(p, data) : null);
     return Padding(
       key: ValueKey('flow-proposal-${p.id}'),
       padding: const EdgeInsets.symmetric(vertical: 6),
