@@ -5416,12 +5416,28 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
       // A merged conflict copy's entry stays until its re-check (0183), and the
       // re-check does not run in a folder held for another binder (0184: its
       // pages are read-only, nothing is written). Only the live notebook knows
-      // the entry's mark (memory only), so a fresh launch lists it as a kept
-      // edit that waits for the hold to clear. Any other entry, or one of an
-      // unheld folder, still fails.
+      // the entry's mark (memory only), so a fresh launch lists the merged copy
+      // and merges it again once the hold clears. Excused only while that merge
+      // changes nothing: one that would bring back a box or a page, or record a
+      // conflict (the known gap of a mark kept in memory only), still fails, as
+      // does any other entry or one of an unheld folder.
+      bool landsWithoutEffect(RecoveryEntry e) {
+        if (e.baseText != null || !model.containsKey(e.pageId) || !File(_pathOf(e.pageId)).existsSync()) return false;
+        final disk = _disk(e.pageId);
+        final again = mergeConflictCopy(
+          disk,
+          e.page,
+          CodecRegistry(),
+          copyTime: e.time.millisecondsSinceEpoch,
+          topOfChain: nb.binderOfPage(e.pageId) == null && disk.meta.parentId == null,
+          forRecovery: true,
+        ).page;
+        return writePage(again) == writePage(disk);
+      }
+
       final left = [
         for (final e in (await other.pendingRecovery()).entries)
-          if (!(nb.consumedCopiesForTest.containsKey(e.gen) && nb.holdOfFolder(e.folder) != null)) e,
+          if (!(nb.consumedCopiesForTest.containsKey(e.gen) && nb.holdOfFolder(e.folder) != null && landsWithoutEffect(e))) e,
       ];
       expect(
         left,
