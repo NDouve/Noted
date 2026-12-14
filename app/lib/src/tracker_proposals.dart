@@ -14,8 +14,8 @@ import 'notebook.dart';
 FlowProposals flowProposalsOf(Notebook Function() notebook) => FlowProposals(
   recordsFor: (boxId) => notebook().trackerRecordsFor(boxId),
   reject: (boxId, p) => notebook().trackerRejectFor(p),
-  approve: (boxId, shown, exitsMet) =>
-      notebook().trackerApproveFor(boxId, shown, exitsMet),
+  approve: (boxId, shown, exitsMet, commitDraft) =>
+      notebook().trackerApproveFor(boxId, shown, exitsMet, commitDraft),
   approveBlocked: (boxId) => notebook().trackerApproveBlockedFor(boxId),
   reviewRequest: (boxId) => notebook().trackerRecordsFor(boxId).review,
 );

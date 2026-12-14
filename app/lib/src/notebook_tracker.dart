@@ -154,11 +154,11 @@ extension NotebookTracker on Notebook {
 
   /// Approves [shown], the record the box's view showed, with [exitsMet]: null
   /// when done, else why not.
-  Future<String?> trackerApproveFor(String boxId, TrackerProposal shown, Map<String, String> exitsMet) async {
+  Future<String?> trackerApproveFor(String boxId, TrackerProposal shown, Map<String, String> exitsMet, void Function() commitDraft) async {
     final page = shown.page;
     if (page == null) return 'That proposal is no longer kept.';
     try {
-      await approveTrackerProposalOnPage(page, boxId, shown.id, exitsMet: exitsMet, shown: trackerOpsSignature(shown), fromBoxView: true);
+      await approveTrackerProposalOnPage(page, boxId, shown.id, exitsMet: exitsMet, shown: trackerOpsSignature(shown), fromBoxView: true, commitDraft: commitDraft);
       return null;
     } on NotebookException catch (e) {
       return e.message;
@@ -301,6 +301,7 @@ extension NotebookTracker on Notebook {
     Map<String, String> exitsMet = const {},
     required String shown,
     bool fromBoxView = false,
+    void Function()? commitDraft,
   }) async {
     // The record as the binder file holds it now, not as the last reading
     // derived it: a rejection saved since (and not read yet) is not approved (H-1).
@@ -320,10 +321,6 @@ extension NotebookTracker on Notebook {
         if (filed != null && (filed.isRejected || filed.isTombstone)) throw const NotebookException('That proposal is no longer waiting.');
       }
     }
-    // An editor may have opened in the box while that read waited: its draft is
-    // the user's own edit, committed first, so no draft is open under the
-    // approval (A-2).
-    if (fromBoxView) _current?.commitOpenEditors();
     final off = trackerApproveOffReason(pageId, boxId, fromBoxView: fromBoxView);
     if (off != null) throw NotebookException(off);
     final c = _current!;
@@ -332,6 +329,11 @@ extension NotebookTracker on Notebook {
     // A record a counting copy holds as rejected is not waiting either.
     if (p.isRejected) throw const NotebookException('That proposal is no longer waiting.');
     if (shown != trackerOpsSignature(p)) throw const NotebookException('The proposal changed. Look at it again.');
+    // Nothing refuses the approval: an editor may have opened in this box while
+    // the file was read, and its draft is the user's own edit, kept first, so no
+    // draft is open under the approval (A-2). Only this box's draft (the view's
+    // own), and only now that the approval goes on (T-6).
+    commitDraft?.call();
     final data = _trackerFlowOf(c.page, boxId)!;
     final r = approveTrackerProposal(data, p, at: now().millisecondsSinceEpoch, confirmedExits: exitsMet);
     if (r is! FlowOpsApplied) throw NotebookException((r as FlowOpError).message);
@@ -444,13 +446,13 @@ extension NotebookTracker on Notebook {
   @visibleForTesting
   static int trackerDeriveRunsForTest = 0;
 
-  /// How many readings of binders' proposals are running now (a test seam).
-  @visibleForTesting
   /// How long Approve waits for the binder file to be read (a cloud folder can
   /// hang), then tells the user and changes nothing.
   @visibleForTesting
   static Duration trackerApproveReadLimit = const Duration(seconds: 10);
 
+  /// How many readings of binders' proposals are running now (a test seam).
+  @visibleForTesting
   static int trackerRefreshesRunningForTest = 0;
 
   /// Whether a reading of the proposals runs or is about to start (a test seam:
@@ -476,7 +478,7 @@ extension NotebookTracker on Notebook {
     // reading never overwrites a newer one. A newer reading that can't read the
     // file counts for nothing, so a good older one is kept (A-1).
     final gen = _trackerGenIssued[binderPath] = (_trackerGenIssued[binderPath] ?? 0) + 1;
-    bool stale() => _disposed || !_trackerGenIssued.containsKey(binderPath) || (_trackerGen[binderPath] ?? 0) > gen;
+    bool stale() => _disposed || (_trackerGen[binderPath] ?? 0) > gen;
     final store = _binderStore(Directory(binderPath));
     final read = await _stewardPageRead(() => store.read());
     if (read is! BinderFound || _disposed) return;
@@ -689,8 +691,11 @@ extension NotebookTracker on Notebook {
     _trackerRefreshTimers.remove(path)?.cancel();
     _trackerFileMember.remove(path);
     _trackerLandRefused.remove(path);
-    _trackerGen.remove(path);
-    _trackerGenIssued.remove(path);
+    // The numbers are never reset: a reading still running for this binder is
+    // older than anything that comes after, even if the binder is added again (T-7).
+    final next = (_trackerGenIssued[path] ?? 0) + 1;
+    _trackerGenIssued[path] = next;
+    _trackerGen[path] = next;
     if (_trackerBinders.remove(path) != null) {
       _trackerPublish();
       notifyListeners();

@@ -569,7 +569,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     // The app commits (one undo step, saved, every reason it may be off) and
     // refuses a record that is another now than the one shown; the box takes
     // the committed data from the page, as for any outside change.
-    final why = await src.approve(widget.box.boxId, v.proposal, confirmed);
+    final why = await src.approve(widget.box.boxId, v.proposal, confirmed, commitDraft);
     if (why != null) {
       if (mounted) _notice(why);
       return false;

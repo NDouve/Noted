@@ -638,7 +638,7 @@ void main() {
         final src = FlowProposals(
           recordsFor: (_) => ValueNotifier([record]),
           reject: (box, p) async => null,
-          approve: (box, p, exits) async => null,
+          approve: (box, p, exits, commit) async => null,
         );
         await pumpTracker(
           t,

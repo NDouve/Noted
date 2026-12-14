@@ -554,6 +554,24 @@ void main() {
       expect(nb.trackerProposalsFor(page, box).map((v) => v.proposal.id), ['copyonly1']);
     });
 
+    test('T-8: a record a counting copy holds as rejected is not approved, though the binder file still holds it open', () async {
+      final a = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final rec = savedBinder().trackerProposals.firstWhere((r) => r.id == a);
+      final shown = NotebookTracker.trackerOpsSignature(rec);
+      seams.failMoves = 1000; // the merge can not land in the file
+      writeCopy([rec.rejectedAt(DateTime.now().millisecondsSinceEpoch)]);
+      await nb.refreshBinderCopies(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, a), TrackerProposalStatus.rejected, reason: 'the merged record is rejected');
+      expect(savedBinder().trackerProposals.firstWhere((r) => r.id == a).isRejected, isFalse, reason: 'the file still holds it open');
+      await expectLater(
+        nb.approveTrackerProposalOnPage(page, box, a, shown: shown),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('no longer waiting'))),
+      );
+      expect(flowOf(box).items.where((i) => i.title == 'Idea'), isEmpty);
+    });
+
     test('F-2: a refused landing is tried once and leaves no temp; with the file free again it lands', () async {
       final r = record('landing01', page, box, ops('Only in a copy'));
       writeCopy([r]);
@@ -936,27 +954,64 @@ void main() {
       expect(statusOf(page2, box2, 'sync0001'), TrackerProposalStatus.pending, reason: 'the older reading read the file well, and nothing newer did');
     });
 
-    test('A-2: an editor that opened in the box while Approve read the binder file has its draft committed first', () async {
+    test('A-2/T-6: the view\'s draft is committed once the approval goes on, before the box is read; another box\'s draft is not touched', () async {
       final a = idOf(await propose(code, page, box, [_idea]));
       await nb.refreshTrackerProposals(binderPath);
       final shown = NotebookTracker.trackerOpsSignature(savedBinder().trackerProposals.firstWhere((r) => r.id == a));
-      var committed = 0;
-      var armed = true;
-      NotebookSteward.stewardPageReadHookForTest = (phase) async {
-        if (phase != 'reading' || !armed) return;
-        armed = false;
-        // The user starts typing in a cell while the read waits.
-        nb.current!.addEditorCommit(() {
-          committed++;
-          final r = applyFlowOps(flowOf(box), [FlowWireOp.updateItem('s1', {'title': 'Typed meanwhile'})]) as FlowOpsApplied;
-          nb.current!.editBox(box, r.data, undo: FlowEdit(r.inverse));
-        });
-      };
-      addTearDown(() => NotebookSteward.stewardPageReadHookForTest = null);
-      await nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true);
+      var committed = 0, other = 0;
+      // Another box's draft, registered with the page's canvas as a view does.
+      nb.current!.addEditorCommit(() => other++);
+      await nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: () {
+        committed++;
+        // The user typed in a cell while the file was read: the draft lands first.
+        final r = applyFlowOps(flowOf(box), [FlowWireOp.updateItem('s1', {'title': 'Typed meanwhile'})]) as FlowOpsApplied;
+        nb.current!.editBox(box, r.data, undo: FlowEdit(r.inverse));
+      });
       expect(committed, 1, reason: 'the draft is committed again before the approval');
+      expect(other, 0, reason: "another box's draft is left alone");
       expect(flowOf(box).itemsById['s1']!.title, 'Typed meanwhile');
       expect(flowOf(box).items.where((i) => i.title == 'Idea'), hasLength(1), reason: 'and the approval went on top of it');
+    });
+
+    test('T-6: an approval that is refused commits no draft', () async {
+      final a = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final shown = NotebookTracker.trackerOpsSignature(savedBinder().trackerProposals.firstWhere((r) => r.id == a));
+      final b = savedBinder();
+      File('$binderPath/$binderFileName').writeAsStringSync(
+        b.withTrackerProposals([for (final r in b.trackerProposals) TrackerProposalEntry.of(r.id == a ? r.rejectedAt(DateTime.now().millisecondsSinceEpoch) : r)]).write(),
+      );
+      var committed = 0;
+      await expectLater(
+        nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: () => committed++),
+        throwsA(isA<NotebookException>()),
+      );
+      await expectLater(
+        nb.approveTrackerProposalOnPage(page, box, 'nosuchproposal', shown: shown, fromBoxView: true, commitDraft: () => committed++),
+        throwsA(isA<NotebookException>()),
+      );
+      expect(committed, 0);
+    });
+
+    test('T-7: a binder that goes and comes back keeps counting its readings: one that was running is dropped', () async {
+      final (page2, box2) = await secondTracker();
+      idOf(await propose(code, page, box, [_idea]));
+      idOf(await propose(code, page2, box2, [_idea]));
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.refreshTrackerProposals(binderPath);
+      await until(() => !nb.trackerBusyForTest, what: 'the readings the setup started');
+      final h = holdRead(page2);
+      filedBySync(record('sync0001', page2, box2, [_idea]));
+      final older = nb.refreshTrackerProposals(binderPath);
+      await h.held;
+      await nb.flush();
+      await nb.removeBinder(binderPath);
+      await nb.addBinder(binderPath);
+      await until(() => nb.trackerPendingCount(binderPath) >= 2, what: 'the reading after the binder came back');
+      h.release();
+      await older;
+      await until(() => !nb.trackerBusyForTest, what: 'every reading to end');
+      expect(nb.trackerPendingCount(binderPath), 3, reason: 'the old reading did not overwrite the new one, nor the other way round');
     });
 
     test('A-3: a read of the binder file that hangs ends Approve with a message after the time limit', () async {

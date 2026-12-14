@@ -144,11 +144,11 @@ TrackerPage? lastTrackerPage;
 /// there now ([records]) are checked, the approval is applied through
 /// [approveTrackerProposal] and committed as one undo step on the page
 /// [pumpTracker] pumped last. [blocked] is why Approve is off, if it is.
-Future<String?> Function(String, TrackerProposal, Map<String, String>) trackerApproveSource(
+Future<String?> Function(String, TrackerProposal, Map<String, String>, void Function()) trackerApproveSource(
   ValueListenable<List<TrackerProposal>> records, {
   String? Function()? blocked,
 }) =>
-    (boxId, shown, exitsMet) async {
+    (boxId, shown, exitsMet, commitDraft) async {
       final page = lastTrackerPage!;
       if (blocked?.call() case final why?) return why;
       final now = records.value.where((r) => r.id == shown.id).firstOrNull;
