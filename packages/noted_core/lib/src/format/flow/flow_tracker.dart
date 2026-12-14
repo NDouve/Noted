@@ -89,9 +89,12 @@ final class TrackerApplied {
   const TrackerApplied(this.id, this.at);
 
   final String id;
-  final int at;
 
-  Map<String, Object?> toJson() => {'id': id, 'at': at};
+  /// Null when the stored value isn't a whole number: such an entry is left
+  /// out of the age rules, never read as 1970.
+  final int? at;
+
+  Map<String, Object?> toJson() => {'id': id, 'at': ?at};
 }
 
 /// The last written review (`review`): [at] in milliseconds since the epoch.
@@ -130,12 +133,18 @@ extension FlowTrackerData on FlowData {
     if (a is! List) return const [];
     return [
       for (final e in a)
-        if (e is Map && e['id'] is String) TrackerApplied(e['id']! as String, e['at'] is int ? e['at']! as int : 0),
+        if (e is Map && e['id'] is String) TrackerApplied(e['id']! as String, e['at'] is int ? e['at']! as int : null),
     ];
   }
 
   /// The ids of the proposals applied to this box.
   Set<String> get trackerAppliedIds => {for (final e in trackerApplied) e.id};
+
+  /// The approval time of each applied proposal whose time is readable.
+  Map<String, int> get trackerAppliedAt => {
+    for (final e in trackerApplied)
+      if (e.at != null) e.id: e.at!,
+  };
 
   /// The last written review, or null.
   FlowReview? get trackerReview {
@@ -299,13 +308,13 @@ String? flowStructureRefusal(FlowWireOp o) {
 ///
 /// A move into or out of a phase is checked on the result
 /// ([stewardTrackerResultRefusal]).
-({List<FlowWireOp>? ops, String? refusal}) stewardTrackerOps(
+({List<FlowWireOp>? ops, String? refusal, Map<String, String> placed}) stewardTrackerOps(
   FlowData data,
   List<FlowWireOp> ops, {
   required String code,
   required int now,
 }) {
-  ({List<FlowWireOp>? ops, String? refusal}) no(String why) => (ops: null, refusal: why);
+  ({List<FlowWireOp>? ops, String? refusal, Map<String, String> placed}) no(String why) => (ops: null, refusal: why, placed: const {});
   final tracker = data.isTracker;
   if (tracker && data.trackerIsNewer) {
     return no('This tracker was made by a newer version of Noted, so it can only be read.');
@@ -318,13 +327,24 @@ String? flowStructureRefusal(FlowWireOp o) {
     if (why != null) return no(why);
     if (!tracker && (o.op == 'setBrief' || o.op == 'writeReview')) return no('${_opName(o)}: this flow box is not a tracker.');
   }
-  if (!tracker) return (ops: ops, refusal: null);
+  if (!tracker) return (ops: ops, refusal: null, placed: const {});
 
   final active = data.activePhase;
   final inbox = data.inbox;
   final triage = data.triage;
   final out = <FlowWireOp>[];
   final ideas = <int>[]; // indices in [out] of the items placed in Inbox
+  // Where Noted put each item the call adds: the result must keep it there.
+  final placed = <String, String>{};
+  final used = <String>{...data.itemsById.keys, for (final o in ops) if (o.args['id'] is String) o.args['id']! as String};
+  String fresh() {
+    var id = newId();
+    while (!used.add(id)) {
+      id = newId();
+    }
+    return id;
+  }
+
   FlowWireOp? pendingBrief;
   for (final o in ops) {
     final a = o.args;
@@ -339,13 +359,26 @@ String? flowStructureRefusal(FlowWireOp o) {
         if (parent != null && parent != section.id) {
           return no('${_opName(o)}: items land in Inbox or Triage; $flowProposeInstead to move one.');
         }
-        out.add(FlowWireOp('addItem', {...a, 'parent': section.id}));
+        final id = a['id'] is String ? a['id']! as String : fresh();
+        placed[id] = section.id;
+        out.add(FlowWireOp('addItem', {...a, 'id': id, 'parent': section.id}));
         if (!toTriage) ideas.add(out.length - 1);
       case 'setBrief' when a['id'] == null:
         if (pendingBrief != null) return no('${_opName(o)}: one setBrief without an id per call.');
         pendingBrief = o;
+      case 'setBrief':
+        // Only a brief that is there; the call's own new brief is the one without an id.
+        if (data.itemsById[a['id']]?.isBrief != true) {
+          return no('${_opName(o)}: "${a['id']}" is no brief. A brief is made by Noted from two or more ideas for Inbox in one call.');
+        }
+        out.add(o);
       case 'writeReview':
         out.add(FlowWireOp('writeReview', {'text': a['text'], 'at': now, 'by': code}));
+      case 'move':
+        if (data.itemsById[a['id']]?.trackerKind != null) {
+          return no('${_opName(o)}: a section or a phase stays where it is: $flowProposeInstead (propose).');
+        }
+        out.add(o);
       case 'setStatus':
         final ids = a['ids'];
         if (ids is List && ids.any((id) => data.itemsById[id]?.trackerKind == FlowItemKind.phase)) {
@@ -354,8 +387,12 @@ String? flowStructureRefusal(FlowWireOp o) {
         out.add(o);
       case 'updateItem':
         final f = a['fields'];
-        if (f is Map && f.containsKey('status') && data.itemsById[a['id']]?.trackerKind == FlowItemKind.phase) {
+        final target = data.itemsById[a['id']];
+        if (f is Map && f.containsKey('status') && target?.trackerKind == FlowItemKind.phase) {
           return no('${_opName(o)}: a phase\'s status is structure: $flowProposeInstead (propose).');
+        }
+        if (f is Map && f.containsKey('parent') && target?.trackerKind != null) {
+          return no('${_opName(o)}: a section or a phase stays where it is: $flowProposeInstead (propose).');
         }
         out.add(o);
       case 'updateStatus':
@@ -369,14 +406,13 @@ String? flowStructureRefusal(FlowWireOp o) {
     }
   }
   if (ideas.length >= 2) {
-    var briefId = newId();
-    while (data.itemsById.containsKey(briefId) || out.any((o) => o.args['id'] == briefId)) {
-      briefId = newId();
-    }
+    final briefId = fresh();
     for (final i in ideas) {
       final args = {...out[i].args, 'parent': briefId}..remove('after');
       out[i] = FlowWireOp('addItem', args);
+      placed[args['id']! as String] = briefId;
     }
+    placed[briefId] = inbox!.id;
     final fields = pendingBrief == null
         ? const <String, Object?>{}
         : {
@@ -384,20 +420,24 @@ String? flowStructureRefusal(FlowWireOp o) {
               if (e.key != 'id' && e.key != 'expect') e.key: e.value,
           };
     out.insertAll(ideas.first, [
-      FlowWireOp('addItem', {'id': briefId, 'title': 'Brief: ${ideas.length} ideas', 'parent': inbox!.id}),
+      FlowWireOp('addItem', {'id': briefId, 'title': 'Brief: ${ideas.length} ideas', 'parent': inbox.id}),
       FlowWireOp('setBrief', {'id': briefId, ...fields}),
     ]);
   } else if (pendingBrief != null) {
     return no('${_opName(pendingBrief)}: without an id it describes the brief Noted makes from two or more ideas for Inbox in the same call.');
   }
-  return (ops: out, refusal: null);
+  return (ops: out, refusal: null, placed: placed);
 }
 
 /// Why a steward's or AI's change from [before] to [after] is refused, or
-/// null: an item that was there before is now under another nearest phase
-/// ("into or out of a phase"), compared by the nearest `kind: phase` ancestor,
-/// not the direct parent. Only for a tracker.
-String? stewardTrackerResultRefusal(FlowData before, FlowData after) {
+/// null. Only for a tracker.
+/// - An item that was there before is now under another nearest phase ("into
+///   or out of a phase"), compared by the nearest `kind: phase` ancestor, not
+///   the direct parent.
+/// - An item the call added (in [placed], from [stewardTrackerOps]) is not
+///   where Noted put it: a later `move` or parent update of a new item is a
+///   move too.
+String? stewardTrackerResultRefusal(FlowData before, FlowData after, {Map<String, String> placed = const {}}) {
   if (!before.isTracker) return null;
   for (final b in before.items) {
     final a = after.itemsById[b.id];
@@ -405,6 +445,12 @@ String? stewardTrackerResultRefusal(FlowData before, FlowData after) {
     final was = before.nearestPhaseOf(b.id), is_ = after.nearestPhaseOf(b.id);
     if (was != is_) {
       return 'Moving work into or out of a phase is the user\'s call: $flowProposeInstead (propose). "${_name(b)}" would change phase.';
+    }
+  }
+  for (final a in after.items) {
+    if (before.itemsById.containsKey(a.id)) continue;
+    if (placed[a.id] != a.parent) {
+      return 'Items land in Inbox or Triage; $flowProposeInstead to move one. "${_name(a)}" was moved.';
     }
   }
   return null;
@@ -483,10 +529,9 @@ String? flowTrackerUserRefusal(FlowData before, FlowData after) {
     return 'This tracker was made by a newer version of Noted, so its structure can only be read.';
   }
   if (before.isTracker) {
-    for (final s in before.items) {
-      final k = s.trackerKind;
-      if (k != FlowItemKind.inbox && k != FlowItemKind.triage) continue;
-      if (after.itemsById[s.id]?.trackerKind != k) {
+    // The last of a kind stays; one of several may go.
+    for (final k in const [FlowItemKind.inbox, FlowItemKind.triage]) {
+      if (before.itemsOfKind(k).isNotEmpty && after.itemsOfKind(k).isEmpty) {
         return 'A tracker keeps its ${k == FlowItemKind.inbox ? 'Inbox' : 'Triage'}.';
       }
     }
@@ -503,7 +548,9 @@ String? flowTrackerUserRefusal(FlowData before, FlowData after) {
   for (final p in after.phases) {
     if (p.trackerState != FlowPhaseStateValue.done) continue;
     final was = before.itemsById[p.id];
-    if (was != null && was.trackerState == FlowPhaseStateValue.done) continue;
+    // Already a Done phase: nothing changes. An item that was no phase, or not
+    // done, becomes one whichever step comes last.
+    if (was != null && was.trackerKind == FlowItemKind.phase && was.trackerState == FlowPhaseStateValue.done) continue;
     if (p.exit.isEmpty) return 'Give ${_name(p)} an exit line before marking it Done.';
     if (!p.exitConfirmed) return 'Confirm ${_name(p)}\'s exit line before marking it Done.';
     final open = after.itemsUnder(p.id).where((i) => !after.isClosed(i)).length;
@@ -668,23 +715,11 @@ List<FlowTrackerCheck> flowTrackerChecks(FlowData data) {
   if (untyped.isNotEmpty) {
     out.add(FlowTrackerCheck(FlowTrackerCheckKind.noTypeOrPriority, '${untyped.length} ${untyped.length == 1 ? 'item has' : 'items have'} no Type or no Priority.', untyped));
   }
-  // Duplicates among the work items under Inbox.
-  final inboxWork = <FlowItem>[
+  out.addAll(_duplicateChecks([
     for (final s in inboxes.take(1))
       for (final i in data.itemsUnder(s.id))
         if (!i.isBrief && i.trackerKind == null) i,
-  ];
-  for (var x = 0; x < inboxWork.length; x++) {
-    for (var y = x + 1; y < inboxWork.length; y++) {
-      if (flowTitleSimilarity(inboxWork[x].title, inboxWork[y].title) >= 0.7) {
-        out.add(FlowTrackerCheck(
-          FlowTrackerCheckKind.possibleDuplicate,
-          'Possible duplicates in Inbox: "${_name(inboxWork[x])}" and "${_name(inboxWork[y])}".',
-          [inboxWork[x].id, inboxWork[y].id],
-        ));
-      }
-    }
-  }
+  ]));
   final current = data.activePhase;
   final loose = [
     for (final i in data.items)
@@ -696,16 +731,59 @@ List<FlowTrackerCheck> flowTrackerChecks(FlowData data) {
   return out;
 }
 
+/// How many distinct Inbox titles are compared with each other for
+/// duplicates; the rest of a very long Inbox is left alone.
+const int flowDuplicateCompareLimit = 200;
+
+/// How many duplicate checks are listed; the others are counted ("and N more").
+const int flowDuplicateMessageLimit = 20;
+
+// Possible duplicates among [work] (the Inbox's items): every title is
+// tokenized once, titles with the same words form one group, and at most
+// [flowDuplicateCompareLimit] groups are compared in pairs.
+List<FlowTrackerCheck> _duplicateChecks(List<FlowItem> work) {
+  final groups = <String, List<FlowItem>>{};
+  final tokens = <String, Set<String>>{};
+  for (final i in work) {
+    final t = _tokens(i.title);
+    if (t.isEmpty) continue;
+    final k = (t.toList()..sort()).join(' ');
+    (groups[k] ??= []).add(i);
+    tokens[k] = t;
+  }
+  final out = <FlowTrackerCheck>[];
+  var more = 0;
+  void emit(String message, List<String> ids) {
+    if (out.length < flowDuplicateMessageLimit) {
+      out.add(FlowTrackerCheck(FlowTrackerCheckKind.possibleDuplicate, message, ids));
+    } else {
+      more++;
+    }
+  }
+
+  final keys = groups.keys.toList();
+  for (final k in keys) {
+    final g = groups[k]!;
+    if (g.length > 1) {
+      emit('Possible duplicates in Inbox: "${_name(g[0])}" and ${g.length - 1} more with the same words.', [for (final i in g) i.id]);
+    }
+  }
+  final compared = keys.take(flowDuplicateCompareLimit).toList();
+  for (var x = 0; x < compared.length; x++) {
+    for (var y = x + 1; y < compared.length; y++) {
+      final a = tokens[compared[x]]!, b = tokens[compared[y]]!;
+      final inter = a.intersection(b).length;
+      if (inter / (a.length + b.length - inter) >= 0.7) {
+        final i = groups[compared[x]]!.first, j = groups[compared[y]]!.first;
+        emit('Possible duplicates in Inbox: "${_name(i)}" and "${_name(j)}".', [i.id, j.id]);
+      }
+    }
+  }
+  if (more > 0) out.add(FlowTrackerCheck(FlowTrackerCheckKind.possibleDuplicate, 'and $more more possible duplicates in Inbox.', const []));
+  return out;
+}
+
 bool _inProgress(FlowData data, FlowItem i) {
   final s = data.statusOf(i);
   return s != null && !s.done && (s.id == 'doing' || s.label.trim().toLowerCase() == 'in progress');
-}
-
-/// [data] with `tracker.applied` emptied: what a copy of a flow box keeps.
-/// Proposals match by box id, so a copy's `applied` would have no effect, and
-/// the copy starts with none.
-FlowData flowWithoutApplied(FlowData data) {
-  final m = data.trackerMark;
-  if (m == null || !m.containsKey('applied')) return data;
-  return data.withTop({flowTrackerKey: {...m}..remove('applied')});
 }

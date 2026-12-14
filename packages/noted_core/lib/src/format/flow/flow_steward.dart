@@ -229,7 +229,7 @@ FlowOpsResult applyStewardFlowWrite(FlowData data, StewardWrite write, {int? now
   if (ruled.refusal != null) return FlowOpError(ruled.refusal!);
   final r = applyFlowOps(data, ruled.ops!);
   if (r is! FlowOpsApplied) return r;
-  final why = stewardTrackerResultRefusal(data, r.data);
+  final why = stewardTrackerResultRefusal(data, r.data, placed: ruled.placed);
   return why == null ? r : FlowOpError(why);
 }
 

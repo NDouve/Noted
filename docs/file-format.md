@@ -203,9 +203,11 @@ at the item or top level, after the known keys, in stored order).
   structure read-only. `applied` lists the proposals applied to this box (the
   `trackerProposals` of the binder file, below) with the approval time `at`
   (milliseconds since the epoch). An entry leaves it only through Undo. On a
-  merge it is merged three-way as a set by `id` (an entry one side removed stays
-  removed, an addition on either side is kept, the later `at` wins). A copy of
-  the box starts with it empty.
+  merge it is merged three-way as a set by `id` (an entry the base held and a
+  side lacks stays removed, even when the other side changed its `at`; an
+  addition on either side is kept; the later `at` wins when both sides hold
+  it). A mark with a newer or unreadable `v`, or an `applied` that is no list,
+  merges as one value. A copy of the box keeps `applied` as it is.
 - Top-level `review`: `{"at", "by", "text"}`, the last review written. On a
   merge the later `at` wins, with no conflict.
 - Items carry, besides the fields above: `kind` (`inbox`, `triage` or

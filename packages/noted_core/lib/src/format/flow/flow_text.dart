@@ -264,10 +264,25 @@ String _filterLinks(String text, String? Function(String href)? linkTarget) {
 String flowAiText(FlowData data, {String? Function(String href)? linkTarget, List<TrackerProposalView> proposals = const []}) {
   var shown = data.top.containsKey(flowSettingsKey) ? data.withTop(const {flowSettingsKey: null}) : data;
   if (linkTarget != null) {
+    String f(String s) => _filterLinks(s, linkTarget);
+    Object? filtered(Object? v) => v is String
+        ? f(v)
+        : v is Map
+        ? {for (final e in v.entries) e.key: filtered(e.value)}
+        : v;
     shown = shown.withRecords(FlowKind.item, [
       for (final i in shown.items)
-        i.notes == null ? i : i.withFields({'notes': _filterLinks(i.notes!, linkTarget)}),
+        // Notes, an exit line and a brief carry text a hidden page's link could be in.
+        i.withFields({
+          if (i.notes != null) 'notes': f(i.notes!),
+          if (i.fields['exit'] is String) 'exit': f(i.fields['exit']! as String),
+          if (i.fields['brief'] is Map) 'brief': filtered(i.fields['brief']),
+        }),
     ]);
+    final review = shown.top[flowReviewKey];
+    if (review is Map && review['text'] is String) {
+      shown = shown.withTop({flowReviewKey: {...review, 'text': f(review['text']! as String)}});
+    }
   }
   final json = const JsonEncoder.withIndent('  ').convert(shown.toJson());
   var longest = 0;
@@ -282,6 +297,12 @@ String flowAiText(FlowData data, {String? Function(String href)? linkTarget, Lis
   return '$snapshot\n\n${tracker == null ? '' : '$tracker\n\n'}${fence}json\n$json\n$fence';
 }
 
+// How many phases, briefs and checks, and proposals, the tracker section lists.
+const int _textRows = 30;
+const int _textProposals = 20;
+
+String _cut(String s, int n) => s.length <= n ? s : '${s.substring(0, n)}…';
+
 /// The tracker section of the AI text, or null for a box that is not a
 /// tracker: sections and phases (state, open items against the cap, exit line
 /// and whether it is confirmed, dates), the [proposals] (open ones and those
@@ -295,35 +316,39 @@ String? flowTrackerText(FlowData data, {List<TrackerProposalView> proposals = co
     final n = data.itemsUnder(s.id).where((i) => !i.isBrief).length;
     b.write('\n- ${s.trackerKind == FlowItemKind.inbox ? 'Inbox' : 'Triage'} "${flowOneLine(s.title)}": $n ${n == 1 ? 'item' : 'items'}');
   }
-  for (final p in data.phases) {
+  for (final p in data.phases.take(_textRows)) {
     final open = data.itemsUnder(p.id).where((i) => !i.isBrief && !data.isClosed(i)).length;
     b.write('\n- Phase "${flowOneLine(p.title)}" · ${p.trackerState ?? 'no state'} · $open open of cap ${p.cap}');
     b.write(p.exit.isEmpty ? ' · no exit line' : ' · exit "${flowOneLine(p.exit)}" (${p.exitConfirmed ? 'confirmed' : 'not confirmed'})');
     if (p.start != null || p.end != null) b.write(' · ${p.start ?? '?'} → ${p.end ?? '?'}');
   }
+  if (data.phases.length > _textRows) b.write('\nand ${data.phases.length - _textRows} more phases');
   final briefs = [for (final i in data.items) if (i.isBrief) i];
-  for (final i in briefs) {
-    b.write('\n- Brief "${flowOneLine(i.title)}" · decision ${i.briefDecision}');
+  for (final i in briefs.take(_textRows)) {
+    b.write('\n- Brief "${one(i.title)}" · decision ${i.briefDecision}');
   }
+  if (briefs.length > _textRows) b.write('\nand ${briefs.length - _textRows} more briefs');
   final review = data.trackerReview;
-  if (review != null) b.write('\nLast review (${review.at}, ${one(review.by)}): ${one(review.text)}');
+  if (review != null) b.write('\nLast review (${review.at}, ${one(review.by)}): ${_cut(one(review.text), 500)}');
   if (proposals.isNotEmpty) {
     b.write('\nProposals (${proposals.length}):');
-    for (final v in proposals) {
+    for (final v in proposals.take(_textProposals)) {
       final p = v.proposal;
       final why = v.state.why == null ? '' : ': ${one(v.state.why!)}';
-      b.write('\n- ${p.id} · ${v.state.status.name}$why · by ${one(p.by?.label ?? '')} · ${one(p.reason ?? '')}');
-      for (final line in describeTrackerOps(p.ops ?? const [])) {
+      b.write('\n- ${p.id} · ${v.state.status.name}$why · by ${_cut(one(p.by?.label ?? ''), 80)} · ${_cut(one(p.reason ?? ''), 300)}');
+      for (final line in describeTrackerOps(p.ops ?? const [], box: data, maxLines: 8)) {
         b.write('\n    - ${one(line)}');
       }
     }
+    if (proposals.length > _textProposals) b.write('\nand ${proposals.length - _textProposals} more proposals');
   }
   final checks = flowTrackerChecks(data);
   if (checks.isNotEmpty) {
     b.write('\nChecks (${checks.length}):');
-    for (final c in checks) {
-      b.write('\n- ${flowOneLine(c.message)}');
+    for (final c in checks.take(_textRows)) {
+      b.write('\n- ${_cut(flowOneLine(c.message), 300)}');
     }
+    if (checks.length > _textRows) b.write('\nand ${checks.length - _textRows} more checks');
   }
   return b.toString();
 }

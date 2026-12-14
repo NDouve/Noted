@@ -107,7 +107,7 @@ void main() {
         deleteFileIfMatches(
           '${dir.path}/${copyName()}',
           bytes: bytes,
-          stillRedundant: () => store.fileHoldsTrackerRecordsSync(original.id, entries),
+          stillRedundant: () => store.fileHoldsTrackerRecordsSync(original.id, entries, now: 1),
           beforeFinalCheck: beforeFinalCheck,
         );
 
@@ -141,14 +141,14 @@ void main() {
     test('a binder file that is missing, unreadable, another binder\'s or with a member that isn\'t a list holds nothing', () {
       final p = [TrackerProposalEntry.of(record('p1'))];
       binderFile().deleteSync();
-      expect(store.fileHoldsTrackerRecordsSync(original.id, p), isFalse);
+      expect(store.fileHoldsTrackerRecordsSync(original.id, p, now: 1), isFalse);
       binderFile().writeAsStringSync('{oops');
-      expect(store.fileHoldsTrackerRecordsSync(original.id, p), isFalse);
+      expect(store.fileHoldsTrackerRecordsSync(original.id, p, now: 1), isFalse);
       binderFile().writeAsStringSync(original.withTrackerProposals(p).write());
-      expect(store.fileHoldsTrackerRecordsSync(original.id, p), isTrue);
-      expect(store.fileHoldsTrackerRecordsSync('other', p), isFalse);
+      expect(store.fileHoldsTrackerRecordsSync(original.id, p, now: 1), isTrue);
+      expect(store.fileHoldsTrackerRecordsSync('other', p, now: 1), isFalse);
       binderFile().writeAsStringSync(original.write().replaceFirst('{', '{"trackerProposals":{},'));
-      expect(store.fileHoldsTrackerRecordsSync(original.id, p), isFalse);
+      expect(store.fileHoldsTrackerRecordsSync(original.id, p, now: 1), isFalse);
     });
   });
 }

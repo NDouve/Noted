@@ -190,9 +190,10 @@ bool _overLimits(FlowData d) =>
 ///
 /// The tracker's top-level keys merge by rule, not as one value:
 /// - `tracker` merges by key, and `tracker.applied` (the proposals applied to
-///   the box, `{id, at}`) three-way as a set: an entry removed on one side (an
-///   undo) stays removed, one added on either side is kept, and the same id on
-///   both sides keeps the later `at`;
+///   the box, `{id, at}`) three-way as a set: an entry the base held and a
+///   side lacks (an undo) stays removed, one added on either side is kept, and
+///   the same id on both sides keeps the later `at`. A mark this build can't
+///   read merges as one value;
 /// - `review` takes the one with the later `at` (it never conflicts);
 /// - a result with more than one Active phase is [Conflicted], unless a side
 ///   already had more than one (an import or an older build's data).
@@ -229,6 +230,11 @@ _Top? _mergeTrackerMark(FlowData base, FlowData mine, FlowData theirs) {
   if (_eq(mv, tv) || _eq(tv, bv)) return of(mv);
   if (_eq(mv, bv)) return of(tv);
   if (mv is! Map || tv is! Map || (bv is! Map && !identical(bv, _absent))) return null;
+  // A mark this build can't read (a newer or missing `v`, an `applied` that
+  // isn't a list) is one value: both sides changing it conflicts.
+  bool readable(Object? v) =>
+      identical(v, _absent) || (v is Map && v['v'] is int && (v['v']! as int) <= flowTrackerVersion && (v['applied'] == null || v['applied'] is List));
+  if (!readable(bv) || !readable(mv) || !readable(tv)) return null;
   Map<String, Object?> plain(Object? m) => {for (final e in (m as Map).entries) '${e.key}': e.value};
   final b = bv is Map ? plain(bv) : null, m = plain(mv), t = plain(tv);
   List<Object?> applied(Map<String, Object?>? x) => x?['applied'] is List ? List<Object?>.of(x!['applied']! as List) : <Object?>[];
@@ -266,9 +272,10 @@ List<Object?> _mergeApplied(List<Object?> base, List<Object?> mine, List<Object?
       }
     } else if (m.containsKey(k) || t.containsKey(k)) {
       final kept = m.containsKey(k) ? me : te;
-      // Added on one side, or changed there (approved again) after the other
-      // side removed it; an unchanged one the other side removed stays removed.
-      if (be == null || !_eq(kept, be)) out[k] = kept;
+      // Added on one side. One the base held and a side lacks stays removed,
+      // even when the other side changed its time (an undo wins over a
+      // re-approval that raced it).
+      if (be == null) out[k] = kept;
     }
   }
   final keys = out.keys.toList()..sort();

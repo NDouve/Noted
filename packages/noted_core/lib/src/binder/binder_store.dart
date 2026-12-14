@@ -322,7 +322,8 @@ class BinderStore {
   /// [stillAllowed], when given, is asked once, synchronously, right before the
   /// publish (see [replaceIfUnchanged]; it must not await or throw): when it
   /// says no, nothing is written and the result is [BinderRefusal.denied], with
-  /// no further try. It is for a write made on someone's authority (a steward's)
+  /// no further try. The temporary file written for the change stays (in
+  /// [BinderDelta.temps]) until [removeTemps] runs for it. It is for a write made on someone's authority (a steward's)
   /// that may have been withdrawn while the write waited.
   ///
   /// [beforeMoveAside], [afterRead], [beforePublish] and [beforeRestore] are
@@ -558,18 +559,21 @@ class BinderStore {
   /// the same or a later state ([binderHoldsTrackerRecords]), read
   /// synchronously: the check a copy's deletion passes to `stillRedundant`. A
   /// file that is missing, unreadable, another binder's, or whose member is not
-  /// an array holds nothing.
+  /// an array holds nothing, and neither does a null [copy] (a copy whose
+  /// member can't be read). A record the file lacks is held only as
+  /// [binderHoldsTrackerRecords] says, from [appliedAt] and [now].
   bool fileHoldsTrackerRecordsSync(
     String binderId,
-    List<TrackerProposalEntry> copy, {
-    Set<String> appliedIds = const {},
+    List<TrackerProposalEntry>? copy, {
+    Map<String, int> appliedAt = const {},
+    required int now,
   }) {
     try {
       final r = readStoredSync(file.path);
       if (r is! StoredBytes) return false;
       final b = Binder.parse(utf8.decode(r.bytes));
       if (b.id != binderId) return false;
-      return binderHoldsTrackerRecords(b.trackerProposalEntries, copy, appliedIds: appliedIds);
+      return binderHoldsTrackerRecords(b.trackerProposalEntries, copy, appliedAt: appliedAt, now: now);
     } on Object {
       return false;
     }

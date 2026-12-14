@@ -465,12 +465,12 @@ void main() {
       }
     });
 
-    test('an approval after the other side\'s undo of the same id is kept', () {
+    test('an undo on one side wins over a re-approval (a later at) on the other, in both orders', () {
       final b = withApplied(base, [a1]);
       final undone = withApplied(base, []);
       final again = withApplied(base, [{'id': 'pr1', 'at': 900}]);
       for (final r in [merged(b, undone, again), merged(b, again, undone)]) {
-        expect(r!.trackerApplied.single.at, 900);
+        expect(r!.trackerApplied, isEmpty);
       }
     });
 

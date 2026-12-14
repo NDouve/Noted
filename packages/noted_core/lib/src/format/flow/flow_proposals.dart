@@ -226,6 +226,15 @@ extension BinderTrackerProposals on Binder {
 // ---------------------------------------------------------------------------
 // Merge, cleanup and the copy check
 
+String? _rawId(String raw) {
+  try {
+    final v = jsonDecode(raw);
+    return v is Map && v['id'] is String ? v['id']! as String : null;
+  } on FormatException {
+    return null;
+  }
+}
+
 TrackerProposal _winner(TrackerProposal a, TrackerProposal b) {
   if (a._rank != b._rank) return a._rank > b._rank ? a : b;
   final x = a.decidedAt ?? a.at ?? 0, y = b.decidedAt ?? b.at ?? 0;
@@ -250,10 +259,15 @@ TrackerProposal _winner(TrackerProposal a, TrackerProposal b) {
       if (out[i].record != null) out[i].record!.id: i,
   };
   var changed = false;
+  // An unreadable element of the primary that carries an id blocks that id.
+  final blocked = <String>{
+    for (final e in primary)
+      if (e.record == null) ?_rawId(e.raw),
+  };
   for (final list in others) {
     for (final e in list) {
       final r = e.record;
-      if (r == null) continue;
+      if (r == null || blocked.contains(r.id)) continue;
       final i = at[r.id];
       if (i == null) {
         at[r.id] = out.length;
@@ -304,16 +318,19 @@ List<TrackerProposalEntry> cleanTrackerProposals(
 /// Whether the binder file's [file] elements still hold every record of a
 /// copy ([copy]), each at the same or a later state: the check a copy's
 /// deletion passes to `stillRedundant`. A record the file lacks counts as held
-/// when its id is in [appliedIds] (the box it is for was read and has the id in
-/// `tracker.applied`: the file drops a record 30 days after its approval); an
-/// unreadable element must be there byte for byte. A null [file] (the binder
-/// file is missing, unreadable or another binder's) holds nothing.
+/// only when the box it is for was read with its id in `tracker.applied` at a
+/// time [appliedAt] (id to milliseconds) more than 30 days before [now]: the
+/// file drops a record then, and not before. An unreadable element must be
+/// there byte for byte. A null [file] (the binder file is missing, unreadable
+/// or another binder's) or a null [copy] (its member can't be read) holds
+/// nothing.
 bool binderHoldsTrackerRecords(
   List<TrackerProposalEntry>? file,
-  List<TrackerProposalEntry> copy, {
-  Set<String> appliedIds = const {},
+  List<TrackerProposalEntry>? copy, {
+  Map<String, int> appliedAt = const {},
+  required int now,
 }) {
-  if (file == null) return false;
+  if (file == null || copy == null) return false;
   final byId = <String, TrackerProposal>{
     for (final e in file)
       if (e.record != null) e.record!.id: e.record!,
@@ -327,7 +344,8 @@ bool binderHoldsTrackerRecords(
     }
     final f = byId[r.id];
     if (f == null) {
-      if (!appliedIds.contains(r.id)) return false;
+      final at = appliedAt[r.id];
+      if (at == null || now - at <= trackerProposalKeep.inMilliseconds) return false;
     } else if (f._rank < r._rank) {
       return false;
     }
@@ -439,7 +457,9 @@ List<TrackerProposalView> trackerProposalViews(
 /// as the one change an approval is: its ops (with the user's rights; a
 /// `writeReview` is stamped with [at] and the proposal's label), the
 /// confirmation of the exit lines of the phases in [confirmedExits] (the user
-/// ticked "Exit line met"; each gets `exitConfirmed` for its current text) and
+/// ticked "Exit line met": phase id to the hash of the exit text the user was
+/// shown, [flowExitHash]; each gets `exitConfirmed`, and a line that has
+/// changed since is refused) and
 /// the id in `tracker.applied` with [at]. Then the user's tracker rules
 /// ([flowTrackerUserRefusal]) must hold. The result's inverse undoes the ops
 /// and the id together.
@@ -452,7 +472,7 @@ FlowOpsResult approveTrackerProposal(
   FlowData data,
   TrackerProposal p, {
   required int at,
-  Set<String> confirmedExits = const {},
+  Map<String, String> confirmedExits = const {},
 }) {
   final ops = p.ops;
   if (ops == null) return const FlowOpError('The proposal is no longer kept');
@@ -461,25 +481,28 @@ FlowOpsResult approveTrackerProposal(
     return const FlowOpError('This tracker was made by a newer version of Noted');
   }
   if (!data.isTracker && !_startsWithSetTracker(ops)) return const FlowOpError('This flow box is not a tracker');
-  final List<FlowWireOp> parsed;
+  // The checks of filing, again: a record a hand or a bug made can't carry
+  // what a steward may not propose.
+  final why0 = trackerProposeRefusal(data, FlowWireOp('propose', {'reason': p.reason ?? '', 'ops': ops}), callOps: 1);
+  if (why0 != null) return FlowOpError(why0);
+  final List<FlowWireOp> stamped;
   try {
-    parsed = parseFlowOps(ops);
+    stamped = _stamped(p, at);
   } on FlowOpError catch (e) {
     return e;
   }
-  final stamped = [
-    for (final o in parsed)
-      o.op == 'writeReview'
-          ? FlowWireOp('writeReview', {'text': o.args['text'], 'at': at, 'by': p.by?.label ?? ''})
-          : o,
-  ];
   final r = applyFlowOps(data, stamped);
   if (r is! FlowOpsApplied) return r;
   var next = r.data;
+  for (final e in confirmedExits.entries) {
+    final i = next.itemsById[e.key];
+    if (i == null) continue;
+    if (flowExitHash(i.exit) != e.value) return FlowOpError('The exit line of "${i.title}" has changed since it was shown');
+  }
   if (confirmedExits.isNotEmpty) {
     next = next.withRecords(FlowKind.item, [
       for (final i in next.items)
-        confirmedExits.contains(i.id) && i.exit.isNotEmpty ? i.withFields({'exitConfirmed': flowExitHash(i.exit)}) : i,
+        confirmedExits.containsKey(i.id) && i.exit.isNotEmpty ? i.withFields({'exitConfirmed': flowExitHash(i.exit)}) : i,
     ]);
   }
   final mark = next.trackerMark;
@@ -488,13 +511,25 @@ FlowOpsResult approveTrackerProposal(
   next = next.withTop({flowTrackerKey: {...mark, 'applied': applied}});
   final why = flowTrackerUserRefusal(data, next);
   if (why != null) return FlowOpError(why);
+  // The limit on the final data, with the id in `applied`.
+  final bytes = next.encodedBytes;
+  if (bytes > FlowLimits.bytes && bytes > data.encodedBytes) {
+    return const FlowOpError('a flow holds at most 1 MiB of data');
+  }
   return FlowOpsApplied(next, flowInverse(data, next));
 }
+
+// The ops of [p] as approval runs them: a `writeReview` is stamped with [at]
+// and the proposal's label.
+List<FlowWireOp> _stamped(TrackerProposal p, int at) => [
+  for (final o in parseFlowOps(p.ops))
+    o.op == 'writeReview' ? FlowWireOp('writeReview', {'text': o.args['text'], 'at': at, 'by': p.by?.label ?? ''}) : o,
+];
 
 // The approval as a dry run: a phase the ops mark Done counts as ticked
 // ("Exit line met"), since the tick is the user's, asked at approval.
 FlowOpsResult _tryApproval(FlowData box, TrackerProposal p, {required int at}) =>
-    approveTrackerProposal(box, p, at: at, confirmedExits: {for (final i in trackerPhasesBecomingDone(box, p)) i.id});
+    approveTrackerProposal(box, p, at: at, confirmedExits: {for (final i in trackerPhasesBecomingDone(box, p)) i.id: flowExitHash(i.exit)});
 
 /// The phases the ops of [p] would mark Done on [data]: the approval's
 /// question shows each one's exit line with the unticked "Exit line met".
@@ -503,7 +538,7 @@ List<FlowItem> trackerPhasesBecomingDone(FlowData data, TrackerProposal p) {
   final ops = p.ops;
   if (ops == null) return const [];
   try {
-    final r = applyFlowOps(data, parseFlowOps(ops));
+    final r = applyFlowOps(data, _stamped(p, 0));
     if (r is! FlowOpsApplied) return const [];
     return [
       for (final ph in r.data.phases)
@@ -597,6 +632,8 @@ TrackerFiling fileTrackerProposal({
   for (final e in existing) {
     final p = e.record;
     if (p == null || p.isTombstone || p.isRejected || p.page != pageId || p.box != boxId) continue;
+    // One that is applied is done: the same ops may be proposed again.
+    if (box.trackerAppliedIds.contains(p.id) || appliedIds.contains(p.id)) continue;
     if (_sameOps(ops, p.ops!)) return TrackerFiledAlready(p.id);
   }
   final open = existing.where((e) => e.record != null && !e.record!.isTombstone && !e.record!.isRejected && !appliedIds.contains(e.record!.id)).length;
@@ -619,21 +656,60 @@ TrackerFiling fileTrackerProposal({
 }
 
 /// A plain-text line for each op of [ops], for the list of changes a proposal
-/// shows: the op, and the title, status, field names or id it names. Text from
-/// a proposal is shown as plain text.
-List<String> describeTrackerOps(List<Object?> ops) => [
-  for (final o in ops)
-    if (o is! Map)
-      '(not an op)'
-    else
-      [
-        '${o['op']}',
-        if (o['title'] is String) '"${o['title']}"',
-        if (o['label'] is String) '"${o['label']}"',
-        if (o['name'] is String) '"${o['name']}"',
-        if (o['id'] is String) '(${o['id']})',
-        if (o['fields'] is Map) '[${(o['fields']! as Map).keys.join(', ')}]',
-        for (final k in const ['kind', 'state', 'type', 'priority', 'status', 'parent'])
-          if (o[k] is String) '$k ${o[k]}',
-      ].join(' '),
-];
+/// shows: what the op does, with the titles of the items it names (from [box],
+/// or from an earlier `addItem` of the proposal), the values it sets, where a
+/// move goes (a move to the top level says so), the text of a review and both
+/// ends of a link. Text from a proposal is shown as plain text. At most
+/// [maxLines] lines, each at most [maxChars] characters; the rest is counted
+/// ("and N more").
+List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, int maxLines = 12, int maxChars = 160}) {
+  String cut(String s, int n) => s.length <= n ? s : '${s.substring(0, n)}…';
+  final titles = <String, String>{};
+  String name(Object? id) {
+    if (id is! String) return 'the top level';
+    return '"${cut(titles[id] ?? box?.itemsById[id]?.title ?? id, 60)}"';
+  }
+
+  String value(Object? v) => v is String ? '"${cut(v, 80)}"' : cut(jsonEncode(v), 80);
+  String fields(Object? f) => f is Map ? f.entries.map((e) => '${e.key} = ${value(e.value)}').join(', ') : '';
+  final lines = <String>[];
+  for (final o in ops) {
+    if (o is! Map) {
+      lines.add('(not an op)');
+      continue;
+    }
+    final a = {for (final e in o.entries) '${e.key}': e.value};
+    final String line;
+    switch (a['op']) {
+      case 'addItem':
+        if (a['id'] is String && a['title'] is String) titles[a['id']! as String] = a['title']! as String;
+        line = 'addItem ${value(a['title'])}'
+            '${a['parent'] != null ? ' under ${name(a['parent'])}' : ''}'
+            '${[for (final k in const ['kind', 'state', 'type', 'priority', 'status']) if (a[k] != null) '$k ${a[k]}'].map((s) => ' · $s').join()}';
+      case 'updateItem':
+        line = 'updateItem ${name(a['id'])}: ${fields(a['fields'])}';
+      case 'setStatus':
+        final ids = a['ids'];
+        line = 'setStatus ${a['status']} for ${ids is List ? ids.map(name).join(', ') : '?'}';
+      case 'move':
+        line = 'move ${name(a['id'])}'
+            '${a.containsKey('parent') ? ' to ${a['parent'] == null ? 'the top level' : name(a['parent'])}' : ''}'
+            '${a['after'] != null ? ' after ${name(a['after'])}' : ''}';
+      case 'setDates':
+        line = 'setDates ${name(a['id'])}: ${value(a['start'])} → ${value(a['end'])}';
+      case 'addLink':
+        line = 'addLink ${name(a['from'])} → ${name(a['to'])} (${a['kind']})';
+      case 'writeReview':
+        line = 'writeReview: ${value(a['text'])}';
+      case 'setBrief':
+        line = 'setBrief ${name(a['id'])}: ${fields({for (final k in const ['goal', 'outcome', 'exit', 'size', 'decision']) if (a.containsKey(k)) k: a[k]})}';
+      case 'addStatus' || 'addGroup':
+        line = '${a['op']} ${value(a['label'] ?? a['name'])}';
+      default:
+        line = '${a['op']}${a['id'] is String ? ' ${name(a['id'])}' : ''}${a['fields'] is Map ? ': ${fields(a['fields'])}' : ''}';
+    }
+    lines.add(cut(line, maxChars));
+  }
+  if (lines.length <= maxLines) return lines;
+  return [...lines.take(maxLines), 'and ${lines.length - maxLines} more ops'];
+}

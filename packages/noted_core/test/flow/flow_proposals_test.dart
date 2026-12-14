@@ -12,7 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'flow_fixtures.dart';
-import 'flow_tracker_test.dart' show code, merged, settings, tracker, userOps;
+import 'flow_tracker_test.dart' show code, merged, tracker, userOps;
 
 const TrackerProposalBy by = TrackerProposalBy(steward: 'st1', code: 'c0de', label: 'Helper');
 const int day = 24 * 60 * 60 * 1000;
@@ -41,7 +41,10 @@ TrackerProposal filed(TrackerFiling f) => (f as TrackerFiled).record;
 String refused(TrackerFiling f) => (f as TrackerFilingRefused).message;
 
 FlowData approved(FlowData d, TrackerProposal p, {int at = 5000, Set<String> confirm = const {}}) {
-  final r = approveTrackerProposal(d, p, at: at, confirmedExits: confirm);
+  final r = approveTrackerProposal(d, p, at: at, confirmedExits: {
+    for (final i in trackerPhasesBecomingDone(d, p))
+      if (confirm.contains(i.id)) i.id: flowExitHash(i.exit),
+  });
   if (r is FlowOpError) throw StateError(r.message);
   return (r as FlowOpsApplied).data;
 }
@@ -318,7 +321,7 @@ void main() {
       final open = filed(file(userOps(box, [FlowWireOp.setStatus(['s1'], 'done')]), [
         {'op': 'updateItem', 'id': 'p1', 'fields': {'state': 'done'}, 'expect': {'state': 'active'}},
       ]));
-      expect((approveTrackerProposal(box, open, at: 1, confirmedExits: {'p1'}) as FlowOpError).message, contains('Close or move 1 item first'));
+      expect((approveTrackerProposal(box, open, at: 1, confirmedExits: {'p1': flowExitHash('Ship it')}) as FlowOpError).message, contains('Close or move 1 item first'));
     });
 
     test('the migration: one proposal makes the tracker, and its id is in applied', () {
@@ -458,26 +461,22 @@ void main() {
 
     test('held at the same or a later state; lacking, older, unreadable or no file keeps the copy', () {
       final copy = [entry(a), entry(b)];
-      expect(binderHoldsTrackerRecords([entry(a), entry(b)], copy), isTrue);
-      expect(binderHoldsTrackerRecords([entry(a.rejectedAt(9)), entry(b.tombstone)], copy), isTrue);
-      expect(binderHoldsTrackerRecords([entry(a)], copy), isFalse, reason: 'b is lacking');
-      expect(binderHoldsTrackerRecords([entry(a), entry(record('b'))], copy), isFalse, reason: 'b is only open there');
-      expect(binderHoldsTrackerRecords(null, copy), isFalse);
-      expect(binderHoldsTrackerRecords([entry(a)], [const TrackerProposalEntry('{"id":"w","state":"nope"}', null)]), isFalse);
-      expect(binderHoldsTrackerRecords([const TrackerProposalEntry('{"id":"w","state":"nope"}', null)], [const TrackerProposalEntry('{"id":"w","state":"nope"}', null)]), isTrue);
+      expect(binderHoldsTrackerRecords([entry(a), entry(b)], copy, now: 1), isTrue);
+      expect(binderHoldsTrackerRecords([entry(a.rejectedAt(9)), entry(b.tombstone)], copy, now: 1), isTrue);
+      expect(binderHoldsTrackerRecords([entry(a)], copy, now: 1), isFalse, reason: 'b is lacking');
+      expect(binderHoldsTrackerRecords([entry(a), entry(record('b'))], copy, now: 1), isFalse, reason: 'b is only open there');
+      expect(binderHoldsTrackerRecords(null, copy, now: 1), isFalse);
+      expect(binderHoldsTrackerRecords([entry(a)], [const TrackerProposalEntry('{"id":"w","state":"nope"}', null)], now: 1), isFalse);
+      expect(binderHoldsTrackerRecords([const TrackerProposalEntry('{"id":"w","state":"nope"}', null)], [const TrackerProposalEntry('{"id":"w","state":"nope"}', null)], now: 1), isTrue);
     });
 
-    test('a record dropped 30 days after its approval counts as held while the box was read with its id', () {
-      expect(binderHoldsTrackerRecords(const [], [entry(a)]), isFalse);
-      expect(binderHoldsTrackerRecords(const [], [entry(a)], appliedIds: {'a'}), isTrue);
-      expect(binderHoldsTrackerRecords(const [], [entry(b)], appliedIds: {'a'}), isFalse);
+    test('a record the file lacks counts as held only more than 30 days after its approval', () {
+      expect(binderHoldsTrackerRecords(const [], [entry(a)], now: 100 * day), isFalse);
+      expect(binderHoldsTrackerRecords(const [], [entry(a)], appliedAt: {'a': 69 * day}, now: 100 * day), isTrue);
+      expect(binderHoldsTrackerRecords(const [], [entry(a)], appliedAt: {'a': 70 * day}, now: 100 * day), isFalse);
+      expect(binderHoldsTrackerRecords(const [], [entry(a)], appliedAt: {'a': 99 * day}, now: 100 * day), isFalse, reason: 'approved yesterday');
+      expect(binderHoldsTrackerRecords(const [], [entry(b)], appliedAt: {'a': 1}, now: 100 * day), isFalse);
+      expect(binderHoldsTrackerRecords(const [], null, now: 1), isFalse);
     });
-  });
-
-  test('flowWithoutApplied empties applied and keeps the rest', () {
-    final d = box.withTop({flowTrackerKey: {'v': 1, 'x': 1, 'applied': [{'id': 'a', 'at': 1}]}});
-    expect(flowWithoutApplied(d).top[flowTrackerKey], {'v': 1, 'x': 1});
-    expect(flowWithoutApplied(box), box);
-    expect(settings('write'), isNotNull);
   });
 }
