@@ -257,7 +257,7 @@ void main() {
     }
   });
 
-  test('within the grid cap no route passes behind a box, with scattered items (200 items, 172 links)', () {
+  test('within the grid cap no route passes behind a box, with scattered items (200 items, 172 links; regression guard, it passed before)', () {
     final d = scatteredFlow(200);
     final l = layoutFlowchart(d);
     expect(l.edges, hasLength(d.links.length));

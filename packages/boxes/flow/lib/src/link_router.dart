@@ -19,13 +19,15 @@ import 'package:noted_core/noted_core.dart' show FlowDirection;
 // their route.
 //
 // Guarantee, up to the grid cap ([routeMaxCells], about 250 scattered items):
-// when neither end box overlaps or touches another inflated box, no route
-// passes behind a box that isn't one of its ends. Otherwise (overlapping
-// boxes or pins in Manual) the route with the fewest grid steps through
-// other boxes is taken, or [flowConnector] when the search finds none. A flow
-// whose grid would pass the cap draws every link with [flowConnector], which
-// may pass behind boxes. A link is always drawn. Each search (the hard one
-// and the soft one) has its own budget of [routeMaxExpansions].
+// a link is routed by a search of the whole grid, which has no limit of its own
+// (the grid bounds it), so it finds a route that passes behind no box that
+// isn't one of its ends whenever the grid holds one. It holds none only when
+// an end box overlaps or touches another inflated box, or is walled in by
+// them (overlapping boxes or pins in Manual). Then the route with the fewest
+// grid steps through other boxes is taken, or [flowConnector] when the soft
+// search finds none either. A flow whose grid would pass the cap draws every
+// link with [flowConnector], which may pass behind boxes. A link is always
+// drawn.
 
 /// How far a route keeps from a box that isn't one of its ends: under half of
 /// the gap between items.
@@ -34,8 +36,10 @@ const double routeMargin = 12;
 /// How far a route runs straight out of (or into) a box before it may turn.
 const double routeStub = 12;
 
-/// The most grid steps one search expands.
-const int routeMaxExpansions = 20000;
+/// The most grid steps one search may expand. No search reaches it: a search
+/// has four states per vertex ([routeMaxCells] at most), so this only stops a
+/// search that has gone wrong.
+const int routeMaxExpansions = routeMaxCells * 4;
 
 /// The most grid vertices a search may use. A flow that needs more with the
 /// middles of its channels drops them first; one that needs more with only
@@ -47,6 +51,12 @@ const double _bendCost = 40;
 const double _crossCost = 3000;
 
 enum RouteSide { top, right, bottom, left }
+
+/// What routing did, for tests: how many times links were routed, how many
+/// searches that took and how many grid steps they expanded.
+final class RouteStats {
+  int routings = 0, searches = 0, expansions = 0;
+}
 
 /// One link to route.
 final class RouteLink {
@@ -217,6 +227,37 @@ final class _PortEnd {
   final double sortKey;
 }
 
+/// The routes of the last few layouts, so an edit that changes nothing
+/// routing depends on (a title that doesn't resize its box, a status) reuses
+/// them. Routing depends on the boxes, the links (ends, kind, violation state,
+/// label), the direction hint and the shapes, and on nothing else.
+final class RouteCache {
+  /// The routings kept: a drill-down and the whole box alternate.
+  static const int keep = 4;
+
+  final Map<String, List<RoutedEdge>> _entries = {};
+
+  /// How often a routing was computed and how often it was reused.
+  int computed = 0, reused = 0;
+
+  /// What the searches did, over the routings computed.
+  final RouteStats stats = RouteStats();
+}
+
+String _routeKey(Map<String, Rect> nodes, List<RouteLink> links, FlowDirection hint, Map<String, String> shapes) {
+  final b = StringBuffer()..write(hint.name);
+  for (final id in nodes.keys.toList()..sort()) {
+    final r = nodes[id]!;
+    b..write('|')..write(id)..write(',')..write(r.left)..write(',')..write(r.top)..write(',')..write(r.width)..write(',')..write(r.height);
+    final s = shapes[id];
+    if (s != null) b..write(',')..write(s);
+  }
+  for (final l in links.toList()..sort((a, b) => a.id.compareTo(b.id))) {
+    b..write('\n')..write(l.id)..write(',')..write(l.from)..write(',')..write(l.to)..write(',')..write(l.kind)..write(',')..write(l.violated)..write(',')..write(l.label ?? '');
+  }
+  return b.toString();
+}
+
 /// Routes [links] between the boxes [nodes]. [hint] is the layout's
 /// direction, which decides the side a link leaves when two would do.
 /// The result has one [RoutedEdge] per bundle, in order of the lead link's
@@ -229,6 +270,33 @@ List<RoutedEdge> routeLinks(
   FlowDirection hint = FlowDirection.auto,
   int maxExpansions = routeMaxExpansions,
   Map<String, String> shapes = const {},
+  RouteStats? stats,
+  RouteCache? cache,
+}) {
+  if (cache == null) return _routeLinks(nodes, links, hint: hint, maxExpansions: maxExpansions, shapes: shapes, stats: stats);
+  final key = _routeKey(nodes, links, hint, shapes) + (maxExpansions == routeMaxExpansions ? '' : '#$maxExpansions');
+  final known = cache._entries.remove(key);
+  if (known != null) {
+    cache._entries[key] = known;
+    cache.reused++;
+    return known;
+  }
+  cache.computed++;
+  final made = _routeLinks(nodes, links, hint: hint, maxExpansions: maxExpansions, shapes: shapes, stats: stats ?? cache.stats);
+  cache._entries[key] = made;
+  while (cache._entries.length > RouteCache.keep) {
+    cache._entries.remove(cache._entries.keys.first);
+  }
+  return made;
+}
+
+List<RoutedEdge> _routeLinks(
+  Map<String, Rect> nodes,
+  List<RouteLink> links, {
+  FlowDirection hint = FlowDirection.auto,
+  int maxExpansions = routeMaxExpansions,
+  Map<String, String> shapes = const {},
+  RouteStats? stats,
 }) {
   // Bundles.
   final byKey = <String, List<RouteLink>>{};
@@ -307,6 +375,11 @@ List<RoutedEdge> routeLinks(
       }
     }
     routes.add(route ?? flowConnector(ra, rb));
+  }
+  if (stats != null) {
+    stats.routings++;
+    stats.searches += grid.searches;
+    stats.expansions += grid.expansions;
   }
 
   // Labels, in order of the lead link's id.
@@ -488,6 +561,8 @@ final class _Grid {
   late final Float64List cost;
   late final Int32List parent, stamp;
   var _generation = 0;
+  var searches = 0, expansions = 0;
+  final _heap = _Heap();
 
   static List<double> _withMiddles(List<double> v) {
     final out = <double>[];
@@ -557,12 +632,13 @@ final class _Grid {
     if (!soft && _vertexBlocked(goalV, ea, eb, ra, rb)) return null;
     if (_ownBlocked(ra, rb, xs[si], ys[sj]) || _ownBlocked(ra, rb, xs[gi], ys[gj])) return null;
     final gen = ++_generation;
-    final heap = _Heap();
+    searches++;
+    final heap = _heap..clear();
     final s0 = startV * 4 + startDir;
     stamp[s0] = gen;
     cost[s0] = 0;
     parent[s0] = -1;
-    heap.push(_h(si, sj, gi, gj), s0);
+    heap.push(_h(si, sj, gi, gj, startDir), 0, s0);
     var expanded = 0;
     final goalState = goalV * 4 + goalDir;
     while (heap.isNotEmpty) {
@@ -577,6 +653,7 @@ final class _Grid {
         }
         return pts.reversed.toList();
       }
+      expansions++;
       if (++expanded > maxExpansions) return null;
       final v = state >> 2, d = state & 3;
       final i = v % w, j = v ~/ w;
@@ -609,13 +686,32 @@ final class _Grid {
         stamp[ns] = gen;
         cost[ns] = c;
         parent[ns] = state;
-        heap.push(c + _h(ni, nj, gi, gj), ns);
+        final hn = _h(ni, nj, gi, gj, ndir);
+        heap.push(c + hn, hn, ns);
       }
     }
     return null;
   }
 
-  double _h(int i, int j, int gi, int gj) => (xs[i] - xs[gi]).abs() + (ys[j] - ys[gj]).abs();
+  // The least the rest of a route can cost from vertex (i, j) heading [d]: the
+  // distance to the goal plus the bends it needs (a turn cannot reverse, so
+  // heading away takes two). Never more than the true cost, so the search
+  // still finds the cheapest route, with far fewer steps.
+  double _h(int i, int j, int gi, int gj, int d) {
+    final ddx = xs[gi] - xs[i], ddy = ys[gj] - ys[j];
+    final dist = ddx.abs() + ddy.abs();
+    if (dist == 0) return 0;
+    final towardX = ddx > 0 ? 1 : 3, towardY = ddy > 0 ? 2 : 0;
+    int bends;
+    if (ddx == 0) {
+      bends = d == towardY ? 0 : (d == (towardY + 2) % 4 ? 2 : 1);
+    } else if (ddy == 0) {
+      bends = d == towardX ? 0 : (d == (towardX + 2) % 4 ? 2 : 1);
+    } else {
+      bends = (d == towardX || d == towardY) ? 1 : 2;
+    }
+    return dist + bends * _bendCost;
+  }
 
   bool _vertexBlocked(int v, int ea, int eb, Rect ra, Rect rb) => _covered(first, 0, v, ea, eb);
 
@@ -627,59 +723,74 @@ final class _Grid {
       _inside(ra, x1, y1, x2, y2) || _inside(rb, x1, y1, x2, y2);
 }
 
-// A binary min-heap of (priority, state), ties by insertion order.
+// A binary min-heap of (priority, tie, state): the smallest priority first,
+// then the smallest tie (the estimate still to go, so among equal totals the
+// deepest state), then the earliest pushed. Typed arrays, reused by
+// [clear] between searches.
 final class _Heap {
-  final List<double> _p = [];
-  final List<int> _s = [];
-  final List<int> _n = [];
-  int _count = 0;
+  Float64List _p = Float64List(1024), _t = Float64List(1024);
+  Int32List _s = Int32List(1024), _n = Int32List(1024);
+  int _len = 0, _count = 0;
 
-  bool get isNotEmpty => _p.isNotEmpty;
+  bool get isNotEmpty => _len > 0;
 
-  bool _less(int a, int b) => _p[a] != _p[b] ? _p[a] < _p[b] : _n[a] < _n[b];
-
-  void _swap(int a, int b) {
-    final p = _p[a];
-    _p[a] = _p[b];
-    _p[b] = p;
-    final s = _s[a];
-    _s[a] = _s[b];
-    _s[b] = s;
-    final n = _n[a];
-    _n[a] = _n[b];
-    _n[b] = n;
+  void clear() {
+    _len = 0;
+    _count = 0;
   }
 
-  void push(double priority, int state) {
-    _p.add(priority);
-    _s.add(state);
-    _n.add(_count++);
-    var i = _p.length - 1;
+  bool _lessThan(double p, double t, int n, int j) => p != _p[j] ? p < _p[j] : (t != _t[j] ? t < _t[j] : n < _n[j]);
+
+  void _grow() {
+    final cap = _p.length * 2;
+    _p = Float64List(cap)..setRange(0, _len, _p);
+    _t = Float64List(cap)..setRange(0, _len, _t);
+    _s = Int32List(cap)..setRange(0, _len, _s);
+    _n = Int32List(cap)..setRange(0, _len, _n);
+  }
+
+  void push(double priority, double tie, int state) {
+    if (_len == _p.length) _grow();
+    final n = _count++;
+    var i = _len++;
     while (i > 0) {
       final up = (i - 1) >> 1;
-      if (!_less(i, up)) break;
-      _swap(i, up);
+      if (!_lessThan(priority, tie, n, up)) break;
+      _p[i] = _p[up];
+      _t[i] = _t[up];
+      _s[i] = _s[up];
+      _n[i] = _n[up];
       i = up;
     }
+    _p[i] = priority;
+    _t[i] = tie;
+    _s[i] = state;
+    _n[i] = n;
   }
 
   int pop() {
     final top = _s[0];
-    final last = _p.length - 1;
-    _swap(0, last);
-    _p.removeLast();
-    _s.removeLast();
-    _n.removeLast();
+    final last = --_len;
+    if (last == 0) return top;
+    final p = _p[last], t = _t[last], s = _s[last], n = _n[last];
     var i = 0;
     while (true) {
-      final l = 2 * i + 1, r = l + 1;
-      var m = i;
-      if (l < _p.length && _less(l, m)) m = l;
-      if (r < _p.length && _less(r, m)) m = r;
-      if (m == i) break;
-      _swap(i, m);
+      final l = 2 * i + 1;
+      if (l >= last) break;
+      var m = l;
+      final r = l + 1;
+      if (r < last && _lessThan(_p[r], _t[r], _n[r], l)) m = r;
+      if (_lessThan(p, t, n, m)) break;
+      _p[i] = _p[m];
+      _t[i] = _t[m];
+      _s[i] = _s[m];
+      _n[i] = _n[m];
       i = m;
     }
+    _p[i] = p;
+    _t[i] = t;
+    _s[i] = s;
+    _n[i] = n;
     return top;
   }
 }

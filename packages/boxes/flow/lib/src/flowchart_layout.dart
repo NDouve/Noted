@@ -202,7 +202,7 @@ final class FlowchartLayout {
 /// With [only] (a drill-down) just those items and the links between them
 /// are laid out. [previousDirection] is the direction an automatic direction
 /// last came to, so a small edit doesn't turn the chart.
-FlowchartLayout layoutFlowchart(FlowData data, {Set<String>? only, FlowDirection? previousDirection}) {
+FlowchartLayout layoutFlowchart(FlowData data, {Set<String>? only, FlowDirection? previousDirection, RouteCache? routeCache}) {
   if (only != null) data = flowOnly(data, only);
   final items = data.items;
   final edgesIn = _layoutEdges(data);
@@ -253,6 +253,7 @@ FlowchartLayout layoutFlowchart(FlowData data, {Set<String>? only, FlowDirection
           ),
     ],
     hint: direction,
+    cache: routeCache,
     shapes: {
       for (final i in items)
         if (i.shape case final String s) i.id: s,

@@ -20,6 +20,7 @@ import 'flow_list.dart';
 import 'flow_module.dart';
 import 'flowchart_layout.dart';
 import 'flowchart_painter.dart';
+import 'link_router.dart' show RouteCache;
 import 'org_chart_view.dart';
 import 'roadmap_view.dart';
 import 'timeline_layout.dart';
@@ -145,6 +146,10 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   FlowData? _fcLayoutData;
   Set<String>? _fcLayoutOnly;
   Size _fcSize = Size.zero;
+  final RouteCache _routeCache = RouteCache();
+
+  /// The routes reused and computed (for tests).
+  RouteCache get routeCache => _routeCache;
 
   /// The data shown (for tests).
   FlowData get data => _data;
@@ -916,14 +921,14 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (l != null && identical(_fcLayoutData, d) && identical(_fcLayoutOnly, _only)) return l;
     _fcLayoutData = d;
     _fcLayoutOnly = _only;
-    final made = layoutFlowchart(d, only: _fcLayoutOnly, previousDirection: _autoDirection);
+    final made = layoutFlowchart(d, only: _fcLayoutOnly, previousDirection: _autoDirection, routeCache: _routeCache);
     if (_only == null && d.layoutMode == FlowLayoutMode.auto && d.direction == FlowDirection.auto) _autoDirection = made.direction;
     return _fcLayout = made;
   }
 
   // The layout of the whole box (not a drill-down's part), as drawn.
   FlowchartLayout get _fcWhole =>
-      _only == null ? flowchart : layoutFlowchart(_data, previousDirection: _autoDirection);
+      _only == null ? flowchart : layoutFlowchart(_data, previousDirection: _autoDirection, routeCache: _routeCache);
 
   // The fields a pin or unpin writes to [item], with its place from [at], or
   // null for none.

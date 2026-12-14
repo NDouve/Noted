@@ -243,3 +243,30 @@ FlowData scatteredFlow(int n, {List<FlowLink> extra = const []}) {
     top: {'view': 'flow', 'layout': 'manual'},
   );
 }
+
+/// [n] items on a jittered grid (as [scatteredFlow]) and [links] links between
+/// random pairs far apart: at least three columns or rows between the ends, so
+/// most routes cross the whole chart. Manual. A fixed [seed] gives the same
+/// graph every time.
+FlowData longLinkFlow(int n, int links, {int seed = 11}) {
+  var w = 1;
+  while (w * w < n) {
+    w++;
+  }
+  String id(int i) => 'i${i.toString().padLeft(4, '0')}';
+  final r = math.Random(seed);
+  final made = <String>{};
+  final out = <FlowLink>[];
+  var guard = 0;
+  while (out.length < links && guard++ < links * 200) {
+    final a = r.nextInt(n), b = r.nextInt(n);
+    if (a == b || ((a % w) - (b % w)).abs() + ((a ~/ w) - (b ~/ w)).abs() < 3) continue;
+    if (!made.add('${math.min(a, b)}-${math.max(a, b)}')) continue;
+    out.add(flink('l${out.length.toString().padLeft(3, '0')}', id(a), id(b)));
+  }
+  return fflow(
+    [for (var i = 0; i < n; i++) fitem(id(i), more: {'pos': [(i % w) * 400 + (i * 37) % 150, (i ~/ w) * 300 + (i * 53) % 100]})],
+    out,
+    top: {'view': 'flow', 'layout': 'manual'},
+  );
+}
