@@ -204,6 +204,23 @@ void main() {
       });
     }
 
+    testWidgets('a double click on another shape while a title is edited saves it and edits the other', (t) async {
+      await pump(t, chart());
+      Future<void> dbl(String id) async {
+        final at = onChart(t, state(t).flowchart.nodes[id]!.center);
+        await t.tapAt(at);
+        await t.pump(const Duration(milliseconds: 50));
+        await t.tapAt(at);
+        await t.pump(const Duration(milliseconds: 500));
+      }
+
+      await dbl('b');
+      await t.enterText(find.byKey(const ValueKey('flow-node-editor')), 'Renamed');
+      await dbl('c');
+      expect(box.data.itemsById['b']!.title, 'Renamed');
+      expect(t.widget<TextField>(find.byKey(const ValueKey('flow-node-editor'))).controller!.text, box.data.itemsById['c']!.title);
+    });
+
     testWidgets('quick status from the badge, and Delete removes the selection', (t) async {
       await pump(t, chart());
       final s = state(t);
