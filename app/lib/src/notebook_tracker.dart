@@ -125,10 +125,13 @@ extension NotebookTracker on Notebook {
   void _trackerPublish({TrackerRecords? only}) {
     for (final h in only != null ? [only] : _trackerHolders.values.toList()) {
       h.replace([
-        for (final st in _trackerBinders.values)
-          for (final e in st.views.entries)
+        for (final b in _trackerBinders.entries)
+          for (final e in b.value.views.entries)
             if (e.key.split('|').last == h.boxId)
-              for (final v in e.value) v.proposal,
+              for (final v in e.value)
+                // Only the records of a page that is in this binder (or not arrived
+                // yet): after a page moved, its old binder's records are not its own.
+                if (_loc[v.proposal.page] == null || _loc[v.proposal.page] == b.key) v.proposal,
       ]);
     }
   }
@@ -136,7 +139,7 @@ extension NotebookTracker on Notebook {
   /// Rejects [p] for the box's view: null when done, else why not.
   Future<String?> trackerRejectFor(TrackerProposal p) async {
     final path = _trackerBinderOf(p.id, p.page);
-    if (path == null) return 'That binder is not available.';
+    if (path == null) return 'That proposal is not there any more.';
     try {
       await rejectTrackerProposal(path, p.id);
       return null;
@@ -168,19 +171,37 @@ extension NotebookTracker on Notebook {
   /// ("Open" in Binder settings). The page opens through [open]; the panel
   /// opens when the box's view is on screen.
   Future<void> openTrackerProposal(String pageId, String boxId) async {
-    await open(pageId);
+    // A page or box that has gone is told in a notice, and no request is left
+    // set (H-4).
+    if (_loc[pageId] == null || _deleteHolds(pageId)) {
+      _notices.add('That page is gone.');
+      return;
+    }
+    try {
+      await open(pageId);
+    } on Object {
+      if (!_disposed) _notices.add("Noted couldn't open that page.");
+      return;
+    }
     if (currentId != pageId || _disposed) return;
+    if (_current?.page.node(boxId) is! BoxRecord) {
+      _notices.add('That box is gone from the page.');
+      return;
+    }
     trackerRecordsFor(boxId).review.value = true;
   }
 
-  // The binder holding proposal [id] (the page's, else the one that lists it).
+  // The binder whose records hold proposal [id]: the page's own binder when it
+  // lists it, else any that does; null when none does (a page that moved leaves
+  // its records in the binder file they were filed in, so that one is chosen).
   String? _trackerBinderOf(String id, String? page) {
+    bool holds(String path) => _trackerBinders[path]?.entries.any((x) => x.record?.id == id) ?? false;
     final loc = page == null ? null : _loc[page];
-    if (loc != null && _trackerBinders.containsKey(loc)) return loc;
-    for (final e in _trackerBinders.entries) {
-      if (e.value.entries.any((x) => x.record?.id == id)) return e.key;
+    if (loc != null && holds(loc)) return loc;
+    for (final path in _trackerBinders.keys) {
+      if (holds(path)) return path;
     }
-    return loc;
+    return null;
   }
 
   // The API for the UI ---------------------------------------------------------
@@ -277,6 +298,17 @@ extension NotebookTracker on Notebook {
     required String shown,
     bool fromBoxView = false,
   }) async {
+    // The record as the binder file holds it now, not as the last reading
+    // derived it: a rejection saved since (and not read yet) is not approved (H-1).
+    // A copy's rejection is merged into the file by a reading; this asks the file.
+    final binderPath = _loc[pageId];
+    if (binderPath != null && _binders[binderPath]?.available == true) {
+      final read = await _stewardPageRead(() => _binderStore(Directory(binderPath)).read());
+      if (read is BinderFound) {
+        final filed = read.binder.trackerProposalEntries?.map((e) => e.record).whereType<TrackerProposal>().where((x) => x.id == proposalId).firstOrNull;
+        if (filed != null && (filed.isRejected || filed.isTombstone)) throw const NotebookException('That proposal is no longer waiting.');
+      }
+    }
     final off = trackerApproveOffReason(pageId, boxId, fromBoxView: fromBoxView);
     if (off != null) throw NotebookException(off);
     final c = _current!;
@@ -309,7 +341,9 @@ extension NotebookTracker on Notebook {
     final known = state?.entries.map((e) => e.record).whereType<TrackerProposal>().where((p) => p.id == proposalId).firstOrNull;
     final at = now().millisecondsSinceEpoch;
     final applied = state?.appliedAt ?? const <String, int>{};
+    var hit = false;
     final res = await _trackerUpdate(s, (onDisk) {
+      hit = false;
       final entries = onDisk.trackerProposalEntries;
       if (entries == null) return onDisk;
       final out = <TrackerProposalEntry>[];
@@ -318,16 +352,23 @@ extension NotebookTracker on Notebook {
         final r = e.record;
         if (r != null && r.id == proposalId) {
           found = true;
+          hit = true;
           out.add(r.isRejected ? e : TrackerProposalEntry.of(r.rejectedAt(at)));
         } else {
           out.add(e);
         }
       }
       // A record only a copy holds (the merge has not landed): rejected here.
-      if (!found && known != null && !known.isTombstone) out.add(TrackerProposalEntry.of(known.rejectedAt(at)));
+      if (!found && known != null && !known.isTombstone) {
+        out.add(TrackerProposalEntry.of(known.rejectedAt(at)));
+        hit = true;
+      }
       return onDisk.withTrackerProposals(cleanTrackerProposals(out, now: at, appliedAt: applied));
     }, filed: {proposalId});
     if (res is BinderRefused) throw NotebookException(res.reason.endsWith('.') ? res.reason : '${res.reason}.');
+    // Nothing of that id in this binder's file: not a success (a page that moved
+    // to another binder leaves its records in the file they were filed in).
+    if (!hit) throw const NotebookException('That proposal is not there any more.');
     await _trackerRefreshNow(binderPath);
   }
 
@@ -408,6 +449,11 @@ extension NotebookTracker on Notebook {
     if (_disposed) return;
     final s = _binders[binderPath];
     if (s == null || !s.available) return;
+    // Readings of one binder are ordered: one that ends after a newer one has
+    // started drops its result (H-1), so an older reading never overwrites a
+    // newer one.
+    final gen = _trackerGen[binderPath] = (_trackerGen[binderPath] ?? 0) + 1;
+    bool stale() => _disposed || _trackerGen[binderPath] != gen;
     final store = _binderStore(Directory(binderPath));
     final read = await _stewardPageRead(() => store.read());
     if (read is! BinderFound || _disposed) return;
@@ -490,7 +536,7 @@ extension NotebookTracker on Notebook {
           }
         }
       }
-      if (_disposed) return;
+      if (stale()) return;
       final after = signature();
       if (after == sig || attempt >= 4) break;
       // Something was saved while the boxes were read: what was read may be older
@@ -514,6 +560,7 @@ extension NotebookTracker on Notebook {
         }
       }
     }
+    if (stale()) return; // a newer reading has started: its result is the one kept
     NotebookTracker.trackerDeriveRunsForTest++;
     final views = <String, List<TrackerProposalView>>{};
     var pending = 0;
@@ -527,7 +574,7 @@ extension NotebookTracker on Notebook {
         if (v.state.status == TrackerProposalStatus.pending || v.state.status == TrackerProposalStatus.outOfDate) pending++;
       }
     }
-    if (_disposed) return;
+    if (stale()) return;
     if (have == null && merged.entries.isEmpty) return; // nothing to show, nothing to tell
     _trackerBinders[binderPath] = TrackerBinderState(signature: sig, entries: merged.entries, views: views, appliedAt: appliedAt, pending: pending, member: member);
     _trackerPublish();
@@ -583,15 +630,23 @@ extension NotebookTracker on Notebook {
     return true;
   }
 
-  /// Copies of binder [s] were listed: a counting copy that holds proposal
-  /// records is merged into the binder file, and the states read again.
+  /// A binder became available (added, opened, or its file is back) or its
+  /// copies were listed: the proposals are read when its file holds some or a
+  /// counting copy does, so a count shows without a click (H-2).
   void _trackerCopiesListed(BinderSection s) {
     if (_disposed || !s.available) return;
-    if (!s.copies.any((c) => isStewardCopyName(c.name) && (c.binder?.hasTrackerProposals ?? false))) return;
-    final path = s.path;
+    final b = s.saved ?? s.binder;
+    final filed = b != null && b.fields[trackerProposalsKey]?.text != null;
+    if (!filed && !s.copies.any((c) => isStewardCopyName(c.name) && (c.binder?.hasTrackerProposals ?? false))) return;
+    _trackerSpawnRead(s.path);
+  }
+
+  // A reading of [path]'s proposals outside the caller's chain; its error is
+  // logged, never thrown.
+  void _trackerSpawnRead(String path) {
     _spawnOutside(
       () => unawaited(
-        _track('tracker copies of $path', () async {
+        _track('tracker reading of $path', () async {
           try {
             await _trackerRefreshNow(path);
           } on Object catch (e) {
@@ -602,15 +657,25 @@ extension NotebookTracker on Notebook {
     );
   }
 
+  // A binder was removed from the list: what was derived for it, and what is
+  // waiting to read it, goes; the boxes' holders and the count are told.
+  void _trackerForget(String path) {
+    _trackerRefreshTimers.remove(path)?.cancel();
+    _trackerFileMember.remove(path);
+    _trackerLandRefused.remove(path);
+    _trackerGen.remove(path);
+    if (_trackerBinders.remove(path) != null) {
+      _trackerPublish();
+      notifyListeners();
+    }
+  }
+
   // After a load: each available binder whose file holds proposals is read once
-  // (G-2: the badge and the boxes show the count after a restart without any
-  // click); never awaited by the load.
+  // (the badge and the boxes show the count after a restart without any click);
+  // never awaited by the load.
   void _trackerAfterLoad() {
     for (final s in _binders.values.toList()) {
-      final b = s.saved ?? s.binder;
-      if (b == null || !s.available || b.fields[trackerProposalsKey]?.text == null) continue;
-      final path = s.path;
-      _spawnOutside(() => unawaited(_track('tracker reading of $path', _trackerRefreshNow(path))));
+      _trackerCopiesListed(s);
     }
   }
 

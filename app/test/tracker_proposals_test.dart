@@ -793,6 +793,124 @@ void main() {
       expect(nb.trackerPendingCount(binderPath), 2);
     });
 
+    // Holds the first read of [held], and says when it is held.
+    ({Future<void> held, void Function() release}) holdRead(String held) {
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      var took = false;
+      hooks.onRead = (id) async {
+        if (id != held || took) return;
+        took = true;
+        reached.complete();
+        await gate.future;
+      };
+      return (held: reached.future, release: gate.complete);
+    }
+
+    // A record another device filed, put into the binder file as sync does.
+    void filedBySync(TrackerProposal r) {
+      final b = savedBinder();
+      File('$binderPath/$binderFileName').writeAsStringSync(
+        b.withTrackerProposals([...?b.trackerProposalEntries, TrackerProposalEntry.of(r)]).write(),
+      );
+    }
+
+    test('H-1: an older reading that ends last does not overwrite a newer one: a rejection made meanwhile stays', () async {
+      final (page2, box2) = await secondTracker();
+      final a = idOf(await propose(code, page, box, [_idea]));
+      idOf(await propose(code, page2, box2, [_idea]));
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.refreshTrackerProposals(binderPath);
+      await until(() => !nb.trackerBusyForTest, what: 'the readings the setup started');
+      final h = holdRead(page2);
+      filedBySync(record('sync0001', page2, box2, [_idea]));
+      final older = nb.refreshTrackerProposals(binderPath);
+      await h.held;
+      // A newer reading (the rejection's) runs and ends while the older waits.
+      await nb.rejectTrackerProposal(binderPath, a);
+      expect(statusOf(page, box, a), TrackerProposalStatus.rejected);
+      h.release();
+      await older;
+      await until(() => !nb.trackerBusyForTest, what: 'every reading to end');
+      expect(statusOf(page, box, a), TrackerProposalStatus.rejected, reason: 'the older reading read the file before the rejection');
+      expect(nb.trackerPendingCount(binderPath), 2);
+    });
+
+    test('H-1: the same for a proposal filed while an older reading waits: it is listed', () async {
+      final (page2, box2) = await secondTracker();
+      idOf(await propose(code, page, box, [_idea]));
+      idOf(await propose(code, page2, box2, [_idea]));
+      await nb.open(await nb.createPage(binderPath: binderPath));
+      await nb.refreshTrackerProposals(binderPath);
+      await until(() => !nb.trackerBusyForTest, what: 'the readings the setup started');
+      final h = holdRead(page2);
+      filedBySync(record('sync0001', page2, box2, [_idea]));
+      final older = nb.refreshTrackerProposals(binderPath);
+      await h.held;
+      final filed = idOf(await propose(code, page, box, [
+        {..._idea, 'title': 'Filed meanwhile'},
+      ]));
+      await nb.refreshTrackerProposals(binderPath);
+      expect(statusOf(page, box, filed), TrackerProposalStatus.pending);
+      h.release();
+      await older;
+      await until(() => !nb.trackerBusyForTest, what: 'every reading to end');
+      expect(statusOf(page, box, filed), TrackerProposalStatus.pending, reason: 'the older reading did not know it');
+      expect(nb.trackerPendingCount(binderPath), 4);
+    });
+
+    test('H-1: Approve asks the binder file as it is now: a rejection saved and not read yet is not approved', () async {
+      final a = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final shown = NotebookTracker.trackerOpsSignature(savedBinder().trackerProposals.firstWhere((r) => r.id == a));
+      final b = savedBinder();
+      File('$binderPath/$binderFileName').writeAsStringSync(
+        b.withTrackerProposals([for (final r in b.trackerProposals) TrackerProposalEntry.of(r.id == a ? r.rejectedAt(DateTime.now().millisecondsSinceEpoch) : r)]).write(),
+      );
+      await expectLater(
+        nb.approveTrackerProposalOnPage(page, box, a, shown: shown),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('no longer waiting'))),
+      );
+      expect(flowOf(box).items.where((i) => i.title == 'Idea'), isEmpty);
+    });
+
+    test('H-2: a binder that is added again shows the count of its proposals, without a click', () async {
+      idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      expect(nb.trackerPendingCount(binderPath), 1);
+      await nb.flush();
+      await nb.removeBinder(binderPath);
+      expect(nb.trackerPendingCount(binderPath), 0, reason: 'a binder removed shows nothing');
+      await nb.addBinder(binderPath);
+      await until(() => nb.trackerPendingCount(binderPath) == 1, what: 'the count of the binder added again');
+    });
+
+    test('H-3: a proposal of a page that moved to another binder is rejected where it is filed, never a success without a rejection', () async {
+      final a = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final folder = await Directory('${root.path}/Other').create();
+      final other = (await nb.addBinder(folder.path)).path;
+      expect(await nb.moveToLocation(page, binderPath: other), isTrue);
+      await nb.refreshTrackerProposals(binderPath);
+      final rec = savedBinder().trackerProposals.firstWhere((r) => r.id == a);
+      expect(await nb.trackerRejectFor(rec), isNull);
+      expect(savedBinder().trackerProposals.firstWhere((r) => r.id == a).isRejected, isTrue, reason: 'rejected in the file it was filed in');
+      // A record nobody holds: told, not a success.
+      expect(await nb.trackerRejectFor(record('nobody0001', page, box, [_idea])), isNotNull);
+    });
+
+    test('H-4: Open on a page that is gone says so, and leaves no request set', () async {
+      final notices = <String>[];
+      final sub = nb.attachmentNotices.listen(notices.add);
+      await nb.openTrackerProposal('nosuchpage', 'nosuchbox');
+      await nb.openTrackerProposal(page, 'nosuchbox');
+      await until(() => notices.length == 2, what: 'two notices');
+      expect(notices.first, contains('gone'));
+      expect(notices.last, contains('gone'));
+      expect(nb.trackerRecordsFor('nosuchbox').review.value, isFalse);
+      await sub.cancel();
+    });
+
     test('G-5: a reading of unchanged files and pages reads no page, however often it is asked for', () async {
       final (page2, box2) = await secondTracker();
       idOf(await propose(code, page, box, [_idea]));

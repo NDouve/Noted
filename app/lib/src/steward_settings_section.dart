@@ -201,7 +201,7 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
 
   // Text a steward wrote, for a label: one line, no control characters, cut.
   static String _label(String? text, int max, String ifEmpty) {
-    final one = (text ?? '').replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f  ]+'), ' ').trim();
+    final one = (text ?? '').replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f  ]+'), ' ').replaceAll(RegExp('[\u202a-\u202e\u2066-\u2069]'), '\ufffd').trim();
     if (one.isEmpty) return ifEmpty;
     final runes = one.runes.toList();
     return runes.length <= max ? one : '${String.fromCharCodes(runes.take(max - 1))}…';

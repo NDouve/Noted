@@ -724,6 +724,32 @@ void main() {
       });
     });
 
+    testWidgets('a draft in a cell is kept as its own undo step before the approval, which is another', (t) async {
+      final n = ValueNotifier([proposal('pd1', [add('n1', 'New bug')])]);
+      final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      p.s.setTrackerView(FlowTrackerView.none);
+      await t.tap(key('flow-cell-w4-title'));
+      await t.pump(const Duration(milliseconds: 400));
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pump();
+      await t.enterText(key('flow-cell-editor'), 'Typed draft');
+      expect(p.saved.itemsById['w4']!.title, 'Loose idea', reason: 'still a draft');
+      await openReview(t);
+      await tap(t, 'flow-proposal-approve-pd1');
+      await tap(t, 'flow-approval-approve');
+      expect(p.saved.itemsById['w4']!.title, 'Typed draft', reason: 'the draft was kept first');
+      expect(p.saved.itemsById['n1']!.title, 'New bug');
+      p.c.undo();
+      await t.pump();
+      await t.pump();
+      expect(p.saved.itemsById.containsKey('n1'), isFalse, reason: 'one undo step took the approval back');
+      expect(p.saved.itemsById['w4']!.title, 'Typed draft', reason: 'and left the draft kept');
+      p.c.undo();
+      await t.pump();
+      await t.pump();
+      expect(p.saved.itemsById['w4']!.title, 'Loose idea', reason: 'the draft was a step of its own');
+    });
+
     testWidgets('without a source there is no count and no proposals section', (t) async {
       await pumpTracker(t, trackerFlow());
       expect(key('flow-proposal-count'), findsNothing);

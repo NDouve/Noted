@@ -10664,6 +10664,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     _binders.remove(path);
+    _trackerForget(path); // its proposals are not shown any more
     _coverPending.remove(_key(path));
     _coverHalted.remove(_key(path));
     _coverTimers.remove(_key(path))?.cancel();
@@ -12219,6 +12220,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   final Map<String, Timer> _trackerRefreshTimers = {};
   // The holders of each flow box's records that its view listens to, by box id.
   final Map<String, TrackerRecords> _trackerHolders = {};
+  // The number of the latest reading of each binder's proposals (older ones drop their result).
+  final Map<String, int> _trackerGen = {};
   // The files a landing of copies' records was refused for (by binder): the same
   // files are not tried again by themselves, only when one changes or the user
   // reads again.

@@ -145,7 +145,7 @@ void main() {
   }
 
   // A notebook with a binder, a steward, and a tracker box on the open page.
-  Future<void> boot(WidgetTester t) async {
+  Future<void> boot(WidgetTester t, {bool asTracker = true}) async {
     t.view.physicalSize = const Size(1600, 1400);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -227,7 +227,8 @@ void main() {
           }),
         ],
       );
-      nb.current!.replaceBoxData({box: codec.decode(tracker.toJson(), 1)});
+      if (asTracker)
+        nb.current!.replaceBoxData({box: codec.decode(tracker.toJson(), 1)});
       await nb.flush();
     });
   }
@@ -575,6 +576,88 @@ void main() {
         'the count in the badge after the restart',
       );
       expect(nb.trackerPendingCount(binderPath), 1);
+      await finish(t);
+    },
+  );
+
+  testWidgets(
+    'an ordinary flow box and a proposal to make it a tracker: counted, opened from Binder settings, approved (the box is a tracker, saved), undone, rejected',
+    (t) async {
+      await boot(t, asTracker: false);
+      final id = await file(t, [
+        {'op': 'setTracker'},
+      ], reason: 'Make this a tracker');
+      final other = await io(t, () async {
+        final o = await nb.createPage(binderPath: binderPath);
+        await nb.open(o);
+        return o;
+      });
+      expect(other, isNot(page));
+      await showHome(t, flowBox: false);
+      await until(t, () => badgeCount().evaluate().isNotEmpty, 'the badge');
+      expect(
+        find.descendant(of: badgeCount(), matching: find.text('1')),
+        findsOneWidget,
+      );
+      // Open from Binder settings: the page, the box, its panel with the proposals only.
+      await t.tap(
+        find.descendant(
+          of: key('steward-badge-$binderPath'),
+          matching: key('steward-badge'),
+        ),
+      );
+      await untilFound(t, key('steward-proposal-open-$id'), 'Open');
+      await tap(t, 'steward-proposal-open-$id');
+      await until(t, () => nb.currentId == page, 'the page to open');
+      await untilFound(
+        t,
+        key('flow-review-panel'),
+        'the Review panel of the box',
+      );
+      expect(find.text('1 proposal'), findsOneWidget);
+      expect(key('flow-filter-type'), findsNothing);
+      expect(key('flow-edit-item'), findsNothing);
+      expect(key('flow-review-closed'), findsNothing);
+      await untilFound(t, key('flow-proposal-approve-$id'), 'the proposal');
+      // Approve: the box is a tracker, saved, in one undo step.
+      await tap(t, 'flow-proposal-approve-$id');
+      await tap(t, 'flow-approval-approve');
+      await until(
+        t,
+        () => onDisk()?.isTracker ?? false,
+        'the box to be saved as a tracker',
+      );
+      expect(onDisk()!.trackerAppliedIds, contains(id));
+      await untilFound(t, key('flow-filter-type'), 'the tracker\'s whole row');
+      // Undo: the plain box again, the proposal waiting again.
+      nb.current!.undo();
+      await t.pump();
+      await until(
+        t,
+        () => onDisk() != null && !onDisk()!.isTracker,
+        'the undo to be saved',
+      );
+      await untilFound(
+        t,
+        key('flow-proposal-approve-$id'),
+        'the proposal waiting again',
+      );
+      expect(key('flow-filter-type'), findsNothing);
+      // Reject: the binder file only; the panel closes.
+      await t.pump(const Duration(milliseconds: 600));
+      await tap(t, 'flow-proposal-reject-$id');
+      await until(
+        t,
+        () => savedProposals().any((p) => p.isRejected),
+        'the rejection to be saved',
+      );
+      await until(
+        t,
+        () => key('flow-review').evaluate().isEmpty,
+        'the row to go',
+      );
+      expect(key('flow-review-panel'), findsNothing);
+      expect(onDisk()!.isTracker, isFalse);
       await finish(t);
     },
   );
