@@ -69,7 +69,40 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   (`_ReleasableTextInputClient`) instead of itself, and `close()` empties it, so
   its target is null. Everything the service gets while attached is forwarded
   as before (editing values, actions, floating cursor, selectors, content).
-  A reattach makes a new forwarder.
+  A reattach makes a new forwarder. `updateCaretPosition` also hands the
+  connection a plain `Size`: in a debug build the editor's own size is a
+  `_DebugSize` that points to its render box, and the connection keeps it.
 - Why: Flutter's `TextInput` keeps its last connection, and with it the
   connection's client, after it closes. That client was the service, which holds
   the editor state: its document and undo history (invariant 3).
+## 6. The image upload menu closes with its editor
+
+- File: `lib/src/editor/block_component/image_block_component/image_upload_widget.dart`.
+- What: `showImageMenu` (the slash menu's Image item) removes its overlay entry
+  when its `EditorState` is disposed, and lets go of the editor state, the menu
+  service and the insert callback when it closes, by any way. Its colours are
+  read once from the menu service's style.
+- Why: the entry sits in the root overlay and its closures held the editor
+  state with its document and undo history, after a lock (invariant 3). The
+  URL field's state outlives the menu in Flutter's last text input connection,
+  and its closures with it, so they are emptied too.
+
+## 7. Each transaction has its own compose map
+
+- File: `lib/src/core/transform/transaction.dart`.
+- What: `_composeMap`, the edits `insertText`, `deleteText` and the like collect
+  until the transaction composes, is a field of `Transaction`, not a static of
+  the `TextTransaction` extension.
+- Why: the static was shared by every transaction in the app. The text of a
+  transaction that was never applied stayed in it (plaintext after a lock, in
+  an encrypted box), and another transaction composed it by mistake.
+
+## 8. A disposed node lets go of its content
+
+- File: `lib/src/core/document/node.dart`.
+- What: `Node.dispose` also empties the node's children and attributes (its
+  text), without notifying listeners. `Document.dispose` calls it on every node
+  of the document, and `EditorState.dispose` calls that.
+- Why: a backstop for invariant 3. If anything still holds a disposed editor
+  state by mistake, the document it holds is empty. Nothing in Noted uses a
+  document after its editor state is disposed.

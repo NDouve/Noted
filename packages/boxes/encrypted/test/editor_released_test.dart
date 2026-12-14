@@ -1,0 +1,339 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Invariant 3: the unlocked box's editor state (its document, undo history and
+// text) is reachable from nowhere once the box locks or goes away, after a full
+// garbage collection, whatever the user did in it first. Anything global that
+// kept it (a focus node, the last text input connection, a menu, a clipboard
+// hook, a pending paste) keeps the weak reference alive and fails the test.
+//
+// The control pins the editor state with a global, so the check can fail.
+//
+// To see what holds a failing scenario:
+// `flutter test --enable-vmservice --dart-define=paths=true <this file>`.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:leak_tracker/leak_tracker.dart' show forceGC, formattedRetainingPath;
+import 'package:noted_box_encrypted/noted_box_encrypted.dart';
+import 'package:noted_box_encrypted/src/seal.dart';
+import 'package:noted_box_note/noted_box_note.dart';
+import 'package:noted_box_note/src/math_blocks.dart' show MathView;
+import 'package:noted_box_note/src/note_commands.dart' show NoteCommandFocus;
+import 'package:noted_canvas/noted_canvas.dart';
+
+import 'support.dart';
+
+const pass = 'first passphrase';
+
+Object? pinned; // the positive control
+
+void main() {
+  late FakeEncryptedAccess access;
+  late ModuleRegistry modules;
+  late GlobalKey<PageCanvasState> key;
+  Completer<void>? clipGate;
+
+  setUp(() {
+    debugAllowWeakKdf = true;
+    key = GlobalKey<PageCanvasState>();
+    access = FakeEncryptedAccess(context: () => key.currentContext);
+    modules = ModuleRegistry()
+      ..register(const NoteModule(), alwaysOn: true, isDefault: true)
+      ..register(EncryptedModule(access: access, derive: fakeDerive));
+    clipGate = null;
+    pinned = null;
+  });
+
+  Finder k(String id) => find.byKey(ValueKey(id));
+  Future<void> frames(WidgetTester t, [int n = 8]) async {
+    for (var i = 0; i < n; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+  }
+
+  Map<String, Object?> para(List<Object?> delta) => {'type': 'paragraph', 'data': {'delta': delta}};
+
+  String inner({bool table = false}) => bodyPlaintext('noted.note', 1, jsonEncode({
+    'document': {'type': 'page', 'children': [
+      para([
+        {'insert': 'SECRETLINK', 'attributes': {'href': 'https://secret.example/token'}},
+        {'insert': ' tail of the line'},
+      ]),
+      {'type': 'math_equation', 'data': {'formula': 'SECRETX'}},
+      if (table)
+        {
+          'type': 'table',
+          'data': {'colsLen': 1, 'rowsLen': 1, 'colDefaultWidth': 80.0, 'rowDefaultHeight': 40.0, 'colMinimumWidth': 40.0, 'borderWidth': 2.0},
+          'children': [
+            {'type': 'table/cell', 'data': {'colPosition': 0, 'rowPosition': 0}, 'children': [para([{'insert': '=1+1'}])]},
+          ],
+        },
+    ]},
+  }));
+
+  Future<CanvasController> open(WidgetTester t, {bool table = false}) async {
+    t.view.physicalSize = const Size(1400, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') {
+        await clipGate?.future;
+        return {'text': 'pasted'};
+      }
+      return null;
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    final (data, _) = await sealedData(passphrase: pass, inner: inner(table: table));
+    final c = CanvasController(pageOf([encryptedRecord('e', data)]), modules, onChanged: (_) {});
+    await t.pumpWidget(MaterialApp(
+      theme: notedThemeData(Brightness.light),
+      localizationsDelegates: noteLocalizationsDelegates,
+      home: Scaffold(body: PageCanvas(key: key, controller: c)),
+    ));
+    await t.pumpAndSettle();
+    await t.tap(k('enc-unlock'));
+    await t.pumpAndSettle();
+    await t.enterText(k('enc-passphrase'), pass);
+    await t.tap(k('enc-ok'));
+    await t.pumpAndSettle();
+    await t.tapAt(t.getTopLeft(find.textContaining('SECRETLINK', findRichText: true)) + const Offset(150, 8));
+    await frames(t);
+    expect(find.byType(AppFlowyEditor), findsOneWidget);
+    return c;
+  }
+
+  EditorState ed(WidgetTester t) => t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).editorState;
+
+  Future<void> ctrl(WidgetTester t, LogicalKeyboardKey key) async {
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(key);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await frames(t);
+  }
+
+  Future<void> clickLink(WidgetTester t) async {
+    await t.tapAt(t.getTopLeft(find.textContaining('SECRETLINK', findRichText: true).last) + const Offset(20, 8));
+    await t.pump(const Duration(milliseconds: 220));
+    await frames(t);
+  }
+
+  // What the user did in the unlocked box before the end, with whether the
+  // document has a table (its menus and measuring listen to the nodes).
+  final scenarios = <String, ({bool table, Future<void> Function(WidgetTester t) run})>{
+    'just the caret': (table: false, run: (t) async {}),
+    'typing in a table': (
+      table: true,
+      run: (t) async {
+        await ed(t).insertTextAtCurrentSelection('TYPEDSECRET');
+        await frames(t);
+      },
+    ),
+    'IME composition in progress': (
+      table: false,
+      run: (t) async {
+        t.testTextInput.updateEditingValue(
+          const TextEditingValue(
+            text: ' xy',
+            selection: TextSelection.collapsed(offset: 3),
+            composing: TextRange(start: 2, end: 3),
+          ),
+        );
+        await frames(t);
+      },
+    ),
+    'undo and redo': (
+      table: false,
+      run: (t) async {
+        await ed(t).insertTextAtCurrentSelection('typed');
+        await frames(t);
+        await ctrl(t, LogicalKeyboardKey.keyZ);
+        await ctrl(t, LogicalKeyboardKey.keyY);
+      },
+    ),
+    'secure copy of a selection': (
+      table: false,
+      run: (t) async {
+        ed(t).selection = Selection(start: Position(path: [0]), end: Position(path: [0], offset: 6));
+        await frames(t);
+        await ctrl(t, LogicalKeyboardKey.keyC);
+        expect(access.copies, isNotEmpty);
+      },
+    ),
+    'slash menu open': (
+      table: false,
+      run: (t) async {
+        final slash = t
+            .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+            .characterShortcutEvents
+            .singleWhere((e) => e.character == '/');
+        await slash.execute(ed(t));
+        await frames(t);
+        expect(find.byType(SelectionMenuWidget), findsOneWidget);
+      },
+    ),
+    'image menu open (slash menu, Image)': (
+      table: false,
+      run: (t) async {
+        final slash = t
+            .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+            .characterShortcutEvents
+            .singleWhere((e) => e.character == '/');
+        await slash.execute(ed(t));
+        await frames(t);
+        await t.tap(find.text(AppFlowyEditorL10n.current.image));
+        await frames(t);
+        expect(find.byType(UploadImageMenu), findsOneWidget);
+      },
+    ),
+    'link dialog open (Ctrl+K)': (
+      table: false,
+      run: (t) async {
+        await ctrl(t, LogicalKeyboardKey.keyK);
+        expect(k('link-address'), findsOneWidget);
+      },
+    ),
+    'equation dialog open': (
+      table: false,
+      run: (t) async {
+        await t.tap(find.byType(MathView).first);
+        await frames(t);
+        expect(k('math-source'), findsOneWidget);
+      },
+    ),
+    'window resized (metrics debounce)': (
+      table: false,
+      run: (t) async {
+        t.view.physicalSize = const Size(1390, 890);
+        await t.pump();
+      },
+    ),
+    'paste answered after the lock': (
+      table: false,
+      run: (t) async {
+        clipGate = Completer<void>();
+        await ctrl(t, LogicalKeyboardKey.keyV);
+      },
+    ),
+  };
+
+  // How the box ends, each with and without the link menu (a click on the
+  // link) open when it does.
+  final ends = <String, Future<void> Function(WidgetTester t, CanvasController c)>{
+    'lock all': (t, c) async => access.lockAllNow(),
+    'the box\'s own Lock': (t, c) async => t.widget<IconButton>(k('enc-lock')).onPressed!(),
+    'the box deleted': (t, c) async => c.delete('e'),
+    'a page switch': (t, c) async => t.pumpWidget(
+      MaterialApp(
+        theme: notedThemeData(Brightness.light),
+        localizationsDelegates: noteLocalizationsDelegates,
+        home: Scaffold(
+          body: PageCanvas(
+            key: key,
+            controller: CanvasController(pageOf([], id: 'q'), modules, onChanged: (_) {}),
+          ),
+        ),
+      ),
+    ),
+  };
+
+  Future<void> expectReleased(WidgetTester t, WeakReference<EditorState> weak, String name, {required bool held}) async {
+    await t.pumpAndSettle();
+    clipGate?.complete();
+    await frames(t);
+    expect(find.byType(AppFlowyEditor), findsNothing);
+    expect(find.byType(UploadImageMenu), findsNothing);
+    expect(k('link-address'), findsNothing);
+    expect(k('math-source'), findsNothing);
+    expect(NoteCommandFocus.active.value, isNull);
+    expect(AppFlowyClipboard.lastText, isNull);
+    // The test binding's own frame records go with a few more frames.
+    await t.pump(const Duration(seconds: 2));
+    await t.runAsync(() => forceGC(fullGcCycles: 3));
+    final reachable = weak.target != null;
+    if (reachable && !held && const bool.fromEnvironment('paths')) {
+      HttpOverrides.global = null;
+      final path = await t.runAsync(() => formattedRetainingPath(weak));
+      debugPrint('Retaining path [$name]: $path');
+    }
+    expect(reachable, held, reason: held ? 'the control is pinned by a global' : 'something still holds the editor state');
+  }
+
+  testWidgets('control: an editor state pinned by a global is still reachable after the lock', (t) async {
+    await open(t);
+    final weak = WeakReference<EditorState>(ed(t));
+    pinned = ed(t);
+    access.lockAllNow();
+    await expectReleased(t, weak, 'control', held: true);
+  });
+
+  scenarios.forEach((name, scenario) {
+    testWidgets('released after lock all: $name', (t) async {
+      await open(t, table: scenario.table);
+      final weak = WeakReference<EditorState>(ed(t));
+      await scenario.run(t);
+      access.lockAllNow();
+      await expectReleased(t, weak, name, held: false);
+    });
+  });
+
+  // What is open over the editor when the box ends: nothing, or a menu or
+  // dialog that holds the editor in its closures.
+  final openOver = <String, Future<void> Function(WidgetTester t)?>{
+    '': null,
+    'the link menu (a click on the link)': (t) async {
+      await clickLink(t);
+      expect(k('link-address'), findsOneWidget);
+    },
+    'the link dialog (Ctrl+K)': (t) async {
+      await ctrl(t, LogicalKeyboardKey.keyK);
+      expect(k('link-address'), findsOneWidget);
+    },
+    'the equation dialog': (t) async {
+      await t.tap(find.byType(MathView).first);
+      await frames(t);
+      expect(k('math-source'), findsOneWidget);
+    },
+    'the image menu': (t) async {
+      final slash = t
+          .widget<AppFlowyEditor>(find.byType(AppFlowyEditor))
+          .characterShortcutEvents
+          .singleWhere((e) => e.character == '/');
+      await slash.execute(ed(t));
+      await frames(t);
+      await t.tap(find.text(AppFlowyEditorL10n.current.image));
+      await frames(t);
+      expect(find.byType(UploadImageMenu), findsOneWidget);
+    },
+  };
+
+  openOver.forEach((over, opener) {
+    ends.forEach((how, end) {
+      testWidgets('released after $how${over.isEmpty ? '' : ', with $over open'}', (t) async {
+        final c = await open(t);
+        await opener?.call(t);
+        final weak = WeakReference<EditorState>(ed(t));
+        await end(t, c);
+        await expectReleased(t, weak, how, held: false);
+      });
+    });
+  });
+
+  testWidgets('released when the box locks 50 ms after a click on a link', (t) async {
+    await open(t);
+    final weak = WeakReference<EditorState>(ed(t));
+    await t.tapAt(t.getTopLeft(find.textContaining('SECRETLINK', findRichText: true).last) + const Offset(20, 8));
+    await t.pump(const Duration(milliseconds: 50));
+    access.lockAllNow();
+    await t.pump(const Duration(milliseconds: 400));
+    await expectReleased(t, weak, 'lock during the click wait', held: false);
+    expect(k('link-address'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+}

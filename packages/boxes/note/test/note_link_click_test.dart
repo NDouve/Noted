@@ -6,7 +6,6 @@
 // never appflowy's link menu, which lives in the root overlay where no lock
 // reaches it (invariant 3, decisions 0247 and 0250).
 
-import 'dart:async';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:appflowy_editor/src/editor/toolbar/desktop/items/link/link_menu.dart' show LinkMenu;
@@ -14,7 +13,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_note/noted_box_note.dart';
-import 'package:noted_box_note/src/note_link.dart' show linkOpener;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
