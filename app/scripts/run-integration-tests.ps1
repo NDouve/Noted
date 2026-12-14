@@ -18,7 +18,9 @@
 
   Arguments: test files and folders (a folder is expanded to its *_test.dart
   files, without any android folder) and `--long` options, which are passed to
-  every run (for example `--plain-name "step 112-116"`). integration_test/android,
+  every run. An argument is never the value of the option before it: write
+  `--plain-name=<value>` (a bare option that needs a value, a bare `--`,
+  --device-id, --help and --version are refused, exit 2). integration_test/android,
   in any spelling (slashes, case, `.` and `..` parts), is refused by name
   (exit 2). Any other argument that starts with a single dash is refused
   (exit 2): PowerShell would take `-d` for an abbreviation of -DryRun and the
@@ -114,28 +116,35 @@ function Invoke-IntegrationRun([string[]]$TestArgs, [bool]$DryRun) {
   $files = New-Object Collections.Generic.List[string]
   $options = New-Object Collections.Generic.List[string]
   $given = $false
-  # flutter test flags that take no value, so the argument after one is a target.
-  $flagsWithoutValue = '^--(no-.+|coverage|merge-coverage|branch-coverage|update-goldens|start-paused|enable-vmservice|null-assertions|fail-fast|debug|profile|release|run-skipped|ci)$'
-  $valueNext = $false
+  $valueOptions = 'name', 'plain-name', 'tags', 'exclude-tags', 'dart-define', 'dart-define-from-file', 'reporter', 'file-reporter', 'timeout', 'concurrency', 'flavor', 'device-user', 'shard-index', 'total-shards', 'test-randomize-ordering-seed', 'coverage-path', 'coverage-package', 'dds-port', 'debug-logs-dir', 'enable-experiment', 'packages', 'platform', 'wrap-column'
   $here = (Get-Location).ProviderPath
+  # The android check by text and by full path (the current folder may be inside android).
+  $isAndroid = {
+    param([string]$p)
+    if (Test-AndroidPath $p) { return $true }
+    try {
+      $full = [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($p)) { $p } else { Join-Path $here $p }))
+      return (Test-AndroidPath $full)
+    } catch { return $false }
+  }
+  $refuseAndroid = { param([string]$a) [Console]::Error.WriteLine("Refused '$a': integration_test/android is for the Android emulator and is never run on Windows.") }
   foreach ($a in $TestArgs) {
-    $isValue = $valueNext
-    $valueNext = $false
-    if (-not $isValue -and $a -match '^-') {
+    if ($a -match '^-') {
+      $eq = $a.IndexOf('=')
+      $name = $(if ($eq -ge 0) { $a.Substring(0, $eq) } else { $a }).ToLowerInvariant()
+      $val = if ($eq -ge 0) { $a.Substring($eq + 1) } else { $null }
+      $bare = $name -replace '^--', ''
+      $msg = $null
+      if ($a -eq '--') { $msg = "a bare '--' is not accepted" }
+      elseif ($bare -eq 'device-id') { $msg = 'the device is always windows' }
+      elseif ($bare -eq 'help' -or $bare -eq 'version') { $msg = "'$a' would be passed to every run and no test would run; use Get-Help for this script" }
+      elseif ($null -eq $val -and ($valueOptions -contains $bare -or $bare -match '^local-(engine|web-sdk)')) { $msg = "an option's value is part of it: write $name=<value>" }
+      if ($msg) { [Console]::Error.WriteLine("Refused '$a': $msg."); return 2 }
+      if ($val -and (& $isAndroid $val)) { & $refuseAndroid $a; return 2 }
       $options.Add($a)
-      if ($a -match '^--' -and $a -notmatch '=' -and $a -notmatch $flagsWithoutValue) { $valueNext = $true }
       continue
     }
-    # By the text and, for a target, by the full path (the current folder may be inside android).
-    $full = $null
-    if (-not $isValue) {
-      try { $full = [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($a)) { $a } else { Join-Path $here $a })) } catch { }
-    }
-    if ((Test-AndroidPath $a) -or ($full -and (Test-AndroidPath $full))) {
-      [Console]::Error.WriteLine("Refused '$a': integration_test/android is for the Android emulator and is never run on Windows.")
-      return 2
-    }
-    if ($isValue) { $options.Add($a); continue }
+    if (& $isAndroid $a) { & $refuseAndroid $a; return 2 }
     if (Test-Path -LiteralPath $a -PathType Container) {
       $given = $true
       $base = $a.TrimEnd('\', '/')

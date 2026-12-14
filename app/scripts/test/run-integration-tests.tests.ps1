@@ -175,11 +175,11 @@ Describe 'run-integration-tests' {
       $r.Lines[2] | Should Match '^integration_test\\c_test\.dart\|'
     }
 
-    It 'runs one given file alone, with options for every run' {
-      $r = Invoke-Fake @('integration_test\a_test.dart', '--name', 'foo bar')
+    It 'runs one given file alone, with options for every run, a value with a space intact' {
+      $r = Invoke-Fake @('integration_test\a_test.dart', '--plain-name=foo bar')
       $r.Lines.Count | Should Be 1
-      $r.Lines[0] | Should Match '^integration_test\\a_test\.dart\|test integration_test\\a_test\.dart --name "foo bar" -d windows\|'
-      $r = Invoke-Fake @('integration_test\a_test.dart', 'integration_test\c_test.dart', '--plain-name', 'x')
+      $r.Lines[0] | Should Match '^integration_test\\a_test\.dart\|test integration_test\\a_test\.dart "?--plain-name=foo bar"? -d windows\|'
+      $r = Invoke-Fake @('integration_test\a_test.dart', 'integration_test\c_test.dart', '--plain-name=x')
       $r.Lines.Count | Should Be 2
     }
 
@@ -206,18 +206,46 @@ Describe 'run-integration-tests' {
       }
     }
 
-    It 'takes the argument after --plain-name as its value, even when a folder has that name' {
-      $r = Invoke-Fake @('--plain-name', 'test')
-      $r.Exit | Should Be 1
-      $r.Lines.Count | Should Be 3
-      $r.Lines[0] | Should Match '--plain-name test -d windows\|'
+    It 'gives exactly one run with one file after a flag that takes no value' {
+      foreach ($flag in '--verbose', '--ignore-timeouts', '--coverage') {
+        $r = Invoke-Fake @($flag, 'integration_test\a_test.dart')
+        $r.Exit | Should Be 0
+        $r.Lines.Count | Should Be 1
+        $r.Lines[0] | Should Match "^integration_test\\a_test\.dart\|test integration_test\\a_test\.dart $flag -d windows\|"
+      }
     }
 
-    It 'takes the argument after a flag without a value as a target' {
-      $r = Invoke-Fake @('--coverage', 'integration_test\a_test.dart')
+    It 'refuses a bare option that needs a value, also when the next argument is a folder name, and runs nothing' {
+      foreach ($case in @(@('--plain-name', 'test'), @('--plain-name'), @('--name', 'foo bar'), @('integration_test\a_test.dart', '--timeout'), @('--local-engine', 'x'))) {
+        $r = Invoke-Fake $case
+        $r.Exit | Should Be 2
+        $r.Out | Should Match 'write --[a-z-]+=<value>'
+        $r.Lines.Count | Should Be 0
+      }
+    }
+
+    It 'passes --option=value intact, also with a folder name as the value' {
+      $r = Invoke-Fake @('--plain-name=test', 'integration_test\a_test.dart')
       $r.Exit | Should Be 0
       $r.Lines.Count | Should Be 1
-      $r.Lines[0] | Should Match '^integration_test\\a_test\.dart\|test integration_test\\a_test\.dart --coverage -d windows\|'
+      $r.Lines[0] | Should Match 'a_test\.dart --plain-name=test -d windows\|'
+    }
+
+    It 'refuses a bare --, --device-id in any form, --help and --version, and runs nothing' {
+      foreach ($p in '--', '--device-id', '--device-id=chrome', '--help', '--version') {
+        $r = Invoke-Fake @($p)
+        $r.Exit | Should Be 2
+        $r.Out | Should Match 'Refused'
+        $r.Lines.Count | Should Be 0
+      }
+    }
+
+    It 'refuses the Android file after a flag, from inside integration_test, and in an option value' {
+      foreach ($case in @(@('--verbose', 'android\first_launch_save_test.dart'), @('--ignore-timeouts', 'integration_test\android\first_launch_save_test.dart'), @('--name=integration_test/android/x'), @('--plain-name=android\first_launch_save_test.dart'))) {
+        $r = Invoke-Fake $case -WorkDir 'integration_test'
+        $r.Exit | Should Be 2
+        $r.Lines.Count | Should Be 0
+      }
     }
 
     It 'refuses a target that is not an existing .dart file or folder, and runs nothing' {
