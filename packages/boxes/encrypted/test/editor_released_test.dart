@@ -376,6 +376,24 @@ void main() {
     });
   }
 
+  // A hidden window draws only the frames something asks for.
+  openOver.forEach((over, opener) {
+    if (opener == null) return;
+    testWidgets('a lock in a hidden window takes $over away', (t) async {
+      await open(t);
+      await opener(t);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      access.lockAllNow();
+      for (var i = 0; i < 10 && WidgetsBinding.instance.hasScheduledFrame; i++) {
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(UploadImageMenu), findsNothing);
+      expect(find.byType(AppFlowyEditor), findsNothing);
+    });
+  });
+
   testWidgets('a file picked after the box locked is dropped', (t) async {
     final picker = _HeldPicker();
     uploadImagePickerForTest = picker;

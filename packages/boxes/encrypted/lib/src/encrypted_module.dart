@@ -716,9 +716,14 @@ class _EncryptedBoxState extends State<_EncryptedBox> {
   void _onLockAll() {
     if (_unlocked) _lock();
     // A window that is hidden or paused draws no frames, and the editor stays
-    // in the tree until one is drawn: ask for one.
+    // in the tree until one is drawn: ask for one, and for another, because what
+    // was open over the editor is taken off as the editor goes.
     final binding = WidgetsBinding.instance;
-    if (!binding.framesEnabled) binding.scheduleForcedFrame();
+    if (binding.framesEnabled) return;
+    binding.addPostFrameCallback((_) {
+      if (!binding.framesEnabled) binding.scheduleForcedFrame();
+    });
+    binding.scheduleForcedFrame();
   }
 
   /// Opens the box with the scope [kek]: unwraps its data key and decrypts its
