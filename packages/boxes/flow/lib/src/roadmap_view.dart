@@ -110,8 +110,14 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   /// The data shown (for tests).
   FlowData get data => _data;
 
-  /// The selected item ids (for tests).
-  Set<String> get selected => Set.unmodifiable(_selected);
+  /// The selected item ids that are shown (for tests).
+  Set<String> get selected => Set.unmodifiable(_selected.where(_isShown));
+  // The filter's ids: an item it hides is never acted on, though it may still
+  // be selected from before.
+  bool _isShown(String id) => widget.only?.contains(id) ?? true;
+
+  void _dropHidden() => _selected.removeWhere((id) => !_isShown(id));
+
 
   /// The collapsed rows (for tests).
   Set<String> get collapsed => Set.unmodifiable(_collapsed);
@@ -172,6 +178,7 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
       if (e is _EditTitle && !_data.itemsById.containsKey(e.id)) _edit = null;
       if (e is _AddStep && !_data.itemsById.containsKey(e.phase)) _edit = null;
     }
+    if (!identical(widget.only, oldWidget.only)) _dropHidden();
   }
 
   @override
@@ -279,11 +286,11 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
 
   List<String> get _targets => [
     for (final i in _data.items)
-      if (_selected.contains(i.id)) i.id,
+      if (_selected.contains(i.id) && _isShown(i.id)) i.id,
   ];
 
   @override
-  bool get hasSelection => _selected.isNotEmpty;
+  bool get hasSelection => _targets.isNotEmpty;
 
   @override
   String? get autoArrangeBlocked => flowArrangeFlowchartOnly;
