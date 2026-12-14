@@ -8,6 +8,8 @@ import 'package:noted_core/noted_core.dart';
 
 import 'timeline_layout.dart';
 import 'timeline_painter.dart';
+import 'tracker_chips.dart';
+import 'tracker_support.dart' show flowChipsOf;
 
 /// The columns of the list beside the timeline.
 enum FlowColumn {
@@ -101,6 +103,7 @@ class FlowList extends StatelessWidget {
     this.focus,
     this.editing,
     this.editor,
+    this.editorFocus,
     this.onTapCell,
     this.onEditCell,
     this.onStatusTap,
@@ -122,6 +125,10 @@ class FlowList extends StatelessWidget {
   final FlowCell? focus;
   final FlowCell? editing;
   final TextEditingController? editor;
+
+  /// The open editor's focus node: the view focuses it, since the list itself
+  /// has the focus when an editor opens (`autofocus` doesn't take it then).
+  final FocusNode? editorFocus;
 
   /// A cell was tapped; [toggle] when Ctrl or Cmd was held.
   final void Function(FlowCell cell, {required bool toggle})? onTapCell;
@@ -180,17 +187,21 @@ class FlowList extends StatelessWidget {
         height: flowAxisHeight,
         child: ColoredBox(
           color: palette.axis,
-          child: Row(
-            children: [
-              for (final c in FlowColumn.values)
-                SizedBox(
-                  width: c.width,
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 6),
-                    child: Text(c.heading, style: muted, overflow: TextOverflow.ellipsis),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            physics: const NeverScrollableScrollPhysics(),
+            child: Row(
+              children: [
+                for (final c in FlowColumn.values)
+                  SizedBox(
+                    width: c.width,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: Text(c.heading, style: muted, overflow: TextOverflow.ellipsis),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -221,8 +232,12 @@ class FlowList extends StatelessWidget {
         color: lit ? palette.accent.withValues(alpha: 0.12) : null,
         border: Border(bottom: BorderSide(color: palette.grid.withValues(alpha: 0.4))),
       ),
-      child: Row(
-        children: [for (final c in FlowColumn.values) _cell(context, row, item, c, text, muted)],
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const NeverScrollableScrollPhysics(),
+        child: Row(
+          children: [for (final c in FlowColumn.values) _cell(context, row, item, c, text, muted)],
+        ),
       ),
     );
   }
@@ -254,6 +269,7 @@ class FlowList extends StatelessWidget {
           child: TextField(
             key: flowCellEditorKey,
             controller: editor,
+            focusNode: editorFocus,
             autofocus: true,
             style: text,
             decoration: const InputDecoration(isDense: true, border: InputBorder.none, contentPadding: EdgeInsets.symmetric(vertical: 6)),
@@ -288,12 +304,18 @@ class FlowList extends StatelessWidget {
           if (title) SizedBox(width: row.depth * 12.0),
           if (title && row.loop) Text('↻ Loop ', style: muted.copyWith(color: palette.warning)),
           Expanded(
+            flex: 3,
             child: Text(
               value,
               style: title ? text.copyWith(fontWeight: matches.contains(item.id) ? FontWeight.w600 : null) : muted,
               overflow: TextOverflow.ellipsis,
             ),
           ),
+          if (title && flowChipsOf(data, item).isNotEmpty)
+            Flexible(
+              flex: 2,
+              child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight, child: Row(children: flowChipWidgets(data, item, palette))),
+            ),
         ],
       );
     }

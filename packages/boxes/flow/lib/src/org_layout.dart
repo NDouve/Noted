@@ -7,6 +7,8 @@ import 'dart:ui' show Offset, Rect;
 
 import 'package:noted_core/noted_core.dart';
 
+import 'tracker_support.dart';
+
 /// The size of one card of the org chart.
 const double orgCardWidth = 176;
 const double orgCardHeight = 64;
@@ -156,8 +158,8 @@ Offset orgToggleCentre(Rect card) => Offset(card.center.dx, card.bottom + orgTog
 /// overlap. The children of an item in [collapsed] are not shown. With
 /// [only] (a drill-down) just those items and the links between them are
 /// laid out.
-OrgLayout layoutOrgChart(FlowData data, {Set<String> collapsed = const {}, Set<String>? only}) {
-  if (only != null) data = flowOnly(data, only);
+OrgLayout layoutOrgChart(FlowData data, {Set<String> collapsed = const {}, Set<String>? only, FlowTrackerSort sort = FlowTrackerSort.stored}) {
+  data = flowViewData(data, only: only, sort: sort);
   final rows = flowTreeRows(data);
   final n = rows.length;
 

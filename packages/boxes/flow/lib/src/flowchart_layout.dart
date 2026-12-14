@@ -9,6 +9,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'layered_layout.dart';
 import 'link_router.dart';
+import 'tracker_support.dart';
 
 
 /// The size of an item's shape on the flowchart.
@@ -202,8 +203,8 @@ final class FlowchartLayout {
 /// With [only] (a drill-down) just those items and the links between them
 /// are laid out. [previousDirection] is the direction an automatic direction
 /// last came to, so a small edit doesn't turn the chart.
-FlowchartLayout layoutFlowchart(FlowData data, {Set<String>? only, FlowDirection? previousDirection, RouteCache? routeCache}) {
-  if (only != null) data = flowOnly(data, only);
+FlowchartLayout layoutFlowchart(FlowData data, {Set<String>? only, FlowTrackerSort sort = FlowTrackerSort.stored, FlowDirection? previousDirection, RouteCache? routeCache}) {
+  data = flowViewData(data, only: only, sort: sort);
   final items = data.items;
   final edgesIn = _layoutEdges(data);
 

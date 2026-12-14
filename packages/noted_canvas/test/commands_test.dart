@@ -322,6 +322,7 @@ void main() {
         'app.import',
         'noted.ai.insert',
         'noted.flow.insert',
+        'noted.flow.makeTracker',
         'noted.ai.insertDecisionLog',
         'noted.steward.insert',
         'noted.encrypted.insert',
