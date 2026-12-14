@@ -68,6 +68,11 @@ String? flowMakeTrackerBlocked(FlowData data, {required bool editable}) {
 /// layout than the stored one.
 const String flowClearToMoveText = 'Clear the filter or sort to move items';
 
+/// How long the Review panel's decision buttons ignore a click after a
+/// decision: the next row slides under the pointer, and a double click would
+/// decide it too.
+const Duration flowDecisionCooldown = Duration(milliseconds: 500);
+
 /// Why Auto-arrange is off in an Auto box.
 const String flowArrangeAutoText = 'Already laid out automatically';
 
@@ -327,6 +332,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   @override
   void dispose() {
     _midnight?.cancel();
+    _cooldown?.cancel();
     unhookDraft();
     _focus.removeListener(_focusChanged);
     _records?.removeListener(_onRecords);
@@ -472,42 +478,70 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (open) WidgetsBinding.instance.addPostFrameCallback((_) => mounted && _review ? _panelFocus.requestFocus() : null);
   }
 
-  void _applyBuilt(TrackerOpsResult r) {
+  // A decision in the Review panel (Move, a brief's Now, Later or Cut, Approve,
+  // Reject) moves the next row under the pointer. While one runs, and for
+  // [flowDecisionCooldown] after it, another click on those buttons is ignored,
+  // so a double click decides one.
+  bool _deciding = false;
+  Timer? _cooldown;
+
+  bool get _mayDecide => !_deciding && _cooldown == null;
+
+  void _decided() {
+    _cooldown?.cancel();
+    _cooldown = Timer(flowDecisionCooldown, () => _cooldown = null);
+  }
+
+  // Runs the decision [run] (true when it was made) unless one is running or
+  // has just been made.
+  Future<void> _decide(Future<bool> Function() run) async {
+    if (!_mayDecide) return;
+    _deciding = true;
+    try {
+      if (await run()) _decided();
+    } finally {
+      _deciding = false;
+    }
+  }
+
+  bool _applyBuilt(TrackerOpsResult r) {
     if (r.ops == null) {
       _notice(r.refusal!);
-    } else {
-      apply(r.ops!);
+      return false;
     }
+    return apply(r.ops!);
   }
 
   String? get _approveBlocked => widget.module.proposals?.approveBlocked?.call(widget.box.boxId);
 
-  Future<void> _approve(TrackerProposalView v) async {
+  Future<void> _approve(TrackerProposalView v) => _decide(() async {
     final confirmed = await showTrackerApprovalDialog(context, view: v, data: _data);
-    if (confirmed == null || !mounted) return;
+    if (confirmed == null || !mounted) return false;
     if (_approveBlocked case final why?) {
       _notice(why);
-      return;
+      return false;
     }
     final r = approveTrackerProposal(_data, v.proposal, at: widget.module.clock.now().millisecondsSinceEpoch, confirmedExits: confirmed);
     if (r is! FlowOpsApplied) {
       _notice((r as FlowOpError).message);
-      return;
+      return false;
     }
     final c = commitFlowApplied(context, widget.box, _data, r);
     if (c is FlowOpError) {
       _notice(c.message);
-      return;
+      return false;
     }
     _committed(r.data);
-  }
+    return true;
+  });
 
-  Future<void> _reject(TrackerProposalView v) async {
+  Future<void> _reject(TrackerProposalView v) => _decide(() async {
     final src = widget.module.proposals;
-    if (src == null) return;
+    if (src == null) return false;
     final why = await src.reject(widget.box.boxId, v.proposal);
     if (why != null && mounted) _notice(why);
-  }
+    return why == null;
+  });
 
   void _onRecords() {
     if (mounted) setState(() {});
@@ -1760,8 +1794,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                             approveBlocked: _approveBlocked,
                             actions: TrackerReviewActions(
                               onClose: () => setReview(false),
-                              onMove: (id, phase) => _applyBuilt(trackerPromoteOps(_data, id, phase)),
-                              onBrief: (id, decision, later) => _applyBuilt(trackerBriefOps(_data, id, decision, laterPhase: later)),
+                              onMove: (id, phase) => _decide(() async => _applyBuilt(trackerPromoteOps(_data, id, phase))),
+                              onBrief: (id, decision, later) => _decide(() async => _applyBuilt(trackerBriefOps(_data, id, decision, laterPhase: later))),
                               onApprove: _approve,
                               onReject: _reject,
                               onOpen: widget.module.proposals?.open == null

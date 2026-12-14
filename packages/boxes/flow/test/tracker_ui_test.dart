@@ -708,6 +708,59 @@ void main() {
       expect(find.textContaining('(under "Phase one")'), findsOneWidget);
     });
 
+    testWidgets('a double click decides one: Reject, Approve and Move ignore a second click for 500 ms', (t) async {
+      final n = ValueNotifier([
+        proposal('p00000000000001', [add('n1', 'First')]),
+        proposal('p00000000000002', [add('n2', 'Second')]),
+        proposal('p00000000000003', [add('n3', 'Third')]),
+      ]);
+      final rejected = <String>[];
+      final src = FlowProposals(
+        recordsFor: (_) => n,
+        reject: (box, p) async {
+          rejected.add(p.id);
+          n.value = [for (final x in n.value) if (x.id != p.id) x];
+          return null;
+        },
+      );
+      final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(src));
+      await openReview(t);
+      await t.ensureVisible(key('flow-proposal-reject-p00000000000001'));
+      await t.tap(key('flow-proposal-reject-p00000000000001'));
+      await t.pump();
+      // The next row is under the pointer now: the second click is ignored.
+      await t.tap(key('flow-proposal-reject-p00000000000002'));
+      await t.pump();
+      expect(rejected, ['p00000000000001']);
+      await t.pump(flowDecisionCooldown);
+      await t.tap(key('flow-proposal-reject-p00000000000002'));
+      await t.pump();
+      expect(rejected, ['p00000000000001', 'p00000000000002']);
+      await t.pump(flowDecisionCooldown);
+      // Approve opens the question and decides.
+      await tap(t, 'flow-proposal-approve-p00000000000003');
+      await tap(t, 'flow-approval-approve');
+      expect(p.saved.itemsById.containsKey('n3'), isTrue);
+      // Move, right after the decision.
+      await t.ensureVisible(key('flow-move-w5'));
+      await t.tap(key('flow-move-w5'));
+      await t.pump();
+      expect(p.saved.itemsById['w5']!.parent, 'inbox', reason: 'ignored: a decision was just made');
+      await t.pump(flowDecisionCooldown);
+      await t.tap(key('flow-move-w5'));
+      await t.pump();
+      expect(p.saved.itemsById['w5']!.parent, 'p2');
+      // A brief's decision is guarded the same way.
+      await t.ensureVisible(key('flow-brief-cut-b1'));
+      await t.tap(key('flow-brief-cut-b1'));
+      await t.pump();
+      expect(p.saved.itemsById['b1']!.briefDecision, 'open');
+      await t.pump(flowDecisionCooldown);
+      await t.tap(key('flow-brief-cut-b1'));
+      await t.pump();
+      expect(p.saved.itemsById['b1']!.briefDecision, 'cut');
+    });
+
     testWidgets('a twin is told apart wherever it is named: parent, after, ids, and an item the proposal adds', (t) async {
       final twin = trackerFlow().withRecords(FlowKind.item, [
         ...trackerFlow().items,
