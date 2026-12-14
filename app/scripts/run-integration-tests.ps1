@@ -32,7 +32,10 @@
   LOCALAPPDATA (the MCP alias store), and a test app must never touch the real
   ones. The pub cache lives under LOCALAPPDATA by default, so PUB_CACHE is
   pointed at the real one (LOCALAPPDATA\Pub\Cache) unless it is already set.
-  The three variables are restored afterwards, also on failure, and only the
+  FLUTTER_SUPPRESS_ANALYTICS=true is set for the run, since a scratch APPDATA
+  loses the user's analytics opt-out. Windows known-folder APIs and Credential
+  Manager ignore these variables, so a test that calls main() is not isolated
+  from secure storage. The variables are restored afterwards, also on failure, and only the
   scratch folders the script made are removed. The tests keep their own data in
   temp folders either way (Env.assertIsolated).
 
@@ -104,18 +107,35 @@ function Remove-StaleCmakeCache([string]$AppDir) {
   $true
 }
 
+
 # Runs every test file alone and returns the exit code: 0, 1 when a file
-# failed, 2 for a refused argument or nothing to run.
+# failed or flutter could not be run, 2 for a refused argument or nothing to run.
 function Invoke-IntegrationRun([string[]]$TestArgs, [bool]$DryRun) {
   $files = New-Object Collections.Generic.List[string]
   $options = New-Object Collections.Generic.List[string]
   $given = $false
+  # flutter test flags that take no value, so the argument after one is a target.
+  $flagsWithoutValue = '^--(no-.+|coverage|merge-coverage|branch-coverage|update-goldens|start-paused|enable-vmservice|null-assertions|fail-fast|debug|profile|release|run-skipped|ci)$'
+  $valueNext = $false
+  $here = (Get-Location).ProviderPath
   foreach ($a in $TestArgs) {
-    if ($a -match '^-') { $options.Add($a); continue }
-    if (Test-AndroidPath $a) {
+    $isValue = $valueNext
+    $valueNext = $false
+    if (-not $isValue -and $a -match '^-') {
+      $options.Add($a)
+      if ($a -match '^--' -and $a -notmatch '=' -and $a -notmatch $flagsWithoutValue) { $valueNext = $true }
+      continue
+    }
+    # By the text and, for a target, by the full path (the current folder may be inside android).
+    $full = $null
+    if (-not $isValue) {
+      try { $full = [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($a)) { $a } else { Join-Path $here $a })) } catch { }
+    }
+    if ((Test-AndroidPath $a) -or ($full -and (Test-AndroidPath $full))) {
       [Console]::Error.WriteLine("Refused '$a': integration_test/android is for the Android emulator and is never run on Windows.")
       return 2
     }
+    if ($isValue) { $options.Add($a); continue }
     if (Test-Path -LiteralPath $a -PathType Container) {
       $given = $true
       $base = $a.TrimEnd('\', '/')
@@ -123,11 +143,15 @@ function Invoke-IntegrationRun([string[]]$TestArgs, [bool]$DryRun) {
       foreach ($f in @(Get-ChildItem -LiteralPath $a -Recurse -File -Filter '*_test.dart' | Sort-Object FullName)) {
         $rel = $f.FullName.Substring($root.Length).TrimStart('\')
         if (@((Get-PathSegments $rel) | Select-Object -SkipLast 1) -contains 'android') { continue }
+        if (Test-AndroidPath $f.FullName) { continue }
         $files.Add($base + '\' + $rel)
       }
     }
-    elseif ($a -match '(?i)\.dart$') { $given = $true; $files.Add($a) }
-    else { $options.Add($a) }  # an option's value, such as the "foo bar" of --name
+    elseif (($a -match '(?i)\.dart$') -and (Test-Path -LiteralPath $a -PathType Leaf)) { $given = $true; $files.Add($a) }
+    else {
+      [Console]::Error.WriteLine("Refused '$a': not an existing .dart file or folder (options start with --).")
+      return 2
+    }
   }
   if (-not $given -and (Test-Path -LiteralPath 'integration_test' -PathType Container)) {
     foreach ($f in @(Get-ChildItem -LiteralPath 'integration_test' -File -Filter '*_test.dart' | Sort-Object Name)) { $files.Add('integration_test\' + $f.Name) }
@@ -142,10 +166,14 @@ function Invoke-IntegrationRun([string[]]$TestArgs, [bool]$DryRun) {
     'scratch' | Out-Host
     return 0
   }
+  if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
+    [Console]::Error.WriteLine('flutter was not found on PATH: nothing was run.')
+    return 1
+  }
 
   Remove-StaleCmakeCache (Get-Location).Path | Out-Null
 
-  $names = 'APPDATA', 'LOCALAPPDATA', 'PUB_CACHE'
+  $names = 'APPDATA', 'LOCALAPPDATA', 'PUB_CACHE', 'FLUTTER_SUPPRESS_ANALYTICS'
   $old = @{}
   foreach ($n in $names) { $old[$n] = [Environment]::GetEnvironmentVariable($n) }
   $tmp = [IO.Path]::GetTempPath()
@@ -155,13 +183,20 @@ function Invoke-IntegrationRun([string[]]$TestArgs, [bool]$DryRun) {
   $results = @()
   try {
     if (-not $old['PUB_CACHE'] -and $old['LOCALAPPDATA']) { $env:PUB_CACHE = Join-Path $old['LOCALAPPDATA'] 'Pub\Cache' }
+    # A scratch APPDATA has no analytics opt-out of the user's: keep the tool quiet.
+    $env:FLUTTER_SUPPRESS_ANALYTICS = 'true'
     foreach ($d in $scratchApp, $scratchLocal) { New-Item -ItemType Directory -Force $d | Out-Null; $made += $d }
     $env:APPDATA = $scratchApp
     $env:LOCALAPPDATA = $scratchLocal
     foreach ($f in $files) {
-      # Out-Host keeps flutter's output out of this function's return value.
-      & flutter test $f @options -d windows | Out-Host
-      $results += [pscustomobject]@{ File = $f; Exit = $LASTEXITCODE }
+      $global:LASTEXITCODE = $null
+      $code = -1
+      try {
+        # Out-Host keeps flutter's output out of this function's return value.
+        & flutter test $f @options -d windows | Out-Host
+        if ($null -ne $LASTEXITCODE) { $code = $LASTEXITCODE }
+      } catch { [Console]::Error.WriteLine("flutter could not be run: $_") }
+      $results += [pscustomobject]@{ File = $f; Exit = $code }
     }
   } finally {
     foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $old[$n]) }
@@ -169,7 +204,7 @@ function Invoke-IntegrationRun([string[]]$TestArgs, [bool]$DryRun) {
   }
   Write-Host 'Integration test summary:'
   foreach ($r in $results) { Write-Host ('  {0}  {1}' -f $(if ($r.Exit -eq 0) { 'PASS' } else { "FAIL (exit $($r.Exit))" }), $r.File) }
-  if (@($results | Where-Object { $_.Exit -ne 0 }).Count -gt 0) { return 1 }
+  if ($results.Count -lt $files.Count -or @($results | Where-Object { $_.Exit -ne 0 }).Count -gt 0) { return 1 }
   0
 }
 
