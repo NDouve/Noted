@@ -849,9 +849,12 @@ List<String> describeTrackerOps(
 
 /// [s] with the characters that look like nothing, or like a plain space, made
 /// visible: a zero-width or invisible character, a left-to-right or
-/// right-to-left mark, a no-break or other odd space, a tab, as `‹U+200B›`; a
+/// right-to-left mark, a filler, a variation selector, a tag character, a
+/// control character, a no-break or other odd space, a tab, as `‹U+200B›`; a
 /// space at the start or the end of the text, or beside another space, as `␣`.
-/// Two titles that look the same only until this is applied are told apart.
+/// Two titles that look the same only until this is applied are told apart. An
+/// emoji's own joiner and variation selector (between or after emoji) stay as
+/// they are.
 String flowShowInvisible(String s) {
   final runes = s.runes.toList();
   final b = StringBuffer();
@@ -860,7 +863,7 @@ String flowShowInvisible(String s) {
     if (c == 0x20) {
       final odd = i == 0 || i == runes.length - 1 || runes[i - 1] == 0x20 || runes[i + 1] == 0x20;
       b.write(odd ? '␣' : ' ');
-    } else if (_looksLikeNothing(c)) {
+    } else if (_looksLikeNothing(c) && !_emojiGlue(runes, i)) {
       b.write('‹U+${c.toRadixString(16).toUpperCase().padLeft(4, '0')}›');
     } else {
       b.writeCharCode(c);
@@ -869,17 +872,57 @@ String flowShowInvisible(String s) {
   return b.toString();
 }
 
+// A character that is part of an emoji: a pictograph, a symbol that has an
+// emoji form, or the digit, # or * of a keycap.
+bool _emojiBase(int c) =>
+    (c >= 0x1F000 && c <= 0x1FAFF) ||
+    (c >= 0x2190 && c <= 0x2BFF) ||
+    c == 0xA9 ||
+    c == 0xAE ||
+    c == 0x203C ||
+    c == 0x2049 ||
+    c == 0x2122 ||
+    c == 0x2139 ||
+    c == 0x3030 ||
+    c == 0x303D ||
+    c == 0x3297 ||
+    c == 0x3299 ||
+    c == 0x23 ||
+    c == 0x2A ||
+    (c >= 0x30 && c <= 0x39);
+
+// A pictograph an emoji sequence is joined from (not a digit or an arrow).
+bool _pictograph(int c) => (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2600 && c <= 0x27BF) || (c >= 0x2B00 && c <= 0x2BFF);
+
+// The zero-width joiner between two emoji, and the emoji variation selector
+// (U+FE0F) after one, are how an emoji is written: they stay.
+bool _emojiGlue(List<int> r, int i) {
+  final c = r[i];
+  if (c == 0xFE0F) return i > 0 && _emojiBase(r[i - 1]);
+  if (c == 0x200D) return i > 0 && i + 1 < r.length && (_pictograph(r[i - 1]) || r[i - 1] == 0xFE0F) && _pictograph(r[i + 1]);
+  return false;
+}
+
 bool _looksLikeNothing(int c) =>
-    c == 0x09 ||
-    c == 0xA0 ||
+    c < 0x20 ||
+    (c >= 0x7F && c <= 0x9F) ||
     c == 0xAD ||
     c == 0x34F ||
     c == 0x61C ||
+    c == 0x115F ||
+    c == 0x1160 ||
     c == 0x1680 ||
-    c == 0x180E ||
+    (c >= 0x180B && c <= 0x180F) ||
     (c >= 0x2000 && c <= 0x200F) ||
     c == 0x202F ||
     c == 0x205F ||
-    (c >= 0x2060 && c <= 0x2064) ||
+    (c >= 0x2060 && c <= 0x206F) ||
+    c == 0x2800 ||
     c == 0x3000 ||
-    c == 0xFEFF;
+    c == 0x3164 ||
+    (c >= 0xFE00 && c <= 0xFE0F) ||
+    c == 0xFEFF ||
+    c == 0xFFA0 ||
+    c == 0xA0 ||
+    (c >= 0xE0000 && c <= 0xE007F) ||
+    (c >= 0xE0100 && c <= 0xE01EF);

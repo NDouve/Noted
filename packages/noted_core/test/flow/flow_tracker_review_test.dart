@@ -366,6 +366,19 @@ void main() {
       expect(lines[1], 'updateItem "Fix" (under "Phase", id "x2"): priority = "p0"');
     });
 
+    test('T-5: fillers, variation selectors, tag characters and controls are shown; an emoji keeps its joiner and selector', () {
+      for (final c in [0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0, 0xFE00, 0xFE0E, 0xFE0F, 0xE0100, 0xE01EF, 0xE0001, 0xE007F, 0x01, 0x7F, 0x9F, 0x200D]) {
+        final shown = flowShowInvisible('A${String.fromCharCode(c)}B');
+        expect(shown, contains('‹U+'), reason: 'U+${c.toRadixString(16)} after a letter is shown');
+        expect(shown, isNot(contains(String.fromCharCode(c))));
+      }
+      final family = '\u{1F468}‍\u{1F469}‍\u{1F467}';
+      expect(flowShowInvisible(family), family, reason: 'a joined emoji is as written');
+      expect(flowShowInvisible('❤️ ok'), '❤️ ok');
+      expect(flowShowInvisible('1‍2'), contains('U+200D'), reason: 'digits are no emoji');
+      expect(flowShowInvisible('\u{1F600}‍A'), contains('U+200D'), reason: 'a joiner needs an emoji on both sides');
+    });
+
     test('invisible characters and odd spaces in a title are shown, so look-alike titles differ', () {
       final d = FlowData(
         statuses: flowTrackerStatuses(),
