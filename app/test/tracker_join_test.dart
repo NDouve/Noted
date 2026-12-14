@@ -227,8 +227,9 @@ void main() {
           }),
         ],
       );
-      if (asTracker)
+      if (asTracker) {
         nb.current!.replaceBoxData({box: codec.decode(tracker.toJson(), 1)});
+      }
       await nb.flush();
     });
   }
