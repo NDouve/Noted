@@ -68,6 +68,7 @@ final class FakeNoted {
     FakeProof proof = FakeProof.valid,
     int format = 2,
     bool holdLock = true,
+    List<String> features = const [],
   }) async {
     final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final key = secret ?? List<int>.generate(32, (i) => 100 + i);
@@ -92,7 +93,7 @@ final class FakeNoted {
               final port = server.port;
               switch (proof) {
                 case FakeProof.valid:
-                  s.write('${aiLinkProofLine(key, challenge, port)}\n');
+                  s.write('${aiLinkProofLine(key, challenge, port, features: features)}\n');
                 case FakeProof.wrongPort:
                   s.write('${aiLinkProofLine(key, challenge, port + 1)}\n');
                 case FakeProof.wrong:

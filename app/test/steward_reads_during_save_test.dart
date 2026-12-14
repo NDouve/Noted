@@ -14,6 +14,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
+import 'support/trouble_world.dart' show until;
 
 // A steward's reading of page files never holds a page open while a save of
 // this notebook replaces it (errno 32 on Windows made the save fail), and a
@@ -100,6 +101,98 @@ void main() {
     expect(saved.nodes.whereType<BoxRecord>().length, before + 1, reason: 'the save landed');
   });
 
+  test('an AI-link read of a closed page during a page save waits for it (0257), and the save lands', () async {
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(page);
+    await settleNotebooks(notebooks: [nb]);
+    final phases = <String>[];
+    final arrived = Completer<void>();
+    NotebookSteward.stewardPageReadHookForTest = (phase) {
+      phases.add(phase);
+      if (!arrived.isCompleted) arrived.complete();
+      return null;
+    };
+    Future<String?>? reading;
+    var readersAtRename = -1;
+    for (final g in gates) {
+      g.beforeReplaceOnce = () async {
+        // Looking for a box on the closed page reads its file (_pageBox).
+        reading = Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other));
+        await arrived.future.guard('the AI-link read did not start or wait');
+        readersAtRename = nb.stewardPageReadersForTest;
+      };
+    }
+    nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 200, 40)));
+    await nb.flush();
+    expect(reading, isNotNull, reason: 'the save ran its replace');
+    expect(phases.first, 'waiting', reason: 'the read waited for the save, not the other way round');
+    expect(readersAtRename, 0, reason: 'no page file was open for the read while the save replaced it');
+    await reading!.guard('the AI-link read did not finish');
+    expect(phases, contains('reading'));
+  });
+
+  test('a reading that comes while others wait for the save shares their 10 s budget instead of restarting it', () async {
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(page);
+    await settleNotebooks(notebooks: [nb]);
+    final waiting = <String>[];
+    NotebookSteward.stewardPageReadHookForTest = (phase) {
+      if (phase == 'waiting') waiting.add(phase);
+      return null;
+    };
+    DateTime? first;
+    DateTime? second;
+    final reads = <Future<String?>>[];
+    for (final g in gates) {
+      g.beforeReplaceOnce = () async {
+        // Readings of the setup are not this walk: its budget starts with the first read.
+        nb.ageReadBudgetForTest(const Duration(seconds: 20));
+        final w0 = waiting.length;
+        reads.add(Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other)));
+        await until(() => waiting.length > w0, what: 'the first read to wait');
+        first = nb.readBudgetEndForTest;
+        // A moment later, by the clock, a second read comes.
+        await until(() => DateTime.now().isAfter(first!.subtract(const Duration(seconds: 10))), what: 'the clock to move on');
+        reads.add(Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other)));
+        await until(() => waiting.length > w0 + 1, what: 'the second read to wait');
+        second = nb.readBudgetEndForTest;
+      };
+    }
+    nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 200, 40)));
+    await nb.flush();
+    expect(first, isNotNull);
+    expect(second, first, reason: 'the second read waits within the first read\'s budget');
+    for (final r in reads) {
+      await r.guard('a read did not finish');
+    }
+  });
+
+  test('a reading after a finished one waits with a budget of its own, not with what that one left', () async {
+    final other = await nb.createPage(binderPath: binderPath);
+    await nb.open(page);
+    await settleNotebooks(notebooks: [nb]);
+    await nb.aiPageOfBox('no-such-box', hint: other); // ends at once
+    nb.ageReadBudgetForTest(const Duration(seconds: 9));
+    Duration? left;
+    Future<String?>? reading;
+    final waits = Completer<void>();
+    NotebookSteward.stewardPageReadHookForTest = (phase) {
+      if (phase == 'waiting' && !waits.isCompleted) waits.complete();
+      return null;
+    };
+    for (final g in gates) {
+      g.beforeReplaceOnce = () async {
+        reading = Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other));
+        await waits.future.guard('the read did not wait');
+        left = nb.readBudgetEndForTest!.difference(DateTime.now());
+      };
+    }
+    nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 200, 40)));
+    await nb.flush();
+    expect(left, greaterThan(const Duration(seconds: 5)));
+    await reading!.guard('the read did not finish');
+  });
+
   test('a save queued while a reading is under way waits for it', () async {
     final held = Completer<void>();
     final release = Completer<void>();
@@ -155,6 +248,8 @@ void main() {
       await nb.open(page);
       await settleNotebooks(notebooks: [nb]);
       final hit = (await nb.aiFindStewardCode(parseAiToken(code)!.id))!;
+      // Finding the code can start a background steward reading; let it end.
+      await settleNotebooks(notebooks: [nb]);
       final phases = <String>[];
       final arrived = Completer<void>();
       NotebookSteward.stewardPageReadHookForTest = (phase) {
@@ -224,6 +319,8 @@ void main() {
     await nb.open(page);
     await settleNotebooks(notebooks: [nb]);
     final hit = (await nb.aiFindStewardCode(parseAiToken(code)!.id))!;
+    // Finding the code can start a background steward reading; let it end.
+    await settleNotebooks(notebooks: [nb]);
     watch();
     final first = walk(1, hit);
     await held!.future.guard('the first reading did not start');
@@ -253,6 +350,8 @@ void main() {
     await nb.open(page);
     await settleNotebooks(notebooks: [nb]);
     final hit = (await nb.aiFindStewardCode(parseAiToken(code)!.id))!;
+    // Finding the code can start a background steward reading; let it end.
+    await settleNotebooks(notebooks: [nb]);
     watch();
     final first = walk(1, hit);
     await held!.future.guard('the reading did not start');

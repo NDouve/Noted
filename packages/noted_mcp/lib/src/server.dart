@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dart_mcp/server.dart';
+import 'package:noted_core/noted_core_read.dart' show aiEntryIdText;
 
 import 'toolbox.dart';
 import 'tools.dart';
@@ -37,7 +38,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
          responseTimeout: responseTimeout,
        ),
        super.fromStreamChannel(
-         implementation: Implementation(name: 'noted', version: '0.10.0'),
+         implementation: Implementation(name: 'noted', version: '0.12.0'),
          instructions:
              'Access to the user\'s Noted pages. Without a code you see only '
              'pages the user set to Open, and boxes only by their id. If the '
@@ -90,14 +91,25 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
 
   Future<CallToolResult> _writeBox(CallToolRequest r) {
     final content = r.arguments?['content'];
+    final expect = r.arguments?['expect_revision'];
+    final entry = r.arguments?['entry_id'];
     return _run(
       () async => content is! String
           ? (text: 'content is required (markdown).', isError: true)
+          // A condition that is not a string is refused, never dropped: the
+          // write would otherwise land unconditionally.
+          : expect != null && expect is! String
+          ? (text: 'expect_revision must be a revision from a read (16 hex characters).', isError: true)
+          // Nor is an entry_id: the append could then land twice.
+          : entry != null && entry is! String
+          ? (text: aiEntryIdText, isError: true)
           : toolbox.writeBox(
               boxId: _arg(r, 'box_id'),
               code: _opt(r, 'code'),
               mode: _arg(r, 'mode'),
               content: content,
+              expectRevision: _opt(r, 'expect_revision'),
+              entryId: entry as String?,
             ),
     );
   }
@@ -198,7 +210,21 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'permission. Text the user wrote in the box is kept except with '
         '"replace". Fenced code blocks and raw HTML become plain paragraphs. '
         'timeout: a question was shown in Noted and nobody answered in time; '
-        'nothing was changed. Ask again; the user may be away.',
+        'nothing was changed. Ask again; the user may be away. '
+        'Every box you read shows its revision, and a successful write answers '
+        'with the box\'s new one. Give the revision you read as expect_revision '
+        'with "replace" or "replace_ai": if the box has changed since (the user '
+        'typed, or another AI wrote), nothing is written and the answer is '
+        'stale, with the box\'s current revision. Read it again, then write. '
+        'An append ignores expect_revision, and the revision it answers with '
+        'also covers text that was already in the box: read the box again '
+        'before a replace. '
+        'Give each "append" an entry_id of your own, new for every entry. If '
+        'the answer is lost, times out or fails, send the same append again '
+        'with the same entry_id: it lands at most once, and one that had '
+        'landed answers "Already written." with the revision it landed at. '
+        'Noted remembers an entry_id for 24 hours on this computer. It is not '
+        'the id of an inbox entry.',
     inputSchema: Schema.object(
       properties: {
         'box_id': Schema.string(description: 'The id of the AI box.'),
@@ -209,6 +235,16 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
               '"append" (add to the end), "replace_ai" (replace only your own earlier text; needs Edit or '
               'Full permission) or "replace" (replace the whole box; needs Full permission).',
           enumValues: ['append', 'replace_ai', 'replace'],
+        ),
+        'expect_revision': Schema.string(
+          description:
+              'Optional, for "replace" and "replace_ai": the revision of the box as you read it. The write is '
+              'refused as stale if the box has changed since.',
+        ),
+        'entry_id': Schema.string(
+          description:
+              'Optional, for "append" only: your own id for this entry, 1 to 64 letters, digits, "-" or "_", used for '
+              'no other entry of this code and box. Send it again with the same content to retry safely.',
         ),
       },
       required: ['box_id', 'code', 'content', 'mode'],

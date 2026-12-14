@@ -16,6 +16,7 @@ export 'src/ai/ai_box.dart';
 export 'src/ai/ai_code.dart';
 export 'src/ai/ai_code_format.dart';
 export 'src/ai/ai_link.dart';
+export 'src/ai/box_revision.dart';
 export 'src/ai/ai_token.dart';
 export 'src/attachments/attachments.dart';
 export 'src/binder/binder.dart';

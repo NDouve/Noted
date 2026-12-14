@@ -42,6 +42,14 @@ class _Codec extends BoxCodec<Map<String, Object?>> {
   @override
   Map<String, Object?> create() => {'by': null, 'text': ''};
 
+  /// While true, a box both sides added to merges, as the AI box's codec does.
+  static bool joins = false;
+
+  @override
+  MergeResult<Map<String, Object?>> merge(Map<String, Object?> base, Map<String, Object?> mine, Map<String, Object?> theirs) => joins
+      ? Merged({...mine, 'text': '${mine['text']}${'${theirs['text']}'.substring('${base['text']}'.length)}'})
+      : super.merge(base, mine, theirs);
+
   /// How often any [_Codec] decoded, for the tests that say a box of a type the
   /// page disallows is never decoded.
   static int decodes = 0;
@@ -83,6 +91,34 @@ class _Module extends BoxModule<Map<String, Object?>> {
   Widget buildView(BuildContext context, BoxContext<Map<String, Object?>> box) => Text('${box.data['text']}');
 }
 
+/// A store whose reads of a page fail with [failReads] once armed, after
+/// [allow] reads have gone through.
+class _ReadFailStore extends PageStore {
+  _ReadFailStore(super.directory);
+
+  Object? failReads;
+  int allow = 0;
+
+  /// The drive is gone: neither the folder nor the one that holds it exists.
+  bool missing = false;
+
+  @override
+  Directory get directory => missing ? Directory('${super.directory.path}/../no-drive/pages') : super.directory;
+
+  @override
+  Future<String> readText(String pageId) {
+    final f = failReads;
+    if (f != null) {
+      if (allow > 0) {
+        allow--;
+      } else {
+        throw f;
+      }
+    }
+    return super.readText(pageId);
+  }
+}
+
 /// A store that deletes its folder right after it has loaded a page for the
 /// [vanishOnLoad]th time.
 class _VanishingStore extends PageStore {
@@ -110,6 +146,16 @@ class _SyncingStore extends PageStore {
   /// While set, every save fails with it.
   Object? failWrites;
 
+  /// Told of every page text read, once it is done.
+  void Function()? onRead;
+
+  @override
+  Future<String> readText(String pageId) async {
+    final text = await super.readText(pageId);
+    onRead?.call();
+    return text;
+  }
+
   /// As [_VanishingStore]: the folder is deleted right after the
   /// [vanishOnLoad]th load.
   int loads = 0;
@@ -126,6 +172,10 @@ class _SyncingStore extends PageStore {
   /// Awaited once inside the folder lock, after the write check and before the
   /// replace starts: the wait of a slow temporary-file write.
   Future<void> Function()? pauseBeforeWrite;
+
+  /// Awaited once, after the next replace is done (the file holds the page) and
+  /// before the notebook hears of it; it may throw.
+  Future<void> Function()? afterWrite;
 
   @override
   Future<ReplaceResult> saveIfUnchanged(
@@ -149,7 +199,7 @@ class _SyncingStore extends PageStore {
     final p = pauseBeforeWrite;
     pauseBeforeWrite = null;
     if (p != null) await p();
-    return super.saveIfUnchanged(
+    final r = await super.saveIfUnchanged(
       page,
       expectedText,
       beforeMoveAside: beforeMoveAside,
@@ -162,6 +212,10 @@ class _SyncingStore extends PageStore {
       afterFinalRead: afterFinalRead,
       stillAllowed: stillAllowed, stillRedundant: stillRedundant,
     );
+    final after = afterWrite;
+    afterWrite = null;
+    if (after != null) await after();
+    return r;
   }
 }
 
@@ -205,13 +259,14 @@ void main() {
     await deleteTestFolder(root);
   });
 
-  Notebook make({PageStore? store, Directory? recovery, Duration? backoff}) {
+  Notebook make({PageStore? store, Directory? recovery, Duration? backoff, Duration? saveDelay, Duration? leaveLimit}) {
     final nb = Notebook(
       store ?? PageStore(pages),
       modules,
       backoffFirst: backoff ?? const Duration(seconds: 2),
       backoffMax: backoff ?? const Duration(seconds: 30),
-      saveDelay: Duration.zero,
+      saveDelay: saveDelay ?? Duration.zero,
+      leaveSaveLimit: leaveLimit ?? const Duration(seconds: 5),
       bindersFile: File('${root.path}/app/binders.json'),
       deviceName: 'TestPC',
       aiAccess: service,
@@ -981,9 +1036,51 @@ void main() {
       expect(pageFiles(), before);
       final m = missed();
       expect(m, hasLength(1));
-      expect(m.single.extra['asked'], 'write, 17 characters, to old');
+      expect(m.single.extra['asked'], 'replace, 17 characters, to old');
       expect(jsonEncode(m.single.toJson()), isNot(contains('secret')));
       expect(attention.missed, isTrue);
+    });
+
+    test('the record names the mode: an append and a replace of one length are two rows, repeats of one mode merge', () async {
+      timings = const AiLinkTimings(approval: Duration(milliseconds: 150));
+      final t = await withBox();
+      await service.setAskBeforeWrite('ba', true);
+      answer = (r) => r.perWrite ? Completer<bool>().future : Future.value(true);
+      Future<AiLinkCode?> send(AiLinkMode mode) => codeOf(t.nb, req('ba', t.code, content: 'a secret sentence', mode: mode));
+      expect(await send(AiLinkMode.append), AiLinkCode.timeout);
+      expect(await send(AiLinkMode.replace), AiLinkCode.timeout);
+      expect(await send(AiLinkMode.replaceAi), AiLinkCode.timeout);
+      expect(await send(AiLinkMode.append), AiLinkCode.timeout);
+      final m = missed();
+      // A merged repeat is the latest entry, so compare as a map.
+      expect({for (final e in m) e.extra['asked']: e.extra['count']}, {
+        'append, 17 characters, to old': 2,
+        'replace, 17 characters, to old': null,
+        "replace the AI's part, 17 characters, to old": null,
+      });
+      expect(m, hasLength(3));
+      expect(jsonEncode(m.map((e) => e.toJson()).toList()), isNot(contains('secret')));
+    });
+
+    test('a question whose deadline passes before it is shown: busy, no record, no flash kept', () async {
+      final code = await issue('ba');
+      final log = service.log;
+      final authority = AiLinkAuthority(
+        service: service,
+        host: _NeverNamesHost(),
+        approver: (r) async {
+          asked.add(r);
+          return true;
+        },
+        attention: attention,
+        // No time is left when its turn comes.
+        timings: const AiLinkTimings(deadline: Duration.zero),
+      );
+      final r = await authority.handle(AiLinkDescribeCode(code: code, session: 's', app: 'Claude Code'));
+      expect((r as AiLinkError).code, AiLinkCode.busy);
+      expect(asked, isEmpty);
+      expect(log.entries().where((e) => e.op == AiActivityOp.approvalMissed), isEmpty);
+      expect(attention.missed, isFalse);
     });
 
     test('too little time left to ask: busy, no record, and no flash is kept', () async {
@@ -1007,6 +1104,86 @@ void main() {
       expect(attention.missed, isTrue);
       expect(flashes, [true, true]);
       expect(File('${data.path}/$aiActivityFileName').readAsStringSync(), '{"format":2,"entries":[]}');
+    });
+  });
+
+  group('a page that can not be read now (B-4)', () {
+    // A closed page `c` holding box `ba`, in a store whose reads can be made to
+    // fail; the code is approved.
+    Future<({Notebook nb, _ReadFailStore store, String c, String hinted})> unreadable() async {
+      final store = _ReadFailStore(pages);
+      final nb = make(store: store, recovery: Directory('${root.path}/rec'));
+      await nb.load();
+      final c = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final hinted = await service.issue(AiCodeTarget.box('ba', page: c), role: AiCodeRole.writer, label: 'Hinted');
+      await service.setWriterPermission('ba', AiWriterPermission.full);
+      await nb.createPage(); // c is closed
+      await nb.handleAiLink(req('ba', hinted, content: 'warm up'));
+      return (nb: nb, store: store, c: c, hinted: hinted);
+    }
+
+    final unreadablePage = const FileSystemException('locked');
+
+    test('the box lookup: the page named by the code can not be read: busy, not no_box', () async {
+      final t = await unreadable();
+      t.store.failReads = unreadablePage;
+      expect(await codeOf(t.nb, req('ba', t.hinted, content: 'x')), AiLinkCode.busy);
+      await expectLater(t.nb.aiPageOfBox('ba', hint: t.c), throwsA(isA<AiLookupBusy>()));
+      t.store.failReads = null;
+      expect((await t.nb.handleAiLink(req('ba', t.hinted, content: 'x'))).ok, isTrue);
+    });
+
+    test('a hint that can not be read does not hide the box on the open page', () async {
+      final t = await unreadable();
+      final old = t.nb.currentId!;
+      await t.nb.open(t.c); // the box's page is open; the hint is another one
+      t.store.failReads = unreadablePage;
+      expect(await t.nb.aiPageOfBox('ba', hint: old), t.c);
+    });
+
+    test('the drive that holds the page is gone: busy; only its folder is gone: no_box', () async {
+      final t = await unreadable();
+      final gone = PathNotFoundException('${pages.path}/${t.c}.canvas', const OSError('not found', 3));
+      t.store.failReads = gone;
+      t.store.missing = true;
+      expect(await codeOf(t.nb, req('ba', t.hinted, content: 'x')), AiLinkCode.busy);
+      expect(await t.nb.aiLegacyCodeAsks(stored(t.hinted), t.c), isTrue);
+      t.store.missing = false;
+      expect(await codeOf(t.nb, req('ba', t.hinted, content: 'x')), AiLinkCode.noBox);
+    });
+
+    test('the check before a question: the page can not be read: busy, not no_box', () async {
+      final t = await unreadable();
+      await service.setAskBeforeWrite('ba', true);
+      // Armed when the lookup of the box starts: it reads the page, the check does not.
+      t.nb.aiLookupHook = (_) async {
+        t.store.failReads = unreadablePage;
+        t.store.allow = 1;
+      };
+      expect(await codeOf(t.nb, req('ba', t.hinted, content: 'x')), AiLinkCode.busy);
+      expect(asked.where((r) => r.perWrite), isEmpty);
+    });
+
+    test('the write to a closed page: the page can not be read: busy, not no_box', () async {
+      final t = await unreadable();
+      t.nb.aiLookupHook = (_) async {
+        t.store.failReads = unreadablePage;
+        t.store.allow = 1; // the lookup reads the page, the write does not
+      };
+      expect(await codeOf(t.nb, req('ba', t.hinted, content: 'x')), AiLinkCode.busy);
+      t.nb.aiLookupHook = null;
+      t.store.failReads = null;
+      expect((await t.nb.handleAiLink(req('ba', t.hinted, content: 'x'))).ok, isTrue);
+    });
+
+    test('an older build\'s code asks before a write when its page can not be read', () async {
+      final t = await unreadable();
+      t.store.failReads = unreadablePage;
+      expect(await t.nb.aiLegacyCodeAsks(stored(t.hinted), t.c), isTrue);
+      t.store.failReads = null;
+      expect(await t.nb.aiLegacyCodeAsks(stored(t.hinted), t.c), isFalse);
     });
   });
 
@@ -1537,7 +1714,7 @@ void main() {
       expect(dataOf(nb, 'ba')['text'], 'old', reason: 'the editor is untouched');
     });
 
-    test('a hung save: the closed page of a queued AI write is busy, and another AI call answers on the new chain', () async {
+    test('a hung save: a queued AI write finds its box once the cut frees the chain, and another AI call answers on the new chain', () async {
       final store = FailStore(pages);
       final nb = make(store: store, recovery: Directory('${root.path}/rec'));
       await nb.load();
@@ -1556,18 +1733,50 @@ void main() {
       final first = nb.handleAiLink(req('ba', code, content: 'one')); // queued behind it
       await Future<void>.delayed(const Duration(milliseconds: 100));
       await nb.createPage(folderPath: folder.path); // leaving a cuts the hung save
-      expect(nb.isBusy(c), isTrue, reason: 'a job of the closed page is on the old chain');
       // An AI link call that reads a page runs on the new chain (the AI writes
       // themselves queue one after another, so the hung one holds the next).
       final saved = await nb.aiSavedPage(a).timeout(const Duration(seconds: 3));
       expect(saved, isNotNull);
-      // A write to the busy page is answered "busy" once it is its turn.
       final second = nb.handleAiLink(req('ba', code, content: 'two'));
       store.stall!.complete();
       expect((await first).ok, isTrue);
       await until(() => !nb.isBusy(c), what: 'the page to be free');
       final r2 = await second;
       expect(r2.ok, isTrue, reason: 'free again: ${r2 is AiLinkError ? '${r2.code} ${r2.message}' : ''}');
+    });
+
+    test('a write queued behind a hung save of the open page, whose chain is then cut, still lands when the save is released', () async {
+      final store = FailStore(pages);
+      final nb = make(store: store, recovery: Directory('${root.path}/rec'), leaveLimit: const Duration(milliseconds: 200));
+      await nb.load();
+      final c = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      await service.setAskBeforeWrite('ba', true);
+      final a = await nb.createPage(); // a is open; c is closed
+      await nb.addStandaloneFolder(folder.path);
+      final allow = Completer<bool>();
+      answer = (r) => r.perWrite ? allow.future : Future.value(true);
+      final write = nb.handleAiLink(req('ba', code, content: 'new', mode: AiLinkMode.append));
+      await until(() => asked.any((r) => r.perWrite), what: 'the per-write question');
+      // The open page's save hangs, then the user allows: the write queues behind it.
+      nb.current!.createBoxAt(const Bounds(60, 60, 0, 0));
+      store
+        ..stall = Completer<void>()
+        ..stallId = a;
+      unawaited(nb.flush());
+      await until(() => store.attempts > 0, what: 'the save to start');
+      allow.complete(true);
+      await until(() => nb.unsavedDescription?.contains('AI write to page') ?? false, what: 'the write to queue behind the save');
+      // Leaving the page gives up on the hung save (its limit is short): the
+      // write's job is on the old chain, its page held for it.
+      await nb.createPage(folderPath: folder.path);
+      await until(() => nb.isBusy(c), what: 'the closed page held for its own queued job');
+      store.stall!.complete();
+      final r = await write.timeout(const Duration(seconds: 10));
+      expect(r.ok, isTrue, reason: 'the write queued before the cut waits on its own queue: ${r is AiLinkError ? '${r.code} ${r.message}' : ''}');
+      expect(File('${pages.path}/$c.canvas').readAsStringSync(), contains('new'), reason: 'the append is in the page file');
     });
 
     test('a closed page is called kept only if recovery holds the change', () async {
@@ -3888,6 +4097,1420 @@ void main() {
       expect(textIn(t.file.readAsBytesSync()), 'new');
       expect(entryFiles(), isEmpty);
       expect(t.nb.heldAiWrites, isEmpty);
+    });
+  });
+  // Content revisions (run 2026-12-13-01, task 7): `expect_revision` on a
+  // replace is compared with the box as the file holds it, in the same
+  // synchronous step as the authorization, on the open page and the closed one.
+  group('expect_revision (task 7)', () {
+    // As the AI sends it over the link: the request line is parsed, so the
+    // tests go through the wire fields.
+    AiLinkWriteBox reqRev(
+      String boxId,
+      String code, {
+      String content = 'hello',
+      AiLinkMode mode = AiLinkMode.replace,
+      String? expect,
+    }) =>
+        AiLinkRequest.parse(
+              jsonEncode({
+                'noted': 'ai-link/3',
+                'op': 'write_box',
+                'code': code,
+                'session': 's1',
+                'app': 'Claude Code',
+                'box': boxId,
+                'mode': mode.wire,
+                'content': content,
+                'expect_revision': ?expect,
+              }),
+            )
+            as AiLinkWriteBox;
+
+    File fileOf(String pageId) => File('${pages.path}/$pageId.canvas');
+
+    // The content revision of box [boxId] in the file of page [pageId].
+    String savedRevision(String pageId, [String boxId = 'ba']) =>
+        boxContentRevision((readPage(fileOf(pageId).readAsStringSync()).node(boxId)! as BoxRecord).data!.decode());
+
+    String savedText(String pageId, [String boxId = 'ba']) =>
+        ((readPage(fileOf(pageId).readAsStringSync()).node(boxId)! as BoxRecord).data!.decode()! as Map)['text']! as String;
+
+    Map<String, Object?> json(AiLinkResponse r) => (jsonDecode(r.encode()) as Map).cast<String, Object?>();
+
+    Future<AiLinkResponse> write(Notebook nb, String code, String mode, String content, {String? expect}) =>
+        nb.handleAiLink(reqRev('ba', code, content: content, mode: AiLinkMode.fromWire(mode)!, expect: expect));
+
+    void expectStale(AiLinkResponse r, {String? revision}) {
+      expect(r, isA<AiLinkError>(), reason: 'the write was refused');
+      expect((r as AiLinkError).wireCode, 'stale');
+      expect(aiStaleRevisionIn(r.message), revision, reason: r.message);
+    }
+
+    test('open page: a matching revision lands, and the answer names the saved revision', () async {
+      final t = await withBox();
+      final r = await write(t.nb, t.code, 'replace', 'new', expect: savedRevision(t.a));
+      expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+      expect(dataOf(t.nb, 'ba')['text'], 'new');
+      expect(json(r)['revision'], savedRevision(t.a), reason: 'the revision of the file, after the flush');
+      expect(json(r)['revision'], isNot(matches(RegExp(r'^\s*$'))));
+    });
+
+    test('open page: a replace and a replace_ai after an append the AI never saw are stale, and write nothing', () async {
+      final t = await withBox();
+      final read = savedRevision(t.a);
+      expect((await write(t.nb, t.code, 'append', ' more')).ok, isTrue);
+      expect(dataOf(t.nb, 'ba')['text'], 'old more');
+      final now = savedRevision(t.a);
+      expect(now, isNot(read));
+      for (final mode in ['replace', 'replace_ai']) {
+        expectStale(await write(t.nb, t.code, mode, 'lost update', expect: read), revision: now);
+      }
+      expect(dataOf(t.nb, 'ba')['text'], 'old more');
+      expect(savedText(t.a), 'old more');
+    });
+
+    test('open page: unsaved typing is stale, and the answer names no revision', () async {
+      final nb = make(saveDelay: const Duration(hours: 1));
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      final read = savedRevision(a);
+      // The user types; the autosave has not run.
+      nb.current!.replaceBoxData({'ba': {'by': null, 'text': 'typed'}});
+      expect(savedText(a), 'old');
+
+      final r = await write(nb, code, 'replace', 'ai text', expect: read);
+
+      expectStale(r);
+      expect((r as AiLinkError).message, aiStaleUnsavedText);
+      expect(dataOf(nb, 'ba')['text'], 'typed', reason: 'the typing is kept');
+      expect(savedText(a), 'old', reason: 'nothing was saved by the refusal');
+    });
+
+    // A sync client puts another version of box 'ba' in the file of page [id];
+    // the app is not told (no watcher event is delivered).
+    void syncWrites(String id, String text) {
+      final disk = readPage(fileOf(id).readAsStringSync());
+      final b = disk.node('ba')! as BoxRecord;
+      fileOf(id).writeAsStringSync(
+        writePage(
+          disk.replaceNode(
+            b.withContent(
+              data: RawJson.encode({'by': 'sync', 'text': text}),
+              dataVersion: 1,
+              snapshotText: text,
+              newRev: 'sync-rev',
+            ),
+          ),
+        ),
+      );
+    }
+
+    test('open page: the file was replaced before its change is delivered: stale, nothing saved or kept', () async {
+      final rec = Directory('${root.path}/rec-open-stale')..createSync();
+      final nb = make(recovery: rec);
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      final read = savedRevision(a);
+      syncWrites(a, 'old plus sync');
+      final onDisk = fileOf(a).readAsBytesSync();
+
+      final r = await write(nb, code, 'replace', 'lost update', expect: read);
+      await nb.flush();
+
+      expectStale(r, revision: savedRevision(a));
+      expect(fileOf(a).readAsBytesSync(), onDisk, reason: 'the other writer\'s file is untouched');
+      expect(dataOf(nb, 'ba')['text'], isNot('lost update'), reason: 'the replacement is not on the screen either');
+      expect(rec.listSync(), isEmpty, reason: 'nothing kept for recovery');
+    });
+
+    test('open page: the file is replaced while the save is under way: the condition is checked again, stale, nothing published', () async {
+      final store = _SyncingStore(pages);
+      final rec = Directory('${root.path}/rec-open-publish')..createSync();
+      final nb = make(store: store, recovery: rec);
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      final read = savedRevision(a);
+      // The file is replaced after the request's own check of the file, at the
+      // save: the save is the first thing to look at it again.
+      store.beforeWrite = () => syncWrites(a, 'old plus sync');
+
+      final r = await write(nb, code, 'replace', 'lost update', expect: read);
+      await nb.flush();
+
+      expectStale(r, revision: savedRevision(a));
+      expect(savedText(a), isNot('lost update'), reason: 'the replacement was never published');
+      expect(dataOf(nb, 'ba')['text'], isNot('lost update'));
+      expect(rec.listSync(), isEmpty, reason: 'nothing kept for recovery');
+    });
+
+    // Runs [f] once, when the page file of [nb] is next read by a check: the
+    // wait of the write's own look at the file.
+    void onFileRead(Notebook nb, Future<void> Function() f) {
+      nb.syncHook = (point, _) async {
+        if (point != 'check-read') return;
+        nb.syncHook = null;
+        await f();
+      };
+    }
+
+    test('open page: typing during the read of the saved file survives: stale, the typing is not overwritten', () async {
+      final store = _SyncingStore(pages);
+      final nb = make(store: store, saveDelay: const Duration(hours: 1));
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      final read = savedRevision(a);
+      onFileRead(nb, () async {
+        nb.current!.replaceBoxData({'ba': {'by': null, 'text': 'typed meanwhile'}});
+      });
+
+      final r = await write(nb, code, 'replace', 'lost update', expect: read);
+
+      expectStale(r);
+      expect(dataOf(nb, 'ba')['text'], 'typed meanwhile', reason: 'the typing is kept');
+      expect(savedText(a), 'old');
+    });
+
+    test('open page: the code revoked during the read of the saved file: refused, nothing written', () async {
+      final store = _SyncingStore(pages);
+      final nb = make(store: store);
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      final read = savedRevision(a);
+      onFileRead(nb, () => service.revoke(stored(code).id));
+
+      final r = await write(nb, code, 'replace', 'lost update', expect: read);
+
+      expect(r, isA<AiLinkError>(), reason: 'the revoked code writes nothing');
+      expect(dataOf(nb, 'ba')['text'], 'old');
+      expect(savedText(a), 'old');
+    });
+
+    test('open page: the file replaced at the save, with the real AI box module: stale, nothing on screen, saved or kept', () async {
+      final store = _SyncingStore(pages);
+      final rec = Directory('${root.path}/rec-open-ai')..createSync();
+      final nb = make(store: store, recovery: rec);
+      await nb.load();
+      final a = nb.currentId!;
+      Map<String, Object?> doc(String text) => {
+        'document': {
+          'type': 'page',
+          'children': [
+            {
+              'type': 'paragraph',
+              'data': {
+                'delta': [
+                  {'insert': text},
+                ],
+              },
+            },
+          ],
+        },
+      };
+      nb.current!.insertBox(
+        BoxRecord.create(
+          id: 'ba',
+          typeId: aiBoxTypeId,
+          dataVersion: 1,
+          bounds: const Bounds(40, 40, 200, 80),
+          data: RawJson.encode(doc('old')),
+          snapshotText: 'old',
+          rev: 'r-ba',
+        ),
+      );
+      await nb.flush();
+      final code = await service.connect('ba', role: AiCodeRole.writer, label: 'Work chat');
+      await service.setWriterPermission('ba', AiWriterPermission.full);
+      final read = savedRevision(a);
+      late List<int> onDisk;
+      store.beforeWrite = () {
+        final disk = readPage(fileOf(a).readAsStringSync());
+        final b = disk.node('ba')! as BoxRecord;
+        // The other writer keeps the box's settings, where the code lives.
+        final settings = (b.data!.decode()! as Map)['settings'];
+        fileOf(a).writeAsStringSync(
+          writePage(
+            disk.replaceNode(
+              b.withContent(data: RawJson.encode({...doc('old plus sync'), 'settings': ?settings}), dataVersion: 1, snapshotText: 'old plus sync', newRev: 'sync-rev'),
+            ),
+          ),
+        );
+        onDisk = fileOf(a).readAsBytesSync();
+      };
+
+      final r = await write(nb, code, 'replace', 'lost update', expect: read);
+      await nb.flush();
+
+      expectStale(r, revision: savedRevision(a));
+      expect(fileOf(a).readAsBytesSync(), onDisk, reason: 'nothing was written: the other writer\'s file is as it was');
+      expect(writePage(nb.current!.page), isNot(contains('lost update')), reason: 'the rejected text is not on screen');
+      // The box is the file's own record: no conflict made by the merge, and no
+      // new revision or device stamp.
+      final shown = nb.current!.page.node('ba')! as BoxRecord;
+      expect(shown.isConflicted, isFalse, reason: 'no conflict: nobody edited the box');
+      expect(nb.current!.hasConflicts, isFalse);
+      expect(shown.rev, 'sync-rev', reason: 'the file\'s own revision');
+      expect(shown.device, (readPage(fileOf(a).readAsStringSync()).node('ba')! as BoxRecord).device);
+      // A fresh notebook over the files shows the same.
+      nb.dispose();
+      opened.clear();
+      final again = make(store: _SyncingStore(pages));
+      await again.load();
+      await again.open(a);
+      final fresh = again.current!.page.node('ba')! as BoxRecord;
+      expect(fresh.isConflicted, isFalse);
+      expect(fresh.rev, 'sync-rev');
+      expect(again.current!.hasConflicts, isFalse);
+      expect(rec.listSync(), isEmpty, reason: 'nothing kept for recovery');
+    });
+
+    // The open page's replace is published first and shown after (design
+    // 2026-12-13-01, revision 3.1): the user's edits of any box, made at any
+    // moment of the write, are on the screen and in the file afterwards.
+    group('on the open page, published first and then shown', () {
+      late Directory rec;
+
+      // The open page `a` with boxes 'ba' (with a full Writer code) and 'bb',
+      // saved, and the revision an AI read of 'ba'.
+      Future<({Notebook nb, String a, String code, String read, _SyncingStore store})> openTwo({Duration? delay, Duration? leaveLimit}) async {
+        rec = Directory('${root.path}/rec-first')..createSync();
+        final store = _SyncingStore(pages);
+        // The autosave's own delay (500 ms) unless the test sets one.
+        final nb = make(store: store, saveDelay: delay ?? const Duration(milliseconds: 500), recovery: rec, leaveLimit: leaveLimit);
+        await nb.load();
+        final a = nb.currentId!;
+        nb.current!.insertBox(box('ba', text: 'old'));
+        nb.current!.insertBox(box('bb', text: 'b-old'));
+        await nb.flush();
+        final code = await issue('ba');
+        return (nb: nb, a: a, code: code, read: savedRevision(a), store: store);
+      }
+
+      void type(Notebook nb, String id, String text) => nb.current!.replaceBoxData({id: {'by': null, 'text': text}});
+
+      // What a fresh notebook over the same files shows of page [a].
+      Future<NotedPage> reloaded(Notebook nb, String a, {bool recovery = false}) async {
+        await nb.flush();
+        nb.dispose();
+        opened.remove(nb);
+        final again = make(recovery: recovery ? rec : null);
+        await again.load();
+        await again.open(a);
+        return again.current!.page;
+      }
+
+      String textOn(NotedPage page, String id) => ((page.node(id)! as BoxRecord).data!.decode()! as Map)['text']! as String;
+
+      for (final delay in [const Duration(hours: 1), const Duration(milliseconds: 500)]) {
+        test('typing in another box before a replace that turns out stale is saved, autosave after $delay', () async {
+          final t = await openTwo(delay: delay);
+          type(t.nb, 'bb', 'b-typed');
+          t.store.beforeWrite = () => syncWrites(t.a, 'old plus sync');
+
+          final r = await write(t.nb, t.code, 'replace', 'lost update', expect: t.read);
+
+          expect(dataOf(t.nb, 'bb')['text'], 'b-typed');
+          final now = savedRevision(t.a);
+          final after = await reloaded(t.nb, t.a);
+          expect(textOn(after, 'bb'), 'b-typed', reason: 'the typing in the other box is saved');
+          expect(textOn(after, 'ba'), 'old plus sync');
+          expectStale(r, revision: now);
+        });
+      }
+
+      test('typing in another box while the file changes under the write: stale, the typing is saved', () async {
+        final t = await openTwo();
+        t.store.beforeWrite = () {
+          type(t.nb, 'bb', 'b-typed');
+          syncWrites(t.a, 'old plus sync');
+        };
+
+        final r = await write(t.nb, t.code, 'replace', 'lost update', expect: t.read);
+
+        final now = savedRevision(t.a);
+        final after = await reloaded(t.nb, t.a);
+        expect(textOn(after, 'bb'), 'b-typed');
+        expect(textOn(after, 'ba'), 'old plus sync');
+        expectStale(r, revision: now);
+      });
+
+      test('typing in another box while the replace is being written: both are saved', () async {
+        final t = await openTwo();
+        t.store.pauseBeforeWrite = () async {
+          type(t.nb, 'bb', 'b-typed');
+          // Longer than the autosave's delay, so its timer runs during the write.
+          await Future<void>.delayed(const Duration(milliseconds: 900));
+        };
+
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+
+        expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+        expect(dataOf(t.nb, 'ba')['text'], 'ai text');
+        expect(dataOf(t.nb, 'bb')['text'], 'b-typed');
+        final after = await reloaded(t.nb, t.a);
+        expect(textOn(after, 'ba'), 'ai text');
+        expect(textOn(after, 'bb'), 'b-typed');
+      });
+
+      test('typing in the AI box while the replace is being written: stale, the typing stays and is saved', () async {
+        final t = await openTwo();
+        t.store.pauseBeforeWrite = () async {
+          type(t.nb, 'ba', 'user sentence');
+          await Future<void>.delayed(const Duration(milliseconds: 900));
+        };
+
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+
+        expectStale(r);
+        expect(dataOf(t.nb, 'ba')['text'], 'user sentence');
+        final after = await reloaded(t.nb, t.a);
+        expect(textOn(after, 'ba'), 'user sentence');
+        expect((after.node('ba')! as BoxRecord).isConflicted, isFalse);
+      });
+
+      test('typing in the AI box, and the file changes under the write: stale, the sentence and the other version are both kept', () async {
+        final t = await openTwo();
+        t.store.beforeWrite = () {
+          type(t.nb, 'ba', 'old, user sentence');
+          syncWrites(t.a, 'old plus sync');
+        };
+
+        final r = await write(t.nb, t.code, 'replace', 'lost update', expect: t.read);
+
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.stale);
+        final after = writePage(await reloaded(t.nb, t.a));
+        expect(after, contains('user sentence'));
+        expect(after, contains('old plus sync'));
+        expect(after, isNot(contains('lost update')));
+      });
+
+      test('an append, then a replace naming the revision it returned: the user typed in the box during the append\'s save: stale, the typing is kept', () async {
+        final t = await openTwo();
+        t.store.pauseBeforeWrite = () async {
+          type(t.nb, 'ba', 'old, user sentence');
+          await Future<void>.delayed(const Duration(milliseconds: 900));
+        };
+        final appended = await write(t.nb, t.code, 'append', ' more');
+        expect(appended.ok, isTrue, reason: appended is AiLinkError ? appended.message : '');
+        final returned = json(appended)['revision']! as String;
+
+        final r = await write(t.nb, t.code, 'replace', 'lost update', expect: returned);
+
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.stale);
+        expect(dataOf(t.nb, 'ba')['text'], contains('user sentence'), reason: 'the typing is on the screen');
+        final after = writePage(await reloaded(t.nb, t.a));
+        expect(after, contains('user sentence'), reason: 'and in the file');
+        expect(after, isNot(contains('lost update')));
+      });
+
+      test('an append, then a replace naming the revision it returned: sync changed the box before the append\'s publish: stale, nothing written', () async {
+        final t = await openTwo();
+        _Codec.joins = true;
+        addTearDown(() => _Codec.joins = false);
+        t.store.beforeWrite = () => syncWrites(t.a, 'old plus sync');
+        final appended = await write(t.nb, t.code, 'append', ' more');
+        expect(appended.ok, isTrue, reason: appended is AiLinkError ? appended.message : '');
+        final returned = json(appended)['revision']! as String;
+        expect(writePage(await reloaded(t.nb, t.a)), contains('plus sync'), reason: 'merged into the append');
+
+        final r = await write(t.nb, t.code, 'replace', 'lost update', expect: returned);
+
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.stale, reason: r.message);
+        expect(writePage(t.nb.current!.page), isNot(contains('lost update')));
+        expect(fileOf(t.a).readAsStringSync(), isNot(contains('lost update')));
+      });
+
+      test('the box is deleted in the file under the write: no_box, and the refused text is nowhere, also after the next save', () async {
+        final t = await openTwo();
+        t.store.beforeWrite = () {
+          final disk = readPage(fileOf(t.a).readAsStringSync());
+          fileOf(t.a).writeAsStringSync(writePage(disk.removeNode('ba')));
+        };
+
+        final r = await write(t.nb, t.code, 'replace', 'lost update', expect: t.read);
+
+        expect(writePage(t.nb.current!.page), isNot(contains('lost update')), reason: 'not on the screen');
+        type(t.nb, 'bb', 'b-typed');
+        await t.nb.flush();
+        expect(fileOf(t.a).readAsStringSync(), isNot(contains('lost update')), reason: 'not in the file');
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.noBox);
+      });
+
+      test('a stale replace leaves no conflict mark in the page tree', () async {
+        final t = await openTwo();
+        t.store.beforeWrite = () => syncWrites(t.a, 'old plus sync');
+        final r = await write(t.nb, t.code, 'replace', 'lost update', expect: t.read);
+        await t.nb.flush();
+        expect(t.nb.current!.hasConflicts, isFalse);
+        expect(t.nb.hasConflict(t.a), isFalse);
+        expectStale(r, revision: savedRevision(t.a));
+      });
+
+      test('the code is revoked while the replace waits to be written: refused, nothing changed or kept', () async {
+        final t = await openTwo();
+        final before = fileOf(t.a).readAsBytesSync();
+        t.store.pauseBeforeWrite = () => service.revoke(stored(t.code).id);
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        await t.nb.flush();
+        expect(r, isA<AiLinkError>());
+        expect(dataOf(t.nb, 'ba')['text'], 'old');
+        expect(fileOf(t.a).readAsBytesSync(), before);
+        expect(rec.listSync(), isEmpty);
+      });
+
+      test('another code is revoked while the replace is written: the replace lands (regression guard)', () async {
+        final t = await openTwo();
+        final second = await issue('ba', role: AiCodeRole.reader, label: 'Other chat');
+        t.store.pauseBeforeWrite = () => service.revoke(stored(second).id);
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+        expect(savedText(t.a), 'ai text');
+      });
+
+      test('the page is left and its saves are cut off while the replace waits: busy, nothing written', () async {
+        final t = await openTwo(leaveLimit: const Duration(milliseconds: 200));
+        final other = await t.nb.createPage();
+        await t.nb.open(t.a);
+        await t.nb.flush();
+        final held = Completer<void>();
+        final waiting = Completer<void>();
+        t.store.pauseBeforeWrite = () {
+          waiting.complete();
+          return held.future;
+        };
+        final w = write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        await waiting.future.timeout(const Duration(seconds: 20));
+        await t.nb.open(other).timeout(const Duration(seconds: 20));
+        held.complete();
+        final r = await w.timeout(const Duration(seconds: 20));
+        expect((r as AiLinkError).code, AiLinkCode.busy);
+        await t.nb.flush();
+        expect(savedText(t.a), 'old');
+      });
+
+      test('the page is deleted while the replace waits: refused, and the page stays deleted (regression guard)', () async {
+        final t = await openTwo();
+        final held = Completer<void>();
+        final waiting = Completer<void>();
+        t.store.pauseBeforeWrite = () {
+          waiting.complete();
+          return held.future;
+        };
+        final w = write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        await waiting.future.timeout(const Duration(seconds: 20));
+        final deleting = t.nb.delete(t.a);
+        await pumpEventQueue();
+        held.complete();
+        final r = await w.timeout(const Duration(seconds: 20));
+        await deleting.timeout(const Duration(seconds: 20));
+        expect(r, isA<AiLinkError>(), reason: 'the delete had begun');
+        expect(fileOf(t.a).existsSync(), isFalse);
+        await t.nb.flush();
+        expect(fileOf(t.a).existsSync(), isFalse, reason: 'nothing brought it back');
+      });
+
+      test('an older recovery entry that the page file replaced stays settled after a replace: a restart brings nothing back', () async {
+        final t = await openTwo();
+        // An added box is kept in recovery by a failed save, then saved, while
+        // its entry can't be deleted; the user deletes the box again.
+        t.nb.current!.insertBox(box('bx', text: 'kept-then-deleted'));
+        t.store.failWrites = accessDenied();
+        await t.nb.flush();
+        t.store.failWrites = null;
+        t.nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete') throw const FileSystemException('the delete of the entry fails');
+        };
+        await t.nb.retrySave();
+        t.nb.current!.delete('bx');
+        await t.nb.flush();
+        expect(t.nb.supersededCountForTest, 1, reason: 'the entry is marked, not deleted');
+        final mark = t.nb.recoveryStoreForTest!.indexEntries.single.landed;
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: savedRevision(t.a));
+        expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+        // The mark is trusted only for the text it names, so it now names the file
+        // as the replace left it. The entry is still there at the restart.
+        expect(t.nb.recoveryStoreForTest!.indexEntries.single.landed, isNot(mark), reason: 'the mark follows the replace');
+        final page = await reloaded(t.nb, t.a, recovery: true);
+        expect(page.node('bx'), isNull, reason: 'the deleted box is not brought back');
+        expect((page.node('ba')! as BoxRecord).snapshotText, 'ai text');
+      });
+
+      test('the box is moved before the replace is published: stale, the move stays', () async {
+        final t = await openTwo();
+        t.store.pauseBeforeWrite = () async => t.nb.current!.requestBounds('ba', const Bounds(300, 300, 200, 80));
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        expectStale(r);
+        final ba = (await reloaded(t.nb, t.a)).node('ba')! as BoxRecord;
+        expect(ba.bounds, const Bounds(300, 300, 200, 80));
+        expect(ba.snapshotText, 'old');
+      });
+
+      test('AI boxes are disallowed in Page settings while the replace waits: refused, nothing written', () async {
+        final t = await openTwo();
+        t.store.pauseBeforeWrite = () async {
+          final c = t.nb.current!;
+          c.updateMeta(c.page.meta.withBoxType('test.ai', false));
+        };
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.notWritable);
+        await t.nb.flush();
+        expect(writePage(t.nb.current!.page), isNot(contains('ai text')));
+        expect(fileOf(t.a).readAsStringSync(), isNot(contains('ai text')));
+      });
+
+      test('typing in the AI box after the replace is in the file and before it is shown: both are kept, as a conflict', () async {
+        final t = await openTwo();
+        t.store.afterWrite = () async {
+          expect(savedText(t.a), 'ai text', reason: 'the file holds it already');
+          expect(dataOf(t.nb, 'ba')['text'], 'old', reason: 'the screen does not yet');
+          type(t.nb, 'ba', 'user sentence');
+        };
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+        expect((t.nb.current!.page.node('ba')! as BoxRecord).isConflicted, isTrue);
+        expect(t.nb.hasConflict(t.a), isTrue);
+        final after = await reloaded(t.nb, t.a);
+        expect((after.node('ba')! as BoxRecord).isConflicted, isTrue);
+        expect(writePage(after), allOf(contains('user sentence'), contains('ai text')));
+      });
+
+      test('the box is deleted on screen after the replace is in the file: the merge brings it back as a conflict, nothing vanishes', () async {
+        final t = await openTwo();
+        t.store.afterWrite = () async => t.nb.current!.delete('ba');
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+        final ba = (await reloaded(t.nb, t.a)).node('ba');
+        expect(ba, isA<BoxRecord>(), reason: 'the version in the file did not vanish');
+        expect((ba! as BoxRecord).isConflicted, isTrue, reason: 'deleted here, changed in the file');
+        expect((ba as BoxRecord).snapshotText, 'ai text');
+      });
+
+      test('the page is left after the replace is in the file: the typing and the replace are both saved', () async {
+        final t = await openTwo();
+        final other = await t.nb.createPage();
+        await t.nb.open(t.a);
+        Future<void>? leave;
+        final outside = Zone.current; // the user acts outside the save job
+        t.store.afterWrite = () async {
+          type(t.nb, 'bb', 'b-typed');
+          leave = outside.run(() => t.nb.open(other));
+          await until(() => t.nb.current!.readOnly, what: 'the leave to freeze the page');
+        };
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+        await leave;
+        expect(t.nb.currentId, other);
+        final after = await reloaded(t.nb, t.a);
+        expect(textOn(after, 'ba'), 'ai text');
+        expect(textOn(after, 'bb'), 'b-typed');
+        expect((after.node('ba')! as BoxRecord).isConflicted, isFalse);
+        expect(rec.listSync(), isEmpty);
+      });
+
+      test('the page is left before the replace is published: locked, nothing of it written', () async {
+        final t = await openTwo();
+        final other = await t.nb.createPage();
+        await t.nb.open(t.a);
+        Future<void>? leave;
+        final outside = Zone.current; // the user acts outside the save job
+        t.store.pauseBeforeWrite = () async {
+          type(t.nb, 'bb', 'b-typed');
+          leave = outside.run(() => t.nb.open(other));
+          await until(() => t.nb.current!.readOnly, what: 'the leave to freeze the page');
+        };
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.locked);
+        await leave;
+        final after = await reloaded(t.nb, t.a);
+        expect(textOn(after, 'ba'), 'old');
+        expect(textOn(after, 'bb'), 'b-typed');
+      });
+
+      test('a replace that cannot be written changes nothing, and an append to another box of the page still lands', () async {
+        final t = await openTwo();
+        final codeB = await issue('bb', label: 'Other chat');
+        t.store.beforeWrite = () => throw const FileSystemException('disk error');
+        final answers = await Future.wait([
+          write(t.nb, t.code, 'replace', 'ai text', expect: t.read),
+          t.nb.handleAiLink(reqRev('bb', codeB, content: ' tail', mode: AiLinkMode.append)),
+        ]);
+        expect(answers[0], isA<AiLinkError>());
+        expect((answers[0] as AiLinkError).code, AiLinkCode.saveFailed);
+        expect((answers[0] as AiLinkError).message, contains('nothing was written'));
+        expect(answers[1].ok, isTrue, reason: 'the other box is written, not "kept"');
+        expect(dataOf(t.nb, 'ba')['text'], 'old');
+        expect(savedText(t.a), 'old');
+        expect(savedText(t.a, 'bb'), 'b-old tail');
+        expect(t.nb.trouble.isTrouble, isFalse);
+        expect(rec.listSync(), isEmpty, reason: 'the AI still has the text');
+      });
+
+      test('an error after the replace landed: the file is read, and the write is answered and shown as landed', () async {
+        final t = await openTwo();
+        t.store.afterWrite = () async => throw const FileSystemException('late error');
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+        expect(json(r)['revision'], savedRevision(t.a));
+        expect(dataOf(t.nb, 'ba')['text'], 'ai text');
+        expect(t.nb.trouble.isTrouble, isFalse);
+        expect(rec.listSync(), isEmpty);
+      });
+
+      test('an error at the publish, and the file cannot be read after it: the answer says to read the box again', () async {
+        final t = await openTwo();
+        t.store.afterWrite = () async {
+          fileOf(t.a).deleteSync();
+          throw const FileSystemException('late error');
+        };
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.saveFailed);
+        expect(r.message, contains('Read the box again'));
+        expect(dataOf(t.nb, 'ba')['text'], 'old');
+      });
+
+      test('a landed replace is one undo step, leaves nothing to save, and Undo is saved (regression guard)', () async {
+        final t = await openTwo();
+        final r = await write(t.nb, t.code, 'replace', 'ai text', expect: t.read);
+        expect(r.ok, isTrue);
+        expect(t.nb.unsavedDescription, isNull);
+        final shown = t.nb.current!.page.node('ba')! as BoxRecord;
+        expect(shown.rev, (readPage(fileOf(t.a).readAsStringSync()).node('ba')! as BoxRecord).rev);
+        t.nb.current!.undo();
+        expect(dataOf(t.nb, 'ba')['text'], 'old');
+        expect(dataOf(t.nb, 'bb')['text'], 'b-old', reason: 'one step, of this box alone');
+        expect(textOn(await reloaded(t.nb, t.a), 'ba'), 'old');
+      });
+    });
+
+    test('open page: an append ignores expect_revision, even a stale one (regression guard)', () async {
+      final t = await withBox();
+      final r = await write(t.nb, t.code, 'append', ' tail', expect: '0000000000000000');
+      expect(r.ok, isTrue);
+      expect(dataOf(t.nb, 'ba')['text'], 'old tail');
+    });
+
+    test('closed page: a matching revision lands, the answer names the saved revision, and a reload shows it', () async {
+      final t = await withBox();
+      await t.nb.createPage(); // t.a is closed now
+      final r = await write(t.nb, t.code, 'replace', 'closed new', expect: savedRevision(t.a));
+      expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+      expect(json(r)['revision'], savedRevision(t.a));
+      expect(savedText(t.a), 'closed new');
+
+      t.nb.dispose();
+      opened.clear();
+      final again = make();
+      await again.load();
+      await again.open(t.a);
+      expect(dataOf(again, 'ba')['text'], 'closed new');
+    });
+
+    test('closed page: a replace after an append the AI never saw is stale with the file\'s revision, and writes nothing', () async {
+      final t = await withBox();
+      await t.nb.createPage();
+      final read = savedRevision(t.a);
+      expect((await write(t.nb, t.code, 'append', ' more')).ok, isTrue);
+      final now = savedRevision(t.a);
+      final before = fileOf(t.a).readAsBytesSync();
+      for (final mode in ['replace', 'replace_ai']) {
+        expectStale(await write(t.nb, t.code, mode, 'lost update', expect: read), revision: now);
+      }
+      expect(fileOf(t.a).readAsBytesSync(), before);
+    });
+
+    test('closed page: the file changes at the publish itself, so the replace is judged on the file that is there: stale, box unchanged', () async {
+      final store = _SyncingStore(pages);
+      final nb = make(store: store);
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      await nb.createPage();
+      final read = savedRevision(a);
+      var fired = false;
+      store.beforeWrite = () {
+        fired = true;
+        final disk = readPage(fileOf(a).readAsStringSync());
+        final b = disk.node('ba')! as BoxRecord;
+        fileOf(a).writeAsStringSync(
+          writePage(
+            disk.replaceNode(
+              b.withContent(
+                data: RawJson.encode({'by': 'sync', 'text': 'old plus sync'}),
+                dataVersion: 1,
+                snapshotText: 'old plus sync',
+                newRev: 'sync-rev',
+              ),
+            ),
+          ),
+        );
+      };
+
+      final r = await write(nb, code, 'replace', 'lost update', expect: read);
+
+      expect(fired, isTrue, reason: 'the change reached the file at the publish');
+      expectStale(r, revision: savedRevision(a));
+      expect(savedText(a), 'old plus sync', reason: 'the other writer\'s box is what the file keeps');
+      expect(Directory(pages.path).listSync().whereType<File>().where((f) => f.path.endsWith('.tmp')), isEmpty);
+    });
+
+    test('closed page: the file no longer has the box: no_box, not stale (regression guard: the target check answers first)', () async {
+      final t = await withBox();
+      await t.nb.createPage();
+      final read = savedRevision(t.a);
+      final disk = readPage(fileOf(t.a).readAsStringSync());
+      fileOf(t.a).writeAsStringSync(writePage(disk.removeNode('ba')));
+      final before = fileOf(t.a).readAsBytesSync();
+      final r = await write(t.nb, t.code, 'replace', 'lost update', expect: read);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).wireCode, 'no_box');
+      expect(fileOf(t.a).readAsBytesSync(), before);
+    });
+
+    test('closed page: a replace after a move still lands (regression guard: a move never made it stale)', () async {
+      final t = await withBox();
+      await t.nb.createPage();
+      final read = savedRevision(t.a);
+      final disk = readPage(fileOf(t.a).readAsStringSync());
+      fileOf(t.a).writeAsStringSync(
+        writePage(disk.replaceNode((disk.node('ba')! as BoxRecord).withBounds(const Bounds(300, 300, 200, 80)))),
+      );
+      final r = await write(t.nb, t.code, 'replace', 'after the move', expect: read);
+      expect(r.ok, isTrue, reason: r is AiLinkError ? r.message : '');
+      expect(savedText(t.a), 'after the move');
+    });
+
+    test('a stale write is refused before the user is asked (ask before each write)', () async {
+      final t = await withBox();
+      await service.setAskBeforeWrite('ba', true);
+      final read = savedRevision(t.a);
+      expect((await write(t.nb, t.code, 'append', ' more')).ok, isTrue);
+      asked.clear();
+      final r = await write(t.nb, t.code, 'replace', 'lost update', expect: read);
+      expectStale(r, revision: savedRevision(t.a));
+      expect(asked, isEmpty, reason: 'no question about a write that cannot land');
+    });
+
+    test('a write without expect_revision lands as before, and its answer carries the revision (regression guard for the landing)', () async {
+      final t = await withBox();
+      final r = await write(t.nb, t.code, 'replace', 'plain');
+      expect(r.ok, isTrue);
+      expect(json(r)['revision'], savedRevision(t.a));
+    });
+  });
+
+  // A retried append lands once (run 2026-12-13-02, task 1): a local log of
+  // what each try of an `entry_id` came to.
+  group('entry_id', () {
+    Directory recDir() => Directory('${root.path}/rec');
+    File fileOf(String pageId) => File('${pages.path}/$pageId.canvas');
+    BoxRecord savedBox(String pageId, [String id = 'ba']) => readPage(fileOf(pageId).readAsStringSync()).node(id)! as BoxRecord;
+    String savedText(String pageId, [String id = 'ba']) => (savedBox(pageId, id).data!.decode()! as Map)['text']! as String;
+    String savedRevision(String pageId) => boxContentRevision(savedBox(pageId).data!.decode());
+
+    // [savedText] while a save may be under way: null in the moment a replace
+    // has moved the file aside.
+    String? savedNow(String pageId) {
+      try {
+        return savedText(pageId);
+      } on FileSystemException {
+        return null;
+      }
+    }
+
+    const entry = ' wombat';
+    int copies(String text) => entry.allMatches(text).length;
+
+    AiLinkRequest appendReq(String code, {String? id = 'e1', String content = entry, String mode = 'append', String box = 'ba'}) =>
+        AiLinkRequest.parse(
+          jsonEncode({
+            'noted': 'ai-link/3',
+            'op': 'write_box',
+            'code': code,
+            'session': 's1',
+            'app': 'Claude Code',
+            'box': box,
+            'mode': mode,
+            'content': content,
+            'entry_id': ?id,
+          }),
+        )!;
+    Future<AiLinkResponse> append(Notebook nb, String code, {String? id = 'e1', String content = entry, bool Function()? clientOpen}) =>
+        nb.handleAiLink(appendReq(code, id: id, content: content), clientOpen);
+
+    void expectLanded(AiLinkResponse r) {
+      expect(r, isA<AiLinkWritten>(), reason: r is AiLinkError ? r.message : '');
+      expect((r as AiLinkWritten).duplicate, isFalse, reason: 'written now');
+    }
+
+    void expectDuplicate(AiLinkResponse r, {String? revision}) {
+      expect(r, isA<AiLinkWritten>(), reason: r is AiLinkError ? r.message : '');
+      expect((r as AiLinkWritten).duplicate, isTrue, reason: 'not written again');
+      if (revision != null) expect(r.revision, revision);
+    }
+
+    void expectError(AiLinkResponse r, AiLinkCode code, [String? message]) {
+      expect(r, isA<AiLinkError>(), reason: 'refused');
+      expect((r as AiLinkError).code, code, reason: r.message);
+      if (message != null) expect(r.message, message);
+    }
+
+    File appLog() => File('${data.path}/ai-entries.jsonl');
+    List<Map<String, Object?>> rows() => [
+      if (appLog().existsSync())
+        for (final l in appLog().readAsLinesSync())
+          if (l.trim().isNotEmpty) (jsonDecode(l) as Map).cast<String, Object?>(),
+    ];
+    List<Object?> states() => [for (final r in rows()) r['state']];
+
+    // A row an earlier run of the app (or the server, on a line of its access
+    // log) left about the entry, its time [ago].
+    void earlier(
+      String codeText,
+      String state, {
+      String? before,
+      String? saved,
+      String? after,
+      bool byServer = false,
+      Duration ago = const Duration(minutes: 1),
+    }) {
+      final time = DateTime.now().toUtc().subtract(ago).toIso8601String();
+      final id = parseAiToken(codeText)!.id;
+      (byServer ? service.mcpLog : appLog()).writeAsStringSync(
+        '${jsonEncode({
+          if (byServer) ...{
+            'time': time,
+            'target': {'kind': 'box', 'id': 'ba'},
+            'op': 'write_entry',
+            'result': 'ok',
+          },
+          't': time,
+          'code': id,
+          'box': 'ba',
+          'entry': 'e1',
+          'content': aiKeyHash(entry).substring(0, 16),
+          'attempt': 'earlier',
+          'state': state,
+          'before': ?before,
+          'saved': ?saved,
+          'after': ?after,
+        })}\n',
+        mode: FileMode.append,
+      );
+    }
+
+    // As [withBox]; with [closed], the page is not the open one.
+    Future<({Notebook nb, String a, String code})> page(bool closed, {PageStore? store, Duration? leaveLimit}) async {
+      final nb = make(store: store, recovery: recDir(), leaveLimit: leaveLimit);
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      nb.current!.insertBox(box('bb', text: 'b-old'));
+      await nb.flush();
+      final code = await issue('ba');
+      if (closed) await nb.createPage();
+      return (nb: nb, a: a, code: code);
+    }
+
+    // The app closed and started again: nothing it only remembered is left.
+    Future<Notebook> restart(Notebook old) async {
+      await old.flush();
+      old.dispose();
+      opened.remove(old);
+      service.dispose();
+      service = AiAccessService(dataFolder: data);
+      final nb = make(recovery: recDir());
+      await nb.load();
+      await nb.flush();
+      return nb;
+    }
+
+    for (final closed in [false, true]) {
+      final where = closed ? 'closed page' : 'open page';
+
+      test('$where: a retried append lands once, and answers with the revision it landed at', () async {
+        final t = await page(closed);
+        final first = await append(t.nb, t.code);
+        expectLanded(first);
+        final at = (first as AiLinkWritten).revision;
+        expect(at, savedRevision(t.a));
+        expect(states(), ['started', 'landed']);
+        expectDuplicate(await append(t.nb, t.code), revision: at);
+        // Another append in between: the answer still names the revision the
+        // entry landed at, never text this AI may not have read.
+        expectLanded(await append(t.nb, t.code, id: 'e2', content: ' other'));
+        expectDuplicate(await append(t.nb, t.code), revision: at);
+        expect(savedText(t.a), 'old wombat other');
+        final again = await restart(t.nb);
+        expectDuplicate(await append(again, t.code), revision: at);
+        expect(copies(savedText(t.a)), 1);
+        expect([for (final e in service.log.entries()) if (e.op == 'write_box') e.extra['duplicate'] == true], [false, true, false, true, true]);
+      });
+
+      test('$where: first written by the closed server, then retried through the app: a duplicate', () async {
+        final t = await page(closed);
+        earlier(t.code, 'landed', after: 'aaaaaaaaaaaaaaaa', byServer: true);
+        expectDuplicate(await append(t.nb, t.code), revision: 'aaaaaaaaaaaaaaaa');
+        expect(savedText(t.a), 'old');
+      });
+
+      for (final byServer in [false, true]) {
+        final who = byServer ? 'the server' : 'the app';
+        test('$where: $who stopped between the started row and the publish: the retry lands', () async {
+          final t = await page(closed);
+          earlier(t.code, 'started', before: savedRevision(t.a), after: 'aaaaaaaaaaaaaaaa', byServer: byServer);
+          expectLanded(await append(t.nb, t.code));
+          expect(savedText(t.a), 'old wombat');
+        });
+
+        test('$where: $who stopped between the publish and the landed row: a duplicate, and the row is added', () async {
+          final t = await page(closed);
+          earlier(t.code, 'started', before: 'bbbbbbbbbbbbbbbb', after: savedRevision(t.a), byServer: byServer);
+          expectDuplicate(await append(t.nb, t.code), revision: savedRevision(t.a));
+          expect(savedText(t.a), 'old');
+          expect(rows().last['state'], 'landed');
+          expect(rows().last['attempt'], 'earlier');
+        });
+
+        test('$where: $who stopped, and the box changed since: it cannot be told, nothing is written', () async {
+          final t = await page(closed);
+          earlier(t.code, 'started', before: 'bbbbbbbbbbbbbbbb', after: 'aaaaaaaaaaaaaaaa', byServer: byServer);
+          final file = fileOf(t.a).readAsStringSync();
+          expectError(await append(t.nb, t.code), AiLinkCode.saveFailed, aiEntryUnsureText);
+          expect(fileOf(t.a).readAsStringSync(), file);
+        });
+      }
+
+      test('$where: other content under the same id is refused', () async {
+        final t = await page(closed);
+        expectLanded(await append(t.nb, t.code));
+        final file = fileOf(t.a).readAsStringSync();
+        expectError(await append(t.nb, t.code, content: ' else'), AiLinkCode.badRequest, aiEntryOtherContentText);
+        expect(fileOf(t.a).readAsStringSync(), file);
+      });
+
+      test('$where: after 24 hours the id counts as new', () async {
+        final t = await page(closed);
+        earlier(t.code, 'landed', after: 'aaaaaaaaaaaaaaaa', ago: const Duration(hours: 23, minutes: 59));
+        expectDuplicate(await append(t.nb, t.code));
+        service.entries.clock = () => DateTime.now().add(const Duration(minutes: 2));
+        expectLanded(await append(t.nb, t.code));
+        expect(savedText(t.a), 'old wombat');
+      });
+
+      test('$where: a started row that cannot be written: busy, and the page is unchanged', () async {
+        final t = await page(closed);
+        final file = fileOf(t.a).readAsStringSync();
+        final way = Directory('${appLog().path}.lock')..createSync(); // the lock can't be taken
+        expectError(await append(t.nb, t.code), AiLinkCode.busy, aiEntryLogText);
+        expect(fileOf(t.a).readAsStringSync(), file);
+        if (!closed) expect(dataOf(t.nb, 'ba')['text'], 'old');
+        way.deleteSync();
+        expectLanded(await append(t.nb, t.code));
+      });
+
+      for (final which in ['ai-entries.jsonl', aiMcpLogFileName]) {
+        test('$where: $which is there but cannot be read: busy, never taken as empty', () async {
+          final t = await page(closed);
+          final way = Directory('${data.path}/$which')..createSync();
+          expectError(await append(t.nb, t.code), AiLinkCode.busy, aiEntryLogText);
+          expect(savedText(t.a), 'old');
+          way.deleteSync();
+          expectLanded(await append(t.nb, t.code));
+        });
+      }
+
+      test('$where: the code is withdrawn while the started row waits: refused, nothing written, the try is void', () async {
+        final t = await page(closed);
+        expectLanded(await append(t.nb, t.code, id: 'e0', content: ' first'));
+        final way = Directory('${appLog().path}.lock');
+        File(way.path).deleteSync();
+        way.createSync();
+        final r = append(t.nb, t.code);
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        await service.revoke(parseAiToken(t.code)!.id);
+        way.deleteSync();
+        expectError(await r, AiLinkCode.badCode);
+        expect(savedText(t.a), 'old first');
+        expect(states(), ['started', 'landed', 'started', 'void']);
+      });
+
+      test('$where: a retry while the first is still being written lands once', () async {
+        final store = _SyncingStore(pages);
+        final t = await page(closed, store: store);
+        final held = Completer<void>();
+        store.pauseBeforeWrite = () => held.future;
+        var open = true;
+        final first = append(t.nb, t.code, clientOpen: () => open);
+        await until(() => states().contains('started'), what: 'the first write to start');
+        final second = append(t.nb, t.code);
+        await pumpEventQueue();
+        held.complete();
+        expectLanded(await first);
+        open = false;
+        expectDuplicate(await second);
+        expect(savedText(t.a), 'old wombat');
+      });
+
+      test('$where: the first append lands when another writer\'s change is merged in', () async {
+        final store = _SyncingStore(pages);
+        final t = await page(closed, store: store);
+        store.beforeWrite = () {
+          final disk = readPage(fileOf(t.a).readAsStringSync());
+          final b = disk.node('bb')! as BoxRecord;
+          final next = b.withContent(
+            data: RawJson.encode({'by': 'sync', 'text': 'b-sync'}),
+            dataVersion: 1,
+            snapshotText: 'b-sync',
+            newRev: 'sync-rev',
+          );
+          fileOf(t.a).writeAsStringSync(writePage(disk.replaceNode(next)));
+        };
+        expectLanded(await append(t.nb, t.code));
+        expect((savedText(t.a), savedText(t.a, 'bb')), ('old wombat', 'b-sync'));
+        expectDuplicate(await append(t.nb, t.code));
+        expect(copies(savedText(t.a)), 1);
+      });
+
+      test('$where: a withdrawn code is refused with no word about the entry (regression guard)', () async {
+        final t = await page(closed);
+        expectLanded(await append(t.nb, t.code));
+        await service.revoke(parseAiToken(t.code)!.id);
+        final r = await append(t.nb, t.code);
+        expectError(r, AiLinkCode.badCode, AiLinkCode.badCode.defaultMessage);
+      });
+
+      test('$where: the user removes the entry: a retry is still a duplicate', () async {
+        final t = await page(closed);
+        expectLanded(await append(t.nb, t.code));
+        if (closed) await t.nb.open(t.a);
+        t.nb.current!.replaceBoxData({'ba': {'by': null, 'text': 'old'}});
+        await t.nb.flush();
+        if (closed) await t.nb.createPage();
+        expectDuplicate(await append(t.nb, t.code));
+        expect(savedText(t.a), 'old');
+      });
+    }
+
+    test('a bad id, and an id with a replace, are refused', () async {
+      final t = await page(false);
+      for (final id in ['', 'a b', 'a' * 65]) {
+        expectError(await append(t.nb, t.code, id: id), AiLinkCode.badRequest, aiEntryIdText);
+      }
+      expectError(await t.nb.handleAiLink(appendReq(t.code, mode: 'replace')), AiLinkCode.badRequest, aiEntryAppendOnlyText);
+      expect(savedText(t.a), 'old');
+    });
+
+    test('an ask-first box asks once for an entry that is retried', () async {
+      final t = await page(false);
+      await service.setAskBeforeWrite('ba', true);
+      final question = Completer<bool>();
+      answer = (r) => r.perWrite ? question.future : Future.value(true);
+      var open = true;
+      final first = append(t.nb, t.code, clientOpen: () => open);
+      await until(() => asked.any((a) => a.perWrite), what: 'the question');
+      expectError(await append(t.nb, t.code), AiLinkCode.busy);
+      question.complete(true);
+      expectLanded(await first);
+      open = false;
+      expectDuplicate(await append(t.nb, t.code));
+      expect(asked.where((a) => a.perWrite), hasLength(1));
+      expect(savedText(t.a), 'old wombat');
+    });
+
+    test('open page: the box on screen was ahead of the file when the app stopped: either revision counts as before', () async {
+      final t = await page(false);
+      earlier(t.code, 'started', before: 'cccccccccccccccc', saved: savedRevision(t.a), after: 'aaaaaaaaaaaaaaaa');
+      expectLanded(await append(t.nb, t.code));
+    });
+
+    test('open page: a save that fails keeps the entry, and a retry gets the same answer, also in save trouble; one copy lands', () async {
+      final store = FailStore(pages);
+      final nb = make(store: store, recovery: recDir());
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      store.failWith = accessDenied();
+      expectError(await append(nb, code), AiLinkCode.saveFailed, aiKeptText);
+      expect(states(), ['started', 'kept']);
+      expect(nb.trouble.isTrouble, isTrue);
+      expectError(await append(nb, code), AiLinkCode.saveFailed, aiKeptText);
+      expect(copies(dataOf(nb, 'ba')['text']! as String), 1);
+      store.failWith = null;
+      // After a restart the recovery copy lands, and the id is still known.
+      final again = await restart(nb);
+      await again.open(a);
+      expectError(await append(again, code), AiLinkCode.saveFailed, aiKeptText);
+      await until(() => copies(savedNow(a) ?? '') == 1, what: 'the kept entry to land');
+      expectError(await append(again, code), AiLinkCode.saveFailed, aiKeptText);
+      expect(copies(savedText(a)), 1);
+    });
+
+    for (final noticed in [true, false]) {
+      test('open page: an earlier try that a sync delivers while the started row waits is a duplicate (${noticed ? 'on screen' : 'not yet on screen'})', () async {
+        final store = _SyncingStore(pages);
+        final t = await page(false, store: store);
+        final disk = readPage(fileOf(t.a).readAsStringSync());
+        final synced = disk.replaceNode(
+          (disk.node('ba')! as BoxRecord).withContent(
+            data: RawJson.encode({'by': null, 'text': 'old wombat'}),
+            dataVersion: 1,
+            snapshotText: 'old wombat',
+            newRev: 'sync-rev',
+          ),
+        );
+        final landed = boxContentRevision((synced.node('ba')! as BoxRecord).data!.decode());
+        earlier(t.code, 'started', before: savedRevision(t.a), after: landed);
+        final way = Directory('${appLog().path}.lock')..createSync(); // the started row waits
+        final looked = Completer<void>();
+        store.onRead = () {
+          if (!looked.isCompleted) looked.complete();
+        };
+        final r = append(t.nb, t.code);
+        await looked.future;
+        fileOf(t.a).writeAsStringSync(writePage(synced));
+        if (noticed) {
+          await t.nb.checkFile(fileOf(t.a).path);
+          expect(dataOf(t.nb, 'ba')['text'], 'old wombat');
+        }
+        way.deleteSync();
+        expectDuplicate(await r, revision: landed);
+        await t.nb.flush();
+        expect(copies(savedText(t.a)), 1);
+        expect(copies(dataOf(t.nb, 'ba')['text'] as String), noticed ? 1 : 0);
+      });
+    }
+
+    for (final withId in [true, false]) {
+      test('closed page: an append ${withId ? 'with' : 'without'} an entry_id that merges with a synced addition answers with its own revision, so a replace that names it is stale', () async {
+        _Codec.joins = true;
+        addTearDown(() => _Codec.joins = false);
+        final store = _SyncingStore(pages);
+        final t = await page(true, store: store);
+        store.beforeWrite = () {
+          final disk = readPage(fileOf(t.a).readAsStringSync());
+          final synced = (disk.node('ba')! as BoxRecord).withContent(
+            data: RawJson.encode({'by': null, 'text': 'old synced'}),
+            dataVersion: 1,
+            snapshotText: 'old synced',
+            newRev: 'sync-rev',
+          );
+          fileOf(t.a).writeAsStringSync(writePage(disk.replaceNode(synced)));
+        };
+        final first = await append(t.nb, t.code, id: withId ? 'e1' : null);
+        expectLanded(first);
+        expect(savedText(t.a), 'old wombat synced', reason: 'both additions are kept');
+        final revision = (first as AiLinkWritten).revision!;
+        expect(revision, isNot(savedRevision(t.a)), reason: 'this AI never read the synced text');
+        if (withId) expectDuplicate(await append(t.nb, t.code), revision: revision);
+
+        final r = await t.nb.handleAiLink(
+          AiLinkRequest.parse(jsonEncode({
+            'noted': 'ai-link/3', 'op': 'write_box', 'code': t.code, 'session': 's1', 'app': 'Claude Code', 'box': 'ba',
+            'mode': 'replace', 'content': 'gone', 'expect_revision': revision,
+          }))!,
+        );
+        expect((r as AiLinkError).wireCode, 'stale');
+        expect(savedText(t.a), 'old wombat synced');
+      });
+    }
+
+    for (final withId in [true, false]) {
+      test('open page: an append ${withId ? 'with' : 'without'} an entry_id whose file is replaced by a sync right after its save answers with its own revision', () async {
+        final store = _SyncingStore(pages);
+        final t = await page(false, store: store);
+        late String own;
+        store.afterWrite = () async {
+          own = savedRevision(t.a);
+          final disk = readPage(fileOf(t.a).readAsStringSync());
+          final synced = (disk.node('ba')! as BoxRecord).withContent(
+            data: RawJson.encode({'by': 'sync', 'text': 'from another device'}),
+            dataVersion: 1,
+            snapshotText: 'from another device',
+            newRev: 'sync-rev',
+          );
+          fileOf(t.a).writeAsStringSync(writePage(disk.replaceNode(synced)));
+        };
+        final first = await append(t.nb, t.code, id: withId ? 'e1' : null);
+        expectLanded(first);
+        expect((first as AiLinkWritten).revision, own, reason: 'not the revision of text this AI never read');
+        if (withId) expectDuplicate(await append(t.nb, t.code), revision: own);
+      });
+    }
+
+    for (final withId in [true, false]) {
+      test('open page: an append ${withId ? 'with' : 'without'} an entry_id whose save hangs while the page is left is kept, not landed', () async {
+        final store = _SyncingStore(pages);
+        final t = await page(false, store: store, leaveLimit: const Duration(milliseconds: 200));
+        final other = await t.nb.createPage();
+        await t.nb.open(t.a);
+        await t.nb.flush();
+        final held = Completer<void>();
+        final writing = Completer<void>();
+        store.pauseBeforeWrite = () {
+          if (!writing.isCompleted) writing.complete();
+          return held.future;
+        };
+        final first = append(t.nb, t.code, id: withId ? 'e1' : null);
+        await writing.future.timeout(const Duration(seconds: 20));
+        await t.nb.open(other).timeout(const Duration(seconds: 20));
+        // Judged while the save still hangs: the file doesn't hold the entry.
+        expectError(await first.timeout(const Duration(seconds: 20)), AiLinkCode.saveFailed, aiKeptText);
+        expect(savedText(t.a), 'old');
+        if (withId) {
+          expect(states(), ['started', 'kept']);
+          expectError(await append(t.nb, t.code).timeout(const Duration(seconds: 20)), AiLinkCode.saveFailed, aiKeptText);
+        }
+        held.complete();
+        await until(() => savedNow(t.a) == 'old wombat', what: 'the hung save to land');
+        await t.nb.flush();
+        expect(copies(savedText(t.a)), 1);
+      });
+    }
+
+    test('closed page: its folder goes away under the write: kept, the retry answers the same, and after the replay there is one copy', () async {
+      final store = _SyncingStore(pages);
+      final t = await page(true, store: store);
+      final bytes = fileOf(t.a).readAsBytesSync();
+      store.vanishOnLoad = store.loads + 3;
+      expectError(await append(t.nb, t.code), AiLinkCode.saveFailed, aiKeptText);
+      expect(states(), ['started', 'kept']);
+      expectError(await append(t.nb, t.code), AiLinkCode.saveFailed, aiKeptText);
+      pages.createSync(recursive: true);
+      fileOf(t.a).writeAsBytesSync(bytes);
+      await t.nb.checkFolders();
+      await t.nb.recoverNowForTest();
+      await until(() => savedNow(t.a) == 'old wombat', what: 'the kept entry to land');
+      expect(savedText(t.a), 'old wombat');
+      expectError(await append(t.nb, t.code), AiLinkCode.saveFailed, aiKeptText);
+      expect(savedText(t.a), 'old wombat');
+    });
+
+    test('closed page: an unfinished try while recovery holds something for the page: it cannot be told', () async {
+      final store = _SyncingStore(pages);
+      final t = await page(true, store: store);
+      final bytes = fileOf(t.a).readAsBytesSync();
+      final before = savedRevision(t.a);
+      store.vanishOnLoad = store.loads + 3;
+      expectError(await append(t.nb, t.code, id: 'e0', content: ' kept'), AiLinkCode.saveFailed, aiKeptText);
+      earlier(t.code, 'started', before: before, after: 'aaaaaaaaaaaaaaaa', byServer: true);
+      // The folder is back, and nothing was replayed yet.
+      pages.createSync(recursive: true);
+      fileOf(t.a).writeAsBytesSync(bytes);
+      expectError(await append(t.nb, t.code), AiLinkCode.saveFailed, aiEntryUnsureText);
+      expect(copies(savedText(t.a)), 0);
+    });
+
+    test('a code in the box\'s settings whose page\'s folder is gone: refused as today, nothing written', () async {
+      final nb = make(recovery: recDir());
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(
+        BoxRecord.create(
+          id: 'ba',
+          typeId: aiBoxTypeId,
+          dataVersion: 1,
+          bounds: const Bounds(40, 40, 200, 80),
+          data: RawJson.encode({
+            'document': {
+              'type': 'page',
+              'children': [
+                {
+                  'type': 'paragraph',
+                  'data': {
+                    'delta': [
+                      {'insert': 'old'},
+                    ],
+                  },
+                },
+              ],
+            },
+          }),
+          snapshotText: 'old',
+          rev: 'r-ba',
+        ),
+      );
+      await nb.flush();
+      final code = await service.connect('ba', role: AiCodeRole.writer, label: 'Work chat');
+      await nb.flush();
+      await nb.createPage();
+      expectLanded(await append(nb, code));
+      final log = appLog().readAsStringSync();
+      final gone = pages.renameSync('${root.path}/elsewhere');
+      await nb.checkFolders();
+      final r = await append(nb, code);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, isNot(AiLinkCode.saveFailed));
+      expect(appLog().readAsStringSync(), log);
+      gone.renameSync(pages.path);
+      expect(entry.allMatches(savedBox(a).snapshotText), hasLength(1));
+    });
+
+    test('no content is in the log, and an append without an id leaves none', () async {
+      final t = await page(false);
+      expect((await append(t.nb, t.code, id: null)).ok, isTrue);
+      expect(appLog().existsSync(), isFalse);
+      expectLanded(await append(t.nb, t.code));
+      expect(appLog().readAsStringSync(), isNot(contains('wombat')));
+      expect({for (final r in rows()) ...r.keys}, {
+        't', 'code', 'box', 'entry', 'content', 'attempt', 'state', 'before', 'saved', 'after', //
+      });
+    });
+
+    test('old rows are dropped at the start, and a torn last line neither hides a row nor joins the next', () async {
+      final t = await page(false);
+      earlier(t.code, 'landed', ago: const Duration(hours: 25));
+      earlier(t.code, 'landed', after: 'aaaaaaaaaaaaaaaa');
+      appLog().writeAsStringSync('{"t":"2026', mode: FileMode.append);
+      expectDuplicate(await append(t.nb, t.code));
+      expectLanded(await append(t.nb, t.code, id: 'e2', content: ' two'));
+      expect(appLog().readAsLinesSync()[2], '{"t":"2026');
+      service.entries.trim();
+      expect(states(), ['landed', 'started', 'landed']);
+      expectDuplicate(await append(await restart(t.nb), t.code), revision: 'aaaaaaaaaaaaaaaa');
+    });
+
+    test('the trim of the server\'s log keeps every entry row of the last 24 hours, and the activity does not list them', () async {
+      final t = await page(false);
+      earlier(t.code, 'landed', byServer: true, ago: const Duration(hours: 25));
+      earlier(t.code, 'landed', byServer: true, after: 'aaaaaaaaaaaaaaaa');
+      final id = parseAiToken(t.code)!.id;
+      for (var i = 0; i < 10; i++) {
+        service.mcpLog.writeAsStringSync(
+          '${AiMcpLogEntry(time: DateTime.now(), code: id, target: const AiCodeTarget.box('ba'), op: 'read_box', result: 'ok').encode()}\n',
+          mode: FileMode.append,
+        );
+      }
+      expect(service.trimMcpLog(keep: 5), isTrue);
+      expect([for (final e in service.mcpLogEntries()) e.op], ['write_entry', for (var i = 0; i < 5; i++) 'read_box']);
+      expect(service.trimMcpLog(keep: 5), isFalse, reason: 'nothing left to drop');
+      expect([for (final e in service.activityFor(AiCodeTargetKind.box, 'ba')) e.op], isNot(contains('write_entry')));
+      expectDuplicate(await append(t.nb, t.code), revision: 'aaaaaaaaaaaaaaaa');
     });
   });
 }

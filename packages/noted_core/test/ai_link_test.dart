@@ -266,6 +266,8 @@ void main() {
       'no_request',
       'not_permitted',
       'save_failed',
+      'stale',
+      'not_supported',
       'busy',
       'not_running',
       'unknown',

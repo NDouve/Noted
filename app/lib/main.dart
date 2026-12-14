@@ -24,6 +24,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'src/ai/ai_access_service.dart';
 import 'src/ai/ai_approval_dialog.dart';
+import 'src/ai/ai_link_authority.dart' show AiLookupBusy;
 import 'src/ai/ai_link_server.dart';
 import 'src/ai/ai_running_lock.dart';
 import 'src/app_settings.dart';
@@ -294,7 +295,13 @@ Notebook buildAppNotebook({
       ? null
       : AiAccessService(
           dataFolder: defaultAiDataFolder(binders),
-          pageOfBox: (id) => notebook.aiPageOfBox(id),
+          pageOfBox: (id) async {
+            try {
+              return await notebook.aiPageOfBox(id);
+            } on AiLookupBusy {
+              return null;
+            }
+          },
           // Polling (which trims the log and prunes codes) starts in
           // openWhenOwned, once the running lock is held.
         );

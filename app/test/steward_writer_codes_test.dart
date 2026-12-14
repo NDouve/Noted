@@ -540,6 +540,26 @@ void main() {
       expect(row.grantedUnder!.writerPermission, AiWriterPermission.append);
     });
 
+    test('a code last found on a page that can not be read now is busy, not a bad code; a page that is gone is not found', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      await nb.flush();
+      final token = codesOf(await ask(code, one(p2, box, permission: 'full'))).single['code']! as String;
+      final id = parseAiToken(token)!.id;
+      await nb.flush();
+      expect(await nb.aiFindCode(id), isNotNull, reason: 'found on its page; the page is remembered');
+      final file = File('$binderPath/$p2.canvas');
+      final good = file.readAsStringSync();
+      file.writeAsStringSync('not a page file');
+      await expectLater(nb.aiFindCode(id), throwsA(isA<AiLookupBusy>()), reason: 'the page may hold it');
+      expect(((await write(token, box, AiLinkMode.append)) as AiLinkError).code, AiLinkCode.busy);
+      file.writeAsStringSync(good);
+      expect(await nb.aiFindCode(id), isNotNull);
+      file.deleteSync();
+      expect(await nb.aiFindCode(id), isNull, reason: 'a file that is gone holds nothing');
+    });
+
     test('a Full code replaces; an Edit code replaces only the AI text', () async {
       await boot();
       final code = await connected();

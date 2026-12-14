@@ -1700,8 +1700,9 @@ void main() {
       expect(lib.existsSync(), isTrue);
       for (final f in lib.listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('.dart'))) {
         final text = f.readAsStringSync();
-        expect(RegExp('landed', caseSensitive: false).hasMatch(text), isFalse, reason: f.path);
-        expect(text.contains('RecoveryStore') || text.contains('.entry'), isFalse, reason: f.path);
+        // The mark's key and its accessors; the entry log's own `AiEntryState.landed` is another thing.
+        expect(RegExp(r'''['"]landed['"]|isLanded|markLanded|RecoveryLanded|RecoveryEntry''').hasMatch(text), isFalse, reason: f.path);
+        expect(text.contains('RecoveryStore') || RegExp(r'''\.entry['"]''').hasMatch(text), isFalse, reason: f.path);
       }
     });
 
