@@ -242,6 +242,7 @@ class _NoteEditorState extends State<_NoteEditor>
     // An encrypted box's lock closes a question before opening a link.
     final lock = widget.options.lockSignal;
     if (lock != null) _forgetLock = registerLinkLockSignal(lock);
+    lock?.addListener(_lockFired);
     // A view drawn only to be rasterised for an export is not a box the user
     // works in (Box API 0.18).
     if (!widget.box.offscreen) (_live[widget.box.boxId] ??= []).add(this);
@@ -502,6 +503,16 @@ class _NoteEditorState extends State<_NoteEditor>
     _applyTheme(_scheme!, renderer: false);
   }
 
+  // The box locked (an encrypted box): the history keeps the text of every
+  // step, so it goes now, without waiting for the frame that removes the
+  // editor. Every edit was sealed when it was made, so nothing is lost.
+  void _lockFired() {
+    final editor = _editor;
+    if (editor == null || editor.isDisposed) return;
+    editor.undoManager.undoStack.clear();
+    editor.undoManager.redoStack.clear();
+  }
+
   void _disposeEditor() {
     final editor = _editor;
     if (editor == null) return;
@@ -652,8 +663,10 @@ class _NoteEditorState extends State<_NoteEditor>
     if (oldWidget.options.lockSignal != widget.options.lockSignal) {
       _forgetLock?.call();
       _forgetLock = null;
+      oldWidget.options.lockSignal?.removeListener(_lockFired);
       final lock = widget.options.lockSignal;
       if (lock != null) _forgetLock = registerLinkLockSignal(lock);
+      lock?.addListener(_lockFired);
     }
 
     if (oldWidget.box.find != widget.box.find) {
@@ -696,6 +709,7 @@ class _NoteEditorState extends State<_NoteEditor>
   @override
   void dispose() {
     _forgetLock?.call();
+    widget.options.lockSignal?.removeListener(_lockFired);
     NoteCommandFocus.release(this);
     final live = _live[widget.box.boxId];
     if (live != null && (live..remove(this)).isEmpty) _live.remove(widget.box.boxId);

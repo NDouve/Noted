@@ -332,4 +332,37 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
     expect(opened, isEmpty);
   });
+
+  for (final (how, close) in <(String, Future<void> Function(WidgetTester t))>[
+    ('Escape', (t) => t.sendKeyEvent(LogicalKeyboardKey.escape)),
+    ('Cancel', (t) => t.tap(find.text('Cancel'))),
+  ]) {
+    testWidgets('$how in the link dialog (click) puts the selection and the keyboard back', (t) async {
+      await pump(t);
+      final editor = await editNote(t);
+      await clickLink(t);
+      expect(key, findsOneWidget);
+      await close(t);
+      await frames(t);
+      expect(key, findsNothing);
+      expect(editor.selection, Selection.single(path: [0], startOffset: 4, endOffset: 20), reason: 'the link stays selected');
+      expect(t.testTextInput.hasAnyClients, isTrue, reason: 'the editor has the keyboard');
+    });
+
+    testWidgets('$how in the link dialog (Ctrl+K) puts the selection and the keyboard back', (t) async {
+      await pump(t);
+      final editor = await editNote(t);
+      editor.selection = Selection.collapsed(Position(path: [0], offset: 2));
+      await frames(t);
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await frames(t);
+      expect(key, findsOneWidget);
+      await close(t);
+      await frames(t);
+      expect(editor.selection, Selection.collapsed(Position(path: [0], offset: 2)));
+      expect(t.testTextInput.hasAnyClients, isTrue);
+    });
+  }
 }

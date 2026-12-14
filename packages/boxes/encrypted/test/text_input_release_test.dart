@@ -139,13 +139,13 @@ void main() {
 
   testWidgets('a service closed is no longer reachable (Flutter keeps its last connection)', (t) async {
     final weak = _attachedThenClosed(close: true);
-    await t.runAsync(() => forceGC(fullGcCycles: 3));
+    await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
     expect(weak.target, isNull);
   });
 
   testWidgets('control: a service still attached stays reachable, so the check can fail', (t) async {
     final weak = _attachedThenClosed(close: false);
-    await t.runAsync(() => forceGC(fullGcCycles: 3));
+    await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
     expect(weak.target, isNotNull);
     weak.target!.close();
   });

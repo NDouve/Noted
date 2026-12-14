@@ -282,7 +282,7 @@ void main() {
     expect(AppFlowyClipboard.lastText, isNull);
     // The test binding's own frame records go with a few more frames.
     await t.pump(const Duration(seconds: 2));
-    await t.runAsync(() => forceGC(fullGcCycles: 3));
+    await t.runAsync(() => forceGC(fullGcCycles: 3).timeout(const Duration(seconds: 60)));
     final reachable = weak.target != null;
     if (reachable && !held && const bool.fromEnvironment('paths')) {
       HttpOverrides.global = null;

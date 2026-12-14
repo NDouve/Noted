@@ -269,6 +269,7 @@ Future<void> editLinkIn(
   bool linkActions = false,
 }) async {
   linkLog('insert link: started');
+  final selectedBefore = editor.selection;
   var selection = editor.selection?.normalized;
   if (selection == null) {
     linkLog('insert link skipped: no selection');
@@ -288,19 +289,33 @@ Future<void> editLinkIn(
   // The messenger outlives the note if its widgets are replaced meanwhile.
   final messenger = ScaffoldMessenger.maybeOf(context);
   linkLog('insert link: dialog opened (collapsed: ${selection.isCollapsed}, has link: ${current != null})');
-  final choice = await showLinkDialog(
-    context,
-    initial: current ?? '',
-    canRemove: current != null,
-    copyHandler: copyHandler,
-    lockSignal: lockSignal,
-    privateInput: privateInput,
-    linkActions: linkActions,
-  );
+  var locked = false;
+  void onLock() => locked = true;
+  lockSignal?.addListener(onLock);
+  final LinkChoice? choice;
+  try {
+    choice = await showLinkDialog(
+      context,
+      initial: current ?? '',
+      canRemove: current != null,
+      copyHandler: copyHandler,
+      lockSignal: lockSignal,
+      privateInput: privateInput,
+      linkActions: linkActions,
+    );
+  } finally {
+    lockSignal?.removeListener(onLock);
+  }
   linkLog('insert link: dialog closed (${switch (choice) { null => 'cancelled', SetLink() => 'address', RemoveLink() => 'remove', OpenLink() => 'open' }})');
   if (editor.isDisposed) linkLog('insert link: editor disposed while the dialog was open');
   if (choice == null) {
     linkLog('insert link skipped: dialog gave no address');
+    // Escape or Cancel: the editor gets back its selection (and with it the
+    // keyboard), unless the box was locked or the editor has gone.
+    final back = editorNow == null ? editor : editorNow();
+    if (!locked && selectedBefore != null && back != null && !back.isDisposed && anchor != null && anchor.holdsIn(back, selection)) {
+      back.updateSelectionWithReason(selectedBefore, reason: SelectionUpdateReason.uiEvent);
+    }
     return;
   }
   if (choice is OpenLink) {

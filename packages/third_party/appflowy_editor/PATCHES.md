@@ -90,6 +90,9 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   reason, and the keyboard doesn't learn it; a file picked after the menu closed
   is dropped (`setState` on a disposed state threw). `uploadImagePickerForTest`
   is the picker of a test.
+- Noted: an encrypted box's slash menu has no Image item (the field is not
+  private input and has no secure copy), so the menu is only reached from
+  other notes; the patch stays as the backstop for the editor it is given.
 
 ## 7. Each transaction has its own compose map
 
