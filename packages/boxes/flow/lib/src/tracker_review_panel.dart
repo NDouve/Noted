@@ -397,9 +397,27 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
     // In a short or narrow window, or with large text, the parts don't fit one above the
     // other: the changes, the exit lines and the reason scroll as one, in full.
     final scale = MediaQuery.textScalerOf(context).scale(100) / 100;
-    final compact = height / scale < flowApprovalCompactHeight || width / scale < flowApprovalCompactWidth;
-    final reasonMax = (height * 0.16).clamp(56.0, 120.0);
-    final exitMax = (height * 0.2).clamp(72.0, 170.0);
+    // The question is as wide as the window allows up to 560 px, so the changes
+    // wrap less.
+    final dialogWidth = width >= 720 ? 560.0 : 460.0;
+    // The changes keep room for at least their first five lines, as they wrap:
+    // the reason and the exit lines share what is left of the window's height
+    // after the dialog's own title, buttons and margins.
+    final bodyStyle = Theme.of(context).textTheme.bodyMedium;
+    var listMin = 0.0;
+    for (var n = 0; n < lines.length && n < 5; n++) {
+      final tp = TextPainter(
+        text: TextSpan(text: '${n + 1}. ${lines[n]}', style: bodyStyle),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout(maxWidth: dialogWidth);
+      listMin += tp.height + 4;
+    }
+    if (listMin < flowApprovalListMinHeight) listMin = flowApprovalListMinHeight;
+    final room = height - (80 + (64 + 76 + 36) * scale) - listMin - 50;
+    final compact = height / scale < flowApprovalCompactHeight || width / scale < flowApprovalCompactWidth || room < 128 / 0.95;
+    final reasonMax = (room * 0.4).clamp(56.0, 120.0);
+    final exitMax = (room * 0.55).clamp(72.0, 170.0);
     Widget area({required String label, required double maxHeight, required ScrollController controller, required Key key, required Widget child}) => compact
         ? Column(
             key: key,
@@ -452,7 +470,7 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
       key: const ValueKey('flow-approval-dialog'),
       title: const Text('Approve this proposal?'),
       content: SizedBox(
-        width: 460,
+        width: dialogWidth,
         child: compact
             ? Scrollbar(
                 controller: _scroll,
@@ -484,15 +502,18 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
             reason,
             count,
             Flexible(
-              child: Scrollbar(
-                controller: _scroll,
-                thumbVisibility: true,
-                child: ListView.builder(
-                  key: const ValueKey('flow-approval-lines'),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: listMin),
+                child: Scrollbar(
                   controller: _scroll,
-                  shrinkWrap: true,
-                  itemCount: lines.length,
-                  itemBuilder: (_, n) => line(n),
+                  thumbVisibility: true,
+                  child: ListView.builder(
+                    key: const ValueKey('flow-approval-lines'),
+                    controller: _scroll,
+                    shrinkWrap: true,
+                    itemCount: lines.length,
+                    itemBuilder: (_, n) => line(n),
+                  ),
                 ),
               ),
             ),

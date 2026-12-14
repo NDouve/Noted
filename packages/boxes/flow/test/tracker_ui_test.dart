@@ -871,6 +871,53 @@ void main() {
       });
     }
 
+    // Seven changes whose sentences wrap, a long reason and a long exit line: the
+    // list keeps room for its first five lines wherever the window allows, and
+    // the question always fits the window.
+    for (final (size, scale, five) in [
+      (const Size(1400, 900), 1.0, true),
+      (const Size(1400, 760), 1.0, true),
+      (const Size(1400, 640), 1.0, false),
+      (const Size(1400, 600), 1.0, false),
+      (const Size(800, 900), 1.0, true),
+      (const Size(1400, 900), 2.0, false),
+      (const Size(640, 480), 2.0, false),
+    ]) {
+      testWidgets('seven long changes in a ${size.width.round()} x ${size.height.round()} window at text size $scale: ${five ? 'the first five lines show' : 'it fits and scrolls'}', (t) async {
+        final data = trackerFlow(p1Closed: true, p1Confirmed: true);
+        final long = data.withRecords(FlowKind.item, [for (final i in data.items) i.id == 'p1' ? i.withFields({'exit': 'Exit ${'y' * 1500}', 'exitConfirmed': null}) : i]);
+        final ops = [
+          for (var k = 0; k < 6; k++) {...add('m$k', 'A rather long new title number $k for this item'), 'notes': 'Some notes that are long enough to wrap onto more lines $k', 'owner': 'Somebody $k'},
+          {'op': 'updateItem', 'id': 'p1', 'fields': {'state': 'done'}, 'expect': {'state': 'active'}},
+        ];
+        final n = ValueNotifier([proposal('p00000000000001', ops, reason: 'r ' * 1000)]);
+        await pumpTracker(t, long, boxId: trackerBoxId, module: trackerModule(source(n, [])));
+        await openReview(t);
+        await tap(t, 'flow-proposal-approve-p00000000000001');
+        t.view.physicalSize = size;
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull, reason: 'nothing overflows');
+        expect(find.text('7 changes, all shown:'), findsOneWidget);
+        expect(t.getRect(key('flow-approval-dialog')).bottom, lessThanOrEqualTo(size.height));
+        expect(t.getRect(key('flow-approval-count')).bottom, lessThanOrEqualTo(t.getRect(key('flow-approval-dialog')).bottom), reason: 'the count stays above the list');
+        if (five) {
+          final list = t.getRect(key('flow-approval-lines'));
+          for (var k = 1; k <= 5; k++) {
+            final r = t.getRect(find.textContaining('$k. Add "A rather').first);
+            expect(r.top, greaterThanOrEqualTo(list.top - 0.5), reason: 'line $k starts inside the list');
+            expect(r.bottom, lessThanOrEqualTo(list.bottom + 0.5), reason: 'line $k ends inside the list');
+          }
+        }
+        // However it is laid out, the tick and Approve stay reachable.
+        await t.ensureVisible(key('flow-approval-met-p1'));
+        await t.pumpAndSettle();
+        await tap(t, 'flow-approval-met-p1');
+        expect(t.widget<FilledButton>(key('flow-approval-approve')).onPressed, isNotNull);
+      });
+    }
+
     testWidgets('the approval lists every change, scrollable, and says how many', (t) async {
       final ops = [for (var k = 0; k < 40; k++) add('m$k', 'Item number $k')];
       final n = ValueNotifier([proposal('p00000000000001', ops)]);
