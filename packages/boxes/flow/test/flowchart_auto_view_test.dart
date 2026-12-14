@@ -267,6 +267,83 @@ void main() {
       expect(nodesOverlap(s.flowchart), isFalse, reason: 'no two boxes overlap');
     });
   });
+
+  group('a Manual box saves a place for every item without one (B2, N2)', () {
+    Future<void> rightClick(WidgetTester t, Offset at) async {
+      final g = await t.startGesture(at, kind: PointerDeviceKind.mouse, buttons: kSecondaryButton);
+      await g.up();
+      await t.pumpAndSettle();
+    }
+
+    FlowData manualDrill(List<String> hidden) => fflow(
+      [for (final id in hidden) fitem(id), fitem('p'), fitem('q', more: {'parent': 'p'})],
+      [flink('l1', 'p', 'q')],
+      top: {'view': 'flow', 'layout': 'manual'},
+    );
+
+    testWidgets('N2: dragging one of two items without a pos leaves the other where it is drawn', (t) async {
+      await pump(t, fflow([fitem('a'), fitem('b')], const [], top: {'view': 'flow', 'layout': 'manual'}));
+      final s = state(t);
+      final before = Map.of(s.flowchart.nodes);
+      await drag(t, onChart(t, before['a']!.center), const Offset(0, 20));
+      expect(box.commits, hasLength(1), reason: 'one undo step');
+      expect(s.flowchart.nodes['b'], before['b'], reason: 'b did not jump');
+      expect(s.flowchart.nodes['a'], before['a']!.shift(const Offset(0, 20)));
+      expect(nodesOverlap(s.flowchart), isFalse);
+    });
+
+    testWidgets('B2: pinning p in a drill-down, then ending it, leaves no two boxes on each other', (t) async {
+      await pump(t, manualDrill(['a1', 'a2']));
+      final s = state(t);
+      s.drill('p', FlowView.flowchart);
+      await t.pump();
+      final shown = Map.of(s.flowchart.nodes);
+      expect(shown.keys.toSet(), {'p', 'q'});
+      await rightClick(t, onChart(t, shown['p']!.center));
+      await t.tap(find.byKey(const ValueKey('flow-pin')));
+      await t.pumpAndSettle();
+      expect(box.data.itemsById['p']!.pinned, isTrue);
+      expect(s.flowchart.nodes, shown, reason: 'the drill-down still draws the same');
+      expect(box.commits, hasLength(1), reason: 'one undo step');
+      s.clearScope();
+      await t.pump();
+      expect(s.flowchart.nodes.keys.toSet(), {'a1', 'a2', 'p', 'q'});
+      expect(s.flowchart.nodes['p'], shown['p']);
+      expect(s.flowchart.nodes['q'], shown['q']);
+      expect(nodesOverlap(s.flowchart), isFalse, reason: 'a1, a2, p and q are apart');
+    });
+
+    testWidgets('a hidden item without a pos gets one clear of the shown items when a drill-down is pinned', (t) async {
+      await pump(t, manualDrill(['h']));
+      final s = state(t);
+      s.drill('p', FlowView.flowchart);
+      await t.pump();
+      final shown = Map.of(s.flowchart.nodes);
+      await rightClick(t, onChart(t, shown['q']!.center));
+      await t.tap(find.byKey(const ValueKey('flow-pin')));
+      await t.pumpAndSettle();
+      final h = box.data.itemsById['h']!;
+      expect(h.pos, isNotNull, reason: 'the hidden item saves a place');
+      final hidden = Rect.fromLTWH(h.pos!.$1.toDouble(), h.pos!.$2.toDouble(), flowNodeWidth, flowNodeHeight);
+      for (final r in shown.values) {
+        expect(hidden.overlaps(r), isFalse, reason: 'h is clear of $r');
+      }
+    });
+
+    testWidgets('a drag in a drill-down saves the hidden items clear of the shown ones', (t) async {
+      await pump(t, manualDrill(['a1', 'a2']));
+      final s = state(t);
+      s.drill('p', FlowView.flowchart);
+      await t.pump();
+      final shown = Map.of(s.flowchart.nodes);
+      await drag(t, onChart(t, shown['q']!.center), const Offset(0, 60));
+      s.clearScope();
+      await t.pump();
+      expect(s.flowchart.nodes['p'], shown['p']);
+      expect(s.flowchart.nodes['q'], shown['q']!.shift(const Offset(0, 60)));
+      expect(nodesOverlap(s.flowchart), isFalse);
+    });
+  });
   group('pin', () {
     Future<void> rightClick(WidgetTester t, Offset at) async {
       final g = await t.startGesture(at, kind: PointerDeviceKind.mouse, buttons: kSecondaryButton);

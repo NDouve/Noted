@@ -925,21 +925,20 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   FlowchartLayout get _fcWhole =>
       _only == null ? flowchart : layoutFlowchart(_data, previousDirection: _autoDirection);
 
-  // The fields a pin or unpin writes to [item], or null for none.
-  Map<String, Object?>? _pinFields(FlowItem item, bool pin, {required bool unpin, required bool writePos}) {
+  // The fields a pin or unpin writes to [item], with its place from [at], or
+  // null for none.
+  Map<String, Object?>? _pinFields(FlowItem item, bool pin, {required bool unpin, (int, int)? at}) {
     final f = <String, Object?>{};
     if (pin && !item.pinned) f['pin'] = true;
     if (unpin && item.pinned) f['pin'] = null;
-    final at = writePos && item.pos == null ? _drawnPos(item.id) : null;
-    if (at != null) f.addAll(at);
+    if (at != null) f['pos'] = [at.$1, at.$2];
     return f.isEmpty ? null : f;
   }
 
-  // The `pos` entry of item [id] as drawn, or null.
-  Map<String, Object?>? _drawnPos(String id) {
-    final r = flowchart.nodes[id];
-    return r == null ? null : {'pos': [r.left.round(), r.top.round()]};
-  }
+  // The positions a change to a Manual box saves for the items that have none
+  // (and for [moving], moved by [shift]): see [flowMaterializedPositions].
+  Map<String, (int, int)> _materialized({Set<String> moving = const {}, Offset shift = Offset.zero}) =>
+      flowMaterializedPositions(_data, _fcWhole, shown: _only == null ? null : flowchart, moving: moving, shift: shift);
 
   // The ops that make an Auto box Manual with nothing visible moving: the
   // shown items (a drill-down's part) where they are drawn, the rest where the
@@ -955,6 +954,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (mode == FlowLayoutMode.auto) {
       _setTop({'layout': mode.value});
     } else {
+      // Only reachable with widget.editable (above), so the commit below
+      // never meets a sealed or read-only box.
       final r = applyFlowOps(_data, _manualOps());
       if (r is! FlowOpsApplied) return;
       widget.box.commit(r.data);
@@ -1084,13 +1085,13 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (picked == null || !mounted) return;
     if (picked == 'pin' || picked == 'unpin') {
       final pin = picked == 'pin';
-      // Manual places an item without a pos after the ones that have one, so
-      // saving a pinned item's place would move the others: when pinning
-      // needs a pos, every item without one saves where it is drawn.
-      final writeAll = pin && ids.any((i) => _data.itemsById[i]?.pos == null);
+      // Saving a pinned item's place must move nothing else: when pinning
+      // needs a pos, every item without one saves where it is drawn (the
+      // hidden ones of a drill-down clear of the shown ones).
+      final at = pin && ids.any((i) => _data.itemsById[i]?.pos == null) ? _materialized() : const <String, (int, int)>{};
       apply([
         for (final item in _data.items)
-          if (_pinFields(item, pin && ids.contains(item.id), unpin: !pin && ids.contains(item.id), writePos: writeAll) case final f?)
+          if (_pinFields(item, pin && ids.contains(item.id), unpin: !pin && ids.contains(item.id), at: at[item.id]) case final f?)
             FlowWireOp.updateItem(item.id, f),
       ]);
       return;
@@ -1165,14 +1166,9 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       apply(_manualOps(moving: moving, shift: Offset(dx.toDouble(), dy.toDouble())));
       return;
     }
-    final l = flowchart;
-    apply([
-      for (final id in moving)
-        if (l.nodes[id] case final Rect r)
-          FlowWireOp.updateItem(id, {
-            'pos': [r.left.round() + dx, r.top.round() + dy],
-          }),
-    ]);
+    // Items without a pos save where they are drawn too, or the next layout
+    // would put them where the dragged item was.
+    apply(flowMaterializeOps(_data, _fcWhole, shown: _only == null ? null : flowchart, moving: moving, shift: Offset(dx.toDouble(), dy.toDouble())));
   }
 
   void _fcPanCancel() {

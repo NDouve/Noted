@@ -443,23 +443,29 @@ List<FlowOp> flowArrangeOps(FlowData data) {
   ];
 }
 
-/// The ops that turn an Auto box Manual with nothing jumping: `layout:
-/// manual` and every item's drawn position from [drawn], the items [moving]
-/// moved by [shift]. In a drill-down, [shown] is the layout drawn (of the
-/// shown items only): they take their positions from it, and the hidden items
-/// take theirs from [drawn] (the whole box) moved as one block clear of the
-/// shown block: right of it by two item gaps in a top-down chart, below it by
-/// two layer gaps in a left-to-right one. So nothing visible moves and the
-/// hidden items do not sit on the shown ones when the drill-down ends. One
-/// undo step restores the layout key and the positions (and nothing else).
-List<FlowOp> flowManualOps(
+/// The `pos` every item that needs one gets when the user changes a Manual
+/// box (a drag, a pin) or turns an Auto box Manual, so nothing moves but what
+/// the user moved and no two boxes end up on each other. Whole numbers.
+///
+/// [drawn] is the layout of the whole box. In a drill-down, [shown] is the
+/// layout drawn (of the shown items only): the shown items take their
+/// positions from it, and the hidden ones from [drawn] moved as one block
+/// clear of the shown block: right of it by two item gaps in a top-down chart,
+/// below it by two layer gaps in a left-to-right one. The items [moving] are
+/// moved by [shift]; they are always written. With [all] (Auto, where `pos` is
+/// ignored) every item is written; otherwise (Manual) only an item without a
+/// `pos` and the ones moving, since the others are already where they are
+/// drawn. Hidden items that have a `pos` stay put.
+Map<String, (int, int)> flowMaterializedPositions(
   FlowData data,
   FlowchartLayout drawn, {
   FlowchartLayout? shown,
   Set<String> moving = const {},
   Offset shift = Offset.zero,
+  bool all = false,
 }) {
   final move = Offset(shift.dx.roundToDouble(), shift.dy.roundToDouble());
+  bool written(FlowItem i) => all || i.pos == null || moving.contains(i.id);
   Rect? shownBlock, hiddenBlock;
   var apart = Offset.zero;
   if (shown != null) {
@@ -468,7 +474,9 @@ List<FlowOp> flowManualOps(
       if (s != null) {
         final r = moving.contains(i.id) ? s.shift(move) : s;
         shownBlock = shownBlock?.expandToInclude(r) ?? r;
-      } else if (drawn.nodes[i.id] case final Rect r) {
+      } else if (written(i)) {
+        final r = drawn.nodes[i.id];
+        if (r == null) continue;
         hiddenBlock = hiddenBlock?.expandToInclude(r) ?? r;
       }
     }
@@ -478,22 +486,44 @@ List<FlowOp> flowManualOps(
           : Offset((shownBlock.right + 2 * flowNodeGap - hiddenBlock.left).roundToDouble(), 0);
     }
   }
-  return [
-    FlowWireOp.setLayout(FlowLayoutMode.manual),
-    for (final i in data.items)
-      if (shown?.nodes[i.id] case final Rect r)
-        FlowWireOp.updateItem(i.id, {
-          'pos': [
-            r.left.round() + (moving.contains(i.id) ? move.dx.round() : 0),
-            r.top.round() + (moving.contains(i.id) ? move.dy.round() : 0),
-          ],
-        })
-      else if (drawn.nodes[i.id] case final Rect r)
-        FlowWireOp.updateItem(i.id, {
-          'pos': [
-            r.left.round() + (shown == null && moving.contains(i.id) ? move.dx.round() : 0) + apart.dx.round(),
-            r.top.round() + (shown == null && moving.contains(i.id) ? move.dy.round() : 0) + apart.dy.round(),
-          ],
-        }),
-  ];
+  final out = <String, (int, int)>{};
+  for (final i in data.items) {
+    if (!written(i)) continue;
+    final dx = moving.contains(i.id) ? move.dx.round() : 0, dy = moving.contains(i.id) ? move.dy.round() : 0;
+    if (shown?.nodes[i.id] case final Rect r) {
+      out[i.id] = (r.left.round() + dx, r.top.round() + dy);
+    } else if (drawn.nodes[i.id] case final Rect r) {
+      out[i.id] = (r.left.round() + dx + apart.dx.round(), r.top.round() + dy + apart.dy.round());
+    }
+  }
+  return out;
 }
+
+/// The ops that write [flowMaterializedPositions], one `updateItem` each.
+List<FlowOp> flowMaterializeOps(
+  FlowData data,
+  FlowchartLayout drawn, {
+  FlowchartLayout? shown,
+  Set<String> moving = const {},
+  Offset shift = Offset.zero,
+  bool all = false,
+}) => [
+  for (final e in flowMaterializedPositions(data, drawn, shown: shown, moving: moving, shift: shift, all: all).entries)
+    FlowWireOp.updateItem(e.key, {
+      'pos': [e.value.$1, e.value.$2],
+    }),
+];
+
+/// The ops that turn an Auto box Manual with nothing jumping: `layout:
+/// manual` and every item's drawn position (see [flowMaterializedPositions]).
+/// One undo step restores the layout key and the positions (and nothing else).
+List<FlowOp> flowManualOps(
+  FlowData data,
+  FlowchartLayout drawn, {
+  FlowchartLayout? shown,
+  Set<String> moving = const {},
+  Offset shift = Offset.zero,
+}) => [
+  FlowWireOp.setLayout(FlowLayoutMode.manual),
+  ...flowMaterializeOps(data, drawn, shown: shown, moving: moving, shift: shift, all: true),
+];
