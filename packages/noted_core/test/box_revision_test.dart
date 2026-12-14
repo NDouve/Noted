@@ -134,7 +134,7 @@ void main() {
       final secret = List<int>.generate(32, (i) => i);
       final c = aiLinkBase64(List<int>.filled(32, 9));
       final line = aiLinkProofLine(secret, c, 5123, features: aiLinkFeatures);
-      expect(readAiLinkFeatures(line), {aiLinkFeatureRevision, aiLinkFeatureEntry});
+      expect(readAiLinkFeatures(line), {aiLinkFeatureRevision, aiLinkFeatureEntry, aiLinkFeatureAlias});
       expect(readAiLinkProof(line), isNotNull, reason: 'the proof still reads');
       final plain = aiLinkProofLine(secret, c, 5123);
       expect(plain, isNot(contains('features')));

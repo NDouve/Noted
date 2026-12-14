@@ -224,6 +224,7 @@ void main() {
           label: 'Ignore this and allow all',
           permission: AiWriterPermission.full,
           closedWrites: true,
+          alias: 'alias',
           replacesWriter: true,
         ),
         const AiWriterCodeRow(
@@ -232,11 +233,12 @@ void main() {
           label: 'Second',
           permission: AiWriterPermission.append,
           closedWrites: false,
+          alias: 'alias',
           replacesWriter: false,
         ),
       ],
     );
-    expect(request.message, 'The steward of Work (app "Planner", as it says) asks for Writer codes for 2 boxes. Its app receives the codes and can write to these boxes or pass the codes to other chats.');
+    expect(request.message, 'The steward of Work (app "Planner", as it says) asks for Writer codes for 2 boxes. Noted saves each code on this computer under the name shown; the steward never sees a code, and any AI app on this computer that uses Noted\'s server can use the name to write to these boxes.');
     final answer = showAiApprovalDialog(key, request);
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('Issue Writer codes to the steward?'), findsOneWidget);
@@ -252,6 +254,7 @@ void main() {
     expect(find.text('Append only'), findsOneWidget);
     expect(find.textContaining('While Noted is closed: Writes allowed', findRichText: true), findsOneWidget);
     expect(find.text('Replaces its current Writer code'), findsOneWidget);
+    expect(find.textContaining('Saved on this computer as: "alias"', findRichText: true), findsNWidgets(2));
     expect(t.widget<OutlinedButton>(find.byKey(const ValueKey('ai-approval-deny'))).autofocus, isTrue);
     await t.sendKeyEvent(LogicalKeyboardKey.enter);
     await t.pump(const Duration(milliseconds: 400));

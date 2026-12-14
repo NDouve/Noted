@@ -276,7 +276,7 @@ void main() {
             () => which == 'aiUnconfirmedAutoCommits'
                 ? nb.aiUnconfirmedAutoCommits(hit)
                 : nb.aiCheckWriterCodes(hit, [
-                    AiWriterCodeAsk(page: other, box: 'nobox', label: 'x', permission: AiWriterPermission.append, closedWrites: false),
+                    AiWriterCodeAsk(page: other, box: 'nobox', label: 'x', permission: AiWriterPermission.append, closedWrites: false, alias: 'a'),
                   ]),
           );
           await arrived.future.guard('the walk did not start or wait');

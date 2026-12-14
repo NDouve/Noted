@@ -70,6 +70,13 @@ final class AiLinkClient {
   /// The same for a write with an `entry_id`.
   static AiLinkError get entryNotSupported => AiLinkError(AiLinkCode.notSupported, aiEntryNotSupportedText);
 
+  /// The failure for a request for Writer codes to an app that doesn't save
+  /// them under an alias: it would answer with the codes, so nothing was sent.
+  static AiLinkError get aliasNotSupported => AiLinkError(
+    AiLinkCode.notSupported,
+    'Noted is older than this server, so it cannot answer a request for codes with aliases. Update Noted. Nothing was sent.',
+  );
+
   /// The failure for an app of another protocol version: nothing was sent.
   static AiLinkError get otherVersion => AiLinkError(
     AiLinkCode.unknown,
@@ -118,6 +125,9 @@ final class AiLinkClient {
       }
       if (request is AiLinkWriteBox && request.entryId != null && !features.contains(aiLinkFeatureEntry)) {
         return entryNotSupported;
+      }
+      if (request is AiLinkSteward && request.stewardOp == 'request_writer_code' && !features.contains(aiLinkFeatureAlias)) {
+        return aliasNotSupported;
       }
       socket.write('$line\n');
       await socket.flush().timeout(responseTimeout);

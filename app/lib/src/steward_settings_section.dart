@@ -465,6 +465,19 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
                       key: ValueKey('steward-code-${c.id}-status'),
                       style: why != null && !pending ? warn : muted,
                     ),
+                    for (final alias in nb.aiAccess?.aliasNames(c.id) ?? const <String>[])
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('Saved here as "$alias"', key: ValueKey('steward-alias-${c.id}-$alias'), style: muted),
+                          if (!revoked && !pending)
+                            TextButton(
+                              key: ValueKey('steward-alias-remove-${c.id}-$alias'),
+                              onPressed: ro ? null : () => nb.aiAccess?.removeAlias(alias, c.id),
+                              child: const Text('Remove'),
+                            ),
+                        ],
+                      ),
                   ],
                 ),
               ),
@@ -1187,6 +1200,7 @@ class _StewardConnectDialogState extends State<_StewardConnectDialog> {
   String? _error;
   String? _code;
   String _codeLabel = '';
+  String? _prefill;
 
   @override
   void dispose() {
@@ -1206,6 +1220,8 @@ class _StewardConnectDialogState extends State<_StewardConnectDialog> {
           ? null
           : DateTime.now().add(Duration(days: _days));
       final from = widget.replacing;
+      // The names of the code being replaced, read before it is retired.
+      final prefill = from == null ? null : widget.notebook.aiAccess?.aliasNames(from).firstOrNull;
       final code = from == null
           ? await widget.notebook.connectBinderSteward(
               widget.binderPath,
@@ -1223,6 +1239,7 @@ class _StewardConnectDialogState extends State<_StewardConnectDialog> {
         _busy = false;
         _code = code;
         _codeLabel = label;
+        _prefill = prefill;
       });
     } on NotebookException catch (e) {
       if (mounted) {
@@ -1247,6 +1264,8 @@ class _StewardConnectDialogState extends State<_StewardConnectDialog> {
               label: _codeLabel,
               code: code,
               keyPrefix: 'steward-code',
+              offer: widget.notebook.aiAccess?.aliasOffer(code),
+              prefill: _prefill,
               copyKey: 'steward-code-copy',
               onDone: () {
                 _code = null;

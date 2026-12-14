@@ -5,6 +5,7 @@
 /// The AI box module for Noted.
 library;
 
+export 'src/ai_alias_offer.dart';
 export 'src/ai_box_access.dart';
 export 'src/ai_code_dialog.dart';
 export 'src/ai_code_rows.dart' show AiActivityRow, AiCodeRow;

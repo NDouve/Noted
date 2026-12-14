@@ -9,6 +9,8 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
+
+import 'support/alias_helpers.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'support/notebook_folder.dart';
@@ -36,7 +38,7 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('noted_steward_owner');
     data = await Directory('${root.path}/data').create();
-    service = AiAccessService(dataFolder: data);
+    service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     nb = build();
     nb.aiApprover = (r) async => true;
     await nb.load();
@@ -58,7 +60,7 @@ void main() {
     await nb.flush();
     nb.dispose();
     service.dispose();
-    service = AiAccessService(dataFolder: data);
+    service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     nb = build();
     nb.aiApprover = (r) async => true;
     await nb.load();
@@ -79,7 +81,7 @@ void main() {
     return token;
   }
 
-  Map<String, Object?> one(String box) => {'page_id': page, 'box_id': box, 'label': 'Research', 'permission': 'append', 'closed_writes': false};
+  Map<String, Object?> one(String box) => {'page_id': page, 'box_id': box, 'label': 'Research', 'permission': 'append', 'closed_writes': false, 'alias': testAlias()};
 
   // Every kind of box code A made: three AI boxes, a flow box and a note.
   Future<({List<String> ai, String flow, String note})> made(String code) async {
@@ -150,7 +152,7 @@ void main() {
     await nb.flush();
     nb.dispose();
     service.dispose();
-    service = AiAccessService(dataFolder: data);
+    service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     nb = build();
     await nb.load();
     // What the running app keeps while it runs; the closed writer needs the file.

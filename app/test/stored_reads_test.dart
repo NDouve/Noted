@@ -54,6 +54,8 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/ai/ai_link_server.dart::AiLinkServer._ownsFile::readAsStringSync': (count: 1, reason: _appState),
   'packages/noted_core/lib/src/ai/ai_access_store.dart::AiAccessStore.read::readAsStringSync': (count: 1, reason: _appState),
   'packages/noted_core/lib/src/ai/ai_activity_log.dart::AiActivityLog._read::readAsStringSync': (count: 1, reason: _appState),
+  'packages/noted_core/lib/src/ai/ai_alias_store.dart::AiAliasStore._read::readAsBytesSync': (count: 1, reason: _appState),
+  'packages/noted_mcp/lib/src/alias_reader.dart::AliasReader.resolve::readAsBytes': (count: 1, reason: _mcp),
   'app/lib/src/onedrive_sync.dart::OneDriveSync._loadChosen::readAsString': (count: 1, reason: _appState),
   'app/lib/src/webdav_sync.dart::WebDavSync._scan::readAsString': (count: 1, reason: _appState),
   'packages/noted_sync/lib/src/journal.dart::JournalStore.load::readAsString': (count: 1, reason: _appState),

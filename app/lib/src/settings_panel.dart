@@ -848,6 +848,11 @@ class _CodesSection extends StatelessWidget {
                 keyPrefix: 'settings',
                 approvalWhenExpired: true,
                 onRevoke: () => _revoke(context, c),
+                aliases: service.aliasNames(c.id),
+                onRemoveAlias: (name) => run(() async {
+                  final why = await service.removeAlias(name, c.id);
+                  if (why != null) throw AiAccessException(why);
+                }),
               ),
             ),
         SizedBox(height: m.space2),
@@ -1004,6 +1009,7 @@ class _ConnectDialogState extends State<_ConnectDialog> {
               label: _codeLabel,
               code: _code ?? '',
               keyPrefix: 'settings-code',
+              offer: widget.service.aliasOffer(_code ?? ''),
               copyKey: 'settings-code-copy',
               onDone: () {
                 // Drop the code with the dialog.

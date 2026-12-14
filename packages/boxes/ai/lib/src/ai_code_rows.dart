@@ -54,6 +54,8 @@ class AiCodeRow extends StatelessWidget {
     required this.onRevoke,
     this.approvalWhenExpired = false,
     this.boxCode = false,
+    this.aliases = const [],
+    this.onRemoveAlias,
   });
 
   final AiCode code;
@@ -68,6 +70,11 @@ class AiCodeRow extends StatelessWidget {
   /// against a page or binder code. Only a box code can be a copy that grants
   /// nothing (0239) or live in the box's settings.
   final bool boxCode;
+
+  /// The names this code is saved under on this computer (0272), each with
+  /// Remove ([onRemoveAlias]). Null [onRemoveAlias]: shown without Remove.
+  final List<String> aliases;
+  final void Function(String name)? onRemoveAlias;
 
   @override
   Widget build(BuildContext context) {
@@ -140,6 +147,24 @@ class AiCodeRow extends StatelessWidget {
           Padding(
             padding: EdgeInsets.only(left: m.icon + m.space2),
             child: Text(aiApprovalLabel(c), key: ValueKey('$p-approval-${c.id}'), style: muted),
+          ),
+        for (final name in aliases)
+          Padding(
+            padding: EdgeInsets.only(left: m.icon + m.space2),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text('Saved here as "$name"', key: ValueKey('$p-alias-${c.id}-$name'), style: muted),
+                ),
+                if (onRemoveAlias != null)
+                  TextButton(
+                    key: ValueKey('$p-alias-remove-${c.id}-$name'),
+                    style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                    onPressed: () => onRemoveAlias!(name),
+                    child: const Text('Remove'),
+                  ),
+              ],
+            ),
           ),
       ],
     );

@@ -10,6 +10,8 @@ import 'package:noted/main.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
+
+import 'support/alias_helpers.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'support/notebook_folder.dart';
@@ -37,7 +39,7 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('noted_steward_equiv');
     data = await Directory('${root.path}/data').create();
-    final service = AiAccessService(dataFolder: data);
+    final service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     final nb = _notebook(data, service);
     nb.aiApprover = (r) async => true;
     await nb.load();
@@ -99,7 +101,7 @@ void main() {
   // The sequence through the app, with [open] the page that is open.
   Future<Map<String, Object?>> viaApp(String open) async {
     restore();
-    final service = AiAccessService(dataFolder: data);
+    final service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     final nb = _notebook(data, service);
     nb.aiApprover = (r) async => false;
     await nb.load();
@@ -166,7 +168,7 @@ void main() {
 
   test('the app started after a closed write shows it, and the code still works', () async {
     final made = await viaClosedWriter();
-    final service = AiAccessService(dataFolder: data);
+    final service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     final nb = _notebook(data, service);
     nb.aiApprover = (r) async => false;
     await nb.load();
@@ -201,7 +203,7 @@ void main() {
         expect(out.isError, isFalse, reason: out.text);
         box = (jsonDecode(out.text) as Map)['box']! as String;
       } else {
-        final service = AiAccessService(dataFolder: data);
+        final service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
         final nb = _notebook(data, service);
         nb.aiApprover = (r) async => true;
         await nb.load();
@@ -216,7 +218,7 @@ void main() {
       final file = File('$binderPath/$pageA.canvas');
       final before = file.readAsBytesSync();
       final rev = (readPage(file.readAsStringSync()).node(box)! as BoxRecord).rev;
-      final service = AiAccessService(dataFolder: data);
+      final service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
       final nb = _notebook(data, service);
       await nb.load();
       try {
@@ -243,7 +245,7 @@ void main() {
   // restrictive Writer permission wins, and the retirements are kept.
   test('a steward-issued Writer code: saved, reloaded, and merged with another machine\'s change to access', () async {
     restore();
-    final service = AiAccessService(dataFolder: data);
+    final service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     final nb = _notebook(data, service);
     nb.aiApprover = (r) async => true;
     await nb.load();
@@ -268,6 +270,7 @@ void main() {
         'label': 'Chat',
         'permission': 'edit',
         'closed_writes': true,
+        'alias': testAlias(),
       });
       expect(r, isA<AiLinkStewardDone>(), reason: '$r');
       await nb.flush();
@@ -285,7 +288,7 @@ void main() {
       expect(BoxSettings.read(other.value)!.access!.writerPermission, AiWriterPermission.append);
       expect(BoxSettings.read(other.value)!.access!.revoked, contains(parseAiToken(earlier)!.id));
       // A fresh notebook reads the committed settings as the app wrote them.
-      final service2 = AiAccessService(dataFolder: data);
+      final service2 = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
       final fresh = _notebook(data, service2);
       await fresh.load();
       try {

@@ -18,7 +18,9 @@ import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/exclusive_publish.dart' show debugPublishAsAndroid, nonLinkPublisher;
 import 'package:noted_mcp/noted_mcp.dart';
 
+import 'support/alias_helpers.dart';
 import 'support/gate_store.dart';
+import 'support/real_io.dart';
 import 'support/notebook_folder.dart';
 import 'support/spy_ai_module.dart';
 
@@ -49,7 +51,7 @@ void main() {
   Future<void> boot({AiLinkTimings timings = const AiLinkTimings(), ModuleRegistry Function()? modules}) async {
     root = await Directory.systemTemp.createTemp('noted_steward_issue');
     data = await Directory('${root.path}/data').create();
-    service = AiAccessService(dataFolder: data);
+    service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     final store = PageStore(await Directory('${data.path}/pages').create());
     nb = Notebook(
       store,
@@ -125,13 +127,14 @@ void main() {
     'label': label,
     'permission': permission,
     'closed_writes': closed,
+    'alias': testAlias(),
   };
 
   Future<AiLinkResponse> ask(String code, Map<String, Object?> args) => tool(code, 'request_writer_code', args);
 
   List<Map<String, Object?>> codesOf(AiLinkResponse r) {
     expect(r, isA<AiLinkStewardDone>(), reason: '$r');
-    return [for (final e in (r as AiLinkStewardDone).result['codes']! as List) (e as Map).cast<String, Object?>()];
+    return withCodes(service, [for (final e in (r as AiLinkStewardDone).result['codes']! as List) (e as Map).cast<String, Object?>()]);
   }
 
   Future<BoxRecord> saved(String page, String box) async {
@@ -288,19 +291,23 @@ void main() {
       expect((await settingsOf(p3, b)).access, isNull, reason: 'the stalled box was not changed');
     });
 
-    test('a slow aside cleanup held past the cutoff: the code is still returned within the bound', () async {
+    test('a slow aside cleanup held past the cutoff: the answer is bounded, and the alias is saved once the cleanup ends', () async {
       await boot(timings: const AiLinkTimings(deadline: kDeadline));
       final code = await connected();
       final box = await makeAi(code, page: p2);
       await nb.flush();
       final h = holdTail(p2);
       final sw = Stopwatch()..start();
-      final entry = codesOf(await ask(code, one(p2, box))).single;
+      final args = one(p2, box);
+      final entry = codesOf(await ask(code, args)).single;
       expect(sw.elapsed, lessThan(bound));
-      expect(entry['code'], isA<String>(), reason: '$entry');
+      expect(entry['refused'], 'busy', reason: '$entry');
+      expect(entry['message'], contains('Not confirmed'));
       h.release.complete();
-      await nb.flush();
-      expect(await write(entry['code']! as String, box, AiLinkMode.append), isA<AiLinkWritten>());
+      await realIoUntil(() => service.aliases!.read().named(args['alias']! as String) != null, 'the alias to be saved once the cleanup ended');
+      final held = service.aliases!.read().named(args['alias']! as String);
+      expect(held, isNotNull, reason: 'saved when the cleanup let the issue end');
+      expect(await write(held!.code, box, AiLinkMode.append), isA<AiLinkWritten>());
     });
 
     test('a throw after the publish: the code is still returned', () async {
@@ -344,7 +351,8 @@ void main() {
       expect(await write(a, box, AiLinkMode.append), isA<AiLinkWritten>());
       await nb.flush();
       final h = holdRead(p1);
-      final request = ask(code, one(p1, box));
+      final args = one(p1, box);
+      final request = ask(code, args);
       await until(h.reached);
       await expectLater(
         service.connect(box, role: AiCodeRole.writer, label: 'C'),
@@ -369,7 +377,8 @@ void main() {
       await nb.flush();
       final before = canon(nb.current!.boxSettingsOf(box));
       final h = holdRead(p1, thenThrow: Exception('the disk went away'));
-      final request = ask(code, one(p1, box));
+      final args = one(p1, box);
+      final request = ask(code, args);
       await until(h.reached);
       expect(canon(nb.current!.boxSettingsOf(box)), before, reason: 'nothing committed in memory while the publish is held');
       await expectLater(service.connect(box, role: AiCodeRole.writer, label: 'C'), throwsA(isA<AiAccessException>()));
@@ -390,7 +399,8 @@ void main() {
       final box = await makeAi(code);
       await nb.flush();
       final h = holdRead(p1);
-      final request = ask(code, one(p1, box));
+      final args = one(p1, box);
+      final request = ask(code, args);
       await until(h.reached);
       await nb.rename(p1, 'Renamed during the issue');
       h.release.complete();
@@ -434,7 +444,8 @@ void main() {
       final other = await makeAi(code);
       await nb.flush();
       final h = holdRead(p1);
-      final request = ask(code, one(p1, box));
+      final args = one(p1, box);
+      final request = ask(code, args);
       await until(h.reached);
       final codec = nb.modules.codecs.codecFor(aiBoxTypeId)!;
       final d = ((nb.current!.page.node(other)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>();
@@ -469,7 +480,8 @@ void main() {
       final earlier = await service.connect(box, role: AiCodeRole.writer, label: 'earlier');
       await nb.flush();
       final h = holdRead(p1);
-      final request = ask(code, one(p1, box));
+      final args = one(p1, box);
+      final request = ask(code, args);
       await until(h.reached);
       final codec = nb.modules.codecs.codecFor(aiBoxTypeId)!;
       final d = ((nb.current!.page.node(box)! as BoxRecord).data!.decode()! as Map).cast<String, Object?>();
@@ -553,7 +565,7 @@ void main() {
   group('the issuing mark', () {
     // The job is stalled in its tail (after the new file landed), or throws
     // after the publish.
-    Future<({String code, String box, String a, String b, Completer<void> release, Future<AiLinkResponse> request})> stalledTail() async {
+    Future<({String code, String box, String a, String b, String alias, Completer<void> release, Future<AiLinkResponse> request})> stalledTail() async {
       await boot(timings: const AiLinkTimings(deadline: kDeadline));
       final code = await connected();
       final box = await makeAi(code);
@@ -561,15 +573,16 @@ void main() {
       expect(await write(a, box, AiLinkMode.append), isA<AiLinkWritten>());
       await nb.flush();
       final h = holdTail(p1);
-      final request = ask(code, one(p1, box));
+      final args = one(p1, box);
+      final request = ask(code, args);
       await until(h.reached);
-      return (code: code, box: box, a: a, b: '', release: h.release, request: request);
+      return (code: code, box: box, a: a, b: '', alias: args['alias']! as String, release: h.release, request: request);
     }
 
     test('the tail held past the cutoff: the panel\'s connect is busy, A is refused on read_box and write_box, and afterwards only the steward\'s code is live', () async {
       final s = await stalledTail();
       final entry = codesOf(await s.request).single; // answered at the cutoff
-      final token = entry['code']! as String;
+      expect(entry['message'], contains('Not confirmed'), reason: 'the alias is saved once the tail ends');
       await expectLater(
         service.connect(s.box, role: AiCodeRole.writer, label: 'C'),
         throwsA(isA<AiAccessException>().having((e) => e.message, 'message', aiBoxIssuingText)),
@@ -580,6 +593,8 @@ void main() {
       s.release.complete();
       await nb.flush();
       expect(refused(await write(s.a, s.box, AiLinkMode.append)), isTrue);
+      await realIoUntil(() => service.aliases!.read().named(s.alias) != null, 'the alias to be saved once the tail ended');
+      final token = service.aliases!.read().named(s.alias)!.code;
       expect(await write(token, s.box, AiLinkMode.append), isA<AiLinkWritten>());
       final live = (await settingsOf(p1, s.box)).access!;
       expect(live.codes.where((c) => !live.revoked.contains(c.id)).map((c) => c.id), [parseAiToken(token)!.id]);
@@ -706,7 +721,8 @@ void main() {
           }
         };
         final entry = codesOf(await ask(code, one(p1, box))).single;
-        expect(entry['code'], isA<String>());
+        expect(entry['message'], contains('Not confirmed'), reason: 'the file was not read back, so no alias was saved: $entry');
+        expect(service.aliases!.read().aliases, isEmpty);
         await expectLater(service.connect(box, role: AiCodeRole.writer, label: 'C'), throwsA(isA<AiAccessException>()));
         expect(refused(await read(a, box)), isTrue);
       });
@@ -748,7 +764,8 @@ void main() {
         };
       };
       final entry = codesOf(await ask(code, one(p2, box))).single;
-      expect(entry['code'], isA<String>(), reason: '$entry');
+      expect(entry['message'], contains('Not confirmed'), reason: '$entry');
+      expect(service.aliases!.read().aliases, isEmpty, reason: 'a dud: no alias saved');
       debugPublishAsAndroid = null;
       nonLinkPublisher = null;
       nb.syncHook = null;
@@ -819,9 +836,8 @@ void main() {
       nb.syncHook = null;
       // The answer was built at the cutoff, with the yes still recorded (the retry had not run); the job ends on its own.
       await Future<void>.delayed(const Duration(seconds: 2));
-      final token = entry['code'];
-      expect(token, isA<String>(), reason: 'the answer holds the recorded yes: a dud, its entry never landed: $entry');
-      expect(codeOf(await write(token! as String, box, AiLinkMode.append)), AiLinkCode.badCode, reason: 'the dud code is refused');
+      expect(entry['message'], contains('Not confirmed'), reason: 'a dud, its entry never landed: $entry');
+      expect(service.aliases!.read().aliases, isEmpty, reason: 'no alias for a dud');
       await nb.flush();
       expect((await settingsOf(p2, box)).access?.codes ?? const [], isEmpty, reason: 'the publish never happened: no entry in the file');
       expect((await settingsOf(p2, box)).access?.revoked ?? const <String>[], isEmpty, reason: 'nothing retired');
@@ -918,7 +934,8 @@ void main() {
       final b = await blocker(code);
       final box = await makeAi(code);
       final shown = asked.length;
-      final request = ask(code, one(p1, box));
+      final args = one(p1, box);
+      final request = ask(code, args);
       await Future<void>.delayed(const Duration(milliseconds: 2600)); // the cutoff is 3 s after the request began
       b.hold.complete(false); // the queue is free with about 0.4 s to the cutoff
       final entry = codesOf(await request).single;

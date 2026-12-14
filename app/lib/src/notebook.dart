@@ -13436,7 +13436,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // ended the publish.
     if (plan.recordedToken != null) {
       await _reconcileIssued(plan, loc, pageId, key, published);
-      return AiLinkStewardDone({'page': pageId, 'box': ask.box, 'code': plan.recordedToken});
+      return AiLinkStewardDone({'page': pageId, 'box': ask.box, 'alias': ask.alias});
     }
     if (why != null) return why!;
     if (denied != null) return AiLinkResponse.error(denied);
@@ -13455,7 +13455,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // session shows takes that text in by a three-way merge against its own base,
   // so what the user typed stays. Landed boxes get their housekeeping; a page
   // that did not take it in is put in save trouble and its mark is kept.
-  Future<void> _reconcileIssued(AiWriterCodePlan plan, String loc, String pageId, String key, NotedPage? published) async {
+  Future<void> _reconcileIssued(AiWriterCodePlan plan, String loc, String pageId, String key, NotedPage? published, {bool revoking = false}) async {
     final mark = plan.mark;
     String? text;
     var landed = published != null;
@@ -13468,7 +13468,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (text != null) {
         final id = plan.recordedId;
-        if (!landed && id != null) landed = _fileHoldsCode(text, plan.ask.box, id);
+        if (!landed && id != null) landed = revoking ? _fileRevokesCode(text, plan.ask.box, id) : _fileHoldsCode(text, plan.ask.box, id);
         final c = _current;
         if (c != null && c.page.id == pageId) {
           _known[key] = text;
@@ -13483,21 +13483,101 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       debugPrint('Taking in an issued Writer code failed for page $pageId: ${e.runtimeType}');
       ok = false;
     }
-    if (landed) _confirmedInFile(plan);
-    if (ok) return;
-    final c = _current;
-    if (c != null && c.page.id == pageId) {
-      _setTrouble(
-        TroubleState(
-          TroubleKind.failing,
-          pageId: pageId,
-          title: _titleOrUntitled(c.page.meta.title),
-          reason: "the page couldn't take in a change to its AI codes",
-          canSaveCopy: pickFolder != null,
-        ),
-      );
+    // The code is in the page file: this machine approves it, and its alias is
+    // saved (0272). An alias that can't be saved leaves a code nobody holds, which
+    // is revoked with a page write of its own, whatever the request's cutoff.
+    var revoke = false;
+    if (revoking) {
+      plan.aliasProgress = landed ? AiAliasProgress.revoked : AiAliasProgress.leftOver;
+    } else if (landed) {
+      _confirmedInFile(plan);
+      revoke = !_saveIssuedAlias(plan);
     }
-    if (mark is _IssueMark) mark.stale = true;
+    if (!ok) {
+      final c = _current;
+      if (c != null && c.page.id == pageId) {
+        _setTrouble(
+          TroubleState(
+            TroubleKind.failing,
+            pageId: pageId,
+            title: _titleOrUntitled(c.page.meta.title),
+            reason: "the page couldn't take in a change to its AI codes",
+            canSaveCopy: pickFolder != null,
+          ),
+        );
+      }
+      if (mark is _IssueMark) mark.stale = true;
+    }
+    if (revoke) await _revokeIssued(plan, loc, pageId, key);
+  }
+
+  // The new code is in the page file and its alias is saved under the name the
+  // steward asked for. The old Writer's other aliases go (by code id) whatever
+  // happened. False: the alias couldn't be saved (the name was taken meanwhile,
+  // the store is busy, unreadable or can't be restricted).
+  bool _saveIssuedAlias(AiWriterCodePlan plan) {
+    final service = aiAccess;
+    final token = plan.recordedToken;
+    var status = AiAliasSave.failed;
+    if (service != null && token != null) {
+      try {
+        status = service.aliases?.save(plan.ask.alias, token, replacesCodeId: plan.aliasSeenId) ?? AiAliasSave.failed;
+      } on Object {
+        status = AiAliasSave.failed;
+      }
+      service.removeAliasesOf(plan.writerIds);
+      service.changed();
+    }
+    if (status == AiAliasSave.saved) plan.aliasProgress = AiAliasProgress.saved;
+    return status == AiAliasSave.saved;
+  }
+
+  // A code nobody holds (its alias couldn't be saved): revoked with a page write
+  // of its own, on an open page or a closed one, not tied to the request's
+  // cutoff. [AiAliasProgress.revoked] only once the write has landed.
+  Future<void> _revokeIssued(AiWriterCodePlan plan, String loc, String pageId, String key) async {
+    final id = plan.recordedId;
+    if (id == null) {
+      plan.aliasProgress = AiAliasProgress.leftOver;
+      return;
+    }
+    NotedPage? changed(NotedPage p) {
+      final live = _stewardLive(p, plan.ask.box, aiBoxTypeId);
+      if (live == null || !live.codec.hasBoxSettings) return null;
+      final data = live.codec.withBoxSettings(live.data, boxSettingsRevoke(live.codec.boxSettings(live.data), [id]));
+      if (data == null) return null;
+      return p.replaceNode(commitBox(live.box, live.codec, data, device: deviceName, at: DateTime.now().millisecondsSinceEpoch));
+    }
+
+    NotedPage? published;
+    _stewardPublishing = pageId;
+    try {
+      published = await _updateClosedPage(loc, pageId, changed, authorize: () => null, adoptMeta: false);
+    } on Object catch (e) {
+      debugPrint('Revoking an unsaved alias code failed for page $pageId: ${e.runtimeType}');
+    } finally {
+      _stewardPublishing = null;
+    }
+    await _reconcileIssued(plan, loc, pageId, key, published, revoking: true);
+    try {
+      aiAccess?.store.dropLocal(id);
+    } on Object {
+      // The tombstone refuses the code already.
+    }
+    aiAccess?.changed();
+  }
+
+  // Whether the page [text] holds a tombstone for the code [codeId] in the
+  // settings of AI box [boxId].
+  bool _fileRevokesCode(String text, String boxId, String codeId) {
+    try {
+      final page = readPage(text);
+      final b = page.node(boxId);
+      if (b is! BoxRecord) return false;
+      return BoxSettings.read(_aiSettingsOn(page, b))?.access?.revoked.contains(codeId) ?? false;
+    } on Object {
+      return false;
+    }
   }
 
   // The text of [pageId]'s file as it is now, read the way the notebook reads
@@ -14820,6 +14900,28 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     return _legacyHit(page, code)?.access.askBeforeWrite ?? false;
   }
+  // What the pages this app can read say of [codeId]: revoked (a tombstone),
+  // expired or live, an Organize code of a binder's steward included; not found
+  // when none holds it (its page may not be loaded). A page that can't be read
+  // where the code was last known to be throws [AiLookupBusy], which the caller
+  // takes as "live".
+  @override
+  Future<AiAliasCodeState> aiCodeState(String codeId) async {
+    final now = DateTime.now();
+    final h = await _aiFindCodeInner(codeId);
+    if (h != null) {
+      if (h.isRevoked) return AiAliasCodeState.revoked;
+      return h.toAiCode(null).isExpired(now) ? AiAliasCodeState.expired : AiAliasCodeState.live;
+    }
+    final s = await aiFindStewardCode(codeId);
+    if (s != null) {
+      final revoked = s.data.revoked.contains(codeId);
+      if (revoked) return AiAliasCodeState.revoked;
+      return s.code.toAiCode(revoked: false).isExpired(now) ? AiAliasCodeState.expired : AiAliasCodeState.live;
+    }
+    return AiAliasCodeState.notFound;
+  }
+
   @override
   Future<DocCodeHit?> aiFindCode(String codeId) async {
     final h = await _aiFindCodeInner(codeId);

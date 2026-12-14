@@ -1089,6 +1089,8 @@ extension NotebookSteward on Notebook {
     // The new code needs this machine's approval, which a crash before this
     // write leaves to be asked once; the old code is already refused.
     try {
+      // The old code is revoked and saved: its aliases go, by code id (0272).
+      aiAccess?.removeAliasesOf([codeId]);
       aiAccess?.store.replaceStewardCode(
         oldCode: codeId,
         newCode: token.id,
@@ -1136,6 +1138,7 @@ extension NotebookSteward on Notebook {
       notifyListeners();
     }
     try {
+      aiAccess?.removeAliasesOf([codeId]);
       aiAccess?.store.dropStewardApproval(codeId);
     } on Object {
       // The tombstone refuses the code already.

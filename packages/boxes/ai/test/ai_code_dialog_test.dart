@@ -1,0 +1,159 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_ai/noted_box_ai.dart';
+
+// The code dialog's "Save for a local AI as..." (0272).
+
+const _code = 'noted_0123456789abcdef_madeUpKeyForTheTestOnly';
+
+void main() {
+  late List<(String, AiAliasHolder?)> saves;
+  late AiAliasHolder? holder;
+  late AiAliasOutcome outcome;
+  var done = 0;
+
+  AiAliasOffer offer() => AiAliasOffer(
+    check: (name) async => holder,
+    save: (name, seen) async {
+      saves.add((name, seen));
+      return outcome;
+    },
+  );
+
+  Future<void> show(
+    WidgetTester tester, {
+    AiAliasOffer? o,
+    String? prefill,
+  }) async {
+    saves = [];
+    holder = null;
+    outcome = const AiAliasOutcome.saved();
+    done = 0;
+    await tester.pumpWidget(const SizedBox()); // a fresh dialog state
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AiCodeDialog(
+            label: 'Box',
+            code: _code,
+            keyPrefix: 'd',
+            copyKey: 'd-copy',
+            onDone: () => done++,
+            offer: o,
+            prefill: prefill,
+          ),
+        ),
+      ),
+    );
+  }
+
+  testWidgets('without an offer there is no alias field', (tester) async {
+    await show(tester);
+    expect(find.byKey(const ValueKey('d-alias')), findsNothing);
+    expect(find.text(_code), findsOneWidget);
+  });
+
+  testWidgets('a name is saved, then the code is hidden behind Show', (
+    tester,
+  ) async {
+    await show(tester, o: offer());
+    await tester.enterText(find.byKey(const ValueKey('d-alias')), '  Chat A ');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('d-alias-save')));
+    await tester.pumpAndSettle();
+    expect(saves, [('Chat A', null)]);
+    expect(find.byKey(const ValueKey('d-alias-saved')), findsOneWidget);
+    expect(find.text(_code), findsNothing, reason: 'hidden once saved');
+    expect(find.byKey(const ValueKey('d-hidden')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('d-show')));
+    await tester.pump();
+    expect(find.text(_code), findsOneWidget);
+  });
+
+  testWidgets('the replaced code\'s alias is prefilled and still needs Save', (
+    tester,
+  ) async {
+    await show(tester, o: offer(), prefill: 'Chat A');
+    expect(
+      (tester.widget(
+        find.byKey(const ValueKey('d-alias')),
+      ) as TextField).controller!.text,
+      'Chat A',
+    );
+    expect(saves, isEmpty);
+  });
+
+  testWidgets('a bad name shows the rule and saves nothing', (tester) async {
+    await show(tester, o: offer());
+    await tester.enterText(find.byKey(const ValueKey('d-alias')), 'noted_x');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('d-alias-save')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('d-alias-error')), findsOneWidget);
+    expect(saves, isEmpty);
+  });
+
+  testWidgets(
+    'a name held by a live code asks Replace? with Cancel the default; Cancel saves nothing',
+    (tester) async {
+      await show(tester, o: offer());
+      holder = const AiAliasHolder(codeId: 'x', revoked: false);
+      await tester.enterText(find.byKey(const ValueKey('d-alias')), 'Mine');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('d-alias-save')));
+      await tester.pumpAndSettle();
+      expect(find.text('Replace?'), findsOneWidget);
+      expect(
+        (tester.widget(
+          find.byKey(const ValueKey('d-replace-cancel')),
+        ) as TextButton).autofocus,
+        isTrue,
+      );
+      await tester.tap(find.byKey(const ValueKey('d-replace-cancel')));
+      await tester.pumpAndSettle();
+      expect(saves, isEmpty);
+      expect(find.text(_code), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Replace saves with what was seen; a name of a revoked code is taken without asking',
+    (tester) async {
+      await show(tester, o: offer());
+      holder = const AiAliasHolder(codeId: 'x', revoked: false);
+      await tester.enterText(find.byKey(const ValueKey('d-alias')), 'Mine');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('d-alias-save')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('d-replace-confirm')));
+      await tester.pumpAndSettle();
+      expect(saves.single.$2?.codeId, 'x');
+
+      await show(tester, o: offer());
+      holder = const AiAliasHolder(codeId: 'y', revoked: true);
+      await tester.enterText(find.byKey(const ValueKey('d-alias')), 'Old');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('d-alias-save')));
+      await tester.pumpAndSettle();
+      expect(find.text('Replace?'), findsNothing);
+      expect(saves.single.$2?.revoked, isTrue);
+    },
+  );
+
+  testWidgets('a failed save shows the message and keeps the code visible', (
+    tester,
+  ) async {
+    await show(tester, o: offer());
+    outcome = const AiAliasOutcome.failed('The store is busy.');
+    await tester.enterText(find.byKey(const ValueKey('d-alias')), 'Mine');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('d-alias-save')));
+    await tester.pumpAndSettle();
+    expect(find.text('The store is busy.'), findsOneWidget);
+    expect(find.text(_code), findsOneWidget);
+  });
+}

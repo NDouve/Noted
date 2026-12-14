@@ -271,6 +271,17 @@ class StorageErrorApp extends StatelessWidget {
 /// has no AI service, so nothing is written there.
 Directory defaultAiDataFolder([File? bindersFile]) => (bindersFile ?? defaultBindersFile()).absolute.parent;
 
+/// The folder of the alias store (0272). The real one (see
+/// [aiAliasDirectoryPath]) only when the app runs with its default files: a
+/// run with its own binders file (a test, a scratch profile) keeps its aliases
+/// in an `aliases` folder beside it, so it can never write the user's real
+/// store. Null when the platform gives none.
+Directory? defaultAiAliasFolder([File? bindersFile]) {
+  if (bindersFile != null) return Directory('${bindersFile.absolute.parent.path}${Platform.pathSeparator}aliases');
+  final path = aiAliasDirectoryPath(Platform.environment, Platform.operatingSystem);
+  return path == null ? null : Directory(path);
+}
+
 /// The notebook with this build's platform wiring (0129): on mobile there is
 /// no AI access service (no MCP server), no folder watching and no folder
 /// picker (neither file_selector's iOS nor its Android folder picker gives
@@ -299,6 +310,7 @@ Notebook buildAppNotebook({
       ? null
       : AiAccessService(
           dataFolder: defaultAiDataFolder(binders),
+          aliasFolder: defaultAiAliasFolder(bindersFile),
           pageOfBox: (id) async {
             try {
               return await notebook.aiPageOfBox(id);

@@ -10,6 +10,8 @@ import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/alias_helpers.dart';
+
 import 'support/notebook_folder.dart';
 
 // Box labels and sealed boxes in the running app (task 6): the steward's
@@ -30,7 +32,7 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('noted_sealed_app');
     data = await Directory('${root.path}/data').create();
-    service = AiAccessService(dataFolder: data);
+    service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     nb = Notebook(
       PageStore(await Directory('${data.path}/pages').create()),
       buildModules(aiAccess: service),
@@ -298,6 +300,7 @@ void main() {
         'label': 'Research',
         'permission': 'append',
         'closed_writes': false,
+        'alias': testAlias(),
       });
       expect(err(r), contains(sealedBoxText));
       expect(

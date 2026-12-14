@@ -175,6 +175,11 @@ class _AiConnectionsDialogState extends State<AiConnectionsDialog> {
                 keyPrefix: 'ai',
                 boxCode: true,
                 onRevoke: () => _revoke(context, c),
+                aliases: access.aliasNames(c.id),
+                onRemoveAlias: (name) => _run(() async {
+                  final why = await access.removeAlias(name, c.id);
+                  if (why != null) throw StateError(why);
+                }),
               ),
             ),
         SizedBox(height: m.space2),

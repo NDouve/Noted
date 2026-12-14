@@ -131,7 +131,7 @@ void main() {
 
     final process = await Process.start(
       'dart',
-      ['run', 'bin/noted_mcp.dart', '--data-dir', data.path],
+      ['run', 'bin/noted_mcp.dart', '--data-dir', data.path, '--alias-dir', '${data.path}${Platform.pathSeparator}no-aliases'],
       workingDirectory: '../packages/noted_mcp',
       runInShell: true,
     );

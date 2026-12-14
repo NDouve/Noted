@@ -20,6 +20,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
+import 'support/alias_helpers.dart';
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
@@ -45,7 +46,7 @@ void main() {
   Future<void> boot({AiLinkTimings timings = const AiLinkTimings(), ModuleRegistry Function()? modules}) async {
     root = await Directory.systemTemp.createTemp('noted_steward_codes');
     data = await Directory('${root.path}/data').create();
-    service = AiAccessService(dataFolder: data);
+    service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     final store = PageStore(await Directory('${data.path}/pages').create());
     nb = Notebook(
       store,
@@ -113,13 +114,14 @@ void main() {
     'label': label,
     'permission': permission,
     'closed_writes': closed,
+    'alias': testAlias(),
   };
 
   Future<AiLinkResponse> ask(String code, Map<String, Object?> args) => tool(code, 'request_writer_code', args);
 
   List<Map<String, Object?>> codesOf(AiLinkResponse r) {
     expect(r, isA<AiLinkStewardDone>(), reason: '$r');
-    return [for (final e in (r as AiLinkStewardDone).result['codes']! as List) (e as Map).cast<String, Object?>()];
+    return withCodes(service, [for (final e in (r as AiLinkStewardDone).result['codes']! as List) (e as Map).cast<String, Object?>()]);
   }
 
   // The box as its page file holds it (everything saved first).
@@ -712,7 +714,7 @@ void main() {
       expect((await settingsOf(p2, b)).access!.closedWritesSwitch, isTrue);
     });
 
-    test('the key is in neither the page file, ai-access.json, nor the activity; the activity names ids', () async {
+    test('the key is in neither the page file, ai-access.json, nor the activity (only the alias store holds it); the activity names ids', () async {
       await boot();
       final code = await connected();
       final box = await makeAi(code);
@@ -723,6 +725,8 @@ void main() {
       service.dispose();
       for (final f in root.listSync(recursive: true).whereType<File>()) {
         if (f.path.endsWith('.lock')) continue;
+        // The alias store holds the code by design, in a file only this account reads.
+        if (f.path.contains('${Platform.pathSeparator}aliases${Platform.pathSeparator}')) continue;
         final text = String.fromCharCodes(f.readAsBytesSync());
         expect(text, isNot(contains(token)), reason: f.path);
         expect(text, isNot(contains(key)), reason: '${f.path} holds the key');
@@ -734,7 +738,7 @@ void main() {
       expect(log, contains('steward_code'));
       expect(log, contains('"approvedBy":"user"'));
       expect(log, contains('steward_request_writer_code'), reason: 'one line for the request, on the steward\'s activity');
-      service = AiAccessService(dataFolder: data);
+      service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     });
   });
 

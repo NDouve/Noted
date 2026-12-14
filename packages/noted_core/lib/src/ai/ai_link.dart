@@ -236,8 +236,12 @@ const String aiLinkFeatureRevision = 'revision1';
 /// 2026-12-13-02).
 const String aiLinkFeatureEntry = 'entry1';
 
+/// The feature that says the app saves a code under an alias and answers a
+/// `request_writer_code` with the alias, never the code (0272).
+const String aiLinkFeatureAlias = 'alias1';
+
 /// What this build of the app takes beyond the base protocol.
-const List<String> aiLinkFeatures = [aiLinkFeatureRevision, aiLinkFeatureEntry];
+const List<String> aiLinkFeatures = [aiLinkFeatureRevision, aiLinkFeatureEntry, aiLinkFeatureAlias];
 
 /// The proof line (without the newline) the app answers a hello with.
 /// [features] is [aiLinkFeatures] for the app; an empty list is left out.

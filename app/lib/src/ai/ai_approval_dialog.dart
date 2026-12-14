@@ -211,6 +211,7 @@ class _CodeRow extends StatelessWidget {
           field('Box', row.box),
           field('Page', row.page),
           field('Label', row.label),
+          field('Saved on this computer as', '"${row.alias}"', key: const ValueKey('writer-code-alias')),
           Row(
             children: [
               Text('Permission: ', style: small?.copyWith(color: theme.colorScheme.onSurfaceVariant)),

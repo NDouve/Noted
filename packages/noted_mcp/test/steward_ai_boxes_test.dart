@@ -42,7 +42,7 @@ void main() {
   );
 
   Future<FakeNoted> fake() async {
-    final f = await FakeNoted.start(data);
+    final f = await FakeNoted.start(data, features: const [aiLinkFeatureAlias]);
     addTearDown(f.close);
     return f;
   }
@@ -52,6 +52,7 @@ void main() {
   const one = {
     'page_id': Ids.binderPriv,
     'box_id': 'ai1',
+    'alias': 'Research bot',
     'label': 'Research',
     'permission': 'edit',
     'closed_writes': true,
@@ -94,11 +95,11 @@ void main() {
     expect(out.text, 'type must be "note", "flow" or "ai".');
   });
 
-  test('request_writer_code goes to the app as that op with its arguments, and the code is in the tool result only', () async {
+  test('request_writer_code goes to the app as that op with its arguments, and the answer names the alias, never a code', () async {
     final f = await fake();
     f.answer = (_) => AiLinkStewardDone({
       'codes': [
-        {'page': Ids.binderPriv, 'box': 'ai1', 'code': _issued},
+        {'page': Ids.binderPriv, 'box': 'ai1', 'alias': 'Research bot'},
       ],
     }).encode();
     final before = snapshot();
@@ -106,7 +107,7 @@ void main() {
     expect(out.isError, isFalse, reason: out.text);
     expect(jsonDecode(out.text), {
       'codes': [
-        {'page': Ids.binderPriv, 'box': 'ai1', 'code': _issued},
+        {'page': Ids.binderPriv, 'box': 'ai1', 'alias': 'Research bot'},
       ],
     });
     final sent = f.requests.single as AiLinkSteward;
