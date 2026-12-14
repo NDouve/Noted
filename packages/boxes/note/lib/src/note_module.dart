@@ -609,6 +609,9 @@ class _NoteEditorState extends State<_NoteEditor>
         if (mounted && !_editing) {
           _disposeEditor();
           _lightDoc = null;
+          // The light view was built from the editor's document: build it
+          // again from the saved data.
+          setState(() {});
         }
       });
       return;
