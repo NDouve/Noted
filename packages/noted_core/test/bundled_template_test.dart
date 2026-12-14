@@ -173,6 +173,37 @@ void main() {
       expect(stewardRulesAreEmpty(stewardRulesDocumentOf('')), isTrue);
       expect(stewardRulesAreEmpty(stewardRulesDocumentOf('x')), isFalse);
     });
+
+    test('only blank paragraphs count as empty, anything else as rules', () {
+      Map<String, Object?> doc(Map<String, Object?> block) => {
+        'document': {
+          'type': 'page',
+          'children': [block],
+        },
+      };
+      Map<String, Object?> para(Object? insert) => {
+        'type': 'paragraph',
+        'data': {
+          'delta': [
+            {'insert': insert},
+          ],
+        },
+      };
+      expect(stewardRulesAreEmpty(doc(para('  '))), isTrue);
+      expect(stewardRulesAreEmpty(doc({'type': 'paragraph'})), isTrue);
+      expect(
+        stewardRulesAreEmpty(
+          doc({
+            ...para(''),
+            'children': [para('Nested rule')],
+          }),
+        ),
+        isFalse,
+        reason: 'a nested rule',
+      );
+      expect(stewardRulesAreEmpty(doc(para({'later': 1}))), isFalse, reason: 'an insert this build does not know');
+      expect(stewardRulesAreEmpty(doc({'type': 'divider'})), isFalse, reason: 'another block');
+    });
   });
 
   group('a template made from a tracker page keeps no history', () {
@@ -249,6 +280,45 @@ void main() {
         },
       );
     }
+
+    group('a box that is not decoded loses those members only', () {
+      BoxRecord strip(String data) {
+        final box = BoxRecord.create(
+          id: 'b1',
+          typeId: flowTypeId,
+          dataVersion: 1,
+          bounds: const Bounds(0, 0, 4, 4),
+          data: RawJson.trusted(data),
+          snapshotText: 'A review',
+          rev: 'r1',
+        );
+        return withoutCopiedSettings(pageOf(box), CodecRegistry(), skipTypes: {flowTypeId}).nodes.single as BoxRecord;
+      }
+
+      const a = '{ "big" : 12345678901234567890123, "tracker" : { "v" : 1';
+      const b = ', "later":[ 1 ] } ';
+      const c = ', "statuses":[ ], "items" : [ {"id":"z", "title":"Z"}, {"id":"a","title":"A"} ] }';
+
+      test('every other byte stays', () {
+        final out = strip('$a, "applied" : [{"id":"p1","at":5}]$b, "review" : {"at":9,"text":"A review"}$c');
+        expect(out.data!.text, '$a$b$c');
+        expect(out.snapshotText, isNot(contains('A review')));
+        expect(out.snapshotText, contains('Z'));
+        expect(out.rev, isNot('r1'));
+      });
+
+      test('a key written twice goes at every place', () {
+        final out = strip('{"review":{"text":"A review"},"tracker":{"applied":[],"v":1,"applied":[1]},"statuses":[],"items":[],"review":1}');
+        expect(out.data!.text, '{"tracker":{"v":1},"statuses":[],"items":[]}');
+      });
+
+      test('data that does not read as a flow loses them too, and its snapshot', () {
+        const twice = ',"items":[{"id":"a"},{"id":"a"}]}';
+        final out = strip('{"tracker":{"v":1,"applied":[1]},"review":{"text":"A review"}$twice');
+        expect(out.data!.text, '{"tracker":{"v":1}$twice');
+        expect(out.snapshotText, isNot(contains('A review')));
+      });
+    });
 
     test('a flow box with nothing to strip is left byte for byte', () {
       final box = BoxRecord.create(

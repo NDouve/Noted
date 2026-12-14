@@ -133,6 +133,27 @@ Map<String, Object?> stewardRulesDocumentOf(String text) => {
   },
 };
 
-/// Whether a steward rules document holds no text.
-bool stewardRulesAreEmpty(Map<String, Object?> rules) =>
-    noteToMarkdown(rules).trim().isEmpty;
+/// Whether a steward rules document holds nothing: only paragraphs without
+/// children, whose text is blank. Anything else, also what this build doesn't
+/// know, counts as rules, so it is never overwritten.
+bool stewardRulesAreEmpty(Map<String, Object?> rules) {
+  final doc = rules['document'];
+  if (doc == null) return rules.isEmpty;
+  if (doc is! Map) return false;
+  final blocks = doc['children'] ?? const <Object?>[];
+  return blocks is List && blocks.every(_blankParagraph);
+}
+
+bool _blankParagraph(Object? block) {
+  if (block is! Map || block['type'] != 'paragraph') return false;
+  final children = block['children'];
+  if (children != null && !(children is List && children.isEmpty)) return false;
+  final data = block['data'];
+  final delta = data is Map ? data['delta'] : null;
+  if (delta == null) return true;
+  return delta is List &&
+      delta.every((op) {
+        final insert = op is Map ? op['insert'] : null;
+        return insert is String && insert.trim().isEmpty;
+      });
+}
