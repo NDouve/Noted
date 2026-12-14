@@ -23,6 +23,9 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  # The editor-released test forces a full GC and walks retaining paths: a
+  # Flutter team package already in the lock file (it ships with flutter_test).
+  leak_tracker: 11.0.2
   # The tests build an editor and press keys in it; same pinned ref as the
   # note box (an existing dependency).
   appflowy_editor:

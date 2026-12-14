@@ -15782,6 +15782,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @visibleForTesting
   DateTime? get readBudgetEndForTest => _readBudgetEnd;
 
+  /// How many page readings wait for the saves now.
+  @visibleForTesting
+  int get readsWaitingForTest => _readsWaiting;
+
   /// Moves the read budget and the last reading [by] into the past.
   @visibleForTesting
   void ageReadBudgetForTest(Duration by) {

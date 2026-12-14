@@ -131,48 +131,54 @@ void main() {
     expect(phases, contains('reading'));
   });
 
-  test('a reading that comes while others wait for the save shares their 10 s budget instead of restarting it', () async {
-    final other = await nb.createPage(binderPath: binderPath);
-    await nb.open(page);
-    await settleNotebooks(notebooks: [nb]);
-    final waiting = <String>[];
-    NotebookSteward.stewardPageReadHookForTest = (phase) {
-      if (phase == 'waiting') waiting.add(phase);
-      return null;
-    };
-    DateTime? first;
-    DateTime? second;
-    final reads = <Future<String?>>[];
-    for (final g in gates) {
-      g.beforeReplaceOnce = () async {
-        // Readings of the setup are not this walk: its budget starts with the first read.
-        nb.ageReadBudgetForTest(const Duration(seconds: 20));
-        final w0 = waiting.length;
-        reads.add(Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other)));
-        await until(() => waiting.length > w0, what: 'the first read to wait');
-        first = nb.readBudgetEndForTest;
-        // A moment later, by the clock, a second read comes.
-        await until(() => DateTime.now().isAfter(first!.subtract(const Duration(seconds: 10))), what: 'the clock to move on');
-        reads.add(Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other)));
-        await until(() => waiting.length > w0 + 1, what: 'the second read to wait');
-        second = nb.readBudgetEndForTest;
+  for (final early in [false, true]) {
+    test('a reading that comes while others wait for the save shares their 10 s budget instead of restarting it${early ? ' (one was waiting before)' : ''}', () async {
+      final other = await nb.createPage(binderPath: binderPath);
+      await nb.open(page);
+      await settleNotebooks(notebooks: [nb]);
+      final waiting = <String>[];
+      NotebookSteward.stewardPageReadHookForTest = (phase) {
+        if (phase == 'waiting') waiting.add(phase);
+        return null;
       };
-    }
-    nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 200, 40)));
-    await nb.flush();
-    expect(first, isNotNull);
-    expect(second, first, reason: 'the second read waits within the first read\'s budget');
-    for (final r in reads) {
-      await r.guard('a read did not finish');
-    }
-  });
+      DateTime? first;
+      DateTime? second;
+      final reads = <Future<String?>>[];
+      for (final g in gates) {
+        g.beforeReplaceOnce = () async {
+          if (early) {
+            reads.add(Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other)));
+            await until(() => waiting.isNotEmpty, what: 'the early read to wait');
+          }
+          // Finished readings of the setup are not this walk: its budget starts
+          // with the first read. One that is waiting already shares its budget.
+          if (nb.readsWaitingForTest == 0) nb.ageReadBudgetForTest(const Duration(seconds: 20));
+          final w0 = waiting.length;
+          reads.add(Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other)));
+          await until(() => waiting.length > w0, what: 'the first read to wait');
+          first = nb.readBudgetEndForTest;
+          // A moment later, by the clock, a second read comes.
+          await until(() => DateTime.now().isAfter(first!.subtract(const Duration(seconds: 10))), what: 'the clock to move on');
+          reads.add(Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other)));
+          await until(() => waiting.length > w0 + 1, what: 'the second read to wait');
+          second = nb.readBudgetEndForTest;
+        };
+      }
+      nb.current!.insertBox(createBox(nb.modules.codecs.codecFor('noted.note')!, const Bounds(40, 40, 200, 40)));
+      await nb.flush();
+      expect(first, isNotNull);
+      expect(second, first, reason: 'the second read waits within the first read\'s budget');
+      for (final r in reads) {
+        await r.guard('a read did not finish');
+      }
+    });
+  }
 
   test('a reading after a finished one waits with a budget of its own, not with what that one left', () async {
     final other = await nb.createPage(binderPath: binderPath);
     await nb.open(page);
     await settleNotebooks(notebooks: [nb]);
     await nb.aiPageOfBox('no-such-box', hint: other); // ends at once
-    nb.ageReadBudgetForTest(const Duration(seconds: 9));
     Duration? left;
     Future<String?>? reading;
     final waits = Completer<void>();
@@ -182,6 +188,9 @@ void main() {
     };
     for (final g in gates) {
       g.beforeReplaceOnce = () async {
+        // Aged here, where no reading runs: one of the setup that ended after the
+        // ageing would count as the walk this reading belongs to.
+        if (nb.readsWaitingForTest == 0) nb.ageReadBudgetForTest(const Duration(seconds: 9));
         reading = Zone.root.run(() => nb.aiPageOfBox('no-such-box', hint: other));
         await waits.future.guard('the read did not wait');
         left = nb.readBudgetEndForTest!.difference(DateTime.now());

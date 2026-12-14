@@ -352,6 +352,25 @@ void main() {
       expect(t.takeException(), isNull);
     });
 
+    testWidgets('the slash menu offers Image', (t) async {
+      final c = await pump(t, doc([para('')]));
+      final editor = await edit(t, c);
+      editor.selection = Selection.collapsed(Position(path: [0]));
+      await noteSlashCommand.execute(editor);
+      await frames(t);
+      expect(menuItem('Image'), findsOneWidget);
+    });
+
+    testWidgets('the slash menu for private input has no Image item', (t) async {
+      final c = await pump(t, doc([para('')]));
+      final editor = await edit(t, c);
+      editor.selection = Selection.collapsed(Position(path: [0]));
+      await noteSlashCommandWith(SelectionMenuStyle.light, images: false).execute(editor);
+      await frames(t);
+      expect(menuItem('Bulleted List'), findsOneWidget);
+      expect(menuItem('Image'), findsNothing);
+    });
+
     testWidgets('the slash menu inserts a block equation and edits it', (
       t,
     ) async {

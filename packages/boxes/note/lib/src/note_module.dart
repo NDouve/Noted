@@ -242,6 +242,7 @@ class _NoteEditorState extends State<_NoteEditor>
     // An encrypted box's lock closes a question before opening a link.
     final lock = widget.options.lockSignal;
     if (lock != null) _forgetLock = registerLinkLockSignal(lock);
+    lock?.addListener(_lockFired);
     // A view drawn only to be rasterised for an export is not a box the user
     // works in (Box API 0.18).
     if (!widget.box.offscreen) (_live[widget.box.boxId] ??= []).add(this);
@@ -384,6 +385,24 @@ class _NoteEditorState extends State<_NoteEditor>
     }
   }
 
+  // A single click on a link (see [linkTextSpanDecorator]): Noted's link dialog
+  // with Open, Copy and Remove, closed by the box's lock like the Ctrl+K one.
+  Future<void> _linkClicked(BuildContext _, Node node, int index, int length) async {
+    final editor = _editor;
+    if (!mounted || !widget.editable || editor == null || editor.isDisposed) return;
+    final boxId = widget.box.boxId;
+    final canvas = _canvasOf(this);
+    await editLinkIn(
+      context,
+      editor,
+      editorNow: () => _liveEditorOf(boxId, canvas),
+      copyHandler: widget.options.copyHandler,
+      lockSignal: widget.options.lockSignal,
+      privateInput: widget.options.privateInput,
+      linkActions: true,
+    );
+  }
+
   @override
   bool get canInsert =>
       mounted && widget.editable && _editor != null && _focus.hasFocus;
@@ -484,6 +503,16 @@ class _NoteEditorState extends State<_NoteEditor>
     _applyTheme(_scheme!, renderer: false);
   }
 
+  // The box locked (an encrypted box): the history keeps the text of every
+  // step, so it goes now, without waiting for the frame that removes the
+  // editor. Every edit was sealed when it was made, so nothing is lost.
+  void _lockFired() {
+    final editor = _editor;
+    if (editor == null || editor.isDisposed) return;
+    editor.undoManager.undoStack.clear();
+    editor.undoManager.redoStack.clear();
+  }
+
   void _disposeEditor() {
     final editor = _editor;
     if (editor == null) return;
@@ -503,7 +532,7 @@ class _NoteEditorState extends State<_NoteEditor>
     final editor = _editor!;
     _scheme = scheme;
     _builders = _blockBuilders(editor, scheme, _formulas);
-    _shortcuts = _characterShortcuts(scheme);
+    _shortcuts = _characterShortcuts(scheme, widget.options.privateInput);
     if (renderer) {
       editor.renderer = BlockComponentRenderer(builders: {..._builders});
     }
@@ -589,6 +618,9 @@ class _NoteEditorState extends State<_NoteEditor>
         if (mounted && !_editing) {
           _disposeEditor();
           _lightDoc = null;
+          // The light view was built from the editor's document: build it
+          // again from the saved data.
+          setState(() {});
         }
       });
       return;
@@ -631,8 +663,10 @@ class _NoteEditorState extends State<_NoteEditor>
     if (oldWidget.options.lockSignal != widget.options.lockSignal) {
       _forgetLock?.call();
       _forgetLock = null;
+      oldWidget.options.lockSignal?.removeListener(_lockFired);
       final lock = widget.options.lockSignal;
       if (lock != null) _forgetLock = registerLinkLockSignal(lock);
+      lock?.addListener(_lockFired);
     }
 
     if (oldWidget.box.find != widget.box.find) {
@@ -675,6 +709,7 @@ class _NoteEditorState extends State<_NoteEditor>
   @override
   void dispose() {
     _forgetLock?.call();
+    widget.options.lockSignal?.removeListener(_lockFired);
     NoteCommandFocus.release(this);
     final live = _live[widget.box.boxId];
     if (live != null && (live..remove(this)).isEmpty) _live.remove(widget.box.boxId);
@@ -1046,7 +1081,13 @@ class _NoteEditorState extends State<_NoteEditor>
           // footer give the vertical padding.
           padding: const EdgeInsets.symmetric(horizontal: DesignMetrics.space2),
           textSpanDecorator: findSpanDecorator(
-            formulaSpanDecorator(editor, mathTextSpanDecorator(editor)),
+            formulaSpanDecorator(
+              editor,
+              mathTextSpanDecorator(
+                editor,
+                fallback: linkTextSpanDecorator(editor, onMenu: _linkClicked),
+              ),
+            ),
           ),
           cursorColor: scheme.primary,
           selectionColor: scheme.primary.withValues(alpha: 0.25),
@@ -1150,10 +1191,10 @@ bool _hasTable(Node root) =>
 
 /// appflowy's typing shortcuts, with the math ones first and the slash menu
 /// extended with the equation item.
-List<CharacterShortcutEvent> _characterShortcuts(ColorScheme scheme) => [
+List<CharacterShortcutEvent> _characterShortcuts(ColorScheme scheme, bool privateInput) => [
   inlineMathShortcut,
   blockMathShortcut,
   for (final e in standardCharacterShortcutEvents)
     if (e.key != slashCommand.key) e,
-  noteSlashCommandWith(noteSelectionMenuStyle(scheme)),
+  noteSlashCommandWith(noteSelectionMenuStyle(scheme), images: !privateInput),
 ];

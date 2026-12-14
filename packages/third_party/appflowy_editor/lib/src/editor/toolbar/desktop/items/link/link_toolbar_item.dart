@@ -44,12 +44,27 @@ final linkItem = ToolbarItem(
   },
 );
 
+/// Noted patch: when set, every way into [showLinkMenu] (the toolbar item, the
+/// default link span's click, the shortcut) goes here instead of opening
+/// appflowy's menu, which sits in the root overlay outside the host's control.
+void Function(
+  BuildContext context,
+  EditorState editorState,
+  Selection selection,
+  bool isHref,
+)? showLinkMenuOverride;
+
 void showLinkMenu(
   BuildContext context,
   EditorState editorState,
   Selection selection,
   bool isHref,
 ) {
+  final override = showLinkMenuOverride;
+  if (override != null) {
+    override(context, editorState, selection, isHref);
+    return;
+  }
   // Since link format is only available for single line selection,
   // the first rect(also the only rect) is used as the starting reference point for the [overlay] position
 
@@ -103,8 +118,7 @@ void showLinkMenu(
           }
         },
         onCopyLink: () {
-          AppFlowyClipboard.setData(text: linkText);
-          dismissOverlay();
+          AppFlowyClipboard.setData(text: linkText);          dismissOverlay();
         },
         onRemoveLink: () {
           final transaction = editorState.transaction

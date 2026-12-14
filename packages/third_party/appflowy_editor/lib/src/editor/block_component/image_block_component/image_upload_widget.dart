@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:string_validator/string_validator.dart';
 
 import '../../util/file_picker/file_picker_impl.dart';
+import '../../util/file_picker/file_picker_service.dart';
 import 'base64_image.dart';
 
 enum ImageFromFileStatus {
@@ -25,20 +26,54 @@ void showImageMenu(
   menuService.dismiss();
 
   final (left, top, right, bottom) = menuService.getPosition();
+  final style = menuService.style;
 
+  // Noted patch: the menu closes when the editor is disposed, and what its
+  // closures reach (the editor state, with its document and undo history) is
+  // let go when it closes. The text field's state outlives the menu in
+  // Flutter's last text input connection, and these closures with it.
+  EditorState? editor = editorState;
+  SelectionMenuService? service = menuService;
+  OnInsertImage? insert = onInsertImage;
+  var open = true;
   late final OverlayEntry imageMenuEntry;
+
+  void onEditorDisposed() {
+    if (!open) return;
+    imageMenuEntry.remove();
+    keepEditorFocusNotifier.decrease();
+    editor = null;
+    service = null;
+    insert = null;
+    open = false;
+  }
+
+  void release() {
+    if (!open) return;
+    open = false;
+    editor?.onDispose.removeListener(onEditorDisposed);
+    editor = null;
+    service = null;
+    insert = null;
+  }
 
   void insertImage(
     String url,
   ) {
-    if (onInsertImage != null) {
-      onInsertImage(url);
-    } else {
-      editorState.insertImageNode(url);
+    final target = editor;
+    if (!open || target == null) {
+      return;
     }
-    menuService.dismiss();
+    final custom = insert;
+    if (custom != null) {
+      custom(url);
+    } else {
+      target.insertImageNode(url);
+    }
+    service?.dismiss();
     imageMenuEntry.remove();
     keepEditorFocusNotifier.decrease();
+    release();
   }
 
   keepEditorFocusNotifier.increase();
@@ -47,26 +82,34 @@ void showImageMenu(
     right: right,
     top: top,
     bottom: bottom,
-    dismissCallback: () => keepEditorFocusNotifier.decrease(),
+    dismissCallback: () {
+      keepEditorFocusNotifier.decrease();
+      release();
+    },
     builder: (context) => UploadImageMenu(
-      backgroundColor: menuService.style.selectionMenuBackgroundColor,
-      headerColor: menuService.style.selectionMenuItemTextColor,
-      unselectedLabelColor: menuService.style.selectionMenuUnselectedLabelColor,
-      dividerColor: menuService.style.selectionMenuDividerColor,
-      urlInputBorderColor: menuService.style.selectionMenuLinkBorderColor,
-      urlInvalidLinkColor: menuService.style.selectionMenuInvalidLinkColor,
-      uploadButtonColor: menuService.style.selectionMenuButtonColor,
-      uploadButtonBorderColor: menuService.style.selectionMenuButtonBorderColor,
-      uploadButtonTextColor: menuService.style.selectionMenuButtonTextColor,
-      tabIndicatorColor: menuService.style.selectionMenuTabIndicatorColor,
-      uploadIconColor: menuService.style.selectionMenuButtonIconColor,
+      backgroundColor: style.selectionMenuBackgroundColor,
+      headerColor: style.selectionMenuItemTextColor,
+      unselectedLabelColor: style.selectionMenuUnselectedLabelColor,
+      dividerColor: style.selectionMenuDividerColor,
+      urlInputBorderColor: style.selectionMenuLinkBorderColor,
+      urlInvalidLinkColor: style.selectionMenuInvalidLinkColor,
+      uploadButtonColor: style.selectionMenuButtonColor,
+      uploadButtonBorderColor: style.selectionMenuButtonBorderColor,
+      uploadButtonTextColor: style.selectionMenuButtonTextColor,
+      tabIndicatorColor: style.selectionMenuTabIndicatorColor,
+      uploadIconColor: style.selectionMenuButtonIconColor,
       width: MediaQuery.of(context).size.width * 0.3,
       onSubmitted: insertImage,
       onUpload: insertImage,
     ),
   ).build();
   container.insert(imageMenuEntry);
+  editorState.onDispose.addListener(onEditorDisposed);
 }
+
+/// Noted patch: the file picker the image menu uses in a test.
+@visibleForTesting
+FilePickerService? uploadImagePickerForTest;
 
 class UploadImageMenu extends StatefulWidget {
   const UploadImageMenu({
@@ -111,7 +154,7 @@ class _UploadImageMenuState extends State<UploadImageMenu> {
 
   final _textEditingController = TextEditingController();
   final _focusNode = FocusNode();
-  final _filePicker = FilePicker();
+  final FilePickerService _filePicker = uploadImagePickerForTest ?? FilePicker();
 
   // this value is either a path or base64 content
   // if the app is running on web, it will be base64 content
@@ -129,7 +172,11 @@ class _UploadImageMenuState extends State<UploadImageMenu> {
   @override
   void dispose() {
     _focusNode.dispose();
+    // Noted patch: Flutter's last text input connection keeps the field's
+    // state, and with it this controller; its text goes with the menu.
+    _textEditingController.clear();
     _textEditingController.dispose();
+    _imagePathOrContent = null;
     super.dispose();
   }
 
@@ -199,6 +246,10 @@ class _UploadImageMenuState extends State<UploadImageMenu> {
       style: const TextStyle(fontSize: 14.0),
       textAlign: TextAlign.left,
       controller: _textEditingController,
+      // Noted patch: an address isn't for the keyboard to learn.
+      enableSuggestions: false,
+      autocorrect: false,
+      enableIMEPersonalizedLearning: false,
       onSubmitted: (text) {
         if (_validateUrl(text)) {
           widget.onSubmitted(text);
@@ -337,6 +388,8 @@ class _UploadImageMenuState extends State<UploadImageMenu> {
               allowedExtensions: kIsWeb ? allowedExtensions : null,
               withData: kIsWeb,
             );
+            // Noted patch: the menu may have closed while the picker was open.
+            if (!mounted) return;
             if (result != null && result.files.isNotEmpty) {
               setState(() {
                 final bytes = result.files.first.bytes;

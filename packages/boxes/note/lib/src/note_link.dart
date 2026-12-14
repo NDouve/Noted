@@ -6,11 +6,13 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, HardwareKeyboard, LogicalKeyboardKey;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'note_commands.dart' show NoteCommandFocus;
 import 'note_link_picker.dart';
 
 /// The link at [position], with the range of text it covers in its block,
@@ -89,6 +91,85 @@ final class SetLink extends LinkChoice {
 final class RemoveLink extends LinkChoice {
   const RemoveLink();
 }
+
+/// The "Open link" button of the menu a click on a link opens.
+final class OpenLink extends LinkChoice {
+  const OpenLink();
+}
+
+/// How long a click on a link waits for a second click (which opens the
+/// link) before it opens the link menu.
+const Duration linkMenuDelay = Duration(milliseconds: 200);
+
+/// What the clicks on one editor's links share. The text spans are rebuilt
+/// after every click (the selection changes), so the first click's timer and
+/// the open menu must live with the editor, not in a span.
+class _LinkClicks {
+  Timer? timer;
+
+  /// The link the timer belongs to: a click on another link is a first click.
+  String? link;
+  bool menuOpen = false;
+}
+
+final Expando<_LinkClicks> _linkClicks = Expando<_LinkClicks>('link clicks');
+
+/// Noted's handling of clicks on linked text, in place of appflowy's
+/// `defaultTextSpanDecoratorForAttribute`, whose link menu lives in the root
+/// overlay where no lock can reach it (invariant 3). A second click within
+/// [linkMenuDelay], a click with Ctrl or Cmd held, or a click in a note that
+/// can't be edited opens the link; a single click selects it and, after the
+/// delay, calls [onMenu] (Noted's own link dialog; one is open at a time). A
+/// click with Shift held does neither. Nothing runs on a
+/// disposed editor.
+TextSpanDecoratorForAttribute linkTextSpanDecorator(
+  EditorState editor, {
+  required Future<void> Function(BuildContext context, Node node, int index, int length) onMenu,
+}) => (context, node, index, text, before, after) {
+  final href = text.attributes?[AppFlowyRichTextKeys.href];
+  if (href is! String) return before;
+  final clicks = _linkClicks[editor] ??= _LinkClicks();
+  final recognizer = TapGestureRecognizer()
+    ..onTap = () async {
+      if (editor.isDisposed || clicks.menuOpen) return;
+      final link = '${node.path}:$index';
+      final second = (clicks.timer?.isActive ?? false) && clicks.link == link;
+      clicks.link = link;
+      clicks.timer?.cancel();
+      if (HardwareKeyboard.instance.isShiftPressed) return;
+      if (second ||
+          !editor.editable ||
+          HardwareKeyboard.instance.isControlPressed ||
+          HardwareKeyboard.instance.isMetaPressed) {
+        await editorLaunchUrl(href);
+        return;
+      }
+      clicks.timer = Timer(linkMenuDelay, () {
+        if (editor.isDisposed) return;
+        editor.updateSelectionWithReason(
+          Selection.single(path: node.path, startOffset: index, endOffset: index + text.text.length),
+          reason: SelectionUpdateReason.uiEvent,
+        );
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          if (editor.isDisposed || !context.mounted || clicks.menuOpen) return;
+          clicks.menuOpen = true;
+          try {
+            await onMenu(context, node, index, text.text.length);
+          } finally {
+            clicks.menuOpen = false;
+          }
+        });
+        // A selection that was the link already draws no frame by itself.
+        WidgetsBinding.instance.scheduleFrame();
+      });
+    };
+  return TextSpan(
+    style: before.style,
+    text: text.text,
+    recognizer: recognizer,
+    mouseCursor: SystemMouseCursors.click,
+  );
+};
 
 /// Where the link path's diagnostics go. Fixed lines only: never link text or
 /// note content. The app replaces it with one that also writes a log file, so a
@@ -192,8 +273,10 @@ Future<void> editLinkIn(
   FutureOr<bool> Function(String text)? copyHandler,
   Listenable? lockSignal,
   bool privateInput = false,
+  bool linkActions = false,
 }) async {
   linkLog('insert link: started');
+  final selectedBefore = editor.selection;
   var selection = editor.selection?.normalized;
   if (selection == null) {
     linkLog('insert link skipped: no selection');
@@ -213,18 +296,41 @@ Future<void> editLinkIn(
   // The messenger outlives the note if its widgets are replaced meanwhile.
   final messenger = ScaffoldMessenger.maybeOf(context);
   linkLog('insert link: dialog opened (collapsed: ${selection.isCollapsed}, has link: ${current != null})');
-  final choice = await showLinkDialog(
-    context,
-    initial: current ?? '',
-    canRemove: current != null,
-    copyHandler: copyHandler,
-    lockSignal: lockSignal,
-    privateInput: privateInput,
-  );
-  linkLog('insert link: dialog closed (${switch (choice) { null => 'cancelled', SetLink() => 'address', RemoveLink() => 'remove' }})');
+  var locked = false;
+  void onLock() => locked = true;
+  lockSignal?.addListener(onLock);
+  final LinkChoice? choice;
+  try {
+    choice = await showLinkDialog(
+      context,
+      initial: current ?? '',
+      canRemove: current != null,
+      copyHandler: copyHandler,
+      lockSignal: lockSignal,
+      privateInput: privateInput,
+      linkActions: linkActions,
+    );
+  } finally {
+    lockSignal?.removeListener(onLock);
+  }
+  linkLog('insert link: dialog closed (${switch (choice) { null => 'cancelled', SetLink() => 'address', RemoveLink() => 'remove', OpenLink() => 'open' }})');
   if (editor.isDisposed) linkLog('insert link: editor disposed while the dialog was open');
   if (choice == null) {
     linkLog('insert link skipped: dialog gave no address');
+    // Escape or Cancel: the editor gets back its selection (and with it the
+    // keyboard), unless the box was locked or the editor has gone. A click on
+    // the link had selected all of it: the caret goes to its end instead, so
+    // typing doesn't replace the link.
+    final back = editorNow == null ? editor : editorNow();
+    if (!locked && selectedBefore != null && back != null && !back.isDisposed && anchor != null && anchor.holdsIn(back, selection)) {
+      back.updateSelectionWithReason(linkActions ? Selection.collapsed(selection.end) : selectedBefore, reason: SelectionUpdateReason.uiEvent);
+    }
+    return;
+  }
+  // An answer given after the lock (its dialog draws one more frame) is dropped.
+  if (locked) return;
+  if (choice is OpenLink) {
+    if (current != null) await openLink(current, context: context.mounted ? context : null);
     return;
   }
   void notAdded(String why) {
@@ -246,6 +352,8 @@ Future<void> editLinkIn(
   // The dialog had the focus: give the editor back its selection.
   target.updateSelectionWithReason(selection, reason: SelectionUpdateReason.uiEvent);
   switch (choice) {
+    case OpenLink():
+      return;
     case RemoveLink():
       await target.formatDelta(selection, {AppFlowyRichTextKeys.href: null});
     case SetLink(:final url, :final text):
@@ -425,8 +533,22 @@ class _LockWatch {
   }
 }
 
+/// A lock signal that remembers it fired: a listener added later hears it too
+/// (in a microtask). A dialog listens from its first build, a frame or more
+/// after it was asked for, and a lock in between must still close it.
 class _Pulse extends ChangeNotifier {
-  void fire() => notifyListeners();
+  bool _hasFired = false;
+
+  void fire() {
+    _hasFired = true;
+    notifyListeners();
+  }
+
+  @override
+  void addListener(VoidCallback listener) {
+    super.addListener(listener);
+    if (_hasFired) scheduleMicrotask(listener);
+  }
 }
 
 /// The name of the file [path] stands for as the system will see it: fully
@@ -480,7 +602,9 @@ void _notice(ScaffoldMessengerState? messenger) {
 /// With [copyHandler], copy and cut in the address field go to it instead of
 /// the clipboard (an encrypted box's secure copy; where it refuses, nothing
 /// is copied and the address stays). [lockSignal] closes the dialog, with the
-/// address cleared, when it fires.
+/// address cleared, when it fires. With [linkActions] (a click on an existing
+/// link) it also offers Open link and Copy link; Copy link goes to
+/// [copyHandler] when there is one.
 Future<LinkChoice?> showLinkDialog(
   BuildContext context, {
   required String initial,
@@ -488,17 +612,20 @@ Future<LinkChoice?> showLinkDialog(
   FutureOr<bool> Function(String text)? copyHandler,
   Listenable? lockSignal,
   bool privateInput = false,
-}) => showDialog<LinkChoice>(
-  context: context,
-  useRootNavigator: true,
-  builder: (_) => _LinkDialog(
-    initial: initial,
-    canRemove: canRemove,
-    copyHandler: copyHandler,
-    lockSignal: lockSignal,
-    privateInput: privateInput,
-  ),
-);
+  bool linkActions = false,
+}) {
+  final hold = DialogHold(initial: initial, copyHandler: copyHandler, lockSignal: lockSignal);
+  return showDialog<LinkChoice>(
+    context: context,
+    useRootNavigator: true,
+    builder: (_) => _LinkDialog(
+      hold: hold,
+      canRemove: canRemove,
+      privateInput: privateInput,
+      linkActions: linkActions,
+    ),
+  ).whenComplete(hold.answered);
+}
 
 class _SecureCopyIntent extends Intent {
   const _SecureCopyIntent({required this.cut});
@@ -515,40 +642,81 @@ const Map<ShortcutActivator, Intent> _secureCopyShortcuts = {
   SingleActivator(LogicalKeyboardKey.delete, shift: true): _SecureCopyIntent(cut: true),
 };
 
+/// What a dialog takes from its host: the text it shows, the secure copy and the
+/// lock signal. The dialog empties it when it closes. Flutter keeps the state of
+/// the last text field it had, and with it the dialog's widgets, until another
+/// field attaches; without this they would keep an encrypted box (invariant 3).
+class DialogHold {
+  /// Made when the dialog is asked for, not when it is built: a lock in between
+  /// is heard ([lockSignal] tells a later listener too).
+  DialogHold({required this.initial, this.copyHandler, Listenable? lockSignal}) : _host = lockSignal {
+    if (lockSignal == null) return;
+    this.lockSignal = _pulse;
+    lockSignal.addListener(_locked);
+  }
+
+  Listenable? _host;
+  final _Pulse _pulse = _Pulse();
+
+  String initial;
+  FutureOr<bool> Function(String text)? copyHandler;
+
+  /// Fires when the host's does; null when it has none.
+  Listenable? lockSignal;
+
+  void _locked() {
+    initial = '';
+    _pulse.fire();
+  }
+
+  /// The dialog has its answer, and may still be drawn closing: the text goes
+  /// and the host is let go, [copyHandler] stays so the field stays private.
+  void answered() {
+    initial = '';
+    _host?.removeListener(_locked);
+    _host = null;
+  }
+
+  void release() {
+    answered();
+    copyHandler = null;
+    lockSignal = null;
+  }
+}
+
 class _LinkDialog extends StatefulWidget {
   const _LinkDialog({
-    required this.initial,
+    required this.hold,
     required this.canRemove,
-    this.copyHandler,
-    this.lockSignal,
     this.privateInput = false,
+    this.linkActions = false,
   });
 
-  final String initial;
+  final DialogHold hold;
   final bool canRemove;
-  final FutureOr<bool> Function(String text)? copyHandler;
-  final Listenable? lockSignal;
   final bool privateInput;
+  final bool linkActions;
 
   @override
   State<_LinkDialog> createState() => _LinkDialogState();
 }
 
 class _LinkDialogState extends State<_LinkDialog> {
-  late final TextEditingController _controller = TextEditingController(text: widget.initial)
-    ..selection = TextSelection(baseOffset: 0, extentOffset: widget.initial.length);
+  late final TextEditingController _controller = TextEditingController(text: widget.hold.initial)
+    ..selection = TextSelection(baseOffset: 0, extentOffset: widget.hold.initial.length);
 
   @override
   void initState() {
     super.initState();
-    widget.lockSignal?.addListener(_locked);
+    widget.hold.lockSignal?.addListener(_locked);
   }
 
   @override
   void dispose() {
-    widget.lockSignal?.removeListener(_locked);
+    widget.hold.lockSignal?.removeListener(_locked);
     _controller.clear();
     _controller.dispose();
+    widget.hold.release();
     super.dispose();
   }
 
@@ -558,13 +726,14 @@ class _LinkDialogState extends State<_LinkDialog> {
     scheduleMicrotask(() {
       if (!mounted) return;
       _controller.clear();
-      final route = ModalRoute.of(context);
-      if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+      // Not `release()`: the last frame's field stays private.
+      widget.hold.initial = '';
+      _leave(context);
     });
   }
 
   Future<void> _handOver(bool cut) async {
-    final handler = widget.copyHandler;
+    final handler = widget.hold.copyHandler;
     final value = _controller.value;
     final selection = value.selection;
     if (handler == null || !selection.isValid || selection.isCollapsed) return;
@@ -585,7 +754,7 @@ class _LinkDialogState extends State<_LinkDialog> {
   // The pickers read other pages' titles and boxes: never from a dialog that
   // has any sign of being an encrypted box's.
   bool get _pickersOffered =>
-      notedLinkHost != null && widget.lockSignal == null && widget.copyHandler == null && !widget.privateInput;
+      notedLinkHost != null && widget.hold.lockSignal == null && widget.hold.copyHandler == null && !widget.privateInput;
 
   // The page and box pickers: a link by id, so it survives a move or rename.
   Future<void> _pickPage() async {
@@ -606,6 +775,32 @@ class _LinkDialogState extends State<_LinkDialog> {
     Navigator.of(context).pop(SetLink(link.href, text: link.text));
   }
 
+  // Copy link: the secure copy in an encrypted box (the dialog stays when it
+  // refuses), the clipboard otherwise.
+  bool _copying = false;
+
+  Future<void> _copyLink() async {
+    // Locked: nothing left to copy. One copy at a time.
+    if (widget.hold.initial.isEmpty || _copying) return;
+    _copying = true;
+    final handler = widget.hold.copyHandler;
+    var copied = false;
+    try {
+      if (handler != null) {
+        copied = await handler(widget.hold.initial);
+      } else {
+        await Clipboard.setData(ClipboardData(text: widget.hold.initial));
+        copied = true;
+      }
+    } on Object {
+      copied = false;
+    }
+    _copying = false;
+    // Only this dialog: it may have been closed while the copy was made, and it
+    // stays mounted while it is drawn closing.
+    if (copied && mounted && (ModalRoute.of(context)?.isCurrent ?? false)) Navigator.of(context).pop();
+  }
+
   void _save() {
     final url = normalizeLink(_controller.text);
     Navigator.of(context).pop(url == null ? (widget.canRemove ? const RemoveLink() : null) : SetLink(url));
@@ -613,10 +808,10 @@ class _LinkDialogState extends State<_LinkDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final secure = widget.copyHandler != null;
+    final secure = widget.hold.copyHandler != null;
     final field = TextField(
       key: const ValueKey('link-address'),
+      autofillHints: null,
       controller: _controller,
       autofocus: true,
       keyboardType: TextInputType.url,
@@ -638,6 +833,11 @@ class _LinkDialogState extends State<_LinkDialog> {
             )
           : (context, state) => AdaptiveTextSelectionToolbar.editableText(editableTextState: state),
     );
+    return emptiedOnPop([_controller], _dialog(field, secure));
+  }
+
+  Widget _dialog(Widget field, bool secure) {
+    final scheme = Theme.of(context).colorScheme;
     return AlertDialog(
       title: Text(widget.canRemove ? 'Edit link' : 'Insert link'),
       content: SizedBox(
@@ -687,6 +887,14 @@ class _LinkDialogState extends State<_LinkDialog> {
               ),
       ),
       actions: [
+        if (widget.linkActions && widget.canRemove) ...[
+          TextButton(
+            key: const ValueKey('link-open'),
+            onPressed: () => Navigator.of(context).pop(const OpenLink()),
+            child: const Text('Open link'),
+          ),
+          TextButton(key: const ValueKey('link-copy'), onPressed: _copyLink, child: const Text('Copy link')),
+        ],
         if (widget.canRemove)
           TextButton(
             key: const ValueKey('link-remove'),
@@ -702,22 +910,21 @@ class _LinkDialogState extends State<_LinkDialog> {
 }
 
 /// Wraps a dialog's text field [controller] for a host that locks (an
-/// encrypted box): when [lockSignal] fires the text is cleared and the dialog's
-/// route closes without an answer, and with [copyHandler] copy and cut in the
-/// field go to it (the field's own menu is cut down to [secureFieldMenuBuilder]).
-/// Without both it only passes [child] through.
+/// encrypted box): when [hold]'s lock signal fires the text is cleared and the
+/// dialog's route closes without an answer, and with its copy handler copy and
+/// cut in the field go to it (the field's own menu is cut down to
+/// [menuBuilder]). Without both it only passes [child] through. The dialog that
+/// owns [hold] empties it when it closes.
 class SecureFieldScope extends StatefulWidget {
   const SecureFieldScope({
     super.key,
     required this.controller,
-    required this.copyHandler,
-    required this.lockSignal,
+    required this.hold,
     required this.child,
   });
 
   final TextEditingController controller;
-  final FutureOr<bool> Function(String text)? copyHandler;
-  final Listenable? lockSignal;
+  final DialogHold hold;
   final Widget child;
 
   /// The context menu for the field inside: the plain one, or with
@@ -740,12 +947,12 @@ class _SecureFieldScopeState extends State<SecureFieldScope> {
   @override
   void initState() {
     super.initState();
-    widget.lockSignal?.addListener(_locked);
+    widget.hold.lockSignal?.addListener(_locked);
   }
 
   @override
   void dispose() {
-    widget.lockSignal?.removeListener(_locked);
+    widget.hold.lockSignal?.removeListener(_locked);
     super.dispose();
   }
 
@@ -754,13 +961,13 @@ class _SecureFieldScopeState extends State<SecureFieldScope> {
     scheduleMicrotask(() {
       if (!mounted) return;
       widget.controller.clear();
-      final route = ModalRoute.of(context);
-      if (route != null && route.isActive) Navigator.of(context).removeRoute(route);
+      widget.hold.initial = '';
+      _leave(context);
     });
   }
 
   Future<void> _handOver(bool cut) async {
-    final handler = widget.copyHandler;
+    final handler = widget.hold.copyHandler;
     final controller = widget.controller;
     final value = controller.value;
     final selection = value.selection;
@@ -780,7 +987,7 @@ class _SecureFieldScopeState extends State<SecureFieldScope> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.copyHandler == null) return widget.child;
+    if (widget.hold.copyHandler == null) return widget.child;
     return Shortcuts(
       shortcuts: _secureCopyShortcuts,
       child: Actions(
@@ -797,6 +1004,40 @@ class _SecureFieldScopeState extends State<SecureFieldScope> {
     );
   }
 }
+
+/// Takes the dialog's route off a frame after a lock cleared its fields, so
+/// the frames that draw it closing show them empty. A hidden window draws no
+/// frames by itself, so both the frame that takes it off and the one that
+/// draws the page without it are asked for.
+void _leave(BuildContext context) {
+  final route = ModalRoute.of(context);
+  if (route == null || !route.isActive) return;
+  final nav = Navigator.of(context);
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (route.isActive) nav.removeRoute(route);
+    _askFrame();
+  });
+  _askFrame();
+}
+
+void _askFrame() {
+  final binding = WidgetsBinding.instance;
+  binding.framesEnabled ? binding.scheduleFrame() : binding.scheduleForcedFrame();
+}
+
+/// Empties [controllers] as a route closes by any way (a button, Escape, a tap
+/// outside, the system's back), so the frames that draw it closing, and the
+/// text field Flutter keeps after it, hold nothing. The answer is read from
+/// the controllers before the route pops.
+Widget emptiedOnPop(List<TextEditingController> controllers, Widget child) => PopScope(
+  onPopInvokedWithResult: (didPop, _) {
+    if (!didPop) return;
+    for (final c in controllers) {
+      c.clear();
+    }
+  },
+  child: child,
+);
 
 /// The image formats pasted beside a note rather than into it.
 const Set<String> pastedImageExtensions = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'};
@@ -816,7 +1057,16 @@ Future<List<IncomingFile>> clipboardImages() async {
 
 /// Routes the editor's own link opening (a click on a link in the editor or in
 /// the light view) through [openLink], so a link to a program asks first too.
+/// Also sends every way into appflowy's link menu (its toolbar item, its
+/// default link span, its shortcut) to Noted's own link dialog on the note
+/// that has the caret: appflowy's menu is never shown (invariant 3).
 void installLinkGuard() {
+  showLinkMenuOverride = (context, editor, selection, isHref) {
+    final target = NoteCommandFocus.active.value;
+    if (target != null && target.canInsert && identical(target.commandEditor, editor)) {
+      unawaited(target.editLink());
+    }
+  };
   editorLaunchUrl = (href) async {
     if (href == null) return false;
     final trimmed = href.trim();

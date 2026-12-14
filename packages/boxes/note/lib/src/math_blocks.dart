@@ -2,7 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:async' show FutureOr;
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter/material.dart';
@@ -12,7 +11,7 @@ import 'package:flutter_math_fork/flutter_math.dart';
 import 'note_codec.dart';
 import 'note_editor_state.dart';
 import 'note_find.dart';
-import 'note_link.dart' show SecureFieldScope;
+import 'note_link.dart' show DialogHold, SecureFieldScope, emptiedOnPop;
 
 /// LaTeX equations in a note, as blocks and inside text.
 ///
@@ -126,30 +125,25 @@ Future<String?> showMathDialog(
   EditorState? editor,
 }) {
   final options = editor is NoteEditorState ? editor.options : null;
+  final hold = DialogHold(
+    initial: initial,
+    copyHandler: options?.copyHandler,
+    lockSignal: options?.lockSignal,
+  );
   return showDialog<String>(
     context: context,
     useRootNavigator: true,
-    builder: (_) => _MathDialog(
-      initial: initial,
-      block: block,
-      copyHandler: options?.copyHandler,
-      lockSignal: options?.lockSignal,
-    ),
-  );
+    builder: (_) => _MathDialog(hold: hold, block: block),
+  ).whenComplete(hold.answered);
 }
 
 class _MathDialog extends StatefulWidget {
-  const _MathDialog({
-    required this.initial,
-    required this.block,
-    this.copyHandler,
-    this.lockSignal,
-  });
+  const _MathDialog({required this.hold, required this.block});
 
-  final String initial;
+  /// The formula, the secure copy and the lock signal: emptied when the dialog
+  /// closes (see [DialogHold]).
+  final DialogHold hold;
   final bool block;
-  final FutureOr<bool> Function(String text)? copyHandler;
-  final Listenable? lockSignal;
 
   @override
   State<_MathDialog> createState() => _MathDialogState();
@@ -157,13 +151,14 @@ class _MathDialog extends StatefulWidget {
 
 class _MathDialogState extends State<_MathDialog> {
   late final TextEditingController _controller = TextEditingController(
-    text: widget.initial,
+    text: widget.hold.initial,
   );
 
   @override
   void dispose() {
     _controller.clear();
     _controller.dispose();
+    widget.hold.release();
     super.dispose();
   }
 
@@ -172,9 +167,8 @@ class _MathDialogState extends State<_MathDialog> {
     final style = Theme.of(context).textTheme.titleMedium ?? const TextStyle();
     return SecureFieldScope(
       controller: _controller,
-      copyHandler: widget.copyHandler,
-      lockSignal: widget.lockSignal,
-      child: _dialog(context, style),
+      hold: widget.hold,
+      child: emptiedOnPop([_controller], _dialog(context, style)),
     );
   }
 
@@ -189,17 +183,18 @@ class _MathDialogState extends State<_MathDialog> {
           children: [
             TextField(
               key: const ValueKey('math-source'),
+              autofillHints: null,
               controller: _controller,
               autofocus: true,
               minLines: 1,
               maxLines: widget.block ? 5 : 2,
               // In an encrypted box the keyboard learns and suggests nothing
               // from it.
-              enableIMEPersonalizedLearning: widget.copyHandler == null,
-              enableSuggestions: widget.copyHandler == null,
-              autocorrect: widget.copyHandler == null,
+              enableIMEPersonalizedLearning: widget.hold.copyHandler == null,
+              enableSuggestions: widget.hold.copyHandler == null,
+              autocorrect: widget.hold.copyHandler == null,
               contextMenuBuilder: SecureFieldScope.menuBuilder(
-                widget.copyHandler != null,
+                widget.hold.copyHandler != null,
               ),
               decoration: const InputDecoration(
                 labelText: 'LaTeX',
@@ -308,20 +303,17 @@ Future<void> editMathInline(
   await editor.apply(tx);
 }
 
-/// Renders inline equations. Everything else falls through to appflowy's
-/// own decorator (links).
-TextSpanDecoratorForAttribute mathTextSpanDecorator(EditorState editor) =>
+/// Renders inline equations. Everything else goes to [fallback] (Noted's
+/// link handling, `linkTextSpanDecorator`; never appflowy's own decorator,
+/// whose link menu can't be closed by a lock).
+TextSpanDecoratorForAttribute mathTextSpanDecorator(
+  EditorState editor, {
+  required TextSpanDecoratorForAttribute fallback,
+}) =>
     (context, node, index, text, before, after) {
       final formula = text.attributes?[NoteFormat.formulaKey];
       if (formula is! String) {
-        return defaultTextSpanDecoratorForAttribute(
-          context,
-          node,
-          index,
-          text,
-          before,
-          after,
-        );
+        return fallback(context, node, index, text, before, after);
       }
       final style = before.style ?? const TextStyle();
       // Runs with the same formula merge into one text insert, but each

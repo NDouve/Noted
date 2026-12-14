@@ -44,6 +44,8 @@ TextSpan defaultTextSpanDecoratorForAttribute(
         }
         timer = Timer(const Duration(milliseconds: 200), () {
           tapCount = 0;
+          // Noted patch: the editor may have been disposed meanwhile.
+          if (editorState.isDisposed) return;
           final selection = Selection.single(
             path: node.path,
             startOffset: index,
@@ -54,6 +56,7 @@ TextSpan defaultTextSpanDecoratorForAttribute(
             reason: SelectionUpdateReason.uiEvent,
           );
           WidgetsBinding.instance.addPostFrameCallback((timeStamp) {
+            if (editorState.isDisposed || !context.mounted) return;
             showLinkMenu(context, editorState, selection, true);
           });
         });
