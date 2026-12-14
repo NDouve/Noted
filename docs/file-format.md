@@ -447,7 +447,7 @@ and a binder holds at most 50 open ones. A record this build can't read is
 kept byte for byte, not shown and not merged; a binder file copy holding one
 the file lacks is kept. The member is
 additive (the binder format stays 1), and an older build keeps it with every
-other unknown key.
+other unknown key. A `.zip` share and an open of one leave `trackerProposals` out of the binder file and its copies (0201, 0262).
 
 `steward` holds `id` (the id codes are bound to: a migrated box's id, or a
 fresh id), `rules` (a note document), `codes` and `revoked` (as in the steward

@@ -406,7 +406,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
           'items (parent, lane, order) and changes links, statuses and lanes. A flow box lays itself out: send items, '
           'links, lanes (groups) and an optional direction, never positions. Every change to an existing '
           'item needs "expect" with the values read. Nothing is ever removed. The whole list applies or none of it. '
-          '"id in use" on a retry means the earlier call went through.',
+          '"id in use" on a retry means the earlier call went through. In a tracker, {op: "propose", reason, ops} files '
+          'the ops as a proposal for the user to approve in Noted instead of applying them (needs Noted running).',
       {
         'page_id': _s('The page.'),
         'box_id': _s('The box.'),

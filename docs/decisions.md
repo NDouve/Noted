@@ -2819,15 +2819,16 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0201 — Share and open a binder as a `.zip` (desktop)
 - **Date:** 2026-11-26
-- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t6-binder-zip` revision 3 and its build rules); not on phones and tablets (iOS, Android) yet; the share's name checks amended by 0205
+- **Status:** Active (the build team (PM), run 2026-11-26-01, from the reviewed note `2026-11-26-01-t6-binder-zip` revision 3 and its build rules); not on phones and tablets (iOS, Android) yet; the share's name checks amended by 0205; the binder file's `trackerProposals` amended by 0262
 - **Decision:**
   - **Entry points:** File → Save binder as .zip… and Open binder from .zip…, and Save as .zip… in a binder row's menu.
-  - **What a share holds:** one top folder named after the binder, holding the binder file and its copies, every page file (conflict copies included), every `*.assets` folder except set-asides, and `templates/`. Each file is copied byte for byte and never parsed (invariant 2). Noted's own temporaries, links and other files are left out.
+  - **What a share holds:** one top folder named after the binder, holding the binder file and its copies, every page file (conflict copies included), every `*.assets` folder except set-asides, and `templates/`. Each file is copied byte for byte and never parsed (invariant 2), except that the binder file and its copies are shared without their top-level `trackerProposals` (amended by 0262), every other byte kept. Noted's own temporaries, links and other files are left out.
   - **Sharing:**
     - It refuses while edits in the binder aren't saved, while a file isn't downloaded, and when a folder can't be read.
     - Page, binder and template files are copied in short folder-locked reads. Attachments are read outside the lock.
     - A metadata-only check under the lock compares every listing and file stamp. A change means another round, up to three, then "This binder kept changing. Try again."
     - The finished zip is published like an export (0197): never replacing, with "Replace <name>?" and *Put back*, and not into Noted's own folders.
+    - The key is taken out of the local copy of each file, never out of the binder's folder. A copy of the binder file that can't be read as a binder is left out of the zip and named in the result.
   - **Opening:**
     - The user picks the zip, then a parent folder outside Noted's folders (the default binder folder is allowed).
     - Everything is checked before anything is written. These are refused:
@@ -2835,7 +2836,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
       - links and other special entries, case twins, duplicate names, and a file that is also a folder;
       - more than 20,000 entries, an archive over 1 GiB, over 2 GiB uncompressed, or a file over 256 MiB;
       - a zip with no binder file, or a binder file that is invalid, has a duplicate key, or is already listed.
-    - It extracts into a hidden folder, creating each file exclusively and checking its CRC. The binder file is written last, with AI access set to Guarded, then read back and verified.
+    - It extracts into a hidden folder, creating each file exclusively and checking its CRC. The binder file and its copies are written without `trackerProposals`. The binder file is written last, with AI access set to Guarded, then read back and verified.
     - The folder is renamed into place without replacing, adding " (2)" and so on; a busy rename is retried for about 5 s. Then the binder is added through the normal path.
     - On a failure, only files still holding the bytes written are removed; anything else is kept and named.
   - **AI access:** an opened binder is Guarded. A binder shared as Open or Privileged opens as Guarded, and the notice says "AI access was set to Guarded."
@@ -3490,11 +3491,11 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0262 — The development tracker in the flow box
 - **Date:** 2026-12-13
-- **Status:** Active (the maintainer: the tracker, and that its proposals live in the binder file; the build team (PM), run 2026-12-13-02: the rest). Design notes `2026-12-13-01-t10-flow-tracker` and `2026-12-13-02-t7-flow-tracker`. `noted_core` holds the format, the merge and the rules.
+- **Status:** Active (the maintainer: the tracker, and that its proposals live in the binder file; the build team (PM), run 2026-12-13-02: the rest); amends 0201. Design notes `2026-12-13-01-t10-flow-tracker` and `2026-12-13-02-t7-flow-tracker`. `noted_core` holds the format, the merge and the rules.
 - **Decision:**
   - A flow box with a `tracker` mark holds an Inbox, a Triage and phases. At most one phase is Active. A phase is Done only when its items are closed and the user has confirmed its exit line; only the user confirms it.
   - A steward or an AI works on items inside phases and files ideas, but proposes a change to the structure instead of making it.
-  - **Proposals** are kept in the binder file (`trackerProposals`), so every device sees them, and a `.zip` share leaves them out. The box records which were applied, in the same change as their ops, so the two files can't disagree about it. "Out of date" is computed, never stored.
+  - **Proposals** are kept in the binder file (`trackerProposals`), so every device sees them. A `.zip` share leaves the key out of the binder file and its copies, and opening a `.zip` drops it (an exception to 0201's byte-for-byte copy). A proposal is filed only through the running app; with Noted closed the server refuses it, and reads list the proposals from the binder file and its copies. The box records which were applied, in the same change as their ops, so the two files can't disagree about it. "Out of date" is computed, never stored.
   - Every id a proposal adds is fixed when it is filed, so two approvals of one proposal merge as equal.
   - A rejected proposal leaves a small record that stays, so an old copy can't reopen it. An applied one is dropped 30 days after its approval.
 - **Rationale:** a tracker whose structure is only a convention drifts. A proposal in the binder file reaches the user on any device without a new file kind.
