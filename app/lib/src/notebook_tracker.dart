@@ -307,19 +307,24 @@ extension NotebookTracker on Notebook {
     // derived it: a rejection saved since (and not read yet) is not approved (H-1).
     // A copy's rejection is merged into the file by a reading; this asks the file.
     final binderPath = _loc[pageId];
-    if (binderPath != null && _binders[binderPath]?.available == true) {
-      // A read that hangs (a cloud folder) must not keep every decision off:
-      // it is given a time limit, and the user is told (A-3).
+    if (binderPath != null) {
+      // The binder file says whether the proposal is still open, and only a read
+      // of it now can say so (R-1): a binder that is away, or a file that can't be
+      // read, is from a newer version, is missing or has proposals that can't be
+      // read refuses the approval. A read that hangs (a cloud folder) must not
+      // keep every decision off either: it has a time limit (A-3).
+      const cantRead = "Noted couldn't read the binder file just now, so nothing was changed. Try again.";
+      if (_binders[binderPath]?.available != true) throw const NotebookException(cantRead);
       final BinderRead read;
       try {
         read = await _stewardPageRead(() => _binderStore(Directory(binderPath)).read()).timeout(NotebookTracker.trackerApproveReadLimit);
       } on TimeoutException {
         throw const NotebookException("Noted couldn't read the binder file in time, so nothing was changed. Try again.");
       }
-      if (read is BinderFound) {
-        final filed = read.binder.trackerProposalEntries?.map((e) => e.record).whereType<TrackerProposal>().where((x) => x.id == proposalId).firstOrNull;
-        if (filed != null && (filed.isRejected || filed.isTombstone)) throw const NotebookException('That proposal is no longer waiting.');
-      }
+      final entries = read is BinderFound ? read.binder.trackerProposalEntries : null;
+      if (entries == null) throw const NotebookException(cantRead);
+      final filed = entries.map((e) => e.record).whereType<TrackerProposal>().where((x) => x.id == proposalId).firstOrNull;
+      if (filed != null && (filed.isRejected || filed.isTombstone)) throw const NotebookException('That proposal is no longer waiting.');
     }
     final off = trackerApproveOffReason(pageId, boxId, fromBoxView: fromBoxView);
     if (off != null) throw NotebookException(off);

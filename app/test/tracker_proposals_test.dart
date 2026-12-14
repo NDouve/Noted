@@ -1019,6 +1019,47 @@ void main() {
       expect(nb.trackerPendingCount(binderPath), 2, reason: 'the reading that began before the binder went did not overwrite the newer one');
     });
 
+    // R-1: a binder file that can't be read now can't say the proposal is still
+    // open: nothing is approved, no draft is committed.
+    for (final (name, damage) in <(String, void Function(File))>[
+      ('unreadable', (f) => f.writeAsStringSync('{ not a binder')),
+      ('missing', (f) => f.deleteSync()),
+      ('from a newer version', (f) {
+        final j = jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
+        j['format'] = 999;
+        f.writeAsStringSync(jsonEncode(j));
+      }),
+      ('with proposals that can not be read', (f) {
+        final j = jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
+        j['trackerProposals'] = 'oops';
+        f.writeAsStringSync(jsonEncode(j));
+      }),
+    ]) {
+      test('R-1: Approve when the binder file is $name now refuses, applies nothing and commits no draft', () async {
+        final a = idOf(await propose(code, page, box, [_idea]));
+        await nb.refreshTrackerProposals(binderPath);
+        final shown = NotebookTracker.trackerOpsSignature(savedBinder().trackerProposals.firstWhere((r) => r.id == a));
+        damage(File('$binderPath/$binderFileName'));
+        var committed = 0;
+        await expectLater(
+          nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: () => committed++),
+          throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('Try again'))),
+        );
+        expect(committed, 0);
+        expect(flowOf(box).items.where((i) => i.title == 'Idea'), isEmpty);
+        expect(flowOf(box).trackerAppliedIds, isEmpty);
+      });
+    }
+
+    test('R-1: Reject (and so the Binder settings row) when the binder file is unreadable is refused, and writes nothing', () async {
+      final a = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final file = File('$binderPath/$binderFileName');
+      file.writeAsStringSync('{ not a binder');
+      await expectLater(nb.rejectTrackerProposal(binderPath, a), throwsA(isA<NotebookException>()));
+      expect(file.readAsStringSync(), '{ not a binder', reason: 'the damaged file is never overwritten');
+    });
+
     test('A-3: a read of the binder file that hangs ends Approve with a message after the time limit', () async {
       final a = idOf(await propose(code, page, box, [_idea]));
       await nb.refreshTrackerProposals(binderPath);
