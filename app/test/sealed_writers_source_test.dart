@@ -146,8 +146,8 @@ const Map<String, (int, String)> _callers = {
     'BoxContext.commit: read-only binding; CanvasController.commit refuses',
   ),
   'packages/boxes/flow/lib/src/flow_view.dart|commit': (
-    4,
-    'BoxContext.commit: read-only binding; CanvasController.commit refuses',
+    5,
+    'BoxContext.commit: read-only binding; CanvasController.commit refuses. setLayoutMode (Auto to Manual) returns first unless widget.editable, which only the editable binding sets',
   ),
   'packages/boxes/flow/lib/src/flow_view.dart|editBox': (
     2,

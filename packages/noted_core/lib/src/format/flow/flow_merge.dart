@@ -9,7 +9,7 @@ import '../../box_api/box_codec.dart';
 import 'flow_data.dart';
 
 /// Fields that never conflict: when both sides changed one, mine wins.
-const Set<String> flowPresentationFields = {'pos', 'order', 'color', 'shape', 'view', 'zoom'};
+const Set<String> flowPresentationFields = {'pos', 'order', 'color', 'shape', 'view', 'zoom', 'layout', 'direction', 'pin'};
 
 // A field that is absent.
 const Object _absent = _Absent();

@@ -248,7 +248,8 @@ void main() {
       await until(t, done);
       final b = boxes(w);
       expect(b.map((x) => x.typeId), ['noted.flow']);
-      expect(jsonEncode(FlowData.fromJson(b.single.data!.decode()).toJson()), jsonEncode(good.toJson()));
+      // The file names the layout and direction in effect (docs/file-format.md).
+      expect(jsonEncode(FlowData.fromJson(b.single.data!.decode()).toJson()), jsonEncode(good.withTop({'direction': 'auto'}).toJson()));
       expect(notices.single, '"New.noted-flow.json" was made by a newer version of Noted.');
       await w.close(t);
     });

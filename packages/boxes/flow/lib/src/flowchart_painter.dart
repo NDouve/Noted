@@ -103,8 +103,33 @@ class FlowchartPainter extends CustomPainter {
       return i == null || data.statusOf(i)?.id != filter;
     }
 
+    // Group frames, under everything.
+    for (final f in layout.frames) {
+      if (!f.rect.overlaps(visible)) continue;
+      final frame = RRect.fromRectAndRadius(f.rect, const Radius.circular(8));
+      canvas.drawRRect(frame, Paint()..color = palette.mutedText.withValues(alpha: 0.06));
+      canvas.drawRRect(
+        frame,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1
+          ..color = palette.mutedText.withValues(alpha: 0.35),
+      );
+      final name = data.groupsById[f.group]?.name ?? '';
+      if (name.isNotEmpty) {
+        final tp = TextPainter(
+          text: TextSpan(text: name, style: TextStyle(color: palette.mutedText, fontSize: 10, fontWeight: FontWeight.w600)),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+          ellipsis: '…',
+        )..layout(maxWidth: math.max(1.0, f.rect.width - 16));
+        tp.paint(canvas, f.rect.topLeft + const Offset(8, 3));
+      }
+    }
+
     // Connectors under the shapes.
     for (final e in layout.edges) {
+      if (!e.lead) continue;
       final pts = e.points;
       final kind = e.link.shownKind;
       final bad = violated.contains(e.link.id);
@@ -126,8 +151,9 @@ class FlowchartPainter extends CustomPainter {
         }
         canvas.drawPath(path, paint);
       }
-      _arrow(canvas, pts[pts.length - 2], pts.last, color);
-      final label = e.link.label;
+      if (e.arrowEnd) _arrow(canvas, pts[pts.length - 2], pts.last, color);
+      if (e.arrowStart) _arrow(canvas, pts[1], pts.first, color);
+      final label = e.label;
       if (label != null && label.isNotEmpty) {
         final at = e.labelAt;
         final tp = TextPainter(
@@ -172,6 +198,18 @@ class FlowchartPainter extends CustomPainter {
       final label = data.statusesById[item.status]?.label ?? item.status ?? status?.label ?? '';
       canvas.drawCircle(Offset(badge.left + 6, badge.center.dy), 3.5, Paint()..color = dim ? sColor.withValues(alpha: 0.3) : sColor);
       _text(canvas, label, Offset(badge.center.dx + 5, badge.center.dy), color: dim ? palette.mutedText.withValues(alpha: 0.4) : palette.mutedText, size: 10, maxWidth: badge.width - 12);
+      if (item.pinned) {
+        // The user pinned it: a pin at the top right corner.
+        final c = Offset(r.right - 10, r.top + 10);
+        canvas.drawCircle(c, 4, Paint()..color = palette.accent);
+        canvas.drawLine(
+          c,
+          c + const Offset(-5, 5),
+          Paint()
+            ..strokeWidth = 1.5
+            ..color = palette.accent,
+        );
+      }
       if (lit && showHandles) {
         for (final h in layout.handlesOf(id)) {
           canvas.drawCircle(h, flowNodeHandleRadius, Paint()..color = palette.background);
