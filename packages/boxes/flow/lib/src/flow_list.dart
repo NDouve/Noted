@@ -306,7 +306,6 @@ class FlowList extends StatelessWidget {
           if (title) SizedBox(width: row.depth * 12.0),
           if (title && row.loop) Text('↻ Loop ', style: muted.copyWith(color: palette.warning)),
           Expanded(
-            flex: 3,
             child: Text(
               value,
               style: title ? text.copyWith(fontWeight: matches.contains(item.id) ? FontWeight.w600 : null) : muted,
@@ -314,19 +313,12 @@ class FlowList extends StatelessWidget {
             ),
           ),
           if (title && flowChipsOf(data, item).isNotEmpty)
-            Flexible(
-              flex: 2,
-              // Never smaller than their own size: when the column is too narrow
-              // the Priority is shown alone, then none (the tooltip and the item
-              // editor still tell).
-              child: Align(
-                alignment: Alignment.centerRight,
-                widthFactor: 1,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: flowChipWidgets(data, item, palette, room: (box.maxWidth - row.depth * 12.0) * 2 / 5 / MediaQuery.textScalerOf(context).scale(1)),
-                ),
-              ),
+            // Never smaller than their own size: up to 60% of the column, and when
+            // that is too narrow the Priority is shown alone, then none (the
+            // tooltip and the item editor still tell).
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: flowChipWidgets(data, item, palette, room: (box.maxWidth - row.depth * 12.0) * 0.6 / MediaQuery.textScalerOf(context).scale(1)),
             ),
         ],
         ),

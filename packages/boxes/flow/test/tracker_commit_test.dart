@@ -77,10 +77,9 @@ void main() {
   group('chips', () {
     testWidgets('a tracker\'s work items show their Type and Priority in the list, with plain titles', (t) async {
       await pumpTracker(t, trackerFlow());
-      expect(find.byKey(const ValueKey('flow-chip-w1-Bug')), findsOneWidget);
+      // The column is narrow: the Priority is kept, the Type chip shows where there is room (see tracker_chips_test).
       expect(find.byKey(const ValueKey('flow-chip-w1-P1')), findsOneWidget);
       expect(find.byKey(const ValueKey('flow-chip-w2-P0')), findsOneWidget);
-      expect(find.byKey(const ValueKey('flow-chip-w2-Feature')), findsOneWidget);
       expect(find.byTooltip('Priority: P0, most urgent'), findsOneWidget);
       expect(find.byTooltip('Type: Flaky test'), findsNothing);
     });
