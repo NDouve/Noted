@@ -615,7 +615,7 @@ void main() {
       expect(trackerProposalDerivations, runs);
     });
 
-    for (final (size, scale) in [(const Size(640, 480), 1.0), (const Size(640, 480), 2.0), (const Size(800, 600), 2.0), (const Size(1280, 720), 2.0)]) {
+    for (final (size, scale) in [(const Size(400, 625), 1.0), (const Size(640, 480), 1.0), (const Size(640, 480), 2.0), (const Size(800, 600), 2.0), (const Size(1280, 720), 2.0)]) {
       testWidgets('the changes show in a ${size.width.round()} x ${size.height.round()} window at text size $scale, and the tick can be reached', (t) async {
         final data = trackerFlow(p1Closed: true, p1Confirmed: true);
         final long = data.withRecords(FlowKind.item, [for (final i in data.items) i.id == 'p1' ? i.withFields({'exit': 'Exit ${'y ' * 900}', 'exitConfirmed': null}) : i]);
