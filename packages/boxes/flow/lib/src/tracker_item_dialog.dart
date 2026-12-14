@@ -252,6 +252,20 @@ class _TrackerItemDialogState extends State<TrackerItemDialog> {
         ], _suggested, (v) => setState(() => _suggested = v)),
       ],
       if (i.isBrief) ..._brief(d, i),
+      if (flowCanMakePhase(d, i)) ...[
+        _label('Phase'),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Tooltip(
+            message: 'Turn this top-level item into a Later phase. Unsaved edits above stay in this dialog.',
+            child: OutlinedButton(
+              key: const ValueKey('flow-make-phase'),
+              onPressed: _on ? () => _runBuilt(trackerMakePhaseOps(widget.data(), i.id)) : null,
+              child: const Text('Make this a phase'),
+            ),
+          ),
+        ),
+      ],
     ];
   }
 

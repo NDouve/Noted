@@ -170,6 +170,38 @@ List<FlowOp> trackerMoveOps(FlowData d, List<String> ids, String phaseId) {
   return ops;
 }
 
+/// The fields a new item gets so that the view's filter shows it: the filter's
+/// Type and Priority, where it names one. Empty for a box that is not a
+/// tracker.
+Map<String, Object?> flowTrackerNewItemFields(FlowData d, FlowTrackerView v) => {
+  if (d.isTracker && v.type != null) 'type': v.type,
+  if (d.isTracker && v.priority != null) 'priority': v.priority,
+};
+
+/// Whether [i] can be made a phase: a top-level item of a tracker that is no
+/// section, no phase and no brief.
+bool flowCanMakePhase(FlowData d, FlowItem i) =>
+    d.isTracker && !d.trackerIsNewer && i.trackerKind == null && !i.isBrief && (i.parent == null || !d.itemsById.containsKey(i.parent));
+
+/// The ops that make item [id] a Later phase: one undo step.
+TrackerOpsResult trackerMakePhaseOps(FlowData d, String id) {
+  final i = d.itemsById[id];
+  if (i == null) return _no('The item is gone.');
+  if (!flowCanMakePhase(d, i)) return _no('Only a top-level item that is no section, phase or brief can become a phase.');
+  return (ops: [FlowWireOp.updateItem(id, {'kind': FlowItemKind.phase, 'state': FlowPhaseStateValue.later})], refusal: null);
+}
+
+/// The last child of [parent] (null for the top level) in the stored order,
+/// whatever a filter or a sort shows.
+String? flowLastChildId(FlowData d, String? parent) {
+  String? last;
+  for (final i in d.items) {
+    final p = i.parent != null && d.itemsById.containsKey(i.parent) ? i.parent : null;
+    if (p == parent && i.id != parent) last = i.id;
+  }
+  return last;
+}
+
 /// The Cut status, or null.
 FlowStatus? flowCutStatus(FlowData d) {
   for (final s in d.statuses) {

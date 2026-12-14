@@ -35,6 +35,7 @@ class RoadmapView extends StatefulWidget {
     this.onDrill,
     this.only,
     this.sort = FlowTrackerSort.stored,
+    this.trackerView = FlowTrackerView.none,
     this.onEdit,
   });
 
@@ -51,6 +52,9 @@ class RoadmapView extends StatefulWidget {
 
   /// How the work items under each parent are sorted (display only).
   final FlowTrackerSort sort;
+
+  /// The tracker's filter: a new item gets its Type and Priority, so it shows.
+  final FlowTrackerView trackerView;
 
   /// Opens the item editor for a phase ("Edit phase..." in its title menu);
   /// no entry when null.
@@ -273,12 +277,8 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
     final to = at.$1.index + (forward ? 1 : -1);
     if (to < 0 || to >= l.columns.length) return;
     final target = l.columns[to];
-    String? last;
-    for (final r in target.rows) {
-      if (r.depth == 1) last = r.item.id;
-    }
     apply([
-      FlowWireOp.move(id, {'parent': target.id, 'after': last}),
+      FlowWireOp.move(id, {'parent': target.id, 'after': flowLastChildId(_data, target.id)}),
     ]);
   }
 
@@ -361,6 +361,8 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
           ),
         if (tracked && widget.onEdit != null && item.trackerKind == FlowItemKind.phase)
           const NotedMenuItem<Object>(key: ValueKey('flow-phase-edit'), value: 'edit', label: 'Edit phase…'),
+        if (item != null && flowCanMakePhase(_data, item))
+          const NotedMenuItem<Object>(key: ValueKey('flow-make-phase'), value: 'makePhase', label: 'Make this a phase'),
         if (tracked && flowIsDonePhase(item))
           NotedMenuItem<Object>(
             key: const ValueKey('flow-phase-fold'),
@@ -376,6 +378,13 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
       await widget.onEdit!(phase);
     } else if (picked == 'fold') {
       toggleDone(phase);
+    } else if (picked == 'makePhase') {
+      final r = trackerMakePhaseOps(_data, phase);
+      if (r.ops == null) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(r.refusal!)));
+      } else {
+        apply(r.ops!);
+      }
     }
   }
 
@@ -628,23 +637,32 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
   }
 
   /// Adds a step titled [title] at the end of [phase]: one undo step.
+  ///
+  /// The end is the stored one, whatever a filter or a sort shows; the new step
+  /// gets the filter's Type and Priority, so it is shown.
   bool addStep(String phase, String title) {
-    final c = layout.byPhase[phase];
-    String? last;
-    for (final r in c?.rows ?? const <RoadmapRow>[]) {
-      if (r.depth == 1) last = r.item.id;
-    }
     final id = newId();
     return apply([
-      FlowWireOp.addItem({'id': id, 'title': title, 'parent': phase, 'after': last}),
+      FlowWireOp.addItem({
+        'id': id,
+        'title': title,
+        'parent': phase,
+        'after': flowLastChildId(_data, phase),
+        ...flowTrackerNewItemFields(_data, widget.trackerView),
+      }),
     ]);
   }
 
-  /// Adds a phase titled [title] after the last one: one undo step.
+  /// Adds a phase titled [title] after the last one: one undo step. In a
+  /// tracker it is a Later phase.
   bool addPhase(String title) {
-    final cols = layout.columns;
     return apply([
-      FlowWireOp.addItem({'id': newId(), 'title': title, 'after': cols.isEmpty ? null : cols.last.id}),
+      FlowWireOp.addItem({
+        'id': newId(),
+        'title': title,
+        'after': flowLastChildId(_data, null),
+        if (_data.isTracker) ...{'kind': FlowItemKind.phase, 'state': FlowPhaseStateValue.later},
+      }),
     ]);
   }
 
@@ -663,10 +681,12 @@ class RoadmapViewState extends State<RoadmapView> with DraftCommitHook<RoadmapVi
     final parent = item.parent ?? l.byRow[id]?.$1.id;
     final n = newId();
     if (!apply([
-      FlowWireOp.addItem({'id': n, 'title': '', 'parent': ?parent, 'after': id}),
+      FlowWireOp.addItem({'id': n, 'title': '', 'parent': ?parent, 'after': id, ...flowTrackerNewItemFields(_data, widget.trackerView)}),
     ])) {
       return;
     }
+    // An editor is never opened without a row.
+    if (!layout.byRow.containsKey(n)) return;
     setState(() {
       _selected
         ..clear()

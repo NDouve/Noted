@@ -64,6 +64,10 @@ String? flowMakeTrackerBlocked(FlowData data, {required bool editable}) {
   return null;
 }
 
+/// Why a position can't be saved while a filter or a sort shows some other
+/// layout than the stored one.
+const String flowClearToMoveText = 'Clear the filter or sort to move items';
+
 /// Why Auto-arrange is off in an Auto box.
 const String flowArrangeAutoText = 'Already laid out automatically';
 
@@ -327,6 +331,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     _focus.removeListener(_focusChanged);
     _records?.removeListener(_onRecords);
     _panelFocus.dispose();
+    _boxNode.dispose();
     if (identical(widget.module.focused.value, this)) widget.module.focused.value = null;
     _focus.dispose();
     _editor.dispose();
@@ -414,6 +419,9 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   GlobalKey<RoadmapViewState>? _rmKey;
   GlobalKey<OrgChartViewState>? _ocKey;
   final FocusNode _panelFocus = FocusNode(debugLabel: 'flow review');
+  // The whole box (bar, views and the Review panel), for the keys of a tracker
+  // that no control handles.
+  final FocusNode _boxNode = FocusNode(debugLabel: 'flow box root', canRequestFocus: false, skipTraversal: true);
 
   @override
   String? get makeTrackerBlocked => flowMakeTrackerBlocked(_data, editable: widget.editable);
@@ -964,15 +972,25 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   void addRowBelow() {
     final at = _data.itemsById[_focusCell?.itemId];
     final id = newId();
-    final parent = at == null ? null : _parentOf(at);
+    var parent = at == null ? null : _parentOf(at);
+    String? after = at?.id;
+    // In a drill-down the new row goes inside the drilled phase: at its end
+    // when nothing (or the phase itself) is focused, else beside the focus.
+    final scope = _data.itemsById.containsKey(_scope) ? _scope : null;
+    if (scope != null && (at == null || at.id == scope)) {
+      parent = scope;
+      after = flowLastChildId(_data, scope);
+    }
     final fields = <String, Object?>{
       'id': id,
       'title': '',
       'parent': ?parent,
       if (at != null && parent == null && _data.groupsById.containsKey(at.group)) 'group': at.group,
-      'after': ?at?.id,
+      'after': ?after,
+      ...flowTrackerNewItemFields(_data, _tview),
     };
     if (!apply([FlowWireOp.addItem(fields)])) return;
+    _ensureShown(id);
     setState(() {
       _selected
         ..clear()
@@ -980,6 +998,16 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     });
     _startEdit(FlowCell(id, FlowColumn.title));
     _reveal(id);
+  }
+
+  // A new item always has a row: when the filter would still hide [id], the
+  // filter is cleared (an editor is never opened without a row).
+  void _ensureShown(String id) {
+    final only = _only;
+    if (only == null || only.contains(id)) return;
+    setState(() => _tview = FlowTrackerView(sort: _tview.sort));
+    final shown = _only;
+    if (shown != null && !shown.contains(id)) clearScope();
   }
 
   String? _parentOf(FlowItem i) {
@@ -1043,6 +1071,31 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       if (i < 0 || i + 1 >= sibs.length) return;
       apply([FlowWireOp.move(item.id, {'after': sibs[i + 1].id})]);
     }
+  }
+
+  // Moves focus out of the list to the first control of the box (the last, going
+  // [back]): the bar's, or the Review panel's when it is open. Focus never
+  // leaves the box this way, so no key meant for the list can reach the page.
+  void _tabToControls({required bool back}) {
+    // In reading order: by row (8 px bands), then from the left.
+    final controls = [
+      for (final n in _boxNode.traversalDescendants)
+        if (!identical(n, _focus) && !identical(n, _panelFocus) && n.context != null) n,
+    ]..sort((a, b) {
+      final rows = (a.rect.top / 8).round().compareTo((b.rect.top / 8).round());
+      return rows != 0 ? rows : a.rect.left.compareTo(b.rect.left);
+    });
+    if (controls.isEmpty) return;
+    (back ? controls.last : controls.first).requestFocus();
+  }
+
+  // Delete and Backspace in a tracker never reach the page canvas, which would
+  // remove the box: what no control of the box takes stops here.
+  KeyEventResult _boxKey(FocusNode node, KeyEvent e) {
+    if (!_data.isTracker || !widget.editable) return KeyEventResult.ignored;
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final k = e.logicalKey;
+    return k == LogicalKeyboardKey.delete || k == LogicalKeyboardKey.backspace ? KeyEventResult.handled : KeyEventResult.ignored;
   }
 
   static final Map<LogicalKeyboardKey, int> _digits = {
@@ -1109,9 +1162,12 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
         _moveFocus(0, 1);
       case LogicalKeyboardKey.tab:
         final next = _focusCell == null ? null : _nextCell(_focusCell!, k.isShiftPressed ? -1 : 1);
-        // Past the first or last cell Tab leaves the list, to the tracker's
-        // controls and the Review panel.
-        if (next == null) return KeyEventResult.ignored;
+        // A box that is no tracker keeps Tab in the list. In a tracker, past
+        // the first or last cell Tab goes to the box's own controls.
+        if (next == null) {
+          if (_data.isTracker) _tabToControls(back: k.isShiftPressed);
+          return KeyEventResult.handled;
+        }
         setState(() => _focusCell = next);
       case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
         if (_focusCell != null) _startEdit(_focusCell!);
@@ -1139,9 +1195,11 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     return _fcLayout = made;
   }
 
-  // The layout of the whole box (not a drill-down's part), as drawn.
+  // The layout of the whole box (not a drill-down's part), as drawn. Positions
+  // are saved from this, so it is the stored order's (a sort never reaches it:
+  // a move is refused while one is on).
   FlowchartLayout get _fcWhole =>
-      _only == null ? flowchart : layoutFlowchart(_data, sort: _tview.sort, previousDirection: _autoDirection, routeCache: _routeCache);
+      _only == null ? flowchart : layoutFlowchart(_data, previousDirection: _autoDirection, routeCache: _routeCache);
 
   // The fields a pin or unpin writes to [item], with its place from [at], or
   // null for none.
@@ -1171,6 +1229,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (!widget.editable || mode == _data.layoutMode) return;
     if (mode == FlowLayoutMode.auto) {
       _setTop({'layout': mode.value});
+    } else if (_tview.active) {
+      _notice(flowClearToMoveText);
     } else {
       // Only reachable with widget.editable (above), so the commit below
       // never meets a sealed or read-only box.
@@ -1243,9 +1303,19 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     }
     final id = newId();
     final pos = [(p.dx - flowNodeWidth / 2).round(), (p.dy - flowNodeHeight / 2).round()];
-    // An Auto box places the new item itself.
+    // An Auto box places the new item itself. In a drill-down it belongs to the
+    // drilled phase, and the filter's Type and Priority keep it in view.
     final auto = _data.layoutMode == FlowLayoutMode.auto;
-    if (!apply([FlowWireOp.addItem({'id': id, 'title': '', if (!auto) 'pos': pos})])) return;
+    final scope = _data.itemsById.containsKey(_scope) ? _scope : null;
+    final fields = {
+      'id': id,
+      'title': '',
+      if (!auto) 'pos': pos,
+      'parent': ?scope,
+      ...flowTrackerNewItemFields(_data, _tview),
+    };
+    if (!apply([FlowWireOp.addItem(fields)])) return;
+    _ensureShown(id);
     setState(() {
       _selected
         ..clear()
@@ -1306,7 +1376,12 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       // Saving a pinned item's place must move nothing else: when pinning
       // needs a pos, every item without one saves where it is drawn (the
       // hidden ones of a drill-down clear of the shown ones).
-      final at = pin && ids.any((i) => _data.itemsById[i]?.pos == null) ? _materialized() : const <String, (int, int)>{};
+      final needsPlaces = pin && ids.any((i) => _data.itemsById[i]?.pos == null);
+      if (needsPlaces && _tview.active) {
+        _notice(flowClearToMoveText);
+        return;
+      }
+      final at = needsPlaces ? _materialized() : const <String, (int, int)>{};
       apply([
         for (final item in _data.items)
           if (_pinFields(item, pin && ids.contains(item.id), unpin: !pin && ids.contains(item.id), at: at[item.id]) case final f?)
@@ -1378,6 +1453,12 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     if (kind != _FcDrag.move || moving.isEmpty) return;
     final dx = shift.dx.round(), dy = shift.dy.round();
     if (dx == 0 && dy == 0) return;
+    // The shown layout is a filter's or a sort's, not the stored one: saving
+    // its places would move every item.
+    if (_tview.active) {
+      _notice(flowClearToMoveText);
+      return;
+    }
     // The first drag in an Auto box makes it Manual, one undo step, with every
     // item where it is drawn.
     if (_data.layoutMode == FlowLayoutMode.auto) {
@@ -1597,6 +1678,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                 onDrill: editable ? drill : null,
                 only: _only,
                 sort: _tview.sort,
+                trackerView: _tview,
                 onEdit: editable && _data.isTracker ? editItem : null,
               ),
             };
@@ -1694,6 +1776,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                 ],
               );
             }
+            if (editable) body = Focus(focusNode: _boxNode, onKeyEvent: _boxKey, child: body);
             return ColoredBox(color: palette.background, child: body);
           },
         );
