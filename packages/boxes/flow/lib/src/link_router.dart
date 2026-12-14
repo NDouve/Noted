@@ -18,28 +18,39 @@ import 'package:noted_core/noted_core.dart' show FlowDirection;
 // violation state) share one route. Labels take the first free place along
 // their route.
 //
+// Two boxes closer than twice the margin share their gap: each keeps half of
+// it clear ([routeClearances]), so a route fits between them. The clear areas
+// overlap only where the boxes themselves do.
+//
 // Guarantee, up to the grid cap ([routeMaxCells], about 250 scattered items):
-// a link is routed by a search of the whole grid, which has no limit of its own
-// (the grid bounds it), so it finds a route that passes behind no box that
-// isn't one of its ends whenever the grid holds one. It holds none only when
-// an end box overlaps or touches another inflated box, or is walled in by
-// them (overlapping boxes or pins in Manual). Then the route with the fewest
-// grid steps through other boxes is taken, or [flowConnector] when the soft
-// search finds none either. A flow whose grid would pass the cap draws every
-// link with [flowConnector], which may pass behind boxes. A link is always
-// drawn.
+// while no two boxes overlap, every link gets a route that passes behind no
+// box that isn't one of its ends. Where boxes overlap (Manual) an end can be
+// walled in. Then a second, limited search ([routeSoftExpansions]) takes the
+// route through the fewest boxes, or the link is a [flowConnector] when it
+// finds none. A flow whose grid would pass the cap draws every link with
+// [flowConnector], which may pass behind boxes. A link is always drawn.
 
 /// How far a route keeps from a box that isn't one of its ends: under half of
-/// the gap between items.
+/// the gap between items. Less beside a box that is closer ([routeClearances]).
 const double routeMargin = 12;
 
-/// How far a route runs straight out of (or into) a box before it may turn.
+/// How far a route runs straight out of (or into) a box before it may turn, at
+/// most: never past the clearance of that side.
 const double routeStub = 12;
 
 /// The most grid steps one search may expand. No search reaches it: a search
 /// has four states per vertex ([routeMaxCells] at most), so this only stops a
 /// search that has gone wrong.
 const int routeMaxExpansions = routeMaxCells * 4;
+
+/// The most grid steps the search that may pass through boxes may expand. It
+/// runs only for an end that overlapping boxes wall in, and the estimate that
+/// guides a search can't see the boxes in its way, so without a limit it
+/// expands the whole grid for each such link.
+const int routeSoftExpansions = 10000;
+
+// The most vertices looked at to tell that an end is walled in.
+const int _pocketMax = 2000;
 
 /// The most grid vertices a search may use. A flow that needs more with the
 /// middles of its channels drops them first; one that needs more with only
@@ -127,6 +138,41 @@ List<Offset> flowConnector(Rect a, Rect b) {
   final s = a.centerRight, e = b.centerRight;
   final x = math.max(a.right, b.right) + 24;
   return [s, Offset(x, s.dy), Offset(x, e.dy), e];
+}
+
+/// Each box of [boxes] with the space a route keeps clear of it:
+/// [routeMargin] on every side, or half the gap on the side that faces a
+/// closer box. Two of the results overlap only where their boxes do.
+/// [overlapping] is whether any two boxes overlap.
+({List<Rect> areas, bool overlapping}) routeClearances(List<Rect> boxes) {
+  final l = List.filled(boxes.length, routeMargin), t = List.of(l), r = List.of(l), b = List.of(l);
+  var overlapping = false;
+  for (var i = 0; i < boxes.length; i++) {
+    final p = boxes[i];
+    for (var j = i + 1; j < boxes.length; j++) {
+      final q = boxes[j];
+      final gx = math.max(q.left - p.right, p.left - q.right), gy = math.max(q.top - p.bottom, p.top - q.bottom);
+      if (gx >= 2 * routeMargin || gy >= 2 * routeMargin) continue;
+      if (gx < 0 && gy < 0) {
+        overlapping = true;
+        continue;
+      }
+      // Apart on both axes (diagonal): the wider gap keeps them apart.
+      if (gx >= gy) {
+        final (a, z) = p.left < q.left ? (i, j) : (j, i);
+        r[a] = math.min(r[a], gx / 2);
+        l[z] = math.min(l[z], gx / 2);
+      } else {
+        final (a, z) = p.top < q.top ? (i, j) : (j, i);
+        b[a] = math.min(b[a], gy / 2);
+        t[z] = math.min(t[z], gy / 2);
+      }
+    }
+  }
+  return (
+    areas: [for (final (i, x) in boxes.indexed) Rect.fromLTRB(x.left - l[i], x.top - t[i], x.right + r[i], x.bottom + b[i])],
+    overlapping: overlapping,
+  );
 }
 
 (RouteSide, RouteSide) _sides(Rect a, Rect b, FlowDirection hint) {
@@ -311,6 +357,12 @@ List<RoutedEdge> _routeLinks(
   final bundles = [for (final b in byKey.values) _Bundle(b)]..sort((a, b) => a.lead.id.compareTo(b.lead.id));
   if (bundles.isEmpty) return const [];
 
+  // The space kept clear of each box.
+  final ids = nodes.keys.toList()..sort();
+  final boxes = [for (final id in ids) nodes[id]!];
+  final clear = routeClearances(boxes);
+  final indexOf = {for (final (i, id) in ids.indexed) id: i};
+
   // Sides and ports.
   final ends = <String, List<_PortEnd>>{};
   for (final b in bundles) {
@@ -326,6 +378,13 @@ List<RoutedEdge> _routeLinks(
     final bar = e.key.lastIndexOf('|');
     final r = nodes[e.key.substring(0, bar)]!;
     final side = RouteSide.values[int.parse(e.key.substring(bar + 1))];
+    final area = clear.areas[indexOf[e.key.substring(0, bar)]!];
+    final out = math.min(routeStub, switch (side) {
+      RouteSide.top => r.top - area.top,
+      RouteSide.right => area.right - r.right,
+      RouteSide.bottom => area.bottom - r.bottom,
+      RouteSide.left => r.left - area.left,
+    });
     final list = e.value
       ..sort((x, y) {
         final c = x.sortKey.compareTo(y.sortKey);
@@ -344,7 +403,7 @@ List<RoutedEdge> _routeLinks(
         RouteSide.right => Offset(r.right, port.dy),
       };
       final d = _dirOf(side);
-      final stub = edge + Offset(_dx[d] * routeStub, _dy[d] * routeStub);
+      final stub = edge + Offset(_dx[d] * out, _dy[d] * out);
       if (p.isA) {
         p.bundle.portA = port;
         p.bundle.edgeA = edge;
@@ -357,18 +416,21 @@ List<RoutedEdge> _routeLinks(
     }
   }
 
-  final grid = _Grid(nodes, bundles);
+  final grid = _Grid(boxes, clear.areas, bundles);
   final routes = <List<Offset>>[];
   for (final b in bundles) {
     final ra = nodes[b.lead.from]!, rb = nodes[b.lead.to]!;
-    final ia = grid.indexOf[b.lead.from]!, ib = grid.indexOf[b.lead.to]!;
+    final ia = indexOf[b.lead.from]!, ib = indexOf[b.lead.to]!;
     if (grid.tooBig) {
       routes.add(flowConnector(ra, rb));
       continue;
     }
     List<Offset>? route;
-    for (final soft in const [false, true]) {
-      final path = grid.search(b.stubA, _dirOf(b.sideA), b.stubB, (_dirOf(b.sideB) + 2) % 4, ia, ib, ra, rb, soft: soft, maxExpansions: maxExpansions);
+    // Only overlapping boxes can wall an end in. The search spreads from the
+    // first end, so a walled-in second one is looked for before it.
+    final walled = clear.overlapping && grid.walledIn(b.stubB, ia, ib, ra, rb);
+    for (final soft in [if (!walled) false, true]) {
+      final path = grid.search(b.stubA, _dirOf(b.sideA), b.stubB, (_dirOf(b.sideB) + 2) % 4, ia, ib, ra, rb, soft: soft, maxExpansions: soft ? math.min(maxExpansions, routeSoftExpansions) : maxExpansions);
       if (path != null) {
         route = _tidy([b.portA, ...path, b.portB]);
         break;
@@ -477,17 +539,14 @@ List<Offset> _tidy(List<Offset> pts) {
   return out;
 }
 
-// The sparse grid: the lines are the inflated boxes' edges, the ports' and
+// The sparse grid: the lines are the edges of the boxes' clear areas, the ports' and
 // stubs' lines, an outer ring and the middle of each wide channel.
 final class _Grid {
-  _Grid(Map<String, Rect> nodes, List<_Bundle> bundles) {
-    final ids = nodes.keys.toList()..sort();
-    boxes = [for (final id in ids) nodes[id]!];
-    indexOf = {for (final (i, id) in ids.indexed) id: i};
+  _Grid(List<Rect> boxes, List<Rect> areas, List<_Bundle> bundles) {
     final xset = <double>{}, yset = <double>{};
-    for (final r in boxes) {
-      xset..add(r.left - routeMargin)..add(r.right + routeMargin);
-      yset..add(r.top - routeMargin)..add(r.bottom + routeMargin);
+    for (final r in areas) {
+      xset..add(r.left)..add(r.right);
+      yset..add(r.top)..add(r.bottom);
     }
     for (final b in bundles) {
       for (final p in [b.stubA, b.stubB, b.edgeA, b.edgeB]) {
@@ -526,8 +585,8 @@ final class _Grid {
     first = Int32List(w * h)..fillRange(0, w * h, -1);
     hFirst = Int32List(w * h)..fillRange(0, w * h, -1);
     vFirst = Int32List(w * h)..fillRange(0, w * h, -1);
-    for (var k = 0; k < boxes.length; k++) {
-      final r = boxes[k].inflate(routeMargin);
+    for (var k = 0; k < areas.length; k++) {
+      final r = areas[k];
       final il = _find(xs, r.left), ir = _find(xs, r.right), jt = _find(ys, r.top), jb = _find(ys, r.bottom);
       for (var j = jt + 1; j < jb; j++) {
         for (var i = il + 1; i < ir; i++) {
@@ -549,8 +608,6 @@ final class _Grid {
     stamp = Int32List(n);
   }
 
-  late final List<Rect> boxes;
-  late final Map<String, int> indexOf;
   late List<double> xs, ys;
   var coarse = false;
   late final int w, h;
@@ -607,6 +664,34 @@ final class _Grid {
     // The open segment (x1,y1)-(x2,y2), axis-parallel, meets r's interior.
     if (y1 == y2) return y1 > r.top && y1 < r.bottom && math.max(x1, x2) > r.left && math.min(x1, x2) < r.right;
     return x1 > r.left && x1 < r.right && math.max(y1, y2) > r.top && math.min(y1, y2) < r.bottom;
+  }
+
+  /// Whether boxes other than the two ends close [from] (a stub point) in, so
+  /// no route leaves it: every vertex it reaches is seen within [_pocketMax].
+  bool walledIn(Offset from, int ea, int eb, Rect ra, Rect rb) {
+    final s = _find(ys, from.dy) * w + _find(xs, from.dx);
+    if (_vertexBlocked(s, ea, eb, ra, rb)) return true;
+    final seen = <int>{s}, todo = <int>[s];
+    while (todo.isNotEmpty) {
+      final v = todo.removeLast();
+      final i = v % w, j = v ~/ w;
+      for (var d = 0; d < 4; d++) {
+        final ni = i + _dx[d], nj = j + _dy[d];
+        // The grid's outer ring is outside every box: not walled in.
+        if (ni < 0 || nj < 0 || ni >= w || nj >= h) return false;
+        final nv = nj * w + ni;
+        if (seen.contains(nv)) continue;
+        final horizontal = d == 1 || d == 3;
+        if (_segmentOwnBlocked(ra, rb, xs[i], ys[j], xs[ni], ys[nj])) continue;
+        if (_covered(horizontal ? hFirst : vFirst, horizontal ? 1 : 2, d == 1 || d == 2 ? v : nv, ea, eb)) continue;
+        if (_vertexBlocked(nv, ea, eb, ra, rb)) continue;
+        seen.add(nv);
+        todo.add(nv);
+        expansions++;
+        if (seen.length > _pocketMax) return false;
+      }
+    }
+    return true;
   }
 
   /// The grid vertices from [start] to [goal] (both stub points), as points;

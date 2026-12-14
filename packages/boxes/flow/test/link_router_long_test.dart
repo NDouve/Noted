@@ -6,6 +6,8 @@
 // (the search has no budget of its own), and an edit that changes no geometry
 // reuses the routes.
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
@@ -25,6 +27,61 @@ void main() {
         expect(routesBehindBoxes(l), isEmpty);
       });
     }
+  });
+
+  group('close boxes', () {
+    // Boxes [gap] apart on a grid, links to near neighbours only.
+    FlowData tight(int n, int links, double gap) {
+      final r = math.Random(5);
+      const w = 12;
+      String id(int i) => 'i${i.toString().padLeft(4, '0')}';
+      final out = <FlowLink>[], made = <String>{};
+      while (out.length < links) {
+        final a = r.nextInt(n), b = a + [1, 2, w, w + 1, 2 * w][r.nextInt(5)];
+        if (b >= n || !made.add('$a-$b')) continue;
+        out.add(flink('l${out.length.toString().padLeft(3, '0')}', id(a), id(b)));
+      }
+      return fflow(
+        [
+          for (var i = 0; i < n; i++)
+            fitem(id(i), more: {
+              'pos': [((i % w) * (flowNodeWidth + gap)).round(), ((i ~/ w) * (flowNodeHeight + gap)).round()],
+            }),
+        ],
+        out,
+        top: {'view': 'flow', 'layout': 'manual'},
+      );
+    }
+
+    for (final gap in [16.0, 22.0, 3.0, 1.0]) {
+      test('boxes ${gap.round()} px apart: no route passes behind a box, and the searches stay short', () {
+        final cache = RouteCache();
+        final l = layoutFlowchart(tight(100, 130, gap), routeCache: cache);
+        expect(l.edges, hasLength(130));
+        expect(routesBehindBoxes(l, by: 0), isEmpty);
+        // Counted, not timed: the search that went through boxes took millions.
+        expect(cache.stats.expansions, lessThan(600000));
+      });
+    }
+
+    test('links to a box walled in by overlapping boxes do not search the whole grid', () {
+      // A ring of overlapping boxes around one box, beside a large chart.
+      final ring = <FlowItem>[
+        for (final (k, (x, y)) in [(-100, -40), (40, -40), (-100, 20), (40, 20), (-100, 60), (40, 60), (-150, 0), (150, 0)].indexed)
+          fitem('r$k', more: {'pos': [x - 2000, y]}),
+        fitem('walled', more: {'pos': [-2000, 10]}),
+      ];
+      final base = longLinkFlow(100, 10);
+      final d = fflow(
+        [...base.items, ...ring],
+        [...base.links, for (var i = 0; i < 40; i++) flink('w${i.toString().padLeft(2, '0')}', base.items[i].id, 'walled')],
+        top: {'view': 'flow', 'layout': 'manual'},
+      );
+      final cache = RouteCache();
+      final l = layoutFlowchart(d, routeCache: cache);
+      expect(l.edges, hasLength(50), reason: 'every link is drawn');
+      expect(cache.stats.expansions, lessThan(1500000));
+    });
   });
 
   group('reusing routes', () {
