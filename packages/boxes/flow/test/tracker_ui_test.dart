@@ -642,6 +642,7 @@ void main() {
           after: (d) => expect(d.trackerAppliedIds, {'p00000000000001'}));
       p.c.undo();
       await t.pump();
+      await t.pump();
       expect(key('flow-proposal-p00000000000001'), findsOneWidget, reason: 'open again');
     });
 
@@ -833,8 +834,38 @@ void main() {
       expect(trackerProposalDerivations, first, reason: 'an unrelated rebuild derives nothing');
       n.value = [...n.value, proposal('p00000000000002', [add('n2', 'Another')])];
       await t.pump();
-      expect(trackerProposalDerivations, greaterThan(first));
+      await t.pump();
+      expect(trackerProposalDerivations, first + 1);
       expect(find.text('2 proposals'), findsOneWidget);
+    });
+
+    testWidgets('derived after the frame, once per change, and not at all for a zoom, a view switch or the panel', (t) async {
+      final n = ValueNotifier([proposal('p00000000000001', [add('n1', 'New bug')]), proposal('p00000000000002', [add('n2', 'Another')])]);
+      final before = trackerProposalDerivations;
+      final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      expect(trackerProposalDerivations, before + 1, reason: 'once for the first data, after the first frame');
+      expect(find.text('2 proposals'), findsOneWidget);
+      final count = trackerProposalDerivations;
+      p.s.setZoom(FlowZoom.week);
+      await t.pump();
+      p.s.setView(FlowView.roadmap);
+      await t.pump();
+      p.s.setView(FlowView.flowchart);
+      await t.pump();
+      p.s.setView(FlowView.orgChart);
+      await t.pump();
+      await openReview(t);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(trackerProposalDerivations, count, reason: 'no zoom, view switch or panel derives');
+      expect(find.text('2 proposals'), findsOneWidget);
+      // An edit is one change: one derivation, after its frame.
+      expect(p.s.apply([FlowWireOp.updateItem('w4', {'title': 'Renamed'})]), isTrue);
+      await t.pump();
+      await t.pump();
+      expect(trackerProposalDerivations, count + 1);
+      await t.pump();
+      expect(trackerProposalDerivations, count + 1);
     });
   });
 }

@@ -55,6 +55,7 @@ class TrackerReviewPanel extends StatelessWidget {
     required this.actions,
     required this.offReason,
     this.proposals,
+    this.checking = false,
     this.approveBlocked,
   });
 
@@ -72,6 +73,10 @@ class TrackerReviewPanel extends StatelessWidget {
   /// The proposals with their states, or null when the app supplies none (the
   /// section is then left out).
   final List<TrackerProposalView>? proposals;
+
+  /// The states in [proposals] are being worked out again: an empty list is
+  /// not yet "none waiting".
+  final bool checking;
 
   static String _date(int ms) {
     final d = DateTime.fromMillisecondsSinceEpoch(ms);
@@ -170,7 +175,7 @@ class TrackerReviewPanel extends StatelessWidget {
         for (final v in ps)
           if (v.state.status != TrackerProposalStatus.applied && v.state.status != TrackerProposalStatus.rejected) v,
       ];
-      if (shown.isEmpty) line('None waiting.');
+      if (shown.isEmpty) line(checking ? 'Checking the proposals…' : 'None waiting.');
       if (shown.isNotEmpty && approveBlocked != null) line(approveBlocked!);
       for (final v in shown) {
         children.add(_proposal(context, v, text, muted, on));

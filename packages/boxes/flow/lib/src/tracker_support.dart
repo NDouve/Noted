@@ -411,33 +411,46 @@ final class FlowProposals {
   final String? Function(String boxId)? approveBlocked;
 }
 
-final class _Derived {
-  _Derived(this.records, this.boxId, this.views);
-  final List<TrackerProposal> records;
-  final String boxId;
-  final List<TrackerProposalView> views;
-}
-
-final Expando<_Derived> _proposalCache = Expando('tracker proposal states');
-
 /// How many times proposal states were derived (for tests).
 @visibleForTesting
 int trackerProposalDerivations = 0;
 
 /// The proposals of [records] filed for the box [boxId], with their state
-/// against [d], derived once per data object and list. Tombstones and the
-/// records of other boxes are left out: the app's list is not trusted to hold
-/// this box's only.
+/// against [d]. Tombstones and the records of other boxes are left out: the
+/// app's list is not trusted to hold this box's only. Each state is an
+/// approval tried on the whole box, so the caller derives once per change
+/// ([flowSameForProposals]), never per build.
 List<TrackerProposalView> trackerProposalViewsOf(FlowData d, List<TrackerProposal> records, String boxId) {
-  final c = _proposalCache[d];
-  if (c != null && identical(c.records, records) && c.boxId == boxId) return c.views;
   trackerProposalDerivations++;
-  final views = [
+  return [
     for (final p in records)
       if (!p.isTombstone && p.box == boxId) TrackerProposalView(p, deriveTrackerProposalState(p, box: d)),
   ];
-  _proposalCache[d] = _Derived(records, boxId, views);
-  return views;
+}
+
+bool _sameRecords(List<FlowRecord> a, List<FlowRecord> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (!identical(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+/// Whether [a] and [b] hold what a proposal's state depends on alike: the same
+/// items, statuses, lanes and links (as objects, so the check costs nothing
+/// like a derivation) and the same top-level data but for the view and the
+/// zoom, which no op reads. A zoom or a view switch makes a new data object but
+/// not a new state.
+bool flowSameForProposals(FlowData a, FlowData b) {
+  if (identical(a, b)) return true;
+  if (!_sameRecords(a.items, b.items) || !_sameRecords(a.statuses, b.statuses) || !_sameRecords(a.groups, b.groups) || !_sameRecords(a.links, b.links)) {
+    return false;
+  }
+  Map<String, Object?> rest(FlowData d) => {
+    for (final e in d.top.entries)
+      if (e.key != 'view' && e.key != 'zoom') e.key: e.value,
+  };
+  return flowJsonEquals(rest(a), rest(b));
 }
 
 /// The proposals that wait for the user: open, or out of date.

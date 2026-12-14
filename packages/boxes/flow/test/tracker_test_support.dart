@@ -115,6 +115,8 @@ Future<TrackerPage> pumpTracker(
   );
   await t.pumpWidget(MaterialApp(theme: theme, home: Scaffold(body: PageCanvas(controller: c))));
   await t.pump();
+  // The proposals' states are derived after the frame, and shown by the next.
+  await t.pump();
   return TrackerPage(c, t.state<FlowBoxViewState>(find.byType(FlowBoxView)), box.id, module);
 }
 
@@ -123,8 +125,10 @@ Future<TrackerPage> pumpTracker(
 Future<void> expectUndoRedo(WidgetTester t, TrackerPage p, {required void Function(FlowData) before, required void Function(FlowData) after}) async {
   p.c.undo();
   await t.pump();
+  await t.pump();
   before(p.saved);
   p.c.redo();
+  await t.pump();
   await t.pump();
   after(p.saved);
 }

@@ -235,6 +235,33 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
   /// Whether the Review panel is open (for tests).
   bool get reviewOpen => _review;
 
+  // The proposals' states: derived after the frame, once for each change of
+  // what they depend on (the box's items and the records), never for a zoom or a
+  // view switch. Until then the last ones are shown.
+  List<TrackerProposalView>? _views;
+  FlowData? _viewsData;
+  List<TrackerProposal>? _viewsRecords;
+  bool _viewsQueued = false;
+
+  bool get _viewsFresh => _viewsData != null && flowSameForProposals(_viewsData!, _data) && identical(_viewsRecords, _records?.value ?? const <TrackerProposal>[]);
+
+  List<TrackerProposalView> _proposalViews() {
+    if (!_viewsFresh && !_viewsQueued) {
+      _viewsQueued = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _viewsQueued = false;
+        if (!mounted || _viewsFresh) return;
+        final records = _records?.value ?? const <TrackerProposal>[];
+        setState(() {
+          _views = trackerProposalViewsOf(_data, records, widget.box.boxId);
+          _viewsData = _data;
+          _viewsRecords = records;
+        });
+      });
+    }
+    return _views ?? const [];
+  }
+
   /// Why every control that changes the tracker is off, or null.
   String? get trackerOffReason =>
       flowTrackerOffReason(_data, editable: widget.editable, readOnly: widget.box.readOnly);
@@ -1718,7 +1745,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
             final tracker = editable && _data.isTracker;
             final checks = tracker ? trackerChecksOf(_data) : const <FlowTrackerCheck>[];
             final off = tracker ? trackerOffReason : null;
-            final views = tracker && widget.module.proposals != null ? trackerProposalViewsOf(_data, _records?.value ?? const [], widget.box.boxId) : null;
+            final views = tracker && widget.module.proposals != null ? _proposalViews() : null;
             Widget body = Column(
               children: [
                 FlowHeader(
@@ -1788,6 +1815,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
                             palette: palette,
                             offReason: off,
                             proposals: views,
+                            checking: !_viewsFresh,
                             approveBlocked: _approveBlocked,
                             actions: TrackerReviewActions(
                               onClose: () => setReview(false),
