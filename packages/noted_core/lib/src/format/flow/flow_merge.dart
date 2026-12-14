@@ -214,7 +214,7 @@ MergeResult<FlowData> flowMerge(FlowData base, FlowData mine, FlowData theirs) {
   if (settings.value != null) data = data.withTop({flowSettingsKey: settings.value});
   if (tracker.present) data = data.withTop({flowTrackerKey: tracker.value});
   if (review.present) data = data.withTop({flowReviewKey: review.value});
-  // What was put back counts too: the size and count limits hold for the result.
+  // The size and count limits, on the result with what was put back.
   if (_overLimits(data) && !_overLimits(mine) && !_overLimits(theirs)) return const Conflicted<FlowData>();
   if (data.encodedBytes > FlowLimits.bytes && mine.encodedBytes <= FlowLimits.bytes && theirs.encodedBytes <= FlowLimits.bytes) {
     return const Conflicted<FlowData>();
@@ -301,6 +301,7 @@ _Top _mergeReview(FlowData base, FlowData mine, FlowData theirs) {
   return of(x.compareTo(y) <= 0 ? mv : tv);
 }
 
+// Without the ruled keys; [flowMerge] checks the limits, on the whole result.
 MergeResult<FlowData> _mergeBare(FlowData base, FlowData mine, FlowData theirs) {
   try {
     final top = (_eq(mine.top, theirs.top) || _eq(theirs.top, base.top))
@@ -321,13 +322,6 @@ MergeResult<FlowData> _mergeBare(FlowData base, FlowData mine, FlowData theirs) 
     );
     for (final i in merged.items) {
       if (i.datesReversed && i != base.itemsById[i.id]) return const Conflicted<FlowData>();
-    }
-    if (_overLimits(merged) && !_overLimits(mine) && !_overLimits(theirs)) {
-      return const Conflicted<FlowData>();
-    }
-    final bytes = merged.encodedBytes;
-    if (bytes > FlowLimits.bytes && mine.encodedBytes <= FlowLimits.bytes && theirs.encodedBytes <= FlowLimits.bytes) {
-      return const Conflicted<FlowData>();
     }
     return Merged(merged);
   } on _Conflict {

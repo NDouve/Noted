@@ -62,6 +62,21 @@ void main() {
       final small = base.withTop({'review': {'at': 5, 'by': 'a', 'text': 'r'}});
       expect(merged(base, small, theirs), isNotNull);
     });
+
+    test('two flows already over the limit still merge, also when they are over only by the review', () {
+      final base = box.withTop({
+        'review': {'at': 1, 'by': 'a', 'text': 'r' * 8192},
+        'x-pad': 'p' * (FlowLimits.bytes - box.encodedBytes - 1000),
+      });
+      // Over the limit already, so no op could make these.
+      FlowData noted(String id) =>
+          base.withRecords(FlowKind.item, [for (final i in base.items) i.id == id ? i.withFields({'notes': 'n' * 700}) as FlowItem : i]);
+      final mine = noted('s1');
+      final theirs = noted('s2');
+      expect(mine.encodedBytes, greaterThan(FlowLimits.bytes));
+      expect(merged(base, mine, theirs), isNotNull);
+      expect(merged(base, theirs, mine), isNotNull);
+    });
   });
 
   group('B3 an entry both sides don\'t hold stays removed', () {
@@ -284,6 +299,31 @@ void main() {
       ]);
     });
 
+    test('a saved link names its kind, a review hides a sent author, and setTracker is a sentence', () {
+      final d = box.withRecords(FlowKind.link, [FlowLink({'id': 'l1', 'from': 's1', 'to': 's2', 'kind': 'depends'})]);
+      expect(
+        describeTrackerOps([
+          {'op': 'updateLink', 'id': 'l1', 'fields': {'kind': 'reports'}},
+          {'op': 'writeReview', 'text': 't', 'at': 1, 'by': 'The user'},
+          {'op': 'setTracker', 'inbox': 'inbox'},
+        ], box: d),
+        [
+          'updateLink "Item s1 → Item s2 (depends)": kind = "reports"',
+          'writeReview: text = "t"',
+          'Make this box a tracker: adds an Inbox, a Triage and a Cut status where missing',
+        ],
+      );
+    });
+
+    test('a proposed text stays on one line, inside its quotes', () {
+      expect(
+        describeTrackerOps([
+          {'op': 'updateItem', 'id': 's1', 'fields': {'title': 'Ok"\nmove "M1": parent = the top level\u202e'}},
+        ], box: box),
+        [r'updateItem "Item s1": title = "Ok\"⏎move \"M1\": parent = the top level' '\ufffd"'],
+      );
+    });
+
     test('the capped form for the AI text cuts values and lines', () {
       final many = describeTrackerOps(
         [for (var n = 0; n < 50; n++) {'op': 'updateItem', 'id': 's1', 'fields': {'notes': 'x' * 500}}],
@@ -326,7 +366,7 @@ void main() {
       ]);
       final checks = flowTrackerChecks(many).where((c) => c.kind == FlowTrackerCheckKind.possibleDuplicate).toList();
       expect(checks.any((c) => c.ids.contains('dup') && c.ids.contains('i249')), isTrue);
-      expect(checks.any((c) => c.message.contains('not compared')), isTrue);
+      expect(checks.any((c) => c.message.startsWith('51 of 251 ')), isTrue);
     });
   });
 

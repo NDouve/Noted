@@ -663,7 +663,8 @@ TrackerFiling fileTrackerProposal({
 /// lanes and links named by their titles (from [box], or from an earlier
 /// `addItem`, `addStatus`, `addGroup` or `addLink` of the proposal) each in
 /// its own list; a move to the top level says so. Text from a proposal is
-/// shown as plain text. Only the `expect` guards are left out.
+/// shown as plain text, on one line: a line break shows as `⏎`. Left out are the
+/// `expect` guards and a `writeReview`'s `at` and `by`, which approval sets.
 ///
 /// With [capped] (for the AI text) a value is cut, each line is at most
 /// [maxChars] characters, and at most [maxLines] lines are listed ("and N more
@@ -674,12 +675,15 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped =
   final statuses = <String, String>{for (final x in box?.statuses ?? const <FlowStatus>[]) x.id: x.label};
   final groups = <String, String>{for (final g in box?.groups ?? const <FlowGroup>[]) g.id: g.name};
   final links = <String, String>{
-    for (final l in box?.links ?? const <FlowLink>[]) l.id: '${items[l.from] ?? l.from} → ${items[l.to] ?? l.to} (${l.kind})',
+    for (final l in box?.links ?? const <FlowLink>[]) l.id: '${items[l.from] ?? l.from} → ${items[l.to] ?? l.to} (${l.linkKind})',
   };
+  // A quoted text can't look like another field, or another op's line.
+  String quoted(String s, int n) =>
+      '"${cut(s, n).replaceAll('"', r'\"').replaceAll(RegExp('\r\n|[\n\r\v\f\u0085\u2028\u2029]'), '⏎').replaceAll(RegExp('[\u202a-\u202e\u2066-\u2069]'), '\ufffd')}"';
   String ref(Map<String, String> m, String noun, Object? id) {
     if (id is! String) return cut(jsonEncode(id), 80);
     final t = m[id];
-    return t == null ? '$noun ${cut(id, 40)}' : '"${cut(t, 60)}"';
+    return t == null ? '$noun ${quoted(id, 40)}' : quoted(t, 60);
   }
 
   String val(String op, String key, Object? v) {
@@ -702,7 +706,7 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped =
       case 'ids':
         return v is List ? v.map((x) => ref(items, 'item', x)).join(', ') : cut(jsonEncode(v), 80);
     }
-    return v is String ? '"${cut(v, 80)}"' : cut(jsonEncode(v), 80);
+    return v is String ? quoted(v, 80) : cut(jsonEncode(v), 80);
   }
 
   final lines = <String>[];
@@ -713,6 +717,10 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped =
     }
     final a = {for (final e in o.entries) '${e.key}': e.value};
     final op = '${a['op']}';
+    if (op == 'setTracker') {
+      lines.add('Make this box a tracker: adds an Inbox, a Triage and a Cut status where missing');
+      continue;
+    }
     final id = a['id'];
     final target = switch (op) {
       'updateItem' || 'removeItem' || 'move' || 'setDates' || 'setBrief' => id == null ? '' : ' ${ref(items, 'item', id)}',
@@ -724,6 +732,7 @@ List<String> describeTrackerOps(List<Object?> ops, {FlowData? box, bool capped =
     final parts = <String>[];
     for (final e in a.entries) {
       if (e.key == 'op' || e.key == 'expect') continue;
+      if (op == 'writeReview' && (e.key == 'at' || e.key == 'by')) continue;
       if (e.key == 'id' && target.isNotEmpty) continue;
       if (e.key == 'id' && (op.startsWith('add'))) continue;
       if (e.key == 'fields' && e.value is Map) {
