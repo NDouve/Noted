@@ -1007,7 +1007,7 @@ class StandaloneFolder {
 
 /// A template found in a templates folder.
 class TemplateItem {
-  const TemplateItem(this.template, this.path, this.binderPath, this.identity, {this.binderId});
+  const TemplateItem(this.template, this.path, this.binderPath, this.identity, {this.binderId, this.builtIn = false});
 
   final NotedTemplate template;
 
@@ -1024,6 +1024,10 @@ class TemplateItem {
   /// The id recorded for the binder when the template was listed: a delete is
   /// refused when the folder holds another binder by then.
   final String? binderId;
+
+  /// A template that ships with the app, not a file: it has no path, and can't
+  /// be changed, renamed or deleted.
+  final bool builtIn;
 }
 
 // What a binder's template work started with (see Notebook._templateSnap).
@@ -1040,12 +1044,15 @@ class UnreadableTemplateItem {
 
 /// The templates available for one use.
 class TemplateListing {
-  const TemplateListing(this.items, this.unreadable);
+  const TemplateListing(this.items, this.unreadable, {this.builtIn = const []});
 
   final List<TemplateItem> items;
   final List<UnreadableTemplateItem> unreadable;
 
-  bool get isEmpty => items.isEmpty && unreadable.isEmpty;
+  /// The templates that ship with the app, listed beside the user's.
+  final List<TemplateItem> builtIn;
+
+  bool get isEmpty => items.isEmpty && unreadable.isEmpty && builtIn.isEmpty;
 }
 
 String _folderName(String path) {
@@ -9849,7 +9856,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       }
     }
-    return TemplateListing(items, bad);
+    return TemplateListing(items, bad, builtIn: [
+      if (kind == TemplateKind.page)
+        for (final t in bundledPageTemplates())
+          TemplateItem(t, '', null, ContentIdentity.ofBytes(utf8.encode(t.write())), builtIn: true),
+    ]);
   }
 
   /// Saves the page [pageId], as it is now, as a template named [name]:
@@ -10036,6 +10047,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// folder of the new page [toId] in [loc]. The template is looked for in
   /// the binder's templates (if [loc] is a binder) and the app-wide ones.
   Future<void> _copyTemplateAssets(NotedTemplate template, String fromId, String loc, String toId) {
+    if (isBundledTemplate(template)) return Future<void>.value(); // it has no files
     final snap = _templateSnap(_binders.containsKey(loc) ? loc : null);
     return _templateTurn(() async {
       final binder = _binders.containsKey(loc) ? loc : null;
@@ -10177,6 +10189,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// file that was listed, then the files of its assets folder that are
   /// verified attachments, unless another copy of the template may need them.
   Future<void> deleteTemplate(TemplateItem item) async {
+    if (item.builtIn) throw const NotebookException("A built-in template can't be deleted.");
     final inBinder = item.binderPath;
     if (inBinder != null && _binders.containsKey(inBinder) && _isLocked(inBinder)) throw NotebookException(_lockedMessage(inBinder));
     if (_pullOnly(File(item.path).parent.path)) throw NotebookException(pullOnlyMessageFor(File(item.path).parent.path));
@@ -10390,6 +10403,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _touch(loc);
     _metas[page.id] = page.meta;
     _loc[page.id] = loc;
+    // The bundled template's steward rules, into a binder whose rules are
+    // empty. Rules from any other template are never filled: they would steer
+    // an AI, and a template can come from someone else. The page stays whether
+    // or not the fill works.
+    if (isBundledTemplate(template) && _binders.containsKey(loc)) {
+      final rules = template.stewardRules;
+      if (rules != null && await fillStewardRulesIfEmpty(loc, rules)) {
+        _templateNotice('Steward rules filled from the template. Change them in Binder settings → Steward.');
+      }
+    }
     if (focusTitle) requestTitleFocus(page.id);
     await open(page.id);
     return page.id;

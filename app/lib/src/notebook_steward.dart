@@ -1188,6 +1188,30 @@ extension NotebookSteward on Notebook {
     );
   }
 
+  /// Fills the steward rules of the binder at [binderPath] with [text], for a
+  /// page made from a bundled template (design 2026-12-13-01, B8). One binder
+  /// change, reapplied to the bytes read: the rules are written only while they
+  /// are still empty there, and only when the binder already has readable
+  /// steward settings. No `steward` member is ever made for it, and rules that
+  /// are there are never replaced. Returns whether the rules were filled; a
+  /// refusal or failure returns false (the page it is for stays).
+  Future<bool> fillStewardRulesIfEmpty(String binderPath, String text) async {
+    try {
+      final s = _stewardSection(binderPath);
+      if (s == null || s.saved?.steward == null) return false;
+      var filled = false;
+      await _stewardSettingsChange(s, (st) {
+        // Each try: decided on the settings of the bytes just read.
+        filled = stewardRulesAreEmpty(st.data.rules);
+        return filled ? st.withRules(stewardRulesDocumentOf(text)) : st;
+      });
+      return filled;
+    } on Object catch (e) {
+      debugPrint('Filling the steward rules of $binderPath failed: $e');
+      return false;
+    }
+  }
+
   /// Sets the default level ("Apply to existing boxes" writes it).
   Future<void> setStewardDefaultLevel(
     String binderPath,
