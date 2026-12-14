@@ -161,8 +161,9 @@ void main() {
     test('one plain paragraph per line, never read as markdown', () {
       final doc = stewardRulesDocumentOf('One **bold**\r\n\nTwo');
       expect(stewardRulesAreEmpty(doc), isFalse);
-      final children = ((doc['document']! as Map)['children']! as List)
-          .cast<Map>();
+      final children =
+          ((doc['document']! as Map<String, Object?>)['children']!
+              as List<Object?>);
       expect(children, hasLength(2));
       expect(jsonEncode(children.first), contains('"insert":"One **bold**"'));
     });
@@ -200,7 +201,7 @@ void main() {
         dataVersion: 1,
         bounds: const Bounds(0, 0, 400, 300),
         data: RawJson.encode(data.toJson()),
-        snapshotText: 'snap',
+        snapshotText: flowSnapshot(data),
         rev: 'r1',
       );
     }
@@ -238,6 +239,7 @@ void main() {
           expect(data.phases, isNotEmpty);
           expect(data.inbox, isNotNull);
           expect(box.rev, isNot('r1'));
+          expect(box.snapshotText, isNot(contains('A review')));
           final t = NotedTemplate.forPage(name: 'N', page: out);
           final made = t.instantiatePage(order: 0);
           expect(

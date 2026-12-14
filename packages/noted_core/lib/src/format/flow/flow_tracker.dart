@@ -784,3 +784,17 @@ bool _inProgress(FlowData data, FlowItem i) {
   final s = data.statusOf(i);
   return s != null && !s.done && (s.id == 'doing' || s.label.trim().toLowerCase() == 'in progress');
 }
+
+/// [data] as a template keeps it: without `tracker.applied` (the proposals
+/// approved on the box it came from) and `review` (its last written review).
+/// The structure, items and statuses stay. Returns [data] itself when there is
+/// nothing to remove.
+FlowData flowDataWithoutTrackerHistory(FlowData data) {
+  final mark = data.top[flowTrackerKey];
+  final hasApplied = mark is Map && mark.containsKey('applied');
+  if (!hasApplied && !data.top.containsKey(flowReviewKey)) return data;
+  return data.withTop({
+    flowReviewKey: null,
+    if (hasApplied) flowTrackerKey: {for (final e in mark.entries) if (e.key != 'applied') '${e.key}': e.value},
+  });
+}

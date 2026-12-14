@@ -4,7 +4,9 @@
 
 import 'dart:convert';
 
-import '../format/flow/flow_data.dart' show flowTypeId;
+import '../format/flow/flow_data.dart' show FlowData, flowTypeId;
+import '../format/flow/flow_text.dart' show flowSnapshot;
+import '../format/flow/flow_tracker.dart' show flowDataWithoutTrackerHistory;
 import '../json/raw_json.dart';
 import '../model/ids.dart';
 import '../model/page.dart';
@@ -689,19 +691,36 @@ const Set<String> _coreSettingsTypes = {'noted.note', aiBoxTypeId, flowTypeId};
 /// disallows, or data that doesn't read): a note, AI or flow box at data
 /// version 1 gets its data's settings made inert ([rawBoxDataForCopy]), its
 /// content revision renewed when they changed; its snapshot, version, header
-/// and stamps are as they were. Every other box (another type, another data
+/// and stamps are as they were (with [dropTrackerHistory], a flow box that
+/// reads also loses its tracker history, see [flowDataWithoutTrackerHistory]).
+/// Every other box (another type, another data
 /// version) is returned as it is, byte for byte: the core never parses,
 /// rewrites or drops what it doesn't own (invariant 2). Returns [box] when
 /// nothing changes.
-BoxRecord rawBoxForCopy(BoxRecord box) {
+BoxRecord rawBoxForCopy(BoxRecord box, {bool dropTrackerHistory = false}) {
   final data = box.data;
   if (data == null || box.dataVersion != 1 || !_coreSettingsTypes.contains(box.typeId)) return box;
-  final next = rawBoxDataForCopy(data);
+  var next = rawBoxDataForCopy(data);
+  var snapshot = box.snapshotText;
+  // A template: a flow box that reads also loses its `tracker.applied` and
+  // `review` (and the review in its snapshot).
+  if (dropTrackerHistory && box.typeId == flowTypeId) {
+    try {
+      final read = FlowData.fromJson(jsonDecode(next.text));
+      final clean = flowDataWithoutTrackerHistory(read);
+      if (!identical(clean, read)) {
+        next = RawJson.encode(clean.toJson());
+        snapshot = flowSnapshot(clean);
+      }
+    } on Object {
+      // Data that doesn't read stays as it is.
+    }
+  }
   if (identical(next, data)) return box;
   return box.withContent(
     data: next,
     dataVersion: box.dataVersion,
-    snapshotText: box.snapshotText,
+    snapshotText: snapshot,
     newRev: newId(),
     device: box.device,
     at: box.editedAt,

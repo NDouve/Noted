@@ -58,8 +58,7 @@ import '../ai/box_settings.dart';
 import '../binder/binder.dart';
 import '../box_api/codec_registry.dart';
 import '../format/flow/flow_data.dart';
-import '../format/flow/flow_text.dart' show flowSnapshot;
-import '../format/flow/flow_tracker.dart' show flowReviewKey, flowTrackerKey;
+import '../format/flow/flow_tracker.dart' show flowDataWithoutTrackerHistory;
 import '../format/page_format.dart';
 import '../json/raw_json.dart';
 import '../model/ids.dart';
@@ -672,47 +671,21 @@ NotedPage withoutCopiedSettings(
     }
     final live = skipTypes.contains(b.typeId) ? null : codecs.resolve(b);
     if (live is! LiveBox) {
-      b = rawBoxForCopy(b);
+      b = rawBoxForCopy(b, dropTrackerHistory: true);
     } else {
       final settings = live.codec.boxSettings(live.data);
-      final next = settings == null ? null : live.codec.withBoxSettings(live.data, boxSettingsForCopy(settings));
+      var next = settings == null ? null : live.codec.withBoxSettings(live.data, boxSettingsForCopy(settings));
+      // A flow box keeps no record of what happened to the box it came from.
+      final data = next ?? live.data;
+      if (data is FlowData) {
+        final clean = flowDataWithoutTrackerHistory(data);
+        if (!identical(clean, data)) next = clean;
+      }
       if (next != null) b = commitBox(b, live.codec, next);
     }
-    b = _withoutTrackerHistory(b);
     if (!identical(b, n)) changed = true;
     nodes.add(b);
   }
   if (!changed) return page;
   return NotedPage.fromParts(_remapEdges(page.top, ids), page.meta, nodes);
-}
-
-// A flow box in a template keeps no record of what happened to the box it came
-// from: `tracker.applied` (proposals approved there) and `review` (the last
-// written review) are removed. The structure, items and statuses stay. A flow
-// box that doesn't read, or has another data version, is left as it is.
-BoxRecord _withoutTrackerHistory(BoxRecord b) {
-  if (b.typeId != flowTypeId || b.dataVersion != 1 || b.isSealed) return b;
-  final FlowData data;
-  try {
-    final raw = b.data?.decode();
-    if (raw is! Map) return b;
-    data = FlowData.fromJson(raw);
-  } on Object {
-    return b;
-  }
-  final mark = data.top[flowTrackerKey];
-  final hasApplied = mark is Map && mark.containsKey('applied');
-  if (!hasApplied && !data.top.containsKey(flowReviewKey)) return b;
-  final next = data.withTop({
-    flowReviewKey: null,
-    if (hasApplied) flowTrackerKey: {for (final e in mark.entries) if (e.key != 'applied') '${e.key}': e.value},
-  });
-  return b.withContent(
-    data: RawJson.encode(next.toJson()),
-    dataVersion: b.dataVersion,
-    snapshotText: flowSnapshot(next),
-    newRev: newId(),
-    device: b.device,
-    at: b.editedAt,
-  );
 }
