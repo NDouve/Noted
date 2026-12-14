@@ -395,8 +395,9 @@ final class FlowProposals {
 }
 
 final class _Derived {
-  _Derived(this.records, this.views);
+  _Derived(this.records, this.boxId, this.views);
   final List<TrackerProposal> records;
+  final String boxId;
   final List<TrackerProposalView> views;
 }
 
@@ -406,17 +407,19 @@ final Expando<_Derived> _proposalCache = Expando('tracker proposal states');
 @visibleForTesting
 int trackerProposalDerivations = 0;
 
-/// The proposals of [records] with their state against [d], derived once per
-/// data object and list. Tombstones are left out.
-List<TrackerProposalView> trackerProposalViewsOf(FlowData d, List<TrackerProposal> records) {
+/// The proposals of [records] filed for the box [boxId], with their state
+/// against [d], derived once per data object and list. Tombstones and the
+/// records of other boxes are left out: the app's list is not trusted to hold
+/// this box's only.
+List<TrackerProposalView> trackerProposalViewsOf(FlowData d, List<TrackerProposal> records, String boxId) {
   final c = _proposalCache[d];
-  if (c != null && identical(c.records, records)) return c.views;
+  if (c != null && identical(c.records, records) && c.boxId == boxId) return c.views;
   trackerProposalDerivations++;
   final views = [
     for (final p in records)
-      if (!p.isTombstone) TrackerProposalView(p, deriveTrackerProposalState(p, box: d)),
+      if (!p.isTombstone && p.box == boxId) TrackerProposalView(p, deriveTrackerProposalState(p, box: d)),
   ];
-  _proposalCache[d] = _Derived(records, views);
+  _proposalCache[d] = _Derived(records, boxId, views);
   return views;
 }
 

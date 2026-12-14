@@ -70,6 +70,9 @@ FlowData trackerFlow({
 
 const codec = FlowCodec();
 
+/// The id of the flow box [pumpTracker] makes, so a proposal can be filed for it.
+const String trackerBoxId = 'tracker-box';
+
 /// A page with one flow box holding [data].
 final class TrackerPage {
   TrackerPage(this.c, this.s, this.boxId, this.module);
@@ -88,6 +91,7 @@ Future<TrackerPage> pumpTracker(
   WidgetTester t,
   FlowData data, {
   FlowModule? module,
+  String? boxId,
   double width = 900,
   double height = 500,
   ThemeData? theme,
@@ -96,7 +100,15 @@ Future<TrackerPage> pumpTracker(
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
   module ??= FlowModule(clock: FixedFlowClock(DateTime(2026, 12, 13, 12)), weekStart: DateTime.monday);
-  final box = commitBox(createBox(codec, Bounds(40, 40, width, height)), codec, data);
+  final box = BoxRecord.create(
+    id: boxId ?? newId(),
+    typeId: codec.typeId,
+    dataVersion: codec.dataVersion,
+    bounds: Bounds(40, 40, width, height),
+    data: RawJson.encode(codec.encode(data)),
+    snapshotText: codec.snapshotText(data),
+    rev: newId(),
+  );
   final c = CanvasController(
     NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(box),
     ModuleRegistry()..register(module),

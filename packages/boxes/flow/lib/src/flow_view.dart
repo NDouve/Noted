@@ -1604,7 +1604,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
             final tracker = editable && _data.isTracker;
             final checks = tracker ? trackerChecksOf(_data) : const <FlowTrackerCheck>[];
             final off = tracker ? trackerOffReason : null;
-            final views = tracker && widget.module.proposals != null ? trackerProposalViewsOf(_data, _records?.value ?? const []) : null;
+            final views = tracker && widget.module.proposals != null ? trackerProposalViewsOf(_data, _records?.value ?? const [], widget.box.boxId) : null;
             Widget body = Column(
               children: [
                 FlowHeader(

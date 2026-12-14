@@ -487,7 +487,7 @@ void main() {
     TrackerProposal proposal(String id, List<Object?> ops, {String reason = 'Add what the steward found'}) => TrackerProposal.filed(
       id: id,
       page: 'p',
-      box: 'unused',
+      box: trackerBoxId,
       by: const TrackerProposalBy(steward: 's', code: 'c', label: 'Steward'),
       at: 1,
       reason: reason,
@@ -509,7 +509,7 @@ void main() {
       const why = 'This box is in conflict. Resolve it first.';
       final n = ValueNotifier([proposal('pr1', [add('n1', 'New one')])]);
       final rejected = <String>[];
-      await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, rejected, approveBlocked: (_) => why)));
+      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, rejected, approveBlocked: (_) => why)));
       await openReview(t);
       await t.ensureVisible(key('flow-proposal-approve-pr1'));
       expect(t.widget<FilledButton>(key('flow-proposal-approve-pr1')).onPressed, isNull);
@@ -522,7 +522,7 @@ void main() {
     testWidgets('a conflict that arrives while the question is open: nothing is approved', (t) async {
       String? why;
       final n = ValueNotifier([proposal('pr1', [add('n1', 'New one')])]);
-      final p = await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, [], approveBlocked: (_) => why)));
+      final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [], approveBlocked: (_) => why)));
       await openReview(t);
       await t.ensureVisible(key('flow-proposal-approve-pr1'));
       await t.tap(key('flow-proposal-approve-pr1'));
@@ -531,6 +531,25 @@ void main() {
       await t.tap(key('flow-approval-approve'));
       await t.pumpAndSettle();
       expect(p.saved.itemsById.containsKey('n1'), isFalse);
+    });
+
+    testWidgets('a record of another box is neither listed, counted nor approvable', (t) async {
+      final other = TrackerProposal.filed(
+        id: 'p00000000000009',
+        page: 'p',
+        box: 'another-box',
+        by: const TrackerProposalBy(steward: 's', code: 'c', label: 'Steward'),
+        at: 1,
+        reason: 'For another box',
+        ops: [add('n9', 'Not here')],
+      );
+      final n = ValueNotifier([other, proposal('p00000000000001', [add('n1', 'New bug')])]);
+      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      expect(find.text('1 proposal'), findsOneWidget);
+      await openReview(t);
+      expect(find.text('For another box'), findsNothing);
+      expect(key('flow-proposal-p00000000000009'), findsNothing);
+      expect(key('flow-proposal-p00000000000001'), findsOneWidget);
     });
 
     testWidgets('without a source there is no count and no proposals section', (t) async {
@@ -543,7 +562,7 @@ void main() {
     testWidgets('a count in the header and the section in the panel; Reject goes to the app', (t) async {
       final n = ValueNotifier([proposal('p00000000000001', [add('n1', 'New bug')])]);
       final rejected = <String>[];
-      await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, rejected, open: true)));
+      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, rejected, open: true)));
       expect(find.text('1 proposal'), findsOneWidget);
       await openReview(t);
       expect(find.text('Add what the steward found'), findsOneWidget);
@@ -555,7 +574,7 @@ void main() {
 
     testWidgets('Approve changes the box only, as one undo step with the id in applied; undo reopens it', (t) async {
       final n = ValueNotifier([proposal('p00000000000001', [add('n1', 'New bug')])]);
-      final p = await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, [])));
+      final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
       await openReview(t);
       await tap(t, 'flow-proposal-approve-p00000000000001');
       expect(find.text('1. addItem: title = "New bug", parent = "Inbox", type = "bug", priority = "p1" (status: Not started, the first)'), findsOneWidget);
@@ -577,7 +596,7 @@ void main() {
     testWidgets('the approval lists every change, scrollable, and says how many', (t) async {
       final ops = [for (var k = 0; k < 40; k++) add('m$k', 'Item number $k')];
       final n = ValueNotifier([proposal('p00000000000001', ops)]);
-      await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, [])));
+      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
       await openReview(t);
       await tap(t, 'flow-proposal-approve-p00000000000001');
       expect(find.text('40 changes, all shown:'), findsOneWidget);
@@ -595,7 +614,7 @@ void main() {
           {'op': 'updateItem', 'id': 'x1', 'fields': {'priority': 'p0'}, 'expect': {'priority': null}},
         ]),
       ]);
-      await pumpTracker(t, twin, module: trackerModule(source(n, [])));
+      await pumpTracker(t, twin, boxId: trackerBoxId, module: trackerModule(source(n, [])));
       await openReview(t);
       await tap(t, 'flow-proposal-approve-p00000000000001');
       expect(find.textContaining('(under "Phase one")'), findsOneWidget);
@@ -607,7 +626,7 @@ void main() {
           {'op': 'updateItem', 'id': 'p1', 'fields': {'state': 'done'}, 'expect': {'state': 'active'}},
         ]),
       ]);
-      final p = await pumpTracker(t, trackerFlow(p1Closed: true), module: trackerModule(source(n, [])));
+      final p = await pumpTracker(t, trackerFlow(p1Closed: true), boxId: trackerBoxId, module: trackerModule(source(n, [])));
       await openReview(t);
       await tap(t, 'flow-proposal-approve-p00000000000001');
       expect(find.text('Ship it'), findsWidgets);
@@ -629,7 +648,7 @@ void main() {
           {'op': 'updateItem', 'id': 'w1', 'fields': {'priority': 'p0'}, 'expect': {'priority': 'p2'}},
         ]),
       ]);
-      await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, [])));
+      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
       await openReview(t);
       expect(find.textContaining('Out of date:'), findsOneWidget);
       expect(key('flow-proposal-approve-p00000000000001'), findsNothing);
@@ -638,7 +657,7 @@ void main() {
 
     testWidgets('a steward\'s text is plain: markdown and links are shown as typed', (t) async {
       final n = ValueNotifier([proposal('p00000000000001', [add('n1', '**Big** [x](http://e.example)')], reason: 'Do **this** [now](http://e.example)')]);
-      await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, [])));
+      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
       await openReview(t);
       expect(find.text('Do **this** [now](http://e.example)'), findsOneWidget);
       await tap(t, 'flow-proposal-approve-p00000000000001');
@@ -647,7 +666,7 @@ void main() {
 
     testWidgets('the count and the states are derived once per data and list', (t) async {
       final n = ValueNotifier([proposal('p00000000000001', [add('n1', 'New bug')])]);
-      final p = await pumpTracker(t, trackerFlow(), module: trackerModule(source(n, [])));
+      final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
       final first = trackerProposalDerivations;
       p.s.setTrackerView(const FlowTrackerView(sort: FlowTrackerSort.type));
       await t.pump();
