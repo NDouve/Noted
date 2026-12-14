@@ -1026,8 +1026,9 @@ void main() {
       await tap(t, 'flow-proposal-approve-p00000000000001');
       expect(find.textContaining('after "Fix crash" (under "Inbox")'), findsOneWidget);
       expect(find.textContaining('"Fix crash" (under "Inbox"), "Fix crash" (under "Phase one")'), findsOneWidget);
-      expect(find.textContaining('Move "Loose idea" (under "Inbox") to "Fix crash" (under "Phase one")'), findsOneWidget);
-      expect(find.textContaining('Move "Loose idea" (under "Triage") to "Phase two"'), findsOneWidget, reason: 'the added item counts');
+      expect(find.textContaining('Move the existing "Loose idea" to "Fix crash" (under "Phase one")'), findsOneWidget);
+      expect(find.textContaining('Move the new "Loose idea" to "Phase two"'), findsOneWidget, reason: 'the added item counts, and is told from the one that was there');
+      expect(find.textContaining('Add the new "Loose idea" to "Triage"'), findsOneWidget, reason: 'the line that adds it carries the mark');
     });
 
     testWidgets('a phase becoming Done shows its exit line; Approve stays off until "Exit line met" is ticked', (t) async {
