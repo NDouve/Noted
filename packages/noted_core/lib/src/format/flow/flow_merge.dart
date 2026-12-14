@@ -214,6 +214,11 @@ MergeResult<FlowData> flowMerge(FlowData base, FlowData mine, FlowData theirs) {
   if (settings.value != null) data = data.withTop({flowSettingsKey: settings.value});
   if (tracker.present) data = data.withTop({flowTrackerKey: tracker.value});
   if (review.present) data = data.withTop({flowReviewKey: review.value});
+  // What was put back counts too: the size and count limits hold for the result.
+  if (_overLimits(data) && !_overLimits(mine) && !_overLimits(theirs)) return const Conflicted<FlowData>();
+  if (data.encodedBytes > FlowLimits.bytes && mine.encodedBytes <= FlowLimits.bytes && theirs.encodedBytes <= FlowLimits.bytes) {
+    return const Conflicted<FlowData>();
+  }
   if (data.activePhases.length > 1 && mine.activePhases.length <= 1 && theirs.activePhases.length <= 1) {
     return const Conflicted<FlowData>();
   }

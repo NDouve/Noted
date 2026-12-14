@@ -47,6 +47,23 @@ void main() {
     });
   });
 
+  group('R-1 the merged size counts what the merge puts back', () {
+    test('a review on one side and notes on the other that together pass the limit conflict, in both orders', () {
+      var base = box;
+      final bare = base.encodedBytes;
+      final pad = FlowLimits.bytes - 12 * 1024 - bare;
+      base = base.withTop({'tracker': {'v': 1, 'x-pad': 'p' * pad}});
+      final mine = base.withTop({'review': {'at': 5, 'by': 'a', 'text': 'r' * (8 * 1024)}});
+      final theirs = userOps(base, [FlowWireOp.updateItem('s1', {'notes': 'n' * (8 * 1024)})]);
+      expect(mine.encodedBytes, lessThanOrEqualTo(FlowLimits.bytes));
+      expect(theirs.encodedBytes, lessThanOrEqualTo(FlowLimits.bytes));
+      expect(merged(base, mine, theirs), isNull);
+      expect(merged(base, theirs, mine), isNull);
+      final small = base.withTop({'review': {'at': 5, 'by': 'a', 'text': 'r'}});
+      expect(merged(base, small, theirs), isNotNull);
+    });
+  });
+
   group('B3 an entry both sides don\'t hold stays removed', () {
     test('removed on one side, approved again (a later at) on the other: removed, in both orders, with the items', () {
       final b = box.withTop({'tracker': {'v': 1, 'applied': [{'id': 'pr1', 'at': 100}]}});
