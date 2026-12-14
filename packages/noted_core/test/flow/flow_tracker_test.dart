@@ -418,7 +418,7 @@ void main() {
 
     test('flowAiText shows structure, Type, Priority, proposals with their state and the checks', () {
       final d = tracker(more: [item('n2', order: 'n', title: 'No type', more: {'parent': 'inbox'})]);
-      final p = TrackerProposal.open(
+      final p = TrackerProposal.filed(
         id: 'prop1',
         page: 'pg',
         box: 'bx',
