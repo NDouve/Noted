@@ -1607,20 +1607,50 @@ void main() {
       final first = nb.handleAiLink(req('ba', code, content: 'one')); // queued behind it
       await Future<void>.delayed(const Duration(milliseconds: 100));
       await nb.createPage(folderPath: folder.path); // leaving a cuts the hung save
-      // The queued write looks for its box first, and that read waits for the hung
-      // save chain (0257), so it has queued no job of the closed page yet: it does
-      // when the cut frees the chain.
       // An AI link call that reads a page runs on the new chain (the AI writes
       // themselves queue one after another, so the hung one holds the next).
       final saved = await nb.aiSavedPage(a).timeout(const Duration(seconds: 3));
       expect(saved, isNotNull);
-      // A write to the busy page is answered "busy" once it is its turn.
       final second = nb.handleAiLink(req('ba', code, content: 'two'));
       store.stall!.complete();
       expect((await first).ok, isTrue);
       await until(() => !nb.isBusy(c), what: 'the page to be free');
       final r2 = await second;
       expect(r2.ok, isTrue, reason: 'free again: ${r2 is AiLinkError ? '${r2.code} ${r2.message}' : ''}');
+    });
+
+    test('a write queued behind a hung save of the open page, whose chain is then cut, still lands when the save is released', () async {
+      final store = FailStore(pages);
+      final nb = make(store: store, recovery: Directory('${root.path}/rec'), leaveLimit: const Duration(milliseconds: 200));
+      await nb.load();
+      final c = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      await nb.flush();
+      final code = await issue('ba');
+      await service.setAskBeforeWrite('ba', true);
+      final a = await nb.createPage(); // a is open; c is closed
+      await nb.addStandaloneFolder(folder.path);
+      final allow = Completer<bool>();
+      answer = (r) => r.perWrite ? allow.future : Future.value(true);
+      final write = nb.handleAiLink(req('ba', code, content: 'new', mode: AiLinkMode.append));
+      await until(() => asked.any((r) => r.perWrite), what: 'the per-write question');
+      // The open page's save hangs, then the user allows: the write queues behind it.
+      nb.current!.createBoxAt(const Bounds(60, 60, 0, 0));
+      store
+        ..stall = Completer<void>()
+        ..stallId = a;
+      unawaited(nb.flush());
+      await until(() => store.attempts > 0, what: 'the save to start');
+      allow.complete(true);
+      await until(() => nb.unsavedDescription?.contains('AI write to page') ?? false, what: 'the write to queue behind the save');
+      // Leaving the page gives up on the hung save (its limit is short): the
+      // write's job is on the old chain, its page held for it.
+      await nb.createPage(folderPath: folder.path);
+      await until(() => nb.isBusy(c), what: 'the closed page held for its own queued job');
+      store.stall!.complete();
+      final r = await write.timeout(const Duration(seconds: 10));
+      expect(r.ok, isTrue, reason: 'the write queued before the cut waits on its own queue: ${r is AiLinkError ? '${r.code} ${r.message}' : ''}');
+      expect(File('${pages.path}/$c.canvas').readAsStringSync(), contains('new'), reason: 'the append is in the page file');
     });
 
     test('a closed page is called kept only if recovery holds the change', () async {
