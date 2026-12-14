@@ -21,7 +21,7 @@ const Set<String> _removeOps = {'removeItem', 'removeLink', 'removeStatus', 'rem
 
 /// The item fields that restructure a flow (Organize): its tree, lanes and
 /// layout.
-const Set<String> stewardFlowStructure = {'parent', 'group', 'pos'};
+const Set<String> stewardFlowStructure = {'parent', 'group', 'pos', 'pin'};
 
 String _opLabel(FlowWireOp o) {
   final ids = o.args['ids'];
@@ -34,7 +34,15 @@ String _opLabel(FlowWireOp o) {
 /// removal).
 StewardLevel? stewardFlowLevelFor(FlowWireOp o) {
   if (_removeOps.contains(o.op)) return null;
-  if (_addOps.contains(o.op) || o.op == 'setStatus' || o.op == 'setDates') return StewardLevel.write;
+  // A position on a new item is layout, as on an existing one.
+  if (o.op == 'addItem' && (o.args.containsKey('pos') || o.args.containsKey('pin'))) return StewardLevel.organize;
+  if (_addOps.contains(o.op) ||
+      o.op == 'setStatus' ||
+      o.op == 'setDates' ||
+      o.op == 'setDirection' ||
+      o.op == 'setLayout') {
+    return StewardLevel.write;
+  }
   if (o.op == 'updateItem') {
     final f = o.args['fields'];
     final structural = f is Map && f.keys.any((k) => stewardFlowStructure.contains('$k'));
@@ -42,6 +50,27 @@ StewardLevel? stewardFlowLevelFor(FlowWireOp o) {
   }
   // move, and changes to existing links, statuses and lanes.
   return StewardLevel.organize;
+}
+
+/// The refusal a steward gets for a position in an Auto box.
+const String stewardFlowAutoPosText =
+    'This flow box lays itself out. Leave positioning to Noted: send items, links, groups and an optional direction.';
+
+/// Why a steward or AI may not send [o] to a flow box that is [auto] (laid out
+/// by Noted) or not, whatever its level, or null: a position (`pos`) in an Auto
+/// box, a `pin` (the user's), and `setLayout` to anything but "auto".
+String? stewardFlowLayoutRefusal(FlowWireOp o, {required bool auto}) {
+  final a = o.args;
+  final f = o.op == 'updateItem' && a['fields'] is Map ? a['fields']! as Map : const {};
+  final carries = o.op == 'addItem' ? a : f;
+  if (carries.containsKey('pin')) {
+    return '${_opLabel(o)}: pinning an item is the user\'s. Leave positioning to Noted.';
+  }
+  if (auto && carries.containsKey('pos')) return '${_opLabel(o)}: $stewardFlowAutoPosText';
+  if (o.op == 'setLayout' && a['layout'] != FlowLayoutMode.auto.value) {
+    return '${_opLabel(o)}: a steward can turn automatic layout on, never off. Manual layout is the user\'s.';
+  }
+  return null;
 }
 
 /// The item fields [o] changes on an existing item, which its `expect` must
@@ -137,11 +166,15 @@ String? stewardFlowRefusal(
   if (ops.isEmpty) return 'There are no ops to apply.';
   final levels = stewardLevelsFor(raw, code, confirmedHere, steward: steward);
   String? pending;
+  var auto = data.layoutMode == FlowLayoutMode.auto;
   for (final o in ops) {
     final needed = stewardFlowLevelFor(o);
     if (needed == null) {
       return '${_opLabel(o)}: a steward never deletes. File a delete request (request_delete) instead.';
     }
+    final layoutWhy = stewardFlowLayoutRefusal(o, auto: auto);
+    if (layoutWhy != null) return layoutWhy;
+    if (o.op == 'setLayout') auto = true;
     final changed = _changed(o);
     if (!_expects(o, changed)) {
       return '${_opLabel(o)}: a steward\'s change to an existing item needs "expect" with the value it read of ${changed.join(', ')}.';
@@ -192,6 +225,11 @@ FlowOpsResult stewardNewFlowData(List<Object?> ops, {required String code, Strin
     parsed = parseFlowOps(ops);
   } on FlowOpError catch (e) {
     return e;
+  }
+  // The new box is Auto, so its ops get the refusals of an Auto box.
+  for (final o in parsed) {
+    final why = stewardFlowLayoutRefusal(o, auto: true);
+    if (why != null) return FlowOpError(why);
   }
   final r = applyFlowOps(base, parsed);
   if (r is! FlowOpsApplied) return r;

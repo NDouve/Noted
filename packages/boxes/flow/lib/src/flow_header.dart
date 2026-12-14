@@ -22,6 +22,10 @@ class FlowHeader extends StatelessWidget {
     required this.onFilter,
     required this.onZoom,
     this.onView,
+    this.onLayout,
+    this.onDirection,
+    this.onArrange,
+    this.arrangeBlocked,
     this.scope,
     this.scopeLinks = 0,
     this.onClearScope,
@@ -44,6 +48,14 @@ class FlowHeader extends StatelessWidget {
   final ValueChanged<String?>? onFilter;
   final ValueChanged<FlowZoom>? onZoom;
   final ValueChanged<FlowView>? onView;
+
+  /// The Flowchart's layout mode toggle, its direction menu and Auto-arrange
+  /// (shown on the Flowchart where the box takes input). [arrangeBlocked] is
+  /// why Auto-arrange is off, or null.
+  final ValueChanged<FlowLayoutMode>? onLayout;
+  final ValueChanged<FlowDirection>? onDirection;
+  final VoidCallback? onArrange;
+  final String? arrangeBlocked;
 
   /// The title of the phase a drill-down shows, or null.
   final String? scope;
@@ -134,6 +146,37 @@ class FlowHeader extends StatelessWidget {
               palette: palette,
               onTap: onView == null ? null : () => onView!(v),
             ),
+          if (data.view == FlowView.flowchart && onLayout != null) ...[
+            VerticalDivider(width: 9, indent: 8, endIndent: 8, color: palette.grid),
+            _LayoutToggle(
+              key: const ValueKey('flow-layout-toggle'),
+              mode: data.layoutMode,
+              palette: palette,
+              onTap: () => onLayout!(data.layoutMode == FlowLayoutMode.auto ? FlowLayoutMode.manual : FlowLayoutMode.auto),
+            ),
+            _DirectionMenu(key: const ValueKey('flow-direction'), direction: data.direction, palette: palette, onPick: onDirection),
+            Semantics(
+              label: arrangeBlocked ?? 'Auto-arrange',
+              button: true,
+              enabled: arrangeBlocked == null,
+              child: Tooltip(
+                message: arrangeBlocked ?? 'Auto-arrange',
+                child: GestureDetector(
+                  key: const ValueKey('flow-arrange'),
+                  onTap: arrangeBlocked == null ? onArrange : null,
+                  behavior: HitTestBehavior.opaque,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                    child: Icon(
+                      Icons.auto_fix_high_outlined,
+                      size: 18,
+                      color: arrangeBlocked == null ? palette.mutedText : palette.mutedText.withValues(alpha: 0.35),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
           if (data.view == FlowView.timeline) ...[
             VerticalDivider(width: 9, indent: 8, endIndent: 8, color: palette.grid),
             for (final z in FlowZoom.values)
@@ -155,6 +198,80 @@ class FlowHeader extends StatelessWidget {
       ),
     );
   }
+}
+
+/// "Auto layout" or "Manual layout": a tap switches to the other.
+class _LayoutToggle extends StatelessWidget {
+  const _LayoutToggle({super.key, required this.mode, required this.palette, required this.onTap});
+
+  final FlowLayoutMode mode;
+  final FlowPalette palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final auto = mode == FlowLayoutMode.auto;
+    return Tooltip(
+      message: auto ? 'Noted places the items. Drag one to place them yourself.' : 'You place the items. Tap for automatic layout.',
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Center(
+            child: Text(
+              auto ? 'Auto layout' : 'Manual layout',
+              style: TextStyle(fontSize: 12, color: auto ? palette.accent : palette.mutedText, fontWeight: auto ? FontWeight.w600 : FontWeight.w400),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The Flowchart's direction: Auto, Left to right or Top down.
+class _DirectionMenu extends StatelessWidget {
+  const _DirectionMenu({super.key, required this.direction, required this.palette, required this.onPick});
+
+  final FlowDirection direction;
+  final FlowPalette palette;
+  final ValueChanged<FlowDirection>? onPick;
+
+  static String label(FlowDirection d) => switch (d) {
+    FlowDirection.auto => 'Auto direction',
+    FlowDirection.lr => 'Left to right',
+    FlowDirection.tb => 'Top down',
+  };
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<FlowDirection>(
+    tooltip: 'Direction: ${label(direction)}',
+    enabled: onPick != null,
+    padding: EdgeInsets.zero,
+    onSelected: onPick,
+    itemBuilder: (_) => [
+      for (final d in FlowDirection.values)
+        NotedMenuItem<FlowDirection>(
+          key: ValueKey('flow-direction-${d.value}'),
+          value: d,
+          label: label(d),
+          leading: MenuCheckMark(checked: d == direction),
+        ),
+    ],
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      child: Icon(
+        switch (direction) {
+          FlowDirection.auto => Icons.compare_arrows,
+          FlowDirection.lr => Icons.arrow_right_alt,
+          FlowDirection.tb => Icons.south,
+        },
+        size: 18,
+        color: palette.mutedText,
+      ),
+    ),
+  );
 }
 
 class _Count extends StatelessWidget {

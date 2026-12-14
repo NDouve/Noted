@@ -385,7 +385,7 @@ FlowCsvImport flowFromCsvRows(List<List<String>> sheet, {bool rowsCut = false}) 
 
   final groupKeys = flowOrderKeys(groups.length);
   final data = FlowData(
-    top: {'view': FlowView.timeline.value, 'zoom': FlowZoom.week.value},
+    top: {'view': FlowView.timeline.value, 'zoom': FlowZoom.week.value, 'layout': FlowLayoutMode.auto.value},
     statuses: statuses,
     groups: [for (final (i, g) in groups.indexed) g.withFields({'order': groupKeys[i]}) as FlowGroup],
     items: [for (final f in fields) FlowItem(f)],

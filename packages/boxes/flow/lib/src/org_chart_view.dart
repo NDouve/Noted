@@ -13,7 +13,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'flow_header.dart';
 import 'flow_module.dart';
-import 'flow_view.dart' show FlowBoxTarget, commitFlowOps;
+import 'flow_view.dart' show FlowBoxTarget, commitFlowOps, flowArrangeFlowchartOnly;
 import 'org_layout.dart';
 import 'org_painter.dart';
 import 'timeline_painter.dart';
@@ -200,6 +200,12 @@ class OrgChartViewState extends State<OrgChartView> implements FlowBoxTarget {
 
   @override
   bool get hasSelection => _selected.isNotEmpty;
+
+  @override
+  String? get autoArrangeBlocked => flowArrangeFlowchartOnly;
+
+  @override
+  void autoArrange() {}
 
   @override
   void setStatusAt(int index) {
