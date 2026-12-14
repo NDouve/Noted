@@ -11760,24 +11760,29 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final n = (await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId))).node(boxId);
       return n is BoxRecord ? n : null;
     } on Object catch (e) {
-      if (_unreadableHolds(e, pageId, boxId, isHint)) throw const AiLookupBusy();
+      if (await _unreadableHolds(e, pageId, boxId, isHint)) throw const AiLookupBusy();
       return null; // gone, or not a page that held it: not found
     }
   }
 
   // Whether a failed read of page [pageId] leaves open that it holds [boxId]: the
   // page isn't gone, and is the hint or was last known to hold the box.
-  bool _unreadableHolds(Object e, String pageId, String boxId, bool isHint) =>
-      !_pageFileGone(e, pageId) && (isHint || (_aiBoxesSeen[pageId]?.contains(boxId) ?? false));
+  Future<bool> _unreadableHolds(Object e, String pageId, String boxId, bool isHint) async =>
+      (isHint || (_aiBoxesSeen[pageId]?.contains(boxId) ?? false)) && !await _pageFileGone(e, pageId);
 
   // Whether a failed read of page [pageId] says that its file is gone. Not when
   // even the folder that holds its folder is missing: the drive isn't there.
-  bool _pageFileGone(Object e, String pageId) {
+  Future<bool> _pageFileGone(Object e, String pageId) async {
     if (e is! PathNotFoundException) return false;
     final loc = _loc[pageId];
     if (loc == null) return true;
-    final folder = _storeOf(loc).directory;
-    return folder.existsSync() || folder.parent.existsSync();
+    final Directory folder;
+    try {
+      folder = _storeOf(loc).directory;
+    } on NotebookException {
+      return false; // the folder became unavailable
+    }
+    return await folder.exists() || await folder.parent.exists();
   }
 
   @override
@@ -11966,7 +11971,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       } on Object catch (e) {
         // The box was found on this page: one that can not be read now may hold
         // it (busy); one that is gone does not.
-        return AiLinkResponse.error(_pageFileGone(e, pageId) ? AiLinkCode.noBox : AiLinkCode.busy);
+        return AiLinkResponse.error(await _pageFileGone(e, pageId) ? AiLinkCode.noBox : AiLinkCode.busy);
       }
     }
     final no = _aiPrepare(page, loc, readOnly, code, req, recheck, saved: c == null || c.page.id != pageId).error;
@@ -14739,7 +14744,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         page = await _stewardPageRead(() => _loadPage(_storeOf(loc), pageId));
       } on Object catch (e) {
         // Unreadable: it may ask, so the question is asked; a page that is gone does not.
-        return !_pageFileGone(e, pageId);
+        return !await _pageFileGone(e, pageId);
       }
     }
     return _legacyHit(page, code)?.access.askBeforeWrite ?? false;
@@ -14787,7 +14792,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         page = await _stewardPageRead(() => _loadPage(_storeOf(loc), id));
       } on Object catch (e) {
         // Last known to hold the code and not readable now: it may be there (busy).
-        if (id == hint && !_pageFileGone(e, id)) throw const AiLookupBusy();
+        if (id == hint && !await _pageFileGone(e, id)) throw const AiLookupBusy();
         continue; // gone, or not where it was: not found there
       }
       // Opened while this read the file: the open page is what counts.
@@ -15481,7 +15486,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       st = _storeOf(loc);
       page = await _stewardPageRead(() => _loadPage(st, pageId));
     } on Object catch (e) {
-      return AiLinkResponse.error(_pageFileGone(e, pageId) ? AiLinkCode.noBox : AiLinkCode.busy);
+      return AiLinkResponse.error(await _pageFileGone(e, pageId) ? AiLinkCode.noBox : AiLinkCode.busy);
     }
     final p = _aiPrepare(page, loc, false, code, req, recheck, saved: true);
     if (p.error != null) return p.error!;
