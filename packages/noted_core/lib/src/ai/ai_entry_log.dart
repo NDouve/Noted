@@ -91,7 +91,7 @@ final class AiEntryRow {
   final String? saved;
 
   /// The revision with the entry in: on a `started` row the one expected, on a
-  /// `landed` row the one saved.
+  /// `landed` row that of the content the write made.
   final String? after;
 
   /// This try in another state, at [time].

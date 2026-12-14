@@ -42,6 +42,14 @@ class _Codec extends BoxCodec<Map<String, Object?>> {
   @override
   Map<String, Object?> create() => {'by': null, 'text': ''};
 
+  /// While true, a box both sides added to merges, as the AI box's codec does.
+  static bool joins = false;
+
+  @override
+  MergeResult<Map<String, Object?>> merge(Map<String, Object?> base, Map<String, Object?> mine, Map<String, Object?> theirs) => joins
+      ? Merged({...mine, 'text': '${mine['text']}${'${theirs['text']}'.substring('${base['text']}'.length)}'})
+      : super.merge(base, mine, theirs);
+
   /// How often any [_Codec] decoded, for the tests that say a box of a type the
   /// page disallows is never decoded.
   static int decodes = 0;
@@ -131,6 +139,16 @@ class _SyncingStore extends PageStore {
 
   /// While set, every save fails with it.
   Object? failWrites;
+
+  /// Told of every page text read, once it is done.
+  void Function()? onRead;
+
+  @override
+  Future<String> readText(String pageId) async {
+    final text = await super.readText(pageId);
+    onRead?.call();
+    return text;
+  }
 
   /// As [_VanishingStore]: the folder is deleted right after the
   /// [vanishOnLoad]th load.
@@ -5224,6 +5242,75 @@ void main() {
       expectError(await append(again, code), AiLinkCode.saveFailed, aiKeptText);
       expect(copies(savedText(a)), 1);
     });
+
+    for (final noticed in [true, false]) {
+      test('open page: an earlier try that a sync delivers while the started row waits is a duplicate (${noticed ? 'on screen' : 'not yet on screen'})', () async {
+        final store = _SyncingStore(pages);
+        final t = await page(false, store: store);
+        final disk = readPage(fileOf(t.a).readAsStringSync());
+        final synced = disk.replaceNode(
+          (disk.node('ba')! as BoxRecord).withContent(
+            data: RawJson.encode({'by': null, 'text': 'old wombat'}),
+            dataVersion: 1,
+            snapshotText: 'old wombat',
+            newRev: 'sync-rev',
+          ),
+        );
+        final landed = boxContentRevision((synced.node('ba')! as BoxRecord).data!.decode());
+        earlier(t.code, 'started', before: savedRevision(t.a), after: landed);
+        final way = Directory('${appLog().path}.lock')..createSync(); // the started row waits
+        final looked = Completer<void>();
+        store.onRead = () {
+          if (!looked.isCompleted) looked.complete();
+        };
+        final r = append(t.nb, t.code);
+        await looked.future;
+        fileOf(t.a).writeAsStringSync(writePage(synced));
+        if (noticed) {
+          await t.nb.checkFile(fileOf(t.a).path);
+          expect(dataOf(t.nb, 'ba')['text'], 'old wombat');
+        }
+        way.deleteSync();
+        expectDuplicate(await r, revision: landed);
+        await t.nb.flush();
+        expect(copies(savedText(t.a)), 1);
+        expect(copies(dataOf(t.nb, 'ba')['text'] as String), noticed ? 1 : 0);
+      });
+    }
+
+    for (final withId in [true, false]) {
+      test('closed page: an append ${withId ? 'with' : 'without'} an entry_id that merges with a synced addition answers with its own revision, so a replace that names it is stale', () async {
+        _Codec.joins = true;
+        addTearDown(() => _Codec.joins = false);
+        final store = _SyncingStore(pages);
+        final t = await page(true, store: store);
+        store.beforeWrite = () {
+          final disk = readPage(fileOf(t.a).readAsStringSync());
+          final synced = (disk.node('ba')! as BoxRecord).withContent(
+            data: RawJson.encode({'by': null, 'text': 'old synced'}),
+            dataVersion: 1,
+            snapshotText: 'old synced',
+            newRev: 'sync-rev',
+          );
+          fileOf(t.a).writeAsStringSync(writePage(disk.replaceNode(synced)));
+        };
+        final first = await append(t.nb, t.code, id: withId ? 'e1' : null);
+        expectLanded(first);
+        expect(savedText(t.a), 'old wombat synced', reason: 'both additions are kept');
+        final revision = (first as AiLinkWritten).revision!;
+        expect(revision, isNot(savedRevision(t.a)), reason: 'this AI never read the synced text');
+        if (withId) expectDuplicate(await append(t.nb, t.code), revision: revision);
+
+        final r = await t.nb.handleAiLink(
+          AiLinkRequest.parse(jsonEncode({
+            'noted': 'ai-link/3', 'op': 'write_box', 'code': t.code, 'session': 's1', 'app': 'Claude Code', 'box': 'ba',
+            'mode': 'replace', 'content': 'gone', 'expect_revision': revision,
+          }))!,
+        );
+        expect((r as AiLinkError).wireCode, 'stale');
+        expect(savedText(t.a), 'old wombat synced');
+      });
+    }
 
     for (final withId in [true, false]) {
       test('open page: an append ${withId ? 'with' : 'without'} an entry_id whose file is replaced by a sync right after its save answers with its own revision', () async {

@@ -61,11 +61,8 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/recovery_store.dart::RecoveryStore._listNow::readAsString': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._holderStillHolds::readAsStringSync': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._entryStillHasText::readAsStringSync': (count: 1, reason: _appState),
-  // This key is _markNow's `f.readAsBytes()`: the scan doesn't name a declaration
-  // whose return type is a record, so the call is keyed by the declaration
-  // before it, _envOfBytes.
   'app/lib/src/recovery_store.dart::RecoveryStore._legacyCanvasHolds::readAsBytes': (count: 1, reason: _appState),
-  'app/lib/src/recovery_store.dart::RecoveryStore._envOfBytes::readAsBytes': (count: 1, reason: _appState),
+  'app/lib/src/recovery_store.dart::RecoveryStore._markNow::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._listOnce::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._migrate::readAsBytes': (count: 4, reason: _appState),
   'app/lib/src/recovery_store.dart::RecoveryStore._peek::readAsString': (count: 1, reason: _appState),
@@ -117,10 +114,7 @@ const Map<String, _Allowed> _allowed = {
 
   // A binder .zip: the zip a share builds in its own temp folder, read back by
   // the same share (compacted, finished) and by its publish.
-  // This key is appendZipEntries' open of the zip it builds: the scan doesn't
-  // name a declaration whose return type is a record, so the call is keyed by
-  // the declaration before it, _RafSink.close.
-  'app/lib/src/binder_zip/zip_writer.dart::_RafSink.close::openSync': (count: 1, reason: _ownTemp),
+  'app/lib/src/binder_zip/zip_writer.dart::appendZipEntries::openSync': (count: 1, reason: _ownTemp),
   'app/lib/src/binder_zip/zip_writer.dart::compactZip::openSync': (count: 2, reason: _ownTemp),
   'app/lib/src/binder_zip/zip_writer.dart::finishZip::openSync': (count: 1, reason: _ownTemp),
   // The share's own copy of the binder file (written by _copyOwn in its temp
@@ -135,7 +129,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/binder_zip/binder_share.dart::_copyOwn::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/binder_zip/zip_extract.dart::createNewFile::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/export/export_write.dart::ExportWriter._copyTo::open': (count: 1, reason: _writeOnly),
-  'app/lib/src/ai/ai_access_service.dart::AiAccessService._hasRevoked::openSync': (count: 1, reason: _writeOnly),
+  'app/lib/src/ai/ai_access_service.dart::AiAccessService._lockedMcpLog::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService.trimMcpLog::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/ai/ai_entry_log.dart::AiEntryLog._write::openSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_running_lock.dart::AiRunningLock._tryOnce::openSync': (count: 1, reason: _writeOnly),
@@ -155,9 +149,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/storage_check.dart::freeSpaceBytes::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::_moveWindows::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::syncRootOf::open': (count: 1, reason: _notFile),
-  // DynamicLibrary.open in _moveWindows; the scanner names the member before
-  // it, because _moveWindows returns a record type.
-  'packages/noted_core/lib/src/storage/exclusive_publish.dart::_publishExclusiveSync::open': (count: 1, reason: _notFile),
+  'packages/noted_core/lib/src/storage/exclusive_publish.dart::_moveWindows::open': (count: 1, reason: _notFile),
   // The `open()` callbacks (is the client still waiting), not files.
   'app/lib/src/ai/ai_link_authority.dart::AiLinkAuthority._approveCode::open': (count: 1, reason: _notFile),
   'app/lib/src/ai/ai_link_authority.dart::AiLinkAuthority._askShown::open': (count: 2, reason: _notFile),
@@ -252,6 +244,47 @@ extension E on File {
         'x.dart::Foo.gen::readAsBytes': 1,
         'x.dart::E.viaExtension::openRead': 1,
         'x.dart::E.sync::openSync': 1,
+      });
+    });
+
+    test('names a declaration whose return type is a record', () {
+      const src = r'''
+({int a, String b}) _plain(String p) {
+  return File(p).readAsStringSync() as dynamic;
+}
+(int, String) _positional() => File('a').readAsStringSync() as dynamic;
+Future<({int a, String b})> _future(String p) async {
+  return File(p).readAsBytes() as dynamic;
+}
+({int a, String b})? _nullable() {
+  File('a').openSync();
+}
+Future<(int, String)?> _futureNullable() async {
+  await File('a').openRead();
+}
+Future<List<(int, String)>> _nested(void Function(int) cb) async {
+  await File('a').copy('b');
+}
+class Foo {
+  static ({bool ok, int error}) moved(String a, {int b = 1}) {
+    return File(a).readAsStringSync() as dynamic;
+  }
+  (int, int) get pair => File('a').readAsBytesSync() as dynamic;
+  Future<void> after() async {
+    File('a').open();
+  }
+}
+''';
+      expect(keysOf('x.dart', src), {
+        'x.dart::_plain::readAsStringSync': 1,
+        'x.dart::_positional::readAsStringSync': 1,
+        'x.dart::_future::readAsBytes': 1,
+        'x.dart::_nullable::openSync': 1,
+        'x.dart::_futureNullable::openRead': 1,
+        'x.dart::_nested::copy': 1,
+        'x.dart::Foo.moved::readAsStringSync': 1,
+        'x.dart::Foo.pair::readAsBytesSync': 1,
+        'x.dart::Foo.after::open': 1,
       });
     });
   });
@@ -471,8 +504,45 @@ typedef ScanDecl = ({int pos, String name});
 
 final RegExp _container = RegExp(r'^(?:(?:abstract|base|final|interface|sealed|mixin)\s+)*(class|mixin|extension|enum)\b');
 
+/// [header] with its record types (and function types) blanked: a `(`...`)` group
+/// inside type arguments, or one followed by an identifier that is not
+/// `async`/`sync` (the return type in `(int, String) f()`, `({int a})? f()`,
+/// `Future<(int, String)> f()`). What is left is the parameter list.
+String _withoutRecordTypes(String header) {
+  final o = header.split('');
+  var angle = 0;
+  var i = 0;
+  while (i < o.length) {
+    final c = o[i];
+    if (c == '<') {
+      angle++;
+    } else if (c == '>' && angle > 0) {
+      angle--;
+    } else if (c == '(') {
+      var d = 0;
+      var j = i;
+      for (; j < o.length; j++) {
+        if (o[j] == '(') d++;
+        if (o[j] == ')' && --d == 0) break;
+      }
+      if (j >= o.length) break;
+      final after = header.substring(j + 1);
+      final isType = angle > 0 || RegExp(r'^\s*\??\s*(?!(?:async|sync)\b)[A-Za-z_$]').hasMatch(after);
+      if (isType) {
+        for (var k = i; k <= j; k++) {
+          o[k] = ' ';
+        }
+      }
+      i = j + 1;
+      continue;
+    }
+    i++;
+  }
+  return o.join();
+}
+
 String? _nameOf(String header) {
-  var h = header.replaceAll(RegExp(r'@[A-Za-z_$][\w$.]*(\([^)]*\))?'), ' ').trim();
+  var h = _withoutRecordTypes(header.replaceAll(RegExp(r'@[A-Za-z_$][\w$.]*(\([^)]*\))?'), ' ')).trim();
   if (h.isEmpty) return null;
   final paren = h.indexOf('(');
   final eq = RegExp(r'(?<![=!<>])=(?![=>])').firstMatch(h)?.start ?? -1;

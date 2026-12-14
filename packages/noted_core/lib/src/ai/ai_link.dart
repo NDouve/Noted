@@ -44,7 +44,7 @@
 ///     `replace_ai` use it), and for an `append` `entry_id` (1 to 64 letters,
 ///     digits, `-` and `_`: a retry with the same id lands once, run
 ///     2026-12-13-02). Answer: `{"ok":true,"box":BOX_ID}`, with
-///     `"revision"` (the box's content revision as saved) when it has one; the
+///     `"revision"` (of the content this write made) when the box has one; the
 ///     answer gives no page id or title (an AI sees boxes by id only). A write
 ///     whose `expect_revision` isn't the revision of the box it would replace
 ///     is `stale` and changes nothing. An entry that had landed before is
@@ -887,13 +887,14 @@ final class AiLinkWritten extends AiLinkResponse {
   /// false, so an older server reads the answer as before.
   final bool rolloverDue;
 
-  /// The box's content revision as saved after the write ([boxContentRevision]),
-  /// for a box that has one. Absent on the wire when null.
+  /// The revision of the content this write made ([boxContentRevision]), for a
+  /// box that has one: the file's differs when a synced change was merged in.
+  /// Absent on the wire when null.
   final String? revision;
 
   /// The entry (`entry_id`) had landed before and nothing was written now;
   /// [revision] is then the one it landed at, not the box's current one, so it
-  /// can't be used to replace text the AI never read. Absent on the wire when
+  /// can't be used to replace text that arrived after the entry. Absent on the wire when
   /// false.
   final bool duplicate;
 
