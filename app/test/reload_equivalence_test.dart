@@ -7060,29 +7060,32 @@ extension _XSteps on _Run {
     final (:boxId, :code) = await _xAiBox(id);
     BoxRecord onDisk() => _disk(id).node(boxId)! as BoxRecord;
     String revision() => boxContentRevision(onDisk().data!.decode());
-    for (final changed in [false, true]) {
-      final text = changed ? 'must not land' : 'replaced';
+    var pass = 0;
+    for (final (pending, changed) in [(false, false), (false, true), (true, false), (true, true)]) {
+      pass++;
+      final text = '${changed ? 'must not land' : 'replaced'} $pass';
       final read = revision();
-      _addBox(m, nb.current!); // unsaved when the write arrives
-      // At the publish of the replace: the first write after the pending edits'.
+      if (pending) _addBox(m, nb.current!); // unsaved when the write arrives
       var fired = false;
-      storeOf(m.loc).beforeWrite = () {
-        storeOf(m.loc).beforeWrite = () {
-          fired = true;
-          _addBox(m, nb.current!);
-          if (!changed) return;
-          final page = _disk(id);
-          final b = page.node(boxId)! as BoxRecord;
-          final next = applyAiWrite(
-            (b.data!.decode()! as Map).cast<String, Object?>(),
-            const AiWrite(connectionId: 'other', content: 'sync arrival', mode: AiWriteMode.append),
-          );
-          _externalWriteSync(
-            id,
-            page.replaceNode(b.withContent(data: RawJson.encode(next), dataVersion: 1, snapshotText: 'sync arrival', newRev: 'syncedits$seed')),
-          );
-        };
-      };
+      void atPublish() {
+        fired = true;
+        _addBox(m, nb.current!);
+        if (!changed) return;
+        final page = _disk(id);
+        final b = page.node(boxId)! as BoxRecord;
+        final next = applyAiWrite(
+          (b.data!.decode()! as Map).cast<String, Object?>(),
+          AiWrite(connectionId: 'other', content: 'sync arrival $pass', mode: AiWriteMode.append),
+        );
+        _externalWriteSync(
+          id,
+          page.replaceNode(b.withContent(data: RawJson.encode(next), dataVersion: 1, snapshotText: 'sync arrival', newRev: 'syncedits$seed$pass')),
+        );
+      }
+
+      // At the publish of the replace: the first write, or the one after the
+      // pending edits'.
+      storeOf(m.loc).beforeWrite = pending ? () => storeOf(m.loc).beforeWrite = atPublish : atPublish;
       final r = await nb.handleAiLink(
         AiLinkWriteBox(code: code, session: 'reload', box: boxId, mode: AiLinkMode.replace, content: text, expectRevision: read),
       );
@@ -7095,11 +7098,11 @@ extension _XSteps on _Run {
         expect(r, isA<AiLinkWritten>(), reason: 'seed $seed: $kind: ${r is AiLinkError ? r.message : ''}');
       }
       await nb.flush();
-      expect(_textOf(onDisk()), changed ? allOf(contains('sync arrival'), isNot(contains(text))) : contains(text));
+      expect(_textOf(onDisk()), changed ? allOf(contains('sync arrival $pass'), isNot(contains(text))) : contains(text));
       expect((nb.current!.page.node(boxId)! as BoxRecord).isConflicted, isFalse, reason: 'seed $seed: $kind: nobody edited the AI box on the screen');
       m.boxes[boxId] = _val(onDisk());
       await _settle();
-      await verify('$kind (${changed ? 'changed' : 'unchanged'} file)', fresh: true);
+      await verify('$kind (pass $pass)', fresh: true);
       if (nb.currentId != id) await nb.open(id);
     }
     // The steps after this one edit the model's boxes as notes.
