@@ -155,6 +155,8 @@ void main() {
       await nb.open(page);
       await settleNotebooks(notebooks: [nb]);
       final hit = (await nb.aiFindStewardCode(parseAiToken(code)!.id))!;
+      // Finding the code can start a background steward reading; let it end.
+      await settleNotebooks(notebooks: [nb]);
       final phases = <String>[];
       final arrived = Completer<void>();
       NotebookSteward.stewardPageReadHookForTest = (phase) {
@@ -224,6 +226,8 @@ void main() {
     await nb.open(page);
     await settleNotebooks(notebooks: [nb]);
     final hit = (await nb.aiFindStewardCode(parseAiToken(code)!.id))!;
+    // Finding the code can start a background steward reading; let it end.
+    await settleNotebooks(notebooks: [nb]);
     watch();
     final first = walk(1, hit);
     await held!.future.guard('the first reading did not start');
@@ -253,6 +257,8 @@ void main() {
     await nb.open(page);
     await settleNotebooks(notebooks: [nb]);
     final hit = (await nb.aiFindStewardCode(parseAiToken(code)!.id))!;
+    // Finding the code can start a background steward reading; let it end.
+    await settleNotebooks(notebooks: [nb]);
     watch();
     final first = walk(1, hit);
     await held!.future.guard('the reading did not start');
