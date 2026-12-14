@@ -465,7 +465,7 @@ void main() {
         box: 'nosuchbox',
         by: const TrackerProposalBy(steward: 'st', code: 'cd', label: 'Mine'),
         at: DateTime.now().millisecondsSinceEpoch,
-        reason: 'For a box that is gone',
+        reason: 'For a box that is gone\u202e(reversed)\u2066',
         ops: const [_idea],
       );
       await t.runAsync(() async {
@@ -500,6 +500,10 @@ void main() {
         contains('gone'),
       );
       expect(key('steward-proposal-open-lostbox0000001'), findsNothing);
+      // The steward's text has no direction override: it can't reorder what is shown.
+      expect(find.textContaining('\u202e'), findsNothing);
+      expect(find.textContaining('\u2066'), findsNothing);
+      expect(find.textContaining('For a box that is gone'), findsOneWidget);
       await tap(t, 'steward-proposal-reject-lostbox0000001');
       await until(
         t,
