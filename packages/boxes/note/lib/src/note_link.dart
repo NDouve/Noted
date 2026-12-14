@@ -6,11 +6,13 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
+import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, HardwareKeyboard, LogicalKeyboardKey;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'note_commands.dart' show NoteCommandFocus;
 import 'note_link_picker.dart';
 
 /// The link at [position], with the range of text it covers in its block,
@@ -89,6 +91,63 @@ final class SetLink extends LinkChoice {
 final class RemoveLink extends LinkChoice {
   const RemoveLink();
 }
+
+/// The "Open link" button of the menu a click on a link opens.
+final class OpenLink extends LinkChoice {
+  const OpenLink();
+}
+
+/// How long a click on a link waits for a second click (which opens the
+/// link) before it opens the link menu.
+const Duration linkMenuDelay = Duration(milliseconds: 200);
+
+/// Noted's handling of clicks on linked text, in place of appflowy's
+/// `defaultTextSpanDecoratorForAttribute`, whose link menu lives in the root
+/// overlay where no lock can reach it (invariant 3). A second click, a click
+/// with Ctrl or Cmd held, or a click in a note that can't be edited opens the
+/// link; a single click selects it and, after [linkMenuDelay], calls [onMenu]
+/// (Noted's own link dialog). Nothing runs on a disposed editor.
+TextSpanDecoratorForAttribute linkTextSpanDecorator(
+  EditorState editor, {
+  required void Function(BuildContext context, Node node, int index, int length) onMenu,
+}) => (context, node, index, text, before, after) {
+  final href = text.attributes?[AppFlowyRichTextKeys.href];
+  if (href is! String) return before;
+  Timer? timer;
+  var taps = 0;
+  final recognizer = TapGestureRecognizer()
+    ..onTap = () async {
+      if (editor.isDisposed) return;
+      taps += 1;
+      timer?.cancel();
+      if (taps == 2 ||
+          !editor.editable ||
+          HardwareKeyboard.instance.isControlPressed ||
+          HardwareKeyboard.instance.isMetaPressed) {
+        taps = 0;
+        await editorLaunchUrl(href);
+        return;
+      }
+      timer = Timer(linkMenuDelay, () {
+        taps = 0;
+        if (editor.isDisposed) return;
+        editor.updateSelectionWithReason(
+          Selection.single(path: node.path, startOffset: index, endOffset: index + text.text.length),
+          reason: SelectionUpdateReason.uiEvent,
+        );
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (editor.isDisposed || !context.mounted) return;
+          onMenu(context, node, index, text.text.length);
+        });
+      });
+    };
+  return TextSpan(
+    style: before.style,
+    text: text.text,
+    recognizer: recognizer,
+    mouseCursor: SystemMouseCursors.click,
+  );
+};
 
 /// Where the link path's diagnostics go. Fixed lines only: never link text or
 /// note content. The app replaces it with one that also writes a log file, so a
@@ -192,6 +251,7 @@ Future<void> editLinkIn(
   FutureOr<bool> Function(String text)? copyHandler,
   Listenable? lockSignal,
   bool privateInput = false,
+  bool linkActions = false,
 }) async {
   linkLog('insert link: started');
   var selection = editor.selection?.normalized;
@@ -220,11 +280,16 @@ Future<void> editLinkIn(
     copyHandler: copyHandler,
     lockSignal: lockSignal,
     privateInput: privateInput,
+    linkActions: linkActions,
   );
-  linkLog('insert link: dialog closed (${switch (choice) { null => 'cancelled', SetLink() => 'address', RemoveLink() => 'remove' }})');
+  linkLog('insert link: dialog closed (${switch (choice) { null => 'cancelled', SetLink() => 'address', RemoveLink() => 'remove', OpenLink() => 'open' }})');
   if (editor.isDisposed) linkLog('insert link: editor disposed while the dialog was open');
   if (choice == null) {
     linkLog('insert link skipped: dialog gave no address');
+    return;
+  }
+  if (choice is OpenLink) {
+    if (current != null) await openLink(current, context: context.mounted ? context : null);
     return;
   }
   void notAdded(String why) {
@@ -246,6 +311,8 @@ Future<void> editLinkIn(
   // The dialog had the focus: give the editor back its selection.
   target.updateSelectionWithReason(selection, reason: SelectionUpdateReason.uiEvent);
   switch (choice) {
+    case OpenLink():
+      return;
     case RemoveLink():
       await target.formatDelta(selection, {AppFlowyRichTextKeys.href: null});
     case SetLink(:final url, :final text):
@@ -480,7 +547,9 @@ void _notice(ScaffoldMessengerState? messenger) {
 /// With [copyHandler], copy and cut in the address field go to it instead of
 /// the clipboard (an encrypted box's secure copy; where it refuses, nothing
 /// is copied and the address stays). [lockSignal] closes the dialog, with the
-/// address cleared, when it fires.
+/// address cleared, when it fires. With [linkActions] (a click on an existing
+/// link) it also offers Open link and Copy link; Copy link goes to
+/// [copyHandler] when there is one.
 Future<LinkChoice?> showLinkDialog(
   BuildContext context, {
   required String initial,
@@ -488,6 +557,7 @@ Future<LinkChoice?> showLinkDialog(
   FutureOr<bool> Function(String text)? copyHandler,
   Listenable? lockSignal,
   bool privateInput = false,
+  bool linkActions = false,
 }) => showDialog<LinkChoice>(
   context: context,
   useRootNavigator: true,
@@ -497,6 +567,7 @@ Future<LinkChoice?> showLinkDialog(
     copyHandler: copyHandler,
     lockSignal: lockSignal,
     privateInput: privateInput,
+    linkActions: linkActions,
   ),
 );
 
@@ -522,6 +593,7 @@ class _LinkDialog extends StatefulWidget {
     this.copyHandler,
     this.lockSignal,
     this.privateInput = false,
+    this.linkActions = false,
   });
 
   final String initial;
@@ -529,6 +601,7 @@ class _LinkDialog extends StatefulWidget {
   final FutureOr<bool> Function(String text)? copyHandler;
   final Listenable? lockSignal;
   final bool privateInput;
+  final bool linkActions;
 
   @override
   State<_LinkDialog> createState() => _LinkDialogState();
@@ -604,6 +677,24 @@ class _LinkDialogState extends State<_LinkDialog> {
     if (box == null || !mounted) return;
     final link = boxLinkFor(box);
     Navigator.of(context).pop(SetLink(link.href, text: link.text));
+  }
+
+  // Copy link: the secure copy in an encrypted box (the dialog stays when it
+  // refuses), the clipboard otherwise.
+  Future<void> _copyLink() async {
+    final handler = widget.copyHandler;
+    var copied = false;
+    try {
+      if (handler != null) {
+        copied = await handler(widget.initial);
+      } else {
+        await Clipboard.setData(ClipboardData(text: widget.initial));
+        copied = true;
+      }
+    } on Object {
+      copied = false;
+    }
+    if (copied && mounted) Navigator.of(context).pop();
   }
 
   void _save() {
@@ -687,6 +778,14 @@ class _LinkDialogState extends State<_LinkDialog> {
               ),
       ),
       actions: [
+        if (widget.linkActions && widget.canRemove) ...[
+          TextButton(
+            key: const ValueKey('link-open'),
+            onPressed: () => Navigator.of(context).pop(const OpenLink()),
+            child: const Text('Open link'),
+          ),
+          TextButton(key: const ValueKey('link-copy'), onPressed: _copyLink, child: const Text('Copy link')),
+        ],
         if (widget.canRemove)
           TextButton(
             key: const ValueKey('link-remove'),
@@ -816,7 +915,16 @@ Future<List<IncomingFile>> clipboardImages() async {
 
 /// Routes the editor's own link opening (a click on a link in the editor or in
 /// the light view) through [openLink], so a link to a program asks first too.
+/// Also sends every way into appflowy's link menu (its toolbar item, its
+/// default link span, its shortcut) to Noted's own link dialog on the note
+/// that has the caret: appflowy's menu is never shown (invariant 3).
 void installLinkGuard() {
+  showLinkMenuOverride = (context, editor, selection, isHref) {
+    final target = NoteCommandFocus.active.value;
+    if (target != null && target.canInsert && identical(target.commandEditor, editor)) {
+      unawaited(target.editLink());
+    }
+  };
   editorLaunchUrl = (href) async {
     if (href == null) return false;
     final trimmed = href.trim();

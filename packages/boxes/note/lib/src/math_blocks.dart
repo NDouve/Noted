@@ -308,20 +308,17 @@ Future<void> editMathInline(
   await editor.apply(tx);
 }
 
-/// Renders inline equations. Everything else falls through to appflowy's
-/// own decorator (links).
-TextSpanDecoratorForAttribute mathTextSpanDecorator(EditorState editor) =>
+/// Renders inline equations. Everything else goes to [fallback] (Noted's
+/// link handling, `linkTextSpanDecorator`; never appflowy's own decorator,
+/// whose link menu can't be closed by a lock).
+TextSpanDecoratorForAttribute mathTextSpanDecorator(
+  EditorState editor, {
+  required TextSpanDecoratorForAttribute fallback,
+}) =>
     (context, node, index, text, before, after) {
       final formula = text.attributes?[NoteFormat.formulaKey];
       if (formula is! String) {
-        return defaultTextSpanDecoratorForAttribute(
-          context,
-          node,
-          index,
-          text,
-          before,
-          after,
-        );
+        return fallback(context, node, index, text, before, after);
       }
       final style = before.style ?? const TextStyle();
       // Runs with the same formula merge into one text insert, but each

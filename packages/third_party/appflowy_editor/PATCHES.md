@@ -38,3 +38,26 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
   document and undo history, reachable after the menu closed or the editor
   was disposed. For an encrypted box that is decrypted content kept past lock
   (invariant 3, decision 0009).
+
+## 3. appflowy's link menu can be redirected, and its click timer checks the editor
+
+- Files: `lib/src/editor/toolbar/desktop/items/link/link_toolbar_item.dart`,
+  `lib/src/editor/editor_component/style/default_text_span_decorator_for_attribute.dart`.
+- What: a top-level `showLinkMenuOverride`. When it is set, `showLinkMenu`
+  (the toolbar item, the default link span's click, `showLinkMenuCommand`)
+  calls it instead of building the menu. Noted sets it (`installLinkGuard`) to
+  open its own link dialog. The default link span's 200 ms timer, and the
+  post-frame callback after it, do nothing on a disposed editor or an unmounted
+  context.
+- Why: the menu sits in the root overlay, shows the link's address (decrypted
+  content in an encrypted box) after the box locks, and its field has keyboard
+  learning on (invariant 3). Noted's own decorator (`linkTextSpanDecorator`)
+  handles link clicks, so the default one is not used; the override keeps every
+  other way in from opening appflowy's menu.
+
+## 4. `AppFlowyClipboard.lastText` is never set
+
+- File: `lib/src/infra/clipboard.dart`.
+- What: `setData` no longer stores the text in the static `lastText` (a test
+  hook; nothing in the package reads it).
+- Why: the static kept the last text copied, for the app's life (invariant 3).

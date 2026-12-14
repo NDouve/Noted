@@ -100,6 +100,13 @@ void main() {
     await frames(t);
   }
 
+  // A click on a link opens the link dialog after its wait for a second click.
+  Future<void> closeLinkDialog(WidgetTester t) async {
+    if (find.byKey(const ValueKey('link-address')).evaluate().isEmpty) return;
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    await frames(t);
+  }
+
   Future<void> ctrlClick(WidgetTester t, Offset p) async {
     await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     final g = await t.startGesture(p, kind: PointerDeviceKind.mouse);
@@ -322,8 +329,10 @@ void main() {
             .reduce((a, b) => a.expandToInclude(b));
         await altClick(t, Offset(rect.left + 4, rect.center.dy));
         expect(list(), findsNothing, reason: 'on the first glyphs of the link');
+        await closeLinkDialog(t);
         await altClick(t, Offset(rect.right - 4, rect.center.dy));
         expect(list(), findsNothing, reason: 'on the last glyphs of the link');
+        await closeLinkDialog(t);
         await altClick(t, Offset(rect.right + 12, rect.center.dy));
         expect(list(), findsOneWidget, reason: 'beside the link');
       });
