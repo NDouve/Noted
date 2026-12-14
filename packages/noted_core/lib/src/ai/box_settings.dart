@@ -4,9 +4,7 @@
 
 import 'dart:convert';
 
-import '../format/flow/flow_data.dart' show FlowData, flowTypeId;
-import '../format/flow/flow_text.dart' show flowSnapshot;
-import '../format/flow/flow_tracker.dart' show flowReviewKey, flowTrackerKey;
+import '../format/flow/flow_data.dart' show flowTypeId;
 import '../json/raw_json.dart';
 import '../model/ids.dart';
 import '../model/page.dart';
@@ -652,15 +650,10 @@ RawJson rawBoxDataForCopy(RawJson data, {bool dropRollover = false}) {
       // A number that reads as infinity can't be written back: dropped.
     }
   }
-  return _dropEdit(text, boxSettingsKey, start, end);
-}
-
-// The edit that drops the member [key] whose value is at [start]..[end] of
-// [text]: it goes with its key and one comma. A key written with escapes isn't
-// found by its text; the value becomes null then.
-(int, int, String) _dropEdit(String text, String key, int start, int end) {
-  final keyText = jsonEncode(key);
-  final k = text.lastIndexOf(keyText, start - 1);
+  // Dropped: the member goes with its key and one comma. A key written with
+  // escapes isn't found by its text; the value becomes null then.
+  final keyText = jsonEncode(boxSettingsKey);
+  final k = text.lastIndexOf(keyText, start);
   if (k < 0 || text.substring(k + keyText.length, start).trim() != ':') return (start, end, 'null');
   var from = k;
   var to = end;
@@ -683,41 +676,6 @@ RawJson rawBoxDataForCopy(RawJson data, {bool dropRollover = false}) {
   return (from, to, '');
 }
 
-/// [data], the stored JSON of a flow box, without its tracker history: the
-/// top-level `review` and `applied` inside the top-level `tracker`. What
-/// `flowDataWithoutTrackerHistory` does on read data, on the bytes: every other
-/// byte stays as it was, and data that doesn't read as a flow loses them too.
-/// Returns [data] itself when there is nothing to remove.
-RawJson rawFlowDataWithoutHistory(RawJson data) {
-  if (!data.isObject) return data;
-  try {
-    final text = data.text;
-    final out = _editMembers(text, (key, value) {
-      if (key == flowReviewKey) return null;
-      if (key != flowTrackerKey || !value.startsWith('{')) return value;
-      return _editMembers(value, (k, v) => k == 'applied' ? null : v);
-    });
-    return out == text ? data : RawJson.trusted(out);
-  } on FormatException {
-    return data;
-  }
-}
-
-// [text], one JSON object, with each member's value as [edit] gives it, or
-// without the member for null. From the last member to the first, as in
-// [rawBoxDataForCopy].
-String _editMembers(String text, String? Function(String key, String value) edit) {
-  var out = text;
-  for (final (key, start, end) in JsonSpanReader.objectEntrySpans(text).reversed) {
-    final value = out.substring(start, end);
-    final next = edit(key, value);
-    if (next == value) continue;
-    final (from, to, s) = next == null ? _dropEdit(out, key, start, end) : (start, end, next);
-    out = out.replaceRange(from, to, s);
-  }
-  return out;
-}
-
 bool _isJsonSpace(int c) => c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D;
 
 /// The types whose data holds a core-owned top-level `settings` object at data
@@ -731,33 +689,19 @@ const Set<String> _coreSettingsTypes = {'noted.note', aiBoxTypeId, flowTypeId};
 /// disallows, or data that doesn't read): a note, AI or flow box at data
 /// version 1 gets its data's settings made inert ([rawBoxDataForCopy]), its
 /// content revision renewed when they changed; its snapshot, version, header
-/// and stamps are as they were. With [dropTrackerHistory] (a template), a flow
-/// box also loses its tracker history ([rawFlowDataWithoutHistory]), and its
-/// snapshot is written again without it, or emptied when the data doesn't read.
-/// Every other box (another type, another data version) is returned as it is, byte for byte: the core never parses,
+/// and stamps are as they were. Every other box (another type, another data
+/// version) is returned as it is, byte for byte: the core never parses,
 /// rewrites or drops what it doesn't own (invariant 2). Returns [box] when
 /// nothing changes.
-BoxRecord rawBoxForCopy(BoxRecord box, {bool dropTrackerHistory = false}) {
+BoxRecord rawBoxForCopy(BoxRecord box) {
   final data = box.data;
   if (data == null || box.dataVersion != 1 || !_coreSettingsTypes.contains(box.typeId)) return box;
-  var next = rawBoxDataForCopy(data);
-  var snapshot = box.snapshotText;
-  if (dropTrackerHistory && box.typeId == flowTypeId) {
-    final clean = rawFlowDataWithoutHistory(next);
-    if (!identical(clean, next)) {
-      next = clean;
-      try {
-        snapshot = flowSnapshot(FlowData.fromJson(jsonDecode(clean.text)));
-      } on Object {
-        snapshot = '';
-      }
-    }
-  }
+  final next = rawBoxDataForCopy(data);
   if (identical(next, data)) return box;
   return box.withContent(
     data: next,
     dataVersion: box.dataVersion,
-    snapshotText: snapshot,
+    snapshotText: box.snapshotText,
     newRev: newId(),
     device: box.device,
     at: box.editedAt,

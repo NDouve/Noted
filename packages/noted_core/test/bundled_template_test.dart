@@ -16,6 +16,37 @@ FlowData flowOf(NotedPage page) {
   return FlowData.fromJson(box.data!.decode());
 }
 
+/// The flow codec as the flow module has it, for a box that is decoded.
+final class _FlowCodec extends BoxCodec<FlowData> {
+  const _FlowCodec();
+  @override
+  String get typeId => flowTypeId;
+  @override
+  int get dataVersion => 1;
+  @override
+  BoxApiVersion get apiVersion => boxApiVersion;
+  @override
+  BoxSizing get sizing => BoxSizing.fixed;
+  @override
+  FlowData create() => FlowData.empty();
+  @override
+  FlowData decode(Object? json, int storedVersion) => FlowData.fromJson(json);
+  @override
+  Object? encode(FlowData data) => data.toJson();
+  @override
+  String snapshotText(FlowData data) => flowSnapshot(data);
+  @override
+  AiExposure aiExposure(FlowData data) => AiText(flowSnapshot(data));
+  @override
+  MergeResult<FlowData> merge(FlowData base, FlowData mine, FlowData theirs) => flowMerge(base, mine, theirs);
+  @override
+  bool get hasBoxSettings => true;
+  @override
+  Object? boxSettings(FlowData data) => data.top[flowSettingsKey];
+  @override
+  FlowData? withBoxSettings(FlowData data, Object? settings) => data.withTop({flowSettingsKey: settings});
+}
+
 void main() {
   group('the Development tracker template', () {
     final template = developmentTrackerTemplate;
@@ -244,14 +275,12 @@ void main() {
       return NotedPage.fromParts(base.top, base.meta, [b]);
     }
 
-    for (final skip in [false, true]) {
       test(
-        'applied, review, owner and levels are stripped${skip ? ' (type disallowed)' : ''}',
+        'applied, review, owner and levels are stripped',
         () {
           final out = withoutCopiedSettings(
             pageOf(used()),
-            CodecRegistry(),
-            skipTypes: skip ? {flowTypeId} : const {},
+            CodecRegistry()..register(const _FlowCodec()),
           );
           final box = out.nodes.single as BoxRecord;
           final text = box.data!.text;
@@ -279,50 +308,25 @@ void main() {
           );
         },
       );
-    }
 
-    group('a box that is not decoded loses those members only', () {
-      BoxRecord strip(String data) {
-        final box = BoxRecord.create(
-          id: 'b1',
-          typeId: flowTypeId,
-          dataVersion: 1,
-          bounds: const Bounds(0, 0, 4, 4),
-          data: RawJson.trusted(data),
-          snapshotText: 'A review',
-          rev: 'r1',
-        );
-        return withoutCopiedSettings(pageOf(box), CodecRegistry(), skipTypes: {flowTypeId}).nodes.single as BoxRecord;
-      }
-
-      const a = '{ "big" : 12345678901234567890123, "tracker" : { "v" : 1';
-      const b = ', "later":[ 1 ] } ';
-      const c = ', "statuses":[ ], "items" : [ {"id":"z", "title":"Z"}, {"id":"a","title":"A"} ] }';
-
-      test('every other byte stays', () {
-        final out = strip('$a, "applied" : [{"id":"p1","at":5}]$b, "review" : {"at":9,"text":"A review"}$c');
-        expect(out.data!.text, '$a$b$c');
-        expect(out.snapshotText, isNot(contains('A review')));
-        expect(out.snapshotText, contains('Z'));
-        expect(out.rev, isNot('r1'));
-      });
-
-      test('a key written twice goes at every place', () {
-        final out = strip('{"review":{"text":"A review"},"tracker":{"applied":[],"v":1,"applied":[1]},"statuses":[],"items":[],"review":1}');
-        expect(out.data!.text, '{"tracker":{"v":1},"statuses":[],"items":[]}');
-      });
-
-      test('a value that is the key\'s own name goes with its key', () {
-        final out = strip('{"review":"review","tracker":{"v":1,"applied":"applied"},"items":[]}');
-        expect(out.data!.text, '{"tracker":{"v":1},"items":[]}');
-      });
-
-      test('data that does not read as a flow loses them too, and its snapshot', () {
-        const twice = ',"items":[{"id":"a"},{"id":"a"}]}';
-        final out = strip('{"tracker":{"v":1,"applied":[1]},"review":{"text":"A review"}$twice');
-        expect(out.data!.text, '{"tracker":{"v":1}$twice');
-        expect(out.snapshotText, isNot(contains('A review')));
-      });
+    test('a box whose type is disallowed is not decoded: only its settings change (Codex run-diff-19 R-1)', () {
+      const a = '{ "big" : 12345678901234567890123, "tracker" : { "v" : 1, "applied" : [{"id":"p1","at":5}] }';
+      const b = ', "review" : {"text":"A review"}, "statuses":[ ], "items" : [ {"id":"z"}, {"id":"a"}, {"id":"a"} ] }';
+      const settings = '{"v":1,"owner":{"kind":"steward","code":"CODE1"},"steward":{"access":{"CODE1":"organize"}}}';
+      final box = BoxRecord.create(
+        id: 'b1',
+        typeId: flowTypeId,
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 4, 4),
+        data: const RawJson.trusted('$a, "settings" : $settings$b'),
+        snapshotText: 'A review and other text',
+        rev: 'r1',
+      );
+      final out = withoutCopiedSettings(pageOf(box), CodecRegistry(), skipTypes: {flowTypeId}).nodes.single as BoxRecord;
+      expect(out.data!.text, isNot(contains('CODE1')));
+      expect(out.data!.text, startsWith(a));
+      expect(out.data!.text, endsWith(b));
+      expect(out.snapshotText, 'A review and other text');
     });
 
     test('a flow box with nothing to strip is left byte for byte', () {

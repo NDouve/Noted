@@ -671,7 +671,7 @@ NotedPage withoutCopiedSettings(
     }
     final live = skipTypes.contains(b.typeId) ? null : codecs.resolve(b);
     if (live is! LiveBox) {
-      b = rawBoxForCopy(b, dropTrackerHistory: true);
+      b = rawBoxForCopy(b);
     } else {
       final settings = live.codec.boxSettings(live.data);
       var next = settings == null ? null : live.codec.withBoxSettings(live.data, boxSettingsForCopy(settings));
