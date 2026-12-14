@@ -4957,7 +4957,7 @@ void main() {
         expect(copies(savedText(t.a)), 1);
       });
 
-      test('$where: a withdrawn code is refused with no word about the entry', () async {
+      test('$where: a withdrawn code is refused with no word about the entry (regression guard)', () async {
         final t = await page(closed);
         expectLanded(await append(t.nb, t.code));
         await service.revoke(parseAiToken(t.code)!.id);
@@ -5028,10 +5028,33 @@ void main() {
       final again = await restart(nb);
       await again.open(a);
       expectError(await append(again, code), AiLinkCode.saveFailed, aiKeptText);
-      await until(() => copies(savedText(a)) == 1, what: 'the kept entry to land');
+      await until(() => copies(savedNow(a) ?? '') == 1, what: 'the kept entry to land');
       expectError(await append(again, code), AiLinkCode.saveFailed, aiKeptText);
       expect(copies(savedText(a)), 1);
     });
+
+    for (final withId in [true, false]) {
+      test('open page: an append ${withId ? 'with' : 'without'} an entry_id whose file is replaced by a sync right after its save answers with its own revision', () async {
+        final store = _SyncingStore(pages);
+        final t = await page(false, store: store);
+        late String own;
+        store.afterWrite = () async {
+          own = savedRevision(t.a);
+          final disk = readPage(fileOf(t.a).readAsStringSync());
+          final synced = (disk.node('ba')! as BoxRecord).withContent(
+            data: RawJson.encode({'by': 'sync', 'text': 'from another device'}),
+            dataVersion: 1,
+            snapshotText: 'from another device',
+            newRev: 'sync-rev',
+          );
+          fileOf(t.a).writeAsStringSync(writePage(disk.replaceNode(synced)));
+        };
+        final first = await append(t.nb, t.code, id: withId ? 'e1' : null);
+        expectLanded(first);
+        expect((first as AiLinkWritten).revision, own, reason: 'not the revision of text this AI never read');
+        if (withId) expectDuplicate(await append(t.nb, t.code), revision: own);
+      });
+    }
 
     for (final withId in [true, false]) {
       test('open page: an append ${withId ? 'with' : 'without'} an entry_id whose save hangs while the page is left is kept, not landed', () async {

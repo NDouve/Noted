@@ -15028,8 +15028,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return AiLinkWritten(box: req.box, rolloverDue: after.due, revision: after.revision);
   }
 
-  // Saves the change just made to the box [boxId] of the open page [c], and
-  // answers what the file then holds; null when it isn't known to be there.
+  // Saves the change just made to the box [boxId] of the open page [c]; null
+  // when it isn't known to be in the file. [revision] is that of the content
+  // this change made, never of what the file holds a moment later: a synced
+  // version or the user's typing is nothing this AI has read.
   // Called in the same step as the change. A save that failed kept it in
   // recovery. A save that hung while the page was left was cut off the chain,
   // which ends the wait without an error: only the file says then.
@@ -15041,7 +15043,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await flush();
     if ((_saveFailures[pageId] ?? 0) != failures) return null;
     final after = await _savedBoxState(pageId, boxId);
-    return _chain.generation != queuedOn && after.revision != wrote ? null : after;
+    if (_chain.generation != queuedOn && after.revision != wrote) return null;
+    return (due: after.due, revision: wrote);
   }
 
   // `entry_id` (run 2026-12-13-02, task 1): an append that is sent again lands
