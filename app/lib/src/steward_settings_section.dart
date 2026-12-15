@@ -577,10 +577,6 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
           st.curation.stageClose,
           const {'user': 'You', 'steward': 'The steward'},
         ),
-        _choices('layout', 'Layout', st.curation.layout, const {
-          'free': 'Free',
-          'managed': 'Managed',
-        }),
         _choices('rollover', 'Rollover', st.curation.rollover, const {
           'steward': 'The steward',
           'size': 'By size',

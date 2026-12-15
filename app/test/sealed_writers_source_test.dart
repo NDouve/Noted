@@ -75,8 +75,8 @@ const Map<String, (int, String)> _callers = {
     '_mergeBox: only when the result isn\'t sealed',
   ),
   'packages/noted_mcp/lib/src/closed_access.dart|spliceBoxRecord': (
-    1,
-    'move_box of a managed-layout box: after the steward\'s level check (a sealed box\'s levels are inert, so not_permitted), and placeManagedMove goes through withLayoutChange, which keeps a sealed rev',
+    3,
+    'move_box of a managed-layout box: after the steward\'s level check (a sealed box\'s levels are inert, so not_permitted), and placeManagedMove goes through withLayoutChange, which keeps a sealed rev; move_box with area on a held box (same check, placeManagedHeld); set_page_layout (adoptIntoManaged takes only boxes the shared move_box predicate allows, never a sealed one)',
   ),
   // --- noted_core ----------------------------------------------------------
   'packages/noted_core/lib/src/ai/box_settings.dart|withContent': (
