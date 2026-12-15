@@ -1996,6 +1996,17 @@ void main() {
       expect(files('.tmp'), isEmpty);
     });
 
+    test('a marked tmp is carried to an unmarked slot whatever its time', () async {
+      await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+      final slot = files('.entry').single;
+      final j = jsonDecode(File(slot).readAsStringSync()) as Map<String, dynamic>;
+      File('$slot.1-1.tmp').writeAsStringSync(jsonEncode({...j, 'consumed': mark.toJson()}));
+      final l = await store().list();
+      expect(l.entries.single.consumed, mark, reason: 'the only mark there is is kept');
+      expect(files('.entry'), hasLength(1));
+      expect(files('.tmp'), isEmpty);
+    });
+
     test('a tmp older than its slot\'s last write never replaces it', () async {
       await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, consumed: mark);
       final slot = files('.entry').single;

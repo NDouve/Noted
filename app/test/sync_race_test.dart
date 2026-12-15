@@ -2507,6 +2507,33 @@ void main() {
       expect(ids(), {box.id, extra.id}, reason: 'replayed: the copy\'s box is in the page');
     });
 
+    test('(x) a crashed mark write with the user\'s deletion, the marked entry in a later slot and slot 1 free: the deletion survives the next start', () async {
+      await start();
+      await withCopy();
+      await nb.recoveryStoreForTest!.write(folder: dir.path, page: onDisk(id), baseText: null, time: DateTime.now());
+      await nb.checkFile(copy);
+      final files = [for (final f in rec.listSync().whereType<File>()) if (f.path.endsWith('.entry')) f];
+      final dup = files.firstWhere((f) => f.path.contains('_dup'));
+      for (final f in files) {
+        if (f.path != dup.path) f.deleteSync(); // slot 1's entry is retired
+      }
+      // The user deleted the copy's box; the mark write that records it crashed
+      // after its tmp was flushed.
+      final j = jsonDecode(dup.readAsStringSync()) as Map<String, Object?>;
+      final consumed = Map<String, Object?>.of(j['consumed']! as Map<String, Object?>);
+      final own = Map<String, Object?>.of(consumed['own']! as Map<String, Object?>);
+      own['deleted'] = [...(own['deleted'] as List? ?? const []), extra.id];
+      consumed['own'] = own;
+      File('${dup.path}.${DateTime.now().microsecondsSinceEpoch}-0.tmp').writeAsStringSync(jsonEncode({...j, 'consumed': consumed}));
+      File(pathOf(id)).writeAsStringSync(writePage(onDisk(id).removeNode(extra.id)));
+      await restart();
+      expect(await entries(), hasLength(1), reason: 'one generation, one entry (the tmp settled into its slot)');
+      await recheck();
+      expect(ids(), {box.id}, reason: 'the deleted box is not back');
+      await recheck();
+      expect(await entries(), isEmpty);
+    });
+
     for (final what in ['conflict', 'marker']) {
       final issue = what == 'conflict' ? 'a recorded conflict resolved' : 'a landed marker dismissed';
       test('(f) $issue inside the window, no revert: the entry retires and the issue stays settled', () async {

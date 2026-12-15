@@ -1356,13 +1356,16 @@ class RecoveryStore {
           var markWrite = false;
           final tmpMicros = int.tryParse(RegExp(r'\.(\d+)-\d+\.tmp$').firstMatch(file)?.group(1) ?? '');
           for (var k = 1; k <= 64 && !markWrite; k++) {
+            if (tx?.abandoned ?? false) throw const RecoveryTimeout();
             final target = _slot(env.folder, env.id, k, raw: true);
             if (!_occupied(target)) continue;
             final e = await _peek(target);
             if (e == null || e.key != env.key || e.id != env.id || e.ai != env.ai || e.consumed == env.consumed) continue;
             if (e.rawKey != env.rawKey || e.text != env.text || e.base != env.base || !e.timeOk || !env.timeOk || e.time != env.time || e.landed != null) continue;
             markWrite = true;
-            final older = tmpMicros != null && tmpMicros ~/ 1000 < (await File(target.path).lastModified()).millisecondsSinceEpoch;
+            // An older tmp never replaces a mark; the only mark there is is carried
+            // whatever its time (an unmarked slot would replay what the mark drops).
+            final older = e.consumed != null && tmpMicros != null && tmpMicros ~/ 1000 < (await File(target.path).lastModified()).millisecondsSinceEpoch;
             if (env.consumed != null && !older) {
               await f.rename(target.path);
               envs = null;
