@@ -1932,7 +1932,7 @@ void main() {
       final s = store();
       final m = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, consumed: mark);
       await s.write(folder: '/Notes', page: _page('p1', 'mine'), baseText: null, time: later);
-      var l = (await s.list()).entries;
+      final l = (await s.list()).entries;
       expect(l, hasLength(2));
       expect(l.firstWhere((e) => e.gen == m.gen).consumed, mark);
       expect(l.firstWhere((e) => e.gen != m.gen).consumed, isNull);

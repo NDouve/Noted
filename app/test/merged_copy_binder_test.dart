@@ -9,10 +9,8 @@
 // The tests run on a fake clock: the re-check is due `copyRetireAfter` (an hour)
 // after the start or after the folder became usable.
 
-import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/notebook.dart';

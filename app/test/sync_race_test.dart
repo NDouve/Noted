@@ -2919,7 +2919,7 @@ void main() {
       await reached.future.timeout(const Duration(seconds: 20));
       var exited = false;
       final exit = nb.prepareToExit().then((_) => exited = true);
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await pumpEventQueue(); // the quit is gated on a completer: nothing real-time to wait for
       expect(exited, isFalse, reason: 'the quit waits for the mark write');
       gate.complete();
       await exit;
