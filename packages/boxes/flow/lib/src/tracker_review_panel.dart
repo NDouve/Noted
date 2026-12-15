@@ -345,14 +345,18 @@ class TrackerReviewPanel extends StatelessWidget {
 /// full with an unticked "Exit line met". Approve stays off until each is
 /// ticked. Returns the phases ticked (phase id to the hash of the exit line
 /// shown), or null when the user cancelled.
-Future<Map<String, String>?> showTrackerApprovalDialog(BuildContext context, {required TrackerProposalView view, required FlowData data}) =>
-    showDialog<Map<String, String>>(context: context, builder: (_) => TrackerApprovalDialog(view: view, data: data));
+Future<Map<String, String>?> showTrackerApprovalDialog(BuildContext context, {required TrackerProposalView view, required FlowData data, List<String>? lines}) =>
+    showDialog<Map<String, String>>(context: context, builder: (_) => TrackerApprovalDialog(view: view, data: data, lines: lines));
 
 class TrackerApprovalDialog extends StatefulWidget {
-  const TrackerApprovalDialog({super.key, required this.view, required this.data});
+  const TrackerApprovalDialog({super.key, required this.view, required this.data, this.lines});
 
   final TrackerProposalView view;
   final FlowData data;
+
+  /// The changes in words for [data] when the caller has them already
+  /// ([trackerApprovalLines]): worded once, not again here.
+  final List<String>? lines;
 
   @override
   State<TrackerApprovalDialog> createState() => _TrackerApprovalDialogState();
@@ -407,7 +411,7 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
   @override
   Widget build(BuildContext context) {
     final p = widget.view.proposal;
-    final lines = _lines ??= trackerApprovalLines(p.ops ?? const [], widget.data);
+    final lines = _lines ??= widget.lines ?? trackerApprovalLines(p.ops ?? const [], widget.data);
     final done = _done ??= trackerPhasesBecomingDone(widget.data, p);
     final ready = done.every((x) => _ticked.contains(x.id));
     final Size(:width, :height) = MediaQuery.sizeOf(context);

@@ -560,7 +560,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     final ops = v.proposal.ops ?? const <Object?>[];
     final shown = trackerApprovalLines(ops, data);
     final shownDoes = trackerApprovalFingerprint(ops, data);
-    final confirmed = await showTrackerApprovalDialog(context, view: v, data: data);
+    final confirmed = await showTrackerApprovalDialog(context, view: v, data: data, lines: shown);
     if (confirmed == null || !mounted) return false;
     final src = widget.module.proposals;
     if (src == null) return false;
@@ -582,7 +582,9 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     final why = await src.approve(widget.box.boxId, v.proposal, confirmed, (live) {
       commitDraft();
       final now = live();
-      return listEquals(shown, trackerApprovalLines(ops, now)) && shownDoes == trackerApprovalFingerprint(ops, now) ? null : 'The box changed. Look at it again.';
+      // The words are the same when the records are; worded again only when they differ (U-4).
+      final same = trackerSameRecords(data, now) || listEquals(shown, trackerApprovalLines(ops, now));
+      return same && shownDoes == trackerApprovalFingerprint(ops, now) ? null : 'The box changed. Look at it again.';
     });
     if (why != null) {
       if (mounted) _notice(why);

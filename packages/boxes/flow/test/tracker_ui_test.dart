@@ -1216,6 +1216,23 @@ void main() {
           after: (d) => expect(d.itemsById['p1']!.trackerState, 'done'));
     });
 
+    // U-4: wording is the cost of the question (each op is tried on the whole
+    // box, about 25 ms at 1,900 items). Counted, not timed: the changes are
+    // worded once when the question opens, and not again at Approve while the
+    // box is as shown.
+    testWidgets('U-4: the changes are worded once when the question opens, and not again at Approve', (t) async {
+      final n = ValueNotifier([proposal('pw1', [add('n1', 'New one'), add('n2', 'New two')])]);
+      final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      await openReview(t);
+      final before = trackerWordsRunsForTest;
+      await tap(t, 'flow-proposal-approve-pw1');
+      expect(trackerWordsRunsForTest - before, 1, reason: 'one wording for the whole question');
+      final opened = trackerWordsRunsForTest;
+      await tap(t, 'flow-approval-approve');
+      expect(p.saved.itemsById.containsKey('n1'), isTrue, reason: 'approved');
+      expect(trackerWordsRunsForTest, opened, reason: 'the box was as shown: nothing worded again');
+    });
+
     testWidgets('T-4: the sentences and the out-of-date reason are worded once, not on each rebuild', (t) async {
       final stale = proposal('p00000000000002', [
         {'op': 'updateItem', 'id': 'w1', 'fields': {'priority': 'p0'}, 'expect': {'priority': 'p2'}},

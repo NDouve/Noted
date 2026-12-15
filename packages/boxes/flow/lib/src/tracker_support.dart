@@ -269,6 +269,26 @@ TrackerOpsResult trackerPromoteOps(FlowData d, String id, String phaseId) {
 /// apart wherever it is named, and a status left out is named.
 List<String> trackerApprovalLines(List<Object?> ops, FlowData box) => trackerOpSentences(ops, box);
 
+/// Whether [a] and [b] hold the same items, statuses, lanes and links, field
+/// for field (the records may be other objects), and the same top-level data
+/// but for the view and the zoom: the words of a proposal then
+/// are the same, and need not be worked out again.
+bool trackerSameRecords(FlowData a, FlowData b) {
+  Map<String, Object?> rest(FlowData d) => {
+    for (final e in d.top.entries)
+      if (e.key != 'view' && e.key != 'zoom') e.key: e.value,
+  };
+  if (!flowJsonEquals(rest(a), rest(b))) return false;
+  for (final k in FlowKind.values) {
+    final x = a.records(k), y = b.records(k);
+    if (x.length != y.length) return false;
+    for (var n = 0; n < x.length; n++) {
+      if (x[n].id != y[n].id || !flowJsonEquals(x[n].fields, y[n].fields)) return false;
+    }
+  }
+  return true;
+}
+
 /// What approving [ops] on [box] would do, as a string two boxes can be
 /// compared by: for each record the ops change, add or remove, its fields
 /// before and after, and for each item among them its place (the parents up to
