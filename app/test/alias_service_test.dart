@@ -130,6 +130,32 @@ void main() {
     expect(service.pruneRevokedCodes(), 1, reason: 'a missing store names nothing');
   });
 
+  test('with no folder for aliases the offer says names cannot be saved here', () {
+    final bare = AiAccessService(dataFolder: data);
+    addTearDown(bare.dispose);
+    final a = bare.store.issue(target: const AiCodeTarget.box('b1', page: 'p1'), role: AiCodeRole.writer, label: 'W');
+    final offer = bare.aliasOffer(a.code);
+    expect(offer, isNotNull);
+    expect(offer!.unavailableText, aliasesUnavailableText);
+    expect(bare.aliasOffer('not a code'), isNull);
+  });
+
+  test('a read that fails for now keeps the last list and is tried again the next time', () {
+    final held = HeldReadAliasStore(aliasFolderOf(data));
+    final other = AiAccessService(dataFolder: data, aliasStore: held);
+    addTearDown(other.dispose);
+    final a = other.store.issue(target: const AiCodeTarget.box('b1', page: 'p1'), role: AiCodeRole.writer, label: 'W');
+    held.save('One', a.code);
+    other.changed();
+    expect(other.aliasNames(a.record.id), ['One']);
+    held.save('Two', a.code);
+    held.held = true;
+    other.changed(); // a change, and the file can't be read just now
+    expect(other.aliasNames(a.record.id), ['One'], reason: 'not an empty list');
+    held.held = false;
+    expect(other.aliasNames(a.record.id).toSet(), {'One', 'Two'}, reason: 'read again once it can be');
+  });
+
   test('the names of a code are read once after each change, not on every build', () {
     final a = issue();
     service.aliases!.save('One', a.code);
@@ -141,7 +167,7 @@ void main() {
     expect(service.aliasNames(a.id).toSet(), {'One', 'Two'});
   });
 
-  test('without an alias store there is no offer and nothing to remove', () {
+  test('without an alias store the offer is the unavailable one and there is nothing to remove', () {
     final other = AiAccessService(
       dataFolder: Directory.systemTemp.createTempSync('noted_alias_none'),
     );
@@ -150,7 +176,7 @@ void main() {
       other.store.file.parent.deleteSync(recursive: true);
     });
     expect(other.aliases, isNull);
-    expect(other.aliasOffer(issue().code), isNull);
+    expect(other.aliasOffer(issue().code)?.unavailableText, aliasesUnavailableText);
     expect(other.removeAliasesOf(['x']), isEmpty);
   });
 }

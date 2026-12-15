@@ -280,6 +280,19 @@ void main() {
       expectRestricted(storeFile());
     });
 
+    test(
+      'a file that already carries explicit entries for SYSTEM and Administrators is left with the current user only',
+      skip: Platform.isWindows ? false : 'Windows access lists',
+      () {
+        // As a file made by an elevated process where nothing is inherited.
+        final f = File('${dir.path}/explicit.tmp')..writeAsStringSync('');
+        final root = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+        Process.runSync('$root\\System32\\icacls.exe', [f.path, '/grant', '*S-1-5-18:F', '*S-1-5-32-544:F']);
+        expect(restrictToCurrentUser(f), isTrue);
+        expectRestricted(f);
+      },
+    );
+
     test('a rename while the server has the file open: Windows refuses it, so it is tried again for the window, then busy; nothing is lost', () {
       store.save('One', codeWith(idA));
       final before = storeFile().readAsStringSync();

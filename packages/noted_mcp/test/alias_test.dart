@@ -312,31 +312,29 @@ void main() {
       });
     }
 
-    test(
-      'the same while Noted runs, whatever the app says of the code',
-      () async {
+    // One test per name here too: each runs every tool twice.
+    for (final alias in ['Revoked', 'Expired', 'Broken', 'bad name!!']) {
+      test('the same while Noted runs, whatever the app says of the code: $alias', () async {
         seed();
         final f = await fake(
           answer: (r) => AiLinkResponse.error(
-            r.code == token(idExpired)
-                ? AiLinkCode.expired
-                : AiLinkCode.badCode,
+            r.code == token(idExpired) ? AiLinkCode.expired : AiLinkCode.badCode,
           ).encode(),
         );
         final s = await connect();
-        await expectAlike(s, ['Revoked', 'Expired', 'Broken', 'bad name!!']);
+        await expectAlike(s, [alias]);
         expect(f.lines, isNotEmpty);
         expect(utf8.decode(f.received), isNot(contains('code_alias')));
-      },
-    );
+      });
 
-    test('the same while Noted holds its lock and its link is down', () async {
-      seed();
-      final lock = await RunningLock.hold(data);
-      addTearDown(lock.release);
-      final s = await connect();
-      await expectAlike(s, ['Revoked', 'Expired', 'Broken', 'bad name!!']);
-    });
+      test('the same while Noted holds its lock and its link is down: $alias', () async {
+        seed();
+        final lock = await RunningLock.hold(data);
+        addTearDown(lock.release);
+        final s = await connect();
+        await expectAlike(s, [alias]);
+      });
+    }
 
     test(
       'a missing, unreadable or newer store reads like an unknown alias',

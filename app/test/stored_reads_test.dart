@@ -150,6 +150,7 @@ const Map<String, _Allowed> _allowed = {
   'packages/noted_canvas/lib/src/page_canvas.dart::PageCanvasState.openFind::open': (count: 1, reason: _notFile),
   'packages/boxes/attachments/lib/src/file_module.dart::_FileBoxState._content::open': (count: 1, reason: _notFile),
   'app/lib/src/storage_check.dart::freeSpaceBytes::open': (count: 1, reason: _notFile),
+  'app/lib/src/known_folders.dart::_roaming::open': (count: 3, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::_moveWindows::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::syncRootOf::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_publish.dart::_moveWindows::open': (count: 1, reason: _notFile),

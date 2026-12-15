@@ -45,7 +45,7 @@ void main() {
       await w.nb.open(w.p2); // the box's page is closed now
       await expectLater(
         w.service.revoke(id),
-        throwsA(isA<AiAccessException>()),
+        throwsA(isA<AiAccessException>().having((e) => e.toString(), 'message', contains('Open its page'))),
       );
       expect(w.aliasNames(), {
         'Mine',
@@ -90,6 +90,20 @@ void main() {
         isFalse,
         reason: 'taking an expired code\'s name needs Replace?',
       );
+    });
+
+    test('an expired steward code is not revoked: its alias stays through the sweep', () async {
+      w = await AliasWorld.boot();
+      final expires = DateTime.now().add(const Duration(seconds: 1));
+      final token = await w.nb.connectBinderSteward(w.binderPath, 'S', expires: expires);
+      final id = parseAiToken(token)!.id;
+      expect(w.service.aliases!.save('Steward', token), AiAliasSave.saved);
+      w.service.changed();
+      await w.nb.flush();
+      await realIoUntil(() => DateTime.now().isAfter(expires), 'the code to expire');
+      expect(await w.service.aliasCodeState(id), AiAliasCodeState.expired);
+      await w.service.sweepAliases();
+      expect(w.aliasNames(), {'Steward'});
     });
 
     test('a lookup that fails is not revoked: the alias stays', () async {

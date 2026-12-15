@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async' show unawaited;
-import 'dart:io' show Directory, File, Platform, Process, exit;
+import 'dart:io' show Directory, File, Platform, exit;
 import 'dart:ui';
 
 import 'package:file_selector/file_selector.dart';
@@ -25,6 +25,7 @@ import 'package:noted_core/noted_core.dart';
 import 'src/ai/ai_access_service.dart';
 import 'src/ai/ai_approval_dialog.dart';
 import 'src/ai/ai_link_authority.dart' show AiLookupBusy;
+import 'src/known_folders.dart';
 import 'src/ai/ai_link_server.dart';
 import 'src/ai/ai_running_lock.dart';
 import 'src/app_settings.dart';
@@ -279,10 +280,14 @@ Directory defaultAiDataFolder([File? bindersFile]) => (bindersFile ?? defaultBin
 /// never write the user's real store.
 ///
 /// On Windows the default data folder is `Noted` in the roaming folder as
-/// Windows reports it ([realRoamingFolder]), not the `APPDATA` variable a run
-/// can change; a roaming folder that is redirected still counts as default. If
-/// Windows doesn't say, the run counts as not default. Elsewhere it is
-/// `~/.noted`. Null when the platform gives no folder.
+/// Windows reports it ([realRoamingFolder], the known-folder call), not the
+/// `APPDATA` variable a run can change; a roaming folder that is redirected
+/// still counts as default. Elsewhere it is `~/.noted`.
+///
+/// Null, with no alias store, when the default folder can't be found (Windows
+/// gives no roaming folder, or there is no `HOME`): a run that can't tell
+/// whether it is the user's own must not guess, and the folder beside the data
+/// is only for a data folder known to differ from the default.
 ///
 /// The parameters are for tests.
 Directory? defaultAiAliasFolder({
@@ -307,41 +312,16 @@ Directory? defaultAiAliasFolder({
 
   final String? expected;
   if (system == 'windows') {
-    final roaming = (realRoamingFolder ?? realRoamingAppDataFolder)();
+    final roaming = (realRoamingFolder ?? windowsRoamingAppData)();
     expected = roaming == null || roaming.isEmpty ? null : '${roaming.replaceAll(RegExp(r'[\\/]+$'), '')}\\Noted';
   } else {
     final home = environment['HOME'];
     expected = home == null || home.isEmpty ? null : '$home/.noted';
   }
-  final isDefault = expected != null && norm(expected) == norm(data.path);
-  if (!isDefault) return beside();
+  if (expected == null) return null;
+  if (norm(expected) != norm(data.path)) return beside();
   final path = aiAliasDirectoryPath(environment, system);
   return path == null ? null : Directory(path);
-}
-
-/// The roaming application data folder as Windows reports it for the user (the
-/// shell folders of the user's registry hive), whatever `APPDATA` says in this
-/// process. Null off Windows or when the query fails.
-String? realRoamingAppDataFolder() => _realRoaming ??= _queryRoaming() ?? '';
-String? _realRoaming;
-
-String? _queryRoaming() {
-  if (!Platform.isWindows) return null;
-  final root = Platform.environment['SystemRoot'];
-  if (root == null || root.isEmpty) return null;
-  try {
-    final r = Process.runSync('$root\\System32\\reg.exe', [
-      'query',
-      r'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders',
-      '/v',
-      'AppData',
-    ]);
-    if (r.exitCode != 0) return null;
-    final m = RegExp(r'^\s*AppData\s+REG_SZ\s+(.+?)\s*$', multiLine: true).firstMatch(r.stdout as String);
-    return m?.group(1);
-  } on Object {
-    return null;
-  }
 }
 
 /// The notebook with this build's platform wiring (0129): on mobile there is

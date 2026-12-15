@@ -1201,7 +1201,7 @@ class AiLinkAuthority {
   Future<({int index, AiLinkError error})?> _checkAliases(List<AiWriterCodePlan> plans) async {
     final s = service.aliases;
     if (s == null) {
-      return (index: 0, error: AiLinkError(AiLinkCode.notWritable, 'Noted has no place to save aliases here, so it cannot issue codes for an AI.'));
+      return (index: 0, error: AiLinkError(AiLinkCode.notWritable, "Noted can't save names for an AI on this computer, because it can't find the folder to keep them in, so it issues no codes for an AI here. Tell the user to open Noted's settings and copy a code by hand."));
     }
     final status = s.check();
     if (status != AiAliasSave.saved) {

@@ -70,6 +70,12 @@ abstract interface class AiBoxSettingsHost {
   Future<AiAliasCodeState> aiCodeState(String codeId);
 }
 
+/// Shown where the name for a new code would be asked when Noted has no folder
+/// for the alias store: it can't find the user's own app data folder on this
+/// computer (0272).
+const String aliasesUnavailableText =
+    "Names for a local AI can't be saved on this computer: Noted can't find the folder to keep them in. Copy the code instead.";
+
 /// The app's end of the per-box codes, and of the codes on pages and binders
 /// (run 2026-11-01-02): the local store `ai-access.json` and the activity log
 /// `ai-activity.json`, both in the data folder (beside binders.json and settings.json on desktop).
@@ -586,6 +592,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   }
 
   AiAccessException _failure(Object e) {
+    if (e is AiAccessException) return e;
     if (e is AiAccessUnreadable) {
       return const AiAccessException(
         "Noted can't read its AI codes file, so nothing was changed. The file is kept as it is.",
@@ -621,11 +628,22 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   List<String> aliasNames(String codeId) {
     final s = aliases;
     if (s == null) return const [];
-    // Read once after each change, not on every build of every row.
-    return (_aliasView ??= s.readOnce()).namesOf(codeId);
+    // Read once after each change, not on every build of every row. A read
+    // that fails for now (the file is held by another program) shows the last
+    // good list and is tried again the next time the names are asked for.
+    var view = _aliasView;
+    if (view == null) {
+      try {
+        view = _aliasView = _lastGoodAliasView = s.readOnce();
+      } on FileSystemException {
+        view = _lastGoodAliasView;
+      }
+    }
+    return view?.namesOf(codeId) ?? const [];
   }
 
   AiAliasFile? _aliasView;
+  AiAliasFile? _lastGoodAliasView;
 
   @override
   Future<String?> removeAlias(String name, String codeId) async {
@@ -662,7 +680,9 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   @override
   AiAliasOffer? aliasOffer(String code) {
     final s = aliases;
-    if (s == null || parseAiToken(code) == null) return null;
+    if (parseAiToken(code) == null) return null;
+    if (s == null) return const AiAliasOffer.unavailable(aliasesUnavailableText);
+
     return AiAliasOffer(
       check: (name) async {
         final clean = cleanAiAliasName(name);
@@ -803,6 +823,10 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     "Noted couldn't save the page, so nothing was changed.",
   );
 
+  static const AiAccessException _notRevokedHere = AiAccessException(
+    "This code's page isn't open, so Noted couldn't revoke it from here. Open its page and revoke the code there.",
+  );
+
   /// Issues a code for [boxId]: the code, with the key's hash only, goes into
   /// the box's settings (0239) through an outside-undo commit, and the code is
   /// returned only once that is saved. A new Writer retires the box's other
@@ -912,7 +936,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       // Only a code the local store now holds as revoked loses its aliases: a code
       // that lives in a page that isn't open is still live, and the alias is
       // the only copy of it.
-      if (store.read().code(codeId)?.isRevoked != true) throw _notSaved;
+      if (store.read().code(codeId)?.isRevoked != true) throw _notRevokedHere;
       removeAliasesOf([codeId]);
       changed();
     } on Object catch (e) {

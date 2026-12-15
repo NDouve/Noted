@@ -91,14 +91,16 @@ class AiAliasStore {
   }
 
   /// The store as it is now, with a single try and no waiting: for a screen that
-  /// reads it again after every change. A sharing violation reads as unreadable
-  /// until the next change.
+  /// reads it again after every change. Throws a [FileSystemException] when the
+  /// file can't be opened right now (a sharing violation), so the caller keeps
+  /// what it had and tries again; a missing file is an empty store, and bytes
+  /// that aren't a store read as unreadable.
   AiAliasFile readOnce() {
     try {
       return AiAliasFile.parse(utf8.decode(file.readAsBytesSync()));
     } on PathNotFoundException {
       return AiAliasFile.empty;
-    } on Object {
+    } on FormatException {
       return AiAliasFile.parse('');
     }
   }
@@ -361,7 +363,17 @@ bool restrictToCurrentUser(File file) {
         '/grant:r',
         '*$sid:F',
       ]);
-      return r.exitCode == 0;
+      if (r.exitCode != 0) return false;
+      // A file made where nothing is inherited gets the creating token's default
+      // list (SYSTEM, Administrators): those entries are explicit and stay unless
+      // removed, so take them off by their well-known SIDs.
+      final others = [
+        for (final s in const ['S-1-5-18', 'S-1-5-32-544', 'S-1-1-0', 'S-1-5-11', 'S-1-5-32-545'])
+          if (s != sid) '*$s',
+      ];
+      if (others.isEmpty) return true;
+      final removed = Process.runSync('$root\\System32\\icacls.exe', [file.path, '/remove:g', ...others]);
+      return removed.exitCode == 0;
     }
     return Process.runSync('chmod', ['600', file.path]).exitCode == 0;
   } on Object {

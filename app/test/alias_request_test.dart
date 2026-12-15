@@ -30,13 +30,13 @@ void main() {
   var booted = false;
   final asked = <AiApprovalRequest>[];
 
-  Future<void> boot({AiAliasStore Function(Directory dir)? store}) async {
+  Future<void> boot({AiAliasStore Function(Directory dir)? store, bool noAliases = false}) async {
     root = await Directory.systemTemp.createTemp('noted_alias_request');
     data = await Directory('${root.path}/data').create();
     final dir = aliasFolderOf(data);
     service = AiAccessService(
       dataFolder: data,
-      aliasStore: store?.call(dir) ?? AiAliasStore(dir),
+      aliasStore: noAliases ? null : (store?.call(dir) ?? AiAliasStore(dir)),
     );
     nb = Notebook(
       PageStore(await Directory('${data.path}/pages').create()),
@@ -244,6 +244,14 @@ void main() {
         isA<AiLinkError>(),
         reason: 'the retired Writer no longer works',
       );
+    });
+
+    test('with no folder for aliases the request is refused with a clear text and nothing is issued', () async {
+      await boot(noAliases: true);
+      final code = await connected();
+      final box = await makeAi(code, p1);
+      expectRefused(await ask(code, one(p1, box, 'Chat')), AiLinkCode.notWritable, text: "can't find the folder");
+      expect((await settingsOf(p1, box)).access, isNull, reason: 'nothing issued');
     });
 
     test(

@@ -48,3 +48,17 @@ class FailingSaveAliasStore extends AiAliasStore {
     return AiAliasSave.busy;
   }
 }
+
+/// A store whose single-try read fails while [held] is set, as when another
+/// program holds the file (a sharing violation).
+class HeldReadAliasStore extends AiAliasStore {
+  HeldReadAliasStore(super.dir);
+
+  bool held = false;
+
+  @override
+  AiAliasFile readOnce() {
+    if (held) throw const FileSystemException('held by another program');
+    return super.readOnce();
+  }
+}

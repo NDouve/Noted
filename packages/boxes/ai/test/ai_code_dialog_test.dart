@@ -146,6 +146,13 @@ void main() {
     },
   );
 
+  testWidgets('an offer that cannot be made shows why, in place of the name field', (tester) async {
+    await show(tester, o: const AiAliasOffer.unavailable('No names here.'));
+    expect(find.byKey(const ValueKey('d-no-alias')), findsOneWidget);
+    expect(find.text('No names here.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('d-alias')), findsNothing);
+  });
+
   testWidgets('the other names of the replaced code are listed as removed', (tester) async {
     await show(tester, o: offer(), prefill: 'First', alsoRemoved: const ['Second', 'Third']);
     expect(find.byKey(const ValueKey('d-removed')), findsOneWidget);

@@ -6,108 +6,123 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
+import 'package:noted/src/known_folders.dart';
 
-// Which folder the app keeps its aliases in (0272): the real store only for the
-// user's own default data folder. Every path here is made up.
+// Which folder the app keeps its aliases in (0272): the real one only for the
+// user's own default data folder. Every path here is made up. The cases run on
+// every platform: a Windows-style path is written as the platform's own (no
+// drive letter elsewhere) and compared with one kind of separator.
 
 void main() {
-  const env = {'LOCALAPPDATA': r'C:\Fake\Local', 'APPDATA': r'C:\Fake\Roaming'};
+  String plat(String win) =>
+      Platform.isWindows ? win : win.replaceFirst(RegExp(r'^[A-Za-z]:'), '').replaceAll(r'\', '/');
+  String same(String s) => s.replaceAll('/', r'\');
+  String? pathOf(Directory? d) => d == null ? null : same(d.path);
+  File binders(String win) => File(plat(win));
+  String expected(String win) => same(plat(win));
+  Map<String, String> env({String roaming = r'C:\Fake\Roaming'}) => {
+    'LOCALAPPDATA': plat(r'C:\Fake\Local'),
+    'APPDATA': plat(roaming),
+  };
 
-  String? pathOf(Directory? d) => d?.path.replaceAll('/', r'\');
+  Directory? run({
+    required String binders,
+    String pagesOverride = '',
+    String? Function()? roaming,
+    Map<String, String>? environment,
+  }) => defaultAiAliasFolder(
+    bindersFile: File(plat(binders)),
+    env: environment ?? env(),
+    os: 'windows',
+    pagesOverride: pagesOverride,
+    realRoamingFolder: roaming ?? () => plat(r'C:\Fake\Roaming'),
+  );
 
-  test('the default data folder uses the real store', () {
-    final d = defaultAiAliasFolder(
-      bindersFile: File(r'C:\Fake\Roaming\Noted\binders.json'),
-      env: env,
-      os: 'windows',
-      pagesOverride: '',
-      realRoamingFolder: () => r'C:\Fake\Roaming',
-    );
-    expect(pathOf(d), r'C:\Fake\Local\Noted\mcp');
+  test('the default data folder uses the real folder', () {
+    final d = run(binders: r'C:\Fake\Roaming\Noted\binders.json');
+    expect(pathOf(d), expected(r'C:\Fake\Local\Noted\mcp'));
   });
 
   test('a redirected roaming folder, as Windows reports it, still counts as the default', () {
-    final d = defaultAiAliasFolder(
-      bindersFile: File(r'D:\Redirected\Noted\binders.json'),
-      env: {...env, 'APPDATA': r'D:\Redirected'},
-      os: 'windows',
-      pagesOverride: '',
-      realRoamingFolder: () => r'D:\Redirected\',
+    final d = run(
+      binders: r'D:\Redirected\Noted\binders.json',
+      environment: env(roaming: r'D:\Redirected'),
+      roaming: () => plat(r'D:\Redirected\'),
     );
-    expect(pathOf(d), r'C:\Fake\Local\Noted\mcp');
+    expect(pathOf(d), expected(r'C:\Fake\Local\Noted\mcp'));
   });
 
   test('a NOTED_PAGES_DIR run keeps its aliases beside its data, even in the default data folder', () {
-    final d = defaultAiAliasFolder(
-      bindersFile: File(r'C:\Fake\Roaming\Noted\binders.json'),
-      env: env,
-      os: 'windows',
-      pagesOverride: r'C:\scratch\pages',
-      realRoamingFolder: () => r'C:\Fake\Roaming',
-    );
-    expect(pathOf(d), r'C:\Fake\Roaming\Noted\aliases');
+    final d = run(binders: r'C:\Fake\Roaming\Noted\binders.json', pagesOverride: plat(r'C:\scratch\pages'));
+    expect(pathOf(d), expected(r'C:\Fake\Roaming\Noted\aliases'));
   });
 
   test('an APPDATA-only scratch run keeps its aliases beside its data', () {
     // APPDATA points at a scratch folder; Windows still reports the real one.
-    final d = defaultAiAliasFolder(
-      bindersFile: File(r'C:\scratch\Noted\binders.json'),
-      env: {...env, 'APPDATA': r'C:\scratch'},
-      os: 'windows',
-      pagesOverride: '',
-      realRoamingFolder: () => r'C:\Fake\Roaming',
-    );
-    expect(pathOf(d), r'C:\scratch\Noted\aliases');
+    final d = run(binders: r'C:\scratch\Noted\binders.json', environment: env(roaming: r'C:\scratch'));
+    expect(pathOf(d), expected(r'C:\scratch\Noted\aliases'));
   });
 
-  test('when Windows does not report the roaming folder, the run is not the default', () {
-    final d = defaultAiAliasFolder(
-      bindersFile: File(r'C:\Fake\Roaming\Noted\binders.json'),
-      env: env,
-      os: 'windows',
-      pagesOverride: '',
-      realRoamingFolder: () => null,
+  test('when Windows does not report the roaming folder there is no folder, not one beside the data', () {
+    final d = run(binders: r'C:\Fake\Roaming\Noted\binders.json', roaming: () => null);
+    expect(d, isNull);
+  });
+
+  test('a failed lookup gives no folder even when the data folder looks like a scratch one', () {
+    final d = run(
+      binders: r'C:\scratch\Noted\binders.json',
+      environment: env(roaming: r'C:\scratch'),
+      roaming: () => '',
     );
-    expect(pathOf(d), r'C:\Fake\Roaming\Noted\aliases');
+    expect(d, isNull);
   });
 
   test('a custom binders file keeps its aliases beside it', () {
+    final d = run(binders: r'C:\elsewhere\binders.json');
+    expect(pathOf(d), expected(r'C:\elsewhere\aliases'));
+  });
+
+  test('elsewhere the default data folder is ~/.noted, and without HOME there is no folder', () {
+    final home = plat(r'C:\home\u');
     final d = defaultAiAliasFolder(
-      bindersFile: File(r'C:\elsewhere\binders.json'),
-      env: env,
-      os: 'windows',
+      bindersFile: File('$home${Platform.pathSeparator}.noted${Platform.pathSeparator}binders.json'),
+      env: {'HOME': home, 'XDG_DATA_HOME': '$home/.xdg'},
+      os: 'linux',
       pagesOverride: '',
-      realRoamingFolder: () => r'C:\Fake\Roaming',
     );
-    expect(pathOf(d), r'C:\elsewhere\aliases');
+    expect(pathOf(d), endsWith(same('/.xdg/noted/mcp')));
+    final other = defaultAiAliasFolder(
+      bindersFile: binders(r'C:\tmp\scratch\binders.json'),
+      env: {'HOME': home},
+      os: 'linux',
+      pagesOverride: '',
+    );
+    expect(pathOf(other), expected(r'C:\tmp\scratch\aliases'));
+    final none = defaultAiAliasFolder(
+      bindersFile: binders(r'C:\tmp\scratch\binders.json'),
+      env: const {},
+      os: 'linux',
+      pagesOverride: '',
+    );
+    expect(none, isNull);
   });
 
   test(
-    'elsewhere the default data folder is ~/.noted',
-    skip: Platform.isWindows ? 'paths are Windows paths here' : false,
+    'the known-folder call reports the real roaming folder, not APPDATA',
+    skip: Platform.isWindows ? false : 'Windows only',
     () {
-      final d = defaultAiAliasFolder(
-        bindersFile: File('/home/u/.noted/binders.json'),
-        env: {'HOME': '/home/u', 'XDG_DATA_HOME': '/home/u/.xdg'},
-        os: 'linux',
-        pagesOverride: '',
-      );
-      expect(
-        d?.path.replaceAll(r'\', '/').endsWith('/home/u/.xdg/noted/mcp'),
-        isTrue,
-        reason: '${d?.path}',
-      );
-      final other = defaultAiAliasFolder(
-        bindersFile: File('/tmp/scratch/binders.json'),
-        env: {'HOME': '/home/u'},
-        os: 'linux',
-        pagesOverride: '',
-      );
-      expect(
-        other?.path.replaceAll(r'\', '/').endsWith('/tmp/scratch/aliases'),
-        isTrue,
-        reason: '${other?.path}',
-      );
+      final real = windowsRoamingAppData();
+      expect(real, isNotNull);
+      expect(real, isNotEmpty);
+      expect(Directory(real!).isAbsolute, isTrue, reason: real);
+      final fromEnv = Platform.environment['APPDATA'];
+      if (fromEnv != null && fromEnv.contains('nscratch')) {
+        expect(real.toLowerCase(), isNot(fromEnv.toLowerCase()), reason: 'a scratch APPDATA must not be believed');
+      }
     },
   );
+
+  test('off Windows the known-folder call finds nothing', skip: Platform.isWindows ? 'Windows has it' : false, () {
+    expect(windowsRoamingAppData(), isNull);
+  });
 }

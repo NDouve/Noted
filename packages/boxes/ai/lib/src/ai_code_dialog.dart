@@ -184,7 +184,14 @@ class _AiCodeDialogState extends State<AiCodeDialog> {
                 key: ValueKey('$p-note'),
                 style: text.bodySmall,
               ),
-              if (offer != null) ...[
+              if (offer?.unavailableText case final why?) ...[
+                SizedBox(height: m.space3),
+                Text(
+                  why,
+                  key: ValueKey('$p-no-alias'),
+                  style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              ] else if (offer != null) ...[
                 SizedBox(height: m.space3),
                 Text(
                   "Any AI app on this computer that uses Noted's server can then use this name.",

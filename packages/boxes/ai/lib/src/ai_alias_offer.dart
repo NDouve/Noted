@@ -27,7 +27,14 @@ class AiAliasOutcome {
 /// (0272). The app builds it over its alias store; the code it saves is the
 /// one the dialog shows.
 class AiAliasOffer {
-  const AiAliasOffer({required this.check, required this.save});
+  const AiAliasOffer({required this.check, required this.save}) : unavailableText = null;
+
+  /// An offer that can't be made on this computer: the dialog shows
+  /// [unavailableText] where the name field would be.
+  const AiAliasOffer.unavailable(String this.unavailableText) : check = _noCheck, save = _noSave;
+
+  /// Why names can't be saved here, or null for a working offer.
+  final String? unavailableText;
 
   /// What [name] holds now: null when it is free. The state of a code is looked
   /// up here, before the store's lock is taken.
@@ -37,3 +44,8 @@ class AiAliasOffer {
   /// the save only compares, so a name taken meanwhile is a failed save.
   final Future<AiAliasOutcome> Function(String name, AiAliasHolder? seen) save;
 }
+
+Future<AiAliasHolder?> _noCheck(String name) async => null;
+
+Future<AiAliasOutcome> _noSave(String name, AiAliasHolder? seen) async =>
+    const AiAliasOutcome.failed('Names cannot be saved on this computer.');
