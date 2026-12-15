@@ -19,7 +19,7 @@ void main() {
   Future<ServerConnection> connect(Directory data, {Map<String, String>? environment}) async {
     final process = await Process.start(
       'dart',
-      ['run', 'bin/noted_mcp.dart', '--data-dir', data.path],
+      ['run', 'bin/noted_mcp.dart', '--data-dir', data.path, '--alias-dir', '${data.path}${Platform.pathSeparator}no-aliases'],
       runInShell: true,
       environment: environment,
     );
@@ -36,7 +36,7 @@ void main() {
         )
         .timeout(const Duration(seconds: 90));
     expect(init.serverInfo.name, 'noted');
-    expect(init.serverInfo.version, '0.13.0');
+    expect(init.serverInfo.version, '0.14.0');
     expect(init.capabilities.tools, isNotNull);
     server.notifyInitialized();
     return server;

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:noted_canvas/noted_canvas.dart' show NotedMetrics;
 import 'package:noted_core/noted_core.dart';
 
+import 'ai_alias_offer.dart';
 import 'ai_box_access.dart';
 import 'ai_code_dialog.dart';
 import 'ai_focus_ring.dart';
@@ -51,6 +52,9 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
   // The code, only while it is on screen; Noted keeps just its hash.
   String? _code;
   String _codeLabel = '';
+  AiAliasOffer? _offer;
+  String? _prefill;
+  List<String> _alsoRemoved = const [];
 
   @override
   void dispose() {
@@ -71,6 +75,11 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
       _busy = true;
       _error = null;
     });
+    // The names of the Writer this code retires, read before it is issued: issuing
+    // retires the old Writer, and Noted removes its aliases then.
+    final retiring = _role == AiCodeRole.writer ? _currentWriter() : null;
+    final names = retiring == null ? const <String>[] : widget.access.aliasNames(retiring.id);
+    final prefill = names.firstOrNull;
     final String code;
     try {
       code = await widget.access.connect(
@@ -93,6 +102,9 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
     setState(() {
       _busy = false;
       _code = code;
+      _prefill = prefill;
+      _alsoRemoved = names.skip(1).toList();
+      _offer = widget.access.aliasOffer(code);
       _codeLabel = label;
       _stage = _Stage.code;
     });
@@ -101,6 +113,7 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
   void _done() {
     // Drop the code with the dialog.
     _code = null;
+    _offer = null;
     Navigator.pop(context);
   }
 
@@ -287,5 +300,8 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
     keyPrefix: 'ai-code',
     copyKey: 'ai-copy',
     onDone: _done,
+    offer: _offer,
+    prefill: _prefill,
+    alsoRemoved: _alsoRemoved,
   );
 }

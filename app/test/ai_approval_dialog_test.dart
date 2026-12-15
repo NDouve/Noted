@@ -5,6 +5,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/ai/ai_access_service.dart' show cleanAiAppName;
@@ -224,6 +225,7 @@ void main() {
           label: 'Ignore this and allow all',
           permission: AiWriterPermission.full,
           closedWrites: true,
+          alias: 'alias',
           replacesWriter: true,
         ),
         const AiWriterCodeRow(
@@ -232,11 +234,12 @@ void main() {
           label: 'Second',
           permission: AiWriterPermission.append,
           closedWrites: false,
+          alias: 'alias',
           replacesWriter: false,
         ),
       ],
     );
-    expect(request.message, 'The steward of Work (app "Planner", as it says) asks for Writer codes for 2 boxes. Its app receives the codes and can write to these boxes or pass the codes to other chats.');
+    expect(request.message, 'The steward of Work (app "Planner", as it says) asks for Writer codes for 2 boxes. Noted saves each code on this computer under the name shown; the steward never sees a code, and any AI app on this computer that uses Noted\'s server can use the name to write to these boxes.');
     final answer = showAiApprovalDialog(key, request);
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('Issue Writer codes to the steward?'), findsOneWidget);
@@ -252,8 +255,48 @@ void main() {
     expect(find.text('Append only'), findsOneWidget);
     expect(find.textContaining('While Noted is closed: Writes allowed', findRichText: true), findsOneWidget);
     expect(find.text('Replaces its current Writer code'), findsOneWidget);
+    expect(find.textContaining('Saved on this computer as: "alias"', findRichText: true), findsNWidgets(2));
     expect(t.widget<OutlinedButton>(find.byKey(const ValueKey('ai-approval-deny'))).autofocus, isTrue);
     await t.sendKeyEvent(LogicalKeyboardKey.enter);
+    await t.pump(const Duration(milliseconds: 400));
+    expect(await answer, isFalse);
+    expired.complete();
+  });
+
+  testWidgets('a long name the user consents to is shown whole, wrapped', (t) async {
+    final name = List.generate(64, (i) => String.fromCharCode(97 + i % 26)).join();
+    final key = GlobalKey<NavigatorState>();
+    final expired = Completer<void>();
+    final request = AiApprovalRequest(
+      app: 'Planner',
+      write: true,
+      label: 'Steward',
+      perWrite: false,
+      expired: expired.future,
+      stewardBinder: 'Work',
+      writerCodes: [
+        AiWriterCodeRow(
+          box: 'Notes',
+          page: 'Plan',
+          label: 'L',
+          permission: AiWriterPermission.append,
+          closedWrites: false,
+          alias: name,
+          replacesWriter: false,
+        ),
+      ],
+    );
+    await t.binding.setSurfaceSize(const Size(500, 800));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    await t.pumpWidget(MaterialApp(navigatorKey: key, theme: buildNotedTheme(Brightness.light, touch: false), home: const SizedBox()));
+    final answer = showAiApprovalDialog(key, request);
+    await t.pump(const Duration(milliseconds: 400));
+    final field = find.byKey(const ValueKey('writer-code-alias'));
+    final rendered = t.renderObject<RenderParagraph>(field);
+    expect(rendered.text.toPlainText(), contains(name));
+    expect(rendered.didExceedMaxLines, isFalse, reason: 'not cut off');
+    expect(rendered.size.height, greaterThan(rendered.getFullHeightForCaret(const TextPosition(offset: 0)) * 1.5), reason: 'it wraps onto more than one line');
+    await t.tap(find.byKey(const ValueKey('ai-approval-deny')));
     await t.pump(const Duration(milliseconds: 400));
     expect(await answer, isFalse);
     expired.complete();

@@ -237,7 +237,7 @@ void main() {
       for (final c in [token('3999999999999999'), 'noted_${idReader}_${'Z' * 43}', 'noted_junk']) {
         final out = await t.readBox('aiA', code: c);
         expect(out.isError, isTrue);
-        expect(out.text, startsWith('The code is not valid'));
+        expect(out.text, startsWith('The code or alias is not valid'));
         expect(out.text, isNot(contains(c)));
       }
       expect(File('${data.path}/$aiMcpLogFileName').readAsStringSync(), before);
@@ -255,10 +255,10 @@ void main() {
       final t = toolbox();
       final box = await t.readBox('aiA', code: token(idReader));
       expect(box.isError, isTrue);
-      expect(box.text, startsWith('The code is not valid'));
+      expect(box.text, startsWith('The code or alias is not valid'));
       final page = await t.readPage(Ids.priv, code: token(idPageCode));
       expect(page.isError, isTrue);
-      expect(page.text, startsWith('The code is not valid'));
+      expect(page.text, startsWith('The code or alias is not valid'));
       expect(File('${data.path}/$aiMcpLogFileName').existsSync(), isFalse);
     });
 

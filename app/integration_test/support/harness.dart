@@ -137,7 +137,11 @@ class Session {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     settings = AppSettings(env.settingsFile, profileMarker: env.binders);
-    aiAccess = AiAccessService(dataFolder: env.appDir, pageOfBox: (id) => nb.aiPageOfBox(id));
+    aiAccess = AiAccessService(
+      dataFolder: env.appDir,
+      aliasFolder: Directory('${env.appDir.path}/aliases'),
+      pageOfBox: (id) => nb.aiPageOfBox(id),
+    );
     nb = Notebook(
       PageStore(env.pages),
       buildModules(aiAccess: aiAccess),

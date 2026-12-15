@@ -155,7 +155,7 @@ void main() {
     final before = File(path()).readAsStringSync();
     final out = await write();
     expect(out.isError, isTrue);
-    expect(out.text, startsWith('The code is not valid'));
+    expect(out.text, startsWith('The code or alias is not valid'));
     expect(File(path()).readAsStringSync(), before);
   });
 
@@ -172,18 +172,18 @@ void main() {
     writeRows([approvedRow()]);
     final out = await toolbox().readBox('aiA', code: token(_id));
     expect(out.isError, isTrue);
-    expect(out.text, startsWith('The code is not valid'));
+    expect(out.text, startsWith('The code or alias is not valid'));
   });
 
   test('a code whose record names another page or box is a copy and grants nothing', () async {
     setSettings(settingsWith(codes: [_code(_id, page: Ids.public)]));
     writeRows([approvedRow()]);
     var before = File(path()).readAsStringSync();
-    expect((await write()).text, startsWith('The code is not valid'));
+    expect((await write()).text, startsWith('The code or alias is not valid'));
     expect(File(path()).readAsStringSync(), before);
     setSettings(settingsWith(codes: [_code(_id, box: 'aiB')]));
     before = File(path()).readAsStringSync();
-    expect((await write()).text, startsWith('The code is not valid'));
+    expect((await write()).text, startsWith('The code or alias is not valid'));
     expect(File(path()).readAsStringSync(), before);
   });
 
@@ -197,7 +197,7 @@ void main() {
     });
     writeRows([approvedRow()]);
     final before = File(path()).readAsStringSync();
-    expect((await write()).text, startsWith('The code is not valid'));
+    expect((await write()).text, startsWith('The code or alias is not valid'));
     expect(File(path()).readAsStringSync(), before);
   });
 
@@ -259,7 +259,7 @@ void main() {
       final before = File(path()).readAsStringSync();
       final out = await replace();
       expect(out.isError, isTrue);
-      expect(out.text, startsWith('The code is not valid'));
+      expect(out.text, startsWith('The code or alias is not valid'));
       expect(File(path()).readAsStringSync(), before);
     });
 

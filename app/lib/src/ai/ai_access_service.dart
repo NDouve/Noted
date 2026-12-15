@@ -24,6 +24,10 @@ String cleanAiAppName(String? name, {String fallback = 'An AI app'}) {
   return a == null || a.isEmpty ? fallback : a;
 }
 
+/// What the app knows of a code an alias holds (0272): only a revoked code's
+/// alias is removed or taken without asking.
+enum AiAliasCodeState { live, expired, revoked, notFound }
+
 /// A change to the codes failed; [message] is fit to show the user.
 class AiAccessException implements Exception {
   const AiAccessException(this.message);
@@ -59,7 +63,18 @@ abstract interface class AiBoxSettingsHost {
   /// Whether the app is issuing a Writer code for a box with this id at a
   /// steward's request (on any page): every change to it answers busy meanwhile.
   bool aiBoxIssuing(String boxId);
+
+  /// What the app knows of the code [codeId] now, for an alias that holds it
+  /// (0272): found live, expired or revoked on a page it can read, in the local
+  /// store, or not found (its page may not be loaded).
+  Future<AiAliasCodeState> aiCodeState(String codeId);
 }
+
+/// Shown where the name for a new code would be asked when Noted has no folder
+/// for the alias store: it can't find the user's own app data folder on this
+/// computer (0272).
+const String aliasesUnavailableText =
+    "Names for a local AI can't be saved on this computer: Noted can't find the folder to keep them in. Copy the code instead.";
 
 /// The app's end of the per-box codes, and of the codes on pages and binders
 /// (run 2026-11-01-02): the local store `ai-access.json` and the activity log
@@ -75,10 +90,17 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     required Directory dataFolder,
     this.pageOfBox,
     Duration? pollInterval,
+    Directory? aliasFolder,
+    @visibleForTesting AiAliasStore? aliasStore,
+    this.aliasNotice,
+    @visibleForTesting this.aliasSweepDelay = const Duration(seconds: 1),
+    @visibleForTesting this.aliasSweepRetry = const Duration(seconds: 10),
+    @visibleForTesting this.aliasSweepTries = 6,
   }) : store = AiAccessStore(_file(dataFolder, aiAccessFileName)),
        log = AiActivityLog(_file(dataFolder, aiActivityFileName)),
        mcpLog = _file(dataFolder, aiMcpLogFileName),
-       entries = AiEntryLog(_file(dataFolder, aiEntriesFileName), serverLog: _file(dataFolder, aiMcpLogFileName)) {
+       entries = AiEntryLog(_file(dataFolder, aiEntriesFileName), serverLog: _file(dataFolder, aiMcpLogFileName)),
+       aliases = aliasStore ?? (aliasFolder == null ? null : AiAliasStore(aliasFolder)) {
     if (pollInterval != null) startPolling(pollInterval);
   }
 
@@ -90,7 +112,10 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     if (_poll != null || _disposed) return;
     trimMcpLog();
     entries.trim();
+    _sweepLocalRevoked();
     pruneRevokedCodes();
+    // No alias sweep here: the notebook asks for one once it has loaded, since
+    // before that no page can say a code is revoked.
     _stamp = _stampOf();
     _poll = Timer.periodic(interval, (_) => _check());
   }
@@ -137,22 +162,28 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     final now = _stampOf();
     if (now == _stamp) return;
     trimMcpLog();
+    _sweepLocalRevoked();
     _pruneRevoked();
     _stamp = _stampOf();
     changed();
+    requestAliasSweep();
   }
 
   /// Tells the listeners that codes, sessions or the log changed.
   void changed() {
     if (_disposed) return;
     _missedCache = null;
+    _aliasView = null;
     if (_poll != null) {
       // An app-side change (a revoke, a log trim) can leave a revoked code
       // with no activity; prune before the stamp is taken, or the next poll
       // sees the same stamp and never does.
       // Only when there is a revoked code, so a plain request doesn't read
       // both logs.
-      if (_hasRevoked()) _pruneRevoked();
+      if (_hasRevoked()) {
+        _sweepLocalRevoked();
+        _pruneRevoked();
+      }
       _stamp = _stampOf();
     }
     notifyListeners();
@@ -161,6 +192,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   @override
   void dispose() {
     _disposed = true;
+    _sweepTimer?.cancel();
     _poll?.cancel();
     _poll = null;
     super.dispose();
@@ -227,6 +259,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
         label: name.isEmpty ? 'AI connection' : name,
         expires: expires,
       );
+      removeAliasesOf(issued.retired);
       changed();
       return issued.code;
     } on Object catch (e) {
@@ -512,13 +545,29 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     }
   }
 
+  // The ids of the codes any alias holds.
+  Set<String> _aliasedCodeIds() {
+    final s = aliases;
+    if (s == null) return const {};
+    return {
+      for (final a in s.read().aliases)
+        if (a.codeId != null) a.codeId!,
+    };
+  }
+
   int _pruneRevoked() {
     try {
       // Look first, so the file isn't rewritten when there is nothing to do.
       final own0 = _rawLog(log.file);
       final closed0 = _rawLog(mcpLog);
       if (own0 == null || closed0 == null) return 0;
-      if (!store.codes().any((c) => c.isRevoked && !own0.contains(c.id) && !closed0.contains(c.id))) return 0;
+      // A store that can't be read, or none at all (no alias folder), may name
+      // any revoked record: nothing is pruned.
+      final store0 = aliases;
+      if (store0 == null || !store0.read().usable) return 0;
+      // A revoked record an alias still names isn't pruned (0272).
+      final named = _aliasedCodeIds();
+      if (!store.codes().any((c) => c.isRevoked && !named.contains(c.id) && !own0.contains(c.id) && !closed0.contains(c.id))) return 0;
       var removed = 0;
       store.update((d) {
         final revoked = [
@@ -537,7 +586,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
           final closed = locked.text;
           if (own == null || closed == null) return;
           for (final c in revoked) {
-            if (!own.contains(c.id) && !closed.contains(c.id) && d.remove(c.id)) removed++;
+            if (!named.contains(c.id) && !own.contains(c.id) && !closed.contains(c.id) && d.remove(c.id)) removed++;
           }
         } finally {
           locked.release();
@@ -550,6 +599,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   }
 
   AiAccessException _failure(Object e) {
+    if (e is AiAccessException) return e;
     if (e is AiAccessUnreadable) {
       return const AiAccessException(
         "Noted can't read its AI codes file, so nothing was changed. The file is kept as it is.",
@@ -560,6 +610,260 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     }
     if (e is ArgumentError) return AiAccessException('${e.message}');
     return const AiAccessException("Noted couldn't save the AI codes. Check that its data folder can be written to.");
+  }
+
+  // Aliases (0272) -----------------------------------------------------------
+
+  /// The alias store, or null when this app has no folder for one (a test that
+  /// passes none; never the real folder by default).
+  final AiAliasStore? aliases;
+
+  /// Why a change to the alias store didn't happen, for the user.
+  static String aliasFailureText(AiAliasSave s) => switch (s) {
+    AiAliasSave.saved => '',
+    AiAliasSave.taken => 'The name was taken meanwhile. Nothing was saved.',
+    AiAliasSave.kept => "That name holds an entry Noted can't read, which was kept as it is. Choose another name.",
+    AiAliasSave.busy => 'The alias file is in use. Nothing was saved: try again in a moment.',
+    AiAliasSave.unreadable =>
+      "Noted can't read its alias file (it is damaged or from a newer Noted), so nothing was saved. The file is kept as it is.",
+    AiAliasSave.notRestricted =>
+      "Noted couldn't limit the alias file to your account, so nothing was saved.",
+    AiAliasSave.failed => "Noted couldn't save the alias.",
+  };
+
+  @override
+  List<String> aliasNames(String codeId) {
+    final s = aliases;
+    if (s == null) return const [];
+    // Read once after each change, not on every build of every row. A read
+    // that fails for now (the file is held by another program) shows the last
+    // good list and is tried again the next time the names are asked for.
+    var view = _aliasView;
+    if (view == null) {
+      try {
+        view = _aliasView = _lastGoodAliasView = s.readOnce();
+      } on FileSystemException {
+        view = _lastGoodAliasView;
+      }
+    }
+    return view?.namesOf(codeId) ?? const [];
+  }
+
+  AiAliasFile? _aliasView;
+  AiAliasFile? _lastGoodAliasView;
+
+  @override
+  Future<String?> removeAlias(String name, String codeId) async {
+    final s = aliases;
+    if (s == null) return null;
+    final r = s.removeName(name, codeId: codeId);
+    changed();
+    return r == AiAliasSave.saved ? null : aliasFailureText(r);
+  }
+
+  /// What the app knows of the code [codeId]: through the host (the pages it
+  /// can read), else the local store. A page that can't be read now leaves the
+  /// code live: it is never removed because it was merely not found.
+  Future<AiAliasCodeState> aliasCodeState(String codeId) async => await _aliasStateOrNull(codeId) ?? AiAliasCodeState.live;
+
+  // The state, or null when it can't be told now (a page or the store can't be
+  // read): the caller treats that as live, and a sweep as not done.
+  Future<AiAliasCodeState?> _aliasStateOrNull(String codeId) async {
+    final host = boxSettingsHost;
+    if (host != null) {
+      try {
+        final s = await host.aiCodeState(codeId);
+        if (s != AiAliasCodeState.notFound) return s;
+      } on Object {
+        return null;
+      }
+    }
+    try {
+      final c = store.read().code(codeId);
+      if (c == null) return AiAliasCodeState.notFound;
+      if (c.isRevoked) return AiAliasCodeState.revoked;
+      return c.isExpired(DateTime.now()) ? AiAliasCodeState.expired : AiAliasCodeState.live;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Shown with the offer when the alias folder is not the real one the AI server
+  /// reads (a scratch run); null otherwise.
+  final String? aliasNotice;
+
+  /// How long a requested alias sweep waits, how long before a retry, and how
+  /// many tries a request gets (see [requestAliasSweep]).
+  final Duration aliasSweepDelay;
+  final Duration aliasSweepRetry;
+  final int aliasSweepTries;
+
+
+  @override
+  AiAliasOffer? aliasOffer(String code) {
+    final s = aliases;
+    if (parseAiToken(code) == null) return null;
+    if (s == null) return const AiAliasOffer.unavailable(aliasesUnavailableText);
+
+    return AiAliasOffer(
+      notice: aliasNotice,
+      check: (name) async {
+        final clean = cleanAiAliasName(name);
+        final id = clean == null ? null : s.read().named(clean)?.codeId;
+        if (id == null) return null;
+        // Looked up before the lock: it can mean reading pages.
+        final state = await aliasCodeState(id);
+        return AiAliasHolder(codeId: id, revoked: state == AiAliasCodeState.revoked);
+      },
+      save: (name, seen) async {
+        // Under the lock the save only compares: the name is free, or still holds
+        // the code id seen here.
+        final r = s.save(name, code, replacesCodeId: seen?.codeId);
+        changed();
+        return r == AiAliasSave.saved ? const AiAliasOutcome.saved() : AiAliasOutcome.failed(aliasFailureText(r));
+      },
+    );
+  }
+
+  /// Removes the aliases of the codes [codeIds], by code id and never by name.
+  /// Called after the codes were revoked or retired. Returns the names removed.
+  List<String> removeAliasesOf(Iterable<String> codeIds) {
+    final s = aliases;
+    final ids = codeIds.toSet();
+    if (s == null) return const [];
+    try {
+      final r = s.removeByCodeIds(ids);
+      if (r.names.isNotEmpty) changed();
+      return r.names;
+    } on Object {
+      // The sweep removes them later; a revoked code is refused meanwhile.
+      return const [];
+    }
+  }
+
+  // The revoked codes of the local store that an alias holds: removed before
+  // the prune, which would otherwise drop the record the alias still names. It
+  // also deletes a leftover temporary file of the alias store.
+  void _sweepLocalRevoked() {
+    final s = aliases;
+    if (s == null) return;
+    try {
+      removeAliasesOf([
+        for (final c in store.codes())
+          if (c.isRevoked) c.id,
+      ]);
+    } on Object {
+      // An unreadable store has nothing known to be revoked.
+    }
+  }
+
+  /// Asks for a sweep soon (0272), after the notebook has loaded and after a
+  /// change to the documents that can revoke or retire a code (a page or binder
+  /// file from a sync, a watcher or a folder check, a merge). Calls within
+  /// [aliasSweepDelay] make one sweep. A sweep that was not done (a page or the
+  /// store couldn't be read, a removal didn't land) is tried again after
+  /// [aliasSweepRetry], up to [aliasSweepTries] times.
+  void requestAliasSweep({bool fresh = false}) {
+    if (fresh) {
+      _noPage.clear();
+      _noPageGeneration++;
+    }
+    if (_disposed || aliases == null) return;
+    // One sweep at a time: a request while one runs makes one more after it.
+    if (_sweepsRunning > 0) {
+      _sweepAgain = true;
+      return;
+    }
+    _sweepTimer ??= Timer(aliasSweepDelay, _runRequestedSweep);
+  }
+
+  /// Whether a requested sweep is waiting (for tests).
+  @visibleForTesting
+  bool get aliasSweepPending => _sweepTimer?.isActive ?? false;
+
+  /// How many requested sweeps have run (for tests).
+  @visibleForTesting
+  int aliasSweepRuns = 0;
+
+  // Codes found on no page at a sweep: not looked for again, page by page, until
+  // the next load or a change to the documents (a [requestAliasSweep] with
+  // `fresh`), so a burst of sweeps doesn't read every page each time.
+  final Set<String> _noPage = {};
+  // Bumped whenever [_noPage] is cleared: a sweep that read its pages before a
+  // change to the documents must not add what it found to the new cache.
+  int _noPageGeneration = 0;
+
+  Timer? _sweepTimer;
+  int _sweepAttempts = 0;
+
+  /// Whether a requested sweep is running now (for tests).
+  @visibleForTesting
+  bool get aliasSweepRunning => _sweepsRunning > 0;
+  int _sweepsRunning = 0;
+  bool _sweepAgain = false;
+
+  Future<void> _runRequestedSweep() async {
+    _sweepTimer = null;
+    if (_disposed) return;
+    aliasSweepRuns++;
+    _sweepsRunning++;
+    final bool done;
+    try {
+      done = await sweepAliases();
+    } finally {
+      _sweepsRunning--;
+    }
+    if (_disposed) return;
+    if (_sweepAgain) {
+      _sweepAgain = false;
+      _sweepTimer ??= Timer(aliasSweepDelay, _runRequestedSweep);
+      return;
+    }
+    if (done) {
+      _sweepAttempts = 0;
+    } else if (++_sweepAttempts < aliasSweepTries) {
+      _sweepTimer ??= Timer(aliasSweepRetry, _runRequestedSweep);
+    } else {
+      _sweepAttempts = 0; // the next request starts again
+    }
+  }
+
+  /// Removes the aliases whose code the app knows to be revoked, and always the
+  /// store's leftover temporary files (under the lock, even when no alias goes). An alias is
+  /// never removed because its code is merely not found or expired. True when
+  /// every alias could be looked at and every removal landed; false asks for
+  /// another try.
+  Future<bool> sweepAliases() async {
+    final s = aliases;
+    if (s == null || _disposed) return true;
+    try {
+      final file = s.read();
+      if (!file.usable) return false;
+      final generation = _noPageGeneration;
+      final revoked = <String>{};
+      var complete = true;
+      for (final a in file.aliases) {
+        final id = a.codeId;
+        if (id == null) continue;
+        if (_noPage.contains(id)) continue;
+        final state = await _aliasStateOrNull(id);
+        if (state == null) {
+          complete = false;
+        } else if (state == AiAliasCodeState.notFound) {
+          if (generation == _noPageGeneration) _noPage.add(id);
+        } else if (state == AiAliasCodeState.revoked) {
+          revoked.add(id);
+        }
+      }
+      if (_disposed) return true;
+      // Always: it also takes the lock and removes the store's leftover temporary
+      // files, which hold every code, even when no alias is removed.
+      removeAliasesOf(revoked);
+      final left = s.read();
+      return complete && left.usable && !left.aliases.any((a) => a.codeId != null && revoked.contains(a.codeId));
+    } on Object {
+      return false;
+    }
   }
 
   // AiBoxAccess --------------------------------------------------------------
@@ -632,6 +936,10 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     "Noted couldn't save the page, so nothing was changed.",
   );
 
+  static const AiAccessException _notRevokedHere = AiAccessException(
+    "This code's page isn't open, so Noted couldn't revoke it from here. Open its page and revoke the code there.",
+  );
+
   /// Issues a code for [boxId]: the code, with the key's hash only, goes into
   /// the box's settings (0239) through an outside-undo commit, and the code is
   /// returned only once that is saved. A new Writer retires the box's other
@@ -678,10 +986,11 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
           if (!c.isRevoked && c.role == AiCodeRole.writer) c.id,
     ];
     final bool saved;
+    var retiredNow = <String>[];
     try {
       saved = await host.aiCommitBoxSettings(boxId, (current) {
         final access = BoxSettings.read(current)?.access;
-        final retired = [
+        final retired = retiredNow = [
           if (role == AiCodeRole.writer && access != null)
             for (final c in access.codes)
               if (c.role == AiCodeRole.writer && !access.revoked.contains(c.id)) c.id,
@@ -694,6 +1003,9 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       throw _newerSettings;
     }
     if (!saved) throw _notSaved;
+    // The code that was retired loses its aliases, by code id (0272): the revoke
+    // is saved first.
+    removeAliasesOf(retiredNow);
     // The older build's Writers are retired in the store too.
     for (final id in legacyWriters) {
       try {
@@ -723,6 +1035,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
         throw _newerSettings;
       }
       if (!saved) throw _notSaved;
+      removeAliasesOf([codeId]);
       try {
         store.dropLocal(codeId);
       } on Object {
@@ -733,6 +1046,11 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     }
     try {
       store.revoke(codeId);
+      // Only a code the local store now holds as revoked loses its aliases: a code
+      // that lives in a page that isn't open is still live, and the alias is
+      // the only copy of it.
+      if (store.read().code(codeId)?.isRevoked != true) throw _notRevokedHere;
+      removeAliasesOf([codeId]);
       changed();
     } on Object catch (e) {
       throw _failure(e);

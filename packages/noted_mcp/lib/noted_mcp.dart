@@ -9,6 +9,7 @@
 /// (through the narrow writer, `closed_writer.dart`).
 library;
 
+export 'src/alias_reader.dart';
 export 'src/closed_access.dart';
 export 'src/closed_writer.dart';
 export 'src/library.dart';

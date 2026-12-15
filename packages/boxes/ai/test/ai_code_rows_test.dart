@@ -92,4 +92,35 @@ void main() {
   test('the organize role reads Steward', () {
     expect(aiRoleLabel(_code(role: 'organize')), 'Steward');
   });
+
+  testWidgets('Remove on a saved name asks first, Cancel is the default, and only Remove removes it', (t) async {
+    final removed = <String>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AiCodeRow(
+            code: _code(),
+            now: DateTime.utc(2026, 12, 1),
+            keyPrefix: 'ai',
+            boxCode: true,
+            onRevoke: () {},
+            aliases: const ['Chat A'],
+            onRemoveAlias: removed.add,
+          ),
+        ),
+      ),
+    );
+    await t.tap(find.byKey(const ValueKey('ai-alias-remove-c1-Chat A')));
+    await t.pumpAndSettle();
+    expect(find.text('Remove the name "Chat A"? The AI can no longer use it; the code still works.'), findsOneWidget);
+    expect(t.widget<TextButton>(find.byKey(const ValueKey('ai-alias-remove-cancel'))).autofocus, isTrue);
+    await t.tap(find.byKey(const ValueKey('ai-alias-remove-cancel')));
+    await t.pumpAndSettle();
+    expect(removed, isEmpty);
+    await t.tap(find.byKey(const ValueKey('ai-alias-remove-c1-Chat A')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('ai-alias-remove-confirm')));
+    await t.pumpAndSettle();
+    expect(removed, ['Chat A']);
+  });
 }

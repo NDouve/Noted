@@ -16,6 +16,8 @@ import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/alias_helpers.dart';
+
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
 import 'support/trouble_world.dart' show until;
@@ -38,7 +40,7 @@ void main() {
   Future<void> boot({AiLinkTimings timings = const AiLinkTimings()}) async {
     root = await Directory.systemTemp.createTemp('noted_steward_ai_level');
     data = await Directory('${root.path}/data').create();
-    service = AiAccessService(dataFolder: data);
+    service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     nb = Notebook(
       PageStore(await Directory('${data.path}/pages').create()),
       buildModules(aiAccess: service),
@@ -133,6 +135,7 @@ void main() {
     'label': 'W',
     'permission': 'append',
     'closed_writes': false,
+    'alias': testAlias(),
   });
 
   void expectCode(AiLinkResponse r, AiLinkCode want) {

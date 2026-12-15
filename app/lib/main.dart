@@ -25,6 +25,7 @@ import 'package:noted_core/noted_core.dart';
 import 'src/ai/ai_access_service.dart';
 import 'src/ai/ai_approval_dialog.dart';
 import 'src/ai/ai_link_authority.dart' show AiLookupBusy;
+import 'src/known_folders.dart';
 import 'src/ai/ai_link_server.dart';
 import 'src/ai/ai_running_lock.dart';
 import 'src/app_settings.dart';
@@ -271,6 +272,95 @@ class StorageErrorApp extends StatelessWidget {
 /// has no AI service, so nothing is written there.
 Directory defaultAiDataFolder([File? bindersFile]) => (bindersFile ?? defaultBindersFile()).absolute.parent;
 
+/// The folder of the alias store (0272). The real one (see
+/// [aiAliasDirectoryPath]) only when the data folder is the user's own default
+/// one: no `NOTED_PAGES_DIR`, and the folder of the binders file is the default
+/// data folder. Any other run (a test, a scratch profile, a changed `APPDATA`)
+/// keeps its aliases in an `aliases` folder beside its data folder, so it can
+/// never write the user's real store.
+///
+/// On Windows the default data folder is `Noted` in the roaming folder as
+/// Windows reports it ([realRoamingFolder], the known-folder call), not the
+/// `APPDATA` variable a run can change; a roaming folder that is redirected
+/// still counts as default. Elsewhere it is `~/.noted`.
+///
+/// Null, with no alias store, when the default folder can't be found (Windows
+/// gives no roaming folder, or there is no `HOME`): a run that can't tell
+/// whether it is the user's own must not guess, and the folder beside the data
+/// is only for a data folder known to differ from the default.
+///
+/// The parameters are for tests.
+Directory? defaultAiAliasFolder({
+  File? bindersFile,
+  Map<String, String>? env,
+  String? os,
+  String? pagesOverride,
+  String? Function()? realRoamingFolder,
+}) {
+  final environment = env ?? Platform.environment;
+  final system = os ?? Platform.operatingSystem;
+  final data = (bindersFile ?? defaultBindersFile()).absolute.parent;
+  Directory beside() => Directory('${data.path}${Platform.pathSeparator}aliases');
+  if ((pagesOverride ?? const String.fromEnvironment('NOTED_PAGES_DIR')).isNotEmpty) return beside();
+
+  final String? expected;
+  if (system == 'windows') {
+    final roaming = (realRoamingFolder ?? windowsRoamingAppData)();
+    expected = roaming == null || roaming.isEmpty ? null : '${roaming.replaceAll(RegExp(r'[\\/]+$'), '')}\\Noted';
+  } else {
+    final home = environment['HOME'];
+    expected = home == null || home.isEmpty ? null : '$home/.noted';
+  }
+  if (expected == null) return null;
+  if (!samePlace(expected, data.path)) return beside();
+  final path = aiAliasDirectoryPath(environment, system);
+  return path == null ? null : Directory(path);
+}
+
+/// Whether [a] and [b] are the same folder: compared after resolving links and
+/// short (8.3) names as far as the folders exist, else as text (separators and
+/// case ignored).
+@visibleForTesting
+bool samePlace(String a, String b) => _placeKey(a) == _placeKey(b);
+
+String _placeKey(String path) {
+  var s = path;
+  try {
+    // The folder itself may not exist yet: resolve its nearest folder that does.
+    var dir = Directory(path);
+    final rest = <String>[];
+    while (!dir.existsSync() && dir.parent.path != dir.path) {
+      rest.insert(0, dir.path.split(RegExp(r'[\\/]')).where((p) => p.isNotEmpty).last);
+      dir = dir.parent;
+    }
+    if (dir.existsSync()) {
+      s = [dir.resolveSymbolicLinksSync(), ...rest].join(Platform.pathSeparator);
+    }
+  } on Object {
+    s = path;
+  }
+  s = s.replaceAll('/', r'\');
+  // Case doesn't tell folders apart on Windows and macOS, and does elsewhere.
+  if (Platform.isWindows || Platform.isMacOS) s = s.toLowerCase();
+  if (s.startsWith(r'\\?\')) s = s.substring(4);
+  s = s.replaceAll(RegExp(r'\\{2,}'), r'\');
+  while (s.length > 3 && s.endsWith(r'\')) {
+    s = s.substring(0, s.length - 1);
+  }
+  return s;
+}
+
+/// What to tell the user when the alias folder is not the real one the AI
+/// server reads (a scratch run, or a data folder that isn't the default), so a
+/// mismatch is never silent. Null when [folder] is the real folder, or there is
+/// none (then the offer says so itself).
+String? defaultAiAliasNotice(Directory? folder, {Map<String, String>? env, String? os}) {
+  if (folder == null) return null;
+  final real = aiAliasDirectoryPath(env ?? Platform.environment, os ?? Platform.operatingSystem);
+  if (real != null && samePlace(real, folder.path)) return null;
+  return "This copy of Noted keeps names in its own folder, not where the AI server on this computer looks, so a local AI can't use them.";
+}
+
 /// The notebook with this build's platform wiring (0129): on mobile there is
 /// no AI access service (no MCP server), no folder watching and no folder
 /// picker (neither file_selector's iOS nor its Android folder picker gives
@@ -295,10 +385,13 @@ Notebook buildAppNotebook({
   final oneDriveRoot = deviceOneDriveRoot();
   final webDavRoot = deviceWebDavRoot();
   late final Notebook notebook;
+  final aliasFolder = isMobilePlatform ? null : defaultAiAliasFolder(bindersFile: bindersFile);
   final aiAccess = isMobilePlatform
       ? null
       : AiAccessService(
           dataFolder: defaultAiDataFolder(binders),
+          aliasFolder: aliasFolder,
+          aliasNotice: defaultAiAliasNotice(aliasFolder),
           pageOfBox: (id) async {
             try {
               return await notebook.aiPageOfBox(id);

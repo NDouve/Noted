@@ -3326,6 +3326,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await _scanAside(); // kept attachments of pages that are listed again
       _stewardAfterLoad(); // pending mirrors, `retired` cleared, the badge
       _trackerAfterLoad(); // the binders' proposals, read once
+      _aiDocumentsChanged(); // aliases of codes revoked while the app was closed
     } finally {
       // A load that stopped before the list was read leaves it locked; one
       // that stopped after leaves it pending, until a load succeeds.
@@ -4216,7 +4217,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _loc[id] = loc;
     _setConflict(id, hasConflicts(page));
     _touch(loc);
-    onPageContent?.call(loc, page);
+    _pageLanded(loc, page);
     _rebuildTree();
   }
 
@@ -12372,9 +12373,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   StewardView? stewardViewOf(String binderPath) => _stewardViews[binderPath];
 
   @override
-  Future<StewardHit?> aiFindStewardCode(String codeId) async {
+  Future<StewardHit?> aiFindStewardCode(String codeId) => _findStewardCode(codeId);
+
+  // [persisted]: only what is saved counts, never the open page's live edits
+  // (an alias is deleted on what this says).
+  Future<StewardHit?> _findStewardCode(String codeId, {bool persisted = false}) async {
     // A binder whose steward is in its file: only there (curator stage 1).
-    final inFile = await _stewardFindInFile(codeId);
+    final inFile = await _stewardFindInFile(codeId, persisted: persisted);
     if (inFile != null) return inFile;
     for (final e in _loc.entries.toList()) {
       final section = _binders[e.value];
@@ -12384,7 +12389,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if ((section!.saved ?? binder).hasStewardMember) continue;
       final c = _current;
       final NotedPage page;
-      if (c != null && c.page.id == e.key) {
+      if (!persisted && c != null && c.page.id == e.key) {
         page = c.page;
       } else {
         try {
@@ -13558,7 +13563,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // ended the publish.
     if (plan.recordedToken != null) {
       await _reconcileIssued(plan, loc, pageId, key, published);
-      return AiLinkStewardDone({'page': pageId, 'box': ask.box, 'code': plan.recordedToken});
+      return AiLinkStewardDone({'page': pageId, 'box': ask.box, 'alias': ask.alias});
     }
     if (why != null) return why!;
     if (denied != null) return AiLinkResponse.error(denied);
@@ -13577,7 +13582,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // session shows takes that text in by a three-way merge against its own base,
   // so what the user typed stays. Landed boxes get their housekeeping; a page
   // that did not take it in is put in save trouble and its mark is kept.
-  Future<void> _reconcileIssued(AiWriterCodePlan plan, String loc, String pageId, String key, NotedPage? published) async {
+  Future<void> _reconcileIssued(AiWriterCodePlan plan, String loc, String pageId, String key, NotedPage? published, {bool revoking = false}) async {
     final mark = plan.mark;
     String? text;
     var landed = published != null;
@@ -13590,7 +13595,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (text != null) {
         final id = plan.recordedId;
-        if (!landed && id != null) landed = _fileHoldsCode(text, plan.ask.box, id);
+        if (!landed && id != null) landed = revoking ? _fileRevokesCode(text, plan.ask.box, id) : _fileHoldsCode(text, plan.ask.box, id);
         final c = _current;
         if (c != null && c.page.id == pageId) {
           _known[key] = text;
@@ -13605,21 +13610,101 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       debugPrint('Taking in an issued Writer code failed for page $pageId: ${e.runtimeType}');
       ok = false;
     }
-    if (landed) _confirmedInFile(plan);
-    if (ok) return;
-    final c = _current;
-    if (c != null && c.page.id == pageId) {
-      _setTrouble(
-        TroubleState(
-          TroubleKind.failing,
-          pageId: pageId,
-          title: _titleOrUntitled(c.page.meta.title),
-          reason: "the page couldn't take in a change to its AI codes",
-          canSaveCopy: pickFolder != null,
-        ),
-      );
+    // The code is in the page file: this machine approves it, and its alias is
+    // saved (0272). An alias that can't be saved leaves a code nobody holds, which
+    // is revoked with a page write of its own, whatever the request's cutoff.
+    var revoke = false;
+    if (revoking) {
+      plan.aliasProgress = landed ? AiAliasProgress.revoked : AiAliasProgress.leftOver;
+    } else if (landed) {
+      _confirmedInFile(plan);
+      revoke = !_saveIssuedAlias(plan);
     }
-    if (mark is _IssueMark) mark.stale = true;
+    if (!ok) {
+      final c = _current;
+      if (c != null && c.page.id == pageId) {
+        _setTrouble(
+          TroubleState(
+            TroubleKind.failing,
+            pageId: pageId,
+            title: _titleOrUntitled(c.page.meta.title),
+            reason: "the page couldn't take in a change to its AI codes",
+            canSaveCopy: pickFolder != null,
+          ),
+        );
+      }
+      if (mark is _IssueMark) mark.stale = true;
+    }
+    if (revoke) await _revokeIssued(plan, loc, pageId, key);
+  }
+
+  // The new code is in the page file and its alias is saved under the name the
+  // steward asked for. The old Writer's other aliases go (by code id) whatever
+  // happened. False: the alias couldn't be saved (the name was taken meanwhile,
+  // the store is busy, unreadable or can't be restricted).
+  bool _saveIssuedAlias(AiWriterCodePlan plan) {
+    final service = aiAccess;
+    final token = plan.recordedToken;
+    var status = AiAliasSave.failed;
+    if (service != null && token != null) {
+      try {
+        status = service.aliases?.save(plan.ask.alias, token, replacesCodeId: plan.aliasSeenId) ?? AiAliasSave.failed;
+      } on Object {
+        status = AiAliasSave.failed;
+      }
+      service.removeAliasesOf(plan.writerIds);
+      service.changed();
+    }
+    if (status == AiAliasSave.saved) plan.aliasProgress = AiAliasProgress.saved;
+    return status == AiAliasSave.saved;
+  }
+
+  // A code nobody holds (its alias couldn't be saved): revoked with a page write
+  // of its own, on an open page or a closed one, not tied to the request's
+  // cutoff. [AiAliasProgress.revoked] only once the write has landed.
+  Future<void> _revokeIssued(AiWriterCodePlan plan, String loc, String pageId, String key) async {
+    final id = plan.recordedId;
+    if (id == null) {
+      plan.aliasProgress = AiAliasProgress.leftOver;
+      return;
+    }
+    NotedPage? changed(NotedPage p) {
+      final live = _stewardLive(p, plan.ask.box, aiBoxTypeId);
+      if (live == null || !live.codec.hasBoxSettings) return null;
+      final data = live.codec.withBoxSettings(live.data, boxSettingsRevoke(live.codec.boxSettings(live.data), [id]));
+      if (data == null) return null;
+      return p.replaceNode(commitBox(live.box, live.codec, data, device: deviceName, at: DateTime.now().millisecondsSinceEpoch));
+    }
+
+    NotedPage? published;
+    _stewardPublishing = pageId;
+    try {
+      published = await _updateClosedPage(loc, pageId, changed, authorize: () => null, adoptMeta: false);
+    } on Object catch (e) {
+      debugPrint('Revoking an unsaved alias code failed for page $pageId: ${e.runtimeType}');
+    } finally {
+      _stewardPublishing = null;
+    }
+    await _reconcileIssued(plan, loc, pageId, key, published, revoking: true);
+    try {
+      aiAccess?.store.dropLocal(id);
+    } on Object {
+      // The tombstone refuses the code already.
+    }
+    aiAccess?.changed();
+  }
+
+  // Whether the page [text] holds a tombstone for the code [codeId] in the
+  // settings of AI box [boxId].
+  bool _fileRevokesCode(String text, String boxId, String codeId) {
+    try {
+      final page = readPage(text);
+      final b = page.node(boxId);
+      if (b is! BoxRecord) return false;
+      return BoxSettings.read(_aiSettingsOn(page, b))?.access?.revoked.contains(codeId) ?? false;
+    } on Object {
+      return false;
+    }
   }
 
   // The text of [pageId]'s file as it is now, read the way the notebook reads
@@ -15018,6 +15103,43 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     return _legacyHit(page, code)?.access.askBeforeWrite ?? false;
   }
+
+  /// A page or binder file changed from outside (a sync, a watcher event, a
+  /// folder check, a merge): a code may have been revoked or retired there, so
+  /// the aliases are looked at again (0272). Debounced by the service.
+  void _aiDocumentsChanged() {
+    if (!_disposed) aiAccess?.requestAliasSweep(fresh: true);
+  }
+
+  // A page's content landed from a restore, a merge or a conflict copy: it is
+  // told to the search, and an alias may name a code it just revoked.
+  void _pageLanded(String location, NotedPage page) {
+    onPageContent?.call(location, page);
+    _aiDocumentsChanged();
+  }
+
+  // What the pages this app can read say of [codeId]: revoked (a tombstone),
+  // expired or live, an Organize code of a binder's steward included; not found
+  // when none holds it (its page may not be loaded). A page that can't be read
+  // where the code was last known to be throws [AiLookupBusy], which the caller
+  // takes as "live".
+  @override
+  Future<AiAliasCodeState> aiCodeState(String codeId) async {
+    final now = DateTime.now();
+    final h = await _aiFindCodeInner(codeId, persisted: true);
+    if (h != null) {
+      if (h.isRevoked) return AiAliasCodeState.revoked;
+      return h.toAiCode(null).isExpired(now) ? AiAliasCodeState.expired : AiAliasCodeState.live;
+    }
+    final s = await _findStewardCode(codeId, persisted: true);
+    if (s != null) {
+      final revoked = s.data.revoked.contains(codeId);
+      if (revoked) return AiAliasCodeState.revoked;
+      return s.code.toAiCode(revoked: false).isExpired(now) ? AiAliasCodeState.expired : AiAliasCodeState.live;
+    }
+    return AiAliasCodeState.notFound;
+  }
+
   @override
   Future<DocCodeHit?> aiFindCode(String codeId) async {
     final h = await _aiFindCodeInner(codeId);
@@ -15027,7 +15149,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return h;
   }
 
-  Future<DocCodeHit?> _aiFindCodeInner(String codeId) async {
+  // [persisted]: the saved pages only, the open one read from its file, never the
+  // screen, which may hold a change not saved (yet, or at all).
+  Future<DocCodeHit?> _aiFindCodeInner(String codeId, {bool persisted = false}) async {
     DocCodeHit? bound(NotedPage page) {
       for (final h in findDocCode(page, codeId, (b) => _aiSettingsOn(page, b))) {
         if (h.bound) return h;
@@ -15035,7 +15159,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return null;
     }
 
-    final c = _current;
+    final c = persisted ? null : _current;
     if (c != null) {
       final h = bound(c.page);
       if (h != null) {
@@ -15065,7 +15189,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         continue; // gone, or not where it was: not found there
       }
       // Opened while this read the file: the open page is what counts.
-      if (_current?.page.id == id) {
+      if (!persisted && _current?.page.id == id) {
         final h = bound(_current!.page);
         if (h != null) return h;
         continue;
@@ -19160,7 +19284,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void _landedRestore(String loc, NotedPage page, String key) {
     if (_pathId[key] != page.id) return;
     if (page.id != currentId) _setConflict(page.id, hasConflicts(page));
-    onPageContent?.call(loc, page);
+    _pageLanded(loc, page);
   }
 
   // Writes a page that is new (a fresh id): nothing may be at its path, and a
@@ -19746,8 +19870,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           );
         }
         // Null: the page was opened (or closed) while this waited; try the other path.
+        _aiDocumentsChanged();
         if (r != null) return r;
       }
+      _aiDocumentsChanged();
       return const RemoteMergeResult.changed();
     } on NotebookException catch (e) {
       return RemoteMergeResult.refused(e.message);
@@ -19808,7 +19934,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           _known[key] = text;
           _pathId[key] = id;
           _setConflict(id, hasConflicts(merged));
-          onPageContent?.call(loc, merged);
+          _pageLanded(loc, merged);
           _metas[id] = merged.meta;
           _touch(loc);
           _rebuildTree();
@@ -19994,6 +20120,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _watcherLook(String path) async {
     await checkFile(path);
     if (!_disposed && !isDataless(path)) await _recheckCopiesWaitingFor(path);
+    _aiDocumentsChanged();
   }
 
   /// Test seam: what the watcher does when the quiet time after an event on
@@ -20070,6 +20197,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     // As the watcher does: only a path in or about an assets folder.
     if (!_disposed && list.any((p) => p.contains('.assets'))) _attachments?.filesChanged();
+    _aiDocumentsChanged();
   }
 
   // The copies listed as waiting for the page file [path] (it was not
@@ -21319,7 +21447,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             debugPrint('Opening page ${page.id} at its own file failed: $e');
           }
           if (!superseded && _current == null && !_disposed) await _fallbackAfterFailedOpen(loc);
-          onPageContent?.call(loc, page);
+          _pageLanded(loc, page);
           _rebuildTree();
           return false;
         }
@@ -21510,7 +21638,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     if (!superseded && _current == null && !_disposed) await _fallbackAfterFailedOpen(loc);
     if (old != null) _touch(at);
-    onPageContent?.call(loc, page);
+    _pageLanded(loc, page);
     _rebuildTree();
     return true;
   }
@@ -22067,7 +22195,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           _known[ok] = out;
           _recordStamp(ok, w.stamp);
           _setConflict(id, hasConflicts(merged));
-          onPageContent?.call(loc, merged);
+          _pageLanded(loc, merged);
           final before = _metas[id];
           if (before == null || !_sameHeader(before, merged.meta)) {
             _metas[id] = merged.meta;
@@ -22414,7 +22542,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (!applied) debugPrint('The merged original of page $id could not be applied to the screen; the next save retries.');
       }
       _syncDisallowed();
-      if (applied) onPageContent?.call(loc, merged);
+      if (applied) _pageLanded(loc, merged);
       _touch(loc);
       if (applied) _rebuildTree();
       // 9. Retire the copy, whose content the original holds now.
@@ -22918,7 +23046,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     _setConflict(id, hasConflicts(page));
     _touch(loc);
-    onPageContent?.call(loc, page);
+    _pageLanded(loc, page);
     _rebuildTree();
     await _promoteReleased();
   }
@@ -22986,7 +23114,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _metas[merged.id] = merged.meta;
     c.applyExternal(merged, save: save);
     final at = _loc[merged.id];
-    if (at != null) onPageContent?.call(at, merged);
+    if (at != null) _pageLanded(at, merged);
     _setConflict(merged.id, hasConflicts(merged));
     _rebuildTree();
     _settleIssuing(merged.id);
@@ -23868,7 +23996,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  Future<void> _checkFolders() => _inFlight('checkFolders', () => _checkFoldersInner());
+  // A folder check asks for a fresh alias sweep only through what it finds
+  // (every landing of a page does); an idle tick must not clear the cache and
+  // read every page again. A bounded fallback, one per [aliasFolderFallback],
+  // covers a change nothing else saw.
+  @visibleForTesting
+  Duration aliasFolderFallback = const Duration(minutes: 5);
+  DateTime? _aliasFolderFallbackAt;
+
+  Future<void> _checkFolders() => _inFlight('checkFolders', () async {
+    await _checkFoldersInner();
+    final now = DateTime.now();
+    final last = _aliasFolderFallbackAt;
+    if (last == null || now.difference(last) >= aliasFolderFallback) {
+      _aliasFolderFallbackAt = now;
+      _aiDocumentsChanged();
+    }
+  });
 
   Future<void> _checkFoldersInner() async {
     if (_drainRuns.isNotEmpty) await Future.wait([for (final r in _drainRuns) r.then<void>((_) {}, onError: (Object _) {})]);

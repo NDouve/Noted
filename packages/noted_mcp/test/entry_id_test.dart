@@ -154,7 +154,7 @@ void main() {
     ]);
     final out = await append();
     expect(out.isError, isTrue);
-    expect(out.text, contains('The code is not valid'));
+    expect(out.text, contains('The code or alias is not valid'));
     expect(out.text, isNot(contains('written')));
   });
 

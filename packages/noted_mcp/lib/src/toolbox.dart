@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async' show Zone;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -46,16 +47,34 @@ String? appLabel(String? name, [String? version]) {
   return label.length > aiLinkMaxAppLength ? label.substring(0, aiLinkMaxAppLength) : label;
 }
 
+/// What the AI is told for a code or alias that isn't valid. It never asks for
+/// a code, and it reads the same for every cause (0272).
+const String badCodeText =
+    'The code or alias is not valid: it may be mistyped, revoked or expired. Ask the user to check it in Noted. '
+    "Don't ask for a code in the chat.";
+
+/// What the AI is told when a tool that needs a code got none.
+String noCodeText(String tool) =>
+    '$tool needs code_alias: the name the user saved a code under in Noted. Ask the user to save it there. '
+    "Don't ask for a code in the chat.";
+
+/// The zone value that says a call came with a `code_alias`: an `expired`
+/// answer is then told as a bad code, so a revoked, expired and unknown alias
+/// read alike.
+const Object viaAliasKey = #notedViaAlias;
+
 /// What the AI is told for a failed request.
 ///
 /// Never includes the code. The text is this server's own for every code it
 /// knows, so it reads the same however the app words it.
 ToolOutput linkErrorOutput(AiLinkError e) {
+  final viaAlias = Zone.current[viaAliasKey] == true;
   final text = switch (e.code) {
     AiLinkCode.notRunning => AiLinkCode.notRunning.defaultMessage,
     AiLinkCode.badCode =>
-      'The code is not valid: it may be mistyped, or the user may have revoked it. Ask the user for the code again.',
-    AiLinkCode.expired => 'The code has expired. Ask the user for a new one.',
+      badCodeText,
+    AiLinkCode.expired when viaAlias => badCodeText,
+    AiLinkCode.expired => 'The code has expired. Ask the user to extend it or issue a new one in Noted. Don\'t ask for a code in the chat.',
     AiLinkCode.notApproved when e.message == stewardCodesRefusedText => stewardCodesRefusedText,
     AiLinkCode.notApproved =>
       e.message == approveInNotedFirst ? approveInNotedFirst : "The user hasn't allowed this connection in Noted.",
@@ -342,7 +361,7 @@ final class NotedToolbox {
     final c = _clean(code);
     if (c == null) {
       return _error(
-        'write_box needs the code the user gave you for this box (a Writer code). Ask the user for it.',
+        noCodeText('write_box'),
       );
     }
     if (parseAiToken(c) == null) return _badCode;
@@ -412,7 +431,7 @@ final class NotedToolbox {
   /// of the running lock (0241).
   Future<ToolOutput> steward(String op, {required String? code, Map<String, Object?> args = const {}}) async {
     final c = _clean(code);
-    if (c == null) return _error('The steward tools need the steward code the user gave you. Ask the user for it.');
+    if (c == null) return _error(noCodeText('The steward tools'));
     if (parseAiToken(c) == null) return _badCode;
     if (!aiLinkStewardOps.contains(op)) return _error('Unknown steward tool.');
     // A flow box's create and edit go as their own link ops, so an older app
@@ -448,6 +467,7 @@ final class NotedToolbox {
     // ([_stewardCall]), so a refused label (no Organize, an older app) writes
     // no content either.
     var (:response, :viaApp, :labelRefused, :labelledFirst) = await _stewardCall(c, op, args, running);
+    response = _unexpire(response);
     if (labelRefused) {
       final e = response as AiLinkError;
       if (_isUnknownOp(e)) return _error(stewardLabelsOlderText);
@@ -471,8 +491,9 @@ final class NotedToolbox {
       final pageId = response.result['page'] ?? args['page_id'];
       final labelArgs = {'page_id': pageId, 'box_id': boxId, 'label': args['label']};
       final labelled = await _stewardCall(c, 'set_box_label', labelArgs, await _runningClass());
-      if (labelled.response is AiLinkError) {
-        final e = labelled.response as AiLinkError;
+      final labelResponse = _unexpire(labelled.response);
+      if (labelResponse is AiLinkError) {
+        final e = labelResponse;
         final labelOlder = labelled.viaApp && _isUnknownOp(e);
         final done = const JsonEncoder.withIndent('  ').convert(response.result);
         final why = labelOlder ? stewardLabelsOlderText : (e.message != e.code.defaultMessage ? e.message : linkErrorOutput(e).text);
@@ -518,6 +539,11 @@ final class NotedToolbox {
       _ => _error("Noted's answer wasn't understood."),
     };
   }
+
+  // A call that came with an alias never says "expired": that read the same
+  // as a revoked or unknown alias (0272). A code used directly keeps it.
+  static AiLinkResponse _unexpire(AiLinkResponse r) =>
+      Zone.current[viaAliasKey] == true && r is AiLinkError && r.code == AiLinkCode.expired ? AiLinkError(AiLinkCode.badCode) : r;
 
   // The steward ops that take a box label.
   static const Set<String> _labelOps = {'create_box', 'create_flow_box', 'create_ai_box', 'edit_box', 'edit_flow_box'};
