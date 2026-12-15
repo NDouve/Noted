@@ -245,6 +245,8 @@ void main() {
     test('a folder check that finds the changed file removes the alias', () async {
       w = await AliasWorld.boot();
       final s = await syncSetup('Gone');
+      // The folder check does not read the pages: its fallback asks for the sweep.
+      w.nb.aliasFolderFallback = Duration.zero;
       s.file.writeAsStringSync(s.revoked);
       await w.nb.checkFolders();
       await realIoUntil(() => w.aliasNames().isEmpty, 'the alias to go after the folder check');
@@ -419,6 +421,102 @@ void main() {
       await w.nb.checkFile(s.file.path);
       expect(norm(w.nb.pageFileForTest(w.p1)), norm(s.file.path), reason: 'the copy was merged into its original');
       await realIoUntil(() => w.aliasNames().isEmpty, 'the alias to go after the original was merged in');
+    });
+
+    // A revoke whose save is held before it is published: the screen has the
+    // tombstone, the file does not.
+    Future<
+      ({
+        String id,
+        Completer<void> gate,
+        List<GatedPageStore> stores,
+        Future<bool> commit,
+      })
+    >
+    heldRevoke() async {
+      final stores = <GatedPageStore>[];
+      w = await AliasWorld.boot(
+        pages: (d) {
+          final s = GatedPageStore(d);
+          stores.add(s);
+          return s;
+        },
+      );
+      final id = parseAiToken(await w.issueWithAlias('Mine'))!.id;
+      final gate = Completer<void>();
+      for (final s in stores) {
+        s.gate = gate;
+      }
+      final commit = w.nb.aiCommitBoxSettings(w.box, (cur) => boxSettingsRevoke(cur, [id]));
+      await realIoUntil(() => stores.any((s) => s.held > 0), 'the revoke\'s save to be held');
+      return (id: id, gate: gate, stores: stores, commit: commit);
+    }
+
+    test('a revoke not saved yet is not a revoke: the sweep leaves the alias, and a save that fails keeps it', () async {
+      final h = await heldRevoke();
+      expect(await w.service.aliasCodeState(h.id), AiAliasCodeState.live, reason: 'the screen has the tombstone, the file does not');
+      expect(await w.service.sweepAliases(), isTrue);
+      expect(w.aliasNames(), {'Mine'});
+      for (final s in h.stores) {
+        s.failWrites = true;
+      }
+      h.gate.complete();
+      expect(await h.commit, isFalse);
+      expect(await w.service.sweepAliases(), isTrue);
+      expect(w.aliasNames(), {'Mine'}, reason: 'the page on disk still allows the code');
+      for (final s in h.stores) {
+        s.failWrites = false;
+      }
+    });
+
+    test('the same revoke once its save has landed: the sweep removes the alias', () async {
+      final h = await heldRevoke();
+      expect(await w.service.sweepAliases(), isTrue);
+      expect(w.aliasNames(), {'Mine'});
+      h.gate.complete();
+      expect(await h.commit, isTrue);
+      expect(await w.service.aliasCodeState(h.id), AiAliasCodeState.revoked);
+      expect(await w.service.sweepAliases(), isTrue);
+      expect(w.aliasNames(), isEmpty);
+    });
+
+    test('idle folder checks do not read the pages again', () async {
+      w = await AliasWorld.boot();
+      w.nb.aliasFolderFallback = const Duration(days: 1);
+      final other = AiAccessStore(File('${w.data.path}/other.json')).issue(target: const AiCodeTarget.box('zz', page: 'p9'), role: AiCodeRole.reader, label: 'O').code;
+      expect(w.service.aliases!.save('Nowhere', other), AiAliasSave.saved);
+      final host = _FlakyHost(w.nb, failures: 0);
+      w.service.boxSettingsHost = host;
+      await w.nb.checkFolders(); // the first check asks for one sweep
+      await w.settleSweeps();
+      final asked = host.asked;
+      expect(asked, greaterThan(0));
+      final runs = w.service.aliasSweepRuns;
+      for (var i = 0; i < 3; i++) {
+        await w.nb.checkFolders();
+        await w.settleSweeps();
+      }
+      expect(w.service.aliasSweepRuns, runs, reason: 'a check that found nothing asks for no sweep');
+      expect(host.asked, asked);
+      expect(w.aliasNames(), {'Nowhere'});
+    });
+
+    test('a request while a sweep runs makes exactly one more after it, never one beside it', () async {
+      w = await AliasWorld.boot();
+      final s = await bareSetup();
+      final host = _HoldHost(w.nb);
+      w.service.boxSettingsHost = host;
+      final runs = w.service.aliasSweepRuns;
+      w.service.requestAliasSweep();
+      await realIoUntil(() => host.held, 'the sweep to hold inside its page read');
+      w.service.requestAliasSweep();
+      w.service.requestAliasSweep(fresh: true);
+      expect(w.service.aliasSweepPending, isFalse, reason: 'no second sweep is scheduled beside the running one');
+      s.file.writeAsStringSync(s.revoked);
+      host.release();
+      await w.settleSweeps();
+      expect(w.service.aliasSweepRuns, runs + 2, reason: 'the first, and one more for the two requests');
+      expect(w.aliasNames(), isEmpty);
     });
 
     test('a sweep that cannot finish is tried again', () async {

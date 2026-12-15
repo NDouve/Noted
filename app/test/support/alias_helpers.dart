@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:noted/src/ai/ai_access_service.dart';
@@ -60,5 +61,55 @@ class HeldReadAliasStore extends AiAliasStore {
   AiAliasFile readOnce() {
     if (held) throw const FileSystemException('held by another program');
     return super.readOnce();
+  }
+}
+
+/// A page store whose saves wait for [gate] while it is set, and fail while
+/// [failWrites] is set (checked after the wait): a save held before it is
+/// published, then let go or failed.
+class GatedPageStore extends PageStore {
+  GatedPageStore(super.directory);
+
+  Completer<void>? gate;
+  bool failWrites = false;
+
+  /// How many saves reached the gate.
+  int held = 0;
+
+  @override
+  Future<ReplaceResult> saveIfUnchanged(
+    NotedPage page,
+    String? expectedText, {
+    void Function()? beforeMoveAside,
+    void Function()? afterRead,
+    void Function()? beforePublish,
+    void Function()? beforeRestore,
+    Future<void> Function(String path)? beforeAsideDelete,
+    Future<void> Function(String path)? beforeFinalCheck,
+    Future<void> Function(String path)? afterFinalRead,
+    void Function(FileStamp?)? onPublishStamp,
+    bool Function()? stillAllowed,
+    bool Function()? stillRedundant,
+  }) async {
+    final g = gate;
+    if (g != null) {
+      held++;
+      await g.future;
+    }
+    if (failWrites) throw const FileSystemException('disk full');
+    return super.saveIfUnchanged(
+      page,
+      expectedText,
+      beforeMoveAside: beforeMoveAside,
+      afterRead: afterRead,
+      beforePublish: beforePublish,
+      beforeRestore: beforeRestore,
+      beforeAsideDelete: beforeAsideDelete,
+      beforeFinalCheck: beforeFinalCheck,
+      afterFinalRead: afterFinalRead,
+      onPublishStamp: onPublishStamp,
+      stillAllowed: stillAllowed,
+      stillRedundant: stillRedundant,
+    );
   }
 }

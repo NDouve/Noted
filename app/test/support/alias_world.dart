@@ -43,6 +43,7 @@ class AliasWorld {
 
   static Future<AliasWorld> boot({
     AiAliasStore Function(Directory dir)? store,
+    PageStore Function(Directory dir)? pages,
   }) async {
     final root = await Directory.systemTemp.createTemp('noted_alias_world');
     final data = await Directory('${root.path}/data').create();
@@ -53,7 +54,7 @@ class AliasWorld {
       aliasSweepDelay: const Duration(milliseconds: 50),
       aliasSweepRetry: const Duration(milliseconds: 200),
     );
-    final nb = _notebook(root, data, service);
+    final nb = _notebook(root, data, service, pages);
     nb.aiApprover = (r) async => true;
     await nb.load();
     final folder = await Directory('${root.path}/Work').create();
@@ -76,11 +77,13 @@ class AliasWorld {
   static Notebook _notebook(
     Directory root,
     Directory data,
-    AiAccessService service,
-  ) => Notebook(
+    AiAccessService service, [
+    PageStore Function(Directory dir)? pages,
+  ]) => Notebook(
     PageStore(Directory('${data.path}/pages')..createSync(recursive: true)),
     buildModules(aiAccess: service),
     saveDelay: Duration.zero,
+    storeFactory: pages ?? PageStore.new,
     bindersFile: File('${data.path}/binders.json'),
     aiAccess: service,
     recoveryDirectory: Directory('${root.path}/recovery'),

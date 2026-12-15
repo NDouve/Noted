@@ -12251,7 +12251,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   StewardView? stewardViewOf(String binderPath) => _stewardViews[binderPath];
 
   @override
-  Future<StewardHit?> aiFindStewardCode(String codeId) async {
+  Future<StewardHit?> aiFindStewardCode(String codeId) => _findStewardCode(codeId);
+
+  // [persisted]: only what is saved counts, never the open page's live edits
+  // (an alias is deleted on what this says).
+  Future<StewardHit?> _findStewardCode(String codeId, {bool persisted = false}) async {
     // A binder whose steward is in its file: only there (curator stage 1).
     final inFile = await _stewardFindInFile(codeId);
     if (inFile != null) return inFile;
@@ -12263,7 +12267,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if ((section!.saved ?? binder).hasStewardMember) continue;
       final c = _current;
       final NotedPage page;
-      if (c != null && c.page.id == e.key) {
+      if (!persisted && c != null && c.page.id == e.key) {
         page = c.page;
       } else {
         try {
@@ -14924,12 +14928,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   @override
   Future<AiAliasCodeState> aiCodeState(String codeId) async {
     final now = DateTime.now();
-    final h = await _aiFindCodeInner(codeId);
+    final h = await _aiFindCodeInner(codeId, persisted: true);
     if (h != null) {
       if (h.isRevoked) return AiAliasCodeState.revoked;
       return h.toAiCode(null).isExpired(now) ? AiAliasCodeState.expired : AiAliasCodeState.live;
     }
-    final s = await aiFindStewardCode(codeId);
+    final s = await _findStewardCode(codeId, persisted: true);
     if (s != null) {
       final revoked = s.data.revoked.contains(codeId);
       if (revoked) return AiAliasCodeState.revoked;
@@ -14947,7 +14951,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return h;
   }
 
-  Future<DocCodeHit?> _aiFindCodeInner(String codeId) async {
+  // [persisted]: the saved pages only, the open one read from its file, never the
+  // screen, which may hold a change not saved (yet, or at all).
+  Future<DocCodeHit?> _aiFindCodeInner(String codeId, {bool persisted = false}) async {
     DocCodeHit? bound(NotedPage page) {
       for (final h in findDocCode(page, codeId, (b) => _aiSettingsOn(page, b))) {
         if (h.bound) return h;
@@ -14955,7 +14961,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return null;
     }
 
-    final c = _current;
+    final c = persisted ? null : _current;
     if (c != null) {
       final h = bound(c.page);
       if (h != null) {
@@ -14985,7 +14991,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         continue; // gone, or not where it was: not found there
       }
       // Opened while this read the file: the open page is what counts.
-      if (_current?.page.id == id) {
+      if (!persisted && _current?.page.id == id) {
         final h = bound(_current!.page);
         if (h != null) return h;
         continue;
@@ -23765,9 +23771,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  // A folder check asks for a fresh alias sweep only through what it finds
+  // (every landing of a page does); an idle tick must not clear the cache and
+  // read every page again. A bounded fallback, one per [aliasFolderFallback],
+  // covers a change nothing else saw.
+  @visibleForTesting
+  Duration aliasFolderFallback = const Duration(minutes: 5);
+  DateTime? _aliasFolderFallbackAt;
+
   Future<void> _checkFolders() => _inFlight('checkFolders', () async {
     await _checkFoldersInner();
-    _aiDocumentsChanged();
+    final now = DateTime.now();
+    final last = _aliasFolderFallbackAt;
+    if (last == null || now.difference(last) >= aliasFolderFallback) {
+      _aliasFolderFallbackAt = now;
+      _aiDocumentsChanged();
+    }
   });
 
   Future<void> _checkFoldersInner() async {

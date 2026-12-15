@@ -769,6 +769,11 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       _noPageGeneration++;
     }
     if (_disposed || aliases == null) return;
+    // One sweep at a time: a request while one runs makes one more after it.
+    if (_sweepsRunning > 0) {
+      _sweepAgain = true;
+      return;
+    }
     _sweepTimer ??= Timer(aliasSweepDelay, _runRequestedSweep);
   }
 
@@ -795,6 +800,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   @visibleForTesting
   bool get aliasSweepRunning => _sweepsRunning > 0;
   int _sweepsRunning = 0;
+  bool _sweepAgain = false;
 
   Future<void> _runRequestedSweep() async {
     _sweepTimer = null;
@@ -808,6 +814,11 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       _sweepsRunning--;
     }
     if (_disposed) return;
+    if (_sweepAgain) {
+      _sweepAgain = false;
+      _sweepTimer ??= Timer(aliasSweepDelay, _runRequestedSweep);
+      return;
+    }
     if (done) {
       _sweepAttempts = 0;
     } else if (++_sweepAttempts < aliasSweepTries) {
