@@ -242,7 +242,7 @@ void main() {
       await realIoUntil(() => w.aliasNames().isEmpty, 'the alias to go after the watcher');
     });
 
-    test('a folder check that finds the changed file removes the alias', () async {
+    test('the folder check\'s fallback sweep (once per 5 minutes, here at once) removes the alias of a revoke nothing else saw', () async {
       w = await AliasWorld.boot();
       final s = await syncSetup('Gone');
       // The folder check does not read the pages: its fallback asks for the sweep.
@@ -444,6 +444,9 @@ void main() {
       );
       final id = parseAiToken(await w.issueWithAlias('Mine'))!.id;
       final gate = Completer<void>();
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete(); // a failed expectation must not leave the save held
+      });
       for (final s in stores) {
         s.gate = gate;
       }
@@ -519,6 +522,19 @@ void main() {
       expect(w.aliasNames(), isEmpty);
     });
 
+    test('a page file adopted as the page\'s file, with the revoke in it, removes the alias', () async {
+      w = await AliasWorld.boot();
+      final s = await bareSetup();
+      s.file.writeAsStringSync(s.live);
+      await w.nb.checkFile(s.file.path);
+      await w.settleSweeps();
+      expect(w.aliasNames(), {'Gone'});
+      // The same page in a file that was never listed, with the revoke in it.
+      final other = File('${w.binderPath}/moved-page.canvas')..writeAsStringSync(s.revoked);
+      await w.nb.adoptUnlistedPageFile(other.path, w.p1);
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the alias to go after the file was adopted');
+    });
+
     test('a sweep that cannot finish is tried again', () async {
       w = await AliasWorld.boot();
       final token = await w.issueWithAlias('Gone');
@@ -548,6 +564,109 @@ void main() {
       final a = await w.stewardCode('A');
       expect(w.service.aliases!.save('Steward', a), AiAliasSave.saved);
       await w.nb.revokeBinderSteward(w.binderPath, parseAiToken(a)!.id);
+      expect(w.aliasNames(), isEmpty);
+    });
+  });
+
+  group('a steward revoke in the binder file that is not saved yet', () {
+    Future<
+      ({
+        String id,
+        Completer<void> gate,
+        BinderGate control,
+        Future<Object?> revoke,
+      })
+    >
+    heldBinderRevoke() async {
+      final control = BinderGate();
+      w = await AliasWorld.boot(
+        binders: (d) => GatedBinderStore(d, control),
+      );
+      final a = await w.stewardCode('A');
+      expect(w.service.aliases!.save('Steward', a), AiAliasSave.saved);
+      final id = parseAiToken(a)!.id;
+      final gate = Completer<void>();
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete(); // a failed expectation must not leave the save held
+      });
+      control.gate = gate;
+      // The error, if any, as the value: the test looks at it after the gate.
+      final revoke = w.nb.revokeBinderSteward(w.binderPath, id).then<Object?>((_) => null, onError: (Object e) => e);
+      await realIoUntil(() => control.held > 0, 'the binder file\'s save to be held');
+      return (id: id, gate: gate, control: control, revoke: revoke);
+    }
+
+    test('is no revoke: the sweep leaves the alias, and a save that fails keeps it', () async {
+      final h = await heldBinderRevoke();
+      expect(await w.service.aliasCodeState(h.id), AiAliasCodeState.live, reason: 'pending in memory, not in the file');
+      expect(await w.service.sweepAliases(), isTrue);
+      expect(w.aliasNames(), {'Steward'});
+      h.control.fail = true;
+      h.gate.complete();
+      expect(await h.revoke, isA<NotebookException>());
+      expect(await w.service.sweepAliases(), isTrue);
+      expect(w.aliasNames(), {'Steward'}, reason: 'the binder file still allows the code');
+      expect(await w.service.aliasCodeState(h.id), AiAliasCodeState.live);
+    });
+
+    test('of a steward box on the open page is no revoke either, until its save lands', () async {
+      final stores = <GatedPageStore>[];
+      w = await AliasWorld.boot(
+        pages: (d) {
+          final s = GatedPageStore(d);
+          stores.add(s);
+          return s;
+        },
+      );
+      await w.nb.insertSteward(); // the binder file has no steward: the box is where the code is
+      final c = w.nb.current!;
+      final boxId = c.page.nodes.whereType<BoxRecord>().firstWhere((n) => n.typeId == stewardBoxTypeId).id;
+      final token = newAiToken();
+      final entry = StewardCode.entry(
+        id: token.id,
+        label: 'S',
+        hash: token.hash,
+        created: DateTime.now(),
+        binder: w.nb.binders.first.binder!.id,
+        box: boxId,
+      );
+      expect(c.commitBoxSettings(boxId, boxSettingsAddCode(c.boxSettingsOf(boxId), entry)), isNotNull);
+      await w.nb.flush();
+      expect(w.service.aliases!.save('Legacy', token.token), AiAliasSave.saved);
+      expect(await w.service.aliasCodeState(token.id), AiAliasCodeState.live, reason: 'found in the steward box');
+      final gate = Completer<void>();
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete(); // a failed expectation must not leave the save held
+      });
+      for (final s in stores) {
+        s.gate = gate;
+      }
+      expect(c.commitBoxSettings(boxId, boxSettingsRevoke(c.boxSettingsOf(boxId), [token.id])), isNotNull);
+      final saved = w.nb.flush();
+      await realIoUntil(() => stores.any((s) => s.held > 0), 'the page save to be held');
+      expect(await w.service.aliasCodeState(token.id), AiAliasCodeState.live, reason: 'the box on the screen has the tombstone, the file does not');
+      expect(await w.service.sweepAliases(), isTrue);
+      expect(w.aliasNames(), {'Legacy'});
+      for (final s in stores) {
+        s.failWrites = true;
+      }
+      gate.complete();
+      await saved;
+      expect(await w.service.sweepAliases(), isTrue);
+      expect(w.aliasNames(), {'Legacy'}, reason: 'the page on disk still allows the code');
+      for (final s in stores) {
+        s.failWrites = false;
+      }
+    });
+
+    test('is a revoke once its save has landed: the alias goes', () async {
+      final h = await heldBinderRevoke();
+      expect(await w.service.sweepAliases(), isTrue);
+      expect(w.aliasNames(), {'Steward'});
+      h.gate.complete();
+      expect(await h.revoke, isNull);
+      expect(await w.service.aliasCodeState(h.id), AiAliasCodeState.revoked);
+      expect(await w.service.sweepAliases(), isTrue);
       expect(w.aliasNames(), isEmpty);
     });
   });

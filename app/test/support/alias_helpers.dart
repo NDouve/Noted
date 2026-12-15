@@ -113,3 +113,47 @@ class GatedPageStore extends PageStore {
     );
   }
 }
+
+/// What a [GatedBinderStore] does, shared by all its instances (the notebook
+/// makes a store for each use): updates wait for [gate] while it is set, and
+/// are refused while [fail] is set (checked after the wait).
+class BinderGate {
+  Completer<void>? gate;
+  bool fail = false;
+
+  /// How many updates reached the gate.
+  int held = 0;
+}
+
+/// A binder store whose updates follow its [BinderGate]: the binder file's save
+/// held before it is published, then let go or failed.
+class GatedBinderStore extends BinderStore {
+  GatedBinderStore(super.directory, this.control);
+
+  final BinderGate control;
+
+  @override
+  Future<BinderUpdate> update(
+    BinderDelta d, {
+    bool Function()? stillAllowed,
+    void Function()? beforeMoveAside,
+    void Function()? afterRead,
+    void Function()? beforePublish,
+    void Function()? beforeRestore,
+  }) async {
+    final g = control.gate;
+    if (g != null) {
+      control.held++;
+      await g.future;
+    }
+    if (control.fail) return const BinderRefused(BinderRefusal.inUse, 'simulated');
+    return super.update(
+      d,
+      stillAllowed: stillAllowed,
+      beforeMoveAside: beforeMoveAside,
+      afterRead: afterRead,
+      beforePublish: beforePublish,
+      beforeRestore: beforeRestore,
+    );
+  }
+}

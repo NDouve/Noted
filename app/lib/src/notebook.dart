@@ -12257,7 +12257,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // (an alias is deleted on what this says).
   Future<StewardHit?> _findStewardCode(String codeId, {bool persisted = false}) async {
     // A binder whose steward is in its file: only there (curator stage 1).
-    final inFile = await _stewardFindInFile(codeId);
+    final inFile = await _stewardFindInFile(codeId, persisted: persisted);
     if (inFile != null) return inFile;
     for (final e in _loc.entries.toList()) {
       final section = _binders[e.value];
