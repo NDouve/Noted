@@ -21,14 +21,6 @@ $scripts = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'ScratchGuard.ps1')
 $script:realBefore = Get-RealTargetSnapshot
 
-# Returns Update-McpCopy's definition as a script block to dot-source,
-# without running the script.
-function Get-UpdateMcpCopy([string]$Path) {
-  $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
-  $fn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Update-McpCopy' }, $true) | Select-Object -First 1
-  if (-not $fn) { throw "Update-McpCopy not found in $Path" }
-  [scriptblock]::Create($fn.Extent.Text)
-}
 
 function New-Exe([string]$Path, [string]$Content) {
   New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
@@ -60,7 +52,7 @@ function Get-RegisterTargets([string]$App) {
 
 foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
   Describe "Update-McpCopy in $name" {
-    . (Get-UpdateMcpCopy (Join-Path $scripts $name))
+    Import-ScriptFunction (Join-Path $scripts $name) 'Update-McpCopy'
 
     BeforeEach {
       $ErrorActionPreference = 'Stop'  # as the scripts run
@@ -75,8 +67,8 @@ foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
     }
 
     It 'is the same function in both scripts' {
-      $a = (Get-UpdateMcpCopy (Join-Path $scripts 'register-mcp.ps1')).ToString() -replace "`r`n", "`n"
-      $b = (Get-UpdateMcpCopy (Join-Path $scripts 'package-windows.ps1')).ToString() -replace "`r`n", "`n"
+      $a = (Get-ScriptFunctionText (Join-Path $scripts 'register-mcp.ps1') 'Update-McpCopy') -replace "`r`n", "`n"
+      $b = (Get-ScriptFunctionText (Join-Path $scripts 'package-windows.ps1') 'Update-McpCopy') -replace "`r`n", "`n"
       $a | Should BeExactly $b
     }
 
@@ -156,8 +148,9 @@ Describe 'register-mcp.ps1' {
   }
 
   function Run-Register([hashtable]$More = @{}) {
-    # -PrintOnly: never reaches the claude CLI (a fake is passed anyway).
-    $p = @{ PrintOnly = $true } + (Get-RegisterTargets $script:app) + $More
+    # No Claude Code and no desktop file (a fake claude is passed anyway).
+    $p = @{ SkipCode = $true; SkipDesktop = $true } + (Get-RegisterTargets $script:app)
+    foreach ($k in $More.Keys) { $p[$k] = $More[$k] }
     (Invoke-ScratchScript $script:reg $p $script:app | Out-String -Width 4000)
   }
 
@@ -168,6 +161,17 @@ Describe 'register-mcp.ps1' {
     $out | Should Match 'blocks rebuilding'
     $out | Should Match 'replace'
     Test-Path (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') | Should Be $false
+  }
+
+  It 'with -PrintOnly prints the entry, copies nothing and changes nothing' {
+    New-Exe $script:release 'exe'
+    $out = Run-Register @{ PrintOnly = $true; SkipCode = $false; SkipDesktop = $false }
+    Test-Path (Join-Path $script:local 'Noted\mcp') | Should Be $false
+    Test-Path (Join-Path $script:app 'roaming') | Should Be $false
+    Test-Path (Join-Path $script:app 'fakebin\claude.log') | Should Be $false
+    $out | Should Not Match 'Copied'
+    $out | Should Not Match '-NoCopy'
+    Get-PrintedCommand $out | Should Be (Resolve-Path $script:release).Path
   }
 
   It 'does not print the -NoCopy warning when it copies' {
@@ -249,6 +253,9 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
     $p = @{ Exe = $script:exe; NoCopy = $true; SkipCode = $true; AppData = $script:roam; LocalAppData = $script:local; ClaudeCommand = $script:fakeClaude; ClaudeConfigDir = $script:claudeCfg }
     foreach ($k in $More.Keys) { $p[$k] = $More[$k] }
     (Invoke-ScratchScript $script:reg $p $script:app | Out-String -Width 4000)
+  }
+  function Get-DesktopParams {
+    @{ Exe = $script:exe; NoCopy = $true; SkipCode = $true; AppData = $script:roam; LocalAppData = $script:local; ClaudeCommand = $script:fakeClaude; ClaudeConfigDir = $script:claudeCfg }
   }
   function Claude-Calls { @(if (Test-Path $script:claudeLog) { Get-Content $script:claudeLog }) }
   function Put([string]$Path, [byte[]]$Bytes) {
@@ -406,7 +413,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
   }
 
   It 'refuses when the config changes between reading and replacing it' {
-    . ([scriptblock]::Create(((Get-Content $script:reg -Raw) -replace '(?s)\nif \(-not \$Exe\) \{.*$', '')))
+    Import-ScriptFunction $script:reg
     Put $script:pkgCfg (Utf8 $other)
     $script:calls = 0
     function Read-ConfigBytes([string]$Path) {
@@ -421,8 +428,84 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
   }
 
   It 'is not a packaged process here' {
-    . ([scriptblock]::Create(((Get-Content $script:reg -Raw) -replace '(?s)\nif \(-not \$Exe\) \{.*$', '')))
+    Import-ScriptFunction $script:reg
     Test-PackagedProcess | Should Be $false
+  }
+
+  It 'reads the packaged-process answer of Windows: 15700 is not packaged, anything else is' {
+    Import-ScriptFunction $script:reg
+    Test-PackagedProcess 15700 | Should Be $false
+    Test-PackagedProcess 122 | Should Be $true
+    Test-PackagedProcess 0 | Should Be $true
+  }
+
+  foreach ($case in @(@{ n = 'the packaged copy'; explicit = $false }, @{ n = 'an explicit -DesktopConfig'; explicit = $true })) {
+    It "refuses to write $($case.n) from a packaged process, leaves it, and prints the entry" {
+      Put $script:pkgCfg (Utf8 $other)
+      $more = @{ PackageApiResult = 122 }
+      if ($case.explicit) { $more.DesktopConfig = $script:pkgCfg }
+      $failed = $false; $out = ''
+      try { $out = Run-Desktop $more } catch { $failed = $true; $out = $_.Exception.Message }
+      $failed | Should Be $true
+      $out | Should Match 'packaged app'
+      Read-Text $script:pkgCfg | Should BeExactly $other
+      Leftovers $script:pkgDir | Should Be 0
+    }
+  }
+
+  It 'writes when the packaged-process answer says it is not packaged' {
+    Put $script:pkgCfg (Utf8 $other)
+    Run-Desktop @{ PackageApiResult = 15700 } | Out-Null
+    Read-Text $script:pkgCfg | Should Match '"noted"'
+  }
+
+  It 'writes the classic file without a note when the packaged folder has no copy of its own' {
+    New-Item -ItemType Directory -Force (Join-Path $script:local 'Packages\Claude_abc123') | Out-Null
+    Put $script:realCfg (Utf8 $other)
+    $out = Run-Desktop
+    Read-Text $script:realCfg | Should Match '"noted"'
+    $out | Should Not Match 'also has'
+    Test-Path $script:pkgCfg | Should Be $false
+  }
+
+  It 'takes the last of duplicate mcpServers and noted keys, as a JSON reader does, and leaves the first alone' {
+    $dup = '{ "mcpServers": { "noted": { "command": "first" } }, "mcpServers": { "a": 1, "noted": { "command": "x" }, "noted": { "command": "y" } } }'
+    Put $script:pkgCfg (Utf8 $dup)
+    Run-Desktop | Out-Null
+    Read-Text $script:pkgCfg | Should BeExactly ('{ "mcpServers": { "noted": { "command": "first" } }, "mcpServers": { "a": 1, "noted": { "command": "x" }, ' + (Entry) + ' } }')
+  }
+
+  It 'keeps the access rules of the config after the swap' {
+    Put $script:pkgCfg (Utf8 $other)
+    $acl = Get-Acl -LiteralPath $script:pkgCfg
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule('Users', 'ReadAndExecute', 'Allow')))
+    Set-Acl -LiteralPath $script:pkgCfg $acl
+    $before = (Get-Acl -LiteralPath $script:pkgCfg).GetSecurityDescriptorSddlForm('Access')
+    Run-Desktop | Out-Null
+    Read-Text $script:pkgCfg | Should Match '"noted"'
+    (Get-Acl -LiteralPath $script:pkgCfg).GetSecurityDescriptorSddlForm('Access') | Should Be $before
+  }
+
+  # A broken config can hold a secret of another server: nothing of its values
+  # may come back in the output or the error.
+  $secret = 'sk-QzXq7LmNp2Vb'
+  foreach ($case in @(
+      @{ n = 'a trailing comma'; t = "{ `"env`": { `"TOKEN`": `"$secret`" }, }" },
+      @{ n = 'a bare word as a value'; t = "{ `"env`": { `"TOKEN`": $secret } }" },
+      @{ n = 'an mcpServers array'; t = "{ `"mcpServers`": [ `"$secret`" ] }" },
+      @{ n = 'a top level array'; t = "[ `"$secret`" ]" },
+      @{ n = 'an unterminated string'; t = "{ `"a`": `"$secret" },
+      @{ n = 'a missing comma'; t = "{ `"a`": { `"TOKEN`": `"$secret`" } `"b`": 1 }" },
+      @{ n = 'an mcpServers string'; t = "{ `"mcpServers`": `"$secret`" }" })) {
+    It "does not echo the values of a config with $($case.n)" {
+      Put $script:pkgCfg (Utf8 $case.t)
+      $all = New-Object Collections.ArrayList
+      try { Invoke-ScratchScript $script:reg (Get-DesktopParams) $script:app | ForEach-Object { [void]$all.Add("$_") } }
+      catch { [void]$all.Add($_.Exception.Message); [void]$all.Add(($_ | Out-String)); [void]$all.Add(($_.Exception | Out-String)) }
+      $text = $all -join "`n"
+      $text | Should Match 'was not changed'
+      for ($i = 0; $i + 6 -le $secret.Length; $i++) { $text.Contains($secret.Substring($i, 6)) | Should Be $false }
+    }
   }
 }
 
@@ -563,27 +646,83 @@ Describe 'the scratch guard' {
     @(Get-UnsafeLaunches $p)
   }
 
-  It 'finds no suite that starts a script outside Invoke-ScratchScript and Invoke-ScratchPowerShell' {
+  It 'finds no suite that starts a script or runs script text outside the helpers' {
     $files = @(Get-ChildItem $testDir -Filter '*.tests.ps1')
-    $files.Count | Should BeGreaterThan 1
+    $files.Count | Should BeGreaterThan 2
     foreach ($f in $files) { @(Get-UnsafeLaunches $f.FullName) -join '; ' | Should BeNullOrEmpty }
   }
 
-  It 'flags a script called directly, a program started, and an Update-McpCopy with no root' {
-    Get-Launches '& $script:reg -PrintOnly' | Should Match 'directly'
-    Get-Launches '& $script:pkg -SkipBuild *>&1' | Should Match 'directly'
-    Get-Launches '& $ps -NoProfile -File $script' | Should Match 'directly'
-    Get-Launches 'powershell -File x.ps1' | Should Match "starts a program with 'powershell'"
-    Get-Launches 'Start-Process notepad' | Should Match 'starts a program'
-    Get-Launches '& .\register-mcp.ps1 -PrintOnly' | Should Match 'directly'
-    Get-Launches 'Update-McpCopy $src' | Should Match 'without an explicit root'
+  foreach ($case in @(
+      @{ n = '& on a Join-Path'; c = '& (Join-Path $root ''register-mcp.ps1'') -PrintOnly' },
+      @{ n = '& on an interpolated string'; c = '& "$root\register-mcp.ps1" -PrintOnly' },
+      @{ n = '& on a quoted path'; c = '& ''.\register-mcp.ps1'' -PrintOnly' },
+      @{ n = '& on a variable copied from another'; c = '$t = $script:reg; & $t -PrintOnly' },
+      @{ n = '& on the script variable'; c = '& $script:reg -PrintOnly' },
+      @{ n = '& on the package script variable'; c = '& $script:pkg -SkipBuild *>&1' },
+      @{ n = '& on powershell held in a variable'; c = '& $ps -NoProfile -File $x' },
+      @{ n = '& on a script block'; c = '& { & $x }' },
+      @{ n = 'a call by relative path'; c = '.\register-mcp.ps1 -PrintOnly' },
+      @{ n = 'a bare script name'; c = 'register-mcp.ps1 -PrintOnly' },
+      @{ n = 'powershell -File'; c = 'powershell -File x.ps1' },
+      @{ n = 'pwsh'; c = 'pwsh -File x.ps1' },
+      @{ n = 'Start-Process'; c = 'Start-Process notepad' },
+      @{ n = 'saps'; c = 'saps powershell' },
+      @{ n = 'Start-Job -FilePath'; c = 'Start-Job -FilePath $x' },
+      @{ n = 'Start-ThreadJob'; c = 'Start-ThreadJob { 1 }' },
+      @{ n = 'Invoke-Command'; c = 'Invoke-Command -FilePath $x' },
+      @{ n = 'Invoke-Expression'; c = 'Invoke-Expression $text' },
+      @{ n = 'iex'; c = '$text | iex' },
+      @{ n = '[Diagnostics.Process]::Start'; c = '[Diagnostics.Process]::Start($x)' },
+      @{ n = '[System.Diagnostics.Process]::Start'; c = '[System.Diagnostics.Process]::Start($x)' },
+      @{ n = 'ProcessStartInfo'; c = '$i = New-Object System.Diagnostics.ProcessStartInfo' },
+      @{ n = 'InvokeScript'; c = '$ExecutionContext.InvokeCommand.InvokeScript($x)' },
+      @{ n = 'NewScriptBlock'; c = '$ExecutionContext.InvokeCommand.NewScriptBlock($x)' },
+      @{ n = '[scriptblock]::Create dot-sourced'; c = '. ([scriptblock]::Create((Get-Content $reg -Raw)))' },
+      @{ n = '[scriptblock]::Create'; c = '$sb = [scriptblock]::Create($text)' },
+      @{ n = 'a script block Invoke()'; c = '$sb.Invoke()' },
+      @{ n = '[PowerShell]::Create'; c = '[PowerShell]::Create().AddScript($x)' },
+      @{ n = 'a bare [PowerShell]::Create()'; c = '$ps = [PowerShell]::Create()' },
+      @{ n = 'Add-Type'; c = 'Add-Type -TypeDefinition $src' },
+      @{ n = 'a COM object'; c = '$s = New-Object -ComObject WScript.Shell' },
+      @{ n = 'a dot-source of a variable'; c = '. $path' },
+      @{ n = 'a call of Get-DesktopConfigTarget with the real environment'; c = 'Get-DesktopConfigTarget $env:APPDATA' },
+      @{ n = 'a full call of Get-DesktopConfigTarget with the real environment'; c = 'Get-DesktopConfigTarget $env:APPDATA $env:LOCALAPPDATA ''''' },
+      @{ n = 'Update-McpCopy -Source only'; c = 'Update-McpCopy -Source $src' },
+      @{ n = 'Update-McpCopy with no root'; c = 'Update-McpCopy $src' },
+      @{ n = 'Update-McpCopy given the real LOCALAPPDATA'; c = 'Update-McpCopy $src $env:LOCALAPPDATA' },
+      @{ n = 'Write-DesktopConfig by path only'; c = 'Write-DesktopConfig -Path $p' },
+      @{ n = 'a splatted Update-McpCopy'; c = 'Update-McpCopy @args' },
+      @{ n = 'a file that does not parse'; c = 'Update-McpCopy $src (' })) {
+    It "flags $($case.n)" {
+      @(Get-Launches $case.c).Count | Should BeGreaterThan 0
+    }
   }
 
-  It 'accepts the helpers, a function-only call and a dot-sourced script block' {
-    Get-Launches 'Invoke-ScratchScript $script:reg @{} $x' | Should BeNullOrEmpty
-    Get-Launches 'Invoke-ScratchPowerShell $s @() $x' | Should BeNullOrEmpty
-    Get-Launches 'Update-McpCopy $src $root' | Should BeNullOrEmpty
-    Get-Launches '. ([scriptblock]::Create($t))' | Should BeNullOrEmpty
+  foreach ($case in @(
+      @{ n = 'Invoke-ScratchScript'; c = 'Invoke-ScratchScript $script:reg @{} $x' },
+      @{ n = 'Invoke-ScratchPowerShell'; c = 'Invoke-ScratchPowerShell $s @() $x' },
+      @{ n = 'Import-ScriptFunction'; c = 'Import-ScriptFunction $script:reg ''Update-McpCopy''' },
+      @{ n = 'Update-McpCopy with a root'; c = 'Update-McpCopy $src $root' },
+      @{ n = 'Update-McpCopy by name, in any order'; c = 'Update-McpCopy -Root $r -Source $s' },
+      @{ n = 'Update-McpCopy with a named and a positional argument'; c = 'Update-McpCopy $s -Root $r' },
+      @{ n = 'Get-DesktopConfigTarget with every argument'; c = 'Get-DesktopConfigTarget $a $l ''''' },
+      @{ n = 'Write-DesktopConfig by name'; c = 'Write-DesktopConfig -Path $p -Name noted -Exe $e' },
+      @{ n = 'a plain function dot-sourced'; c = '. Get-Fn ''X''' },
+      @{ n = 'the guard dot-sourced'; c = '. (Join-Path $PSScriptRoot ''ScratchGuard.ps1'')' })) {
+    It "accepts $($case.n)" {
+      @(Get-Launches $case.c) -join '; ' | Should BeNullOrEmpty
+    }
+  }
+
+  It 'loads the functions of a script and nothing else' {
+    $marker = Join-Path $TestDrive 'ran.txt'
+    $f = Join-Path $TestDrive 'fake.ps1'
+    Set-Content $f ("param([string]`$X)`nSet-Content '$marker' 'ran'`nfunction Get-Noted-Probe([string]`$a) { `"probe `$a`" }`nif (`$true) { Set-Content '$marker' 'again' }")
+    Import-ScriptFunction $f
+    Get-Noted-Probe 'x' | Should Be 'probe x'
+    Test-Path $marker | Should Be $false
+    { Import-ScriptFunction $f 'Not-There' } | Should Throw 'not found'
+    Remove-Item function:\Get-Noted-Probe -Force
   }
 
   It 'refuses a run that forgets a target parameter' {
@@ -605,6 +744,28 @@ Describe 'the scratch guard' {
     { Invoke-ScratchScript $other @{} $TestDrive } | Should Throw 'not a known script'
   }
 
+  It 'refuses the real Start menu and Desktop, a registry key that is not a scratch one, and -ResetIconCache' {
+    $s = Join-Path $TestDrive 'install-shortcuts.ps1'
+    Set-Content $s '# fake'
+    $ok = @{ LocalAppData = (Join-Path $TestDrive 'l'); StartMenu = (Join-Path $TestDrive 's'); Desktop = (Join-Path $TestDrive 'd'); RegistryRoot = 'HKCU:\Software\Noted-Test-0123456789abcdef0123456789abcdef\Classes' }
+    function With([string]$k, $v) { $h = $ok.Clone(); $h[$k] = $v; $h }
+    { Invoke-ScratchScript $s (With StartMenu $global:NotedRealEnv.StartMenu) $TestDrive } | Should Throw 'scratch guard'
+    { Invoke-ScratchScript $s (With Desktop $global:NotedRealEnv.Desktop) $TestDrive } | Should Throw 'scratch guard'
+    { Invoke-ScratchScript $s (With RegistryRoot 'HKCU:\Software\Classes') $TestDrive } | Should Throw 'registry key'
+    { Invoke-ScratchScript $s (With ResetIconCache $true) $TestDrive } | Should Throw 'never passed'
+    { Invoke-ScratchScript $s (With ResetIcon $true) $TestDrive } | Should Throw 'never passed'
+    $missing = $ok.Clone(); $missing.Remove('RegistryRoot')
+    { Invoke-ScratchScript $s $missing $TestDrive } | Should Throw '-RegistryRoot was not passed'
+  }
+
+  It 'refuses a -Extra environment variable that is not scratch' {
+    $s = Join-Path $TestDrive 'run.ps1'
+    Set-Content $s '# fake'
+    foreach ($k in 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'CLAUDE_CONFIG_DIR') {
+      { Invoke-ScratchPowerShell $s @() $TestDrive @{ $k = 'C:\Windows' } } | Should Throw 'outside the temp folder'
+    }
+  }
+
   It 'points APPDATA, LOCALAPPDATA, USERPROFILE and CLAUDE_CONFIG_DIR at scratch for the run, and restores them' {
     $probe = Join-Path $TestDrive 'probe.ps1'
     Set-Content $probe '"$env:APPDATA|$env:LOCALAPPDATA|$env:USERPROFILE|$env:CLAUDE_CONFIG_DIR"; Set-Content (Join-Path $env:USERPROFILE ".claude.json") "x"'
@@ -617,6 +778,91 @@ Describe 'the scratch guard' {
     Assert-RealTargetsUntouched $snap
   }
 
+  It 'restores the environment when the setup fails partway' {
+    $scratch = Join-Path $TestDrive 'broken'
+    New-Item -ItemType Directory -Force $scratch | Out-Null
+    Mock New-Item { throw 'cannot make the folder' } -ParameterFilter { "$Path" -like '*ClaudeConfig' }
+    $before = @($env:APPDATA, $env:LOCALAPPDATA, $env:USERPROFILE, $env:CLAUDE_CONFIG_DIR) -join '|'
+    $probe = Join-Path $TestDrive 'probe2.ps1'
+    Set-Content $probe '# fake'
+    { Invoke-ScratchScript $probe @{} $scratch -Targets @() } | Should Throw
+    @($env:APPDATA, $env:LOCALAPPDATA, $env:USERPROFILE, $env:CLAUDE_CONFIG_DIR) -join '|' | Should Be $before
+  }
+
+  It 'takes the temp folder once, at load' {
+    $global:NotedRealEnv.TempPath | Should Be ([IO.Path]::GetTempPath())
+  }
+
+  Context 'the snapshot of the real targets' {
+    # A copy of the real environment record, pointed at scratch folders, so
+    # each kind of change can be made and seen without touching a real file.
+    function Enter-FakeReal {
+      $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+      $regBase = 'Software\Noted-Test-' + [guid]::NewGuid().ToString('N')
+      $real = $global:NotedRealEnv
+      $fake = @{
+        AppData = Join-Path $root 'AppData'; LocalAppData = Join-Path $root 'Local'; UserProfile = Join-Path $root 'User'
+        ClaudeConfigDir = $null; TempPath = $real.TempPath; StartMenu = Join-Path $root 'Start'; Desktop = Join-Path $root 'Desk'
+        ProjectRoot = Join-Path $root 'Proj'; WorkDir = Join-Path $root 'Work'; RegistryBase = "$regBase\Classes"
+      }
+      foreach ($d in $fake.AppData, $fake.LocalAppData, $fake.UserProfile, $fake.StartMenu, $fake.Desktop, $fake.ProjectRoot, $fake.WorkDir) { New-Item -ItemType Directory -Force $d | Out-Null }
+      $global:NotedRealEnv = $fake
+      @{ Real = $real; Fake = $fake; RegBase = $regBase }
+    }
+    function Exit-FakeReal($State) {
+      $global:NotedRealEnv = $State.Real
+      [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($State.RegBase, $false)
+    }
+    function Test-Changed($Snap) {
+      try { Assert-RealTargetsUntouched $Snap; $false } catch { $true }
+    }
+
+    It 'covers the project .mcp.json, the Desktop and Start menu shortcuts, and everything under Noted\mcp' {
+      $st = Enter-FakeReal; $f = $st.Fake
+      try {
+        $s = Get-RealTargetSnapshot; Set-Content (Join-Path $f.ProjectRoot '.mcp.json') 'x'; Test-Changed $s | Should Be $true
+        $s = Get-RealTargetSnapshot; Set-Content (Join-Path $f.WorkDir '.mcp.json') 'x'; Test-Changed $s | Should Be $true
+        $s = Get-RealTargetSnapshot; Set-Content (Join-Path $f.Desktop 'Noted.lnk') 'x'; Test-Changed $s | Should Be $true
+        $s = Get-RealTargetSnapshot; Set-Content (Join-Path $f.StartMenu 'Noted.lnk') 'x'; Test-Changed $s | Should Be $true
+        $mcp = Join-Path $f.LocalAppData 'Noted\mcp'
+        New-Item -ItemType Directory -Force $mcp | Out-Null
+        $s = Get-RealTargetSnapshot; Set-Content (Join-Path $mcp 'anything.json') 'x'; Test-Changed $s | Should Be $true
+        $s = Get-RealTargetSnapshot; Set-Content (Join-Path $mcp 'anything.json') 'longer'; Test-Changed $s | Should Be $true
+        $s = Get-RealTargetSnapshot; New-Item -ItemType File -Force (Join-Path $f.AppData 'Claude\claude_desktop_config.json') -Value 'x' | Out-Null; Test-Changed $s | Should Be $true
+      } finally { Exit-FakeReal $st }
+    }
+
+    It 'covers the Noted keys in the registry: a new key, a value name and a changed value' {
+      $st = Enter-FakeReal; $base = $st.Fake.RegistryBase
+      try {
+        $s = Get-RealTargetSnapshot; [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("$base\Noted.Page").Close(); Test-Changed $s | Should Be $true
+        $s = Get-RealTargetSnapshot
+        $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("$base\Noted.Page", $true); $k.SetValue('n', 'a'); $k.Close()
+        Test-Changed $s | Should Be $true
+        $s = Get-RealTargetSnapshot
+        Start-Sleep -Milliseconds 30
+        $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("$base\Noted.Page", $true); $k.SetValue('n', 'b'); $k.Close()
+        Test-Changed $s | Should Be $true
+      } finally { Exit-FakeReal $st }
+    }
+
+    It 'compares only the noted command in the Claude Code config, not its size or time' {
+      $st = Enter-FakeReal; $f = $st.Fake
+      try {
+        $cfg = Join-Path $f.UserProfile '.claude.json'
+        Set-Content $cfg '{ "mcpServers": { "noted": { "command": "C:\\a.exe" } }, "other": 1 }'
+        $s = Get-RealTargetSnapshot
+        Set-Content $cfg '{ "mcpServers": { "noted": { "command": "C:\\a.exe" } }, "other": 2, "more": [1, 2, 3] }'
+        Test-Changed $s | Should Be $false
+        Set-Content $cfg '{ "mcpServers": { "noted": { "command": "C:\\b.exe" } } }'
+        Test-Changed $s | Should Be $true
+        Set-Content $cfg '{ }'
+        Test-Changed $s | Should Be $true
+        Remove-Item $cfg
+        Test-Changed $s | Should Be $true
+      } finally { Exit-FakeReal $st }
+    }
+  }
   It 'fails when a real target changes' {
     $snap = Get-RealTargetSnapshot
     $snap[@($snap.Keys)[0]] = 'tampered'

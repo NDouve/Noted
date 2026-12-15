@@ -251,7 +251,8 @@ AI (MCP server)
   call. You approve each code once, the first time it is used; if that is
   while Noted is closed, the chat is told to open Noted and Noted asks you
   then. There is no token: add the server to
-  Claude Code and print the Claude desktop configuration from PowerShell:
+  Claude Code and Claude desktop from PowerShell (it sets mcpServers.noted in
+  the desktop app's config file and changes nothing else in it):
     powershell -ExecutionPolicy Bypass -File register-mcp.ps1
   It registers a copy of noted_mcp.exe in %LOCALAPPDATA%\Noted\mcp, so
   updating this folder is not blocked by a chat that is using the server.

@@ -222,7 +222,7 @@ claude mcp add noted -s user -- "C:\path\to\Noted\noted_mcp.exe"
 
 There is no token or other secret in the registration: the server's configuration holds nothing to keep private. To give a chat access beyond Open pages, give it a code in the conversation; it passes the code on each call.
 
-Pass `-NoCopy` to register the exe where it is. Run the script with `-PrintOnly` to print the snippet and change nothing, or `-SkipDesktop` / `-SkipCode` to leave out Claude desktop or Claude Code. If you move the Noted folder, run it again.
+Pass `-NoCopy` to register the exe where it is. Run the script with `-PrintOnly` to print the snippet and change nothing (it does not copy the exe either, so the entry shows it where it is), or `-SkipDesktop` / `-SkipCode` to leave out Claude desktop or Claude Code. If you move the Noted folder, run it again.
 
 ## Building it
 

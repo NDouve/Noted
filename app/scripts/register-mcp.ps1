@@ -39,8 +39,8 @@
   Register the exe where it is, without copying it to %LOCALAPPDATA%.
 
 .PARAMETER PrintOnly
-  Only print the Claude desktop entry; change nothing (no Claude Code, no
-  Claude desktop file).
+  Only print the Claude desktop entry, with the exe where it is; change
+  nothing (no copy, no Claude Code, no Claude desktop file).
 
 .PARAMETER SkipCode
   Don't register with Claude Code.
@@ -86,7 +86,9 @@ param(
   [string]$AppData = $env:APPDATA,
   [string]$LocalAppData = $env:LOCALAPPDATA,
   [string]$ClaudeCommand = 'claude',
-  [string]$ClaudeConfigDir
+  [string]$ClaudeConfigDir,
+  # Tests only: the answer of the Windows packaged-process check to use.
+  [int]$PackageApiResult = -1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -273,7 +275,7 @@ function Set-McpServerEntry([string]$Text, [string]$Name, [string]$Exe) {
     return '{' + $nl + '  "mcpServers": {' + $nl + '    ' + $member + $nl + '  }' + $nl + '}' + $nl
   }
   $ser = New-JsonSerializer
-  try { $before = $ser.DeserializeObject($Text) } catch { throw "it is not valid JSON ($($_.Exception.Message))" }
+  try { $before = $ser.DeserializeObject($Text) } catch { throw 'it is not valid JSON' }
   if ($before -isnot [Collections.IDictionary]) { throw 'its top level is not a JSON object' }
   $info = Get-JsonMembers $Text $root
   $servers = $null
@@ -302,13 +304,18 @@ function Set-McpServerEntry([string]$Text, [string]$Name, [string]$Exe) {
 }
 
 # True in a packaged (MSIX) process, whose writes under AppData go to a
-# private copy that no other program reads.
-function Test-PackagedProcess {
+# private copy that no other program reads. $ApiResult is the answer of
+# GetCurrentPackageFullName (15700, APPMODEL_ERROR_NO_PACKAGE, means not
+# packaged); -1 asks Windows.
+function Test-PackagedProcess([int]$ApiResult = -1) {
   try {
-    if (-not ('NotedPkgProbe' -as [type])) {
-      Add-Type -TypeDefinition 'using System; using System.Text; using System.Runtime.InteropServices; public static class NotedPkgProbe { [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetCurrentPackageFullName(ref int length, StringBuilder name); public static bool Packaged() { int n = 0; return GetCurrentPackageFullName(ref n, null) != 15700; } }'
+    if ($ApiResult -lt 0) {
+      if (-not ('NotedPkgProbe' -as [type])) {
+        Add-Type -TypeDefinition 'using System; using System.Text; using System.Runtime.InteropServices; public static class NotedPkgProbe { [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetCurrentPackageFullName(ref int length, StringBuilder name); public static int Ask() { int n = 0; return GetCurrentPackageFullName(ref n, null); } }'
+      }
+      $ApiResult = [NotedPkgProbe]::Ask()
     }
-    return [NotedPkgProbe]::Packaged()
+    return $ApiResult -ne 15700
   } catch { return $false }
 }
 
@@ -375,12 +382,15 @@ function Write-DesktopConfig([string]$Path, [string]$Name, [string]$Exe) {
   try { $new = Set-McpServerEntry $text $Name $Exe } catch { throw "$Path was not changed: $($_.Exception.Message)" }
   $dir = Split-Path -Parent $Path
   if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
-  $tmp = "$Path.noted-tmp"
+  $tmp = "$Path.noted-$([guid]::NewGuid().ToString('N')).tmp"
   try {
     [IO.File]::WriteAllBytes($tmp, (New-Object Text.UTF8Encoding($false)).GetBytes($new))
     $now = Read-ConfigBytes $Path
     $same = ($null -eq $bytes -and $null -eq $now) -or ($null -ne $bytes -and $null -ne $now -and [Linq.Enumerable]::SequenceEqual([byte[]]$bytes, [byte[]]$now))
     if (-not $same) { throw 'it was changed by another program while this script ran; run the script again' }
+    # A program that writes between this check and the Replace below still
+    # wins the race unnoticed: the window is a few microseconds, and Replace
+    # fails (leaving the config alone) while the program holds the file open.
     if ($null -ne $bytes) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
     else { [IO.File]::Move($tmp, $Path) }
   } catch {
@@ -406,7 +416,9 @@ if (-not $Exe) {
   if (-not $Exe) { throw "noted_mcp.exe not found. Pass -Exe <path>, or build the release first (app\scripts\package-windows.ps1)." }
 }
 $Exe = (Resolve-Path $Exe).Path
-if (-not $NoCopy) {
+if ($PrintOnly) {
+  # Prints only: nothing is copied, so the entry shows the exe where it is.
+} elseif (-not $NoCopy) {
   $copy = Update-McpCopy $Exe $LocalAppData
   if ($copy) { $Exe = $copy } else {
     Write-Warning "Could not make the copy in %LOCALAPPDATA%\Noted\mcp, so '$Exe' is registered in place. A Claude session running it will block rebuilding the release zip. Run this script again when the copy can be made."
@@ -456,7 +468,7 @@ if (-not $PrintOnly -and -not $SkipDesktop) {
     $target = Get-DesktopConfigTarget $AppData $LocalAppData $DesktopConfig
     if (-not $target) {
       Write-Host 'Claude desktop was not found for this user; its configuration was not written.'
-    } elseif ((Test-PackagedProcess) -and $target.Kind -ne 'explicit') {
+    } elseif (Test-PackagedProcess $PackageApiResult) {
       throw 'this script runs inside a packaged app, whose writes under AppData go to a private copy that Claude desktop does not read. Run it from a normal PowerShell window (Start menu > Windows PowerShell), not from a terminal inside a packaged app.'
     } else {
       Write-DesktopConfig $target.Path $Name $Exe

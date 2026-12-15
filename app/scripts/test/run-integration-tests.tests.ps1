@@ -22,10 +22,9 @@ $fakeReal = Join-Path ([IO.Path]::GetTempPath()) 'noted-test-real'
 $fakeRealApp = Join-Path $fakeReal 'AppData'
 $fakeRealLocal = Join-Path $fakeReal 'Local'
 
+# Defines one function of the script (globally) by parsing the file.
 function Get-Fn([string]$Name) {
-  $ast = [Management.Automation.Language.Parser]::ParseFile($script, [ref]$null, [ref]$null)
-  $fn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $Name }, $true) | Select-Object -First 1
-  . ([scriptblock]::Create($fn.Extent.Text))
+  Import-ScriptFunction $script $Name
 }
 
 # An app folder with test files (including one in android/, one that isn't a
@@ -72,7 +71,7 @@ function Invoke-Fake([string[]]$ScriptArgs, [switch]$NoFlutter, [string]$WorkDir
 # scratch folders flutter saw are gone and whether a neighbouring
 # noted_it_appdata_* folder (not the script's) survived.
 function Invoke-InProcess([switch]$NoFlutter, [string[]]$RunArgs = @()) {
-  . Get-Fn 'Get-PathSegments'; . Get-Fn 'Test-AndroidPath'; . Get-Fn 'Remove-StaleCmakeCache'; . Get-Fn 'Invoke-IntegrationRun'
+  Get-Fn 'Get-PathSegments'; Get-Fn 'Test-AndroidPath'; Get-Fn 'Remove-StaleCmakeCache'; Get-Fn 'Invoke-IntegrationRun'
   $dir = New-FakeApp
   $neighbour = Join-Path ([IO.Path]::GetTempPath()) ('noted_it_appdata_' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Force $neighbour | Out-Null
@@ -347,7 +346,7 @@ Describe 'run-integration-tests' {
   }
 
   Context 'Remove-StaleCmakeCache' {
-    . Get-Fn 'Remove-StaleCmakeCache'
+    Get-Fn 'Remove-StaleCmakeCache'
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('noted-it-test-' + [guid]::NewGuid().ToString('N'))
     $exe = Join-Path $tmp 'cl.exe'
     New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -367,7 +366,7 @@ Describe 'run-integration-tests' {
     It 'deletes the cache and CMakeFiles, only those, when a compiler path is gone' {
       $app = New-App @("CMAKE_C_COMPILER:FILEPATH=$exe", "CMAKE_CXX_COMPILER:FILEPATH=$tmp\gone\cl.exe")
       $b = Join-Path $app 'build\windows\x64'
-      $out = & { Remove-StaleCmakeCache $app } 6>&1
+      $out = Remove-StaleCmakeCache $app 6>&1
       Test-Path (Join-Path $b 'CMakeCache.txt') | Should Be $false
       Test-Path (Join-Path $b 'CMakeFiles') | Should Be $false
       Test-Path (Join-Path $b 'other.txt') | Should Be $true

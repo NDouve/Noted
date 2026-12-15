@@ -9,20 +9,26 @@
 
 .DESCRIPTION
   The real targets are Claude Code's MCP list (%USERPROFILE%\.claude.json or
-  CLAUDE_CONFIG_DIR), Claude desktop's config (%APPDATA%\Claude and the
-  packaged copy under %LOCALAPPDATA%\Packages), the MCP copy in
-  %LOCALAPPDATA%\Noted\mcp and Noted's data in %APPDATA%\Noted.
+  CLAUDE_CONFIG_DIR, and a project's .mcp.json), Claude desktop's config
+  (%APPDATA%\Claude and the packaged copy under %LOCALAPPDATA%\Packages), the
+  MCP folder in %LOCALAPPDATA%\Noted\mcp, Noted's data in %APPDATA%\Noted, the
+  Noted shortcuts on the Desktop and in the Start menu, and Noted's keys in
+  HKCU\Software\Classes.
 
   Static: a test starts a script under test only through Invoke-ScratchScript
   or Invoke-ScratchPowerShell. They require every target parameter of the
   script, refuse a path outside the temp folder (or one on a real target) and
   point APPDATA, LOCALAPPDATA, USERPROFILE and CLAUDE_CONFIG_DIR at scratch
-  folders for the run. Get-UnsafeLaunches finds a suite that starts a script
-  any other way; the guard Describe in register-mcp.tests.ps1 fails on one.
+  folders for the run. A test loads a script's functions only with
+  Import-ScriptFunction, which parses the file and takes nothing but function
+  definitions. Get-UnsafeLaunches finds a suite that does anything else (see
+  its comment for the forms it flags and the ones it cannot see); the guard
+  Describe in register-mcp.tests.ps1 fails on one.
 
-  Runtime: Get-RealTargetSnapshot records existence, size and time (never the
-  contents) of the real files, and Assert-RealTargetsUntouched, run last in
-  every suite, fails when one changed.
+  Runtime: Get-RealTargetSnapshot records existence, size and time of the real
+  files (for the Claude Code config only whether the noted entry's command
+  is the same, as a hash), and Assert-RealTargetsUntouched, run last in every
+  suite, fails when one changed.
 #>
 
 # The real environment, taken once per Pester process, before any test
@@ -33,16 +39,25 @@ if (-not $global:NotedRealEnv) {
     LocalAppData    = $env:LOCALAPPDATA
     UserProfile     = $env:USERPROFILE
     ClaudeConfigDir = $env:CLAUDE_CONFIG_DIR
+    TempPath        = [IO.Path]::GetTempPath()
+    StartMenu       = [Environment]::GetFolderPath('Programs')
+    Desktop         = [Environment]::GetFolderPath('Desktop')
+    ProjectRoot     = Split-Path (Split-Path (Split-Path $PSScriptRoot))
+    WorkDir         = (Get-Location).Path
+    RegistryBase    = 'Software\Classes'
   }
 }
 
 # The target parameters each script under test must be given.
 $script:ScriptTargets = @{
-  'register-mcp.ps1'        = @('AppData', 'LocalAppData', 'ClaudeCommand', 'ClaudeConfigDir')
-  'package-windows.ps1'     = @('LocalAppData')
-  'install-shortcuts.ps1'   = @('LocalAppData')
+  'register-mcp.ps1'          = @('AppData', 'LocalAppData', 'ClaudeCommand', 'ClaudeConfigDir')
+  'package-windows.ps1'       = @('LocalAppData')
+  'install-shortcuts.ps1'     = @('LocalAppData', 'StartMenu', 'Desktop', 'RegistryRoot')
   'run-integration-tests.ps1' = @()
 }
+# Never passed in a test: it stops Explorer.
+$script:Forbidden = @{ 'install-shortcuts.ps1' = @('ResetIconCache') }
+$script:EnvTargets = 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'CLAUDE_CONFIG_DIR'
 
 function Get-FullPath([string]$Path) {
   [IO.Path]::GetFullPath($Path).TrimEnd('\')
@@ -65,51 +80,149 @@ function Get-RealRoots {
   }
   if ($r.UserProfile) { $roots += (Join-Path $r.UserProfile '.claude'), (Join-Path $r.UserProfile '.claude.json') }
   if ($r.ClaudeConfigDir) { $roots += $r.ClaudeConfigDir }
+  if ($r.StartMenu) { $roots += $r.StartMenu }
+  if ($r.Desktop) { $roots += $r.Desktop }
   $roots
 }
 
 # Throws unless $Path is under the temp folder and not on a real target.
 function Assert-ScratchPath([string]$Path, [string]$What = 'path') {
   if (-not $Path) { throw "scratch guard: $What is empty" }
-  if (-not (Test-UnderPath $Path ([IO.Path]::GetTempPath()))) { throw "scratch guard: $What '$Path' is outside the temp folder" }
+  if (-not (Test-UnderPath $Path $global:NotedRealEnv.TempPath)) { throw "scratch guard: $What '$Path' is outside the temp folder" }
   foreach ($root in Get-RealRoots) {
     if (Test-UnderPath $Path $root) { throw "scratch guard: $What '$Path' is on a real target ($root)" }
   }
 }
 
+# A registry key a test may use: HKCU:\Software\Noted-Test-<32 hex digits>[\...].
+function Assert-ScratchRegistryRoot([string]$Key) {
+  if ($Key -notmatch '^HKCU:\\Software\\Noted-Test-[0-9a-f]{32}(\\.*)?$') { throw "scratch guard: registry key '$Key' is not HKCU:\Software\Noted-Test-<guid>" }
+}
+
+function Get-RegistryLastWrite($Key) {
+  if (-not ('NotedRegProbe' -as [type])) {
+    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class NotedRegProbe { [DllImport("advapi32.dll")] static extern int RegQueryInfoKey(IntPtr h, IntPtr a, IntPtr b, IntPtr c, IntPtr d, IntPtr e, IntPtr f, IntPtr g, IntPtr i, IntPtr j, IntPtr k, out long lastWrite); public static long LastWrite(IntPtr h) { long t; return RegQueryInfoKey(h, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out t) == 0 ? t : -1; } }'
+  }
+  [NotedRegProbe]::LastWrite($Key.Handle.DangerousGetHandle())
+}
+
+# Hash of mcpServers.noted.command in a Claude Code config; nothing else of the
+# file is kept or shown.
+function Get-NotedCommandHash([string]$Path) {
+  try {
+    Add-Type -AssemblyName System.Web.Extensions
+    $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+    $ser.MaxJsonLength = [int]::MaxValue
+    $o = $ser.DeserializeObject([IO.File]::ReadAllText($Path))
+    $cmd = $o['mcpServers']['noted']['command']
+    if ($null -eq $cmd) { return 'no noted entry' }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    return 'noted ' + [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$cmd)))
+  } catch { return 'no noted entry' }
+}
+
 function Get-RealTargetFiles {
   $r = $global:NotedRealEnv
   $files = @()
-  if ($r.UserProfile) { $files += Join-Path $r.UserProfile '.claude.json' }
-  if ($r.ClaudeConfigDir) { $files += Join-Path $r.ClaudeConfigDir '.claude.json' }
   if ($r.AppData) {
     $files += Join-Path $r.AppData 'Claude\claude_desktop_config.json'
     $files += Join-Path $r.AppData 'Noted\settings.json'
     $files += Join-Path $r.AppData 'Noted\binders.json'
   }
   if ($r.LocalAppData) {
-    $files += Join-Path $r.LocalAppData 'Noted\mcp\noted_mcp.exe'
+    $mcp = Join-Path $r.LocalAppData 'Noted\mcp'
+    $files += $mcp
+    foreach ($f in @(Get-ChildItem -LiteralPath $mcp -Recurse -Force -ErrorAction SilentlyContinue)) { $files += $f.FullName }
     foreach ($pkg in @(Get-ChildItem -LiteralPath (Join-Path $r.LocalAppData 'Packages') -Directory -Filter 'Claude_*' -ErrorAction SilentlyContinue)) {
       $files += Join-Path $pkg.FullName 'LocalCache\Roaming\Claude\claude_desktop_config.json'
     }
   }
-  $files
+  if ($r.StartMenu) { $files += Join-Path $r.StartMenu 'Noted.lnk' }
+  if ($r.Desktop) { $files += Join-Path $r.Desktop 'Noted.lnk' }
+  if ($r.ProjectRoot) { $files += Join-Path $r.ProjectRoot '.mcp.json' }
+  if ($r.WorkDir) { $files += Join-Path $r.WorkDir '.mcp.json' }
+  $files | Select-Object -Unique
 }
 
-# Existence, size and time of the real files; never their contents.
+function Get-RealClaudeConfigs {
+  $r = $global:NotedRealEnv
+  $c = @()
+  if ($r.UserProfile) { $c += Join-Path $r.UserProfile '.claude.json' }
+  if ($r.ClaudeConfigDir) { $c += Join-Path $r.ClaudeConfigDir '.claude.json' }
+  $c | Select-Object -Unique
+}
+
+$script:RealRegistryKeys = 'Noted.Page', 'Applications\noted.exe', 'SystemFileAssociations\.json\shell\Noted.OpenBinder', '.canvas', '.canvas\OpenWithProgids'
+
+# Existence, size and time of the real files (their contents are not read, but
+# the noted command in the Claude Code config is hashed), and last write time,
+# value names and subkey names (not values) of Noted's registry keys.
 function Get-RealTargetSnapshot {
+  $r = $global:NotedRealEnv
   $snap = @{}
   foreach ($f in Get-RealTargetFiles) {
-    $i = Get-Item -LiteralPath $f -ErrorAction SilentlyContinue
+    $i = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
     $snap[$f] = if ($i) { "$($i.Length)|$($i.LastWriteTimeUtc.Ticks)" } else { 'absent' }
+  }
+  foreach ($f in Get-RealClaudeConfigs) {
+    $snap[$f] = if (Test-Path -LiteralPath $f) { Get-NotedCommandHash $f } else { 'absent' }
+  }
+  foreach ($k in $script:RealRegistryKeys) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("$($r.RegistryBase)\$k")
+    $snap["HKCU:\$($r.RegistryBase)\$k"] = if ($key) {
+      try { "$(Get-RegistryLastWrite $key)|$(($key.GetValueNames() | Sort-Object) -join ',')|$(($key.GetSubKeyNames() | Sort-Object) -join ',')" } finally { $key.Close() }
+    } else { 'absent' }
   }
   $snap
 }
 
 function Assert-RealTargetsUntouched($Before) {
   $now = Get-RealTargetSnapshot
-  $changed = @($Before.Keys | Where-Object { $Before[$_] -ne $now[$_] })
+  $keys = @($Before.Keys) + @($now.Keys) | Select-Object -Unique
+  $changed = @($keys | Where-Object { $Before[$_] -ne $now[$_] })
   if ($changed.Count -gt 0) { throw "scratch guard: a real target changed during the tests: $($changed -join ', ')" }
+}
+
+# Restores the variables Set-ScratchEnv changed.
+function Restore-ScratchEnv($Old) {
+  foreach ($k in $Old.Keys) { [Environment]::SetEnvironmentVariable($k, $Old[$k]) }
+}
+
+function Set-ScratchEnv([string]$Scratch) {
+  $old = @{}
+  $new = [ordered]@{
+    APPDATA           = Join-Path $Scratch 'env\AppData'
+    LOCALAPPDATA      = Join-Path $Scratch 'env\Local'
+    USERPROFILE       = Join-Path $Scratch 'env\User'
+    CLAUDE_CONFIG_DIR = Join-Path $Scratch 'env\ClaudeConfig'
+  }
+  try {
+    foreach ($k in $new.Keys) {
+      $old[$k] = [Environment]::GetEnvironmentVariable($k)
+      New-Item -ItemType Directory -Force $new[$k] | Out-Null
+      Assert-ScratchPath $new[$k] $k
+      [Environment]::SetEnvironmentVariable($k, $new[$k])
+    }
+  } catch {
+    Restore-ScratchEnv $old
+    throw
+  }
+  $old
+}
+
+function Assert-ScriptArguments([string]$Script, [hashtable]$Params, [string[]]$Targets) {
+  $name = Split-Path -Leaf $Script
+  foreach ($f in @($script:Forbidden[$name])) {
+    # PowerShell binds an abbreviation of a parameter name too.
+    foreach ($k in $Params.Keys) { if ($f -and $f -like "$k*") { throw "scratch guard: -$f (as -$k) is never passed in a test" } }
+  }
+  foreach ($t in @($Targets)) {
+    if ($t -and -not $Params.ContainsKey($t)) { throw "scratch guard: -$t was not passed" }
+  }
+  foreach ($k in $Params.Keys) {
+    if ($k -eq 'RegistryRoot') { Assert-ScratchRegistryRoot ([string]$Params[$k]) }
+    elseif ($k -in 'AppData', 'LocalAppData', 'ClaudeCommand', 'ClaudeConfigDir', 'DesktopConfig', 'StartMenu', 'Desktop') { Assert-ScratchPath ([string]$Params[$k]) "-$k" }
+  }
 }
 
 # Runs a script under test in this process, with every target parameter given
@@ -118,25 +231,26 @@ function Assert-RealTargetsUntouched($Before) {
 function Invoke-ScratchScript([string]$Script, [hashtable]$Params = @{}, [string]$Scratch, [string[]]$Targets) {
   Assert-ScratchPath $Scratch 'Scratch'
   Assert-ScratchPath $Script 'script'
+  $name = Split-Path -Leaf $Script
   if (-not $PSBoundParameters.ContainsKey('Targets')) {
-    $name = Split-Path -Leaf $Script
-    if ($name -eq 'run.ps1') { $name = 'run-integration-tests.ps1' }
     if (-not $script:ScriptTargets.ContainsKey($name)) { throw "scratch guard: '$name' is not a known script; add its target parameters to ScratchGuard.ps1" }
     $Targets = $script:ScriptTargets[$name]
   }
-  foreach ($t in @($Targets) + @('DesktopConfig', 'ClaudeConfigDir', 'AppData', 'LocalAppData', 'ClaudeCommand')) {
-    if ($Targets -contains $t -and -not $Params.ContainsKey($t)) { throw "scratch guard: -$t was not passed" }
-    if ($Params.ContainsKey($t)) { Assert-ScratchPath ([string]$Params[$t]) "-$t" }
-  }
+  Assert-ScriptArguments $Script $Params $Targets
   $saved = Set-ScratchEnv $Scratch
   try { & $Script @Params *>&1 } finally { Restore-ScratchEnv $saved }
 }
 
 # Runs a script in a child powershell with the same guard. $ArgList is passed
-# after -File <script>; $Extra are more environment variables for the child.
+# after -File <script>; $Extra are more environment variables for the child
+# (APPDATA, LOCALAPPDATA, USERPROFILE and CLAUDE_CONFIG_DIR only to a scratch
+# path).
 function Invoke-ScratchPowerShell([string]$Script, [string[]]$ArgList = @(), [string]$Scratch, [hashtable]$Extra = @{}, [string]$WorkDir) {
   Assert-ScratchPath $Scratch 'Scratch'
   Assert-ScratchPath $Script 'script'
+  foreach ($k in $Extra.Keys) {
+    if ($k -in $script:EnvTargets) { Assert-ScratchPath ([string]$Extra[$k]) "-Extra $k" }
+  }
   $ps = (Get-Command powershell).Source
   $saved = Set-ScratchEnv $Scratch
   $olds = @{}
@@ -161,25 +275,40 @@ function Invoke-ScratchPowerShellCommand([string]$Command, [string]$Scratch, [st
   } finally { Restore-ScratchEnv $saved }
 }
 
-function Set-ScratchEnv([string]$Scratch) {
-  $old = @{}
-  $new = @{
-    APPDATA           = Join-Path $Scratch 'env\AppData'
-    LOCALAPPDATA      = Join-Path $Scratch 'env\Local'
-    USERPROFILE       = Join-Path $Scratch 'env\User'
-    CLAUDE_CONFIG_DIR = Join-Path $Scratch 'env\ClaudeConfig'
-  }
-  foreach ($k in $new.Keys) {
-    $old[$k] = [Environment]::GetEnvironmentVariable($k)
-    New-Item -ItemType Directory -Force $new[$k] | Out-Null
-    Assert-ScratchPath $new[$k] $k
-    [Environment]::SetEnvironmentVariable($k, $new[$k])
-  }
-  $old
+# The text of a top-level function in a script file, found by parsing it.
+function Get-ScriptFunctionText([string]$Path, [string]$Name) {
+  $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+  $fn = $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq $Name } | Select-Object -First 1
+  if (-not $fn) { throw "scratch guard: function $Name not found in $Path" }
+  $fn.Extent.Text
 }
 
-function Restore-ScratchEnv($Old) {
-  foreach ($k in $Old.Keys) { [Environment]::SetEnvironmentVariable($k, $Old[$k]) }
+# Defines (globally) the top-level functions of a script file, all of them or
+# those named, by parsing the file. Nothing but function definitions is
+# taken, never the script's own statements; it throws if the text it would
+# run is anything else.
+function Import-ScriptFunction([string]$Path, [string[]]$Name) {
+  $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+  $fns = @($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] })
+  if ($Name) {
+    foreach ($n in $Name) { if (-not ($fns | Where-Object { $_.Name -eq $n })) { throw "scratch guard: function $n not found in $Path" } }
+    $fns = @($fns | Where-Object { $Name -contains $_.Name })
+  }
+  foreach ($fn in $fns) {
+    $text = $fn.Extent.Text -replace '^function\s+', 'function global:'
+    $check = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null)
+    $stmts = @($check.EndBlock.Statements)
+    if ($stmts.Count -ne 1 -or $stmts[0] -isnot [Management.Automation.Language.FunctionDefinitionAst] -or $check.ParamBlock) {
+      throw "scratch guard: refusing to run anything but the function definition $($fn.Name)"
+    }
+    & ([scriptblock]::Create($text))
+  }
+}
+
+# Reads the target of a shortcut (a COM call kept out of the suites).
+function Get-ShortcutTarget([string]$Lnk) {
+  $shell = New-Object -ComObject WScript.Shell
+  $shell.CreateShortcut($Lnk).TargetPath
 }
 
 # A fake `claude` command: appends "<CLAUDE_CONFIG_DIR>|<arguments>" to
@@ -192,30 +321,94 @@ function New-FakeClaude([string]$Dir) {
   $cmd
 }
 
-# Finds the ways a suite starts a script that bypass the helpers above.
-# Returns one line per finding ("line N: what").
+# The guarded in-process functions: parameter names in order. A call must give
+# every one, by name or position (a named argument counts once).
+$script:GuardedFunctions = @{
+  'update-mcpcopy'           = @('Source', 'Root')
+  'get-desktopconfigtarget'  = @('AppData', 'LocalAppData', 'Override')
+  'write-desktopconfig'      = @('Path', 'Name', 'Exe')
+  'test-mcpentry'            = @('Path', 'Name')
+  'read-configbytes'         = @('Path')
+}
+
+# Finds the ways a suite starts a script, or runs script text, other than
+# through Invoke-ScratchScript, Invoke-ScratchPowerShell and
+# Import-ScriptFunction. Returns one line per finding ("line N: what"); a file
+# that does not parse is a finding. Flags:
+#   * `&` or `.` on anything but a plain command name (a variable, a path, a
+#     string, a parenthesis, a script block), and a command name that is a
+#     path or ends in .ps1 .exe .cmd .bat;
+#   * powershell, pwsh, cmd, Start-Process (saps, start), Start-Job (sajb),
+#     Start-ThreadJob, Invoke-Command (icm), Invoke-Expression (iex),
+#     Invoke-Item, Add-Type, Set-Alias and New-Alias, and New-Object of a COM
+#     object or a process;
+#   * [scriptblock]::Create, .InvokeScript, .NewScriptBlock, .AddScript,
+#     .Invoke() and friends, and the types System.Diagnostics.Process, its
+#     ProcessStartInfo and PowerShell;
+#   * a call to one of the guarded functions (above) that leaves a target
+#     argument out, uses splatting, or passes $env:APPDATA, LOCALAPPDATA,
+#     USERPROFILE, CLAUDE_CONFIG_DIR or HOME.
+# Not seen: a bare command name that is really an exe or script on PATH (a
+# test fake is a function, and there is no way to tell them apart here),
+# script text run by something not listed (a module, Invoke-Pester on another
+# file, a COM or .NET type not listed), and what a function defined in
+# another file does. The guard is therefore a fence for mistakes, not a proof;
+# the runtime snapshot is the second layer.
 function Get-UnsafeLaunches([string]$Path) {
-  $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+  $errors = $null
+  $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$errors)
   $found = @()
-  $launchers = 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe', 'cmd', 'cmd.exe', 'start-process', 'invoke-expression', 'iex', 'invoke-command', 'start'
-  $scriptVars = '^(reg|pkg|script|ps|exe|scriptPath|regScript)$'
-  $cmds = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true)
-  foreach ($c in $cmds) {
+  if ($errors -and @($errors).Count -gt 0) { return @("line $(@($errors)[0].Extent.StartLineNumber): the file does not parse") }
+  $launchers = 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe', 'cmd', 'cmd.exe', 'start-process', 'saps', 'start', 'start-job', 'sajb', 'start-threadjob', 'invoke-expression', 'iex', 'invoke-command', 'icm', 'invoke-item', 'ii', 'add-type', 'set-alias', 'new-alias', 'sal', 'nal'
+  $badTypes = '^(system\.)?(diagnostics\.process|diagnostics\.processstartinfo|management\.automation\.powershell|management\.automation\.runspaces\..*|powershell)$'
+  $badMembers = 'invokescript', 'newscriptblock', 'addscript', 'invoke', 'invokereturnasis', 'invokewithcontext', 'invokecommand'
+  $envRef = '\$env:(APPDATA|LOCALAPPDATA|USERPROFILE|CLAUDE_CONFIG_DIR|HOME)\b'
+
+  foreach ($c in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true)) {
+    $line = $c.Extent.StartLineNumber
     $first = $c.CommandElements[0]
     $name = $c.GetCommandName()
-    $line = $c.Extent.StartLineNumber
-    if ($name -and $launchers -contains $name.ToLowerInvariant()) { $found += "line ${line}: starts a program with '$name'"; continue }
-    if ($name -and $name -match '\.ps1$') { $found += "line ${line}: starts the script '$name' directly"; continue }
+    $lower = if ($name) { $name.ToLowerInvariant() } else { $null }
+    if ($lower -and $launchers -contains $lower) { $found += "line ${line}: starts a program or runs text with '$name'"; continue }
+    if ($lower -eq 'new-object' -and $c.Extent.Text -match '(?i)comobject|diagnostics\.process|processstartinfo') { $found += "line ${line}: New-Object of a COM object or a process"; continue }
+    if ($name -and ($name -match '\.(ps1|exe|cmd|bat|com)$' -or $name -match '[\\/]')) { $found += "line ${line}: starts '$name' directly"; continue }
     if ($c.InvocationOperator -ne 'Unknown') {
-      if ($first -is [Management.Automation.Language.VariableExpressionAst] -and $first.VariablePath.UserPath -match ('(^|:)' + $scriptVars.Trim('^$') + '$')) {
-        $found += "line ${line}: calls the script held in `$$($first.VariablePath.UserPath) directly"
-      } elseif ($first -is [Management.Automation.Language.StringConstantExpressionAst] -and $first.Value -match '\.ps1$') {
-        $found += "line ${line}: calls the script '$($first.Value)' directly"
+      $plain = $first -is [Management.Automation.Language.StringConstantExpressionAst] -and $first.StringConstantType -eq 'BareWord' -and $first.Value -match '^[A-Za-z_][\w-]*$'
+      $guardLoad = $c.Extent.Text -match "^\.\s*\(Join-Path \`$PSScriptRoot 'ScratchGuard\.ps1'\)\s*$"
+      if (-not $plain -and -not $guardLoad) {
+        $what = if ($first -is [Management.Automation.Language.VariableExpressionAst]) { "calls the script held in `$$($first.VariablePath.UserPath) directly" } else { "uses '$($c.InvocationOperator)' on '$($first.Extent.Text)', not a plain function name" }
+        $found += "line ${line}: $what"
+        continue
       }
     }
-    if ($name -eq 'Update-McpCopy' -and @($c.CommandElements).Count -lt 3) {
-      $found += "line ${line}: Update-McpCopy without an explicit root"
+    if ($lower -and $script:GuardedFunctions.ContainsKey($lower)) {
+      $params = $script:GuardedFunctions[$lower]
+      $named = @(); $pos = 0; $bad = $false
+      $els = @($c.CommandElements | Select-Object -Skip 1)
+      for ($i = 0; $i -lt $els.Count; $i++) {
+        $e = $els[$i]
+        if ($e -is [Management.Automation.Language.CommandParameterAst]) {
+          $m = @($params | Where-Object { $_ -like "$($e.ParameterName)*" })
+          if ($m.Count -ne 1) { $bad = $true } else { $named += $m[0] }
+          if (-not $e.Argument) { $i++ }
+        } elseif ($e -is [Management.Automation.Language.VariableExpressionAst] -and $e.Splatted) { $bad = $true }
+        else { $pos++ }
+      }
+      $rest = @($params | Where-Object { $named -notcontains $_ })
+      if ($bad -or $pos -lt $rest.Count) { $found += "line ${line}: $name without every target argument ($($params -join ', ')) given explicitly" }
+      elseif ($c.Extent.Text -match $envRef) { $found += "line ${line}: $name given the real environment" }
     }
   }
-  $found
+  foreach ($m in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] }, $true)) {
+    $line = $m.Extent.StartLineNumber
+    $member = "$($m.Member.Extent.Text)".Trim("'", '"').ToLowerInvariant()
+    $typeName = if ($m.Expression -is [Management.Automation.Language.TypeExpressionAst]) { $m.Expression.TypeName.FullName.ToLowerInvariant() } else { $null }
+    if ($typeName -match '^(system\.management\.automation\.)?scriptblock$' -and $member -eq 'create') { $found += "line ${line}: [scriptblock]::Create runs script text"; continue }
+    if ($typeName -match '(^|\.)process$' -and $member -eq 'start') { $found += "line ${line}: [Process]::Start starts a program"; continue }
+    if ($badMembers -contains $member) { $found += "line ${line}: .$($m.Member.Extent.Text)() runs code" }
+  }
+  foreach ($t in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.TypeExpressionAst] }, $true)) {
+    if ($t.TypeName.FullName -match $badTypes) { $found += "line $($t.Extent.StartLineNumber): uses the type [$($t.TypeName.FullName)]" }
+  }
+  $found | Select-Object -Unique
 }
