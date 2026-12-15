@@ -900,6 +900,17 @@ Describe 'the scratch guard' {
       }
     }
 
+    It 'sees a change in a Claude Code config it cannot parse, by its size and time' {
+      $st = Enter-FakeReal; $f = $st.Fake
+      try {
+        $cfg = Join-Path $f.UserProfile '.claude.json'
+        Set-Content $cfg ('// a comment the parser rejects' + "`n" + $claudeBase)
+        $s = Get-RealTargetSnapshot
+        Start-Sleep -Milliseconds 30
+        Set-Content $cfg ('// a comment the parser rejects' + "`n" + $claudeBase.Replace('C:\\a.exe', 'C:\\b.exe'))
+        Test-Changed $s | Should Be $true
+      } finally { Exit-FakeReal $st }
+    }
     It 'sees the Claude Code config removed' {
       $st = Enter-FakeReal; $f = $st.Fake
       try {

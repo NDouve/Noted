@@ -157,7 +157,11 @@ function Get-ClaudeConfigHashes([string]$Path) {
       return @{ mcpServers = $top; projects = (Get-TextHash $proj) }
     } catch { if ($try -eq 0) { Start-Sleep -Milliseconds 200 } }
   }
-  @{ mcpServers = 'unreadable'; projects = 'unreadable' }
+  # Unreadable both times would compare equal and hide a change: fall back to
+  # the file's size and time.
+  $i = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+  $mark = if ($i) { "unreadable:$($i.Length):$($i.LastWriteTimeUtc.Ticks)" } else { 'unreadable' }
+  @{ mcpServers = $mark; projects = $mark }
 }
 
 function Get-RealTargetFiles {
