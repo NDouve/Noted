@@ -205,6 +205,45 @@ void main() {
       await tester.pumpAndSettle();
       expect(picked, same(item));
     });
+
+    testWidgets('the picker says there are no templates when the list is empty, and only then', (
+      tester,
+    ) async {
+      final user = TemplateItem(
+        NotedTemplate.forPage(
+          name: 'Mine',
+          page: developmentTrackerTemplate.page,
+          id: 'bbbbbbbbbbbbbbbb',
+        ),
+        '${root.path}/bbbbbbbbbbbbbbbb.notedtemplate',
+        null,
+        ContentIdentity.ofBytes(const [3]),
+      );
+      Future<void> open(TemplateListing listing) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => pickTemplate(context, nb, listing, title: 'New page'),
+                child: const Text('go'),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('go'));
+        await tester.pumpAndSettle();
+      }
+
+      await open(const TemplateListing([], []));
+      expect(find.text('There are no templates yet.'), findsOneWidget);
+      expect(find.byType(ListView), findsNothing);
+      await tester.tapAt(const Offset(1, 1)); // dismiss
+      await tester.pumpAndSettle();
+
+      await open(TemplateListing([user], const []));
+      expect(find.text('There are no templates yet.'), findsNothing);
+      expect(find.text('Mine'), findsOneWidget);
+    });
   });
 
   group('creating a page from it', () {
