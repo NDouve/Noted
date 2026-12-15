@@ -14,10 +14,13 @@ on:
 permissions:
   contents: read
 
-# A newer run on the same ref replaces the one still in progress.
+# A newer run on the same branch or pull request replaces the one still in
+# progress. On main every commit has its own group, so a push never cancels or
+# replaces the run of an earlier commit (a group holds one running and one
+# pending run, and a third would drop the pending one).
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   FLUTTER_VERSION: 3.47.8
