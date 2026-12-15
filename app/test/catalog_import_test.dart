@@ -70,6 +70,56 @@ Directory? _repositoryRoot() {
   }
 }
 
+/// [path] with links resolved as far as it exists, lower-cased, with a trailing
+/// separator, so that two of them compare as prefixes.
+String _resolved(String path) {
+  FileSystemEntity d = FileSystemEntity.isDirectorySync(path) ? Directory(path).absolute : File(path).absolute;
+  final rest = <String>[];
+  while (!d.existsSync()) {
+    rest.insert(0, d.uri.pathSegments.where((s) => s.isNotEmpty).last);
+    final up = d.parent;
+    if (up.path == d.path) break;
+    d = up;
+  }
+  var base = d.existsSync() ? d.resolveSymbolicLinksSync() : d.path;
+  for (final s in rest) {
+    base = '$base${Platform.pathSeparator}$s';
+  }
+  base = Directory(base).absolute.uri.normalizePath().toFilePath().toLowerCase();
+  return base.endsWith(Platform.pathSeparator) ? base : '$base${Platform.pathSeparator}';
+}
+
+/// The folders the results file must stay out of: this work tree and the parent
+/// of the repository's common git dir (the main work tree, when this is a
+/// linked one).
+List<String> _protectedRoots() {
+  final roots = <String>[];
+  final repo = _repositoryRoot();
+  if (repo != null) roots.add(_resolved(repo.path));
+  try {
+    final r = Process.runSync('git', ['rev-parse', '--git-common-dir']);
+    final out = '${r.stdout}'.trim();
+    if (r.exitCode == 0 && out.isNotEmpty) {
+      final common = Directory(out).isAbsolute ? Directory(out) : Directory('${Directory.current.path}/$out');
+      roots.add(_resolved(common.parent.path));
+    }
+  } on Object {
+    // No git: the work tree check above stands.
+  }
+  return roots;
+}
+
+/// The commit [dir] is at, or a note that it isn't a git checkout.
+String _headCommit(String dir) {
+  try {
+    final r = Process.runSync('git', ['-C', dir, 'rev-parse', 'HEAD']);
+    final out = '${r.stdout}'.trim();
+    return r.exitCode == 0 && out.isNotEmpty ? out : 'unknown';
+  } on Object {
+    return 'unknown';
+  }
+}
+
 void _strings(Object? j, void Function(String) each) {
   if (j is String) {
     each(j);
@@ -106,6 +156,77 @@ String _canonical(Object? v) => jsonEncode(
       : v,
 );
 
+/// The first key that appears twice in one object of the JSON [text] (jsonDecode
+/// keeps the last of two), or null. A text that isn't valid JSON gives null.
+String? _duplicateKey(String text) {
+  var i = 0;
+  String? found;
+  void space() {
+    while (i < text.length && ' \t\r\n'.contains(text[i])) {
+      i++;
+    }
+  }
+
+  String string() {
+    final start = i++;
+    while (text[i] != '"') {
+      if (text[i] == r'\') i++;
+      i++;
+    }
+    i++;
+    return jsonDecode(text.substring(start, i)) as String;
+  }
+
+  void value() {
+    space();
+    final c = text[i];
+    if (c == '{') {
+      i++;
+      final seen = <String>{};
+      space();
+      if (text[i] == '}') {
+        i++;
+        return;
+      }
+      while (true) {
+        space();
+        final k = string();
+        if (!seen.add(k)) found ??= k;
+        space();
+        i++; // the colon
+        value();
+        space();
+        if (text[i++] == '}') return;
+      }
+    } else if (c == '[') {
+      i++;
+      space();
+      if (text[i] == ']') {
+        i++;
+        return;
+      }
+      while (true) {
+        value();
+        space();
+        if (text[i++] == ']') return;
+      }
+    } else if (c == '"') {
+      string();
+    } else {
+      while (i < text.length && !',]} \t\r\n'.contains(text[i])) {
+        i++;
+      }
+    }
+  }
+
+  try {
+    value();
+  } on Object {
+    return null;
+  }
+  return found;
+}
+
 /// What is wrong with one instantiated page, as plain sentences.
 List<String> _pageProblems(String where, String text, CodecRegistry codecs) {
   final out = <String>[];
@@ -126,6 +247,8 @@ List<String> _pageProblems(String where, String text, CodecRegistry codecs) {
       out.add('$where: box ${n.id} (${n.typeId}) is unsupported: ${r.reason.name}');
     }
     if (n.noted.containsKey('seal') || n.isSealed) out.add('$where: box ${n.id} has a seal');
+    final dup = n.data == null ? null : _duplicateKey(n.data!.text);
+    if (dup != null) out.add('$where: box ${n.id} has the key "$dup" twice in its data');
     Object? data;
     try {
       data = n.data?.decode();
@@ -148,7 +271,6 @@ List<String> _pageProblems(String where, String text, CodecRegistry codecs) {
       if (data[flowReviewKey] != null) out.add('$where: flow box ${n.id} has a review');
       final tracker = data[flowTrackerKey];
       if (tracker is Map && tracker.containsKey('applied')) out.add('$where: flow box ${n.id} has applied proposals');
-      if (_nonEmpty(data[trackerProposalsKey])) out.add('$where: flow box ${n.id} has tracker proposals');
     }
   }
   // What a copy would still strip (codes, owners, steward levels, tracker
@@ -187,6 +309,7 @@ List<String> _binderFileProblems(Directory dir) {
   if (j is! Map) return ['binder: file is not an object'];
   if ('${j['owner'] ?? ''}'.isNotEmpty) out.add('binder: file has an owner');
   if (j.containsKey(stewardMemberKey)) out.add('binder: file has a steward member');
+  if (_nonEmpty(j[trackerProposalsKey])) out.add('binder: file has tracker proposals');
   var codes = false;
   void walk(Object? v) {
     if (v is Map) {
@@ -250,11 +373,12 @@ void main() {
         Platform.environment['NOTED_CATALOG_RESULTS'] ??
         '${scratch.parent.path}${Platform.pathSeparator}catalog-results.json';
     resultsPath = path;
-    final repo = _repositoryRoot();
-    final target = File(path).absolute.uri.normalizePath().toFilePath();
-    if (repo != null && target.toLowerCase().startsWith(_normalised(repo.path).toLowerCase())) {
-      resultsPath = null;
-      throw StateError('NOTED_CATALOG_RESULTS must not be inside the repository work tree: $target');
+    final target = _resolved(path);
+    for (final root in _protectedRoots()) {
+      if (target.startsWith(root)) {
+        resultsPath = null;
+        throw StateError('NOTED_CATALOG_RESULTS must not be inside the repository (work tree or common git dir parent): $path');
+      }
     }
   });
 
@@ -262,7 +386,8 @@ void main() {
     results.sort((a, b) => '${a['id']}'.compareTo('${b['id']}'));
     final out = resultsPath;
     if (out != null) {
-      File(out).writeAsStringSync('${const JsonEncoder.withIndent('  ').convert(results)}\n');
+      final doc = {'catalog': dir, 'commit': _headCommit(dir), 'results': results};
+      File(out).writeAsStringSync('${const JsonEncoder.withIndent('  ').convert(doc)}\n');
     }
     try {
       scratch.deleteSync(recursive: true);
@@ -312,6 +437,9 @@ void main() {
         for (final p in t.kind == TemplateKind.page ? [t.page] : t.pages) {
           for (final n in p.nodes) {
             if (n is BoxRecord && n.noted.containsKey('seal')) problems.add('template: box ${n.id} has a seal');
+            // Before anything decodes the data: jsonDecode keeps the last of two keys.
+            final dup = n is BoxRecord && n.data != null ? _duplicateKey(n.data!.text) : null;
+            if (dup != null) problems.add('template: box ${n.id} has the key "$dup" twice in its data');
           }
         }
         root = await scratch.createTemp('t');
@@ -382,25 +510,34 @@ void main() {
         }
       } on Object catch (e) {
         if (problems.isEmpty) problems.add('instantiate: $e');
-      } finally {
-        results.add({
-          'id': who.id,
-          'version': who.version,
-          'file': label,
-          'pass': problems.isEmpty,
-          'reason': problems.isEmpty ? '' : problems.join('; '),
-        });
-        for (final n in [nb, again]) {
-          if (n == null) continue;
-          try {
-            await n.flush();
-          } on Object {
-            // Reported above.
-          }
-          n.dispose();
-        }
-        if (root != null) await deleteTestFolder(root);
       }
+      for (final n in [nb, again]) {
+        if (n == null) continue;
+        try {
+          await n.flush();
+        } on Object {
+          // Reported above.
+        }
+        try {
+          n.dispose();
+        } on Object catch (e) {
+          problems.add('cleanup: $e');
+        }
+      }
+      if (root != null) {
+        try {
+          await deleteTestFolder(root);
+        } on Object catch (e) {
+          problems.add('cleanup: $e');
+        }
+      }
+      results.add({
+        'id': who.id,
+        'version': who.version,
+        'file': label,
+        'pass': problems.isEmpty,
+        'reason': problems.isEmpty ? '' : problems.join('; '),
+      });
       if (problems.isNotEmpty) fail(problems.join('\n'));
     });
   }
