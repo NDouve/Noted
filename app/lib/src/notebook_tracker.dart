@@ -326,7 +326,10 @@ extension NotebookTracker on Notebook {
       final entries = read is BinderFound ? read.binder.trackerProposalEntries : null;
       if (entries == null) throw const NotebookException(cantRead);
       final filed = entries.map((e) => e.record).whereType<TrackerProposal>().where((x) => x.id == proposalId).firstOrNull;
-      if (filed != null && (filed.isRejected || filed.isTombstone)) throw const NotebookException('That proposal is no longer waiting.');
+      // The proposal's own record must be readable in the file now: one the file
+      // holds unreadable (or not at all) is not approved from what memory holds (V-1).
+      if (filed == null) throw const NotebookException("Noted couldn't read that proposal in the binder file, so nothing was changed. Try again.");
+      if (filed.isRejected || filed.isTombstone) throw const NotebookException('That proposal is no longer waiting.');
     }
     final off = trackerApproveOffReason(pageId, boxId, fromBoxView: fromBoxView);
     if (off != null) throw NotebookException(off);

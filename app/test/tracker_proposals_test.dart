@@ -1070,6 +1070,24 @@ void main() {
       });
     }
 
+    test('V-1: a proposal whose own record the file holds unreadable is not approved from memory', () async {
+      final a = idOf(await propose(code, page, box, [_idea]));
+      await nb.refreshTrackerProposals(binderPath);
+      final shown = NotebookTracker.trackerOpsSignature(savedBinder().trackerProposals.firstWhere((r) => r.id == a));
+      final file = File('$binderPath/$binderFileName');
+      final j = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+      for (final e in j['trackerProposals']! as List) {
+        if (e is Map && e['id'] == a) e['state'] = 'from a newer version';
+      }
+      file.writeAsStringSync(jsonEncode(j));
+      await expectLater(
+        nb.approveTrackerProposalOnPage(page, box, a, shown: shown),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('Try again'))),
+      );
+      expect(flowOf(box).items.where((i) => i.title == 'Idea'), isEmpty);
+      expect(flowOf(box).trackerAppliedIds, isEmpty);
+    });
+
     test('R-1: Reject (and so the Binder settings row) when the binder file is unreadable is refused, and writes nothing', () async {
       final a = idOf(await propose(code, page, box, [_idea]));
       await nb.refreshTrackerProposals(binderPath);
