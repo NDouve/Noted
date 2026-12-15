@@ -12,6 +12,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'alias_helpers.dart';
 import 'notebook_folder.dart';
+import 'real_io.dart';
 
 /// A notebook with an AI service whose alias store is a scratch folder beside
 /// its data (never the user's), a binder with two pages, and one AI box on the
@@ -67,7 +68,9 @@ class AliasWorld {
     );
     await nb.flush();
     File('${data.path}/noted-running.lock').writeAsStringSync('');
-    return AliasWorld._(root, data, nb, service, binderPath, p1, p2, 'ai1');
+    final world = AliasWorld._(root, data, nb, service, binderPath, p1, p2, 'ai1');
+    await world.settleSweeps();
+    return world;
   }
 
   static Notebook _notebook(
@@ -102,6 +105,17 @@ class AliasWorld {
     service.startPolling(const Duration(hours: 1));
     await nb.load();
     await nb.open(p1);
+  }
+
+  /// Waits until the sweeps the start asked for have run and none is waiting, so
+  /// a test that changes files next does not race one.
+  Future<void> settleSweeps() async {
+    var runs = -1;
+    for (var i = 0; i < 100; i++) {
+      await realIoPause(120);
+      if (!service.aliasSweepPending && service.aliasSweepRuns == runs) return;
+      runs = service.aliasSweepRuns;
+    }
   }
 
   /// A Writer code for [box] saved under [alias], as the dialog does.

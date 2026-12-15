@@ -763,14 +763,24 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   /// [aliasSweepDelay] make one sweep. A sweep that was not done (a page or the
   /// store couldn't be read, a removal didn't land) is tried again after
   /// [aliasSweepRetry], up to [aliasSweepTries] times.
-  void requestAliasSweep() {
+  void requestAliasSweep({bool fresh = false}) {
+    if (fresh) _noPage.clear();
     if (_disposed || aliases == null) return;
     _sweepTimer ??= Timer(aliasSweepDelay, _runRequestedSweep);
   }
 
+  /// Whether a requested sweep is waiting (for tests).
+  @visibleForTesting
+  bool get aliasSweepPending => _sweepTimer?.isActive ?? false;
+
   /// How many requested sweeps have run (for tests).
   @visibleForTesting
   int aliasSweepRuns = 0;
+
+  // Codes found on no page at a sweep: not looked for again, page by page, until
+  // the next load or a change to the documents (a [requestAliasSweep] with
+  // `fresh`), so a burst of sweeps doesn't read every page each time.
+  final Set<String> _noPage = {};
 
   Timer? _sweepTimer;
   int _sweepAttempts = 0;
@@ -790,7 +800,8 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     }
   }
 
-  /// Removes the aliases whose code the app knows to be revoked. An alias is
+  /// Removes the aliases whose code the app knows to be revoked, and always the
+  /// store's leftover temporary files (under the lock, even when no alias goes). An alias is
   /// never removed because its code is merely not found or expired. True when
   /// every alias could be looked at and every removal landed; false asks for
   /// another try.
@@ -805,15 +816,19 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       for (final a in file.aliases) {
         final id = a.codeId;
         if (id == null) continue;
+        if (_noPage.contains(id)) continue;
         final state = await _aliasStateOrNull(id);
         if (state == null) {
           complete = false;
+        } else if (state == AiAliasCodeState.notFound) {
+          _noPage.add(id);
         } else if (state == AiAliasCodeState.revoked) {
           revoked.add(id);
         }
       }
       if (_disposed) return true;
-      if (revoked.isEmpty) return complete;
+      // Always: it also takes the lock and removes the store's leftover temporary
+      // files, which hold every code, even when no alias is removed.
       removeAliasesOf(revoked);
       final left = s.read();
       return complete && left.usable && !left.aliases.any((a) => a.codeId != null && revoked.contains(a.codeId));

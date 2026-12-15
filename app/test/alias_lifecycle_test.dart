@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,7 @@ import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
+import 'support/alias_helpers.dart';
 import 'support/alias_world.dart';
 import 'support/real_io.dart';
 
@@ -186,16 +188,17 @@ void main() {
       await tombstone(id);
       final revoked = w.pageText(w.p1);
       final file = File('${w.binderPath}/${w.p1}.canvas');
+      file.writeAsStringSync(live); // as it was before the other device revoked
       await w.nb.open(w.p2); // the box's page is closed
       await w.nb.flush();
-      file.writeAsStringSync(live); // as it was before the other device revoked
+
       expect(w.aliasNames(), {'Gone'});
       file.writeAsStringSync(revoked); // the sync brings the revoke
       await w.nb.filesChanged([file.path]);
       await realIoUntil(() => w.aliasNames().isEmpty, 'the alias of the synced revoke to go');
     });
 
-    test('a sync that brings no revoke leaves the alias, and a merge of a remote page is looked at too', () async {
+    test('a sync that brings no revoke leaves the alias', () async {
       w = await AliasWorld.boot();
       await w.issueWithAlias('Stays');
       final file = File('${w.binderPath}/${w.p1}.canvas');
@@ -204,6 +207,125 @@ void main() {
       await w.nb.filesChanged([file.path]);
       await realIoUntil(() => w.service.aliasSweepRuns > 0, 'a sweep to run');
       expect(w.aliasNames(), {'Stays'}, reason: 'live, expired or not found is never removed');
+    });
+
+    // The revoked version of the box's page, and the file it is read from, with
+    // the page closed and the file holding the live version, as before a sync.
+    Future<({File file, String live, String revoked, String id})> syncSetup(String alias) async {
+      final token = await w.issueWithAlias(alias);
+      final id = parseAiToken(token)!.id;
+      final live = w.pageText(w.p1);
+      await tombstone(id);
+      final revoked = w.pageText(w.p1);
+      final file = File('${w.binderPath}/${w.p1}.canvas');
+      file.writeAsStringSync(live); // put back before the page closes
+      await w.nb.open(w.p2);
+      await w.nb.flush();
+      return (file: file, live: live, revoked: revoked, id: id);
+    }
+
+    test('a remote version with the revoke, merged by the sync, removes the alias', () async {
+      w = await AliasWorld.boot();
+      final s = await syncSetup('Gone');
+      expect(w.aliasNames(), {'Gone'});
+      final r = await w.nb.mergeRemote(s.file.path, utf8.encode(s.live), utf8.encode(s.revoked));
+      expect(r.outcome, isNot(RemoteMergeOutcome.refused), reason: r.reason);
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the alias of the merged revoke to go');
+    });
+
+    test('the watcher looking at the changed file removes the alias', () async {
+      w = await AliasWorld.boot();
+      final s = await syncSetup('Gone');
+      s.file.writeAsStringSync(s.revoked);
+      await w.nb.watcherLookForTest(s.file.path);
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the alias to go after the watcher');
+    });
+
+    test('a folder check that finds the changed file removes the alias', () async {
+      w = await AliasWorld.boot();
+      final s = await syncSetup('Gone');
+      s.file.writeAsStringSync(s.revoked);
+      await w.nb.checkFolders();
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the alias to go after the folder check');
+    });
+
+    test('a page put back by Undo delete, with the revoke in it, removes the alias', () async {
+      w = await AliasWorld.boot();
+      final token = await w.issueWithAlias('Gone');
+      await tombstone(parseAiToken(token)!.id);
+      await w.nb.open(w.p2);
+      await w.nb.flush();
+      final deleted = await w.nb.delete(w.p1);
+      expect(w.aliasNames(), {'Gone'}, reason: 'the page is gone: not found keeps the alias');
+      await w.nb.undoDelete(deleted);
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the alias to go once the page is back');
+    });
+
+    test('a sweep removes a leftover temporary file of the store although nothing is revoked', () async {
+      w = await AliasWorld.boot();
+      await w.issueWithAlias('Stays');
+      final stale = File('${w.aliasDir.path}/$aiAliasFileName.fedcba9876543210.tmp')..writeAsStringSync('{"format":1}');
+      expect(await w.service.sweepAliases(), isTrue);
+      expect(stale.existsSync(), isFalse);
+      expect(w.aliasNames(), {'Stays'});
+    });
+
+    test('a leftover temporary file of the store is removed at start although nothing is revoked', () async {
+      w = await AliasWorld.boot();
+      await w.issueWithAlias('Stays');
+      final stale = File('${w.aliasDir.path}/$aiAliasFileName.0123456789abcdef.tmp')..writeAsStringSync('{"format":1}');
+      await w.restart();
+      await realIoUntil(() => !stale.existsSync(), 'the start-up sweep to remove the temporary file');
+      expect(w.aliasNames(), {'Stays'});
+    });
+
+    test('a page that cannot be read for now is tried again', () async {
+      w = await AliasWorld.boot();
+      final token = await w.issueWithAlias('Gone');
+      await tombstone(parseAiToken(token)!.id);
+      final host = _FlakyHost(w.nb, failures: 2);
+      w.service.boxSettingsHost = host;
+      w.service.requestAliasSweep();
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the retried sweep to remove it');
+      expect(host.asked, greaterThanOrEqualTo(3), reason: 'two failures first');
+    });
+
+    test('a removal that did not land is tried again', () async {
+      late FlakyRemoveStore flaky;
+      w = await AliasWorld.boot(store: (dir) => flaky = FlakyRemoveStore(dir));
+      final token = await w.issueWithAlias('Gone');
+      await tombstone(parseAiToken(token)!.id);
+      flaky.failures = 2;
+      w.service.requestAliasSweep();
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the retried removal');
+      expect(flaky.failures, 0, reason: 'it failed twice first');
+    });
+
+    test('closing the service cancels a waiting sweep', () async {
+      w = await AliasWorld.boot();
+      final dir = Directory.systemTemp.createTempSync('noted_sweep_timer');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final own = AiAccessService(dataFolder: dir, aliasFolder: aliasFolderOf(dir));
+      own.requestAliasSweep();
+      expect(own.aliasSweepPending, isTrue);
+      own.dispose();
+      expect(own.aliasSweepPending, isFalse);
+    });
+
+    test('a code found on no page is not looked for page by page again until the documents change', () async {
+      w = await AliasWorld.boot();
+      final other = AiAccessStore(File('${w.data.path}/other.json')).issue(target: const AiCodeTarget.box('zz', page: 'p9'), role: AiCodeRole.reader, label: 'O').code;
+      expect(w.service.aliases!.save('Nowhere', other), AiAliasSave.saved);
+      final host = _FlakyHost(w.nb, failures: 0);
+      w.service.boxSettingsHost = host;
+      expect(await w.service.sweepAliases(), isTrue);
+      final first = host.asked;
+      expect(first, 1);
+      expect(await w.service.sweepAliases(), isTrue);
+      expect(host.asked, first, reason: 'the second sweep did not read the pages again');
+      w.service.requestAliasSweep(fresh: true);
+      await realIoUntil(() => host.asked > first, 'a sweep after a change to look again');
+      expect(w.aliasNames(), {'Nowhere'});
     });
 
     test('a sweep that cannot finish is tried again', () async {
@@ -271,4 +393,53 @@ void main() {
       expect((refused as AiLinkError).code, AiLinkCode.badCode);
     });
   });
+}
+
+// A host that fails the first [failures] questions about a code's state, as a
+// page that can't be read for now, and counts what it was asked.
+class _FlakyHost implements AiBoxSettingsHost {
+  _FlakyHost(this.inner, {required this.failures});
+
+  final AiBoxSettingsHost inner;
+  int failures;
+  int asked = 0;
+
+  @override
+  Future<AiAliasCodeState> aiCodeState(String codeId) async {
+    asked++;
+    if (failures > 0) {
+      failures--;
+      throw const FileSystemException('cannot be read for now');
+    }
+    return inner.aiCodeState(codeId);
+  }
+
+  @override
+  ({String page, Object? settings})? aiOpenBoxSettings(String boxId) => inner.aiOpenBoxSettings(boxId);
+
+  @override
+  String? aiOpenBoxWithCode(String codeId) => inner.aiOpenBoxWithCode(codeId);
+
+  @override
+  Future<bool> aiCommitBoxSettings(String boxId, Object? Function(Object? current) change) => inner.aiCommitBoxSettings(boxId, change);
+
+  @override
+  bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);
+}
+
+// A store whose removal by code id fails [failures] times, as one that can't be
+// written for now.
+class FlakyRemoveStore extends AiAliasStore {
+  FlakyRemoveStore(super.dir);
+
+  int failures = 0;
+
+  @override
+  AiAliasRemoved removeByCodeIds(Set<String> codeIds) {
+    if (failures > 0) {
+      failures--;
+      return (status: AiAliasSave.failed, names: const <String>[]);
+    }
+    return super.removeByCodeIds(codeIds);
+  }
 }

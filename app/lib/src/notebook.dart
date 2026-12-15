@@ -14906,7 +14906,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// folder check, a merge): a code may have been revoked or retired there, so
   /// the aliases are looked at again (0272). Debounced by the service.
   void _aiDocumentsChanged() {
-    if (!_disposed) aiAccess?.requestAliasSweep();
+    if (!_disposed) aiAccess?.requestAliasSweep(fresh: true);
+  }
+
+  // A page's content landed from a restore, a merge or a conflict copy: it is
+  // told to the search, and an alias may name a code it just revoked.
+  void _pageLanded(String location, NotedPage page) {
+    onPageContent?.call(location, page);
+    _aiDocumentsChanged();
   }
 
   // What the pages this app can read say of [codeId]: revoked (a tombstone),
@@ -19052,7 +19059,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void _landedRestore(String loc, NotedPage page, String key) {
     if (_pathId[key] != page.id) return;
     if (page.id != currentId) _setConflict(page.id, hasConflicts(page));
-    onPageContent?.call(loc, page);
+    _pageLanded(loc, page);
   }
 
   // Writes a page that is new (a fresh id): nothing may be at its path, and a
@@ -19702,7 +19709,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           _known[key] = text;
           _pathId[key] = id;
           _setConflict(id, hasConflicts(merged));
-          onPageContent?.call(loc, merged);
+          _pageLanded(loc, merged);
           _metas[id] = merged.meta;
           _touch(loc);
           _rebuildTree();
@@ -21959,7 +21966,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           _known[ok] = out;
           _recordStamp(ok, w.stamp);
           _setConflict(id, hasConflicts(merged));
-          onPageContent?.call(loc, merged);
+          _pageLanded(loc, merged);
           final before = _metas[id];
           if (before == null || !_sameHeader(before, merged.meta)) {
             _metas[id] = merged.meta;
@@ -22304,7 +22311,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (!applied) debugPrint('The merged original of page $id could not be applied to the screen; the next save retries.');
       }
       _syncDisallowed();
-      if (applied) onPageContent?.call(loc, merged);
+      if (applied) _pageLanded(loc, merged);
       _touch(loc);
       if (applied) _rebuildTree();
       // 9. Retire the copy, whose content the original holds now.
@@ -22876,7 +22883,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _metas[merged.id] = merged.meta;
     c.applyExternal(merged, save: save);
     final at = _loc[merged.id];
-    if (at != null) onPageContent?.call(at, merged);
+    if (at != null) _pageLanded(at, merged);
     _setConflict(merged.id, hasConflicts(merged));
     _rebuildTree();
     _settleIssuing(merged.id);
