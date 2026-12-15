@@ -438,11 +438,26 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       'box_id': _s('The box, to delete only that box.'),
       'reason': _s('Why.'),
     }, ['page_id', 'reason']),
-    _stewardTool('create_page', 'Creates a blank page in the binder, last under its parent.', {
+    _stewardTool('create_page', 'Creates a blank page in the binder, last under its parent, with managed layout: boxes placed there never overlap.', {
       'parent_id': _s('The parent page; none for the top of the binder.'),
       'title': _s('The title.'),
     }, ['title']),
     _stewardTool('rename_page', 'Renames a page.', {'page_id': _s('The page.'), 'title': _s('The new title.')}, ['page_id', 'title']),
+    _stewardTool(
+      'set_page_layout',
+      'Switches a page to managed layout, which is how pages this steward creates start. Its boxes this steward may '
+          'move ("organize" in them) are placed in the layout: each gets an area (side if it sits at x 784 or more, '
+          'full if it is wider than 760, else main) and its place in the flow by its position, and no two of them '
+          'overlap. Boxes the user placed (pinned), sealed or encrypted boxes, boxes of other types or without '
+          '"organize", and anything with a layout this version can\'t read stay as they are. Only "managed" is '
+          'accepted: the user switches a page back to free layout in Noted. A page that is managed already is '
+          'unchanged. The answer: "adopted" (boxes placed), "held" (Noted boxes still without a layout), '
+          '"unconfirmed" (boxes skipped because the user hasn\'t confirmed your level in them on this computer) and '
+          '"held_boxes" (the ids of held boxes move_box with "area" can bring in). While Noted is closed, heights '
+          'are estimates until the user opens the page.',
+      {'page_id': _s('The page.'), 'layout': _s('"managed".')},
+      ['page_id', 'layout'],
+    ),
     _stewardTool('move_page', 'Moves a page under another parent in the same binder. Refused if it would open anything to more access.', {
       'page_id': _s('The page.'),
       'parent_id': _s('The new parent; none for the top of the binder.'),
@@ -494,7 +509,10 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       'move_box',
       'Moves or resizes a box on its page (needs "organize" in the box). A box the managed layout places '
           '(a layout page) keeps its layout: "area" sets its column area and "y" its place in the flow, "x", "width" '
-          'and "height" are ignored.',
+          'and "height" are ignored. On a managed page, "area" also brings a box with no layout (one the user dragged '
+          'out, or one set_page_layout skipped; set_page_layout lists them as "held_boxes") back into the layout: it '
+          'goes into that area at "y" (else where it is) and stays there, and the user can pin or drag it again. '
+          'Only the box you name is brought back.',
       {
         'page_id': _s('The page.'),
         'box_id': _s('The box.'),

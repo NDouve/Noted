@@ -104,7 +104,7 @@ class FlowchartPainter extends CustomPainter {
       return i == null || data.statusOf(i)?.id != filter;
     }
 
-    // Group frames, under everything.
+    // Group frames, under everything (their names go over the links, below).
     for (final f in layout.frames) {
       if (!f.rect.overlaps(visible)) continue;
       final frame = RRect.fromRectAndRadius(f.rect, const Radius.circular(8));
@@ -116,16 +116,6 @@ class FlowchartPainter extends CustomPainter {
           ..strokeWidth = 1
           ..color = palette.mutedText.withValues(alpha: 0.35),
       );
-      final name = data.groupsById[f.group]?.name ?? '';
-      if (name.isNotEmpty) {
-        final tp = TextPainter(
-          text: TextSpan(text: name, style: TextStyle(color: palette.mutedText, fontSize: 10, fontWeight: FontWeight.w600)),
-          textDirection: TextDirection.ltr,
-          maxLines: 1,
-          ellipsis: '…',
-        )..layout(maxWidth: math.max(1.0, f.rect.width - 16));
-        tp.paint(canvas, f.rect.topLeft + const Offset(8, 3));
-      }
     }
 
     // Connectors under the shapes.
@@ -167,6 +157,24 @@ class FlowchartPainter extends CustomPainter {
         canvas.drawRRect(RRect.fromRectAndRadius(box, const Radius.circular(3)), Paint()..color = palette.background);
         tp.paint(canvas, box.topLeft + const Offset(4, 2));
       }
+    }
+
+    // Group names over the links, each on the background so a line behind it
+    // doesn't strike through the letters.
+    for (final f in layout.frames) {
+      if (!f.rect.overlaps(visible)) continue;
+      final name = data.groupsById[f.group]?.name ?? '';
+      if (name.isEmpty) continue;
+      final tp = TextPainter(
+        text: TextSpan(text: name, style: flowFrameTitleStyle.copyWith(color: palette.mutedText)),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+        ellipsis: '…',
+      )..layout(maxWidth: math.max(1.0, f.rect.width - 16));
+      final pill = flowFrameTitleRect(f.rect, name);
+      // The frame's own tint over the background, so the name sits flat on it.
+      canvas.drawRRect(RRect.fromRectAndRadius(pill, const Radius.circular(3)), Paint()..color = Color.alphaBlend(palette.mutedText.withValues(alpha: 0.06), palette.background));
+      tp.paint(canvas, pill.topLeft + const Offset(2, 2));
     }
 
     // Shapes, in drawing order.

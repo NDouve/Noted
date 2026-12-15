@@ -76,7 +76,8 @@ int? debugNoReplaceErrno;
 /// (see [moveOutcomeForErrorCode]).
 ///
 /// Throws a [FileSystemException] when [from] is missing, when [to]'s folder
-/// is missing, for a Windows name that can't be used (see `publishExclusive`),
+/// is missing (on Windows also when a held source made the call fail with a
+/// sharing or lock violation, which comes first), for a Windows name that can't be used (see `publishExclusive`),
 /// and when the platform can't make the call.
 ///
 /// [beforeOsCall] runs immediately before the OS call; it is a seam for tests.
@@ -261,7 +262,11 @@ MoveOutcome moveExclusiveUncoordinated(
     if (checkDataless) _requireDownloaded(from);
     throw FileSystemException('The source is missing', from);
   }
-  if (_isNotFound(code)) {
+  // Windows reports a sharing or lock violation (32, 33) on a held source
+  // before a missing target folder; the folder is then told by looking. Every
+  // other code keeps its mapping (an unreachable share stays busy).
+  final held = Platform.isWindows && (code == 32 || code == 33);
+  if (_isNotFound(code) || (held && _isAbsent(folderOf(to)))) {
     throw FileSystemException('The target folder is missing', to);
   }
   if (code == _unknownError) return (_outcomeWithoutCode(from, to), code);

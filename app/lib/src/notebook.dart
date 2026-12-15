@@ -13642,6 +13642,46 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     plan.confirmInFile(id);
   }
 
+  // Whether move_box may act on box [boxId] of [p] at all: it isn't conflicted
+  // or encrypted, its type is allowed on the page, and it is supported and
+  // decodable. With [_stewardMoveLevel] the one predicate move_box and
+  // set_page_layout share.
+  bool _stewardMovable(NotedPage p, String boxId) {
+    final b = p.node(boxId);
+    return b is BoxRecord &&
+        !b.isConflicted &&
+        !isEncryptedBox(b) &&
+        !disallowedBoxTypesFor(p.id).contains(b.typeId) &&
+        effectiveBoxTypeAllowed(b.typeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed &&
+        modules.codecs.resolve(b) is LiveBox;
+  }
+
+  // What the steward's level in [b] says to moving or resizing it: null when
+  // allowed, an [AiLinkCode] (`notApproved`: not confirmed on this machine) or
+  // an [AiLinkResponse] (not Organize, with why).
+  Object? _stewardMoveLevel(NotedPage p, BoxRecord b, StewardHit hit, String pageId) {
+    final live = _stewardLive(p, b.id, b.typeId);
+    // A sealed box's levels grant nothing (task 6).
+    final settings = live == null || !live.codec.hasBoxSettings ? null : grantingSettings(b, live.codec.boxSettings(live.data));
+    final why = stewardMoveRefusal(
+      settings,
+      hit.code.id,
+      confirmedHere: _confirmedLevel(hit, pageId, b.id),
+      typeId: b.typeId,
+      steward: _stewardRef(hit),
+    );
+    if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
+    return why == null ? null : AiLinkResponse.error(AiLinkCode.notPermitted, why);
+  }
+
+  // What move_box would say to [b] on [p] now, for set_page_layout.
+  AdoptVerdict _stewardAdoptVerdict(NotedPage p, BoxRecord b, StewardHit hit, String pageId) {
+    if (!_stewardMovable(p, b.id)) return AdoptVerdict.refused;
+    final denied = _stewardMoveLevel(p, b, hit, pageId);
+    if (denied == null) return AdoptVerdict.adoptable;
+    return denied == AiLinkCode.notApproved ? AdoptVerdict.unconfirmed : AdoptVerdict.refused;
+  }
+
   // One steward write, inside its job.
   Future<AiLinkResponse> _stewardDo(
     String op,
@@ -13806,24 +13846,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           // place in the flow change, nothing else.
           bool placedByLayout(NotedPage p) => p.meta.isManaged && p.node(boxId) is BoxRecord && (p.node(boxId)! as BoxRecord).layout != null;
           Bounds to(BoxRecord b) => Bounds(x!, y!, dbl('width') ?? b.bounds.width, dbl('height') ?? b.bounds.height);
-          bool movable(NotedPage p) {
-            final b = p.node(boxId);
-            return b is BoxRecord && !b.isConflicted && !isEncryptedBox(b)
-                && !disallowedBoxTypesFor(p.id).contains(b.typeId)
-                && effectiveBoxTypeAllowed(b.typeId, [p.meta, ..._metaChain(p.id).skip(1)], binder: _binderOf(p.id)).allowed
-                && modules.codecs.resolve(b) is LiveBox;
-          }
+          bool movable(NotedPage p) => _stewardMovable(p, boxId);
 
           // Moving or resizing needs Organize in the box, as it is now.
-          Object? level(NotedPage p) {
-            final b = p.node(boxId)! as BoxRecord;
-            final live = _stewardLive(p, boxId, b.typeId);
-            // A sealed box's levels grant nothing (task 6).
-            final settings = live == null || !live.codec.hasBoxSettings ? null : grantingSettings(b, live.codec.boxSettings(live.data));
-            final why = stewardMoveRefusal(settings, code, confirmedHere: _confirmedLevel(hit, pageId, boxId), typeId: b.typeId, steward: _stewardRef(hit));
-            if (why == stewardAutoCommitUnconfirmed) return AiLinkCode.notApproved;
-            return why == null ? null : AiLinkResponse.error(AiLinkCode.notPermitted, why);
-          }
+          Object? level(NotedPage p) => _stewardMoveLevel(p, p.node(boxId)! as BoxRecord, hit, pageId);
+
+          // Set when the layout placed the box: the answer names its area, so a
+          // server can tell an app that places a box from one that ignores `area`.
+          String? placedIn;
+          String? areaOf(BoxRecord b) => (area ?? b.layout?.area)?.name;
 
           final r = await _stewardEdit(
             pageId,
@@ -13838,10 +13869,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               }
               final b = c.page.node(boxId)! as BoxRecord;
               if (placedByLayout(c.page)) {
+                placedIn = areaOf(b);
                 return c.moveInFlow(boxId, area: area, hintY: y) ? null : AiLinkCode.notWritable;
               }
+              // A held box on a managed page, with an area: brought into the layout.
+              if (area != null && c.page.meta.isManaged) {
+                placedIn = area.name;
+                return c.bringIntoLayout(boxId, area: area, hintY: y) ? null : AiLinkCode.notWritable;
+              }
               if (x == null || y == null) {
-                refused = AiLinkResponse.error(AiLinkCode.badRequest, 'move_box needs x and y.');
+                refused = AiLinkResponse.error(AiLinkCode.badRequest, stewardMoveNeedsXyText);
                 return AiLinkCode.notPermitted;
               }
               c.beginGesture(boxId);
@@ -13856,14 +13893,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
               final b = p.node(boxId)! as BoxRecord;
               if (placedByLayout(p)) {
                 final placed = placeManagedMove(p, b, area: area, hintY: y);
+                placedIn = areaOf(b);
                 return placed == null ? refused = AiLinkCode.notWritable : p.replaceNode(placed);
               }
-              if (x == null || y == null) return refused = AiLinkResponse.error(AiLinkCode.badRequest, 'move_box needs x and y.');
+              if (area != null && p.meta.isManaged) {
+                placedIn = area.name;
+                return p.replaceNode(placeManagedHeld(p, b, area: area, hintY: y));
+              }
+              if (x == null || y == null) return refused = AiLinkResponse.error(AiLinkCode.badRequest, stewardMoveNeedsXyText);
               return p.replaceNode(b.withBounds(to(b)));
             },
           );
           if (refused is AiLinkResponse) return refused! as AiLinkResponse;
-          return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'page': pageId, 'box': boxId}));
+          return r ?? (refused is AiLinkCode ? AiLinkResponse.error(refused! as AiLinkCode) : AiLinkStewardDone({'page': pageId, 'box': boxId, 'area': ?placedIn}));
         }
         final mode = StewardWriteMode.fromWire(str('mode'));
         if (mode == null) return AiLinkResponse.error(AiLinkCode.badRequest, 'mode must be "append" or "replace".');
@@ -13961,6 +14003,39 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             (refused is AiLinkCode
                 ? AiLinkResponse.error(refused! as AiLinkCode)
                 : AiLinkStewardDone({'page': pageId, 'box': boxId, 'label': arg.label?.name ?? 'none'}));
+      case 'set_page_layout':
+        // The page checks of rename_page (done before this): Organize in the
+        // page's binder, the page in reach, the page writable.
+        final pageId = str('page_id')!;
+        if (str('layout') != 'managed') return AiLinkResponse.error(AiLinkCode.badRequest, stewardLayoutFreeText);
+        ManagedAdoption? adoption;
+        final r = await _stewardEdit(
+          pageId,
+          authorize,
+          open: (c) {
+            // Nothing changes while a drag, a resize or a tool session is under
+            // way, or while a box it would place is being edited.
+            if (c.isInteracting) return AiLinkCode.busy;
+            final editing = c.editingId == null ? null : c.page.node(c.editingId!);
+            if (editing is BoxRecord && _stewardAdoptVerdict(c.page, editing, hit, pageId) == AdoptVerdict.adoptable) {
+              return AiLinkCode.busy;
+            }
+            adoption = c.adoptIntoLayout((b) => _stewardAdoptVerdict(c.page, b, hit, pageId));
+            return adoption == null ? AiLinkCode.busy : null;
+          },
+          closed: (p) {
+            final a = adoptIntoManaged(p, (b) => _stewardAdoptVerdict(p, b, hit, pageId));
+            adoption = a;
+            // Already managed: nothing to write.
+            if (p.meta.isManaged) return null;
+            var out = p.withMeta(p.meta.withManaged(true));
+            for (final box in a.changed) {
+              out = out.replaceNode(box);
+            }
+            return out;
+          },
+        );
+        return r ?? AiLinkStewardDone(adoption!.answer(pageId));
       case 'rename_page':
         final pageId = str('page_id')!;
         final title = str('title');
@@ -14034,7 +14109,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       case 'create_page':
         final parent = str('parent_id');
         final loc = parent != null ? _loc[parent]! : (hit.pageId != null ? _loc[hit.pageId]! : hit.binderPath!);
-        final meta = PageMeta.create(id: newId(), parentId: parent, title: str('title') ?? '', order: _treeOf(loc).nextOrder(parent));
+        // Managed from its first bytes, so what a steward writes there never overlaps (0255).
+        final meta = PageMeta.create(id: newId(), parentId: parent, title: str('title') ?? '', order: _treeOf(loc).nextOrder(parent)).withManaged(true);
         final page = NotedPage.create(meta);
         if (authorize() case final denied?) return AiLinkResponse.error(denied);
         AiLinkCode? deniedAtPublish;

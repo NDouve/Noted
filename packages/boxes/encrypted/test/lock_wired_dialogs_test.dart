@@ -59,13 +59,41 @@ const Map<String, ({int count, String reason})> exempt = {
 
 final RegExp _wired = RegExp(r'\blockSignal\s*:\s*(?!null\b)[A-Za-z_(]');
 
+final RegExp _commentsAndStrings = RegExp(
+  r'//[^\n]*|/\*[\s\S]*?\*/|' "'(?:\\\\.|[^'\\\\\\n])*'|" r'"(?:\\.|[^"\\\n])*"',
+);
+
+// The end of a member header: a name, optional type arguments, a parameter list
+// with no nested parentheses, and optionally `async`; not a control statement.
+final RegExp _header = RegExp(
+  r'\b(?!(?:if|for|while|switch|catch|else|on)\b)\w+\s*(?:<[^()]*>)?\s*\([^()]*\)\s*(?:async\s*\*?\s*|sync\s*\*\s*)?$',
+);
+
 /// Whether the dialog in [call] is given a `DialogHold` made just before it, in
 /// the same function, with a non-null lock signal.
 bool _heldWired(String text, int start, String call) {
   final hold = RegExp(r'\bhold\s*:\s*(\w+)\b(?!\s*\()').firstMatch(call)?.group(1);
   if (hold == null) return false;
   final made = text.lastIndexOf(RegExp('\\b$hold\\s*=\\s*DialogHold\\('), start);
-  if (made < 0 || text.substring(made, start).contains('\n}')) return false;
+  if (made < 0) return false;
+  // The hold is a statement, not an expression body (`=> h = DialogHold(`).
+  final before = text.substring(0, made);
+  final statementStart = before.lastIndexOf(RegExp(r'[;{}]'));
+  if (before.substring(statementStart + 1).contains('=>')) return false;
+  // The hold must be in a scope still open at the dialog: no `}` between them
+  // closes the block (a method, or a function) the hold was made in, and no
+  // member header (`name(...) {` or `name(...) =>`) lies between them. Braces
+  // and arrows in comments and strings don't count.
+  final slice = text.substring(made, start).replaceAll(_commentsAndStrings, ' ');
+  var depth = 0;
+  for (var i = 0; i < slice.length; i++) {
+    final c = slice[i];
+    if (c == '{' || (c == '=' && i + 1 < slice.length && slice[i + 1] == '>')) {
+      if (depth == 0 && _header.hasMatch(slice.substring(0, i))) return false;
+    }
+    if (c == '{') depth++;
+    if (c == '}' && --depth < 0) return false;
+  }
   final end = _callEnd(text, text.indexOf('DialogHold', made));
   return end > 0 && _wired.hasMatch(text.substring(made, end));
 }
@@ -221,6 +249,16 @@ void main() {
       'void f(c) {\n  final h = DialogHold(initial: "a", lockSignal: null);\n  showDialog<void>(context: c, builder: (_) => D(hold: h));\n}',
       'void g() {\n  final h = DialogHold(initial: "a", lockSignal: s);\n}\nvoid f(c, h) {\n  showDialog<void>(context: c, builder: (_) => D(hold: h));\n}',
       'void f(c, h) => showDialog<void>(context: c, builder: (_) => D(hold: h));',
+      // A hold of the same name made in another method of the same class.
+      'class W {\n  void g() {\n    final h = DialogHold(initial: "a", lockSignal: s);\n  }\n\n  void f(c, h) {\n    showDialog<void>(context: c, builder: (_) => D(hold: h));\n  }\n}',
+      // A brace in a string or a comment after the closed function's hold.
+      'void g() {\n  final h = DialogHold(initial: "a", lockSignal: s);\n  final t = "{{";\n}\nvoid f(c, h) {\n  showDialog<void>(context: c, builder: (_) => D(hold: h));\n}',
+      'void g() {\n  final h = DialogHold(initial: "a", lockSignal: s);\n  // {{\n}\nvoid f(c, h) {\n  showDialog<void>(context: c, builder: (_) => D(hold: h));\n}',
+      // A hold made in an expression body, not a statement before the dialog.
+      'void f(c) => h = DialogHold(initial: "a", lockSignal: s)..go(showDialog<void>(context: c, builder: (_) => D(hold: h)));',
+      // A member (block or expression body) between the hold and the dialog.
+      'class W {\n  final h = DialogHold(initial: "a", lockSignal: s);\n  void g() {}\n  void f(c) {\n    showDialog<void>(context: c, builder: (_) => D(hold: h));\n  }\n}',
+      'class W {\n  final h = DialogHold(initial: "a", lockSignal: s);\n  int g() => 1;\n  void f(c) {\n    showDialog<void>(context: c, builder: (_) => D(hold: h));\n  }\n}',
       // The root overlay: not under any route, so no route closes it.
       'void f(c) => Overlay.of(c, rootOverlay: true).insert(OverlayEntry(builder: (_) => const Text("a")));',
       'final e = OverlayEntry(builder: (_) => const Text("a"));',

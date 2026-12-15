@@ -612,6 +612,10 @@ const List<String> aiLinkStewardOps = [
   // then clear them from the live box. An app that doesn't know it answers
   // "unknown op", which the server reports as "Update Noted."
   'rollover_box',
+  // Switches a page to managed layout and brings the steward's boxes in. An
+  // app that doesn't know it answers "unknown op", which the server reports
+  // as "Update Noted." (no link version change).
+  'set_page_layout',
 ];
 
 /// What the app answers (`bad_request`) to a steward op it doesn't know: an

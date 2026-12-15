@@ -1919,6 +1919,36 @@ final class ClosedAccess {
             return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
           },
         );
+      case 'set_page_layout':
+        final page = reachable(str('page_id'));
+        if (page == null) return notReachable;
+        if (str('layout') != 'managed') return AiLinkError(AiLinkCode.badRequest, stewardLayoutFreeText);
+        final chain = _chain(library, page);
+        // Filled in by every try of the build, so the one that commits decides.
+        final answer = <String, Object?>{'page': page.id};
+        return _StewardPlan(
+          path: page.path!,
+          result: answer,
+          build: (bytes) {
+            final text = _text(bytes);
+            final parsed = text == null ? null : _parse(text);
+            if (text == null || parsed == null || parsed.id != page.id) return _error(AiLinkCode.noBox);
+            // The header just read, not the library's: a restriction written since.
+            final adoption = adoptIntoManaged(parsed, (b) => _adoptVerdict(b, parsed, page, chain, c));
+            answer
+              ..clear()
+              ..addAll(adoption.answer(page.id));
+            // Already managed: nothing changes, nothing is written, the answer is done.
+            if (parsed.meta.isManaged) return AiLinkStewardDone(Map.of(answer));
+            // The header and the records that change; every other byte stays.
+            String? out = spliceMetaFields(text, (m) => m.withManaged(true));
+            for (final r in adoption.changed) {
+              if (out == null) break;
+              out = spliceBoxRecord(out, r.id, (_) => r);
+            }
+            return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+          },
+        );
       case 'move_page':
         return _movePlan(library, c, str('page_id'), str('parent_id'), reachable);
       case 'create_page':
@@ -1937,7 +1967,8 @@ final class ClosedAccess {
           for (final p in library.pages)
             if (p.location.binder?.id == c.binder && p.page.meta.parentId == parentId) p.page.meta.order,
         ]);
-        final page = NotedPage.create(PageMeta.create(id: id, parentId: parentId, title: title, order: order));
+        // Managed from its first bytes, so what a steward writes there never overlaps (0255).
+        final page = NotedPage.create(PageMeta.create(id: id, parentId: parentId, title: title, order: order).withManaged(true));
         return _StewardPlan(
           path: '$folder${Platform.pathSeparator}$id${ClosedWriter.pageExtension}',
           folder: folder,
@@ -2139,10 +2170,7 @@ final class ClosedAccess {
     Object? boxRefusal(NotedPage parsed) {
       final box = parsed.node(boxId);
       if (box is! BoxRecord) return _error(AiLinkCode.noBox);
-      if (isEncrypted(box) || !isSupportedBox(box, page.disallowed) || box.isConflicted) return _error(AiLinkCode.notWritable);
-      if (!effectiveBoxTypeAllowed(box.typeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
-        return _error(AiLinkCode.notWritable);
-      }
+      if (_writableRefusal(box, parsed, page, chain) case final why?) return why;
       // A sealed box's text, ops and label can't change; a move is geometry,
       // decided by the steward's level in it (none: its levels are inert).
       if (op != 'move_box') {
@@ -2213,16 +2241,7 @@ final class ClosedAccess {
           if (refused != null) return refused;
           final moved = parsed.node(boxId)! as BoxRecord;
           // Moving or resizing a box needs Organize in it.
-          final json = _boxJson(moved, moved.typeId, moved.dataVersion);
-          final why = stewardMoveRefusal(
-            json == null ? null : grantingSettings(moved, settingsOfData(json)),
-            c.code.id,
-            confirmedHere: c.confirmedAt(page.id, boxId),
-            typeId: moved.typeId,
-            steward: c.ref,
-          );
-          if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
-          if (why != null) return AiLinkError(AiLinkCode.notPermitted, why);
+          if (_moveLevelRefusal(moved, page, c) case final why?) return why;
           // A box the layout places keeps its layout: `area` and the `y` hint set its
           // column and its place in the flow, nothing else moves, and a new
           // revision keeps an older build from reverting it. Its x and size are the
@@ -2232,7 +2251,15 @@ final class ClosedAccess {
             final out = placed == null ? null : spliceBoxRecord(text, boxId, (_) => placed);
             return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
           }
-          if (x == null || y == null) return AiLinkError(AiLinkCode.badRequest, 'move_box needs x and y.');
+          // A held box on a managed page with `area` is brought into the layout:
+          // the area as asked, its place from `y` or its own, a new revision.
+          // The steward names the box, so this may replace a malformed layout.
+          if (parsed.meta.isManaged && area != null) {
+            final placed = placeManagedHeld(parsed, moved, area: area, hintY: y);
+            final out = spliceBoxRecord(text, boxId, (_) => placed);
+            return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
+          }
+          if (x == null || y == null) return AiLinkError(AiLinkCode.badRequest, stewardMoveNeedsXyText);
           final old = moved.bounds;
           final out = spliceNodeBounds(text, boxId, Bounds(x, y, dbl('width') ?? old.width, dbl('height') ?? old.height));
           return out == null ? _error(AiLinkCode.saveFailed) : utf8.encode(out);
@@ -2358,6 +2385,51 @@ final class ClosedAccess {
       estimated: noteMarkdown != null,
     );
     return record.withRawLayout(p.layout.toRaw()).withBounds(p.bounds);
+  }
+
+  // Why the steward's box write can't touch [box] of [parsed] at all: it is
+  // encrypted, not supported, conflicted, or its type is disallowed on the page
+  // as the bytes hold it. Null: it can.
+  AiLinkError? _writableRefusal(BoxRecord box, NotedPage parsed, LibraryPage page, _Chain chain) {
+    if (isEncrypted(box) || !isSupportedBox(box, page.disallowed) || box.isConflicted) return _error(AiLinkCode.notWritable);
+    if (!effectiveBoxTypeAllowed(box.typeId, [parsed.meta, ...chain.metas.skip(1)], binder: page.location.binder).allowed) {
+      return _error(AiLinkCode.notWritable);
+    }
+    return null;
+  }
+
+  // Whether [box]'s data reads as its module reads it ([boxDataReads]). Decoded
+  // only by [_boxJson], after the type and version gate; an image or a file box
+  // reads whatever it holds.
+  bool _dataReads(BoxRecord box) {
+    if (box.typeId == 'noted.image' || box.typeId == 'noted.file') return true;
+    final json = _boxJson(box, box.typeId, box.dataVersion);
+    return json != null && boxDataReads(box.typeId, json);
+  }
+
+  // Moving or resizing [box] needs Organize in it, confirmed on this machine
+  // (a sealed box's levels grant nothing). Null: allowed.
+  AiLinkError? _moveLevelRefusal(BoxRecord box, LibraryPage page, _StewardChecked c) {
+    // A box whose data doesn't read the way its module reads it is not moved, as the app refuses it.
+    if (!_dataReads(box)) return _error(AiLinkCode.notWritable);
+    final json = _boxJson(box, box.typeId, box.dataVersion);
+    final why = stewardMoveRefusal(
+      json == null ? null : grantingSettings(box, settingsOfData(json)),
+      c.code.id,
+      confirmedHere: c.confirmedAt(page.id, box.id),
+      typeId: box.typeId,
+      steward: c.ref,
+    );
+    if (why == stewardAutoCommitUnconfirmed) return AiLinkError(AiLinkCode.notApproved, approveInNotedFirst);
+    return why == null ? null : AiLinkError(AiLinkCode.notPermitted, why);
+  }
+
+  // What `move_box` would say to [box] now, and so what `set_page_layout` may
+  // bring into the layout: one predicate for both tools.
+  AdoptVerdict _adoptVerdict(BoxRecord box, NotedPage parsed, LibraryPage page, _Chain chain, _StewardChecked c) {
+    final why = _writableRefusal(box, parsed, page, chain) ?? _moveLevelRefusal(box, page, c);
+    if (why == null) return AdoptVerdict.adoptable;
+    return why.code == AiLinkCode.notApproved ? AdoptVerdict.unconfirmed : AdoptVerdict.refused;
   }
 
   static Bounds _newBoxBounds(NotedPage parsed, {double? x, double? y, required double width, required double height}) {

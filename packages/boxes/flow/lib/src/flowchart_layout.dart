@@ -4,6 +4,7 @@
 
 import 'dart:math' as math;
 import 'dart:ui' show Offset, Rect;
+import 'package:flutter/painting.dart' show TextDirection, TextPainter, TextSpan, TextStyle, FontWeight;
 
 import 'package:noted_core/noted_core.dart';
 
@@ -191,6 +192,34 @@ final class FlowchartLayout {
   }
 }
 
+/// Where a group's name is drawn in its [frame]: the name's own size (10 px
+/// text on one line, as the painter sets it) 8 px in and 3 down, and 2 px more
+/// around. Labels keep clear of it and the painter draws it over the links.
+Rect flowFrameTitleRect(Rect frame, String name) {
+  final tp = TextPainter(
+    text: TextSpan(text: name, style: flowFrameTitleStyle),
+    textDirection: TextDirection.ltr,
+    maxLines: 1,
+    ellipsis: '…',
+  )..layout(maxWidth: math.max(1.0, frame.width - 16));
+  return ((frame.topLeft + const Offset(8, 3)) & tp.size).inflate(2);
+}
+
+/// The text style of a group's name (the colour is the painter's).
+const TextStyle flowFrameTitleStyle = TextStyle(fontSize: 10, fontWeight: FontWeight.w600);
+
+/// Whether [name] is cut short (ends in an ellipsis) in [frame].
+bool flowFrameTitleCut(Rect frame, String name) {
+  final tp = TextPainter(text: TextSpan(text: name, style: flowFrameTitleStyle), textDirection: TextDirection.ltr, maxLines: 1)..layout();
+  return tp.width > math.max(1.0, frame.width - 16);
+}
+
+/// The frame titles of [frames] that have a name in [data].
+List<Rect> flowFrameTitles(FlowData data, List<LayeredFrame> frames) => [
+  for (final f in frames)
+    if ((data.groupsById[f.group]?.name ?? '').isNotEmpty) flowFrameTitleRect(f.rect, data.groupsById[f.group]!.name),
+];
+
 /// Lays out [data]'s flowchart.
 ///
 /// In an Auto box ([FlowData.layoutMode]) every item is placed by the layered
@@ -255,6 +284,7 @@ FlowchartLayout layoutFlowchart(FlowData data, {Set<String>? only, FlowTrackerSo
     ],
     hint: direction,
     cache: routeCache,
+    keepClear: flowFrameTitles(data, frames),
     shapes: {
       for (final i in items)
         if (i.shape case final String s) i.id: s,

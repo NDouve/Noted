@@ -48,6 +48,43 @@ int _byOrder((BoxRecord, BoxLayout) a, (BoxRecord, BoxLayout) b) {
   return c != 0 ? c : a.$1.id.compareTo(b.$1.id);
 }
 
+// The place of every flow box in [movable] (taken in the order given): its
+// columns' `x` and `width`, and the smallest `y` on the grid that is at least
+// 24 px below every box already placed in a column it shares and keeps its gap
+// from every one of [obstacles]. A box in [heldInFlow] keeps its file bounds
+// and so is not in the result. The one loop of [reflowManaged] and
+// [adoptIntoManaged].
+Map<String, Bounds> _flowPlace(
+  List<(BoxRecord, BoxLayout)> movable,
+  Set<String> heldInFlow,
+  List<Bounds> obstacles,
+) {
+  final placed = <(BoxLayout, Bounds)>[];
+  final out = <String, Bounds>{};
+  for (final (box, layout) in movable) {
+    final b = box.bounds;
+    if (heldInFlow.contains(box.id)) {
+      placed.add((layout, b));
+      continue;
+    }
+    var from = 0.0;
+    for (final (pl, pb) in placed) {
+      if (pl.sharesColumn(layout)) from = max(from, pb.bottom + layoutRowGap);
+    }
+    final y = _firstFreeY(layout.x, layout.width, b.height, from, obstacles);
+    final next = Bounds(layout.x, y, layout.width, b.height);
+    placed.add((layout, next));
+    out[box.id] = next;
+  }
+  return out;
+}
+
+/// The box types that grow with their content and so are measured by the app
+/// (`BoxSizing.growsWithContent` in their codecs): a steward's note and AI
+/// box. A writer that can't measure marks the height of one of these it
+/// placed or made narrower as `estimated`, unless it has a `fixedHeight`.
+const Set<String> layoutGrowingTypeIds = {'noted.note', 'noted.ai'};
+
 /// The box types the saved files disallow for a page: every type whose choice
 /// is `false` in the page's `boxTypes` ([chain]: the page's header, then its
 /// parents'), in a parent page's, or in the saved [binder]'s, whether or not
@@ -127,20 +164,10 @@ NotedPage reflowManaged(NotedPage page, {Set<String> fileDisallowed = const {}})
   }
   movable.sort(_byOrder);
 
-  final placed = <(BoxLayout, Bounds)>[];
-  for (final (box, layout) in movable) {
-    final b = box.bounds;
-    if (heldInFlow.contains(box.id)) {
-      placed.add((layout, b));
-      continue;
-    }
-    var from = 0.0;
-    for (final (pl, pb) in placed) {
-      if (pl.sharesColumn(layout)) from = max(from, pb.bottom + layoutRowGap);
-    }
-    final y = _firstFreeY(layout.x, layout.width, b.height, from, obstacles);
-    final next = Bounds(layout.x, y, layout.width, b.height);
-    placed.add((layout, next));
+  final placed = _flowPlace(movable, heldInFlow, obstacles);
+  for (final (box, _) in movable) {
+    final next = placed[box.id];
+    if (next == null) continue;
     final moved = (replace[box.id] ?? box).withBounds(next);
     if (!identical(moved, box)) replace[box.id] = moved;
   }
@@ -344,4 +371,213 @@ BoxRecord _mergeGeometry(BoxRecord? b, BoxRecord m, BoxRecord t, BoxRecord r) {
   return r
       .withRawLayout(winner.rawLayout)
       .withBounds(Bounds(winner.bounds.x, y, winner.bounds.width, height));
+}
+
+/// What a host says of a box for [adoptIntoManaged], from what `move_box`
+/// allows on it now: not conflicted, not encrypted, supported and decodable,
+/// its type allowed, not sealed, the steward's right to move it given and its
+/// level confirmed on this machine.
+enum AdoptVerdict {
+  /// `move_box` would move it.
+  adoptable,
+
+  /// Its level isn't confirmed on this machine yet: skipped, and counted.
+  unconfirmed,
+
+  /// `move_box` would refuse it.
+  refused,
+}
+
+/// The area a box of [b] is brought into: side when `x >= 784`, else full when
+/// wider than 760, else main. It extends [LayoutArea.fromX], which never gives
+/// full.
+LayoutArea adoptionArea(Bounds b) => b.x >= 784
+    ? LayoutArea.side
+    : b.width > 760
+    ? LayoutArea.full
+    : LayoutArea.main;
+
+/// What [adoptIntoManaged] decided.
+final class ManagedAdoption {
+  const ManagedAdoption({
+    required this.changed,
+    required this.adopted,
+    required this.held,
+    required this.unconfirmed,
+    required this.heldBoxes,
+  });
+
+  /// The records that change (a new `layout` under a new revision, or only a
+  /// new `y`), in the page's node order, to put in the page and in the file.
+  final List<BoxRecord> changed;
+
+  /// How many boxes got a `layout` now.
+  final int adopted;
+
+  /// How many Noted boxes have no well-formed `layout` after the call.
+  final int held;
+
+  /// How many boxes were skipped because their level isn't confirmed here.
+  final int unconfirmed;
+
+  /// The ids of the held boxes that `move_box` could bring in now.
+  final List<String> heldBoxes;
+
+  /// The answer of `set_page_layout` for [pageId].
+  Map<String, Object?> answer(String pageId) => {
+    'page': pageId,
+    'adopted': adopted,
+    'held': held,
+    'unconfirmed': unconfirmed,
+    'held_boxes': heldBoxes,
+  };
+}
+
+/// Brings the boxes of [page] that [check] calls adoptable into the managed
+/// layout, for a page that is about to become managed (the steward's
+/// `set_page_layout`), and returns what changes. Nothing is written and the
+/// page's header is not read for anything but whether it is managed already:
+/// then nothing changes and the answer only counts.
+///
+/// - An adoptable box with no `layout`, or an unpinned one that no longer
+///   matches its `x` and `width`, gets a new one: the area from where it is
+///   ([adoptionArea]), its `width` following the area, `estimated` when its
+///   width changed, its type grows with its content ([layoutGrowingTypeIds])
+///   and it has no `fixedHeight`.
+/// - An adoptable, well-formed, matching, unpinned one keeps `col`, `span` and
+///   `order` and takes its turn.
+/// - Everything else is an obstacle at its file bounds: pinned boxes, boxes
+///   with a malformed `layout` (held, perhaps a newer build's), boxes [check]
+///   doesn't allow and nodes the core doesn't own. Their bytes never change.
+///
+/// The flow is the existing boxes in `(order, id)`. New boxes are taken in
+/// `(y, x, id)` order and each goes before the first existing box whose `y` is
+/// at or below its own, else at the end; keys in one gap are minted one after
+/// another, each between the last one minted and the existing box after the
+/// gap, so the reading order holds. Then the flow is placed by the reflow's
+/// own loop, so a writer that never reflows leaves no two boxes intersecting.
+ManagedAdoption adoptIntoManaged(
+  NotedPage page,
+  AdoptVerdict Function(BoxRecord box) check, {
+  int Function(int max)? nextInt,
+}) {
+  final obstacles = <Bounds>[];
+  final existing = <(BoxRecord, BoxLayout)>[];
+  final fresh = <BoxRecord>[];
+  final verdicts = <String, AdoptVerdict>{};
+  final managed = page.meta.isManaged;
+  var unconfirmed = 0;
+  for (final n in page.nodes) {
+    if (n is! BoxRecord) {
+      final b = n.bounds;
+      if (b != null) obstacles.add(b);
+      continue;
+    }
+    final v = check(n);
+    verdicts[n.id] = v;
+    if (v == AdoptVerdict.unconfirmed) unconfirmed++;
+    if (managed) continue;
+    final l = n.layout;
+    if (v != AdoptVerdict.adoptable || (l == null && n.rawLayout != null) || (l != null && l.pinned)) {
+      obstacles.add(n.bounds);
+    } else if (l == null || layoutMismatch(n, l)) {
+      fresh.add(n);
+    } else {
+      existing.add((n, l));
+    }
+  }
+  final changed = <BoxRecord>[];
+  var adopted = 0;
+  final newLayouts = <String, BoxLayout>{};
+  if (!managed && (fresh.isNotEmpty || existing.isNotEmpty)) {
+    existing.sort(_byOrder);
+    fresh.sort((a, b) {
+      var c = a.bounds.y.compareTo(b.bounds.y);
+      if (c == 0) c = a.bounds.x.compareTo(b.bounds.x);
+      return c != 0 ? c : a.id.compareTo(b.id);
+    });
+    // The last key minted in each gap, by the index of the existing box after it.
+    final last = <int, String>{};
+    for (final n in fresh) {
+      var at = existing.indexWhere((e) => e.$1.bounds.y >= n.bounds.y);
+      if (at < 0) at = existing.length;
+      final key = orderKeyBetween(
+        last[at] ?? (at == 0 ? null : existing[at - 1].$2.order),
+        at == existing.length ? null : existing[at].$2.order,
+        nextInt: nextInt,
+      );
+      last[at] = key;
+      final area = adoptionArea(n.bounds);
+      final estimated = adoptionEstimated(n, area);
+      newLayouts[n.id] = BoxLayout(area: area, order: key).withEstimated(estimated);
+    }
+    final movable = [
+      ...existing,
+      for (final n in fresh) (n, newLayouts[n.id]!),
+    ]..sort(_byOrder);
+    final placed = _flowPlace(movable, const {}, obstacles);
+    for (final n in page.nodes) {
+      if (n is! BoxRecord) continue;
+      final next = placed[n.id];
+      if (next == null) continue;
+      final layout = newLayouts[n.id];
+      var rec = n;
+      if (layout != null) {
+        rec = rec.withLayoutChange(layout.toRaw(), newRev: newId());
+        adopted++;
+      }
+      rec = rec.withBounds(next);
+      if (!identical(rec, n)) changed.add(rec);
+    }
+  }
+  var held = 0;
+  final heldBoxes = <String>[];
+  for (final n in page.nodes) {
+    if (n is! BoxRecord) continue;
+    final layoutNow = (newLayouts[n.id] ?? n.layout);
+    if (layoutNow != null) continue;
+    held++;
+    if (verdicts[n.id] == AdoptVerdict.adoptable) heldBoxes.add(n.id);
+  }
+  return ManagedAdoption(
+    changed: changed,
+    adopted: adopted,
+    held: held,
+    unconfirmed: unconfirmed,
+    heldBoxes: heldBoxes,
+  );
+}
+
+/// Whether [box] moved to [area] needs its height marked as an estimate: its
+/// width changes, its type grows with its content and it has no `fixedHeight`,
+/// so nobody has measured it at that width.
+bool adoptionEstimated(BoxRecord box, LayoutArea area) =>
+    (box.bounds.width - area.width).abs() > 0 && layoutGrowingTypeIds.contains(box.typeId) && !box.fixedHeight;
+
+/// Brings the held [box] of the managed [page] into the layout, for a writer
+/// that doesn't run the reflow (a closed `move_box` with `area`): [area] as
+/// asked, the `order` from [hintY] or the box's own `y`, `estimated` by
+/// [adoptionEstimated], under a new revision. Its `x` and `width` follow the
+/// area; `y` is the first free one at or after [hintY] (else its own), and no
+/// other box moves. A malformed `layout` is replaced.
+BoxRecord placeManagedHeld(
+  NotedPage page,
+  BoxRecord box, {
+  required LayoutArea area,
+  double? hintY,
+  int Function(int max)? nextInt,
+}) {
+  final from = hintY ?? box.bounds.y;
+  final layout = BoxLayout(
+    area: area,
+    order: _orderFor(page, from, box.id, nextInt),
+  ).withEstimated(adoptionEstimated(box, area));
+  final others = [
+    for (final n in page.nodes)
+      if (n.id != box.id && n.bounds != null) n.bounds!,
+  ];
+  final y = _firstFreeY(area.x, area.width, box.bounds.height, from, others);
+  return box
+      .withLayoutChange(layout.toRaw(), newRev: newId())
+      .withBounds(Bounds(area.x, y, area.width, box.bounds.height));
 }

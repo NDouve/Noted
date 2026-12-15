@@ -677,8 +677,7 @@ void main() {
       await tap(t, const ValueKey('steward-level-write'));
       expect(chip('steward-level-write'), isTrue);
       expect(t.widget<TextButton>(find.byKey(const ValueKey('steward-apply-level'))).onPressed, isNotNull);
-      await tap(t, const ValueKey('steward-layout-managed'));
-      expect(chip('steward-layout-managed'), isTrue);
+      expect(find.byKey(const ValueKey('steward-layout-managed')), findsNothing);
       final closed = t.widget<SwitchListTile>(find.byKey(const ValueKey('steward-closed-writes'))).value;
       await tap(t, const ValueKey('steward-closed-writes'));
       expect(t.widget<SwitchListTile>(find.byKey(const ValueKey('steward-closed-writes'))).value, !closed);
