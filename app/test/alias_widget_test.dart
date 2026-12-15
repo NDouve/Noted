@@ -84,10 +84,41 @@ void main() {
       expect(find.byKey(ValueKey('steward-alias-$id-Second')), findsOneWidget);
       await t.tap(find.byKey(ValueKey('steward-alias-remove-$id-First')));
       await settle(t);
+      expect(find.text('Remove the name "First"? The AI can no longer use it; the code still works.'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('steward-alias-remove-cancel')));
+      await settle(t);
+      expect(w.aliasNames(), {'First', 'Second'}, reason: 'Cancel removes nothing');
+      await t.tap(find.byKey(ValueKey('steward-alias-remove-$id-First')));
+      await settle(t);
+      await t.tap(find.byKey(const ValueKey('steward-alias-remove-confirm')));
+      await settle(t);
       expect(w.aliasNames(), {'Second'});
       expect(find.byKey(ValueKey('steward-alias-$id-First')), findsNothing);
     },
   );
+
+  testWidgets('Remove sits in the action column at the right edge, on its own line, however narrow', (t) async {
+    await t.binding.setSurfaceSize(const Size(420, 900));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final token = await pumpSection(t, names: ['Chat']);
+    final id = parseAiToken(token)!.id;
+    addTearDown(() async {
+      await t.pumpWidget(const SizedBox());
+      var closed = false;
+      final closing = w.close().whenComplete(() => closed = true);
+      for (var i = 0; i < 400 && !closed; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+        await t.pump(const Duration(milliseconds: 25));
+      }
+      await closing;
+    });
+    final revoke = t.getRect(find.byKey(ValueKey('steward-revoke-$id')));
+    final remove = t.getRect(find.byKey(ValueKey('steward-alias-remove-$id-Chat')));
+    final text = t.getRect(find.byKey(ValueKey('steward-alias-$id-Chat')));
+    expect(remove.right, closeTo(revoke.right, 1), reason: 'the same right edge as Revoke');
+    expect(remove.top, greaterThanOrEqualTo(revoke.bottom - 1), reason: 'under the actions, not squeezed beside the text');
+    expect(text.right, lessThanOrEqualTo(remove.left + 1), reason: 'the text never runs under it');
+  });
 
   testWidgets(
     'Replace fills in the old name in "Save for a local AI as…" and says which others went',

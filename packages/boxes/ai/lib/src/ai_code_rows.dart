@@ -160,7 +160,9 @@ class AiCodeRow extends StatelessWidget {
                   TextButton(
                     key: ValueKey('$p-alias-remove-${c.id}-$name'),
                     style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-                    onPressed: () => onRemoveAlias!(name),
+                    onPressed: () async {
+                      if (await confirmRemoveAlias(context, name, keyPrefix: p)) onRemoveAlias!(name);
+                    },
                     child: const Text('Remove'),
                   ),
               ],
@@ -217,4 +219,30 @@ class AiActivityRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Asks before a saved name of a code is removed (0272). Cancel is the default.
+/// The dialog's keys are `[keyPrefix]-alias-remove-cancel` and `-confirm`.
+Future<bool> confirmRemoveAlias(BuildContext context, String name, {required String keyPrefix}) async {
+  final yes = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Remove the name?'),
+      content: Text('Remove the name "$name"? The AI can no longer use it; the code still works.'),
+      actions: [
+        TextButton(
+          key: ValueKey('$keyPrefix-alias-remove-cancel'),
+          autofocus: true,
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          key: ValueKey('$keyPrefix-alias-remove-confirm'),
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Remove'),
+        ),
+      ],
+    ),
+  );
+  return yes == true;
 }

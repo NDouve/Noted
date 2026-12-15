@@ -188,7 +188,7 @@ class _CodeRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final small = theme.textTheme.bodySmall;
-    Widget field(String name, String value, {Key? key}) => Text.rich(
+    Widget field(String name, String value, {Key? key, bool wrap = false}) => Text.rich(
       key: key,
       TextSpan(
         children: [
@@ -196,8 +196,8 @@ class _CodeRow extends StatelessWidget {
           TextSpan(text: value, style: small),
         ],
       ),
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
+      maxLines: wrap ? null : 1,
+      overflow: wrap ? TextOverflow.visible : TextOverflow.ellipsis,
     );
     return Container(
       padding: EdgeInsets.all(NotedMetrics.of(context).space3 / 2),
@@ -211,7 +211,7 @@ class _CodeRow extends StatelessWidget {
           field('Box', row.box),
           field('Page', row.page),
           field('Label', row.label),
-          field('Saved on this computer as', '"${row.alias}"', key: const ValueKey('writer-code-alias')),
+          field('Saved on this computer as', '"${row.alias}"', key: const ValueKey('writer-code-alias'), wrap: true),
           Row(
             children: [
               Text('Permission: ', style: small?.copyWith(color: theme.colorScheme.onSurfaceVariant)),

@@ -7,7 +7,7 @@ import 'dart:async' show unawaited;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:noted_box_ai/noted_box_ai.dart'
-    show AiActivityRow, AiCodeDialog;
+    show AiActivityRow, AiCodeDialog, confirmRemoveAlias;
 import 'package:noted_box_note/noted_box_note.dart';
 import 'package:noted_box_steward/noted_box_steward.dart'
     show stewardRulesFromText, stewardRulesText;
@@ -452,46 +452,61 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
       children.add(
         Padding(
           padding: EdgeInsets.only(top: m.space2),
-          child: Row(
-            key: ValueKey('steward-code-${c.id}'),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(c.label.isEmpty ? 'Steward' : c.label),
-                    Text(
-                      status,
-                      key: ValueKey('steward-code-${c.id}-status'),
-                      style: why != null && !pending ? warn : muted,
+              Row(
+                key: ValueKey('steward-code-${c.id}'),
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(c.label.isEmpty ? 'Steward' : c.label),
+                        Text(
+                          status,
+                          key: ValueKey('steward-code-${c.id}-status'),
+                          style: why != null && !pending ? warn : muted,
+                        ),
+                      ],
                     ),
-                    for (final alias in nb.aiAccess?.aliasNames(c.id) ?? const <String>[])
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text('Saved here as "$alias"', key: ValueKey('steward-alias-${c.id}-$alias'), style: muted),
-                          if (!revoked && !pending)
-                            TextButton(
-                              key: ValueKey('steward-alias-remove-${c.id}-$alias'),
-                              onPressed: ro ? null : () => nb.aiAccess?.removeAlias(alias, c.id),
-                              child: const Text('Remove'),
-                            ),
-                        ],
+                  ),
+                  if (!revoked && !pending)
+                    TextButton(
+                      key: ValueKey('steward-replace-${c.id}'),
+                      onPressed: ro ? null : () => _connect(context, replacing: c.id),
+                      child: const Text('Replace'),
+                    ),
+                  if (!revoked && !pending)
+                    TextButton(
+                      key: ValueKey('steward-revoke-${c.id}'),
+                      onPressed: ro ? null : () => _revoke(context, c),
+                      child: const Text('Revoke'),
+                    ),
+                ],
+              ),
+              // A saved name has its own line, with Remove at the right edge as in
+              // the connections list, so nothing wraps under the text.
+              for (final alias in nb.aiAccess?.aliasNames(c.id) ?? const <String>[])
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text('Saved here as "$alias"', key: ValueKey('steward-alias-${c.id}-$alias'), style: muted),
+                    ),
+                    if (!revoked && !pending)
+                      TextButton(
+                        key: ValueKey('steward-alias-remove-${c.id}-$alias'),
+                        style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                        onPressed: ro
+                            ? null
+                            : () async {
+                                if (await confirmRemoveAlias(context, alias, keyPrefix: 'steward')) {
+                                  nb.aiAccess?.removeAlias(alias, c.id);
+                                }
+                              },
+                        child: const Text('Remove'),
                       ),
                   ],
-                ),
-              ),
-              if (!revoked && !pending)
-                TextButton(
-                  key: ValueKey('steward-replace-${c.id}'),
-                  onPressed: ro ? null : () => _connect(context, replacing: c.id),
-                  child: const Text('Replace'),
-                ),
-              if (!revoked && !pending)
-                TextButton(
-                  key: ValueKey('steward-revoke-${c.id}'),
-                  onPressed: ro ? null : () => _revoke(context, c),
-                  child: const Text('Revoke'),
                 ),
             ],
           ),

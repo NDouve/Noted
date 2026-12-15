@@ -76,6 +76,44 @@ void main() {
     expect(find.text(_code), findsOneWidget);
   });
 
+  testWidgets('once saved the dialog says it once: Saved as, no second sentence, and the note stays true', (tester) async {
+    await show(tester, o: offer());
+    expect(find.textContaining('Copy it now'), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('d-alias')), 'Chat A');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('d-alias-save')));
+    await tester.pumpAndSettle();
+    expect(find.text('Saved as "Chat A"'), findsOneWidget);
+    expect(find.text('Hidden.'), findsOneWidget);
+    expect(find.textContaining('It is saved on this computer as'), findsNothing);
+    expect(find.textContaining('Copy it now'), findsNothing, reason: 'the code is shown until the dialog closes, not once');
+    expect(find.textContaining('Shown here until you close this dialog'), findsOneWidget);
+  });
+
+  testWidgets('Show and Hide are the same width, so the row does not re-wrap', (tester) async {
+    await show(tester, o: offer());
+    await tester.enterText(find.byKey(const ValueKey('d-alias')), 'Chat A');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('d-alias-save')));
+    await tester.pumpAndSettle();
+    final shown = tester.getSize(find.byKey(const ValueKey('d-show'))).width;
+    await tester.tap(find.byKey(const ValueKey('d-show')));
+    await tester.pump();
+    expect(find.text('Hide'), findsOneWidget);
+    expect(tester.getSize(find.byKey(const ValueKey('d-show'))).width, shown);
+    expect(shown, 72, reason: 'a fixed width, not the width of the word');
+  });
+
+  testWidgets('a prefilled name says whose it was, and the hint goes when the name is changed', (tester) async {
+    await show(tester, o: offer(), prefill: 'Chat A');
+    expect(find.text('Name of the replaced code'), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('d-alias')), 'Chat B');
+    await tester.pump();
+    expect(find.text('Name of the replaced code'), findsNothing);
+    await show(tester, o: offer());
+    expect(find.text('Name of the replaced code'), findsNothing);
+  });
+
   testWidgets('the replaced code\'s alias is prefilled and still needs Save', (
     tester,
   ) async {

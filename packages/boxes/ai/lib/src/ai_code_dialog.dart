@@ -173,14 +173,16 @@ class _AiCodeDialogState extends State<AiCodeDialog> {
                         style: text.bodyMedium?.copyWith(fontFamily: 'monospace'),
                       )
                     : Text(
-                        'Hidden. It is saved on this computer as "$_savedAs".',
+                        'Hidden.',
                         key: ValueKey('$p-hidden'),
                         style: text.bodyMedium,
                       ),
               ),
               SizedBox(height: m.space2),
               Text(
-                'Copy it now: Noted shows it only once. It works only on this computer.',
+                _savedAs == null
+                    ? 'Copy it now: Noted shows it only once. It works only on this computer.'
+                    : 'Shown here until you close this dialog. It works only on this computer.',
                 key: ValueKey('$p-note'),
                 style: text.bodySmall,
               ),
@@ -223,7 +225,13 @@ class _AiCodeDialogState extends State<AiCodeDialog> {
                           key: ValueKey('$p-alias'),
                           controller: _name,
                           enabled: !_saving,
-                          decoration: const InputDecoration(labelText: 'Save for a local AI as…'),
+                          decoration: InputDecoration(
+                            labelText: 'Save for a local AI as…',
+                            // Under a name taken from the code this one replaces.
+                            helperText: widget.prefill != null && _name.text == widget.prefill
+                                ? 'Name of the replaced code'
+                                : null,
+                          ),
                           onChanged: (_) => setState(() => _error = null),
                           onSubmitted: (_) => _save(),
                         ),
@@ -247,10 +255,14 @@ class _AiCodeDialogState extends State<AiCodeDialog> {
                       Expanded(
                         child: Text('Saved as "$_savedAs"', key: ValueKey('$p-alias-saved'), style: text.bodyMedium),
                       ),
-                      TextButton(
-                        key: ValueKey('$p-show'),
-                        onPressed: () => setState(() => _revealed = !_revealed),
-                        child: Text(_revealed ? 'Hide' : 'Show'),
+                      // One width for both words, so the row doesn't re-wrap.
+                      SizedBox(
+                        width: 72,
+                        child: TextButton(
+                          key: ValueKey('$p-show'),
+                          onPressed: () => setState(() => _revealed = !_revealed),
+                          child: Text(_revealed ? 'Hide' : 'Show'),
+                        ),
                       ),
                     ],
                   ),
