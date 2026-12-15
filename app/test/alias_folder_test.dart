@@ -81,23 +81,36 @@ void main() {
     'with no injected lookup, a scratch APPDATA run keeps its aliases beside its data',
     skip: Platform.isWindows ? false : 'Windows only',
     () {
-      // The real lookup, whatever APPDATA says: under a scratch APPDATA the data
-      // folder is not the default one.
-      final appData = Platform.environment['APPDATA']!;
-      final real = windowsRoamingAppData()!;
+      // The real lookup, whatever APPDATA says: under a scratch APPDATA of the
+      // test's own, the data folder is not the default one.
+      final scratch = Directory.systemTemp.createTempSync('noted_appdata');
+      addTearDown(() => scratch.deleteSync(recursive: true));
       final d = defaultAiAliasFolder(
-        bindersFile: File('$appData\\Noted\\binders.json'),
-        env: {...Platform.environment},
+        bindersFile: File('${scratch.path}\\Noted\\binders.json'),
+        env: {...Platform.environment, 'APPDATA': scratch.path},
         pagesOverride: '',
       );
-      final sameFolder = same(appData).toLowerCase() == same(real).toLowerCase();
-      expect(
-        pathOf(d)!.toLowerCase(),
-        sameFolder ? endsWith(r'\noted\mcp') : same('$appData\\Noted\\aliases').toLowerCase(),
-        reason: 'APPDATA $appData, Windows says $real',
-      );
+      expect(pathOf(d)!.toLowerCase(), same('${scratch.path}\\Noted\\aliases').toLowerCase());
     },
   );
+
+  test('case tells folders apart only where the file system does not', () {
+    final insensitive = Platform.isWindows || Platform.isMacOS;
+    expect(samePlace(plat(r'C:\Fake\Case'), plat(r'C:\Fake\case')), insensitive);
+  });
+
+  test('a data folder whose parent exists and whose own folder does not yet is compared through the parent', () {
+    final root = Directory.systemTemp.createTempSync('noted_place');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final actual = Directory('${root.path}${Platform.pathSeparator}actual')..createSync();
+    final link = Link('${root.path}${Platform.pathSeparator}link')..createSync(actual.path);
+    // Neither has a Noted folder yet.
+    final viaLink = '${link.path}${Platform.pathSeparator}Noted';
+    final direct = '${actual.path}${Platform.pathSeparator}Noted';
+    expect(Directory(viaLink).existsSync(), isFalse);
+    expect(samePlace(viaLink, direct), isTrue);
+    expect(samePlace(viaLink, '${actual.path}${Platform.pathSeparator}Other'), isFalse);
+  });
 
   test('a roaming folder reached through a link still counts as the default', () {
     final root = Directory.systemTemp.createTempSync('noted_place');

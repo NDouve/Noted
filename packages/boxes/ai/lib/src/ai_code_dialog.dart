@@ -255,9 +255,10 @@ class _AiCodeDialogState extends State<AiCodeDialog> {
                       Expanded(
                         child: Text('Saved as "$_savedAs"', key: ValueKey('$p-alias-saved'), style: text.bodyMedium),
                       ),
-                      // One width for both words, so the row doesn't re-wrap.
-                      SizedBox(
-                        width: 72,
+                      // At least one width for both words, so the row doesn't re-wrap, and
+                      // more when large text needs it.
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(minWidth: 88),
                         child: TextButton(
                           key: ValueKey('$p-show'),
                           onPressed: () => setState(() => _revealed = !_revealed),

@@ -3,7 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'package:flutter/material.dart';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/src/ai/ai_access_service.dart' show AiAccessException;
 import 'package:noted/src/steward_settings_section.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -31,6 +34,7 @@ void main() {
   Future<String> pumpSection(
     WidgetTester t, {
     required List<String> names,
+    Future<void> Function(Future<void> Function())? run,
   }) async {
     late String token;
     await t.runAsync(() async {
@@ -49,7 +53,7 @@ void main() {
               notebook: w.nb,
               binderPath: w.binderPath,
               readOnly: false,
-              run: (f) => f(),
+              run: run ?? (f) => f(),
             ),
           ),
         ),
@@ -96,6 +100,42 @@ void main() {
       expect(find.byKey(ValueKey('steward-alias-$id-First')), findsNothing);
     },
   );
+
+  testWidgets('a Remove that cannot be done shows why, and the name stays', (t) async {
+    final errors = <String>[];
+    final token = await pumpSection(
+      t,
+      names: ['First'],
+      run: (f) async {
+        try {
+          await f();
+        } on AiAccessException catch (e) {
+          errors.add(e.message);
+        }
+      },
+    );
+    final id = parseAiToken(token)!.id;
+    addTearDown(() async {
+      await t.pumpWidget(const SizedBox());
+      var closed = false;
+      final closing = w.close().whenComplete(() => closed = true);
+      for (var i = 0; i < 400 && !closed; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+        await t.pump(const Duration(milliseconds: 25));
+      }
+      await closing;
+    });
+    await t.tap(find.byKey(ValueKey('steward-alias-remove-$id-First')));
+    await settle(t);
+    // A store a newer Noted wrote: this one can't change it.
+    await t.runAsync(() async {
+      File('${w.aliasDir.path}/$aiAliasFileName').writeAsStringSync('{"format":99,"aliases":{}}');
+    });
+    await t.tap(find.byKey(const ValueKey('steward-alias-remove-confirm')));
+    await settle(t);
+    expect(errors, hasLength(1), reason: 'the reason reached the user');
+    expect(errors.single, isNotEmpty);
+  });
 
   testWidgets('Remove sits in the action column at the right edge, on its own line, however narrow', (t) async {
     await t.binding.setSurfaceSize(const Size(420, 900));

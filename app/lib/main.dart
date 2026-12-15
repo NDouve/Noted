@@ -339,7 +339,9 @@ String _placeKey(String path) {
   } on Object {
     s = path;
   }
-  s = s.replaceAll('/', r'\').toLowerCase();
+  s = s.replaceAll('/', r'\');
+  // Case doesn't tell folders apart on Windows and macOS, and does elsewhere.
+  if (Platform.isWindows || Platform.isMacOS) s = s.toLowerCase();
   if (s.startsWith(r'\\?\')) s = s.substring(4);
   s = s.replaceAll(RegExp(r'\\{2,}'), r'\');
   while (s.length > 3 && s.endsWith(r'\')) {

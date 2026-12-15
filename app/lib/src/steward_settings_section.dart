@@ -14,6 +14,7 @@ import 'package:noted_box_steward/noted_box_steward.dart'
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'ai/ai_access_service.dart' show AiAccessException;
 import 'notebook.dart';
 
 /// What the Steward section says while the binder's AI access is Guarded.
@@ -501,7 +502,10 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
                             ? null
                             : () async {
                                 if (await confirmRemoveAlias(context, alias, keyPrefix: 'steward')) {
-                                  nb.aiAccess?.removeAlias(alias, c.id);
+                                  await widget.run(() async {
+                                    final why = await nb.aiAccess?.removeAlias(alias, c.id);
+                                    if (why != null) throw AiAccessException(why);
+                                  });
                                 }
                               },
                         child: const Text('Remove'),

@@ -101,7 +101,23 @@ void main() {
     await tester.pump();
     expect(find.text('Hide'), findsOneWidget);
     expect(tester.getSize(find.byKey(const ValueKey('d-show'))).width, shown);
-    expect(shown, 72, reason: 'a fixed width, not the width of the word');
+    expect(shown, 88, reason: 'the minimum width, not the width of the word');
+  });
+
+  testWidgets('with large text the Show button grows to its word instead of clipping it', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1600, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.platformDispatcher.textScaleFactorTestValue = 3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await show(tester, o: offer());
+    await tester.enterText(find.byKey(const ValueKey('d-alias')), 'Chat A');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('d-alias-save')));
+    await tester.pumpAndSettle();
+    final button = tester.getSize(find.byKey(const ValueKey('d-show'))).width;
+    final word = tester.getSize(find.text('Show')).width;
+    expect(button, greaterThanOrEqualTo(word), reason: 'the word fits inside its button');
+    expect(button, greaterThan(88));
   });
 
   testWidgets('a prefilled name says whose it was, and the hint goes when the name is changed', (tester) async {
