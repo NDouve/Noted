@@ -289,6 +289,16 @@ bool trackerSameRecords(FlowData a, FlowData b) {
   return true;
 }
 
+/// How many Type and Priority changes the approval question groups, at least.
+const int flowApprovalGroupMin = 3;
+
+/// The places in [ops] of the changes that set only Type and Priority of one
+/// item: the approval question lists them as one group.
+List<int> trackerTypePriorityOps(List<Object?> ops) => [
+  for (var n = 0; n < ops.length; n++)
+    if (ops[n] case {'op': 'updateItem', 'fields': final Map f} when f.isNotEmpty && f.keys.every((k) => k == 'type' || k == 'priority')) n,
+];
+
 /// What approving [ops] on [box] would do, as a string two boxes can be
 /// compared by: for each record the ops change, add or remove, its fields
 /// before and after, and for each item among them its place (the parents up to
