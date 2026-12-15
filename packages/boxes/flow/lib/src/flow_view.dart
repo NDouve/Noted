@@ -584,7 +584,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
       final now = live();
       // The words are the same when the records are; worded again only when they differ (U-4).
       final same = trackerSameRecords(data, now) || listEquals(shown, trackerApprovalLines(ops, now));
-      return same && shownDoes == trackerApprovalFingerprint(ops, now) ? null : 'The box changed. Look at it again.';
+      final does = trackerApprovalFingerprint(ops, now);
+      return same && shownDoes != null && does != null && shownDoes == does ? null : 'The box changed. Look at it again.';
     });
     if (why != null) {
       if (mounted) _notice(why);

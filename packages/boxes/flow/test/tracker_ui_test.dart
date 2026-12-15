@@ -934,6 +934,31 @@ void main() {
       expect(p.saved.itemsById['w4']!.status, 'todo', reason: 'nothing was applied');
     });
 
+    testWidgets('V-2: a proposal with a writeReview is checked too (the review is stamped by Noted, not stored)', (t) async {
+      final p = await askThenChange(
+        t,
+        [
+          {'op': 'setStatus', 'ids': ['w4'], 'status': 'doing', 'expect': 'todo'},
+          {'op': 'writeReview', 'text': 'Reviewed'},
+        ],
+        (d) => d.withRecords(FlowKind.status, [for (final s in d.statuses) s.id == 'doing' ? FlowStatus({...s.fields, 'done': true}) : s]),
+      );
+      expect(find.text('The box changed. Look at it again.'), findsOneWidget);
+      expect(p.saved.itemsById['w4']!.status, 'todo', reason: 'nothing was applied');
+    });
+
+    testWidgets("V-2: the parent of the changed item's parent that moved stops the approval (the whole chain is looked at)", (t) async {
+      final p = await askThenChange(
+        t,
+        [
+          {'op': 'setStatus', 'ids': ['w4'], 'status': 'doing', 'expect': 'todo'},
+        ],
+        (d) => d.withRecords(FlowKind.item, [for (final i in d.items) i.id == 'inbox' ? i.withFields({'parent': 'p2'}) : i]),
+      );
+      expect(find.text('The box changed. Look at it again.'), findsOneWidget);
+      expect(p.saved.itemsById['w4']!.status, 'todo', reason: 'nothing was applied');
+    });
+
     testWidgets('V-3: a change in the last frame, before the view has taken it, stops the approval', (t) async {
       final p = await askThenChange(
         t,

@@ -305,14 +305,19 @@ List<int> trackerTypePriorityOps(List<Object?> ops) => [
 /// the top) and whether its status closes it, in the box and in the result.
 /// A change the lines don't word (a status's done flag, a parent's place)
 /// changes this. The rest of the box (other items, the view, the zoom) does not.
-String trackerApprovalFingerprint(List<Object?> ops, FlowData box) {
+/// Null when the ops don't apply: two nulls are not the same.
+String? trackerApprovalFingerprint(List<Object?> ops, FlowData box) {
   final FlowOpsResult r;
   try {
-    r = applyFlowOps(box, parseFlowOps(ops));
+    // A `writeReview` is stamped by Noted when it is approved: as the words do.
+    r = applyFlowOps(box, [
+      for (final o in parseFlowOps(ops))
+        o.op == 'writeReview' ? FlowWireOp('writeReview', {'text': o.args['text'], 'at': 0, 'by': ''}) : o,
+    ]);
   } on Object {
-    return 'does not apply';
+    return null;
   }
-  if (r is! FlowOpsApplied) return 'does not apply';
+  if (r is! FlowOpsApplied) return null;
   final after = r.data;
   final out = StringBuffer();
   void place(FlowData d, String id) {
