@@ -20861,6 +20861,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         .._holdReason = old._holdReason;
     }
     _binders[path] = fresh;
+    // Again, now that its pages are listed again: a mark whose entry is in another
+    // folder but whose page is listed here restarts too.
+    _usableAgain(path);
     _stewardCopiesListed(fresh); // rule 2: a counting copy is merged
     final changed = _recordBinderId(path, fresh.binder);
     _syncReadOnly();

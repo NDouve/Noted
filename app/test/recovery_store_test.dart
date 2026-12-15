@@ -1961,6 +1961,20 @@ void main() {
       expect(files('.tmp'), isEmpty);
     });
 
+    test('a crashed mark write from one mark to another: its tmp replaces the marked slot', () async {
+      final newer = RecoveryConsumed(copyTime: mark.copyTime, deleted: {'n1'});
+      await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, consumed: mark);
+      await expectLater(
+        store(hook: _failAt('tmp-written')).write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, consumed: newer),
+        throwsA(isA<FileSystemException>()),
+      );
+      final l = await store().list();
+      expect(l.entries, hasLength(1), reason: 'one generation, one entry');
+      expect(l.entries.single.consumed, newer);
+      expect(files('.entry'), hasLength(1));
+      expect(files('.tmp'), isEmpty);
+    });
+
     test('a tmp without the mark the slot has is dropped', () async {
       final s = store();
       await s.write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, consumed: mark);

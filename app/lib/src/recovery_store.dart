@@ -1358,7 +1358,7 @@ class RecoveryStore {
             final target = _slot(env.folder, env.id, k, raw: true);
             if (_occupied(target)) {
               final e = await _peek(target);
-              if (e != null && e.key == env.key && e.id == env.id && e.ai == env.ai && (e.consumed == null || env.consumed == null) && e.consumed != env.consumed && e.rawKey == env.rawKey && e.text == env.text && e.base == env.base && e.timeOk && env.timeOk && e.time == env.time && e.landed == null) {
+              if (e != null && e.key == env.key && e.id == env.id && e.ai == env.ai && e.consumed != env.consumed && e.rawKey == env.rawKey && e.text == env.text && e.base == env.base && e.timeOk && env.timeOk && e.time == env.time && e.landed == null) {
                 // The same entry but for its merged-copy mark: a mark write that did
                 // not finish. A tmp with the mark is that slot's mark write (it
                 // replaces the slot); one without the mark the slot has is dropped.
