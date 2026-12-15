@@ -171,6 +171,7 @@ Describe 'register-mcp.ps1' {
     Test-Path (Join-Path $script:app 'fakebin\claude.log') | Should Be $false
     $out | Should Not Match 'Copied'
     $out | Should Not Match '-NoCopy'
+    $out | Should Match 'paste by hand, use the copy'
     Get-PrintedCommand $out | Should Be (Resolve-Path $script:release).Path
   }
 
@@ -685,6 +686,17 @@ Describe 'the scratch guard' {
       @{ n = 'Add-Type'; c = 'Add-Type -TypeDefinition $src' },
       @{ n = 'a COM object'; c = '$s = New-Object -ComObject WScript.Shell' },
       @{ n = 'a dot-source of a variable'; c = '. $path' },
+      @{ n = 'a bare claude mcp add'; c = 'claude mcp add other -s user -- C:\x.exe' },
+      @{ n = 'a bare claude mcp remove'; c = 'claude mcp remove noted -s user' },
+      @{ n = 'claude in a script block'; c = '1 | ForEach-Object { claude mcp list }' },
+      @{ n = 'claude in a nested script block'; c = 'It ''x'' { & { claude mcp list } }' },
+      @{ n = 'claude.cmd'; c = 'claude.cmd mcp list' },
+      @{ n = 'claude.exe'; c = 'claude.exe mcp list' },
+      @{ n = 'npx'; c = 'npx @anthropic-ai/claude-code mcp list' },
+      @{ n = 'node'; c = 'node cli.js mcp list' },
+      @{ n = 'reg add'; c = 'reg add HKCU\Software\Classes\x /ve /d y' },
+      @{ n = 'reg.exe'; c = 'reg.exe delete HKCU\Software\Classes\x /f' },
+      @{ n = 'setx'; c = 'setx CLAUDE_CONFIG_DIR C:\x' },
       @{ n = 'a call of Get-DesktopConfigTarget with the real environment'; c = 'Get-DesktopConfigTarget $env:APPDATA' },
       @{ n = 'a full call of Get-DesktopConfigTarget with the real environment'; c = 'Get-DesktopConfigTarget $env:APPDATA $env:LOCALAPPDATA ''''' },
       @{ n = 'Update-McpCopy -Source only'; c = 'Update-McpCopy -Source $src' },
@@ -722,7 +734,9 @@ Describe 'the scratch guard' {
     Get-Noted-Probe 'x' | Should Be 'probe x'
     Test-Path $marker | Should Be $false
     { Import-ScriptFunction $f 'Not-There' } | Should Throw 'not found'
-    Remove-Item function:\Get-Noted-Probe -Force
+    Remove-ImportedScriptFunction 'Get-Noted-Probe'
+    Get-Command Get-Noted-Probe -ErrorAction SilentlyContinue | Should BeNullOrEmpty
+    $global:NotedImported -contains 'Get-Noted-Probe' | Should Be $false
   }
 
   It 'refuses a run that forgets a target parameter' {
@@ -803,7 +817,7 @@ Describe 'the scratch guard' {
       $fake = @{
         AppData = Join-Path $root 'AppData'; LocalAppData = Join-Path $root 'Local'; UserProfile = Join-Path $root 'User'
         ClaudeConfigDir = $null; TempPath = $real.TempPath; StartMenu = Join-Path $root 'Start'; Desktop = Join-Path $root 'Desk'
-        ProjectRoot = Join-Path $root 'Proj'; WorkDir = Join-Path $root 'Work'; RegistryBase = "$regBase\Classes"
+        ProjectRoot = Join-Path $root 'Proj'; WorkDir = Join-Path $root 'Work'; RegistryBase = "$regBase\Classes"; RegistryEnvKey = "$regBase\Environment"
       }
       foreach ($d in $fake.AppData, $fake.LocalAppData, $fake.UserProfile, $fake.StartMenu, $fake.Desktop, $fake.ProjectRoot, $fake.WorkDir) { New-Item -ItemType Directory -Force $d | Out-Null }
       $global:NotedRealEnv = $fake
@@ -846,19 +860,61 @@ Describe 'the scratch guard' {
       } finally { Exit-FakeReal $st }
     }
 
-    It 'compares only the noted command in the Claude Code config, not its size or time' {
+    It 'watches HKCU\Environment (setx): a new value name and the last write time' {
+      $st = Enter-FakeReal; $envKey = $st.Fake.RegistryEnvKey
+      try {
+        $s = Get-RealTargetSnapshot; [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($envKey).Close(); Test-Changed $s | Should Be $true
+        $s = Get-RealTargetSnapshot
+        $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($envKey, $true); $k.SetValue('NOTED_X', 'a'); $k.Close()
+        Test-Changed $s | Should Be $true
+        $s = Get-RealTargetSnapshot
+        Start-Sleep -Milliseconds 30
+        $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($envKey, $true); $k.SetValue('NOTED_X', 'b'); $k.Close()
+        Test-Changed $s | Should Be $true
+      } finally { Exit-FakeReal $st }
+    }
+
+    $claudeBase = '{ "mcpServers": { "noted": { "command": "C:\\a.exe", "args": [] } }, "other": 1, "projects": { "C:\\proj": { "mcpServers": { }, "history": [1] } } }'
+    foreach ($case in @(
+        @{ n = 'size, time and other keys, which Claude Code rewrites all the time'; changed = $false; j = '{ "other": 2, "more": [1, 2, 3], "projects": { "C:\\proj": { "mcpServers": { }, "history": [1, 2] } }, "mcpServers": { "noted": { "args": [], "command": "C:\\a.exe" } } }' },
+        @{ n = 'another user-scope server'; changed = $true; j = '{ "mcpServers": { "noted": { "command": "C:\\a.exe", "args": [] }, "other": { "command": "C:\\x.exe" } }, "projects": { "C:\\proj": { "mcpServers": { } } } }' },
+        @{ n = 'args on noted'; changed = $true; j = '{ "mcpServers": { "noted": { "command": "C:\\a.exe", "args": ["--x"] } }, "projects": { "C:\\proj": { "mcpServers": { } } } }' },
+        @{ n = 'env on noted'; changed = $true; j = '{ "mcpServers": { "noted": { "command": "C:\\a.exe", "args": [], "env": { "A": "1" } } }, "projects": { "C:\\proj": { "mcpServers": { } } } }' },
+        @{ n = 'the command of noted'; changed = $true; j = '{ "mcpServers": { "noted": { "command": "C:\\b.exe", "args": [] } }, "projects": { "C:\\proj": { "mcpServers": { } } } }' },
+        @{ n = 'a local-scope noted entry in a project, pointing at an exe that is gone'; changed = $true; j = '{ "mcpServers": { "noted": { "command": "C:\\a.exe", "args": [] } }, "projects": { "C:\\proj": { "mcpServers": { "noted": { "command": "C:\\gone\\noted_mcp.exe" } } } } }' },
+        @{ n = 'a server in a project not seen before'; changed = $true; j = '{ "mcpServers": { "noted": { "command": "C:\\a.exe", "args": [] } }, "projects": { "C:\\proj": { "mcpServers": { } }, "C:\\new": { "mcpServers": { "x": { } } } } }' },
+        @{ n = 'an emptied config'; changed = $true; j = '{ }' })) {
+      It "$(if ($case.changed) { 'sees' } else { 'ignores' }) $($case.n) in the Claude Code config" {
+        $st = Enter-FakeReal; $f = $st.Fake
+        try {
+          $cfg = Join-Path $f.UserProfile '.claude.json'
+          Set-Content $cfg $claudeBase
+          $s = Get-RealTargetSnapshot
+          Set-Content $cfg $case.j
+          Test-Changed $s | Should Be $case.changed
+        } finally { Exit-FakeReal $st }
+      }
+    }
+
+    It 'sees the Claude Code config removed' {
       $st = Enter-FakeReal; $f = $st.Fake
       try {
         $cfg = Join-Path $f.UserProfile '.claude.json'
-        Set-Content $cfg '{ "mcpServers": { "noted": { "command": "C:\\a.exe" } }, "other": 1 }'
+        Set-Content $cfg $claudeBase
         $s = Get-RealTargetSnapshot
-        Set-Content $cfg '{ "mcpServers": { "noted": { "command": "C:\\a.exe" } }, "other": 2, "more": [1, 2, 3] }'
-        Test-Changed $s | Should Be $false
-        Set-Content $cfg '{ "mcpServers": { "noted": { "command": "C:\\b.exe" } } }'
-        Test-Changed $s | Should Be $true
-        Set-Content $cfg '{ }'
-        Test-Changed $s | Should Be $true
         Remove-Item $cfg
+        Test-Changed $s | Should Be $true
+      } finally { Exit-FakeReal $st }
+    }
+    It 'sees the same changes in the config under CLAUDE_CONFIG_DIR' {
+      $st = Enter-FakeReal; $f = $st.Fake
+      try {
+        $f.ClaudeConfigDir = Join-Path $f.UserProfile 'cfg'
+        New-Item -ItemType Directory -Force $f.ClaudeConfigDir | Out-Null
+        $cfg = Join-Path $f.ClaudeConfigDir '.claude.json'
+        Set-Content $cfg '{ "mcpServers": { } }'
+        $s = Get-RealTargetSnapshot
+        Set-Content $cfg '{ "mcpServers": { "a": { } } }'
         Test-Changed $s | Should Be $true
       } finally { Exit-FakeReal $st }
     }
@@ -873,5 +929,14 @@ Describe 'the scratch guard' {
 Describe 'the real targets' {
   It 'were not touched by this suite' {
     Assert-RealTargetsUntouched $script:realBefore
+  }
+}
+
+Describe 'the imported script functions' {
+  It 'are removed again, so a later call cannot reach a script default such as the real LOCALAPPDATA' {
+    Remove-ImportedScriptFunction
+    @($global:NotedImported).Count | Should Be 0
+    Get-Command Update-McpCopy -ErrorAction SilentlyContinue | Should BeNullOrEmpty
+    Get-Command Write-DesktopConfig -ErrorAction SilentlyContinue | Should BeNullOrEmpty
   }
 }

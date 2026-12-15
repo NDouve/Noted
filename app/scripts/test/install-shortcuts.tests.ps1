@@ -16,6 +16,8 @@
 $scripts = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'ScratchGuard.ps1')
 $script:realBefore = Get-RealTargetSnapshot
+# Test keys a crashed run left.
+Remove-StaleTestKey
 
 Describe 'install-shortcuts.ps1' {
   BeforeEach {
@@ -97,8 +99,25 @@ Describe 'install-shortcuts.ps1' {
     Get-Value 'Other.Thing' | Should Be 'keep'
   }
 
-  It 'refuses a registry root that is not under HKCU:\' {
-    { Run-Install @{ RegistryRoot = 'HKLM:\Software\Noted-Test-0123456789abcdef0123456789abcdef' } } | Should Throw
+  It 'the script itself refuses a registry root that is not under HKCU:\' {
+    Import-ScriptFunction $script:inst 'Get-ClassesPath'
+    Get-ClassesPath 'HKCU:\Software\X\Classes' | Should Be 'Software\X\Classes'
+    Get-ClassesPath 'HKCU:\Software\X\' | Should Be 'Software\X'
+    foreach ($bad in 'HKLM:\Software\Classes', 'HKCU:\', 'HKCU:', 'Software\Classes', 'HKCR:\.canvas') {
+      { Get-ClassesPath $bad } | Should Throw 'must be a key under HKCU'
+    }
+  }
+
+  It 'sweeps old Noted-Test keys, and only those that are old enough' {
+    $name = 'Noted-Test-' + [guid]::NewGuid().ToString('N')
+    [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Software\$name").Close()
+    try {
+      Remove-StaleTestKey (New-TimeSpan -Hours 1) "^$name`$"
+      [bool][Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\$name") | Should Be $true
+      Start-Sleep -Milliseconds 50
+      Remove-StaleTestKey ([timespan]::FromMilliseconds(10)) "^$name`$"
+      [bool][Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\$name") | Should Be $false
+    } finally { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree("Software\$name", $false) }
   }
 
   It 'refuses an argument it does not know' {
@@ -109,5 +128,14 @@ Describe 'install-shortcuts.ps1' {
 Describe 'the real targets' {
   It 'were not touched by this suite' {
     Assert-RealTargetsUntouched $script:realBefore
+  }
+}
+
+Describe 'the imported script functions' {
+  It 'are removed again, so a later call cannot reach a script default such as the real LOCALAPPDATA' {
+    Remove-ImportedScriptFunction
+    @($global:NotedImported).Count | Should Be 0
+    Get-Command Update-McpCopy -ErrorAction SilentlyContinue | Should BeNullOrEmpty
+    Get-Command Write-DesktopConfig -ErrorAction SilentlyContinue | Should BeNullOrEmpty
   }
 }

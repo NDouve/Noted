@@ -73,8 +73,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if ($RegistryRoot -notmatch '^HKCU:\\(.+?)\\?$') { throw '-RegistryRoot must be a key under HKCU:\, such as HKCU:\Software\Classes.' }
-$classesPath = $Matches[1]
+# The key path under HKCU for a -RegistryRoot; throws for anything else.
+function Get-ClassesPath([string]$RegistryRoot) {
+  if ($RegistryRoot -notmatch '^HKCU:\\(.+?)\\?$') { throw '-RegistryRoot must be a key under HKCU:\, such as HKCU:\Software\Classes.' }
+  $Matches[1]
+}
+$classesPath = Get-ClassesPath $RegistryRoot
 $realRegistry = ($classesPath -eq 'Software\Classes')
 
 $notifySource = 'using System; using System.Runtime.InteropServices; public static class NotedShell { [DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b); }'

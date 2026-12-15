@@ -45,8 +45,12 @@ if (-not $global:NotedRealEnv) {
     ProjectRoot     = Split-Path (Split-Path (Split-Path $PSScriptRoot))
     WorkDir         = (Get-Location).Path
     RegistryBase    = 'Software\Classes'
+    RegistryEnvKey  = 'Environment'
   }
 }
+
+# Names of the functions Import-ScriptFunction defined, to be removed again.
+if (-not $global:NotedImported) { $global:NotedImported = New-Object Collections.ArrayList }
 
 # The target parameters each script under test must be given.
 $script:ScriptTargets = @{
@@ -106,19 +110,44 @@ function Get-RegistryLastWrite($Key) {
   [NotedRegProbe]::LastWrite($Key.Handle.DangerousGetHandle())
 }
 
-# Hash of mcpServers.noted.command in a Claude Code config; nothing else of the
-# file is kept or shown.
-function Get-NotedCommandHash([string]$Path) {
+# A parsed JSON value as text in a stable order (object keys sorted).
+function ConvertTo-StableText($o) {
+  if ($null -eq $o) { return 'null' }
+  if ($o -is [string]) { return "s$($o.Length):$o" }
+  if ($o -is [Collections.IDictionary]) {
+    $parts = foreach ($k in ($o.Keys | Sort-Object { "$_" } -CaseSensitive)) { "$(ConvertTo-StableText "$k")=$(ConvertTo-StableText $o[$k])" }
+    return '{' + ($parts -join ',') + '}'
+  }
+  if ($o -is [Collections.IEnumerable]) { return '[' + ((@($o) | ForEach-Object { ConvertTo-StableText $_ }) -join ',') + ']' }
+  "$($o.GetType().Name):$o"
+}
+
+function Get-TextHash([string]$Text) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)))
+}
+
+# Hashes of a Claude Code config's MCP lists: the top-level mcpServers (user
+# scope) and every projects.<dir>.mcpServers (local scope). Nothing else of the
+# file is kept, and no text of it is shown: only these hashes, so another
+# server, args or env on noted, or a noted entry in a project all show.
+function Get-ClaudeConfigHashes([string]$Path) {
   try {
     Add-Type -AssemblyName System.Web.Extensions
     $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
     $ser.MaxJsonLength = [int]::MaxValue
+    $ser.RecursionLimit = 1000
     $o = $ser.DeserializeObject([IO.File]::ReadAllText($Path))
-    $cmd = $o['mcpServers']['noted']['command']
-    if ($null -eq $cmd) { return 'no noted entry' }
-    $sha = [Security.Cryptography.SHA256]::Create()
-    return 'noted ' + [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes([string]$cmd)))
-  } catch { return 'no noted entry' }
+    $top = Get-TextHash (ConvertTo-StableText $o['mcpServers'])
+    $proj = ''
+    if ($o['projects'] -is [Collections.IDictionary]) {
+      foreach ($dir in ($o['projects'].Keys | Sort-Object { "$_" } -CaseSensitive)) {
+        $p = $o['projects'][$dir]
+        if ($p -is [Collections.IDictionary] -and $p.ContainsKey('mcpServers')) { $proj += "$(ConvertTo-StableText "$dir")=$(ConvertTo-StableText $p['mcpServers']);" }
+      }
+    }
+    @{ mcpServers = $top; projects = (Get-TextHash $proj) }
+  } catch { @{ mcpServers = 'unreadable'; projects = 'unreadable' } }
 }
 
 function Get-RealTargetFiles {
@@ -154,9 +183,10 @@ function Get-RealClaudeConfigs {
 
 $script:RealRegistryKeys = 'Noted.Page', 'Applications\noted.exe', 'SystemFileAssociations\.json\shell\Noted.OpenBinder', '.canvas', '.canvas\OpenWithProgids'
 
-# Existence, size and time of the real files (their contents are not read, but
-# the noted command in the Claude Code config is hashed), and last write time,
-# value names and subkey names (not values) of Noted's registry keys.
+# Existence, size and time of the real files (their contents are not read; the
+# Claude Code config's MCP lists are hashed, see Get-ClaudeConfigHashes), and
+# last write time, value names and subkey names (not values) of Noted's
+# registry keys and of HKCU\Environment.
 function Get-RealTargetSnapshot {
   $r = $global:NotedRealEnv
   $snap = @{}
@@ -165,8 +195,17 @@ function Get-RealTargetSnapshot {
     $snap[$f] = if ($i) { "$($i.Length)|$($i.LastWriteTimeUtc.Ticks)" } else { 'absent' }
   }
   foreach ($f in Get-RealClaudeConfigs) {
-    $snap[$f] = if (Test-Path -LiteralPath $f) { Get-NotedCommandHash $f } else { 'absent' }
+    if (Test-Path -LiteralPath $f) {
+      $h = Get-ClaudeConfigHashes $f
+      $snap["$f#mcpServers"] = $h.mcpServers
+      $snap["$f#projects.*.mcpServers"] = $h.projects
+    } else { $snap["$f#mcpServers"] = 'absent'; $snap["$f#projects.*.mcpServers"] = 'absent' }
   }
+  # setx writes here: value names and last write time only.
+  $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($r.RegistryEnvKey)
+  $snap["HKCU:\$($r.RegistryEnvKey)"] = if ($envKey) {
+    try { "$(Get-RegistryLastWrite $envKey)|$(($envKey.GetValueNames() | Sort-Object) -join ',')" } finally { $envKey.Close() }
+  } else { 'absent' }
   foreach ($k in $script:RealRegistryKeys) {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("$($r.RegistryBase)\$k")
     $snap["HKCU:\$($r.RegistryBase)\$k"] = if ($key) {
@@ -302,7 +341,36 @@ function Import-ScriptFunction([string]$Path, [string[]]$Name) {
       throw "scratch guard: refusing to run anything but the function definition $($fn.Name)"
     }
     & ([scriptblock]::Create($text))
+    if (-not $global:NotedImported.Contains($fn.Name)) { [void]$global:NotedImported.Add($fn.Name) }
   }
+}
+
+# Removes the functions Import-ScriptFunction defined (all, or those named), so
+# a later call in the same shell cannot reach a script's defaults, such as the
+# real LOCALAPPDATA of Update-McpCopy.
+function Remove-ImportedScriptFunction([string[]]$Name) {
+  foreach ($n in @($global:NotedImported)) {
+    if ($Name -and $Name -notcontains $n) { continue }
+    Remove-Item -LiteralPath "function:\global:$n" -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "function:\$n" -Force -ErrorAction SilentlyContinue
+    $global:NotedImported.Remove($n)
+  }
+}
+
+# Deletes HKCU\Software\Noted-Test-<guid> keys that a crashed run left, when
+# not changed for $OlderThan. $Pattern limits which names (for tests).
+function Remove-StaleTestKey([timespan]$OlderThan = (New-TimeSpan -Hours 1), [string]$Pattern = '^Noted-Test-[0-9a-f]{32}$') {
+  $sw = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software')
+  if (-not $sw) { return }
+  try {
+    foreach ($n in $sw.GetSubKeyNames()) {
+      if ($n -notmatch '^Noted-Test-[0-9a-f]{32}$' -or $n -notmatch $Pattern) { continue }
+      $k = $sw.OpenSubKey($n)
+      $when = [DateTime]::FromFileTimeUtc((Get-RegistryLastWrite $k))
+      $k.Close()
+      if ((Get-Date).ToUniversalTime() - $when -gt $OlderThan) { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree("Software\$n", $false) }
+    }
+  } finally { $sw.Close() }
 }
 
 # Reads the target of a shortcut (a COM call kept out of the suites).
@@ -359,7 +427,7 @@ function Get-UnsafeLaunches([string]$Path) {
   $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$errors)
   $found = @()
   if ($errors -and @($errors).Count -gt 0) { return @("line $(@($errors)[0].Extent.StartLineNumber): the file does not parse") }
-  $launchers = 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe', 'cmd', 'cmd.exe', 'start-process', 'saps', 'start', 'start-job', 'sajb', 'start-threadjob', 'invoke-expression', 'iex', 'invoke-command', 'icm', 'invoke-item', 'ii', 'add-type', 'set-alias', 'new-alias', 'sal', 'nal'
+  $launchers = 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe', 'cmd', 'cmd.exe', 'start-process', 'saps', 'start', 'start-job', 'sajb', 'start-threadjob', 'invoke-expression', 'iex', 'invoke-command', 'icm', 'invoke-item', 'ii', 'add-type', 'set-alias', 'new-alias', 'sal', 'nal', 'claude', 'claude.cmd', 'claude.exe', 'npx', 'npx.cmd', 'node', 'node.exe', 'reg', 'reg.exe', 'setx', 'setx.exe'
   $badTypes = '^(system\.)?(diagnostics\.process|diagnostics\.processstartinfo|management\.automation\.powershell|management\.automation\.runspaces\..*|powershell)$'
   $badMembers = 'invokescript', 'newscriptblock', 'addscript', 'invoke', 'invokereturnasis', 'invokewithcontext', 'invokecommand'
   $envRef = '\$env:(APPDATA|LOCALAPPDATA|USERPROFILE|CLAUDE_CONFIG_DIR|HOME)\b'

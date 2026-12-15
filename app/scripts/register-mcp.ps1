@@ -88,7 +88,7 @@ param(
   [string]$ClaudeCommand = 'claude',
   [string]$ClaudeConfigDir,
   # Tests only: the answer of the Windows packaged-process check to use.
-  [int]$PackageApiResult = -1
+  [Parameter(DontShow)][int]$PackageApiResult = -1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -483,6 +483,10 @@ if (-not $PrintOnly -and -not $SkipDesktop) {
   }
 }
 if (-not $written) {
+  if ($PrintOnly) {
+    Write-Host ''
+    Write-Host 'Note: -PrintOnly shows the exe where it is (no copy was made). For an entry you paste by hand, use the copy a run without -PrintOnly makes in %LOCALAPPDATA%\Noted\mcp: a chat holding the build-output exe blocks rebuilding the release.'
+  }
   Write-Host ''
   Write-Host 'Claude desktop: add this to claude_desktop_config.json'
   Write-Host '(Settings > Developer > Edit Config),'
