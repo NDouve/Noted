@@ -111,6 +111,16 @@ void main() {
           isFalse,
           reason: 'label of ${e.link.id} $r over the title $title',
         );
+        expect(
+          r.overlaps(
+            flowFrameTitleRect(
+              layout.frames.single.rect,
+              'Backend services group',
+            ),
+          ),
+          isFalse,
+          reason: 'label of ${e.link.id} over the measured title',
+        );
       }
     });
 
@@ -149,5 +159,98 @@ void main() {
       );
       expect(covered, 0, reason: 'the title is painted over the line');
     });
+  });
+  testWidgets(
+    'a group renamed, with the same route cache, has its labels placed again',
+    (t) async {
+      final cache = RouteCache();
+      FlowData named(String n) => grouped().withRecords(FlowKind.group, [
+        FlowGroup({'id': 'g', 'name': n, 'order': 'a'}),
+      ]);
+      layoutFlowchart(named('B'), routeCache: cache);
+      final long = layoutFlowchart(
+        named('Backend services group'),
+        routeCache: cache,
+      );
+      expect(
+        cache.computed,
+        2,
+        reason: 'the title is part of what the routing depends on',
+      );
+      final title = flowFrameTitleRect(
+        long.frames.single.rect,
+        'Backend services group',
+      );
+      for (final e in long.edges) {
+        final r = e.labelRect;
+        if (r != null) {
+          expect(r.overlaps(title), isFalse, reason: 'label of ${e.link.id}');
+        }
+      }
+    },
+  );
+
+  // The arrowhead is drawn at every gap and offset tried (the router goes
+  // around a gap too small for a straight line), 8 px long over a gap of 8 or
+  // more. Read from the pixels: the head's flanks, off the line's own axis.
+  group('arrowheads', () {
+    for (final vertical in [false, true]) {
+      for (final off in [0, 30]) {
+        for (final gap in [0, 1, 2, 3, 5, 7, 8, 9, 12]) {
+          testWidgets(
+            '${vertical ? 'stacked' : 'side by side'}, offset $off, a gap of $gap px',
+            (t) async {
+              final data = fflow(
+                [
+                  fitem(
+                    'a',
+                    more: {
+                      'pos': [10, 20],
+                    },
+                  ),
+                  fitem(
+                    'b',
+                    more: {
+                      'pos': vertical
+                          ? [10 + off, 20 + flowNodeHeight.toInt() + gap]
+                          : [10 + flowNodeWidth.toInt() + gap, 20 + off],
+                    },
+                  ),
+                ],
+                [flink('l', 'a', 'b')],
+                top: const {'view': 'flow', 'layout': 'manual'},
+              );
+              final (px, w) = await paint(t, data, w: 500, h: 200);
+              final pts = layoutFlowchart(data).edges.single.points;
+              final tip = pts.last,
+                  u =
+                      (tip - pts[pts.length - 2]) /
+                      (tip - pts[pts.length - 2]).distance;
+              final n = Offset(-u.dy, u.dx);
+              var flank = 0;
+              for (var y = tip.dy.floor() - 10; y <= tip.dy.ceil() + 10; y++) {
+                for (
+                  var x = tip.dx.floor() - 10;
+                  x <= tip.dx.ceil() + 10;
+                  x++
+                ) {
+                  final rel = Offset(x + 0.5, y + 0.5) - tip;
+                  final back = -(rel.dx * u.dx + rel.dy * u.dy),
+                      side = (rel.dx * n.dx + rel.dy * n.dy).abs();
+                  if (back > 0.5 &&
+                      back < 8 &&
+                      side >= 0.9 &&
+                      side <= 4 &&
+                      isArrow(px, w, x, y)) {
+                    flank++;
+                  }
+                }
+              }
+              expect(flank, greaterThanOrEqualTo(3), reason: 'route $pts');
+            },
+          );
+        }
+      }
+    }
   });
 }

@@ -166,14 +166,15 @@ class FlowchartPainter extends CustomPainter {
       final name = data.groupsById[f.group]?.name ?? '';
       if (name.isEmpty) continue;
       final tp = TextPainter(
-        text: TextSpan(text: name, style: TextStyle(color: palette.mutedText, fontSize: 10, fontWeight: FontWeight.w600)),
+        text: TextSpan(text: name, style: flowFrameTitleStyle.copyWith(color: palette.mutedText)),
         textDirection: TextDirection.ltr,
         maxLines: 1,
         ellipsis: '…',
       )..layout(maxWidth: math.max(1.0, f.rect.width - 16));
-      final at = f.rect.topLeft + const Offset(8, 3);
-      canvas.drawRRect(RRect.fromRectAndRadius((at & tp.size).inflate(2), const Radius.circular(3)), Paint()..color = palette.background);
-      tp.paint(canvas, at);
+      final pill = flowFrameTitleRect(f.rect, name);
+      // The frame's own tint over the background, so the name sits flat on it.
+      canvas.drawRRect(RRect.fromRectAndRadius(pill, const Radius.circular(3)), Paint()..color = Color.alphaBlend(palette.mutedText.withValues(alpha: 0.06), palette.background));
+      tp.paint(canvas, pill.topLeft + const Offset(2, 2));
     }
 
     // Shapes, in drawing order.

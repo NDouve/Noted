@@ -55,7 +55,7 @@ double paintFlowChips(Canvas canvas, FlowData data, FlowItem item, FlowPalette p
 
 /// The list's Type chip text: the narrow column has no room for "Flaky test"
 /// or "Cleanup" beside a title (the tooltip and the editor give the full word).
-const Map<String, String> flowTypeListLabels = {'Feature': 'Feat', 'Cleanup': 'Clean', 'Flaky test': 'Flaky'};
+const Map<String, String> flowTypeListLabels = {'Feature': 'Feat', 'Cleanup': 'Tidy', 'Flaky test': 'Flaky'};
 
 /// The chips of [item] as widgets for the list: each one's [title] in a
 /// tooltip, the text its own label. They keep their own size, and the title
