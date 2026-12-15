@@ -3421,7 +3421,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0255 — Curator stage 1
 - **Date:** 2026-12-08
-- **Status:** Active (the maintainer, 2026-12-08; merges signed off 2026-12-09, including managed layout's revision 4.2: undo writes a fresh `rev`, and a box placed on a closed page carries `"estimated": true` until its first measurement). Amends 0239. Built in run 2026-12-08-02 and merged into `main`: 0253, the steward in Binder settings, managed layout, box labels and `rollover_box`. How sealed boxes and managed layout meet: 0257.
+- **Status:** Active (the maintainer, 2026-12-08; merges signed off 2026-12-09, including managed layout's revision 4.2: undo writes a fresh `rev`, and a box placed on a closed page carries `"estimated": true` until its first measurement). Amends 0239. Built in run 2026-12-08-02 and merged into `main`: 0253, the steward in Binder settings, managed layout, box labels and `rollover_box`. How sealed boxes and managed layout meet: 0257. Amended by 0276 (a steward's pages are managed; `set_page_layout`).
 - **Decision:** in scope for Prototype 1:
   - **The steward in Binder settings.** Connection, writes while Noted is closed, the default level, curation settings, rules, activity and the inbox move into a Steward section of Binder settings. The binder's AI access shows there, with an offer to switch Guarded to Privileged. The steward box is retired: an existing one's settings move into the binder file, and the box stays, marked "Moved to Binder settings". Nothing is deleted.
   - **Managed layout**, opt-in per page on desktop: a 12-column grid in 1,152 px, measured rows, pinning; nothing intersects.
@@ -3445,7 +3445,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0257 — Steward reads wait for page saves; sealed boxes take no layout change
 - **Date:** 2026-12-10
-- **Status:** Active (the build team: the PM, run 2026-12-08-02, from the run's reviews). Refines 0255 and 0256. Extended by 0266.
+- **Status:** Active (the build team: the PM, run 2026-12-08-02, from the run's reviews). Refines 0255 and 0256. Extended by 0266. Extended by 0276 (the steward's moves bring held boxes into the layout under the same checks).
 - **Decision:**
   - **The steward's reads of page and binder files and the app's page writes wait for each other.** A steward or AI-link reading of a page file outside the save queue waits for the queue to go idle and for page writes under way. A page save, closed-page write or delete waits for readings under way, before it takes the folder lock, and goes before readings that start after it. Every wait is bounded (10 s per write, one 10 s budget per walk of readings); past the bound the old behaviour applies, and writes still use publish-if-unchanged.
   - **Sealed boxes take no layout command.** Pin, Area, Move in flow and Return to layout are off on a sealed box, in the app and over MCP. A layout change that still reaches a sealed box (a drag, a reflow, a merge) keeps its `rev`, because the seal certifies the `rev`; `layout` is geometry, which a seal allows to change.

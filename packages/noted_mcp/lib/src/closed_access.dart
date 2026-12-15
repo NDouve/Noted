@@ -1938,8 +1938,8 @@ final class ClosedAccess {
             answer
               ..clear()
               ..addAll(adoption.answer(page.id));
-            // Already managed: nothing changes.
-            if (parsed.meta.isManaged) return bytes;
+            // Already managed: nothing changes, nothing is written, the answer is done.
+            if (parsed.meta.isManaged) return AiLinkStewardDone(Map.of(answer));
             // The header and the records that change; every other byte stays.
             String? out = spliceMetaFields(text, (m) => m.withManaged(true));
             for (final r in adoption.changed) {

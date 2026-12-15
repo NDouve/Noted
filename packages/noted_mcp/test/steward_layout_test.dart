@@ -10,7 +10,7 @@ import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
 import 'ai_test.dart' show FakeNoted;
-import 'closed_test.dart' show readLog, token;
+import 'closed_test.dart' show codeOf, idReader, idWriter, readLog, token, writeStore;
 import 'fixture.dart';
 
 // Steward pages use managed layout (run 2026-12-14-02, task 2) while Noted is
@@ -349,16 +349,72 @@ void main() {
     expect(load(page).meta.isManaged, isTrue);
   });
 
+  test('a Reader code, a Writer code and an Organize code of another binder are refused with their own texts, and nothing is written', () async {
+    final page = await freePage();
+    final before = File(pagePath(page)).readAsBytesSync();
+    // The two box codes of the AI box phase and a steward code bound to another binder's steward box.
+    writeStore(data, [
+      codeOf(idReader, const AiCodeTarget.box('aiG', page: Ids.aiGuarded)),
+      codeOf(idWriter, const AiCodeTarget.box('aiG', page: Ids.aiGuarded), role: 'writer'),
+    ]);
+    for (final id in [idReader, idWriter]) {
+      for (final (op, args) in [
+        ('set_page_layout', {'page_id': page, 'layout': 'managed'}),
+        ('move_box', {'page_id': page, 'box_id': 'nobox', 'area': 'main'}),
+      ]) {
+        final out = await toolbox().steward(op, code: token(id), args: args);
+        expect(out.isError, isTrue, reason: '$id $op');
+        expect(out.text, startsWith('The code is not valid'), reason: '$id $op');
+      }
+    }
+    expect(File(pagePath(page)).readAsBytesSync(), before);
+    // A steward code of another binder: valid in its own binder, so it reaches nothing here.
+    final other = BoxRecord.create(
+      id: 'stwo',
+      typeId: stewardBoxTypeId,
+      dataVersion: 1,
+      bounds: const Bounds(0, 400, 300, 100),
+      data: RawJson.encode(
+        StewardBoxData.empty()
+            .withClosedWrites(true)
+            .withCode(
+              StewardCode.entry(
+                id: '3200000000000002',
+                label: 'Other',
+                hash: aiKeyHash('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'),
+                created: DateTime.utc(2026, 1, 1),
+                binder: 'other0000000000',
+                box: 'stwo',
+              ),
+            )
+            .json,
+      ),
+      snapshotText: '',
+      rev: 'r-stwo',
+    );
+    save(Ids.binderPage, load(Ids.binderPage).insertNode(other));
+    final out = await toolbox().steward('set_page_layout', code: token('3200000000000002'), args: {'page_id': page, 'layout': 'managed'});
+    expect(out.isError, isTrue);
+    expect(out.text, startsWith('The code is not valid'));
+    expect(File(pagePath(page)).readAsBytesSync(), before);
+  });
+
   test('an already managed page is unchanged and answers the same way', () async {
     final out = await call('create_page', {'title': 'Fresh'});
     final id = json(out)['page']! as String;
     final n = await call('create_box', {'page_id': id, 'content': 'x'});
     expect(n.isError, isFalse);
     final before = File(pagePath(id)).readAsBytesSync();
+    // An old mtime: a republish would bring a new one.
+    final old = DateTime.utc(2020, 1, 1);
+    File(pagePath(id)).setLastModifiedSync(old);
+    final names = Directory(trips).listSync().map((e) => e.path).toList()..sort();
     final again = await call('set_page_layout', {'page_id': id, 'layout': 'managed'});
     expect(again.isError, isFalse, reason: again.text);
     expect(json(again), {'page': id, 'adopted': 0, 'held': 0, 'unconfirmed': 0, 'held_boxes': <Object?>[]});
     expect(File(pagePath(id)).readAsBytesSync(), before);
+    expect(File(pagePath(id)).lastModifiedSync().toUtc(), old, reason: 'nothing was written');
+    expect(Directory(trips).listSync().map((e) => e.path).toList()..sort(), names, reason: 'no aside, no new file');
   });
 
   test('a save between the read and the publish: both survive (publish-if-unchanged); two changes are busy and nothing is lost', () async {
@@ -504,9 +560,21 @@ void main() {
       final box = json(await call('create_box', {'page_id': page, 'content': 'one'}))['box']! as String;
       final f = await fake();
       final args = {'page_id': page, 'box_id': box, 'area': 'side'};
-      // An app that moved nothing in the layout: no area in the answer.
+      // A box with a layout: an older app moves it and answers {page, box}, which is not older.
+      expect(load(page).node(box)! is BoxRecord && (load(page).node(box)! as BoxRecord).layout != null, isTrue);
       f.answer = (r) => AiLinkStewardDone({'page': page, 'box': box}).encode();
       var out = await call('move_box', args);
+      expect(out.isError, isFalse, reason: out.text);
+      expect(json(out), {'page': page, 'box': box});
+      f.answer = (r) => AiLinkResponse.error(AiLinkCode.badRequest, stewardMoveNeedsXyOlderText).encode();
+      out = await call('move_box', args);
+      expect(out.text, isNot(stewardPlaceOlderText), reason: 'a layout box is not held');
+      // A held box (a box the layout does not hold: no layout on a managed page).
+      final p0 = load(page);
+      save(page, p0.replaceNode((p0.node(box)! as BoxRecord).withRawLayout(null)));
+      // An app that moved nothing in the layout: no area in the answer.
+      f.answer = (r) => AiLinkStewardDone({'page': page, 'box': box}).encode();
+      out = await call('move_box', args);
       expect(out.isError, isTrue);
       expect(out.text, stewardPlaceOlderText);
       expect(stewardPlaceOlderText, "Noted is older than its AI server and didn't place the box in the layout. Update Noted.");

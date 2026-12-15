@@ -291,9 +291,23 @@ void main() {
         snapshotText: 'the user',
         rev: 'r-user',
       ).withRawLayout(BoxLayout(area: LayoutArea.side, order: 'm').toRaw());
+      // A well-formed layout of the user that no longer matches its columns: the
+      // reflow moves it, so undo must give back the box as it was before the reflow.
+      final odd = BoxRecord.create(
+        id: 'userodd',
+        typeId: 'noted.note',
+        dataVersion: 1,
+        bounds: const Bounds(123, 700, 111, 50),
+        data: RawJson.encode({
+          'document': {'type': 'page', 'children': <Object?>[]},
+        }),
+        snapshotText: 'the odd one',
+        rev: 'r-odd',
+      ).withRawLayout(BoxLayout(area: LayoutArea.main, order: 'n').toRaw());
       BoxRecord at(String label) => p.node(ids[label]!)! as BoxRecord;
       p = p
           .insertNode(user)
+          .insertNode(odd)
           .replaceNode(at('grown').withRawLayout(BoxLayout(area: LayoutArea.main, order: 'a').toRaw()).withBounds(const Bounds(0, 0, 760, 300)))
           .replaceNode(at('moved').withRawLayout(BoxLayout(area: LayoutArea.main, order: 'b').toRaw()).withBounds(const Bounds(50, 100, 700, 40)))
           .replaceNode(at('fixed').withFixedHeight(true));
@@ -331,6 +345,12 @@ void main() {
       expect(state(c.page), before, reason: 'undo: the header, every y, every layout, fixedHeight');
       await nb.flush();
       expect(state(onDisk(page)), before, reason: 'undo, saved');
+      final reloaded = newNotebook();
+      await reloaded.load();
+      await reloaded.open(page);
+      expect(state(reloaded.current!.page), before, reason: 'undo, reloaded');
+      await reloaded.flush();
+      reloaded.dispose();
       c.redo();
       expect(state(c.page), after, reason: 'redo');
       await nb.flush();
@@ -425,8 +445,29 @@ void main() {
       for (final other in [writer, reader, 'noted_${'0' * 16}_${'x' * 43}']) {
         final r = await tool('set_page_layout', {'page_id': page, 'layout': 'managed'}, other);
         expect(r, isA<AiLinkError>(), reason: other);
+        expect((r as AiLinkError).code, AiLinkCode.badCode, reason: '$other: no steward code');
+        expect(r.message, AiLinkCode.badCode.defaultMessage);
+        final m = await tool('move_box', {'page_id': page, 'box_id': 'nobox', 'area': 'main'}, other);
+        expect(m, isA<AiLinkError>(), reason: other);
+        expect((m as AiLinkError).code, AiLinkCode.badCode, reason: '$other: move_box');
         expect(onDisk(page).meta.isManaged, isFalse, reason: other);
       }
+      // An Organize code of another binder: valid there, it reaches nothing here.
+      final folder2 = await Directory('${root.path}/Other').create();
+      final binder2 = (await nb.addBinder(folder2.path)).path;
+      await nb.setBinderAiAccess(binder2, AiAccess.open);
+      final page2 = await nb.createPage(binderPath: binder2);
+      await nb.open(page2);
+      await nb.insertSteward();
+      final box2 = nb.current!.page.nodes.whereType<BoxRecord>().firstWhere((x) => x.typeId == stewardBoxTypeId).id;
+      final code2 = await nb.connectSteward(box2, 'Other');
+      expect((await tool('steward_info', const {}, code2)).ok, isTrue);
+      await nb.flush();
+      await nb.open(pageS);
+      final foreign = await tool('set_page_layout', {'page_id': page, 'layout': 'managed'}, code2);
+      expect(foreign, isA<AiLinkError>());
+      expect((foreign as AiLinkError).code, AiLinkCode.noBox, reason: foreign.message);
+      expect(onDisk(page).meta.isManaged, isFalse);
       final accepted = await ok('set_page_layout', {'page_id': page, 'layout': 'managed'});
       expect(accepted['adopted'], 1);
       // Already managed: nothing changes and the answer is the same.
@@ -475,6 +516,34 @@ void main() {
           expect((c.page.node(held)! as BoxRecord).layout, isNull);
           expect((c.page.node(held)! as BoxRecord).bounds.x, 30);
         }
+      });
+    }
+
+    for (final open in [true, false]) {
+      test('page ${open ? 'open' : 'closed'}: a held box with y between two flow boxes takes its place between them', () async {
+        final made = await ok('create_page', {'title': 'H'});
+        final page = made['page']! as String;
+        final one = (await ok('create_box', {'page_id': page, 'content': 'one'}))['box']! as String;
+        final two = (await ok('create_box', {'page_id': page, 'content': 'two'}))['box']! as String;
+        final held = (await ok('create_box', {'page_id': page, 'content': 'held'}))['box']! as String;
+        await nb.open(page);
+        final c = nb.current!;
+        // The user drags it far below: its own y would put it last.
+        c.beginGesture(held);
+        c.updateGesture(held, const Bounds(30, 5000, 200, 60));
+        c.endGesture(held);
+        expect((c.page.node(held)! as BoxRecord).layout, isNull);
+        await nb.flush();
+        if (!open) await nb.open(pageS);
+        final y1 = (onDisk(page).node(one)! as BoxRecord).bounds.y;
+        final y2 = (onDisk(page).node(two)! as BoxRecord).bounds.y;
+        expect(y2, greaterThan(y1));
+        final r = await ok('move_box', {'page_id': page, 'box_id': held, 'area': 'main', 'y': y1 + 1});
+        expect(r['area'], 'main');
+        await nb.flush();
+        final p = onDisk(page);
+        expect(shape(p)['order'], ['one', 'held', 'two'], reason: 'its place is the hint, not its own y');
+        expectNoOverlap(p, 'after the hint');
       });
     }
 
