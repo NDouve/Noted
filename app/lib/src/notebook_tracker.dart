@@ -294,8 +294,10 @@ extension NotebookTracker on Notebook {
   /// the record is another now, it is refused ("The proposal changed. Look at
   /// it again."). This is the only way an approval is committed. [fromBoxView]
   /// is as for [trackerApproveOffReason]. [commitDraft] is the box view's own:
-  /// it keeps an open draft and returns why the approval must not go on (the box
-  /// is not as the question showed it), else null (U-1).
+  /// it keeps an open draft, then is given [live], the box as the page holds it
+  /// now, and returns why the approval must not go on (the box is not as the
+  /// question showed it), else null (U-1, V-3). Always given: every caller gets
+  /// the check.
   Future<void> approveTrackerProposalOnPage(
     String pageId,
     String boxId,

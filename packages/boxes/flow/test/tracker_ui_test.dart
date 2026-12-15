@@ -934,6 +934,20 @@ void main() {
       expect(p.saved.itemsById['w4']!.status, 'todo', reason: 'nothing was applied');
     });
 
+    testWidgets('a proposal with a writeReview, on a box that did not change, is approved and the review is written', (t) async {
+      final p = await askThenChange(
+        t,
+        [
+          {'op': 'setStatus', 'ids': ['w4'], 'status': 'doing', 'expect': 'todo'},
+          {'op': 'writeReview', 'text': 'Reviewed'},
+        ],
+        (d) => d,
+      );
+      expect(find.text('The box changed. Look at it again.'), findsNothing);
+      expect(p.saved.itemsById['w4']!.status, 'doing');
+      expect(p.saved.trackerReview?.text, 'Reviewed');
+    });
+
     testWidgets('V-2: a proposal with a writeReview is checked too (the review is stamped by Noted, not stored)', (t) async {
       final p = await askThenChange(
         t,
