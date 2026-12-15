@@ -5,6 +5,7 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
@@ -254,21 +255,64 @@ void main() {
       }
     }
   });
-  testWidgets(
-    'a group name cut short in its frame has a tooltip with the whole name; a name that fits has none',
-    (t) async {
-      const long = 'Payments, refunds, invoices and reconciliation';
-      final data = fflow(
-        [fitem('a', group: 'g'), fitem('b', group: 'h')],
-        [flink('l', 'a', 'b')],
-        groups: [
-          FlowGroup(const {'id': 'g', 'name': long, 'order': 'a'}),
-          FlowGroup(const {'id': 'h', 'name': 'UI', 'order': 'b'}),
-        ],
-      );
-      await pumpTracker(t, data, boxId: trackerBoxId);
-      expect(find.byTooltip(long), findsOneWidget);
-      expect(find.byTooltip('UI'), findsNothing);
-    },
-  );
+  // A group name cut short in its frame is read on hover; the name takes no
+  // click, drag or tap of its own: they reach the chart.
+  group('a cut group name', () {
+    const long = 'Payments, refunds, invoices and reconciliation';
+    FlowData data() => fflow(
+      [fitem('a', group: 'g'), fitem('b', group: 'h')],
+      [flink('l', 'a', 'b')],
+      groups: [
+        FlowGroup(const {'id': 'g', 'name': long, 'order': 'a'}),
+        FlowGroup(const {'id': 'h', 'name': 'UI', 'order': 'b'}),
+      ],
+    );
+
+    Offset titleCentre(WidgetTester t, TrackerPage p) {
+      final l = p.s.flowchart;
+      final frame = l.frames.firstWhere((f) => f.group == 'g').rect;
+      final origin = t.getTopLeft(find.byKey(const ValueKey('flow-flowchart')));
+      return origin +
+          flowFrameTitleRect(frame, long).center -
+          p.s.flowchartScroll;
+    }
+
+    testWidgets(
+      'shows the whole name on hover, and a name that fits shows nothing',
+      (t) async {
+        final p = await pumpTracker(t, data(), boxId: trackerBoxId);
+        expect(find.text(long), findsNothing);
+        final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: Offset.zero);
+        await mouse.moveTo(titleCentre(t, p));
+        await t.pump();
+        expect(find.text(long), findsOneWidget);
+        await mouse.moveTo(const Offset(5, 5));
+        await t.pump();
+        expect(find.text(long), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'takes no tap: a tap on it reaches the chart and clears the selection',
+      (t) async {
+        final p = await pumpTracker(t, data(), boxId: trackerBoxId);
+        final origin = t.getTopLeft(
+          find.byKey(const ValueKey('flow-flowchart')),
+        );
+        await t.tapAt(
+          origin + p.s.flowchart.nodes['a']!.center - p.s.flowchartScroll,
+        );
+        await t.pump(const Duration(milliseconds: 400));
+        expect(p.s.selected, {'a'});
+        await t.tapAt(titleCentre(t, p));
+        await t.pump(const Duration(milliseconds: 400));
+        expect(
+          p.s.selected,
+          isEmpty,
+          reason: 'the tap went through the name to the chart',
+        );
+      },
+    );
+  });
 }

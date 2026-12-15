@@ -1627,6 +1627,22 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     });
   }
 
+  // The frame and name of the cut group name under the mouse, or null.
+  (Rect, String)? _titleTip;
+
+  void _fcHoverTitle(Offset? at, FlowchartLayout l) {
+    (Rect, String)? found;
+    if (at != null) {
+      final p = at + flowchartScroll;
+      for (final f in l.frames) {
+        final name = _shown.groupsById[f.group]?.name ?? '';
+        if (name.isNotEmpty && flowFrameTitleCut(f.rect, name) && flowFrameTitleRect(f.rect, name).contains(p)) found = (f.rect, name);
+      }
+    }
+    if (found?.$2 == _titleTip?.$2) return;
+    setState(() => _titleTip = found);
+  }
+
   Widget _buildFlowchart(FlowPalette palette, Set<String> matches, Size size) {
     _fcSize = size;
     _fcScroll = _fcClamp(_fcScroll ?? flowchart.bounds.topLeft);
@@ -1647,17 +1663,26 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
         showHandles: editable,
       ),
     );
-    // A group's name cut short in its frame is read in a tooltip on the name.
-    final tips = <Widget>[
-      for (final f in l.frames)
-        if (flowFrameTitleCut(f.rect, _shown.groupsById[f.group]?.name ?? ''))
-          Positioned.fromRect(
-            key: ValueKey('flow-frame-title-${f.group}'),
-            rect: flowFrameTitleRect(f.rect, _shown.groupsById[f.group]!.name).shift(-flowchartScroll),
-            child: Tooltip(message: _shown.groupsById[f.group]!.name, child: const SizedBox.expand()),
-          ),
-    ];
-    if (!editable) return Stack(key: const ValueKey('flow-flowchart'), children: [Positioned.fill(child: chart), ...tips]);
+    // A group's name cut short in its frame is read on hover (a mouse only; it takes
+    // no tap or drag, which reach the chart).
+    final tip = _titleTip;
+    final tipAt = tip == null ? null : flowFrameTitleRect(tip.$1, tip.$2).shift(-flowchartScroll);
+    Widget hover(Widget child) => MouseRegion(onHover: (e) => _fcHoverTitle(e.localPosition, l), onExit: (_) => _fcHoverTitle(null, l), child: child);
+    final tipWidget = tipAt == null
+        ? null
+        : Positioned(
+            left: tipAt.left,
+            top: tipAt.bottom + 2,
+            child: IgnorePointer(
+              child: Material(
+                elevation: 2,
+                color: palette.background,
+                borderRadius: BorderRadius.circular(3),
+                child: Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3), child: Text(tip!.$2, style: TextStyle(fontSize: 11, color: palette.text))),
+              ),
+            ),
+          );
+    if (!editable) return Stack(key: const ValueKey('flow-flowchart'), children: [Positioned.fill(child: hover(chart)), ?tipWidget]);
     chart = GestureDetector(
       key: const ValueKey('flow-flowchart'),
       behavior: HitTestBehavior.opaque,
@@ -1680,8 +1705,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     // double click that closes one would be lost.
     return Stack(
       children: [
-        Positioned.fill(child: chart),
-        ...tips,
+        Positioned.fill(child: hover(chart)),
+        ?tipWidget,
         if (at != null) Positioned(
           left: at.left + 6,
           top: at.center.dy - 16,
