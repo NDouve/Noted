@@ -53,6 +53,10 @@ double paintFlowChips(Canvas canvas, FlowData data, FlowItem item, FlowPalette p
   return right - x + 4;
 }
 
+/// The list's Type chip text: the narrow column has no room for "Flaky test"
+/// or "Cleanup" beside a title (the tooltip and the editor give the full word).
+const Map<String, String> flowTypeListLabels = {'Feature': 'Feat', 'Cleanup': 'Clean', 'Flaky test': 'Flaky'};
+
 /// The chips of [item] as widgets for the list: each one's [title] in a
 /// tooltip, the text its own label. They keep their own size, and the title
 /// comes first: [room] is the width the title and the chips share, at text
@@ -62,7 +66,7 @@ double paintFlowChips(Canvas canvas, FlowData data, FlowItem item, FlowPalette p
 List<Widget> flowChipWidgets(FlowData data, FlowItem item, FlowPalette palette, {double? room, TextStyle? base}) {
   var chips = flowChipsOf(data, item);
   if (room != null) {
-    double width(List<(String, String)> cs) => cs.fold(0.0, (w, c) => w + _chipText(c.$1, Colors.black, flowListChipSize, base).width + 2 * 4 + 2 + 3);
+    double width(List<(String, String)> cs) => cs.fold(0.0, (w, c) => w + _chipText(flowTypeListLabels[c.$1] ?? c.$1, Colors.black, flowListChipSize, base).width + 2 * 4 + 2 + 3);
     final priority = chips.where((c) => c.$1 == flowPriorityLabels[item.priority]).toList();
     final hasType = chips.length > priority.length;
     if (room - width(chips) < (hasType ? flowTitleRoomForType : flowTitleRoomForPriority)) {
@@ -82,7 +86,7 @@ List<Widget> flowChipWidgets(FlowData data, FlowItem item, FlowPalette palette, 
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: text == flowPriorityLabels['p0'] ? palette.warning : palette.grid),
             ),
-            child: Text(text, style: TextStyle(fontSize: flowListChipSize, fontWeight: FontWeight.w600, color: text == flowPriorityLabels['p0'] ? palette.warning : palette.mutedText)),
+            child: Text(flowTypeListLabels[text] ?? text, style: TextStyle(fontSize: flowListChipSize, fontWeight: FontWeight.w600, color: text == flowPriorityLabels['p0'] ? palette.warning : palette.mutedText)),
           ),
         ),
       ),
@@ -94,5 +98,5 @@ const double flowListChipSize = 9;
 
 /// The width the title keeps (at text scale 1, scaled with the text) for the
 /// Type chip to show next to it, and for the Priority chip.
-const double flowTitleRoomForType = 140;
-const double flowTitleRoomForPriority = 80;
+const double flowTitleRoomForType = 36;
+const double flowTitleRoomForPriority = 28;

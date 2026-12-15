@@ -63,7 +63,7 @@ void main() {
   }
 
   testWidgets(
-    'the title comes first: both chips only when it keeps 140 px, the Priority alone when it keeps 80, else none',
+    'the title comes first: both chips only when it keeps 36 px, the Priority alone when it keeps 28, else none',
     (t) async {
       final (all, both) = await shown(t, null);
       expect(all, hasLength(2), reason: 'no limit: both');
@@ -75,7 +75,7 @@ void main() {
       expect(
         one,
         hasLength(1),
-        reason: 'the title would keep under 140 px: the Priority alone',
+        reason: 'the title would keep under 36 px: the Priority alone',
       );
       expect(
         (await shown(t, p + flowTitleRoomForPriority + 2)).$1,
@@ -84,29 +84,23 @@ void main() {
       expect(
         (await shown(t, p + flowTitleRoomForPriority - 2)).$1,
         isEmpty,
-        reason: 'the title would keep under 80 px',
+        reason: 'the title would keep under 28 px',
       );
     },
   );
 
   testWidgets(
-    'in the list: at text scale 1 the Priority chip shows in the 144 px title column, the Type chip does not; at scale 2 neither',
+    'in the list: at text scale 1 the Type and Priority chips both show in the 144 px title column; at scale 2 the Priority alone',
     (t) async {
       await pumpTracker(t, trackerFlow());
       expect(find.byKey(const ValueKey('flow-chip-w2-P0')), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('flow-chip-w2-Feature')),
-        findsNothing,
-        reason: 'the title would keep under 140 px',
-      );
+      expect(find.byKey(const ValueKey('flow-chip-w2-Feature')), findsOneWidget, reason: 'the Type chip shows at the default column width');
+      expect(find.byKey(const ValueKey('flow-chip-w1-Bug')), findsOneWidget);
       t.platformDispatcher.textScaleFactorTestValue = 2.0;
       addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
       await pumpTracker(t, trackerFlow());
-      expect(
-        find.byKey(const ValueKey('flow-chip-w2-P0')),
-        findsNothing,
-        reason: 'the title would keep under 80 px, scaled with the text',
-      );
+      expect(find.byKey(const ValueKey('flow-chip-w2-P0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('flow-chip-w2-Feature')), findsNothing, reason: 'the title would keep under 36 px, scaled with the text');
     },
   );
 
