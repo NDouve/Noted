@@ -38,19 +38,48 @@
   Also restarts Explorer and deletes its icon cache files, for when an
   updated exe still shows its old icon. The taskbar disappears for a moment.
 
+.PARAMETER LocalAppData
+  Where -ResetIconCache looks for the icon cache (default: the environment's).
+
+.PARAMETER StartMenu
+  The folder that gets Noted.lnk for the Start menu (default: the user's
+  Programs folder).
+
+.PARAMETER Desktop
+  The folder that gets Noted.lnk for the Desktop (default: the user's Desktop).
+
+.PARAMETER RegistryRoot
+  The key under HKCU that holds the file associations (default:
+  HKCU:\Software\Classes). With any other key, the Explorer refresh (icons and
+  association change notice) is skipped, and "taken" for .canvas is read from
+  that key only.
+
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File install-shortcuts.ps1
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File install-shortcuts.ps1 -ResetIconCache
 #>
+[CmdletBinding()]
 param(
   [string]$ExePath,
   [switch]$Uninstall,
-  [switch]$ResetIconCache
+  [switch]$ResetIconCache,
+  [string]$LocalAppData = $env:LOCALAPPDATA,
+  [string]$StartMenu = [Environment]::GetFolderPath('Programs'),
+  [string]$Desktop = [Environment]::GetFolderPath('Desktop'),
+  [string]$RegistryRoot = 'HKCU:\Software\Classes'
 )
 
 $ErrorActionPreference = 'Stop'
+
+# The key path under HKCU for a -RegistryRoot; throws for anything else.
+function Get-ClassesPath([string]$RegistryRoot) {
+  if ($RegistryRoot -notmatch '^HKCU:\\(.+?)\\?$') { throw '-RegistryRoot must be a key under HKCU:\, such as HKCU:\Software\Classes.' }
+  $Matches[1]
+}
+$classesPath = Get-ClassesPath $RegistryRoot
+$realRegistry = ($classesPath -eq 'Software\Classes')
 
 $notifySource = 'using System; using System.Runtime.InteropServices; public static class NotedShell { [DllImport("shell32.dll")] public static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b); }'
 function Notify-AssociationsChanged {
@@ -60,29 +89,28 @@ function Notify-AssociationsChanged {
 
 if ($Uninstall) {
   $classes = [Microsoft.Win32.Registry]::CurrentUser
-  $classes.DeleteSubKeyTree('Software\Classes\Noted.Page', $false)
-  $classes.DeleteSubKeyTree('Software\Classes\Applications\noted.exe', $false)
+  $classes.DeleteSubKeyTree("$classesPath\Noted.Page", $false)
+  $classes.DeleteSubKeyTree("$classesPath\Applications\noted.exe", $false)
   # .canvas may be shared with other programs: only Noted's entries go.
-  $classes.DeleteSubKeyTree('Software\Classes\SystemFileAssociations\.json\shell\Noted.OpenBinder', $false)
-  $progids = $classes.OpenSubKey('Software\Classes\.canvas\OpenWithProgids', $true)
+  $classes.DeleteSubKeyTree("$classesPath\SystemFileAssociations\.json\shell\Noted.OpenBinder", $false)
+  $progids = $classes.OpenSubKey("$classesPath\.canvas\OpenWithProgids", $true)
   if ($progids) {
     if ($progids.GetValueNames() -contains 'Noted.Page') { $progids.DeleteValue('Noted.Page') }
     $empty = ($progids.ValueCount -eq 0 -and $progids.SubKeyCount -eq 0)
     $progids.Close()
-    if ($empty) { $classes.DeleteSubKey('Software\Classes\.canvas\OpenWithProgids', $false) }
+    if ($empty) { $classes.DeleteSubKey("$classesPath\.canvas\OpenWithProgids", $false) }
   }
-  $ext = $classes.OpenSubKey('Software\Classes\.canvas', $true)
+  $ext = $classes.OpenSubKey("$classesPath\.canvas", $true)
   if ($ext) {
     if ($ext.GetValue('') -eq 'Noted.Page') { $ext.DeleteValue('') }
     $empty = ($ext.ValueCount -eq 0 -and $ext.SubKeyCount -eq 0)
     $ext.Close()
-    if ($empty) { $classes.DeleteSubKey('Software\Classes\.canvas', $false) }
+    if ($empty) { $classes.DeleteSubKey("$classesPath\.canvas", $false) }
   }
-  foreach ($lnk in @((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Noted.lnk'),
-                     (Join-Path ([Environment]::GetFolderPath('Programs')) 'Noted.lnk'))) {
+  foreach ($lnk in @((Join-Path $Desktop 'Noted.lnk'), (Join-Path $StartMenu 'Noted.lnk'))) {
     if (Test-Path $lnk) { Remove-Item $lnk -Force -Confirm:$false; Write-Host "Removed $lnk" }
   }
-  Notify-AssociationsChanged
+  if ($realRegistry) { Notify-AssociationsChanged }
   Write-Host 'Removed the Noted shortcuts and file associations.'
   return
 }
@@ -100,10 +128,8 @@ if (-not $ExePath) {
 $ExePath = (Resolve-Path $ExePath).Path
 
 $shell = New-Object -ComObject WScript.Shell
-$links = @(
-  (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Noted.lnk'),
-  (Join-Path ([Environment]::GetFolderPath('Programs')) 'Noted.lnk')
-)
+$links = @((Join-Path $Desktop 'Noted.lnk'), (Join-Path $StartMenu 'Noted.lnk'))
+foreach ($dir in $Desktop, $StartMenu) { New-Item -ItemType Directory -Force $dir | Out-Null }
 foreach ($lnk in $links) {
   # Deleting first makes Explorer treat it as a new shortcut, so it reads the
   # icon again instead of reusing what it cached for the old one.
@@ -120,7 +146,7 @@ foreach ($lnk in $links) {
 # File associations. The .NET registry API is used so that the names are taken
 # literally.
 function Set-ClassKey([string]$subKey, [string]$name, [string]$value) {
-  $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Software\Classes\$subKey")
+  $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("$classesPath\$subKey")
   $k.SetValue($name, $value)
   $k.Close()
 }
@@ -130,7 +156,7 @@ Set-ClassKey 'Noted.Page\DefaultIcon' '' "$ExePath,0"
 Set-ClassKey 'Noted.Page\shell\open\command' '' $open
 # The default is taken only if no program has one: HKCR is the merged view of
 # HKCU and HKLM, so a system-wide default counts too.
-$merged = [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey('.canvas')
+$merged = if ($realRegistry) { [Microsoft.Win32.Registry]::ClassesRoot.OpenSubKey('.canvas') } else { [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("$classesPath\.canvas") }
 $taken = $merged -and $merged.GetValue('')
 if ($merged) { $merged.Close() }
 if (-not $taken) { Set-ClassKey '.canvas' '' 'Noted.Page' }
@@ -145,11 +171,11 @@ Set-ClassKey 'Applications\noted.exe' 'FriendlyAppName' 'Noted'
 Set-ClassKey 'Applications\noted.exe\shell\open\command' '' $open
 Set-ClassKey 'Applications\noted.exe\SupportedTypes' '.json' ''
 Set-ClassKey 'Applications\noted.exe\SupportedTypes' '.canvas' ''
-Notify-AssociationsChanged
+if ($realRegistry) { Notify-AssociationsChanged }
 Write-Host 'Noted can now open .canvas pages and noted-binder.json.'
 
-# Ask Explorer to refresh the icons it shows.
-& "$env:SystemRoot\System32\ie4uinit.exe" -show
+# Ask Explorer to refresh the icons it shows (not for a scratch -RegistryRoot).
+if ($realRegistry) { & "$env:SystemRoot\System32\ie4uinit.exe" -show }
 
 if ($ResetIconCache) {
   # Explorer keeps icons in memory and in iconcache_*.db, so an updated exe
@@ -159,10 +185,10 @@ if ($ResetIconCache) {
   Write-Host 'Restarting Explorer to clear the icon cache...'
   Stop-Process -Name explorer -Force -Confirm:$false
   Start-Sleep -Seconds 2
-  $cache = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Explorer'
+  $cache = Join-Path $LocalAppData 'Microsoft\Windows\Explorer'
   Get-ChildItem $cache -Filter 'iconcache*.db' -ErrorAction SilentlyContinue |
     Remove-Item -Force -Confirm:$false -ErrorAction SilentlyContinue
-  Remove-Item (Join-Path $env:LOCALAPPDATA 'IconCache.db') -Force -Confirm:$false -ErrorAction SilentlyContinue
+  Remove-Item (Join-Path $LocalAppData 'IconCache.db') -Force -Confirm:$false -ErrorAction SilentlyContinue
   if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
   Write-Host 'Icon cache cleared.'
 } else {

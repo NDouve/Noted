@@ -28,11 +28,15 @@
   temporary detached worktree of HEAD (uncommitted changes are not included),
   its outputs are copied to app\build\package\Release-fresh, and the worktree
   is removed. The zip is written to the usual path.
+.PARAMETER LocalAppData
+  The %LOCALAPPDATA% whose Noted\mcp gets the copy (default: the environment's).
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File app\scripts\package-windows.ps1
 #>
+[CmdletBinding()]
 param(
-  [switch]$SkipBuild
+  [switch]$SkipBuild,
+  [string]$LocalAppData = $env:LOCALAPPDATA
 )
 
 $ErrorActionPreference = 'Stop'
@@ -198,7 +202,7 @@ if ($mcpBuilt -ne $mcpRelease) { Copy-Item $mcpBuilt (Join-Path $stage 'noted_mc
 # The copy Claude sessions run (a self-contained `dart compile exe` output;
 # nothing else is needed beside it). Not refreshing it is not a failure.
 try {
-  Update-McpCopy (Join-Path $stage 'noted_mcp.exe') | Out-Null
+  Update-McpCopy (Join-Path $stage 'noted_mcp.exe') $LocalAppData | Out-Null
 } catch {
   Write-Host "MCP copy not refreshed: $($_.Exception.Message)"
 }
@@ -247,7 +251,8 @@ AI (MCP server)
   call. You approve each code once, the first time it is used; if that is
   while Noted is closed, the chat is told to open Noted and Noted asks you
   then. There is no token: add the server to
-  Claude Code and print the Claude desktop configuration from PowerShell:
+  Claude Code and Claude desktop from PowerShell (it sets mcpServers.noted in
+  the desktop app's config file and changes nothing else in it):
     powershell -ExecutionPolicy Bypass -File register-mcp.ps1
   It registers a copy of noted_mcp.exe in %LOCALAPPDATA%\Noted\mcp, so
   updating this folder is not blocked by a chat that is using the server.
