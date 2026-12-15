@@ -6262,6 +6262,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       c
         ..rounds = source.rounds
         ..parked = source.parked
+        ..unparked = source.unparked
         ..failed = source.failed
         ..decideNow = source.decideNow;
     }

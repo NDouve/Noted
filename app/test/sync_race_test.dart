@@ -2270,6 +2270,21 @@ void main() {
       expect(writes(), 4, reason: 'once per mark');
     }, timeout: const Timeout(Duration(minutes: 1)));
 
+    test('(e) moved after the one extra round: the move keeps that it is spent, a later change does not make a fifth', () async {
+      final writes = await park();
+      await foreign(pathOf(id));
+      await recheck();
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(writes(), 4, reason: 'the one extra round');
+      final extraDir = await Directory('${root.path}${sep}extra').create();
+      expect(await nb.moveToFolder(id, extraDir.path), isTrue);
+      await nb.checkFile(pathOf(id));
+      await foreign('${extraDir.path}$sep$id.canvas');
+      await recheck();
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(writes(), 4, reason: 'no fifth round after the move');
+    }, timeout: const Timeout(Duration(minutes: 1)));
+
     test('(f) a box from the copy moved inside the window: a revert brings it back in the copy\'s version', () async {
       await start();
       await withCopy();
