@@ -3421,7 +3421,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0255 — Curator stage 1
 - **Date:** 2026-12-08
-- **Status:** Active (the maintainer, 2026-12-08; merges signed off 2026-12-09, including managed layout's revision 4.2: undo writes a fresh `rev`, and a box placed on a closed page carries `"estimated": true` until its first measurement). Amends 0239. Built in run 2026-12-08-02 and merged into `main`: 0253, the steward in Binder settings, managed layout, box labels and `rollover_box`. How sealed boxes and managed layout meet: 0257.
+- **Status:** Active (the maintainer, 2026-12-08; merges signed off 2026-12-09, including managed layout's revision 4.2: undo writes a fresh `rev`, and a box placed on a closed page carries `"estimated": true` until its first measurement). Amends 0239. Built in run 2026-12-08-02 and merged into `main`: 0253, the steward in Binder settings, managed layout, box labels and `rollover_box`. How sealed boxes and managed layout meet: 0257. Amended by 0276 (a steward's pages are managed; `set_page_layout`).
 - **Decision:** in scope for Prototype 1:
   - **The steward in Binder settings.** Connection, writes while Noted is closed, the default level, curation settings, rules, activity and the inbox move into a Steward section of Binder settings. The binder's AI access shows there, with an offer to switch Guarded to Privileged. The steward box is retired: an existing one's settings move into the binder file, and the box stays, marked "Moved to Binder settings". Nothing is deleted.
   - **Managed layout**, opt-in per page on desktop: a 12-column grid in 1,152 px, measured rows, pinning; nothing intersects.
@@ -3445,7 +3445,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0257 — Steward reads wait for page saves; sealed boxes take no layout change
 - **Date:** 2026-12-10
-- **Status:** Active (the build team: the PM, run 2026-12-08-02, from the run's reviews). Refines 0255 and 0256. Extended by 0266.
+- **Status:** Active (the build team: the PM, run 2026-12-08-02, from the run's reviews). Refines 0255 and 0256. Extended by 0266. Extended by 0276 (the steward's moves bring held boxes into the layout under the same checks).
 - **Decision:**
   - **The steward's reads of page and binder files and the app's page writes wait for each other.** A steward or AI-link reading of a page file outside the save queue waits for the queue to go idle and for page writes under way. A page save, closed-page write or delete waits for readings under way, before it takes the folder lock, and goes before readings that start after it. Every wait is bounded (10 s per write, one 10 s budget per walk of readings); past the bound the old behaviour applies, and writes still use publish-if-unchanged.
   - **Sealed boxes take no layout command.** Pin, Area, Move in flow and Return to layout are off on a sealed box, in the app and over MCP. A layout change that still reaches a sealed box (a drag, a reflow, a merge) keeps its `rev`, because the seal certifies the `rev`; `layout` is geometry, which a seal allows to change.
@@ -3647,6 +3647,19 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Specs:** formula, Plan and slide details are settled in each module's design note, from the prepared specs and test cases in `runs/designs/prep/` of the build repository.
 - **Rationale:** shared foundations first, so each module reuses them.
 - **Alternatives considered:** building each module on its own.
+
+## 0276 — Steward pages use managed layout
+- **Date:** 2026-12-15
+- **Status:** Active (the maintainer; design `2026-12-14-02-t2-steward-managed-pages` revision 3 in the build repository, run 2026-12-14-02). Amends 0255 (managed layout was opt-in per page) and the reason for managed layout's rule that a steward's boxes on a free page stay held. Extends 0257.
+- **Decision:**
+  - **New pages.** `create_page` writes `"layout": "managed"` in the first bytes of the page, through the app and while Noted is closed. Pages the user makes, and pages made from a template, are unchanged.
+  - **`set_page_layout(page_id, layout)`**, a steward tool and link op (server 0.13.0). `layout` accepts only `"managed"`; anything else is `bad_request` ("Only the user can switch a page back to free layout, in Page settings."). It needs what `rename_page` needs: an Organize code of the page's binder, the page in reach, the page writable. In one page change the header becomes managed and each *adoptable* box is placed. Adoptable is exactly what `move_box` would allow on the box now (not conflicted, encrypted or sealed, supported and decodable, its type allowed, Organize in it, confirmed on this machine); the app and the server each have one such predicate, used by both tools. A box with no `layout`, or an unpinned one that no longer matches its columns, gets a new one (area `side` if `x >= 784`, else `full` if `width > 760`, else `main`; `estimated` when its width changed, its type grows with its content and it has no `fixedHeight`); a well-formed, matching, unpinned one keeps `col`, `span` and `order`. Pinned boxes, boxes with a malformed `layout` (kept as written: a newer build's form), boxes that aren't adoptable and nodes Noted doesn't own keep their bytes and are obstacles. New boxes are taken in `(y, x, id)` order, each into the gap before the first existing flow box at or below its `y`, with order keys minted one after another; `y` comes from the reflow's own placement loop, so the closed paths, which never reflow, write no new intersections. A page that is managed already is unchanged. The answer is `{page, adopted, held, unconfirmed, held_boxes}`.
+  - **`move_box` with `area`** on a managed page brings a held, adoptable box into the layout (the area as asked, its place from `y` or its own, a fresh `rev`), also replacing a malformed `layout`; the steward names the box, so nothing else is pulled back. The app adds `area` to its answer when the layout placed the box.
+  - **On the open page** the switch is one undo step (the header, every box whose bounds or `layout` changed, `fixedHeight` kept) and is `busy` during a drag, a resize, a tool session or while a box it would place is edited. When such a page is open or opened later, its reflow takes the other well-formed layout boxes into the flow and drops a `layout` that doesn't match its box, as on any managed page, so the closed and the open bytes may differ until then.
+  - **Another device.** A delete there against an adoption here is a conflict per box, as with a pin. The closed server writes by publish-if-unchanged: changed bytes are re-read and every check and the placement run again, once, then `busy`.
+  - **Binder settings.** The steward's "Layout: Free / Managed" choice, which nothing read, is removed; the stored `curation.layout` key stays as written and is unused.
+- **Rationale:** boxes an AI writes over MCP overlapped because nothing turned managed layout on for the pages a steward makes, and boxes without a `layout` are held, so switching the header alone left them overlapping.
+- **Alternatives considered:** only setting the header on new pages (leaves existing free pages and their boxes overlapping); giving every adoptable box the reflow's treatment on a closed page (the server has no measured heights and never reflows); letting a steward switch a page back to free (the user's choice, in Page settings).
 
 ---
 

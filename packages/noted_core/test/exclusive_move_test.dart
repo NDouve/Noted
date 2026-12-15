@@ -2,16 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:ffi' show Abi;
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/exclusive_publish.dart' show windowsPath;
+import 'package:noted_core/src/storage/file_stamp.dart' show allocWide, freeNative;
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugResetDataless;
 import 'support/coordination_support.dart';
 import 'package:noted_core/src/storage/exclusive_move.dart'
-    show MoveStrategy, debugMoveStrategy, moveExclusiveUncoordinated;
+    show MoveStrategy, debugMoveStrategy, debugNoReplaceErrno, moveExclusiveUncoordinated;
 
 void suite() {
   late Directory dir;
@@ -19,6 +21,7 @@ void suite() {
   setUp(() async => dir = await Directory.systemTemp.createTemp('noted_move'));
   tearDown(() async {
     debugMoveStrategy = null;
+    debugNoReplaceErrno = null;
     await dir.delete(recursive: true);
   });
 
@@ -154,6 +157,57 @@ void suite() {
         throwsA(isA<FileSystemException>()),
       );
       expect(File(p('a.bin')).existsSync(), isTrue);
+    });
+
+    test('a missing target folder throws although the source is held open (Windows)', () async {
+      if (!Platform.isWindows) return;
+      File(p('a.bin')).writeAsBytesSync([1]);
+      // A program (a scanner, a sync client) holding the file without sharing
+      // delete: MoveFileExW fails with a sharing violation.
+      final handle = _holdWithoutDeleteShare(p('a.bin'));
+      try {
+        await expectLater(
+          () => moveExclusive(p('a.bin'), p('nodir/b.bin')),
+          throwsA(isA<FileSystemException>()),
+        );
+      } finally {
+        _closeHandle(handle);
+      }
+      expect(File(p('a.bin')).existsSync(), isTrue);
+    });
+
+    test('a held source with a target folder that exists is busy (Windows)', () async {
+      if (!Platform.isWindows) return;
+      File(p('a.bin')).writeAsBytesSync([1]);
+      final handle = _holdWithoutDeleteShare(p('a.bin'));
+      try {
+        expect(await moveExclusive(p('a.bin'), p('b.bin')), MoveOutcome.busy);
+      } finally {
+        _closeHandle(handle);
+      }
+      expect(File(p('b.bin')).existsSync(), isFalse);
+    });
+
+    test('another failure code with a missing target folder keeps its mapping (busy)', () async {
+      File(p('a.bin')).writeAsBytesSync([1]);
+      // 53 is "network path not found" on Windows (an unreachable share): it
+      // must stay busy, so a caller retries, and not read as a missing folder.
+      debugNoReplaceErrno = Platform.isWindows ? 53 : 5;
+      expect(await moveExclusive(p('a.bin'), p('nodir/b.bin')), MoveOutcome.busy);
+      expect(File(p('a.bin')).existsSync(), isTrue);
+    });
+
+    test('a sharing violation code with a missing target folder throws (Windows)', () async {
+      if (!Platform.isWindows) return;
+      File(p('a.bin')).writeAsBytesSync([1]);
+      for (final code in [32, 33]) {
+        debugNoReplaceErrno = code;
+        await expectLater(
+          () => moveExclusive(p('a.bin'), p('nodir/b.bin')),
+          throwsA(isA<FileSystemException>()),
+          reason: 'code $code',
+        );
+      }
     });
 
     test('a link is moved, not followed', () async {
@@ -500,3 +554,25 @@ void suite() {
 }
 
 void main() => runWithAndWithoutCoordinator(suite);
+
+// Windows: opens [path] for reading with no share mode at all (so a rename or
+// delete of it fails with a sharing violation) and returns the handle.
+int _holdWithoutDeleteShare(String path) {
+  final create = DynamicLibrary.open('kernel32.dll').lookupFunction<
+    IntPtr Function(Pointer<Uint16>, Uint32, Uint32, Pointer<Void>, Uint32, Uint32, Pointer<Void>),
+    int Function(Pointer<Uint16>, int, int, Pointer<Void>, int, int, Pointer<Void>)
+  >('CreateFileW');
+  final name = allocWide(windowsPath(path));
+  try {
+    // GENERIC_READ, share none, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL.
+    final h = create(name, 0x80000000, 0, nullptr, 3, 0x80, nullptr);
+    expect(h, isNot(-1), reason: 'the file could be opened');
+    return h;
+  } finally {
+    freeNative(name.cast());
+  }
+}
+
+void _closeHandle(int handle) {
+  DynamicLibrary.open('kernel32.dll').lookupFunction<Int32 Function(IntPtr), int Function(int)>('CloseHandle')(handle);
+}

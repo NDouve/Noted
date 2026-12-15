@@ -84,6 +84,14 @@ void main() {
     final entry = (await call('add_inbox_entry', {'text': 'Found it', 'type': 'finding'}))['entry']! as String;
     made['entry'] = entry;
     await call('update_inbox_entry', {'entry_id': entry, 'status': 'filed', 'page_id': pageA});
+    // Managed layout (run 2026-12-14-02): two boxes on a free page, the switch,
+    // and one box placed again by its area.
+    final b1 = (await call('create_box', {'page_id': pageB, 'content': 'b one', 'x': 10.0, 'y': 10.0, 'width': 300.0}))['box']! as String;
+    final b2 = (await call('create_box', {'page_id': pageB, 'content': 'b two', 'x': 20.0, 'y': 20.0, 'width': 300.0}))['box']! as String;
+    made['b1'] = b1;
+    made['b2'] = b2;
+    await call('set_page_layout', {'page_id': pageB, 'layout': 'managed'});
+    await call('move_box', {'page_id': pageB, 'box_id': b2, 'area': 'side', 'y': 0.0});
     made['delete'] = (await call('request_delete', {'page_id': pageB, 'reason': 'obsolete'}))['entry']! as String;
     return made;
   }
@@ -139,6 +147,7 @@ void main() {
       ('app, the target page open', () => viaApp(pageA)),
       ('app, the steward page open', () => viaApp(pageS)),
       ('app, every target closed', () => viaApp(pageZ)),
+      ('app, the switched page open', () => viaApp(pageB)),
       ('closed writer', viaClosedWriter),
     ]) {
       final made = await run();
@@ -332,7 +341,8 @@ Object? _strip(Object? v, Map<String, String> ids) {
   if (v is Map) {
     return {
       for (final e in v.entries)
-        if (!_masked.contains(e.key)) e.key: _strip(e.value, ids),
+        // A layout's order key ends in a random suffix: only its core is compared.
+        if (!_masked.contains(e.key)) e.key: e.key == 'order' && e.value is String && (e.value as String).length > 4 ? (e.value as String).substring(0, (e.value as String).length - 4) : _strip(e.value, ids),
     };
   }
   if (v is List) return [for (final e in v) _strip(e, ids)];
@@ -362,6 +372,8 @@ Future<Map<String, Object?>> _world(Directory data, Map<String, Object?> made) a
       made['page']! as String: 'NEWPAGE',
       made['box']! as String: 'NEWBOX',
       made['ai']! as String: 'NEWAI',
+      made['b1']! as String: 'NEWB1',
+      made['b2']! as String: 'NEWB2',
       made['entry']! as String: 'NEWENTRY',
       made['delete']! as String: 'NEWDELETE',
     };

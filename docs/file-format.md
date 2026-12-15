@@ -298,7 +298,7 @@ read them as they are.
 | `col`, `span` | Integers: `col` 0 to 11, `span` 1 to 12, `col + span` at most 12. `x` and `width` follow them. |
 | `order` | The box's place in the flow: one or more of `0-9a-z`, compared by UTF-16 code unit, a prefix first, ties by the box id. A new key is a fractional midpoint between its neighbours plus a random four-character suffix. |
 | `pinned` | `true` holds the box where it is while keeping `col`, `span` and `order` for Unpin. |
-| `estimated` | `true` marks a height a writer guessed (a note created by the steward or an AI where the height cannot be measured: a closed page in the app, the MCP server with Noted closed). The first measurement when the page opens may shrink the box as well as grow it, then removes the key as a layout change under a fresh `rev`. Without it, the first measurement after a page opens only grows the height. Older builds keep the key as written, like every unknown key in `layout`. |
+| `estimated` | `true` marks a height a writer guessed (a note created by the steward or an AI where the height cannot be measured: a closed page in the app, the MCP server with Noted closed; also a steward's `set_page_layout` or `move_box` with an area, for a note or AI box that has no `fixedHeight` and whose width changed). The first measurement when the page opens may shrink the box as well as grow it, then removes the key as a layout change under a fresh `rev`. Without it, the first measurement after a page opens only grows the height. Older builds keep the key as written, like every unknown key in `layout`. |
 
 Unknown keys inside `layout` are kept.
 
@@ -455,7 +455,7 @@ fresh id), `rules` (a note document), `codes` and `revoked` (as in the steward
 box: each code stores its hash only, bound to `id` and `binderId`),
 `closedWrites`, `defaultLevel` (`read` or `write`; written into boxes only by
 "Apply to existing boxes", never read when a code is verified), `curation`
-(`stage`, `stageClose` `user`\|`steward`, `layout` `free`\|`managed`,
+(`stage`, `stageClose` `user`\|`steward`, `layout` `free`\|`managed` (stored and never read: a steward's pages are managed, 0276),
 `rollover` `steward`\|`size`\|`off`), `inbox` (`{page, box}`) and, after a
 migration, `migratedFrom` (`box`, `rulesHash`, `closedWrites`, `retired`).
 Unknown keys in `steward` and `curation` are kept. The steward box named by

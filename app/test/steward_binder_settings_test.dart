@@ -970,6 +970,27 @@ void main() {
       },
     );
 
+    testWidgets(
+      'the curation settings have no Layout choice: steward pages are always managed (run 2026-12-14-02)',
+      (t) async {
+        await io(t, () => nb.connectBinderSteward(binderPath, 'Mine'));
+        await pump(
+          t,
+          SettingsPanel.binder(notebook: nb, binderPath: binderPath),
+        );
+        await t.pump(const Duration(milliseconds: 100));
+        expect(find.text('Who closes a stage'), findsOneWidget);
+        expect(find.text('Rollover'), findsOneWidget);
+        expect(find.text('Layout'), findsNothing);
+        expect(find.text('Managed'), findsNothing);
+        await t.pumpWidget(const SizedBox());
+        for (var i = 0; i < 8; i++) {
+          await t.runAsync(() => realIoPause(50));
+          await t.pump(const Duration(milliseconds: 50));
+        }
+      },
+    );
+
     testWidgets('the badge shows the open entries and the warning dot', (
       t,
     ) async {

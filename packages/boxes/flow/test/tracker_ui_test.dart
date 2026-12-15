@@ -885,6 +885,107 @@ void main() {
       expect(p.saved.itemsById['w1']!.status, 'todo', reason: 'nothing was applied');
     });
 
+    // The question is open on `ops`; [change] edits the box from outside; then
+    // Approve is pressed [immediately] (no frame between) or after a frame.
+    Future<TrackerPage> askThenChange(
+      WidgetTester t,
+      List<Object?> ops,
+      FlowData Function(FlowData) change, {
+      bool immediately = false,
+    }) async {
+      final n = ValueNotifier([proposal('pv1', ops)]);
+      final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      await openReview(t);
+      await t.ensureVisible(key('flow-proposal-approve-pv1'));
+      await tap(t, 'flow-proposal-approve-pv1');
+      expect(key('flow-approval-approve'), findsOneWidget);
+      expect(p.c.editBox(trackerBoxId, change(p.saved)), isNotNull);
+      if (immediately) {
+        t.widget<FilledButton>(key('flow-approval-approve')).onPressed!();
+        await t.pumpAndSettle();
+      } else {
+        await t.pump();
+        await tap(t, 'flow-approval-approve');
+      }
+      return p;
+    }
+
+    testWidgets('V-2: a status that becomes Done under the question stops the approval', (t) async {
+      final p = await askThenChange(
+        t,
+        [
+          {'op': 'setStatus', 'ids': ['w4'], 'status': 'doing', 'expect': 'todo'},
+        ],
+        (d) => d.withRecords(FlowKind.status, [for (final s in d.statuses) s.id == 'doing' ? FlowStatus({...s.fields, 'done': true}) : s]),
+      );
+      expect(find.text('The box changed. Look at it again.'), findsOneWidget);
+      expect(p.saved.itemsById['w4']!.status, 'todo', reason: 'nothing was applied');
+    });
+
+    testWidgets("V-2: an item's parent that moved under the question stops the approval", (t) async {
+      final p = await askThenChange(
+        t,
+        [
+          {'op': 'setStatus', 'ids': ['w4'], 'status': 'doing', 'expect': 'todo'},
+        ],
+        (d) => d.withRecords(FlowKind.item, [for (final i in d.items) i.id == 'w4' ? i.withFields({'parent': 'p2'}) : i]),
+      );
+      expect(find.text('The box changed. Look at it again.'), findsOneWidget);
+      expect(p.saved.itemsById['w4']!.status, 'todo', reason: 'nothing was applied');
+    });
+
+    testWidgets('a proposal with a writeReview, on a box that did not change, is approved and the review is written', (t) async {
+      final p = await askThenChange(
+        t,
+        [
+          {'op': 'setStatus', 'ids': ['w4'], 'status': 'doing', 'expect': 'todo'},
+          {'op': 'writeReview', 'text': 'Reviewed'},
+        ],
+        (d) => d,
+      );
+      expect(find.text('The box changed. Look at it again.'), findsNothing);
+      expect(p.saved.itemsById['w4']!.status, 'doing');
+      expect(p.saved.trackerReview?.text, 'Reviewed');
+    });
+
+    testWidgets('V-2: a proposal with a writeReview is checked too (the review is stamped by Noted, not stored)', (t) async {
+      final p = await askThenChange(
+        t,
+        [
+          {'op': 'setStatus', 'ids': ['w4'], 'status': 'doing', 'expect': 'todo'},
+          {'op': 'writeReview', 'text': 'Reviewed'},
+        ],
+        (d) => d.withRecords(FlowKind.status, [for (final s in d.statuses) s.id == 'doing' ? FlowStatus({...s.fields, 'done': true}) : s]),
+      );
+      expect(find.text('The box changed. Look at it again.'), findsOneWidget);
+      expect(p.saved.itemsById['w4']!.status, 'todo', reason: 'nothing was applied');
+    });
+
+    testWidgets("V-2: the parent of the changed item's parent that moved stops the approval (the whole chain is looked at)", (t) async {
+      final p = await askThenChange(
+        t,
+        [
+          {'op': 'setStatus', 'ids': ['w4'], 'status': 'doing', 'expect': 'todo'},
+        ],
+        (d) => d.withRecords(FlowKind.item, [for (final i in d.items) i.id == 'inbox' ? i.withFields({'parent': 'p2'}) : i]),
+      );
+      expect(find.text('The box changed. Look at it again.'), findsOneWidget);
+      expect(p.saved.itemsById['w4']!.status, 'todo', reason: 'nothing was applied');
+    });
+
+    testWidgets('V-3: a change in the last frame, before the view has taken it, stops the approval', (t) async {
+      final p = await askThenChange(
+        t,
+        [
+          {'op': 'setStatus', 'ids': ['w1'], 'status': 'doing', 'expect': 'todo'},
+        ],
+        (d) => d.withRecords(FlowKind.status, [for (final s in d.statuses) s.id == 'doing' ? FlowStatus({...s.fields, 'label': 'Under way'}) : s]),
+        immediately: true,
+      );
+      expect(find.text('The box changed. Look at it again.'), findsOneWidget);
+      expect(p.saved.itemsById['w1']!.status, 'todo', reason: 'nothing was applied');
+    });
+
     testWidgets('the Proposals section comes first when one waits; sections with nothing to say share one muted line at the end', (t) async {
       final n = ValueNotifier([proposal('po1', [add('n1', 'New bug')])]);
       await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
@@ -1152,6 +1253,67 @@ void main() {
       await expectUndoRedo(t, p,
           before: (d) => expect((d.itemsById['p1']!.trackerState, d.itemsById['p1']!.exitConfirmed), ('active', false)),
           after: (d) => expect(d.itemsById['p1']!.trackerState, 'done'));
+    });
+
+    // U-4: wording is the cost of the question (each op is tried on the whole
+    // box, about 25 ms at 1,900 items). Counted, not timed: the changes are
+    // worded once when the question opens, and not again at Approve while the
+    // box is as shown.
+    testWidgets('Type and Priority changes are one group with a count, opened on a tap; the other changes stay lines', (t) async {
+      final ops = <Object?>[
+        add('n1', 'New one'),
+        {'op': 'updateItem', 'id': 'w1', 'fields': {'type': 'feature'}, 'expect': {'type': 'bug'}},
+        {'op': 'updateItem', 'id': 'w4', 'fields': {'type': 'cleanup', 'priority': 'p0'}, 'expect': {'type': null, 'priority': null}},
+        {'op': 'updateItem', 'id': 'w5', 'fields': {'priority': 'p0'}, 'expect': {'priority': 'p2'}},
+        {'op': 'updateItem', 'id': 'w2', 'fields': {'type': 'bug', 'priority': 'p1'}, 'expect': {'type': 'feature', 'priority': 'p0'}},
+        {'op': 'updateItem', 'id': 'w6', 'fields': {'title': 'Docs written'}, 'expect': {'title': 'Write docs'}},
+        {'op': 'updateItem', 'id': 'w7', 'fields': {'priority': 'p0', 'notes': 'x'}, 'expect': {'priority': 'p1', 'notes': null}},
+      ];
+      final n = ValueNotifier([proposal('pg1', ops)]);
+      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      await openReview(t);
+      await tap(t, 'flow-proposal-approve-pg1');
+      expect(find.text('7 changes, 4 of them Type and Priority:'), findsOneWidget);
+      expect(find.text('4 Type and Priority changes'), findsOneWidget);
+      expect(find.textContaining('6. Change "Write docs"'), findsOneWidget, reason: 'a change of another field is a line of its own');
+      expect(find.textContaining('7. Change "Blocked thing"'), findsOneWidget, reason: 'so is one that sets more than Type and Priority');
+      expect(find.textContaining('2. Change'), findsNothing, reason: 'the grouped lines are closed');
+      await t.tap(key('flow-approval-group'));
+      await t.pump();
+      expect(find.textContaining('2. Change "Fix crash"'), findsOneWidget, reason: 'the group keeps the numbers of its changes');
+      expect(find.textContaining('5. Change "Build chips"'), findsOneWidget);
+      await t.tap(key('flow-approval-group'));
+      await t.pump();
+      expect(find.textContaining('2. Change'), findsNothing);
+    });
+
+    testWidgets('a closed Type and Priority group leaves no blank band: the list is as tall as its rows', (t) async {
+      final ops = <Object?>[
+        {'op': 'updateItem', 'id': 'w1', 'fields': {'type': 'feature'}, 'expect': {'type': 'bug'}},
+        {'op': 'updateItem', 'id': 'w4', 'fields': {'type': 'cleanup', 'priority': 'p0'}, 'expect': {'type': null, 'priority': null}},
+        {'op': 'updateItem', 'id': 'w5', 'fields': {'priority': 'p0'}, 'expect': {'priority': 'p2'}},
+      ];
+      final n = ValueNotifier([proposal('pg2', ops)]);
+      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      await openReview(t);
+      await tap(t, 'flow-proposal-approve-pg2');
+      expect(t.getSize(key('flow-approval-lines')).height, lessThan(flowApprovalListMinHeight), reason: 'one row, not a 96 px band');
+      await t.tap(key('flow-approval-group'));
+      await t.pump();
+      expect(t.getSize(key('flow-approval-lines')).height, greaterThan(flowApprovalListMinHeight), reason: 'opened, the three lines show');
+    });
+
+    testWidgets('U-4: the changes are worded once when the question opens, and not again at Approve', (t) async {
+      final n = ValueNotifier([proposal('pw1', [add('n1', 'New one'), add('n2', 'New two')])]);
+      final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      await openReview(t);
+      final before = trackerWordsRunsForTest;
+      await tap(t, 'flow-proposal-approve-pw1');
+      expect(trackerWordsRunsForTest - before, 1, reason: 'one wording for the whole question');
+      final opened = trackerWordsRunsForTest;
+      await tap(t, 'flow-approval-approve');
+      expect(p.saved.itemsById.containsKey('n1'), isTrue, reason: 'approved');
+      expect(trackerWordsRunsForTest, opened, reason: 'the box was as shown: nothing worded again');
     });
 
     testWidgets('T-4: the sentences and the out-of-date reason are worded once, not on each rebuild', (t) async {

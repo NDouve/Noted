@@ -315,6 +315,64 @@ String? stewardEditRefusal(
   return null;
 }
 
+/// Whether the data [json] of a box of [typeId] reads the way the box's module
+/// reads it (its codec's `decode` does not throw), for the types the closed
+/// writers support. The one structural check the closed server's `move_box`
+/// and `set_page_layout` use for "decodable", where the app asks its codecs;
+/// `steward_layout_app_test.dart` keeps the two in step. A type not listed
+/// here reads as false.
+bool boxDataReads(String typeId, Object? json) {
+  switch (typeId) {
+    case 'noted.note':
+    case aiBoxTypeId:
+      return json is Map<String, Object?> && json['document'] is Map<String, Object?>;
+    // An image or a file box with no readable reference is an empty box, not an unreadable one.
+    case 'noted.image':
+    case 'noted.file':
+      return true;
+    case 'noted.flow':
+      try {
+        FlowData.fromJson(json);
+        return true;
+      } on Object {
+        return false;
+      }
+    case 'noted.drawing':
+      return _drawingReads(json);
+    default:
+      return false;
+  }
+}
+
+bool _drawingReads(Object? json) {
+  try {
+    if (json is! Map) return false;
+    final origin = json['origin'];
+    final strokes = json['strokes'];
+    final erased = json['erased'];
+    if (origin is! List || origin.length != 2 || strokes is! List) return false;
+    (origin[0] as num).toDouble();
+    (origin[1] as num).toDouble();
+    for (final s in strokes) {
+      if (s is! Map) return false;
+      final pts = s['pts'];
+      if (pts is! List || pts.isEmpty || pts.length % 4 != 0) return false;
+      s['id'] as String;
+      s['tool'] as String?;
+      int.parse((s['color'] as String).substring(1), radix: 16);
+      (s['size'] as num).toDouble();
+      (s['t0'] as num?)?.toInt();
+      for (final v in pts) {
+        (v as num).toDouble();
+      }
+    }
+    if (erased is List) erased.cast<String>().toList();
+    return true;
+  } on Object {
+    return false;
+  }
+}
+
 /// Why the steward of [code] may not move or resize the box whose settings
 /// are [settings] (it needs Organize), or null.
 String? stewardMoveRefusal(
@@ -349,6 +407,29 @@ const String stewardLabelArgText = 'label must be "digest", "source", "snapshot"
 /// What the server answers when the running app is older than the `set_box_label`
 /// steward op: the label is never dropped silently.
 const String stewardLabelsOlderText = 'Update Noted to set labels.';
+
+/// What `set_page_layout` is refused with for any `layout` but "managed": a
+/// steward never turns the layout off.
+const String stewardLayoutFreeText = 'Only the user can switch a page back to free layout, in Page settings.';
+
+/// What the server answers when the running app is older than the
+/// `set_page_layout` steward op.
+const String stewardLayoutOlderText = "Noted is older than its AI server and can't change a page's layout. Update Noted.";
+
+/// What the server answers when the running app didn't place the box a
+/// `move_box` with `area` named in the layout (it ignored `area`, or asked for
+/// `x` and `y`).
+const String stewardPlaceOlderText = "Noted is older than its AI server and didn't place the box in the layout. Update Noted.";
+
+/// What `move_box` is refused with for a box on a page without managed layout
+/// when it has no `x` and `y` (an `area` alone places only on a managed page).
+/// An app before `set_page_layout` answered [stewardMoveNeedsXyOlderText]
+/// there, which is how the server knows it didn't place the box.
+const String stewardMoveNeedsXyText = 'move_box needs x and y on a page without managed layout.';
+
+/// What an app before `set_page_layout` answered to `move_box` with no `x` and
+/// `y` for a box it didn't place in the layout.
+const String stewardMoveNeedsXyOlderText = 'move_box needs x and y.';
 
 /// The label a steward's `label` argument names (`"none"` is no label), or
 /// `ok: false` for anything else.
