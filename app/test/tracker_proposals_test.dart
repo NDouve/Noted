@@ -961,7 +961,7 @@ void main() {
       var committed = 0, other = 0;
       // Another box's draft, registered with the page's canvas as a view does.
       nb.current!.addEditorCommit(() => other++);
-      await nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: () {
+      await nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: (_) {
         committed++;
         // The user typed in a cell while the file was read: the draft lands first.
         final r = applyFlowOps(flowOf(box), [FlowWireOp.updateItem('s1', {'title': 'Typed meanwhile'})]) as FlowOpsApplied;
@@ -979,7 +979,7 @@ void main() {
       await nb.refreshTrackerProposals(binderPath);
       final shown = NotebookTracker.trackerOpsSignature(savedBinder().trackerProposals.firstWhere((r) => r.id == a));
       await expectLater(
-        nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: () {
+        nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: (_) {
           final r = applyFlowOps(flowOf(box), [FlowWireOp.updateItem('s1', {'title': 'Typed meanwhile'})]) as FlowOpsApplied;
           nb.current!.editBox(box, r.data, undo: FlowEdit(r.inverse));
           return 'The box changed. Look at it again.';
@@ -1002,11 +1002,11 @@ void main() {
       );
       var committed = 0;
       await expectLater(
-        nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: () { committed++; return null; }),
+        nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: (_) { committed++; return null; }),
         throwsA(isA<NotebookException>()),
       );
       await expectLater(
-        nb.approveTrackerProposalOnPage(page, box, 'nosuchproposal', shown: shown, fromBoxView: true, commitDraft: () { committed++; return null; }),
+        nb.approveTrackerProposalOnPage(page, box, 'nosuchproposal', shown: shown, fromBoxView: true, commitDraft: (_) { committed++; return null; }),
         throwsA(isA<NotebookException>()),
       );
       expect(committed, 0);
@@ -1061,7 +1061,7 @@ void main() {
         damage(File('$binderPath/$binderFileName'));
         var committed = 0;
         await expectLater(
-          nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: () { committed++; return null; }),
+          nb.approveTrackerProposalOnPage(page, box, a, shown: shown, fromBoxView: true, commitDraft: (_) { committed++; return null; }),
           throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('Try again'))),
         );
         expect(committed, 0);

@@ -154,7 +154,7 @@ extension NotebookTracker on Notebook {
 
   /// Approves [shown], the record the box's view showed, with [exitsMet]: null
   /// when done, else why not.
-  Future<String?> trackerApproveFor(String boxId, TrackerProposal shown, Map<String, String> exitsMet, String? Function() commitDraft) async {
+  Future<String?> trackerApproveFor(String boxId, TrackerProposal shown, Map<String, String> exitsMet, String? Function(FlowData Function() live) commitDraft) async {
     final page = shown.page;
     if (page == null) return 'That proposal is no longer kept.';
     try {
@@ -303,7 +303,7 @@ extension NotebookTracker on Notebook {
     Map<String, String> exitsMet = const {},
     required String shown,
     bool fromBoxView = false,
-    String? Function()? commitDraft,
+    String? Function(FlowData Function() live)? commitDraft,
   }) async {
     // The record as the binder file holds it now, not as the last reading
     // derived it: a rejection saved since (and not read yet) is not approved (H-1).
@@ -343,7 +343,7 @@ extension NotebookTracker on Notebook {
     // the file was read, and its draft is the user's own edit, kept first, so no
     // draft is open under the approval (A-2). Only this box's draft (the view's
     // own), and only now that the approval goes on (T-6).
-    final changed = commitDraft?.call();
+    final changed = commitDraft?.call(() => _trackerFlowOf(c.page, boxId) ?? (throw const NotebookException("This box can't be read.")));
     if (changed != null) throw NotebookException(changed);
     final data = _trackerFlowOf(c.page, boxId)!;
     final r = approveTrackerProposal(data, p, at: now().millisecondsSinceEpoch, confirmedExits: exitsMet);

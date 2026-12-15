@@ -559,6 +559,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     final data = _data;
     final ops = v.proposal.ops ?? const <Object?>[];
     final shown = trackerApprovalLines(ops, data);
+    final shownDoes = trackerApprovalFingerprint(ops, data);
     final confirmed = await showTrackerApprovalDialog(context, view: v, data: data);
     if (confirmed == null || !mounted) return false;
     final src = widget.module.proposals;
@@ -575,9 +576,13 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     // it reads the box, a draft is kept and the changes are worded again on the
     // box as it is: other words than the question showed (a status or a lane
     // renamed or moved meanwhile, the draft itself) and nothing is approved (U-1).
-    final why = await src.approve(widget.box.boxId, v.proposal, confirmed, () {
+    // The box is the page's own at that moment, not this view's copy, which can
+    // be a frame behind (V-3); and what the ops would do is compared as well as
+    // their words: a status's done flag or an item's place has no words (V-2).
+    final why = await src.approve(widget.box.boxId, v.proposal, confirmed, (live) {
       commitDraft();
-      return listEquals(shown, trackerApprovalLines(ops, _data)) ? null : 'The box changed. Look at it again.';
+      final now = live();
+      return listEquals(shown, trackerApprovalLines(ops, now)) && shownDoes == trackerApprovalFingerprint(ops, now) ? null : 'The box changed. Look at it again.';
     });
     if (why != null) {
       if (mounted) _notice(why);
