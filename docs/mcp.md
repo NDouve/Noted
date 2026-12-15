@@ -2,7 +2,7 @@
 
 `noted_mcp.exe` lets an AI app that speaks the Model Context Protocol, such as Claude Code or the Claude desktop app, read your Noted pages and read and write its own AI boxes. It is a separate program (invariant 4): it reads the saved page files only, has no key access and no decryption code, and never sees what the running app has on screen. The only files it writes are its own access log and, while Noted is closed, an AI box that allows it, whose page's previous bytes can stay beside it as a conflict copy (see "While Noted is closed"). While Noted runs, everything that needs a **code** goes through the app, which checks the code and decides (see "Codes" and "Writing: the app decides").
 
-The source is `packages/noted_mcp` (version 0.13.0). It is pure Dart and uses the Dart team's `dart_mcp` package over stdio.
+The source is `packages/noted_mcp` (version 0.14.0). It is pure Dart and uses the Dart team's `dart_mcp` package over stdio.
 
 ## What an AI can see without a code
 
@@ -279,7 +279,7 @@ While Noted runs, the app decides and saves. While Noted is closed, the server c
 
 `request_writer_code` never answers a code (see "Code aliases"): the answer is `{codes: [{page, box, alias}], use}`, the alias saved on this computer. Each code is issued by publishing the page file first (nothing is changed in memory before), so an alias in the answer names a code the app found in the published file and saved under that alias; the box's earlier Writer codes stop working only once the published file holds the new one. A box whose publish isn't confirmed by the cutoff is answered `Not confirmed: check in Noted.`, with no alias. A box that changed while the user was asked, whose page could not be published, or that the app did not get to before the request's cutoff (45 s after it arrives, 5 s before the app's 50 s deadline) is `{page, box, refused, message}` instead (`busy` for a stall or the cutoff: ask again) and its earlier Writer code stays live. While a code is being issued for a box, changes to its settings and reads and writes with its codes answer `busy`. Refusals before any question: `not_permitted` (not a box the steward made, or one set to Read), `no_box`, `not_writable` (box type not allowed, or ask-before-write on with `closed_writes`), `conflict`, `bad_request`, `busy`. A Deny is `not_approved`, and the same code is not asked again for 30 seconds. A question still unanswered at the request's cutoff is closed and the request ends `timeout` with no cooldown; one still queued is never shown and the request ends `busy`. A stored Organize on a box that was loosened on another computer and not yet confirmed here is asked about first (a refusal is `not_permitted`). An app without the op answers that it is older.
 
-## Code aliases (0272, server 0.13.0)
+## Code aliases (0272, server 0.14.0)
 
 A user saves a code in Noted under a name (an alias); the AI passes the name as `code_alias` and never sees the code.
 

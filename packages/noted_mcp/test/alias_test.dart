@@ -18,7 +18,7 @@ import 'closed_test.dart'
 import 'fixture.dart';
 import 'running_lock.dart';
 
-// Code aliases (0272, server 0.13.0): an AI passes a name, the server resolves
+// Code aliases (0272, server 0.14.0): an AI passes a name, the server resolves
 // it from the alias store (read only), and no code is in any answer, frame or
 // log. Every store here is a scratch folder passed explicitly: the server
 // library has no default.
@@ -574,10 +574,10 @@ void main() {
     });
   });
 
-  test('the server is 0.13.0', () async {
+  test('the server is 0.14.0', () async {
     await connect();
     final init = lastInit;
-    expect(init.serverInfo.version, '0.13.0');
+    expect(init.serverInfo.version, '0.14.0');
   });
 
   test('the link client sends a request for Writer codes only to an app that lists alias1', () async {
