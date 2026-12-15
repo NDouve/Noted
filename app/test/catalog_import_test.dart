@@ -8,14 +8,16 @@
 // that holds `templates/`). For each `*.notedtemplate` it parses the file,
 // makes a page and a subpage (page templates) or a binder (binder templates)
 // the way "New ... from template" does, decodes every box under the app's
-// registry, reloads and saves the pages, and checks that nothing personal or
-// linked survives. Results go to NOTED_CATALOG_RESULTS (default: beside the
-// scratch folder, never in the repository).
+// registry, reloads the pages in a second notebook and saves them through the
+// app, and checks that nothing personal or linked survives. Results go to
+// NOTED_CATALOG_RESULTS (default: beside the scratch folder; a path inside the
+// repository's work tree is refused).
 @Timeout(Duration(minutes: 10))
 library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
@@ -25,12 +27,19 @@ import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
 
 final String? _catalogDir = Platform.environment['NOTED_CATALOG_DIR'];
-final RegExp _notedLink = RegExp(r'noted:[a-z]+/', caseSensitive: false);
+
+// A noted: link: the scheme followed by something that isn't a space, so prose
+// such as "Noted: next steps" is not one. Tested on decoded strings, so
+// "noted:page\/x" in the file is caught too.
+final RegExp _notedLink = RegExp(r'noted:\S', caseSensitive: false);
+
+String _normalised(String path) => Directory(path).absolute.uri.normalizePath().toFilePath();
 
 /// What the catalog file says about itself: `extensions.catalog.id` and
 /// `.version`, or the file name when it can't be read.
-({String id, String version}) _identify(String text, String path) {
+({String id, String version}) _identify(Uint8List bytes, String path) {
   try {
+    final text = utf8.decode(bytes);
     final j = jsonDecode(text.startsWith('﻿') ? text.substring(1) : text);
     final c = ((j as Map)['extensions'] as Map)['catalog'] as Map;
     return (id: '${c['id']}', version: '${c['version']}');
@@ -50,23 +59,72 @@ List<File> _templateFiles(String dir) {
   return files;
 }
 
+/// The work tree of the repository this test runs in, or null.
+Directory? _repositoryRoot() {
+  var d = Directory.current.absolute;
+  while (true) {
+    if (FileSystemEntity.typeSync('${d.path}${Platform.pathSeparator}.git') != FileSystemEntityType.notFound) return d;
+    final up = d.parent;
+    if (up.path == d.path) return null;
+    d = up;
+  }
+}
+
+void _strings(Object? j, void Function(String) each) {
+  if (j is String) {
+    each(j);
+  } else if (j is List) {
+    for (final e in j) {
+      _strings(e, each);
+    }
+  } else if (j is Map) {
+    for (final e in j.values) {
+      _strings(e, each);
+    }
+  }
+}
+
+bool _hasLink(Object? json) {
+  var found = false;
+  _strings(json, (s) {
+    if (_notedLink.hasMatch(s)) found = true;
+  });
+  return found;
+}
+
+bool _nonEmpty(Object? v) => v is List
+    ? v.isNotEmpty
+    : v is Map
+    ? v.isNotEmpty
+    : v != null;
+
+String _canonical(Object? v) => jsonEncode(
+  v is Map
+      ? {for (final k in (v.keys.map((k) => '$k').toList()..sort())) k: _canonical(v[k])}
+      : v is List
+      ? [for (final e in v) _canonical(e)]
+      : v,
+);
+
 /// What is wrong with one instantiated page, as plain sentences.
 List<String> _pageProblems(String where, String text, CodecRegistry codecs) {
   final out = <String>[];
   final NotedPage page;
   try {
+    if (_hasLink(jsonDecode(text))) out.add('$where: has a noted: link');
     page = readPage(text);
   } on Object catch (e) {
-    return ['$where: unreadable: $e'];
+    return [...out, '$where: unreadable: $e'];
   }
-  if (_notedLink.hasMatch(text)) out.add('$where: has a noted: link');
   for (final n in page.nodes) {
     if (n is! BoxRecord) {
       out.add('$where: node ${n.id} is not a Noted box');
       continue;
     }
     final r = codecs.resolve(n);
-    if (r is UnsupportedBox) out.add('$where: box ${n.id} (${n.typeId}) is unsupported: ${r.reason.name}');
+    if (r is UnsupportedBox) {
+      out.add('$where: box ${n.id} (${n.typeId}) is unsupported: ${r.reason.name}');
+    }
     if (n.noted.containsKey('seal') || n.isSealed) out.add('$where: box ${n.id} has a seal');
     Object? data;
     try {
@@ -74,20 +132,76 @@ List<String> _pageProblems(String where, String text, CodecRegistry codecs) {
     } on Object {
       data = null;
     }
-    if (data is Map && data['settings'] is Map) {
-      final s = data['settings'] as Map;
+    if (data is! Map) continue;
+    final s = data['settings'];
+    if (s is Map) {
       if (s['owner'] != null) out.add('$where: box ${n.id} has an owner');
       final access = s['access'];
       if (access is Map) {
-        if (access['codes'] is List && (access['codes'] as List).isNotEmpty) out.add('$where: box ${n.id} has codes');
-        if (access['revoked'] is List && (access['revoked'] as List).isNotEmpty) {
-          out.add('$where: box ${n.id} has revoked codes');
-        }
+        if (_nonEmpty(access['codes'])) out.add('$where: box ${n.id} has codes');
+        if (_nonEmpty(access['revoked'])) out.add('$where: box ${n.id} has revoked codes');
       }
-      final steward = s['steward'];
-      if (steward is Map && steward.isNotEmpty) out.add('$where: box ${n.id} has steward levels');
+      if (_nonEmpty(s['steward'])) out.add('$where: box ${n.id} has steward levels');
+    }
+    if (n.typeId == aiBoxTypeId && data[aiOwnerKey] != null) out.add('$where: AI box ${n.id} has an owner');
+    if (n.typeId == flowTypeId) {
+      if (data[flowReviewKey] != null) out.add('$where: flow box ${n.id} has a review');
+      final tracker = data[flowTrackerKey];
+      if (tracker is Map && tracker.containsKey('applied')) out.add('$where: flow box ${n.id} has applied proposals');
+      if (_nonEmpty(data[trackerProposalsKey])) out.add('$where: flow box ${n.id} has tracker proposals');
     }
   }
+  // What a copy would still strip (codes, owners, steward levels, tracker
+  // history): none of it is left in the page.
+  try {
+    final copy = withoutCopiedSettings(page, codecs);
+    if (!identical(copy, page)) {
+      // A clean AI or note box is re-committed with a new revision; what must
+      // not differ is its data.
+      final a = page.nodes, b = copy.nodes;
+      if (a.length != b.length) out.add('$where: a copy would drop nodes');
+      for (var i = 0; i < a.length && i < b.length; i++) {
+        final x = a[i], y = b[i];
+        if (x is BoxRecord && y is BoxRecord && _canonical(x.data?.decode()) != _canonical(y.data?.decode())) {
+          out.add('$where: box ${x.id} would lose settings, owner, codes or tracker history in a copy');
+        }
+      }
+    }
+  } on Object catch (e) {
+    out.add('$where: the copy check failed: $e');
+  }
+  return out;
+}
+
+/// The saved binder file of [dir]: no owner, steward member, AI codes or link.
+List<String> _binderFileProblems(Directory dir) {
+  final f = File('${dir.path}${Platform.pathSeparator}$binderFileName');
+  if (!f.existsSync()) return ['binder: no binder file was saved'];
+  final Object? j;
+  try {
+    j = jsonDecode(utf8.decode(f.readAsBytesSync()));
+  } on Object catch (e) {
+    return ['binder: file unreadable: $e'];
+  }
+  final out = <String>[];
+  if (j is! Map) return ['binder: file is not an object'];
+  if ('${j['owner'] ?? ''}'.isNotEmpty) out.add('binder: file has an owner');
+  if (j.containsKey(stewardMemberKey)) out.add('binder: file has a steward member');
+  var codes = false;
+  void walk(Object? v) {
+    if (v is Map) {
+      for (final e in v.entries) {
+        if (e.key == 'codes' && _nonEmpty(e.value)) codes = true;
+        walk(e.value);
+      }
+    } else if (v is List) {
+      v.forEach(walk);
+    }
+  }
+
+  walk(j[aiAccessKey]);
+  if (codes) out.add('binder: file has AI codes');
+  if (_hasLink(j)) out.add('binder: file has a noted: link');
   return out;
 }
 
@@ -97,7 +211,15 @@ Map<String, File> _pageFiles(Directory dir) => {
     if (f is File && f.path.endsWith('.canvas')) f.uri.pathSegments.last.replaceAll('.canvas', ''): f,
 };
 
-/// Reloads each saved page, saves it twice more, and says where the bytes move.
+bool _same(List<int> a, List<int> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+/// Reloads each saved page and saves it again; the bytes must not move.
 List<String> _stability(String where, Map<String, File> files) {
   final out = <String>[];
   for (final e in files.entries) {
@@ -111,25 +233,37 @@ List<String> _stability(String where, Map<String, File> files) {
 }
 
 void main() {
-  final dir = _catalogDir;
-  if (dir == null || dir.isEmpty) {
+  final given = _catalogDir;
+  if (given == null || given.isEmpty) {
     test('catalog import', () {}, skip: 'Set NOTED_CATALOG_DIR to a checkout of the template catalog to run it.');
     return;
   }
+  final dir = _normalised(given);
   final files = _templateFiles(dir);
   final results = <Map<String, Object?>>[];
   late Directory scratch;
+  String? resultsPath;
 
   setUpAll(() async {
     scratch = await Directory.systemTemp.createTemp('noted_catalog');
-  });
-
-  tearDownAll(() {
     final path =
         Platform.environment['NOTED_CATALOG_RESULTS'] ??
         '${scratch.parent.path}${Platform.pathSeparator}catalog-results.json';
+    resultsPath = path;
+    final repo = _repositoryRoot();
+    final target = File(path).absolute.uri.normalizePath().toFilePath();
+    if (repo != null && target.toLowerCase().startsWith(_normalised(repo.path).toLowerCase())) {
+      resultsPath = null;
+      throw StateError('NOTED_CATALOG_RESULTS must not be inside the repository work tree: $target');
+    }
+  });
+
+  tearDownAll(() {
     results.sort((a, b) => '${a['id']}'.compareTo('${b['id']}'));
-    File(path).writeAsStringSync('${const JsonEncoder.withIndent('  ').convert(results)}\n');
+    final out = resultsPath;
+    if (out != null) {
+      File(out).writeAsStringSync('${const JsonEncoder.withIndent('  ').convert(results)}\n');
+    }
     try {
       scratch.deleteSync(recursive: true);
     } on Object {
@@ -142,14 +276,30 @@ void main() {
   });
 
   for (final file in files) {
-    final text = file.readAsStringSync();
-    final who = _identify(text, file.path);
-    final label = file.path.substring(dir.length + 1).replaceAll('\\', '/');
-    test('${who.id} ${who.version} ($label)', () async {
+    final label = file.absolute.uri.normalizePath().path.substring(Directory(dir).uri.path.length);
+    var named = (id: file.uri.pathSegments.last, version: '?');
+    try {
+      named = _identify(file.readAsBytesSync(), file.path);
+    } on Object {
+      // Named by its file; the test reports why it can't be read.
+    }
+    test('${named.id} ${named.version} ($label)', () async {
       final problems = <String>[];
+      var who = named;
       Directory? root;
       Notebook? nb;
+      Notebook? again;
       try {
+        final Uint8List bytes;
+        final String text;
+        try {
+          bytes = file.readAsBytesSync();
+          text = utf8.decode(bytes);
+          who = _identify(bytes, file.path);
+        } on Object catch (e) {
+          problems.add('read: $e');
+          throw StateError('unreadable');
+        }
         NotedTemplate? parsed;
         try {
           parsed = NotedTemplate.parse(text);
@@ -174,42 +324,65 @@ void main() {
           bindersFile: File('${root.path}/app/binders.json'),
         );
         await nb.load();
+        late Directory folder;
         if (t.kind == TemplateKind.page) {
           final first = await nb.createPageFromTemplate(t);
           final sub = await nb.createPageFromTemplate(t, parentId: first);
           await nb.flush();
-          final files = _pageFiles(pages);
+          folder = pages;
+          final saved = _pageFiles(pages);
           for (final id in [first, sub]) {
-            final f = files[id];
+            final f = saved[id];
+            final name = id == first ? 'page' : 'subpage';
             if (f == null) {
-              problems.add('page ${id == first ? 'page' : 'subpage'}: no file was saved');
+              problems.add('$name: no file was saved');
               continue;
             }
-            problems.addAll(_pageProblems(id == first ? 'page' : 'subpage', f.readAsStringSync(), modules.codecs));
+            problems.addAll(_pageProblems(name, f.readAsStringSync(), modules.codecs));
           }
-          problems.addAll(_stability('page', files));
         } else {
-          final target = await Directory('${root.path}/Binder').create();
-          final section = await nb.createBinderFromTemplate(t, target.path, openCover: false);
+          folder = await Directory('${root.path}/Binder').create();
+          final section = await nb.createBinderFromTemplate(t, folder.path, openCover: false);
           await nb.flush();
           if (section.binder?.owner.isNotEmpty ?? false) problems.add('binder: has an owner');
-          final files = _pageFiles(target);
-          if (files.length != t.pages.length) {
-            problems.add('binder: ${files.length} page files for ${t.pages.length} template pages');
+          final saved = _pageFiles(folder);
+          if (saved.length != t.pages.length) {
+            problems.add('binder: ${saved.length} page files for ${t.pages.length} template pages');
           }
-          for (final e in files.entries) {
+          for (final e in saved.entries) {
             problems.addAll(_pageProblems('binder page ${e.key}', e.value.readAsStringSync(), modules.codecs));
           }
-          problems.addAll(_stability('binder', files));
+          problems.addAll(_binderFileProblems(folder));
+        }
+        final saved = _pageFiles(folder);
+        problems.addAll(_stability(t.kind == TemplateKind.page ? 'page' : 'binder', saved));
+        // The same folder in a second notebook: open each page and save it
+        // through the app (a title change and back), and the bytes must not move.
+        await nb.flush();
+        nb.dispose();
+        nb = null;
+        final before = {for (final e in saved.entries) e.key: e.value.readAsBytesSync()};
+        again = Notebook(
+          PageStore(pages),
+          buildModules(),
+          saveDelay: Duration.zero,
+          bindersFile: File('${root.path}/app2/binders.json'),
+        );
+        await again.load();
+        if (t.kind == TemplateKind.binder) await again.addBinder(folder.path);
+        for (final id in before.keys) {
+          await again.open(id);
+          final title = readPage(utf8.decode(before[id]!)).meta.title;
+          await again.rename(id, '$title x');
+          await again.flush();
+          await again.rename(id, title);
+          await again.flush();
+          final after = saved[id]!.readAsBytesSync();
+          if (!_same(after, before[id]!)) problems.add('app: page $id is not byte-stable after a save through the app');
         }
       } on Object catch (e) {
         if (problems.isEmpty) problems.add('instantiate: $e');
       } finally {
-        if (nb != null) {
-          await nb.flush();
-          nb.dispose();
-        }
-        if (root != null) await deleteTestFolder(root);
         results.add({
           'id': who.id,
           'version': who.version,
@@ -217,6 +390,16 @@ void main() {
           'pass': problems.isEmpty,
           'reason': problems.isEmpty ? '' : problems.join('; '),
         });
+        for (final n in [nb, again]) {
+          if (n == null) continue;
+          try {
+            await n.flush();
+          } on Object {
+            // Reported above.
+          }
+          n.dispose();
+        }
+        if (root != null) await deleteTestFolder(root);
       }
       if (problems.isNotEmpty) fail(problems.join('\n'));
     });
