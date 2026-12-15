@@ -2274,14 +2274,16 @@ void main() {
       final writes = await park();
       await foreign(pathOf(id));
       await recheck();
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await until(() async => writes() == 4, 'the one extra round');
       expect(writes(), 4, reason: 'the one extra round');
       final extraDir = await Directory('${root.path}${sep}extra').create();
       expect(await nb.moveToFolder(id, extraDir.path), isTrue);
       await nb.checkFile(pathOf(id));
+      expect(nb.stuckStateForTest(id), contains('unparked=true'), reason: 'the move keeps that the one extra round is spent');
       await foreign('${extraDir.path}$sep$id.canvas');
       await recheck();
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await recheck();
+      await pumpEventQueue();
       expect(writes(), 4, reason: 'no fifth round after the move');
     }, timeout: const Timeout(Duration(minutes: 1)));
 
