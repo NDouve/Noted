@@ -186,6 +186,7 @@ void main() {
     id,
     exitsMet: exitsMet,
     shown: NotebookTracker.trackerOpsSignature(savedBinder().trackerProposals.firstWhere((r) => r.id == id)),
+    commitDraft: (_) => null,
   );
 
   TrackerProposalStatus statusOf(String page, String box, String id) =>
@@ -324,7 +325,7 @@ void main() {
       file.writeAsStringSync(savedBinder().withTrackerProposals([TrackerProposalEntry.of(other)]).write());
       await nb.refreshTrackerProposals(binderPath);
       await expectLater(
-        nb.approveTrackerProposalOnPage(page, box, id, shown: shown),
+        nb.approveTrackerProposalOnPage(page, box, id, shown: shown, commitDraft: (_) => null),
         throwsA(isA<NotebookException>().having((e) => e.message, 'message', 'The proposal changed. Look at it again.')),
       );
       expect(flowOf(box).trackerAppliedIds, isEmpty);
@@ -554,6 +555,20 @@ void main() {
       expect(nb.trackerProposalsFor(page, box).map((v) => v.proposal.id), ['copyonly1']);
     });
 
+    test('V-1: a proposal only a counting copy holds, the merge not landed, is not approved; the message says to wait or reject', () async {
+      final r = record('copyonly2', page, box, ops('From a copy'));
+      seams.failMoves = 1000; // the merge can not land in the file
+      writeCopy([r]);
+      await nb.refreshBinderCopies(binderPath);
+      await nb.refreshTrackerProposals(binderPath);
+      expect(nb.trackerProposalsFor(page, box).map((v) => v.proposal.id), ['copyonly2'], reason: 'shown from the copy');
+      await expectLater(
+        nb.approveTrackerProposalOnPage(page, box, 'copyonly2', shown: NotebookTracker.trackerOpsSignature(r), commitDraft: (_) => null),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', allOf(contains("isn't in the binder file yet"), contains('reject')))),
+      );
+      expect(flowOf(box).items.where((i) => i.title == 'From a copy'), isEmpty);
+    });
+
     test('T-8: a record a counting copy holds as rejected is not approved, though the binder file still holds it open', () async {
       final a = idOf(await propose(code, page, box, [_idea]));
       await nb.refreshTrackerProposals(binderPath);
@@ -566,7 +581,7 @@ void main() {
       expect(statusOf(page, box, a), TrackerProposalStatus.rejected, reason: 'the merged record is rejected');
       expect(savedBinder().trackerProposals.firstWhere((r) => r.id == a).isRejected, isFalse, reason: 'the file still holds it open');
       await expectLater(
-        nb.approveTrackerProposalOnPage(page, box, a, shown: shown),
+        nb.approveTrackerProposalOnPage(page, box, a, shown: shown, commitDraft: (_) => null),
         throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('no longer waiting'))),
       );
       expect(flowOf(box).items.where((i) => i.title == 'Idea'), isEmpty);
@@ -888,7 +903,7 @@ void main() {
         b.withTrackerProposals([for (final r in b.trackerProposals) TrackerProposalEntry.of(r.id == a ? r.rejectedAt(DateTime.now().millisecondsSinceEpoch) : r)]).write(),
       );
       await expectLater(
-        nb.approveTrackerProposalOnPage(page, box, a, shown: shown),
+        nb.approveTrackerProposalOnPage(page, box, a, shown: shown, commitDraft: (_) => null),
         throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('no longer waiting'))),
       );
       expect(flowOf(box).items.where((i) => i.title == 'Idea'), isEmpty);
@@ -1081,8 +1096,8 @@ void main() {
       }
       file.writeAsStringSync(jsonEncode(j));
       await expectLater(
-        nb.approveTrackerProposalOnPage(page, box, a, shown: shown),
-        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('Try again'))),
+        nb.approveTrackerProposalOnPage(page, box, a, shown: shown, commitDraft: (_) => null),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains("can't read"))),
       );
       expect(flowOf(box).items.where((i) => i.title == 'Idea'), isEmpty);
       expect(flowOf(box).trackerAppliedIds, isEmpty);
@@ -1115,7 +1130,7 @@ void main() {
         NotebookSteward.stewardPageReadHookForTest = null;
       });
       await expectLater(
-        nb.approveTrackerProposalOnPage(page, box, a, shown: shown),
+        nb.approveTrackerProposalOnPage(page, box, a, shown: shown, commitDraft: (_) => null),
         throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('in time'))),
       );
       expect(flowOf(box).items.where((i) => i.title == 'Idea'), isEmpty);
