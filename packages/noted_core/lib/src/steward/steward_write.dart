@@ -350,6 +350,29 @@ const String stewardLabelArgText = 'label must be "digest", "source", "snapshot"
 /// steward op: the label is never dropped silently.
 const String stewardLabelsOlderText = 'Update Noted to set labels.';
 
+/// What `set_page_layout` is refused with for any `layout` but "managed": a
+/// steward never turns the layout off.
+const String stewardLayoutFreeText = 'Only the user can switch a page back to free layout, in Page settings.';
+
+/// What the server answers when the running app is older than the
+/// `set_page_layout` steward op.
+const String stewardLayoutOlderText = "Noted is older than its AI server and can't change a page's layout. Update Noted.";
+
+/// What the server answers when the running app didn't place the box a
+/// `move_box` with `area` named in the layout (it ignored `area`, or asked for
+/// `x` and `y`).
+const String stewardPlaceOlderText = "Noted is older than its AI server and didn't place the box in the layout. Update Noted.";
+
+/// What `move_box` is refused with for a box on a page without managed layout
+/// when it has no `x` and `y` (an `area` alone places only on a managed page).
+/// An app before `set_page_layout` answered [stewardMoveNeedsXyOlderText]
+/// there, which is how the server knows it didn't place the box.
+const String stewardMoveNeedsXyText = 'move_box needs x and y on a page without managed layout.';
+
+/// What an app before `set_page_layout` answered to `move_box` with no `x` and
+/// `y` for a box it didn't place in the layout.
+const String stewardMoveNeedsXyOlderText = 'move_box needs x and y.';
+
 /// The label a steward's `label` argument names (`"none"` is no label), or
 /// `ok: false` for anything else.
 ({bool ok, BoxLabel? label}) stewardLabelArg(Object? value) {

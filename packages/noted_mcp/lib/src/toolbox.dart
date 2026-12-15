@@ -479,11 +479,25 @@ final class NotedToolbox {
         return _error('$done\nThe ${op.startsWith('create_') ? 'box was created' : 'box was written'} without its label. $why');
       }
     }
+    // A `move_box` with `area` that the app answered without placing the box
+    // in the layout: an app before `set_page_layout` ignores `area` or asks for
+    // `x` and `y`. Only a page the saved file says is managed is held to it: on
+    // another page the app takes `x` and `y` and `area` places nothing.
+    if (op == 'move_box' && viaApp && args['area'] != null) {
+      final unplaced = switch (response) {
+        AiLinkStewardDone(:final result) => result['area'] == null,
+        AiLinkError(code: AiLinkCode.badRequest) => response.message == stewardMoveNeedsXyOlderText,
+        _ => false,
+      };
+      if (unplaced && await _pageIsManaged(args['page_id'])) return _error(stewardPlaceOlderText);
+    }
     return switch (response) {
       AiLinkStewardDone(:final result) => (text: const JsonEncoder.withIndent('  ').convert(result), isError: false),
       // Only the answer to an op the app doesn't know means it is older.
       AiLinkError(code: AiLinkCode.badRequest) when viaApp && _isUnknownOp(response) => _error(
-        op == 'request_writer_code'
+        op == 'set_page_layout'
+            ? stewardLayoutOlderText
+            : op == 'request_writer_code'
             ? stewardCodesOlderText
             : op == 'set_box_label'
             ? stewardLabelsOlderText
@@ -510,6 +524,13 @@ final class NotedToolbox {
   // server.
   static bool _isUnknownOp(AiLinkError e) =>
       e.code == AiLinkCode.badRequest && (e.message == aiLinkStewardOpUnknownText || e.message == e.code.defaultMessage);
+
+  // Whether the saved file of page [id] has managed layout on.
+  Future<bool> _pageIsManaged(Object? id) async {
+    if (id is! String) return false;
+    final page = (await _load()).page(id);
+    return page != null && page.page.meta.isManaged;
+  }
 
   // Sends the steward op [op] to the running app ([running] known), or
   // decides it on the saved files while Noted is closed. The app never gets
