@@ -239,11 +239,12 @@ void main() {
       final all = texts.join('\n');
       expect(all, isNot(contains('abcdefghijklmnopqrstuvwxyz')));
       final logFile = File('${data.path}/$aiMcpLogFileName');
-      if (logFile.existsSync())
+      if (logFile.existsSync()) {
         expect(
           logFile.readAsStringSync(),
           isNot(contains('abcdefghijklmnopqrstuvwxyz')),
         );
+      }
     });
   });
 
@@ -302,19 +303,14 @@ void main() {
       expect(base.join('\n'), isNot(contains('has expired')));
     }
 
-    test('unknown, malformed, revoked, expired, a broken store entry and a code given as the alias read alike: Noted closed', () async {
-      seed();
-      final s = await connect();
-      await expectAlike(s, [
-        'Revoked',
-        'Expired',
-        'Broken',
-        'bad name!!',
-        '',
-        codeReader,
-        token(idWriter),
-      ]);
-    });
+    // One test per name, so each stays well inside the time limit.
+    for (final (i, alias) in ['Revoked', 'Expired', 'Broken', 'bad name!!', '', codeReader, token(idWriter)].indexed) {
+      test('alias #$i (revoked, expired, broken, a bad name, empty, or a code given as the alias) reads like an unknown one: Noted closed', () async {
+        seed();
+        final s = await connect();
+        await expectAlike(s, [alias]);
+      });
+    }
 
     test(
       'the same while Noted runs, whatever the app says of the code',
@@ -399,6 +395,7 @@ void main() {
           'code_alias': 'Reader one',
         });
         expect(r.error, isTrue);
+        expect(r.text, 'Give either code_alias or code, not both.');
         expect(r.text, isNot(contains(codeReader)));
         expect(r.text, isNot(contains('Reader one')));
       },
@@ -538,6 +535,44 @@ void main() {
         zoneValues: {viaAliasKey: true},
       );
       expect(viaAlias, badCodeText);
+    });
+  });
+
+  group('the app answers expired', () {
+    final expired = AiLinkResponse.error(AiLinkCode.expired, 'Your code expired yesterday.');
+
+    test('through an alias it reads as a bad code, with the app\'s own words dropped; through a code it stays', () async {
+      writeAliases({'Chat': codeWriter});
+      await fake(answer: (_) => expired.encode());
+      final s = await connect();
+      final viaAlias = await call(s, 'steward_info', {'code_alias': 'Chat'});
+      expect(viaAlias.error, isTrue);
+      expect(viaAlias.text, badCodeText);
+      final direct = await call(s, 'steward_info', {'code': codeWriter});
+      expect(direct.text, 'Your code expired yesterday.');
+    });
+
+    test('the label call after a write is unexpired too', () async {
+      writeAliases({'Chat': codeWriter});
+      await fake(
+        answer: (req) => req is AiLinkSteward && req.stewardOp == 'set_box_label'
+            ? expired.encode()
+            : AiLinkStewardDone({'page': Ids.binderPriv, 'box': 'b1'}).encode(),
+      );
+      final s = await connect();
+      final r = await call(s, 'create_box', {'code_alias': 'Chat', 'page_id': Ids.binderPriv, 'type': 'note', 'label': 'digest'});
+      expect(r.text, contains(badCodeText));
+      expect(r.text, isNot(contains('yesterday')));
+    });
+  });
+
+  group('refused arguments', () {
+    test('a schema error says the kind and the path, never the value', () async {
+      final s = await connect();
+      final r = await call(s, 'read_box', {'box_id': 'aiA', 'page_id': 987654321});
+      expect(r.error, isTrue);
+      expect(r.text, contains('page_id'));
+      expect(r.text, isNot(contains('987654321')));
     });
   });
 

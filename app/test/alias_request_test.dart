@@ -19,15 +19,6 @@ import 'support/notebook_folder.dart';
 // alias is saved before the answer, and a code whose alias can't be saved is
 // revoked. Every store here is a scratch folder beside the test's data folder.
 
-// A store that checks fine and then cannot save: the name was taken meanwhile,
-// or the folder went away.
-class _FailingSave extends AiAliasStore {
-  _FailingSave(super.dir);
-  @override
-  AiAliasSave save(String name, String code, {String? replacesCodeId}) =>
-      AiAliasSave.busy;
-}
-
 void main() {
   late Directory root;
   late Directory data;
@@ -190,7 +181,7 @@ void main() {
       expectRefused(
         await ask(code, one(p1, a, null)),
         AiLinkCode.badRequest,
-        text: 'Update the AI server',
+        text: 'needs an "alias"',
       );
       expectRefused(
         await ask(code, one(p1, a, 'noted_x')),
@@ -277,7 +268,7 @@ void main() {
       test(
         'an alias that cannot be saved revokes the new code on $name and says so',
         () async {
-          await boot(store: _FailingSave.new);
+          await boot(store: FailingSaveAliasStore.new);
           final code = await connected();
           final target = page == 0 ? p1 : p2;
           final box = await makeAi(code, target);
@@ -295,5 +286,70 @@ void main() {
         },
       );
     }
+
+    test('a name held by a Reader code of the same box is refused: only the box\'s Writer alias is renewed', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, p1);
+      final reader = await service.connect(box, role: AiCodeRole.reader, label: 'R');
+      expect(service.aliases!.save('Rdr', reader), AiAliasSave.saved);
+      expectRefused(await ask(code, one(p1, box, 'Rdr')), AiLinkCode.badRequest, text: 'already saved');
+      expect(service.aliases!.read().named('Rdr')!.code, reader);
+    });
+
+    test('a name taken while the question is open: the code is revoked, the other code keeps the name', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, p1);
+      final other = AiAccessStore(File('${data.path}/other.json')).issue(target: const AiCodeTarget.box('zz', page: 'p9'), role: AiCodeRole.reader, label: 'O').code;
+      nb.aiApprover = (r) async {
+        asked.add(r);
+        expect(service.aliases!.save('Late', other), AiAliasSave.saved);
+        return true;
+      };
+      final entry = entryOf(await ask(code, one(p1, box, 'Late')));
+      expect(entry['refused'], isNotNull, reason: '$entry');
+      expect(entry['message'], contains('revoked'));
+      expect(service.aliases!.read().named('Late')!.code, other, reason: 'not replaced');
+      expect((await settingsOf(p1, box)).access!.revoked, hasLength(1));
+    });
+
+    test('a closed page: asking again with the same alias renews it', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, p2);
+      expect(entryOf(await ask(code, one(p2, box, 'Mine')))['alias'], 'Mine');
+      final first = service.aliases!.read().named('Mine')!.code;
+      expect(entryOf(await ask(code, one(p2, box, 'Mine')))['alias'], 'Mine');
+      final now = service.aliases!.read();
+      expect(now.aliases, hasLength(1));
+      expect(now.named('Mine')!.code, isNot(first));
+      expect(
+        await nb.handleAiLink(AiLinkWriteBox(code: first, session: 's2', app: 'Chat', box: box, mode: AiLinkMode.append, content: 'x')),
+        isA<AiLinkError>(),
+        reason: 'the first code is retired',
+      );
+    });
+
+    test('an entry Noted cannot read keeps its name: no question, nothing issued', () async {
+      await boot();
+      final code = await connected();
+      final box = await makeAi(code, p1);
+      final dir = aliasFolderOf(data)..createSync(recursive: true);
+      File('${dir.path}/$aiAliasFileName').writeAsStringSync('{"format":1,"aliases":{"Odd":5}}');
+      expectRefused(await ask(code, one(p1, box, 'Odd')), AiLinkCode.badRequest, text: 'already saved');
+      expect((await settingsOf(p1, box)).access, isNull);
+    });
+
+    test('an alias that cannot be saved and a revoke that cannot land: the answer says a code nobody holds is left', () async {
+      late String closedPage;
+      await boot(store: (dir) => FailingSaveAliasStore(dir, onSave: () => File('$binderPath/$closedPage.canvas').deleteSync()));
+      closedPage = p2;
+      final code = await connected();
+      final box = await makeAi(code, p2);
+      final r = entryOf(await ask(code, one(p2, box, 'Chat')));
+      expect(r['message'], contains('A code nobody holds is left'));
+      expect(r['message'], isNot(contains('was revoked')));
+    });
   });
 }

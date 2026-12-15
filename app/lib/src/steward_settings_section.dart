@@ -1201,6 +1201,7 @@ class _StewardConnectDialogState extends State<_StewardConnectDialog> {
   String? _code;
   String _codeLabel = '';
   String? _prefill;
+  List<String> _alsoRemoved = const [];
 
   @override
   void dispose() {
@@ -1221,7 +1222,8 @@ class _StewardConnectDialogState extends State<_StewardConnectDialog> {
           : DateTime.now().add(Duration(days: _days));
       final from = widget.replacing;
       // The names of the code being replaced, read before it is retired.
-      final prefill = from == null ? null : widget.notebook.aiAccess?.aliasNames(from).firstOrNull;
+      final names = from == null ? const <String>[] : widget.notebook.aiAccess?.aliasNames(from) ?? const <String>[];
+      final prefill = names.firstOrNull;
       final code = from == null
           ? await widget.notebook.connectBinderSteward(
               widget.binderPath,
@@ -1240,6 +1242,7 @@ class _StewardConnectDialogState extends State<_StewardConnectDialog> {
         _code = code;
         _codeLabel = label;
         _prefill = prefill;
+        _alsoRemoved = names.skip(1).toList();
       });
     } on NotebookException catch (e) {
       if (mounted) {
@@ -1266,6 +1269,7 @@ class _StewardConnectDialogState extends State<_StewardConnectDialog> {
               keyPrefix: 'steward-code',
               offer: widget.notebook.aiAccess?.aliasOffer(code),
               prefill: _prefill,
+              alsoRemoved: _alsoRemoved,
               copyKey: 'steward-code-copy',
               onDone: () {
                 _code = null;

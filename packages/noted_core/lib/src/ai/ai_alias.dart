@@ -109,6 +109,13 @@ final class AiAliasFile {
 
   bool get usable => problem == null;
 
+  /// Whether the file has an entry under [name] of any kind, including one this
+  /// build can't read. Such an entry is kept, and the name isn't free.
+  bool has(String name) {
+    final map = raw?['aliases'];
+    return map is Map && map.containsKey(name);
+  }
+
   /// The alias named [name] (exactly), or null.
   AiAlias? named(String name) {
     for (final a in aliases) {
@@ -131,8 +138,9 @@ final class AiAliasFile {
       if (json is! Map<String, Object?>) return bad;
       final format = json['format'];
       if (format is! int) return bad;
-      if (format > aiAliasFormat)
+      if (format > aiAliasFormat) {
         return const AiAliasFile._([], AiAliasProblem.newer, null);
+      }
       if (format < 1) return bad;
       final map = json['aliases'];
       if (map is! Map<String, Object?>) return bad;
@@ -142,8 +150,9 @@ final class AiAliasFile {
         // An entry that isn't one is kept in the file (raw) but resolves to nothing.
         if (v is! Map ||
             v['code'] is! String ||
-            cleanAiAliasName(e.key) != e.key)
+            cleanAiAliasName(e.key) != e.key) {
           continue;
+        }
         final created = v['created'];
         out.add(
           AiAlias(

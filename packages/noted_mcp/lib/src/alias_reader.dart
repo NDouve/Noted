@@ -39,8 +39,9 @@ final class AliasReader {
         final code = parsed.usable ? parsed.named(clean)?.code : null;
         return code != null && parseAiToken(code) != null ? code : null;
       } on FileSystemException {
-        if (!await file.exists() || DateTime.now().isAfter(deadline))
+        if (!await file.exists() || DateTime.now().isAfter(deadline)) {
           return null;
+        }
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
     }

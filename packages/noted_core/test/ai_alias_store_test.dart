@@ -304,6 +304,70 @@ void main() {
       expect(store.save('Two', codeWith(idB)), AiAliasSave.saved);
       expect(store.read().named('Two'), isNotNull);
     });
+
+    test('a rename that meets a sharing violation is tried again: once the server lets go, the save lands', () {
+      store.save('One', codeWith(idA));
+      final open = storeFile().openSync();
+      var retries = 0;
+      final patient = AiAliasStore(
+        dir,
+        renameWindow: const Duration(seconds: 5),
+        onRenameRetry: () {
+          retries++;
+          if (retries == 2) open.closeSync();
+        },
+      );
+      expect(patient.save('Two', codeWith(idB)), AiAliasSave.saved);
+      if (Platform.isWindows) {
+        expect(retries, 2, reason: 'refused twice, then the handle was closed');
+      } else {
+        open.closeSync();
+      }
+      expect(store.read().aliases.map((a) => a.name).toSet(), {'One', 'Two'});
+      expect(leftovers(), isEmpty);
+    });
+
+    test('a store that cannot be read is not a missing one: nothing is written over it', () {
+      // A folder where the file should be: it exists, and reading it fails.
+      Directory(storeFile().path).createSync();
+      expect(store.read().problem, AiAliasProblem.unreadable);
+      expect(store.save('One', codeWith(idA)), AiAliasSave.unreadable);
+      expect(FileSystemEntity.isDirectorySync(storeFile().path), isTrue);
+      expect(leftovers(), isEmpty);
+    });
+
+    test('bytes that are not UTF-8 are unreadable, never read as altered text and written back', () {
+      final bytes = [...utf8.encode('{"format":1,"aliases":{"One":{"code":"x","created":"c'), 0xff, ...utf8.encode('"}}}')];
+      storeFile().writeAsBytesSync(bytes);
+      expect(store.read().problem, AiAliasProblem.unreadable);
+      expect(store.save('Two', codeWith(idB)), AiAliasSave.unreadable);
+      expect(storeFile().readAsBytesSync(), bytes);
+    });
+
+    test('an entry that is not an alias this build can read is kept, and its name is not free', () {
+      storeFile().writeAsStringSync(
+        jsonEncode({
+          'format': 1,
+          'aliases': {
+            'Number': 5,
+            'NoCode': {'created': 'x'},
+            'BadCode': {'code': 'not a code', 'created': 'x'},
+            'Good': {'code': codeWith(idA), 'created': 'x'},
+          },
+        }),
+      );
+      final before = storeFile().readAsStringSync();
+      for (final n in ['Number', 'NoCode', 'BadCode']) {
+        expect(store.read().has(n), isTrue, reason: n);
+        expect(store.save(n, codeWith(idB)), AiAliasSave.kept, reason: n);
+      }
+      expect(store.read().has('Free'), isFalse);
+      expect(storeFile().readAsStringSync(), before, reason: 'nothing was written');
+      // Removing by code id or by name leaves them too.
+      expect(store.removeByCodeIds({idA}).names, ['Good']);
+      final raw = (jsonDecode(storeFile().readAsStringSync()) as Map)['aliases'] as Map;
+      expect(raw.keys.toSet(), {'Number', 'NoCode', 'BadCode'});
+    });
   });
 
   group('writers at once', () {

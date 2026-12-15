@@ -15,6 +15,10 @@ enum AiAliasSave {
   /// Done (or there was nothing to change).
   saved,
 
+  /// The name holds an entry this build can't read (not an object, or a code
+  /// that isn't one): it is kept as it is, and nothing changed.
+  kept,
+
   /// The name is held by another code than the one the caller saw: nothing
   /// changed.
   taken,
@@ -51,6 +55,7 @@ class AiAliasStore {
     this.renameWindow = const Duration(seconds: 1),
     AiAliasRestrict? restrict,
     this.onStep,
+    this.onRenameRetry,
   }) : restrict = restrict ?? restrictToCurrentUser;
 
   final Directory dir;
@@ -69,6 +74,10 @@ class AiAliasStore {
   /// it to stop there, as a crash would.
   final void Function(String step)? onStep;
 
+  /// Test hook: called each time the rename meets a sharing violation and is
+  /// about to be tried again.
+  final void Function()? onRenameRetry;
+
   File get file => File('${dir.path}${Platform.pathSeparator}$aiAliasFileName');
 
   /// The store as it is now, read without the lock (a rename is atomic). A
@@ -81,14 +90,29 @@ class AiAliasStore {
     }
   }
 
+  /// The store as it is now, with a single try and no waiting: for a screen that
+  /// reads it again after every change. A sharing violation reads as unreadable
+  /// until the next change.
+  AiAliasFile readOnce() {
+    try {
+      return AiAliasFile.parse(utf8.decode(file.readAsBytesSync()));
+    } on PathNotFoundException {
+      return AiAliasFile.empty;
+    } on Object {
+      return AiAliasFile.parse('');
+    }
+  }
+
   AiAliasFile _read() {
     final deadline = DateTime.now().add(renameWindow);
     while (true) {
       try {
-        if (!file.existsSync()) return AiAliasFile.empty;
-        return AiAliasFile.parse(
-          utf8.decode(file.readAsBytesSync(), allowMalformed: true),
-        );
+        // Only a path that isn't there means a missing store.
+        return AiAliasFile.parse(utf8.decode(file.readAsBytesSync()));
+      } on PathNotFoundException {
+        return AiAliasFile.empty;
+      } on FormatException {
+        return AiAliasFile.parse('');
       } on FileSystemException {
         if (DateTime.now().isAfter(deadline)) rethrow;
         sleep(const Duration(milliseconds: 20));
@@ -105,9 +129,15 @@ class AiAliasStore {
     return _change((cur, aliases) {
       final held = cur.named(clean);
       if (held != null && held.code == code) return null;
+      // An entry under the name that this build can't read is kept, never
+      // written over (the store may be the only copy of what it holds).
+      if (aliases.containsKey(clean) && (held == null || held.codeId == null)) {
+        return AiAliasSave.kept;
+      }
       if (held != null &&
-          (replacesCodeId == null || held.codeId != replacesCodeId))
+          (replacesCodeId == null || held.codeId != replacesCodeId)) {
         return AiAliasSave.taken;
+      }
       aliases[clean] = {
         if (held != null) ..._unknownKeys(aliases[clean]),
         'code': code,
@@ -121,8 +151,9 @@ class AiAliasStore {
   /// and the leftover temporary files, even when nothing is removed.
   AiAliasRemoved removeByCodeIds(Set<String> codeIds) {
     // No folder, no store: nothing to remove and nothing to clean.
-    if (!dir.existsSync())
-      return (status: AiAliasSave.saved, names: const <String>[]);
+    if (!dir.existsSync()) {
+        return (status: AiAliasSave.saved, names: const <String>[]);
+    }
     var names = <String>[];
     final status = _change((cur, aliases) {
       names = [
@@ -254,6 +285,7 @@ class AiAliasStore {
           _deleteQuietly(tmp);
           return _isSharing(e) ? AiAliasSave.busy : AiAliasSave.failed;
         }
+        onRenameRetry?.call();
         sleep(const Duration(milliseconds: 20));
       }
     }
@@ -283,8 +315,9 @@ class AiAliasStore {
     try {
       for (final e in dir.listSync(followLinks: false)) {
         final n = e.path.split(RegExp(r'[\\/]')).last;
-        if (e is File && n.startsWith(prefix) && n.endsWith('.tmp'))
-          _deleteQuietly(e);
+        if (e is File && n.startsWith(prefix) && n.endsWith('.tmp')) {
+            _deleteQuietly(e);
+        }
       }
     } on FileSystemException {
       // The next writer tries again.

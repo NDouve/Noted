@@ -134,7 +134,7 @@ class AiApprovalRequest {
 /// What a request for Writer codes without an alias is refused with: the AI
 /// server is older than this Noted, so nothing is issued and no code is answered.
 const String stewardCodesAliasMissingText =
-    'Update the AI server: this Noted saves each code under an alias, which the request must name for every box ("alias"), and it had none.';
+    'Each box needs an "alias": the name Noted saves its code under on this computer. If one was given and still missing here, the AI server is older than Noted: update it.';
 
 /// What a request for an alias is refused with when another code holds the name.
 const String stewardCodesAliasTakenText = 'That alias is already saved for another code. Choose another name.';
@@ -1212,6 +1212,8 @@ class AiLinkAuthority {
       final p = plans[i];
       final held = file.named(p.ask.alias);
       if (held == null) {
+        // An entry Noted can't read is kept and its name isn't free.
+        if (file.has(p.ask.alias)) return (index: i, error: AiLinkError(AiLinkCode.badRequest, stewardCodesAliasTakenText));
         p.aliasSeenId = null;
         continue;
       }
@@ -1254,7 +1256,7 @@ class AiLinkAuthority {
           return {
             ...entry,
             'refused': AiLinkCode.busy.wire,
-            'message': 'Not confirmed: check in Noted.$retired',
+            'message': p.writerIds.isNotEmpty ? 'Not confirmed: check in Noted. Whether the earlier Writer code is retired is not known.' : 'Not confirmed: check in Noted.',
           };
       }
     }

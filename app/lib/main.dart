@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import 'dart:async' show unawaited;
-import 'dart:io' show Directory, File, Platform, exit;
+import 'dart:io' show Directory, File, Platform, Process, exit;
 import 'dart:ui';
 
 import 'package:file_selector/file_selector.dart';
@@ -272,14 +272,76 @@ class StorageErrorApp extends StatelessWidget {
 Directory defaultAiDataFolder([File? bindersFile]) => (bindersFile ?? defaultBindersFile()).absolute.parent;
 
 /// The folder of the alias store (0272). The real one (see
-/// [aiAliasDirectoryPath]) only when the app runs with its default files: a
-/// run with its own binders file (a test, a scratch profile) keeps its aliases
-/// in an `aliases` folder beside it, so it can never write the user's real
-/// store. Null when the platform gives none.
-Directory? defaultAiAliasFolder([File? bindersFile]) {
-  if (bindersFile != null) return Directory('${bindersFile.absolute.parent.path}${Platform.pathSeparator}aliases');
-  final path = aiAliasDirectoryPath(Platform.environment, Platform.operatingSystem);
+/// [aiAliasDirectoryPath]) only when the data folder is the user's own default
+/// one: no `NOTED_PAGES_DIR`, and the folder of the binders file is the default
+/// data folder. Any other run (a test, a scratch profile, a changed `APPDATA`)
+/// keeps its aliases in an `aliases` folder beside its data folder, so it can
+/// never write the user's real store.
+///
+/// On Windows the default data folder is `Noted` in the roaming folder as
+/// Windows reports it ([realRoamingFolder]), not the `APPDATA` variable a run
+/// can change; a roaming folder that is redirected still counts as default. If
+/// Windows doesn't say, the run counts as not default. Elsewhere it is
+/// `~/.noted`. Null when the platform gives no folder.
+///
+/// The parameters are for tests.
+Directory? defaultAiAliasFolder({
+  File? bindersFile,
+  Map<String, String>? env,
+  String? os,
+  String? pagesOverride,
+  String? Function()? realRoamingFolder,
+}) {
+  final environment = env ?? Platform.environment;
+  final system = os ?? Platform.operatingSystem;
+  final data = (bindersFile ?? defaultBindersFile()).absolute.parent;
+  Directory beside() => Directory('${data.path}${Platform.pathSeparator}aliases');
+  if ((pagesOverride ?? const String.fromEnvironment('NOTED_PAGES_DIR')).isNotEmpty) return beside();
+  String norm(String p) {
+    var s = p.replaceAll('/', r'\').toLowerCase();
+    while (s.length > 3 && s.endsWith(r'\')) {
+      s = s.substring(0, s.length - 1);
+    }
+    return s;
+  }
+
+  final String? expected;
+  if (system == 'windows') {
+    final roaming = (realRoamingFolder ?? realRoamingAppDataFolder)();
+    expected = roaming == null || roaming.isEmpty ? null : '${roaming.replaceAll(RegExp(r'[\\/]+$'), '')}\\Noted';
+  } else {
+    final home = environment['HOME'];
+    expected = home == null || home.isEmpty ? null : '$home/.noted';
+  }
+  final isDefault = expected != null && norm(expected) == norm(data.path);
+  if (!isDefault) return beside();
+  final path = aiAliasDirectoryPath(environment, system);
   return path == null ? null : Directory(path);
+}
+
+/// The roaming application data folder as Windows reports it for the user (the
+/// shell folders of the user's registry hive), whatever `APPDATA` says in this
+/// process. Null off Windows or when the query fails.
+String? realRoamingAppDataFolder() => _realRoaming ??= _queryRoaming() ?? '';
+String? _realRoaming;
+
+String? _queryRoaming() {
+  if (!Platform.isWindows) return null;
+  final root = Platform.environment['SystemRoot'];
+  if (root == null || root.isEmpty) return null;
+  try {
+    final r = Process.runSync('$root\\System32\\reg.exe', [
+      'query',
+      r'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders',
+      '/v',
+      'AppData',
+    ]);
+    if (r.exitCode != 0) return null;
+    final m = RegExp(r'^\s*AppData\s+REG_SZ\s+(.+?)\s*$', multiLine: true).firstMatch(r.stdout as String);
+    return m?.group(1);
+  } on Object {
+    return null;
+  }
 }
 
 /// The notebook with this build's platform wiring (0129): on mobile there is
@@ -310,7 +372,7 @@ Notebook buildAppNotebook({
       ? null
       : AiAccessService(
           dataFolder: defaultAiDataFolder(binders),
-          aliasFolder: defaultAiAliasFolder(bindersFile),
+          aliasFolder: defaultAiAliasFolder(bindersFile: bindersFile),
           pageOfBox: (id) async {
             try {
               return await notebook.aiPageOfBox(id);

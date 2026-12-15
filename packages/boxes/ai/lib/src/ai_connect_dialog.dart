@@ -54,6 +54,7 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
   String _codeLabel = '';
   AiAliasOffer? _offer;
   String? _prefill;
+  List<String> _alsoRemoved = const [];
 
   @override
   void dispose() {
@@ -77,7 +78,8 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
     // The names of the Writer this code retires, read before it is issued: issuing
     // retires the old Writer, and Noted removes its aliases then.
     final retiring = _role == AiCodeRole.writer ? _currentWriter() : null;
-    final prefill = retiring == null ? null : widget.access.aliasNames(retiring.id).firstOrNull;
+    final names = retiring == null ? const <String>[] : widget.access.aliasNames(retiring.id);
+    final prefill = names.firstOrNull;
     final String code;
     try {
       code = await widget.access.connect(
@@ -101,6 +103,7 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
       _busy = false;
       _code = code;
       _prefill = prefill;
+      _alsoRemoved = names.skip(1).toList();
       _offer = widget.access.aliasOffer(code);
       _codeLabel = label;
       _stage = _Stage.code;
@@ -299,5 +302,6 @@ class _AiConnectDialogState extends State<AiConnectDialog> {
     onDone: _done,
     offer: _offer,
     prefill: _prefill,
+    alsoRemoved: _alsoRemoved,
   );
 }

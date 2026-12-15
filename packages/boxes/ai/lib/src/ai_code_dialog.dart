@@ -33,6 +33,7 @@ class AiCodeDialog extends StatefulWidget {
     required this.onDone,
     this.offer,
     this.prefill,
+    this.alsoRemoved = const [],
   });
 
   final String label;
@@ -46,6 +47,10 @@ class AiCodeDialog extends StatefulWidget {
 
   /// The alias the replaced code had, to fill the field with.
   final String? prefill;
+
+  /// The other names the replaced code had, which went with it: told to the
+  /// user, since only [prefill] is offered again.
+  final List<String> alsoRemoved;
 
   @override
   State<AiCodeDialog> createState() => _AiCodeDialogState();
@@ -186,6 +191,14 @@ class _AiCodeDialogState extends State<AiCodeDialog> {
                   style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                 ),
                 SizedBox(height: m.space2),
+                if (widget.alsoRemoved.isNotEmpty) ...[
+                  Text(
+                    'These names of the earlier code were removed with it: ${widget.alsoRemoved.map((n) => '"$n"').join(', ')}.',
+                    key: ValueKey('$p-removed'),
+                    style: text.bodySmall,
+                  ),
+                  SizedBox(height: m.space2),
+                ],
                 if (_savedAs == null)
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,

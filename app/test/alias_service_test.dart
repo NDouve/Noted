@@ -119,6 +119,28 @@ void main() {
     },
   );
 
+  test('a store that cannot be read prunes nothing: it may name any revoked record', () {
+    final a = issue();
+    service.store.revoke(a.id);
+    final dir = aliasFolderOf(data)..createSync(recursive: true);
+    File('${dir.path}/$aiAliasFileName').writeAsStringSync('{"format":99,"aliases":{}}');
+    expect(service.pruneRevokedCodes(), 0);
+    expect(service.store.codes().map((c) => c.id), [a.id]);
+    File('${dir.path}/$aiAliasFileName').deleteSync();
+    expect(service.pruneRevokedCodes(), 1, reason: 'a missing store names nothing');
+  });
+
+  test('the names of a code are read once after each change, not on every build', () {
+    final a = issue();
+    service.aliases!.save('One', a.code);
+    service.changed();
+    expect(service.aliasNames(a.id), ['One']);
+    service.aliases!.save('Two', a.code); // a change that told nobody
+    expect(service.aliasNames(a.id), ['One'], reason: 'the same read as before');
+    service.changed();
+    expect(service.aliasNames(a.id).toSet(), {'One', 'Two'});
+  });
+
   test('without an alias store there is no offer and nothing to remove', () {
     final other = AiAccessService(
       dataFolder: Directory.systemTemp.createTempSync('noted_alias_none'),

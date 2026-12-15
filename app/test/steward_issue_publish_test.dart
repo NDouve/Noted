@@ -48,10 +48,10 @@ void main() {
   final asked = <AiApprovalRequest>[];
   Future<bool> Function(AiApprovalRequest r) decide = (_) async => true;
 
-  Future<void> boot({AiLinkTimings timings = const AiLinkTimings(), ModuleRegistry Function()? modules}) async {
+  Future<void> boot({AiLinkTimings timings = const AiLinkTimings(), ModuleRegistry Function()? modules, AiAliasStore Function(Directory dir)? aliasStore}) async {
     root = await Directory.systemTemp.createTemp('noted_steward_issue');
     data = await Directory('${root.path}/data').create();
-    service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
+    service = AiAccessService(dataFolder: data, aliasStore: aliasStore?.call(aliasFolderOf(data)) ?? AiAliasStore(aliasFolderOf(data)));
     final store = PageStore(await Directory('${data.path}/pages').create());
     nb = Notebook(
       store,
@@ -307,7 +307,32 @@ void main() {
       await realIoUntil(() => service.aliases!.read().named(args['alias']! as String) != null, 'the alias to be saved once the cleanup ended');
       final held = service.aliases!.read().named(args['alias']! as String);
       expect(held, isNotNull, reason: 'saved when the cleanup let the issue end');
+      await nb.flush();
       expect(await write(held!.code, box, AiLinkMode.append), isA<AiLinkWritten>());
+    });
+
+    test('an alias that cannot be saved after the cutoff: the answer was Not confirmed, and the code is revoked once the cleanup ends', () async {
+      await boot(timings: const AiLinkTimings(deadline: kDeadline), aliasStore: FailingSaveAliasStore.new);
+      final code = await connected();
+      final box = await makeAi(code, page: p2);
+      await nb.flush();
+      final h = holdTail(p2);
+      final entry = codesOf(await ask(code, one(p2, box))).single;
+      expect(entry['message'], contains('Not confirmed'), reason: '$entry');
+      h.release.complete();
+      Set<String> revokedOnDisk() {
+        try {
+          final b = readPage(File('$binderPath/$p2.canvas').readAsStringSync()).node(box)! as BoxRecord;
+          return BoxSettings.read(settingsOfData((b.data!.decode()! as Map).cast<String, Object?>()))!.access?.revoked ?? <String>{};
+        } on FileSystemException {
+          return <String>{}; // the page is being replaced right now
+        }
+      }
+
+      await realIoUntil(() => revokedOnDisk().isNotEmpty, 'the code nobody holds to be revoked once the cleanup ended');
+      final revoked = revokedOnDisk();
+      expect(revoked, hasLength(1), reason: 'the code nobody holds was revoked, though the request had ended');
+      expect(service.aliases!.read().aliases, isEmpty);
     });
 
     test('a throw after the publish: the code is still returned', () async {

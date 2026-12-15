@@ -162,6 +162,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   void changed() {
     if (_disposed) return;
     _missedCache = null;
+    _aliasView = null;
     if (_poll != null) {
       // An app-side change (a revoke, a log trim) can leave a revoked code
       // with no activity; prune before the stamp is taken, or the next poll
@@ -548,6 +549,9 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       final own0 = _rawLog(log.file);
       final closed0 = _rawLog(mcpLog);
       if (own0 == null || closed0 == null) return 0;
+      // A store that can't be read may name any revoked record: nothing is pruned.
+      final store0 = aliases;
+      if (store0 != null && !store0.read().usable) return 0;
       // A revoked record an alias still names isn't pruned (0272).
       final named = _aliasedCodeIds();
       if (!store.codes().any((c) => c.isRevoked && !named.contains(c.id) && !own0.contains(c.id) && !closed0.contains(c.id))) return 0;
@@ -604,6 +608,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   static String aliasFailureText(AiAliasSave s) => switch (s) {
     AiAliasSave.saved => '',
     AiAliasSave.taken => 'The name was taken meanwhile. Nothing was saved.',
+    AiAliasSave.kept => "That name holds an entry Noted can't read, which was kept as it is. Choose another name.",
     AiAliasSave.busy => 'The alias file is in use. Nothing was saved: try again in a moment.',
     AiAliasSave.unreadable =>
       "Noted can't read its alias file (it is damaged or from a newer Noted), so nothing was saved. The file is kept as it is.",
@@ -616,8 +621,11 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   List<String> aliasNames(String codeId) {
     final s = aliases;
     if (s == null) return const [];
-    return s.read().namesOf(codeId);
+    // Read once after each change, not on every build of every row.
+    return (_aliasView ??= s.readOnce()).namesOf(codeId);
   }
+
+  AiAliasFile? _aliasView;
 
   @override
   Future<String?> removeAlias(String name, String codeId) async {
@@ -901,6 +909,10 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     }
     try {
       store.revoke(codeId);
+      // Only a code the local store now holds as revoked loses its aliases: a code
+      // that lives in a page that isn't open is still live, and the alias is
+      // the only copy of it.
+      if (store.read().code(codeId)?.isRevoked != true) throw _notSaved;
       removeAliasesOf([codeId]);
       changed();
     } on Object catch (e) {

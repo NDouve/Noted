@@ -101,7 +101,13 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         ..remove('code_alias');
       final errors = tool.inputSchema.validate(rest);
       if (errors.isNotEmpty) {
-        return CallToolResult(content: [for (final e in errors) Content.text(text: e.toErrorString())], isError: true);
+        // The kind and the path only: the value is the caller's, and may be a code.
+        return CallToolResult(
+          content: [
+            for (final e in errors) Content.text(text: '${e.error.name} at path #root${e.path.map((p) => '["$p"]').join()}'),
+          ],
+          isError: true,
+        );
       }
       final String? resolved = alias == null ? code : (await _aliases.resolve(alias) ?? neverIssuedCode());
       return runZoned(

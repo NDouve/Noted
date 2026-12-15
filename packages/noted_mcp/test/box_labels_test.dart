@@ -669,9 +669,9 @@ void main() {
       final args = {
         'page_id': Ids.binderPriv,
         'box_id': 'ai1',
+        'label': 'Research',
         'permission': 'edit',
         'alias': 'Research bot',
-        'permission': 'edit',
       };
       expect((await steward('request_writer_code', args)).isError, isFalse);
       final sent = f.requests.single as AiLinkSteward;

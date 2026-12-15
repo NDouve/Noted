@@ -28,6 +28,7 @@ void main() {
     WidgetTester tester, {
     AiAliasOffer? o,
     String? prefill,
+    List<String> alsoRemoved = const [],
   }) async {
     saves = [];
     holder = null;
@@ -45,6 +46,7 @@ void main() {
             onDone: () => done++,
             offer: o,
             prefill: prefill,
+            alsoRemoved: alsoRemoved,
           ),
         ),
       ),
@@ -143,6 +145,14 @@ void main() {
       expect(saves.single.$2?.revoked, isTrue);
     },
   );
+
+  testWidgets('the other names of the replaced code are listed as removed', (tester) async {
+    await show(tester, o: offer(), prefill: 'First', alsoRemoved: const ['Second', 'Third']);
+    expect(find.byKey(const ValueKey('d-removed')), findsOneWidget);
+    expect(find.textContaining('"Second", "Third"'), findsOneWidget);
+    await show(tester, o: offer());
+    expect(find.byKey(const ValueKey('d-removed')), findsNothing);
+  });
 
   testWidgets('a failed save shows the message and keeps the code visible', (
     tester,

@@ -5,6 +5,7 @@
 import 'dart:io';
 
 import 'package:noted/src/ai/ai_access_service.dart';
+import 'package:noted_core/noted_core.dart';
 
 /// An alias name no other call of this test run used: a request for Writer
 /// codes names one per box (0272).
@@ -31,4 +32,19 @@ List<Map<String, Object?>> withCodes(
           'code': file.named(e['alias']! as String)!.code,
       },
   ];
+}
+
+/// A store that checks fine and then cannot save (the name was taken meanwhile,
+/// or the folder went away); [onSave] runs first, so a test can break something
+/// else at that moment.
+class FailingSaveAliasStore extends AiAliasStore {
+  FailingSaveAliasStore(super.dir, {this.onSave});
+
+  final void Function()? onSave;
+
+  @override
+  AiAliasSave save(String name, String code, {String? replacesCodeId}) {
+    onSave?.call();
+    return AiAliasSave.busy;
+  }
 }
