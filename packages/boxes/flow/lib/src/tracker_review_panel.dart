@@ -345,14 +345,18 @@ class TrackerReviewPanel extends StatelessWidget {
 /// full with an unticked "Exit line met". Approve stays off until each is
 /// ticked. Returns the phases ticked (phase id to the hash of the exit line
 /// shown), or null when the user cancelled.
-Future<Map<String, String>?> showTrackerApprovalDialog(BuildContext context, {required TrackerProposalView view, required FlowData data}) =>
-    showDialog<Map<String, String>>(context: context, builder: (_) => TrackerApprovalDialog(view: view, data: data));
+Future<Map<String, String>?> showTrackerApprovalDialog(BuildContext context, {required TrackerProposalView view, required FlowData data, List<String>? lines}) =>
+    showDialog<Map<String, String>>(context: context, builder: (_) => TrackerApprovalDialog(view: view, data: data, lines: lines));
 
 class TrackerApprovalDialog extends StatefulWidget {
-  const TrackerApprovalDialog({super.key, required this.view, required this.data});
+  const TrackerApprovalDialog({super.key, required this.view, required this.data, this.lines});
 
   final TrackerProposalView view;
   final FlowData data;
+
+  /// The changes in words for [data] when the caller has them already
+  /// ([trackerApprovalLines]): worded once, not again here.
+  final List<String>? lines;
 
   @override
   State<TrackerApprovalDialog> createState() => _TrackerApprovalDialogState();
@@ -363,6 +367,8 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
   // proposal and the box's data stay the same.
   List<String>? _lines;
   List<FlowItem>? _done;
+  List<int>? _typed;
+  bool _groupOpen = false;
   final Set<String> _ticked = {};
   final ScrollController _scroll = ScrollController();
   final ScrollController _reasonScroll = ScrollController();
@@ -407,7 +413,7 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
   @override
   Widget build(BuildContext context) {
     final p = widget.view.proposal;
-    final lines = _lines ??= trackerApprovalLines(p.ops ?? const [], widget.data);
+    final lines = _lines ??= widget.lines ?? trackerApprovalLines(p.ops ?? const [], widget.data);
     final done = _done ??= trackerPhasesBecomingDone(widget.data, p);
     final ready = done.every((x) => _ticked.contains(x.id));
     final Size(:width, :height) = MediaQuery.sizeOf(context);
@@ -420,17 +426,33 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
     // The changes keep room for at least their first five lines, as they wrap:
     // the reason and the exit lines share what is left of the window's height
     // after the dialog's own title, buttons and margins.
+    // The Type and Priority changes are one row with their count, opened on a
+    // tap, in the place of the first of them; the rest are lines as before.
+    final typed = _typed ??= () {
+      final all = trackerTypePriorityOps(p.ops ?? const []);
+      return all.length >= flowApprovalGroupMin && all.every((n) => n < lines.length) ? all : const <int>[];
+    }();
+    final entries = [
+      for (var n = 0; n < lines.length; n++)
+        if (!typed.contains(n)) n else if (n == typed.first) -1,
+    ];
     final bodyStyle = Theme.of(context).textTheme.bodyMedium;
     var listMin = 0.0;
-    for (var n = 0; n < lines.length && n < 5; n++) {
+    for (final e in entries.take(5)) {
+      if (e < 0) {
+        listMin += 34; // the group's row
+        continue;
+      }
       final tp = TextPainter(
-        text: TextSpan(text: '${n + 1}. ${lines[n]}', style: bodyStyle),
+        text: TextSpan(text: '${e + 1}. ${lines[e]}', style: bodyStyle),
         textDirection: Directionality.of(context),
         textScaler: MediaQuery.textScalerOf(context),
       )..layout(maxWidth: dialogWidth);
       listMin += tp.height + 4;
     }
-    if (listMin < flowApprovalListMinHeight) listMin = flowApprovalListMinHeight;
+    // With the group the list is what its rows need (no blank band under a closed
+    // group); else it keeps its least height.
+    if (typed.isEmpty && listMin < flowApprovalListMinHeight) listMin = flowApprovalListMinHeight;
     final room = height - (80 + (64 + 76 + 36) * scale) - listMin - 50;
     final compact = height / scale < flowApprovalCompactHeight || width / scale < flowApprovalCompactWidth || room < 128 / 0.95;
     final reasonMax = (room * 0.4).clamp(56.0, 120.0);
@@ -444,6 +466,25 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
           )
         : _area(context, label: label, maxHeight: maxHeight, controller: controller, key: key, child: child);
     Widget line(int n) => Padding(padding: const EdgeInsets.symmetric(vertical: 2), child: Text('${n + 1}. ${lines[n]}'));
+    Widget group() => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          key: const ValueKey('flow-approval-group'),
+          onTap: () => setState(() => _groupOpen = !_groupOpen),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [Icon(_groupOpen ? Icons.expand_less : Icons.expand_more, size: 18), const SizedBox(width: 4), Flexible(child: Text('${typed.length} Type and Priority changes'))],
+            ),
+          ),
+        ),
+        if (_groupOpen)
+          for (final n in typed) Padding(padding: const EdgeInsets.only(left: 22), child: line(n)),
+      ],
+    );
+    Widget entry(int e) => e < 0 ? group() : line(e);
     final reason = area(
       label: 'The steward\'s reason',
       maxHeight: reasonMax,
@@ -453,7 +494,7 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
     );
     final count = Padding(
       padding: const EdgeInsets.only(top: 8, bottom: 4),
-      child: Text('${lines.length} ${lines.length == 1 ? 'change' : 'changes'}, all shown:', key: const ValueKey('flow-approval-count')),
+      child: Text(_typed != null && _typed!.isNotEmpty ? '${lines.length} changes, ${_typed!.length} of them Type and Priority:' : '${lines.length} ${lines.length == 1 ? 'change' : 'changes'}, all shown:', key: const ValueKey('flow-approval-count')),
     );
     final exits = done.isEmpty
         ? null
@@ -503,7 +544,7 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
                       Column(
                         key: const ValueKey('flow-approval-lines'),
                         crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [for (var n = 0; n < lines.length; n++) line(n)],
+                        children: [for (final e in entries) entry(e)],
                       ),
                       ?exits,
                       const SizedBox(height: 8),
@@ -528,8 +569,8 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
                     key: const ValueKey('flow-approval-lines'),
                     controller: _scroll,
                     shrinkWrap: true,
-                    itemCount: lines.length,
-                    itemBuilder: (_, n) => line(n),
+                    itemCount: entries.length,
+                    itemBuilder: (_, n) => entry(entries[n]),
                   ),
                 ),
               ),

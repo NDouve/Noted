@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert' show jsonEncode;
+
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier, visibleForTesting;
 import 'package:noted_core/noted_core.dart';
 import 'tracker_words.dart';
@@ -267,6 +269,82 @@ TrackerOpsResult trackerPromoteOps(FlowData d, String id, String phaseId) {
 /// apart wherever it is named, and a status left out is named.
 List<String> trackerApprovalLines(List<Object?> ops, FlowData box) => trackerOpSentences(ops, box);
 
+/// Whether [a] and [b] hold the same items, statuses, lanes and links, field
+/// for field (the records may be other objects), and the same top-level data
+/// but for the view and the zoom: the words of a proposal then
+/// are the same, and need not be worked out again.
+bool trackerSameRecords(FlowData a, FlowData b) {
+  Map<String, Object?> rest(FlowData d) => {
+    for (final e in d.top.entries)
+      if (e.key != 'view' && e.key != 'zoom') e.key: e.value,
+  };
+  if (!flowJsonEquals(rest(a), rest(b))) return false;
+  for (final k in FlowKind.values) {
+    final x = a.records(k), y = b.records(k);
+    if (x.length != y.length) return false;
+    for (var n = 0; n < x.length; n++) {
+      if (x[n].id != y[n].id || !flowJsonEquals(x[n].fields, y[n].fields)) return false;
+    }
+  }
+  return true;
+}
+
+/// How many Type and Priority changes the approval question groups, at least.
+const int flowApprovalGroupMin = 3;
+
+/// The places in [ops] of the changes that set only Type and Priority of one
+/// item: the approval question lists them as one group.
+List<int> trackerTypePriorityOps(List<Object?> ops) => [
+  for (var n = 0; n < ops.length; n++)
+    if (ops[n] case {'op': 'updateItem', 'fields': final Map<Object?, Object?> f} when f.isNotEmpty && f.keys.every((k) => k == 'type' || k == 'priority')) n,
+];
+
+/// What approving [ops] on [box] would do, as a string two boxes can be
+/// compared by: for each record the ops change, add or remove, its fields
+/// before and after, and for each item among them its place (the parents up to
+/// the top) and whether its status closes it, in the box and in the result.
+/// A change the lines don't word (a status's done flag, a parent's place)
+/// changes this. The rest of the box (other items, the view, the zoom) does not.
+/// Null when the ops don't apply: two nulls are not the same.
+String? trackerApprovalFingerprint(List<Object?> ops, FlowData box) {
+  final FlowOpsResult r;
+  try {
+    // A `writeReview` is stamped by Noted when it is approved: as the words do.
+    r = applyFlowOps(box, [
+      for (final o in parseFlowOps(ops))
+        o.op == 'writeReview' ? FlowWireOp('writeReview', {'text': o.args['text'], 'at': 0, 'by': ''}) : o,
+    ]);
+  } on Object {
+    return null;
+  }
+  if (r is! FlowOpsApplied) return null;
+  final after = r.data;
+  final out = StringBuffer();
+  void place(FlowData d, String id) {
+    final seen = <String>{};
+    for (String? cur = id; cur != null && seen.add(cur); cur = d.itemsById[cur]?.parent) {
+      final i = d.itemsById[cur];
+      out.write('|$cur^${i?.parent}^${i == null ? null : d.statusOf(i)?.done}');
+    }
+  }
+
+  for (final kind in FlowKind.values) {
+    final was = {for (final x in box.records(kind)) x.id: x};
+    final now = {for (final x in after.records(kind)) x.id: x};
+    for (final id in {...was.keys, ...now.keys}) {
+      final a = was[id], b = now[id];
+      if (a != null && b != null && flowJsonEquals(a.fields, b.fields)) continue;
+      out.write('\n${kind.name}:$id:${a == null ? '' : jsonEncode(a.fields)}=>${b == null ? '' : jsonEncode(b.fields)}');
+      if (kind == FlowKind.item) {
+        place(box, id);
+        out.write('=>');
+        place(after, id);
+      }
+    }
+  }
+  return out.toString();
+}
+
 // ---------------------------------------------------------------------------
 // The Review panel
 
@@ -404,8 +482,10 @@ final class FlowProposals {
   /// own: the app calls it, once nothing refuses the approval and just before it
   /// reads the box, so a draft opened while it waited is kept first, as the
   /// user's own edit, and no other box's draft is touched. It returns why the
-  /// approval must not go on (the box is not as the question showed it), else null.
-  final Future<String?> Function(String boxId, TrackerProposal shown, Map<String, String> exitsMet, String? Function() commitDraft) approve;
+  /// approval must not go on (the box is not as the question showed it), else null;
+  /// it is given [live], the box as the page holds it at that moment (the view's
+  /// own copy may be a frame behind).
+  final Future<String?> Function(String boxId, TrackerProposal shown, Map<String, String> exitsMet, String? Function(FlowData Function() live) commitDraft) approve;
 
   /// Set to true by the app when the box's Review panel should open (Binder
   /// settings' "Open"): the view opens it and sets it back to false. A request

@@ -314,8 +314,8 @@ class FlowList extends StatelessWidget {
           ),
           if (title && flowChipsOf(data, item).isNotEmpty)
             // Never smaller than their own size, and the title comes first: the Type
-            // chip shows only when the title keeps 140 px (at text scale 1), the
-            // Priority chip when it keeps 80 px, else none (the tooltip and the
+            // chip shows only when the title keeps 36 px (at text scale 1), the
+            // Priority chip when it keeps 28 px, else none (the tooltip and the
             // item editor still tell).
             Row(
               mainAxisSize: MainAxisSize.min,

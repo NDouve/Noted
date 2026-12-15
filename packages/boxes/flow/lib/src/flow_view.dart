@@ -559,7 +559,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     final data = _data;
     final ops = v.proposal.ops ?? const <Object?>[];
     final shown = trackerApprovalLines(ops, data);
-    final confirmed = await showTrackerApprovalDialog(context, view: v, data: data);
+    final shownDoes = trackerApprovalFingerprint(ops, data);
+    final confirmed = await showTrackerApprovalDialog(context, view: v, data: data, lines: shown);
     if (confirmed == null || !mounted) return false;
     final src = widget.module.proposals;
     if (src == null) return false;
@@ -575,9 +576,16 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     // it reads the box, a draft is kept and the changes are worded again on the
     // box as it is: other words than the question showed (a status or a lane
     // renamed or moved meanwhile, the draft itself) and nothing is approved (U-1).
-    final why = await src.approve(widget.box.boxId, v.proposal, confirmed, () {
+    // The box is the page's own at that moment, not this view's copy, which can
+    // be a frame behind (V-3); and what the ops would do is compared as well as
+    // their words: a status's done flag or an item's place has no words (V-2).
+    final why = await src.approve(widget.box.boxId, v.proposal, confirmed, (live) {
       commitDraft();
-      return listEquals(shown, trackerApprovalLines(ops, _data)) ? null : 'The box changed. Look at it again.';
+      final now = live();
+      // The words are the same when the records are; worded again only when they differ (U-4).
+      final same = trackerSameRecords(data, now) || listEquals(shown, trackerApprovalLines(ops, now));
+      final does = trackerApprovalFingerprint(ops, now);
+      return same && shownDoes != null && does != null && shownDoes == does ? null : 'The box changed. Look at it again.';
     });
     if (why != null) {
       if (mounted) _notice(why);
@@ -1619,6 +1627,22 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     });
   }
 
+  // The frame and name of the cut group name under the mouse, or null.
+  (Rect, String)? _titleTip;
+
+  void _fcHoverTitle(Offset? at, FlowchartLayout l) {
+    (Rect, String)? found;
+    if (at != null) {
+      final p = at + flowchartScroll;
+      for (final f in l.frames) {
+        final name = _shown.groupsById[f.group]?.name ?? '';
+        if (name.isNotEmpty && flowFrameTitleCut(f.rect, name) && flowFrameTitleRect(f.rect, name).contains(p)) found = (f.rect, name);
+      }
+    }
+    if (found?.$2 == _titleTip?.$2) return;
+    setState(() => _titleTip = found);
+  }
+
   Widget _buildFlowchart(FlowPalette palette, Set<String> matches, Size size) {
     _fcSize = size;
     _fcScroll = _fcClamp(_fcScroll ?? flowchart.bounds.topLeft);
@@ -1639,7 +1663,26 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
         showHandles: editable,
       ),
     );
-    if (!editable) return KeyedSubtree(key: const ValueKey('flow-flowchart'), child: chart);
+    // A group's name cut short in its frame is read on hover (a mouse only; it takes
+    // no tap or drag, which reach the chart).
+    final tip = _titleTip;
+    final tipAt = tip == null ? null : flowFrameTitleRect(tip.$1, tip.$2).shift(-flowchartScroll);
+    Widget hover(Widget child) => MouseRegion(onHover: (e) => _fcHoverTitle(e.localPosition, l), onExit: (_) => _fcHoverTitle(null, l), child: child);
+    final tipWidget = tipAt == null
+        ? null
+        : Positioned(
+            left: tipAt.left,
+            top: tipAt.bottom + 2,
+            child: IgnorePointer(
+              child: Material(
+                elevation: 2,
+                color: palette.background,
+                borderRadius: BorderRadius.circular(3),
+                child: Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3), child: Text(tip!.$2, style: TextStyle(fontSize: 11, color: palette.text))),
+              ),
+            ),
+          );
+    if (!editable) return Stack(key: const ValueKey('flow-flowchart'), children: [Positioned.fill(child: hover(chart)), ?tipWidget]);
     chart = GestureDetector(
       key: const ValueKey('flow-flowchart'),
       behavior: HitTestBehavior.opaque,
@@ -1662,7 +1705,8 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     // double click that closes one would be lost.
     return Stack(
       children: [
-        Positioned.fill(child: chart),
+        Positioned.fill(child: hover(chart)),
+        ?tipWidget,
         if (at != null) Positioned(
           left: at.left + 6,
           top: at.center.dy - 16,
