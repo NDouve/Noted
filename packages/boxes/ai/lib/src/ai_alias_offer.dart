@@ -27,11 +27,15 @@ class AiAliasOutcome {
 /// (0272). The app builds it over its alias store; the code it saves is the
 /// one the dialog shows.
 class AiAliasOffer {
-  const AiAliasOffer({required this.check, required this.save}) : unavailableText = null;
+  const AiAliasOffer({required this.check, required this.save, this.notice}) : unavailableText = null;
 
   /// An offer that can't be made on this computer: the dialog shows
   /// [unavailableText] where the name field would be.
-  const AiAliasOffer.unavailable(String this.unavailableText) : check = _noCheck, save = _noSave;
+  const AiAliasOffer.unavailable(String this.unavailableText) : check = _noCheck, save = _noSave, notice = null;
+
+  /// Something to tell the user beside the name field (names saved here aren't
+  /// where the AI server looks), or null.
+  final String? notice;
 
   /// Why names can't be saved here, or null for a working offer.
   final String? unavailableText;

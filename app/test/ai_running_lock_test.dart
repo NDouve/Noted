@@ -171,7 +171,7 @@ void main() {
       final accessFile = File('${dir.path}/ai-access.json');
       final logFile = File('${dir.path}/ai-mcp-log.jsonl');
       await t.runAsync(() async {
-        service = AiAccessService(dataFolder: dir);
+        service = AiAccessService(aliasFolder: Directory('${dir.path}/aliases'), dataFolder: dir);
         // A revoked code with no activity: polling would prune it (a write).
         final id = service.store
             .issue(target: const AiCodeTarget.box('b1', page: 'p1'), role: AiCodeRole.reader, label: 'A')
@@ -241,7 +241,7 @@ void main() {
     test('the production factory (buildAppNotebook) writes nothing before the lock: ai-access.json and the MCP log are untouched while waiting', () async {
       final accessFile = File('${dir.path}/ai-access.json');
       final logFile = File('${dir.path}/ai-mcp-log.jsonl');
-      final seed = AiAccessService(dataFolder: dir);
+      final seed = AiAccessService(aliasFolder: Directory('${dir.path}/aliases'), dataFolder: dir);
       final id = seed.store
           .issue(target: const AiCodeTarget.box('b1', page: 'p1'), role: AiCodeRole.reader, label: 'A')
           .record
@@ -281,7 +281,7 @@ void main() {
       lockFile().writeAsStringSync('');
       final holder = await LockHolder.hold(lockFile(), shared: true);
       addTearDown(holder.release);
-      final service = AiAccessService(dataFolder: dir);
+      final service = AiAccessService(aliasFolder: Directory('${dir.path}/aliases'), dataFolder: dir);
       addTearDown(service.dispose);
       final nb = Notebook(
         PageStore(Directory('${dir.path}/pages')..createSync()),

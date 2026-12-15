@@ -153,6 +153,14 @@ void main() {
     expect(find.byKey(const ValueKey('d-alias')), findsNothing);
   });
 
+  testWidgets('a notice on the offer is shown beside the name field', (tester) async {
+    await show(tester, o: AiAliasOffer(check: (_) async => null, save: (_, _) async => const AiAliasOutcome.saved(), notice: 'Not where the server looks.'));
+    expect(find.text('Not where the server looks.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('d-alias')), findsOneWidget);
+    await show(tester, o: offer());
+    expect(find.byKey(const ValueKey('d-alias-notice')), findsNothing);
+  });
+
   testWidgets('the other names of the replaced code are listed as removed', (tester) async {
     await show(tester, o: offer(), prefill: 'First', alsoRemoved: const ['Second', 'Third']);
     expect(find.byKey(const ValueKey('d-removed')), findsOneWidget);

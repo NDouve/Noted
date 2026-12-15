@@ -77,6 +77,62 @@ void main() {
     expect(d, isNull);
   });
 
+  test(
+    'with no injected lookup, a scratch APPDATA run keeps its aliases beside its data',
+    skip: Platform.isWindows ? false : 'Windows only',
+    () {
+      // The real lookup, whatever APPDATA says: under a scratch APPDATA the data
+      // folder is not the default one.
+      final appData = Platform.environment['APPDATA']!;
+      final real = windowsRoamingAppData()!;
+      final d = defaultAiAliasFolder(
+        bindersFile: File('$appData\\Noted\\binders.json'),
+        env: {...Platform.environment},
+        pagesOverride: '',
+      );
+      final sameFolder = same(appData).toLowerCase() == same(real).toLowerCase();
+      expect(
+        pathOf(d)!.toLowerCase(),
+        sameFolder ? endsWith(r'\noted\mcp') : same('$appData\\Noted\\aliases').toLowerCase(),
+        reason: 'APPDATA $appData, Windows says $real',
+      );
+    },
+  );
+
+  test('a roaming folder reached through a link still counts as the default', () {
+    final root = Directory.systemTemp.createTempSync('noted_place');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final actual = Directory('${root.path}${Platform.pathSeparator}actual')..createSync();
+    Directory('${actual.path}${Platform.pathSeparator}Noted').createSync();
+    final link = Link('${root.path}${Platform.pathSeparator}link')..createSync(actual.path);
+    expect(samePlace(link.path, actual.path), isTrue);
+    expect(samePlace('${link.path}${Platform.pathSeparator}Noted', '${actual.path}${Platform.pathSeparator}Noted'), isTrue);
+    expect(samePlace(link.path, root.path), isFalse);
+    final d = defaultAiAliasFolder(
+      bindersFile: File('${actual.path}${Platform.pathSeparator}Noted${Platform.pathSeparator}binders.json'),
+      env: {'LOCALAPPDATA': plat(r'C:\Fake\Local'), 'APPDATA': link.path},
+      os: 'windows',
+      pagesOverride: '',
+      realRoamingFolder: () => link.path,
+    );
+    expect(pathOf(d), expected(r'C:\Fake\Local\Noted\mcp'));
+  });
+
+  test('the dialog notice is there whenever the folder is not the real one', () {
+    final environment = env();
+    final realFolder = defaultAiAliasFolder(
+      bindersFile: binders(r'C:\Fake\Roaming\Noted\binders.json'),
+      env: environment,
+      os: 'windows',
+      pagesOverride: '',
+      realRoamingFolder: () => plat(r'C:\Fake\Roaming'),
+    );
+    expect(defaultAiAliasNotice(realFolder, env: environment, os: 'windows'), isNull);
+    final beside = run(binders: r'C:\scratch\Noted\binders.json', environment: environment);
+    expect(defaultAiAliasNotice(beside, env: environment, os: 'windows'), isNotNull);
+    expect(defaultAiAliasNotice(null, env: environment, os: 'windows'), isNull, reason: 'the offer says so itself');
+  });
+
   test('a custom binders file keeps its aliases beside it', () {
     final d = run(binders: r'C:\elsewhere\binders.json');
     expect(pathOf(d), expected(r'C:\elsewhere\aliases'));

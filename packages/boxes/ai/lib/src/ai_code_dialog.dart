@@ -192,6 +192,14 @@ class _AiCodeDialogState extends State<AiCodeDialog> {
                   style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                 ),
               ] else if (offer != null) ...[
+                if (offer.notice case final note?) ...[
+                  SizedBox(height: m.space3),
+                  Text(
+                    note,
+                    key: ValueKey('$p-alias-notice'),
+                    style: text.bodySmall?.copyWith(color: scheme.error),
+                  ),
+                ],
                 SizedBox(height: m.space3),
                 Text(
                   "Any AI app on this computer that uses Noted's server can then use this name.",

@@ -156,6 +156,24 @@ void main() {
     expect(other.aliasNames(a.record.id).toSet(), {'One', 'Two'}, reason: 'read again once it can be');
   });
 
+  test('with no alias folder nothing is pruned: a revoked record may still be named by an alias', () {
+    final bare = AiAccessService(dataFolder: data);
+    addTearDown(bare.dispose);
+    final a = bare.store.issue(target: const AiCodeTarget.box('b1', page: 'p1'), role: AiCodeRole.writer, label: 'W');
+    bare.store.revoke(a.record.id);
+    expect(bare.aliases, isNull);
+    expect(bare.pruneRevokedCodes(), 0);
+    expect(bare.store.codes().map((c) => c.id), [a.record.id]);
+  });
+
+  test('the notice of the service is on its offer', () {
+    final noted = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data), aliasNotice: 'Elsewhere.');
+    addTearDown(noted.dispose);
+    final a = noted.store.issue(target: const AiCodeTarget.box('b1', page: 'p1'), role: AiCodeRole.writer, label: 'W');
+    expect(noted.aliasOffer(a.code)!.notice, 'Elsewhere.');
+    expect(service.aliasOffer(issue().code)!.notice, isNull);
+  });
+
   test('the names of a code are read once after each change, not on every build', () {
     final a = issue();
     service.aliases!.save('One', a.code);

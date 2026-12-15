@@ -16,7 +16,7 @@ void main() {
 
   setUp(() {
     data = Directory.systemTemp.createTempSync('noted_mcplog');
-    service = AiAccessService(dataFolder: data);
+    service = AiAccessService(aliasFolder: Directory('${data.path}/aliases'), dataFolder: data);
     // The codes the log entries below are about.
     for (final t in [
       const AiCodeTarget.box('b1', page: 'p1'),
@@ -149,7 +149,7 @@ void main() {
     });
 
     test('listeners are told when the log file changes', () async {
-      final polled = AiAccessService(dataFolder: data, pollInterval: const Duration(milliseconds: 50));
+      final polled = AiAccessService(aliasFolder: Directory('${data.path}/aliases'), dataFolder: data, pollInterval: const Duration(milliseconds: 50));
       addTearDown(polled.dispose);
       var told = 0;
       polled.addListener(() => told++);
@@ -238,7 +238,7 @@ void main() {
 
     test('with polling on, the service trims when the log has grown too long', () async {
       append([for (var i = 0; i < 1100; i++) entry(1, op: 'op$i')]);
-      final polled = AiAccessService(dataFolder: data, pollInterval: const Duration(milliseconds: 50));
+      final polled = AiAccessService(aliasFolder: Directory('${data.path}/aliases'), dataFolder: data, pollInterval: const Duration(milliseconds: 50));
       addTearDown(polled.dispose);
       expect(lines(), hasLength(1000), reason: 'trimmed when the service started');
       append([for (var i = 0; i < 50; i++) entry(1, op: 'more$i')]);

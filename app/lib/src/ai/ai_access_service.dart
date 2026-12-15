@@ -92,6 +92,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     Duration? pollInterval,
     Directory? aliasFolder,
     @visibleForTesting AiAliasStore? aliasStore,
+    this.aliasNotice,
   }) : store = AiAccessStore(_file(dataFolder, aiAccessFileName)),
        log = AiActivityLog(_file(dataFolder, aiActivityFileName)),
        mcpLog = _file(dataFolder, aiMcpLogFileName),
@@ -555,9 +556,10 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       final own0 = _rawLog(log.file);
       final closed0 = _rawLog(mcpLog);
       if (own0 == null || closed0 == null) return 0;
-      // A store that can't be read may name any revoked record: nothing is pruned.
+      // A store that can't be read, or none at all (no alias folder), may name
+      // any revoked record: nothing is pruned.
       final store0 = aliases;
-      if (store0 != null && !store0.read().usable) return 0;
+      if (store0 == null || !store0.read().usable) return 0;
       // A revoked record an alias still names isn't pruned (0272).
       final named = _aliasedCodeIds();
       if (!store.codes().any((c) => c.isRevoked && !named.contains(c.id) && !own0.contains(c.id) && !closed0.contains(c.id))) return 0;
@@ -676,6 +678,10 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       return AiAliasCodeState.live;
     }
   }
+  /// Shown with the offer when the alias folder is not the real one the AI server
+  /// reads (a scratch run); null otherwise.
+  final String? aliasNotice;
+
 
   @override
   AiAliasOffer? aliasOffer(String code) {
@@ -684,6 +690,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     if (s == null) return const AiAliasOffer.unavailable(aliasesUnavailableText);
 
     return AiAliasOffer(
+      notice: aliasNotice,
       check: (name) async {
         final clean = cleanAiAliasName(name);
         final id = clean == null ? null : s.read().named(clean)?.codeId;

@@ -302,13 +302,6 @@ Directory? defaultAiAliasFolder({
   final data = (bindersFile ?? defaultBindersFile()).absolute.parent;
   Directory beside() => Directory('${data.path}${Platform.pathSeparator}aliases');
   if ((pagesOverride ?? const String.fromEnvironment('NOTED_PAGES_DIR')).isNotEmpty) return beside();
-  String norm(String p) {
-    var s = p.replaceAll('/', r'\').toLowerCase();
-    while (s.length > 3 && s.endsWith(r'\')) {
-      s = s.substring(0, s.length - 1);
-    }
-    return s;
-  }
 
   final String? expected;
   if (system == 'windows') {
@@ -319,9 +312,51 @@ Directory? defaultAiAliasFolder({
     expected = home == null || home.isEmpty ? null : '$home/.noted';
   }
   if (expected == null) return null;
-  if (norm(expected) != norm(data.path)) return beside();
+  if (!samePlace(expected, data.path)) return beside();
   final path = aiAliasDirectoryPath(environment, system);
   return path == null ? null : Directory(path);
+}
+
+/// Whether [a] and [b] are the same folder: compared after resolving links and
+/// short (8.3) names as far as the folders exist, else as text (separators and
+/// case ignored).
+@visibleForTesting
+bool samePlace(String a, String b) => _placeKey(a) == _placeKey(b);
+
+String _placeKey(String path) {
+  var s = path;
+  try {
+    // The folder itself may not exist yet: resolve its nearest folder that does.
+    var dir = Directory(path);
+    final rest = <String>[];
+    while (!dir.existsSync() && dir.parent.path != dir.path) {
+      rest.insert(0, dir.path.split(RegExp(r'[\\/]')).where((p) => p.isNotEmpty).last);
+      dir = dir.parent;
+    }
+    if (dir.existsSync()) {
+      s = [dir.resolveSymbolicLinksSync(), ...rest].join(Platform.pathSeparator);
+    }
+  } on Object {
+    s = path;
+  }
+  s = s.replaceAll('/', r'\').toLowerCase();
+  if (s.startsWith(r'\\?\')) s = s.substring(4);
+  s = s.replaceAll(RegExp(r'\\{2,}'), r'\');
+  while (s.length > 3 && s.endsWith(r'\')) {
+    s = s.substring(0, s.length - 1);
+  }
+  return s;
+}
+
+/// What to tell the user when the alias folder is not the real one the AI
+/// server reads (a scratch run, or a data folder that isn't the default), so a
+/// mismatch is never silent. Null when [folder] is the real folder, or there is
+/// none (then the offer says so itself).
+String? defaultAiAliasNotice(Directory? folder, {Map<String, String>? env, String? os}) {
+  if (folder == null) return null;
+  final real = aiAliasDirectoryPath(env ?? Platform.environment, os ?? Platform.operatingSystem);
+  if (real != null && samePlace(real, folder.path)) return null;
+  return "This copy of Noted keeps names in its own folder, not where the AI server on this computer looks, so a local AI can't use them.";
 }
 
 /// The notebook with this build's platform wiring (0129): on mobile there is
@@ -348,11 +383,13 @@ Notebook buildAppNotebook({
   final oneDriveRoot = deviceOneDriveRoot();
   final webDavRoot = deviceWebDavRoot();
   late final Notebook notebook;
+  final aliasFolder = isMobilePlatform ? null : defaultAiAliasFolder(bindersFile: bindersFile);
   final aiAccess = isMobilePlatform
       ? null
       : AiAccessService(
           dataFolder: defaultAiDataFolder(binders),
-          aliasFolder: defaultAiAliasFolder(bindersFile: bindersFile),
+          aliasFolder: aliasFolder,
+          aliasNotice: defaultAiAliasNotice(aliasFolder),
           pageOfBox: (id) async {
             try {
               return await notebook.aiPageOfBox(id);
