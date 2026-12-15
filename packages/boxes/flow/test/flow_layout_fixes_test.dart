@@ -8,8 +8,6 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
-import 'package:noted_box_flow/src/flowchart_layout.dart';
-import 'package:noted_box_flow/src/flowchart_painter.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'flow_graph_fixtures.dart';
@@ -138,8 +136,9 @@ void main() {
             final p = Offset.lerp(a, b, s)!;
             if (!title.contains(p)) continue;
             crossing++;
-            if (isArrow(px, w, (p.dx + 30).floor(), (p.dy + 30).floor()))
+            if (isArrow(px, w, (p.dx + 30).floor(), (p.dy + 30).floor())) {
               covered++;
+            }
           }
         }
       }

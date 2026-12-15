@@ -296,7 +296,7 @@ const int flowApprovalGroupMin = 3;
 /// item: the approval question lists them as one group.
 List<int> trackerTypePriorityOps(List<Object?> ops) => [
   for (var n = 0; n < ops.length; n++)
-    if (ops[n] case {'op': 'updateItem', 'fields': final Map f} when f.isNotEmpty && f.keys.every((k) => k == 'type' || k == 'priority')) n,
+    if (ops[n] case {'op': 'updateItem', 'fields': final Map<Object?, Object?> f} when f.isNotEmpty && f.keys.every((k) => k == 'type' || k == 'priority')) n,
 ];
 
 /// What approving [ops] on [box] would do, as a string two boxes can be
