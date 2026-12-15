@@ -109,12 +109,19 @@ List<String> _protectedRoots() {
   return roots;
 }
 
-/// The commit [dir] is at, or a note that it isn't a git checkout.
+/// The commit [dir] is at, with "-dirty" when the checkout has changes, or
+/// "unknown" when [dir] isn't the top of its own git checkout.
 String _headCommit(String dir) {
   try {
+    final top = Process.runSync('git', ['-C', dir, '--no-optional-locks', 'rev-parse', '--show-toplevel']);
+    final topPath = '${top.stdout}'.trim();
+    if (top.exitCode != 0 || topPath.isEmpty || _resolved(topPath) != _resolved(dir)) return 'unknown';
     final r = Process.runSync('git', ['-C', dir, 'rev-parse', 'HEAD']);
     final out = '${r.stdout}'.trim();
-    return r.exitCode == 0 && out.isNotEmpty ? out : 'unknown';
+    if (r.exitCode != 0 || out.isEmpty) return 'unknown';
+    final s = Process.runSync('git', ['-C', dir, '--no-optional-locks', 'status', '--porcelain']);
+    if (s.exitCode != 0) return 'unknown';
+    return '${s.stdout}'.trim().isEmpty ? out : '$out-dirty';
   } on Object {
     return 'unknown';
   }
@@ -386,7 +393,7 @@ void main() {
     results.sort((a, b) => '${a['id']}'.compareTo('${b['id']}'));
     final out = resultsPath;
     if (out != null) {
-      final doc = {'catalog': dir, 'commit': _headCommit(dir), 'results': results};
+      final doc = {'catalog': dir.split(RegExp(r'[\\/]')).where((s) => s.isNotEmpty).last,'commit': _headCommit(dir), 'results': results};
       File(out).writeAsStringSync('${const JsonEncoder.withIndent('  ').convert(doc)}\n');
     }
     try {
