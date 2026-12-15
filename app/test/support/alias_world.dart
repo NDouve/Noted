@@ -109,14 +109,10 @@ class AliasWorld {
 
   /// Waits until the sweeps the start asked for have run and none is waiting, so
   /// a test that changes files next does not race one.
-  Future<void> settleSweeps() async {
-    var runs = -1;
-    for (var i = 0; i < 100; i++) {
-      await realIoPause(120);
-      if (!service.aliasSweepPending && service.aliasSweepRuns == runs) return;
-      runs = service.aliasSweepRuns;
-    }
-  }
+  Future<void> settleSweeps() => realIoUntil(
+    () => !service.aliasSweepPending && !service.aliasSweepRunning,
+    'the requested sweeps to finish',
+  );
 
   /// A Writer code for [box] saved under [alias], as the dialog does.
   Future<String> issueWithAlias(

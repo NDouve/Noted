@@ -764,7 +764,10 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   /// store couldn't be read, a removal didn't land) is tried again after
   /// [aliasSweepRetry], up to [aliasSweepTries] times.
   void requestAliasSweep({bool fresh = false}) {
-    if (fresh) _noPage.clear();
+    if (fresh) {
+      _noPage.clear();
+      _noPageGeneration++;
+    }
     if (_disposed || aliases == null) return;
     _sweepTimer ??= Timer(aliasSweepDelay, _runRequestedSweep);
   }
@@ -781,15 +784,29 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   // the next load or a change to the documents (a [requestAliasSweep] with
   // `fresh`), so a burst of sweeps doesn't read every page each time.
   final Set<String> _noPage = {};
+  // Bumped whenever [_noPage] is cleared: a sweep that read its pages before a
+  // change to the documents must not add what it found to the new cache.
+  int _noPageGeneration = 0;
 
   Timer? _sweepTimer;
   int _sweepAttempts = 0;
+
+  /// Whether a requested sweep is running now (for tests).
+  @visibleForTesting
+  bool get aliasSweepRunning => _sweepsRunning > 0;
+  int _sweepsRunning = 0;
 
   Future<void> _runRequestedSweep() async {
     _sweepTimer = null;
     if (_disposed) return;
     aliasSweepRuns++;
-    final done = await sweepAliases();
+    _sweepsRunning++;
+    final bool done;
+    try {
+      done = await sweepAliases();
+    } finally {
+      _sweepsRunning--;
+    }
     if (_disposed) return;
     if (done) {
       _sweepAttempts = 0;
@@ -811,6 +828,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     try {
       final file = s.read();
       if (!file.usable) return false;
+      final generation = _noPageGeneration;
       final revoked = <String>{};
       var complete = true;
       for (final a in file.aliases) {
@@ -821,7 +839,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
         if (state == null) {
           complete = false;
         } else if (state == AiAliasCodeState.notFound) {
-          _noPage.add(id);
+          if (generation == _noPageGeneration) _noPage.add(id);
         } else if (state == AiAliasCodeState.revoked) {
           revoked.add(id);
         }

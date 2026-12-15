@@ -4128,7 +4128,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _loc[id] = loc;
     _setConflict(id, hasConflicts(page));
     _touch(loc);
-    onPageContent?.call(loc, page);
+    _pageLanded(loc, page);
     _rebuildTree();
   }
 
@@ -21218,7 +21218,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             debugPrint('Opening page ${page.id} at its own file failed: $e');
           }
           if (!superseded && _current == null && !_disposed) await _fallbackAfterFailedOpen(loc);
-          onPageContent?.call(loc, page);
+          _pageLanded(loc, page);
           _rebuildTree();
           return false;
         }
@@ -21409,7 +21409,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     if (!superseded && _current == null && !_disposed) await _fallbackAfterFailedOpen(loc);
     if (old != null) _touch(at);
-    onPageContent?.call(loc, page);
+    _pageLanded(loc, page);
     _rebuildTree();
     return true;
   }
@@ -22815,7 +22815,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     _setConflict(id, hasConflicts(page));
     _touch(loc);
-    onPageContent?.call(loc, page);
+    _pageLanded(loc, page);
     _rebuildTree();
     await _promoteReleased();
   }

@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -328,6 +329,98 @@ void main() {
       expect(w.aliasNames(), {'Nowhere'});
     });
 
+    // Three versions of the box's page: before its code, with the code live and
+    // with it revoked (as another device's sync would bring them). The page is
+    // closed and its file is the version before the code, so the code is on no
+    // page here; the alias is 'Gone'.
+    Future<({File file, String bare, String live, String revoked, String id})> bareSetup() async {
+      final bare = w.pageText(w.p1);
+      final token = await w.issueWithAlias('Gone');
+      final id = parseAiToken(token)!.id;
+      final live = w.pageText(w.p1);
+      await tombstone(id);
+      final revoked = w.pageText(w.p1);
+      final file = File('${w.binderPath}/${w.p1}.canvas');
+      file.writeAsStringSync(bare);
+      await w.nb.open(w.p2);
+      await w.nb.flush();
+      await w.settleSweeps();
+      return (file: file, bare: bare, live: live, revoked: revoked, id: id);
+    }
+
+    test('a sweep that read a code as on no page before a change to the documents does not cache it', () async {
+      w = await AliasWorld.boot();
+      final s = await bareSetup();
+      final host = _HoldHost(w.nb);
+      w.service.boxSettingsHost = host;
+      w.service.requestAliasSweep(); // reads the page: the code is not on it
+      await realIoUntil(() => host.held, 'the sweep to hold inside its page read');
+      s.file.writeAsStringSync(s.revoked); // the other device's revoke lands
+      w.service.requestAliasSweep(fresh: true); // and the change is told, as filesChanged does
+      host.release();
+      await realIoUntil(() => w.service.aliasSweepRuns >= 2, 'the sweep the change asked for');
+      await w.settleSweeps();
+      expect(w.aliasNames(), isEmpty, reason: 'the first sweep must not have cached the code as on no page');
+    });
+
+    test('a change to the documents reopens a code cached as on no page', () async {
+      w = await AliasWorld.boot();
+      final s = await bareSetup();
+      final host = _FlakyHost(w.nb, failures: 0);
+      w.service.boxSettingsHost = host;
+      expect(await w.service.sweepAliases(), isTrue);
+      expect(await w.service.sweepAliases(), isTrue);
+      expect(host.asked, 1, reason: 'cached as on no page after the first sweep');
+      expect(w.aliasNames(), {'Gone'});
+      s.file.writeAsStringSync(s.revoked); // the sync brings the revoke
+      await w.nb.filesChanged([s.file.path]);
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the alias of the synced revoke to go');
+    });
+
+    // These take the file in through checkFile, not filesChanged, which asks
+    // for a sweep itself: the landing must.
+    test('a closed page taking in a synced file with the revoke removes the alias', () async {
+      w = await AliasWorld.boot();
+      final s = await bareSetup();
+      s.file.writeAsStringSync(s.live);
+      await w.nb.checkFile(s.file.path);
+      await w.settleSweeps();
+      expect(w.aliasNames(), {'Gone'});
+      s.file.writeAsStringSync(s.revoked);
+      await w.nb.checkFile(s.file.path);
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the alias to go after the closed page took the file in');
+    });
+
+    test('the open page taking in a synced file with the revoke removes the alias', () async {
+      w = await AliasWorld.boot();
+      final s = await bareSetup();
+      s.file.writeAsStringSync(s.live);
+      await w.nb.open(w.p1);
+      await w.settleSweeps();
+      expect(w.aliasNames(), {'Gone'});
+      s.file.writeAsStringSync(s.revoked);
+      await w.nb.checkFile(s.file.path);
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the alias to go after the open page took the file in');
+    });
+
+    test('a page shown from its conflict copy taking in its original with the revoke removes the alias', () async {
+      w = await AliasWorld.boot();
+      final s = await bareSetup();
+      final copy = File('${w.binderPath}/${w.p1}-NOTED-MCP-0123456789abcdef.canvas');
+      s.file.deleteSync();
+      copy.writeAsStringSync(s.live);
+      await w.nb.filesChanged([s.file.path, copy.path]);
+      await w.nb.open(w.p1);
+      String norm(String? p) => p!.replaceAll(r'\', '/');
+      expect(norm(w.nb.pageFileForTest(w.p1)), norm(copy.path));
+      await w.settleSweeps();
+      expect(w.aliasNames(), {'Gone'});
+      s.file.writeAsStringSync(s.revoked);
+      await w.nb.checkFile(s.file.path);
+      expect(norm(w.nb.pageFileForTest(w.p1)), norm(s.file.path), reason: 'the copy was merged into its original');
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the alias to go after the original was merged in');
+    });
+
     test('a sweep that cannot finish is tried again', () async {
       w = await AliasWorld.boot();
       final token = await w.issueWithAlias('Gone');
@@ -442,4 +535,40 @@ class FlakyRemoveStore extends AiAliasStore {
     }
     return super.removeByCodeIds(codeIds);
   }
+}
+
+// A host that holds the answer about a code's state after reading it, while
+// [held] is set: the sweep stands inside its page read until [release].
+class _HoldHost implements AiBoxSettingsHost {
+  _HoldHost(this.inner);
+
+  final AiBoxSettingsHost inner;
+  bool held = false;
+  bool _hold = true;
+  final Completer<void> _gate = Completer<void>();
+
+  void release() => _gate.complete();
+
+  @override
+  Future<AiAliasCodeState> aiCodeState(String codeId) async {
+    final state = await inner.aiCodeState(codeId);
+    if (_hold) {
+      _hold = false; // only the first question is held
+      held = true;
+      await _gate.future;
+    }
+    return state;
+  }
+
+  @override
+  ({String page, Object? settings})? aiOpenBoxSettings(String boxId) => inner.aiOpenBoxSettings(boxId);
+
+  @override
+  String? aiOpenBoxWithCode(String codeId) => inner.aiOpenBoxWithCode(codeId);
+
+  @override
+  Future<bool> aiCommitBoxSettings(String boxId, Object? Function(Object? current) change) => inner.aiCommitBoxSettings(boxId, change);
+
+  @override
+  bool aiBoxIssuing(String boxId) => inner.aiBoxIssuing(boxId);
 }
