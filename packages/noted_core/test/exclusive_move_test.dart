@@ -13,7 +13,7 @@ import 'package:noted_core/src/storage/file_stamp.dart' show allocWide, freeNati
 import 'package:noted_core/src/storage/dataless.dart' show debugDatalessAbi, debugResetDataless;
 import 'support/coordination_support.dart';
 import 'package:noted_core/src/storage/exclusive_move.dart'
-    show MoveStrategy, debugMoveStrategy, moveExclusiveUncoordinated;
+    show MoveStrategy, debugMoveStrategy, debugNoReplaceErrno, moveExclusiveUncoordinated;
 
 void suite() {
   late Directory dir;
@@ -21,6 +21,7 @@ void suite() {
   setUp(() async => dir = await Directory.systemTemp.createTemp('noted_move'));
   tearDown(() async {
     debugMoveStrategy = null;
+    debugNoReplaceErrno = null;
     await dir.delete(recursive: true);
   });
 
@@ -185,6 +186,28 @@ void suite() {
         _closeHandle(handle);
       }
       expect(File(p('b.bin')).existsSync(), isFalse);
+    });
+
+    test('another failure code with a missing target folder keeps its mapping (busy)', () async {
+      File(p('a.bin')).writeAsBytesSync([1]);
+      // 53 is "network path not found" on Windows (an unreachable share): it
+      // must stay busy, so a caller retries, and not read as a missing folder.
+      debugNoReplaceErrno = Platform.isWindows ? 53 : 5;
+      expect(await moveExclusive(p('a.bin'), p('nodir/b.bin')), MoveOutcome.busy);
+      expect(File(p('a.bin')).existsSync(), isTrue);
+    });
+
+    test('a sharing violation code with a missing target folder throws (Windows)', () async {
+      if (!Platform.isWindows) return;
+      File(p('a.bin')).writeAsBytesSync([1]);
+      for (final code in [32, 33]) {
+        debugNoReplaceErrno = code;
+        await expectLater(
+          () => moveExclusive(p('a.bin'), p('nodir/b.bin')),
+          throwsA(isA<FileSystemException>()),
+          reason: 'code $code',
+        );
+      }
     });
 
     test('a link is moved, not followed', () async {
