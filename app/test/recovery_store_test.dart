@@ -1975,6 +1975,38 @@ void main() {
       expect(files('.tmp'), isEmpty);
     });
 
+    test('a crashed mark write settles into the slot of its generation, not a free slot 1', () async {
+      final newer = RecoveryConsumed(copyTime: mark.copyTime, deleted: {'n1'});
+      await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+      await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, consumed: mark);
+      final all = files('.entry')..sort();
+      final dup = all.firstWhere((f) => f.contains('_dup'));
+      for (final f in all) {
+        if (f != dup) File(f).deleteSync(); // slot 1's entry is retired
+      }
+      expect(files('.entry'), [dup]);
+      await expectLater(
+        store(hook: _failAt('tmp-written')).write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, consumed: newer),
+        throwsA(isA<FileSystemException>()),
+      );
+      final l = await store().list();
+      expect(l.entries, hasLength(1), reason: 'one generation, one entry');
+      expect(l.entries.single.consumed, newer);
+      expect(files('.entry'), [dup], reason: 'in the slot that held the generation');
+      expect(files('.tmp'), isEmpty);
+    });
+
+    test('a tmp older than its slot\'s last write never replaces it', () async {
+      await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, consumed: mark);
+      final slot = files('.entry').single;
+      final j = jsonDecode(File(slot).readAsStringSync()) as Map<String, dynamic>;
+      File('$slot.1-1.tmp').writeAsStringSync(jsonEncode({...j, 'consumed': RecoveryConsumed(copyTime: mark.copyTime, deleted: {'old'}).toJson()}));
+      final l = await store().list();
+      expect(l.entries.single.consumed, mark);
+      expect(files('.entry'), hasLength(1));
+      expect(files('.tmp'), isEmpty);
+    });
+
     test('a tmp without the mark the slot has is dropped', () async {
       final s = store();
       await s.write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, consumed: mark);

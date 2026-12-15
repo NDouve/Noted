@@ -1348,6 +1348,29 @@ class RecoveryStore {
             await f.delete();
             continue;
           }
+          // The same entry but for its merged-copy mark: a mark write that did not
+          // finish. It settles into the slot that holds its generation, wherever
+          // that is (a free slot 1 is no reason to start a second file), and only
+          // if it is not older than that slot's last write; a tmp with the mark
+          // replaces the slot, one without the mark the slot has is dropped.
+          var markWrite = false;
+          final tmpMicros = int.tryParse(RegExp(r'\.(\d+)-\d+\.tmp$').firstMatch(file)?.group(1) ?? '');
+          for (var k = 1; k <= 64 && !markWrite; k++) {
+            final target = _slot(env.folder, env.id, k, raw: true);
+            if (!_occupied(target)) continue;
+            final e = await _peek(target);
+            if (e == null || e.key != env.key || e.id != env.id || e.ai != env.ai || e.consumed == env.consumed) continue;
+            if (e.rawKey != env.rawKey || e.text != env.text || e.base != env.base || !e.timeOk || !env.timeOk || e.time != env.time || e.landed != null) continue;
+            markWrite = true;
+            final older = tmpMicros != null && tmpMicros ~/ 1000 < (await File(target.path).lastModified()).millisecondsSinceEpoch;
+            if (env.consumed != null && !older) {
+              await f.rename(target.path);
+              envs = null;
+            } else {
+              await f.delete();
+            }
+          }
+          if (markWrite) continue;
           // A tmp named for a `_dupN` slot was heading for a fresh slot: it
           // goes only into a free one, never over slot 1 or any entry there.
           final fresh = RegExp(r'_dup\d+\.entry\.').hasMatch(file);
@@ -1356,21 +1379,6 @@ class RecoveryStore {
           for (var k = 1; ; k++) {
             if (tx?.abandoned ?? false) throw const RecoveryTimeout();
             final target = _slot(env.folder, env.id, k, raw: true);
-            if (_occupied(target)) {
-              final e = await _peek(target);
-              if (e != null && e.key == env.key && e.id == env.id && e.ai == env.ai && e.consumed != env.consumed && e.rawKey == env.rawKey && e.text == env.text && e.base == env.base && e.timeOk && env.timeOk && e.time == env.time && e.landed == null) {
-                // The same entry but for its merged-copy mark: a mark write that did
-                // not finish. A tmp with the mark is that slot's mark write (it
-                // replaces the slot); one without the mark the slot has is dropped.
-                if (env.consumed != null) {
-                  await f.rename(target.path);
-                  envs = null;
-                } else {
-                  await f.delete();
-                }
-                break;
-              }
-            }
             if (fresh && _occupied(target)) continue;
             if (!_occupied(target)) {
               // Never over a file that appeared meanwhile.
