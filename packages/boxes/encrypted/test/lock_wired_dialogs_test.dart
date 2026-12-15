@@ -65,7 +65,14 @@ bool _heldWired(String text, int start, String call) {
   final hold = RegExp(r'\bhold\s*:\s*(\w+)\b(?!\s*\()').firstMatch(call)?.group(1);
   if (hold == null) return false;
   final made = text.lastIndexOf(RegExp('\\b$hold\\s*=\\s*DialogHold\\('), start);
-  if (made < 0 || text.substring(made, start).contains('\n}')) return false;
+  if (made < 0) return false;
+  // The hold must be in a scope still open at the dialog: no `}` between them
+  // closes the block (a method, or a function) the hold was made in.
+  var depth = 0;
+  for (final c in text.substring(made, start).split('')) {
+    if (c == '{') depth++;
+    if (c == '}' && --depth < 0) return false;
+  }
   final end = _callEnd(text, text.indexOf('DialogHold', made));
   return end > 0 && _wired.hasMatch(text.substring(made, end));
 }
@@ -221,6 +228,8 @@ void main() {
       'void f(c) {\n  final h = DialogHold(initial: "a", lockSignal: null);\n  showDialog<void>(context: c, builder: (_) => D(hold: h));\n}',
       'void g() {\n  final h = DialogHold(initial: "a", lockSignal: s);\n}\nvoid f(c, h) {\n  showDialog<void>(context: c, builder: (_) => D(hold: h));\n}',
       'void f(c, h) => showDialog<void>(context: c, builder: (_) => D(hold: h));',
+      // A hold of the same name made in another method of the same class.
+      'class W {\n  void g() {\n    final h = DialogHold(initial: "a", lockSignal: s);\n  }\n\n  void f(c, h) {\n    showDialog<void>(context: c, builder: (_) => D(hold: h));\n  }\n}',
       // The root overlay: not under any route, so no route closes it.
       'void f(c) => Overlay.of(c, rootOverlay: true).insert(OverlayEntry(builder: (_) => const Text("a")));',
       'final e = OverlayEntry(builder: (_) => const Text("a"));',
