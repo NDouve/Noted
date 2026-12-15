@@ -394,7 +394,7 @@ void main() {
       ]) {
         final out = await toolbox().steward(op, code: token(id), args: args);
         expect(out.isError, isTrue, reason: '$id $op');
-        expect(out.text, startsWith('The code is not valid'), reason: '$id $op');
+        expect(out.text, startsWith('The code or alias is not valid'), reason: '$id $op');
       }
     }
     expect(File(pagePath(page)).readAsBytesSync(), before);
@@ -425,7 +425,7 @@ void main() {
     save(Ids.binderPage, load(Ids.binderPage).insertNode(other));
     final out = await toolbox().steward('set_page_layout', code: token('3200000000000002'), args: {'page_id': page, 'layout': 'managed'});
     expect(out.isError, isTrue);
-    expect(out.text, startsWith('The code is not valid'));
+    expect(out.text, startsWith('The code or alias is not valid'));
     expect(File(pagePath(page)).readAsBytesSync(), before);
   });
 

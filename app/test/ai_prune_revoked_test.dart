@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/alias_helpers.dart';
+
 void main() {
   late Directory data;
   late AiAccessService service;
@@ -15,7 +17,7 @@ void main() {
 
   setUp(() {
     data = Directory.systemTemp.createTempSync('noted_prune');
-    service = AiAccessService(dataFolder: data);
+    service = AiAccessService(aliasFolder: aliasFolderOf(data), dataFolder: data);
   });
 
   tearDown(() {
@@ -105,7 +107,7 @@ void main() {
     final id = issue('A');
     service.store.revoke(id);
     inMcpLog(id);
-    final polled = AiAccessService(dataFolder: data, pollInterval: const Duration(milliseconds: 50));
+    final polled = AiAccessService(aliasFolder: aliasFolderOf(data), dataFolder: data, pollInterval: const Duration(milliseconds: 50));
     addTearDown(polled.dispose);
     expect(ids(), [id], reason: 'kept at start: the log still holds activity');
     service.mcpLog.writeAsStringSync('');
@@ -120,7 +122,7 @@ void main() {
     expect(service.pruneRevokedCodes(), 1);
     expect(service.pruneRevokedCodes(), 0);
     service.dispose();
-    service = AiAccessService(dataFolder: data);
+    service = AiAccessService(aliasFolder: aliasFolderOf(data), dataFolder: data);
     expect(service.pruneRevokedCodes(), 0);
     expect(ids(), [live]);
   });
@@ -128,7 +130,7 @@ void main() {
   group('app-side changes with polling on', () {
     late AiAccessService polled;
     setUp(() {
-      polled = AiAccessService(dataFolder: data, pollInterval: const Duration(milliseconds: 50));
+      polled = AiAccessService(aliasFolder: aliasFolderOf(data), dataFolder: data, pollInterval: const Duration(milliseconds: 50));
       addTearDown(polled.dispose);
     });
 
@@ -175,7 +177,7 @@ void main() {
   test('with polling on, the service prunes when it starts', () {
     final id = issue('A');
     service.store.revoke(id);
-    final polled = AiAccessService(dataFolder: data, pollInterval: const Duration(milliseconds: 50));
+    final polled = AiAccessService(aliasFolder: aliasFolderOf(data), dataFolder: data, pollInterval: const Duration(milliseconds: 50));
     addTearDown(polled.dispose);
     expect(ids(), isEmpty);
   });

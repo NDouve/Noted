@@ -18,6 +18,8 @@ import 'package:noted_box_steward/noted_box_steward.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'support/alias_helpers.dart';
+
 import 'support/gate_store.dart';
 import 'support/notebook_folder.dart';
 import 'support/real_io.dart';
@@ -72,7 +74,7 @@ void main() {
   setUp(() async {
     root = await Directory.systemTemp.createTemp('noted_steward_recover');
     data = await Directory('${root.path}/data').create();
-    service = AiAccessService(dataFolder: data);
+    service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     gates.clear();
     nb = build();
     wire();
@@ -95,7 +97,7 @@ void main() {
     await nb.flush();
     nb.dispose();
     service.dispose();
-    service = AiAccessService(dataFolder: data);
+    service = AiAccessService(dataFolder: data, aliasFolder: aliasFolderOf(data));
     gates.clear();
     nb = build();
     wire();
@@ -153,7 +155,7 @@ void main() {
     );
   }
 
-  Map<String, Object?> one(String page, String box) => {'page_id': page, 'box_id': box, 'label': 'R', 'permission': 'append', 'closed_writes': false};
+  Map<String, Object?> one(String page, String box) => {'page_id': page, 'box_id': box, 'label': 'R', 'permission': 'append', 'closed_writes': false, 'alias': testAlias()};
 
   Map<String, Object?> settingsOnDisk(String page, String box) {
     final b = readPage(pageFile(page).readAsStringSync()).node(box)! as BoxRecord;

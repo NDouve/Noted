@@ -75,6 +75,24 @@ class FakeAccess extends ChangeNotifier implements AiBoxAccess {
   @override
   String? problem;
 
+  /// Aliases by code id, and the offer's saves and removals.
+  final Map<String, List<String>> aliases = {};
+  AiAliasOffer? offer;
+  final List<(String, String)> aliasesRemoved = [];
+
+  @override
+  List<String> aliasNames(String codeId) => aliases[codeId] ?? const [];
+
+  @override
+  Future<String?> removeAlias(String name, String codeId) async {
+    aliasesRemoved.add((name, codeId));
+    aliases[codeId]?.remove(name);
+    return null;
+  }
+
+  @override
+  AiAliasOffer? aliasOffer(String code) => offer;
+
   void change() => notifyListeners();
 
   @override

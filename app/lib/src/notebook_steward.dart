@@ -1089,6 +1089,8 @@ extension NotebookSteward on Notebook {
     // The new code needs this machine's approval, which a crash before this
     // write leaves to be asked once; the old code is already refused.
     try {
+      // The old code is revoked and saved: its aliases go, by code id (0272).
+      aiAccess?.removeAliasesOf([codeId]);
       aiAccess?.store.replaceStewardCode(
         oldCode: codeId,
         newCode: token.id,
@@ -1136,6 +1138,7 @@ extension NotebookSteward on Notebook {
       notifyListeners();
     }
     try {
+      aiAccess?.removeAliasesOf([codeId]);
       aiAccess?.store.dropStewardApproval(codeId);
     } on Object {
       // The tombstone refuses the code already.
@@ -2543,7 +2546,9 @@ extension NotebookSteward on Notebook {
   // The Organize code [codeId] in the binder file's steward settings of any
   // listed binder, through the effective steward with the pending revocations;
   // null when no binder with settings lists it.
-  Future<StewardHit?> _stewardFindInFile(String codeId) async {
+  // [persisted]: only the saved settings count, not a revoke or a switch-off
+  // that is pending (it may still fail to save).
+  Future<StewardHit?> _stewardFindInFile(String codeId, {bool persisted = false}) async {
     final done = <String>{};
     for (final s in _binders.values.toList()) {
       final b = s.saved ?? s.binder;
@@ -2576,8 +2581,8 @@ extension NotebookSteward on Notebook {
         case StewardInBinder():
           final code = e.code(codeId, b.id);
           if (code == null) return null;
-          var data = e.data.withRevoked(stewardRevoking(b.id));
-          if (_stewardClosingOff.contains(b.id)) {
+          var data = persisted ? e.data : e.data.withRevoked(stewardRevoking(b.id));
+          if (!persisted && _stewardClosingOff.contains(b.id)) {
             data = data.withClosedWrites(false);
           }
           return StewardHit(

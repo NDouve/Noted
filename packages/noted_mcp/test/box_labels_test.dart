@@ -541,7 +541,7 @@ void main() {
 
   group('steward while Noted runs', () {
     Future<FakeNoted> fake() async {
-      final f = await FakeNoted.start(data);
+      final f = await FakeNoted.start(data, features: const [aiLinkFeatureAlias]);
       addTearDown(f.close);
       return f;
     }
@@ -671,6 +671,7 @@ void main() {
         'box_id': 'ai1',
         'label': 'Research',
         'permission': 'edit',
+        'alias': 'Research bot',
       };
       expect((await steward('request_writer_code', args)).isError, isFalse);
       final sent = f.requests.single as AiLinkSteward;

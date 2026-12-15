@@ -396,6 +396,27 @@ void main() {
     expect(bad, isEmpty);
   });
 
+  test('the library that reads the alias store has no write API: the store writer and the file lock are unreachable (0272)', () {
+    const reader = 'package:noted_mcp/src/alias_reader.dart';
+    const parse = 'package:noted_core/src/ai/ai_alias.dart';
+    final sources = notedSources();
+    expect(sources.keys, containsAll([reader, parse]));
+    expect(graph, isNot(contains('package:noted_core/src/ai/ai_alias_store.dart')));
+    expect(graph, isNot(contains('package:noted_core/src/ai/locked_file.dart')));
+    // The reader only reads: one `readAsBytes`, and nothing that creates, opens, writes, renames or deletes.
+    final src = sources[reader]!;
+    expect(RegExp(r'\.readAsBytes\(').allMatches(src).length, 1);
+    expect(RegExp(r'\.(open|create|rename|delete|copy|lock|unlock|writeAs\w+|openWrite)\w*\(').hasMatch(src), isFalse);
+    // The parse and the name rules are pure: no dart:io, no file or random use.
+    final p = sources[parse]!;
+    expect(RegExp(r'''^\s*import\s+['"]([^'"]+)['"]''', multiLine: true).allMatches(p).map((m) => m.group(1)).toSet(), {
+      'dart:convert',
+      'ai_code_format.dart',
+    });
+    // No Noted library in the graph writes a file named for the store.
+    expect([for (final e in sources.entries) if (e.key != reader && e.key != parse && e.value.contains('aiAliasFileName')) e.key], isEmpty);
+  });
+
   test('the gate is the only user of the running lock (run 2026-11-06-02)', () {
     final sources = notedSources();
     final named = [

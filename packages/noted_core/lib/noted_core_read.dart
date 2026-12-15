@@ -26,6 +26,7 @@ library;
 
 export 'src/ai/ai_access.dart';
 export 'src/ai/ai_access_read.dart';
+export 'src/ai/ai_alias.dart';
 export 'src/ai/ai_box.dart';
 export 'src/ai/ai_code.dart';
 export 'src/ai/ai_code_format.dart';

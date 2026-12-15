@@ -144,9 +144,9 @@ void main() {
   test('a revoked code, a code bound to another binder or box, and a v2 steward box grant nothing', () async {
     install(revoked: [_id]);
     approve();
-    expect((await call('list_binder')).text, startsWith('The code is not valid'));
+    expect((await call('list_binder')).text, startsWith('The code or alias is not valid'));
     install(codes: [code(_id, binder: 'other0000000000')]);
-    expect((await call('list_binder')).text, startsWith('The code is not valid'));
+    expect((await call('list_binder')).text, startsWith('The code or alias is not valid'));
   });
 
   test('a v2 steward box says Noted needs updating, and the file is unchanged', () async {

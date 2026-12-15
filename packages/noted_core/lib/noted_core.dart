@@ -11,6 +11,8 @@ export 'src/ai/ai_access_read.dart';
 export 'src/ai/ai_mcp_log.dart';
 export 'src/ai/box_settings.dart';
 export 'src/ai/ai_access_store.dart';
+export 'src/ai/ai_alias.dart';
+export 'src/ai/ai_alias_store.dart';
 export 'src/ai/ai_activity_log.dart';
 export 'src/ai/ai_box.dart';
 export 'src/ai/ai_code.dart';

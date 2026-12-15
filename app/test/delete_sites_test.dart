@@ -154,6 +154,12 @@ const List<Site> deleteSites = [
     _unique,
   ),
   (
+    'packages/noted_core/lib/src/ai/ai_alias_store.dart',
+    'if (f.existsSync()) f.deleteSync();',
+    1,
+    "the alias store's own leftover temp files (name.RANDOM.tmp), removed under its lock",
+  ),
+  (
     'packages/noted_core/lib/src/storage/page_store.dart',
     'if (await tmp.exists()) await tmp.delete();',
     3,
@@ -354,6 +360,12 @@ final List<Site> renameSites = [
     _ownTemp,
   ),
   (
+    'packages/noted_core/lib/src/ai/ai_alias_store.dart',
+    'tmp.renameSync(file.path);',
+    1,
+    "its own restricted temp renamed over the alias store under the store's lock, once",
+  ),
+  (
     'packages/noted_core/lib/src/storage/drop_verified.dart',
     'await aside.rename(dropPath);',
     1,
@@ -546,6 +558,9 @@ const List<Site> writeSites = [
   ('packages/noted_core/lib/src/ai/locked_file.dart', 'if (!dir.existsSync()) dir.createSync(recursive: true);', 2, _appState),
   ('packages/noted_core/lib/src/ai/locked_file.dart', "final lock = File('\${file.path}.lock').openSync(mode: FileMode.append);", 1, _appState),
   ('packages/noted_core/lib/src/ai/locked_file.dart', 'tmp.writeAsStringSync(text, flush: true);', 1, _appTemp),
+  ('packages/noted_core/lib/src/ai/ai_alias_store.dart', 'dir.createSync(recursive: true);', 1, _appState),
+  ('packages/noted_core/lib/src/ai/ai_alias_store.dart', 'tmp.createSync(exclusive: true);', 2, _freshTemp),
+  ('packages/noted_core/lib/src/ai/ai_alias_store.dart', 'tmp.writeAsBytesSync(', 1, _freshTemp),
   (
     'packages/noted_core/lib/src/binder/binder_store.dart',
     'Future<void> writeTemp(File temp, List<int> bytes) => temp.writeAsBytes(bytes, flush: true);',

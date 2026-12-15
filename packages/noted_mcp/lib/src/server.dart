@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:dart_mcp/server.dart';
 import 'package:noted_core/noted_core_read.dart' show aiEntryIdText;
 
+import 'alias_reader.dart';
 import 'toolbox.dart';
 import 'tools.dart';
 
@@ -26,11 +27,13 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
   NotedMcpServer(
     super.channel, {
     required Directory dataDir,
+    Directory? aliasDir,
     String? session,
     Duration? connectTimeout,
     Duration? greetingTimeout,
     Duration? responseTimeout,
-  }) : toolbox = NotedToolbox(
+  }) : _aliases = AliasReader(aliasDir),
+       toolbox = NotedToolbox(
          dataDir,
          session: session,
          connectTimeout: connectTimeout,
@@ -38,38 +41,99 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
          responseTimeout: responseTimeout,
        ),
        super.fromStreamChannel(
-         implementation: Implementation(name: 'noted', version: '0.13.0'),
+         implementation: Implementation(name: 'noted', version: '0.14.0'),
          instructions:
              'Access to the user\'s Noted pages. Without a code you see only '
              'pages the user set to Open, and boxes only by their id. If the '
-             'user gave you a code (it starts with noted_), pass it as "code" '
-             'on every call: a page or binder code also lets you read the '
-             'Privileged pages it covers, and a box code lets you read (and, '
-             'for a Writer code, write) one AI box. Start with list_pages or '
-             'search, then read_page. While Noted runs it checks codes; while '
-             'it is closed the server checks them against the saved codes, '
-             'and the user must have approved the code in Noted once '
-             '(otherwise it asks you to have them open Noted). Writes while '
-             'Noted is closed work only for a box the user allowed that for. If the '
-             'user asks you to help with a Noted sync conflict, call '
-             'merge_requests with the page or binder code, merge the two '
-             'versions, and send the result with propose_merge.',
+             'user saved a code in Noted under a name, pass that name as '
+             '"code_alias" on every call: a page or binder code also lets you '
+             'read the Privileged pages it covers, and a box code lets you '
+             'read (and, for a Writer code, write) one AI box. Never ask for a '
+             'code in the chat: the user saves it in Noted, in the dialog '
+             'that shows it ("Save for a local AI as..."), and gives you only '
+             'the name. A code the user pasted by hand still works as "code". '
+             'Start with list_pages or search, then read_page. While Noted '
+             'runs it checks codes; while it is closed the server checks them '
+             'against the saved codes, and the user must have approved the '
+             'code in Noted once (otherwise it asks you to have them open '
+             'Noted). Writes while Noted is closed work only for a box the '
+             'user allowed that for. If the user asks you to help with a Noted '
+             'sync conflict, call merge_requests with the alias of the page or '
+             'binder code, merge the two versions, and send the result with '
+             'propose_merge.',
        ) {
-    registerTool(listPagesTool, (r) => _run(() => toolbox.listPages(code: _opt(r, 'code'))));
-    registerTool(readPageTool, (r) => _run(() => toolbox.readPage(_arg(r, 'page_id'), code: _opt(r, 'code'))));
-    registerTool(readBoxTool, (r) => _run(() => toolbox.readBox(_arg(r, 'box_id'), code: _opt(r, 'code'), pageId: _opt(r, 'page_id'))));
-    registerTool(searchTool, (r) => _run(() => toolbox.search(_arg(r, 'query'), code: _opt(r, 'code'))));
-    registerTool(writeBoxTool, _writeBox);
-    registerTool(describeCodeTool, (r) => _run(() => toolbox.describeCode(_opt(r, 'code'))));
-    registerTool(mergeRequestsTool, (r) => _run(() => toolbox.mergeRequests(_opt(r, 'code'))));
-    registerTool(proposeMergeTool, _proposeMerge);
+    _tool(listPagesTool, (r, code) => _run(() => toolbox.listPages(code: code)));
+    _tool(readPageTool, (r, code) => _run(() => toolbox.readPage(_arg(r, 'page_id'), code: code)));
+    _tool(readBoxTool, (r, code) => _run(() => toolbox.readBox(_arg(r, 'box_id'), code: code, pageId: _opt(r, 'page_id'))));
+    _tool(searchTool, (r, code) => _run(() => toolbox.search(_arg(r, 'query'), code: code)));
+    _tool(writeBoxTool, _writeBox);
+    _tool(describeCodeTool, (r, code) => _run(() => toolbox.describeCode(code)));
+    _tool(mergeRequestsTool, (r, code) => _run(() => toolbox.mergeRequests(code)));
+    _tool(proposeMergeTool, _proposeMerge);
     for (final t in stewardTools) {
-      registerTool(t, (r) => _run(() => toolbox.steward(t.name, code: _opt(r, 'code'), args: {...?r.arguments}..remove('code'))));
+      _tool(t, (r, code) => _run(() => toolbox.steward(t.name, code: code, args: {...?r.arguments})));
     }
   }
 
   /// The tools' implementation, with this process's session id.
   final NotedToolbox toolbox;
+
+  final AliasReader _aliases;
+
+  /// What every tool's call goes through (0272). The tool is registered
+  /// without the library's own argument check, which would echo a value of the
+  /// wrong type: here `code`, `code_alias` and `alias` (nested ones too) are
+  /// checked first and refused with a fixed text, then the schema's own
+  /// validation runs on the rest. The alias resolves here, in one place; an
+  /// alias that doesn't resolve becomes a fresh code that was never issued, so
+  /// the call goes on as one with a revoked code. `code` and `code_alias` are
+  /// removed from the arguments [impl] gets, which sees the code only as its
+  /// second argument; the alias name is never logged or echoed.
+  void _tool(Tool tool, FutureOr<CallToolResult> Function(CallToolRequest r, String? code) impl) {
+    registerTool(tool, (r) async {
+      final args = r.arguments ?? const <String, Object?>{};
+      if (_hasNonText(args)) return _fail('code, code_alias and alias must be text.');
+      final code = args['code'] as String?;
+      final alias = args['code_alias'] as String?;
+      if (code != null && alias != null) return _fail('Give either code_alias or code, not both.');
+      final rest = {...args}
+        ..remove('code')
+        ..remove('code_alias');
+      final errors = tool.inputSchema.validate(rest);
+      if (errors.isNotEmpty) {
+        // The kind and the path only: the value is the caller's, and may be a code.
+        return CallToolResult(
+          content: [
+            for (final e in errors) Content.text(text: '${e.error.name} at path #root${e.path.map((p) => '["$p"]').join()}'),
+          ],
+          isError: true,
+        );
+      }
+      final String? resolved = alias == null ? code : (await _aliases.resolve(alias) ?? neverIssuedCode());
+      return runZoned(
+        () => impl(CallToolRequest(name: r.name, arguments: rest, meta: r.meta), resolved),
+        zoneValues: {viaAliasKey: alias != null},
+      );
+    }, validateArguments: false);
+  }
+
+  static CallToolResult _fail(String text) => CallToolResult(content: [TextContent(text: text)], isError: true);
+
+  // Whether a `code`, `code_alias` or `alias` anywhere in [v] (a map, or a
+  // list of them) holds something other than text.
+  static bool _hasNonText(Object? v) {
+    if (v is Map) {
+      for (final e in v.entries) {
+        if ((e.key == 'code' || e.key == 'code_alias' || e.key == 'alias') && e.value is! String) return true;
+        if (_hasNonText(e.value)) return true;
+      }
+    } else if (v is List) {
+      for (final e in v) {
+        if (_hasNonText(e)) return true;
+      }
+    }
+    return false;
+  }
 
   @override
   FutureOr<InitializeResult> initialize(InitializeRequest request) {
@@ -89,7 +153,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     return CallToolResult(content: [TextContent(text: out.text)], isError: out.isError);
   }
 
-  Future<CallToolResult> _writeBox(CallToolRequest r) {
+  Future<CallToolResult> _writeBox(CallToolRequest r, String? code) {
     final content = r.arguments?['content'];
     final expect = r.arguments?['expect_revision'];
     final entry = r.arguments?['entry_id'];
@@ -105,7 +169,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
           ? (text: aiEntryIdText, isError: true)
           : toolbox.writeBox(
               boxId: _arg(r, 'box_id'),
-              code: _opt(r, 'code'),
+              code: code,
               mode: _arg(r, 'mode'),
               content: content,
               expectRevision: _opt(r, 'expect_revision'),
@@ -114,29 +178,35 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     );
   }
 
-  Future<CallToolResult> _proposeMerge(CallToolRequest r) {
+  Future<CallToolResult> _proposeMerge(CallToolRequest r, String? code) {
     final content = r.arguments?['content'];
     return _run(
       () async => content is! String
           ? (text: 'content is required (the merged markdown).', isError: true)
-          : toolbox.proposeMerge(code: _opt(r, 'code'), requestId: _arg(r, 'request_id'), content: content),
+          : toolbox.proposeMerge(code: code, requestId: _arg(r, 'request_id'), content: content),
     );
   }
 
+  static final Schema _aliasProperty = Schema.string(
+    description:
+        'The name the user saved a code under in Noted. Pass it on every call '
+        'you were given one for. Never ask the user for a code in the chat.',
+  );
+
   static final Schema _codeProperty = Schema.string(
     description:
-        'The code the user gave you (starts with noted_). Pass it on every call '
-        'you were given one for.',
+        'A code the user pasted into this chat by hand (starts with noted_). Use '
+        'code_alias instead whenever you have one. Never ask the user for a code.',
   );
 
   static final listPagesTool = Tool(
     name: 'list_pages',
     description:
         'Lists the Noted pages you may see, as JSON: id, title, parent page id, '
-        'access (open or privileged) and folder or binder. Without a code that '
-        'is the Open pages; with the code the user gave you for a page or '
-        'binder, also the pages it covers. A box code does not list pages.',
-    inputSchema: Schema.object(properties: {'code': _codeProperty}),
+        'access (open or privileged) and folder or binder. Without a code_alias that '
+        'is the Open pages; with the alias of a page or '
+        'binder code, also the pages it covers. A box code does not list pages.',
+    inputSchema: Schema.object(properties: {'code_alias': _aliasProperty, 'code': _codeProperty}),
     annotations: ToolAnnotations(readOnlyHint: true),
   );
 
@@ -148,12 +218,12 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'drawings, images and files are [drawing], [image: alt text], [file: '
         'name]. A flow box is an outline of its items, statuses and links, '
         'then its data as JSON. AI boxes are markdown too, and what an AI wrote is marked '
-        '<ai-written>. Pass the code the user gave you for a Privileged page '
+        '<ai-written>. Pass the alias of the code the user saved for a Privileged page '
         'or its binder. You see boxes only by their id.',
     inputSchema: Schema.object(
       properties: {
         'page_id': Schema.string(description: 'The page id from list_pages or search.'),
-        'code': _codeProperty,
+        'code_alias': _aliasProperty, 'code': _codeProperty,
       },
       required: ['page_id'],
     ),
@@ -163,9 +233,9 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
   static final readBoxTool = Tool(
     name: 'read_box',
     description:
-        'Reads one box by its id, as read_page shows it. With a box code the '
-        'user gave you (a Reader or Writer code) this reads that AI box and '
-        'tells you nothing about its page. Without a code it reads a box on '
+        'Reads one box by its id, as read_page shows it. With the alias of a box code the '
+        'user saved (a Reader or Writer code) this reads that AI box and '
+        'tells you nothing about its page. Without a code_alias it reads a box on '
         'an Open page.',
     inputSchema: Schema.object(
       properties: {
@@ -173,7 +243,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'page_id': Schema.string(
           description: 'The page the box is on (box ids are only unique per page). Optional; a box code ignores it.',
         ),
-        'code': _codeProperty,
+        'code_alias': _aliasProperty, 'code': _codeProperty,
       },
       required: ['box_id'],
     ),
@@ -188,7 +258,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'looks only at the pages you can read: the Open ones, and with a page '
         'or binder code the pages it covers.',
     inputSchema: Schema.object(
-      properties: {'query': Schema.string(description: 'Words to find.'), 'code': _codeProperty},
+      properties: {'query': Schema.string(description: 'Words to find.'), 'code_alias': _aliasProperty, 'code': _codeProperty},
       required: ['query'],
     ),
     annotations: ToolAnnotations(readOnlyHint: true),
@@ -197,8 +267,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
   static final writeBoxTool = Tool(
     name: 'write_box',
     description:
-        'Writes markdown to an AI box with the Writer code the user gave you '
-        'for it. While Noted runs it decides (the user may have to allow this '
+        'Writes markdown to an AI box with the alias of its Writer code '
+        '(code_alias). While Noted runs it decides (the user may have to allow this '
         'code or each write); while Noted is closed the write goes through '
         'only if the user allowed closed-app writes for the box. The user '
         'sets what a Writer code may do per box (its Writer permission): '
@@ -228,7 +298,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     inputSchema: Schema.object(
       properties: {
         'box_id': Schema.string(description: 'The id of the AI box.'),
-        'code': Schema.string(description: 'The Writer code the user gave you for this box.'),
+        'code_alias': _aliasProperty,
+        'code': _codeProperty,
         'content': Schema.string(description: 'The markdown to write.'),
         'mode': Schema.string(
           description:
@@ -247,7 +318,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
               'no other entry of this code and box. Send it again with the same content to retry safely.',
         ),
       },
-      required: ['box_id', 'code', 'content', 'mode'],
+      required: ['box_id', 'content', 'mode'],
     ),
     annotations: ToolAnnotations(readOnlyHint: false, destructiveHint: false),
   );
@@ -269,9 +340,9 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'enough). Nothing here changes any page.',
     inputSchema: Schema.object(
       properties: {
-        'code': Schema.string(description: 'The page or binder code the user gave you.'),
+        'code_alias': _aliasProperty,
+        'code': _codeProperty,
       },
-      required: ['code'],
     ),
     annotations: ToolAnnotations(readOnlyHint: true),
   );
@@ -289,18 +360,19 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'expired or was withdrawn fails with no_request.',
     inputSchema: Schema.object(
       properties: {
-        'code': Schema.string(description: 'The page or binder code the user gave you.'),
+        'code_alias': _aliasProperty,
+        'code': _codeProperty,
         'request_id': Schema.string(description: 'The request id from merge_requests.'),
         'content': Schema.string(description: 'The merged box content, as markdown.'),
       },
-      required: ['code', 'request_id', 'content'],
+      required: ['request_id', 'content'],
     ),
     annotations: ToolAnnotations(readOnlyHint: false, destructiveHint: false),
   );
 
   static Schema _s(String d) => Schema.string(description: d);
 
-  static final Schema _stewardCode = Schema.string(description: 'The steward code the user gave you for this binder.');
+  static final Schema _stewardCode = _codeProperty;
 
   static final Schema _ops = Schema.list(
     description:
@@ -324,7 +396,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       Tool(
         name: name,
         description: description,
-        inputSchema: Schema.object(properties: {'code': _stewardCode, ...props}, required: ['code', ...required]),
+        inputSchema: Schema.object(properties: {'code_alias': _aliasProperty, 'code': _stewardCode, ...props}, required: required),
         annotations: ToolAnnotations(readOnlyHint: read, destructiveHint: false),
       );
 
@@ -394,7 +466,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
       'create_box',
       'Creates a box on a page, owned by this steward at "organize": a note box from markdown (content), a flow box from '
           'flow ops (type "flow", ops), shown as a roadmap by default, or an empty AI box (type "ai"; it takes no content: '
-          'ask the user for its Writer code with request_writer_code). One call can hold a whole roadmap: '
+          'ask the user for access to it with request_writer_code). One call can hold a whole roadmap: '
           'supply ids, and later ops may name ids from earlier ones (phases are top-level items, steps their '
           'children). A flow box is laid out by Noted: send items, links, lanes (groups) and an optional direction, never positions. '
           'A lost answer may mean the box was made: check with read_page before creating it again.',
@@ -469,14 +541,15 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
     _stewardTool(
       'request_writer_code',
       'Asks the user, in Noted, for Writer codes for AI boxes this steward made and may organize (steward_info lists '
-          'them). Give one box (page_id, box_id, label, permission, closed_writes) or up to 12 in "boxes": the user '
-          'sees one question for all of them. Needs Noted running. If the user allows it, the answer holds one entry '
-          'per box: its new code, or why that box was refused. A code is shown only in this answer: hand it to the '
-          'AI that should write the box, and never log or store it. A new code retires the box\'s earlier Writer '
+          'them). Give one box (page_id, box_id, alias, label, permission, closed_writes) or up to 12 in "boxes": the user '
+          'sees one question for all of them and allowing it saves each code on this computer under your alias. Needs Noted running. If the user allows it, the answer holds one entry '
+          'per box: its alias, or why that box was refused. You never see a code. Tell the '
+          'AI that should write the box the alias, to pass as code_alias. A new code retires the box\'s earlier Writer '
           'code. The user can revoke a code in Noted at any time. timeout: the question was shown and nobody answered '
           'in time; nothing was changed. Ask again; the user may be away.',
       {
         'page_id': _s('The page of the box (one box).'),
+        'alias': _s('The name to save the code under on this computer (one box): 1 to 64 letters, digits, spaces, "-", "_" or ".". The user sees it in the question.'),
         'box_id': _s('The AI box (one box).'),
         'label': _s('What the code is for, shown to the user (one box).'),
         'permission': Schema.string(
@@ -485,16 +558,17 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         ),
         'closed_writes': Schema.bool(description: 'Whether the code may write while Noted is closed (one box).'),
         'boxes': Schema.list(
-          description: 'Several boxes in one question (at most 12), each with page_id, box_id, label, permission and closed_writes.',
+          description: 'Several boxes in one question (at most 12), each with page_id, box_id, alias, label, permission and closed_writes.',
           items: Schema.object(
             properties: {
               'page_id': _s('The page of the box.'),
+              'alias': _s('The name to save the code under on this computer.'),
               'box_id': _s('The AI box.'),
               'label': _s('What the code is for.'),
               'permission': Schema.string(description: '"append", "edit" or "full".', enumValues: ['append', 'edit', 'full']),
               'closed_writes': Schema.bool(description: 'Whether the code may write while Noted is closed.'),
             },
-            required: ['page_id', 'box_id', 'label', 'permission', 'closed_writes'],
+            required: ['page_id', 'box_id', 'alias', 'label', 'permission', 'closed_writes'],
           ),
         ),
       },
@@ -505,12 +579,11 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
   static final describeCodeTool = Tool(
     name: 'describe_code',
     description:
-        'Asks Noted what a code the user gave you covers: a box, a page or a '
+        'Asks Noted what a code (pass its code_alias) covers: a box, a page or a '
         'binder (by id), your role (reader or writer) and when it expires. '
         'Needs Noted running.',
     inputSchema: Schema.object(
-      properties: {'code': Schema.string(description: 'The code the user gave you.')},
-      required: ['code'],
+      properties: {'code_alias': _aliasProperty, 'code': _codeProperty},
     ),
     annotations: ToolAnnotations(readOnlyHint: true),
   );

@@ -102,8 +102,8 @@ class AiApprovalRequest {
   String get message {
     if (writerCodes != null) {
       final who = app == _unnamedApp ? 'an app that gave no name' : 'app "$app", as it says';
-      return 'The steward of ${stewardBinder ?? 'this binder'} ($who) asks for Writer codes for ${writerCodes!.length == 1 ? 'one box' : '${writerCodes!.length} boxes'}. Its app receives the codes and can '
-          'write to these boxes or pass the codes to other chats.';
+      return 'The steward of ${stewardBinder ?? 'this binder'} ($who) asks for Writer codes for ${writerCodes!.length == 1 ? 'one box' : '${writerCodes!.length} boxes'}. Noted saves each code on this computer under the name shown; the steward never sees a code, and any AI app on this computer that uses Noted\'s server can use the name to '
+          'write to these boxes.';
     }
     final box = autoCommitName;
     if (box != null) {
@@ -131,6 +131,17 @@ class AiApprovalRequest {
   }
 }
 
+/// What a request for Writer codes without an alias is refused with: the AI
+/// server is older than this Noted, so nothing is issued and no code is answered.
+const String stewardCodesAliasMissingText =
+    'Each box needs an "alias": the name Noted saves its code under on this computer. If one was given and still missing here, the AI server is older than Noted: update it.';
+
+/// What a request for an alias is refused with when another code holds the name.
+const String stewardCodesAliasTakenText = 'That alias is already saved for another code. Choose another name.';
+
+/// Where a box's alias stands in a request for Writer codes (0272).
+enum AiAliasProgress { pending, saved, revoked, leftOver }
+
 /// One box of a steward's request for Writer codes, as the question shows it.
 /// Every field is its own line in the dialog (never inside a sentence), and
 /// the strings are cleaned like an app name and cut to 80 characters.
@@ -142,6 +153,7 @@ class AiWriterCodeRow {
     required this.permission,
     required this.closedWrites,
     required this.replacesWriter,
+    required this.alias,
   });
 
   /// The box's first line, or `empty`.
@@ -162,6 +174,10 @@ class AiWriterCodeRow {
   /// Whether the box has a live Writer code that this one retires.
   final bool replacesWriter;
 
+  /// The name the code is saved under on this computer (0272); the AI receives
+  /// this name, never the code.
+  final String alias;
+
   /// The permission as the dialog says it.
   String get permissionText => switch (permission) {
     AiWriterPermission.append => 'Append only',
@@ -179,6 +195,7 @@ class AiWriterCodeAsk {
     required this.label,
     required this.permission,
     required this.closedWrites,
+    required this.alias,
   });
 
   final String page;
@@ -186,6 +203,9 @@ class AiWriterCodeAsk {
   final String label;
   final AiWriterPermission permission;
   final bool closedWrites;
+
+  /// The alias to save the code under, as the steward named it (cleaned).
+  final String alias;
 }
 
 /// A box that passed the checks of a request_writer_code: what the question
@@ -258,6 +278,15 @@ class AiWriterCodePlan {
   /// The new code entry is known to be in the page file (the housekeeping and
   /// the activity line ran).
   bool inFile = false;
+
+  /// The code id the alias held when the question was prepared: the id of this
+  /// box's Writer, or a revoked code's. The save compares with it under the
+  /// lock. Null: the name was free.
+  String? aliasSeenId;
+
+  /// How the alias of the new code ended (0272): saved; saved nowhere, so the
+  /// code was revoked; or saved nowhere and the revoke did not land either.
+  AiAliasProgress aliasProgress = AiAliasProgress.pending;
 
   /// Told once when the box is known to be in the page file.
   void Function()? onInFile;
@@ -1012,6 +1041,16 @@ class AiLinkAuthority {
       // The request was answered while eligibility was checked: no question is shown.
       if (abandoned) return;
       final mine = check.plans;
+      // The store of aliases is readable and a restricted file can be made, so a
+      // broken store never retires a working Writer; and no name is taken from a
+      // code that still works (0272). Before any question.
+      final aliasRefusal = await _checkAliases(mine);
+      if (aliasRefusal != null) {
+        final text = batch ? 'boxes[${aliasRefusal.index}]: ${aliasRefusal.error.message}' : aliasRefusal.error.message;
+        decided = AiLinkResponse.error(aliasRefusal.error.code, text);
+        return;
+      }
+      if (abandoned) return;
       for (final p in mine) {
         p.abandoned = () => abandoned;
         p.onInFile = () {
@@ -1069,6 +1108,7 @@ class AiLinkAuthority {
             permission: p.ask.permission,
             closedWrites: p.ask.closedWrites,
             replacesWriter: p.writerIds.isNotEmpty,
+            alias: p.ask.alias,
           ),
       ];
       final answer = await _ask(
@@ -1146,6 +1186,7 @@ class AiLinkAuthority {
       if (plans.isEmpty) return AiLinkResponse.error(AiLinkCode.busy, 'The request ran out of time. Ask again.');
       return AiLinkStewardDone({
         'codes': [for (final p in plans) _writerCodeEntry(p)],
+        'use': 'Pass each alias to the AI that should write the box, as code_alias. Noted holds the code; you never see it.',
       });
     } finally {
       timer?.cancel();
@@ -1153,12 +1194,72 @@ class AiLinkAuthority {
     }
   }
 
-  // One box's entry in the answer: its recorded code, its own refusal, or busy
-  // (not started, or not recorded in time).
+  // The alias checks before the question (0272): the store, then each box's
+  // name. A name is refused when a live, expired or not-found code holds it,
+  // unless it is the alias of the same box's Writer (which issuing retires). The
+  // code id seen here is the one the save compares with.
+  Future<({int index, AiLinkError error})?> _checkAliases(List<AiWriterCodePlan> plans) async {
+    final s = service.aliases;
+    if (s == null) {
+      return (index: 0, error: AiLinkError(AiLinkCode.notWritable, "Noted can't save names for an AI on this computer, because it can't find the folder to keep them in, so it issues no codes for an AI here. Tell the user to open Noted's settings and copy a code by hand."));
+    }
+    final status = s.check();
+    if (status != AiAliasSave.saved) {
+      return (index: 0, error: AiLinkError(AiLinkCode.busy, AiAccessService.aliasFailureText(status)));
+    }
+    final file = s.read();
+    for (var i = 0; i < plans.length; i++) {
+      final p = plans[i];
+      final held = file.named(p.ask.alias);
+      if (held == null) {
+        // An entry Noted can't read is kept and its name isn't free.
+        if (file.has(p.ask.alias)) return (index: i, error: AiLinkError(AiLinkCode.badRequest, stewardCodesAliasTakenText));
+        p.aliasSeenId = null;
+        continue;
+      }
+      final id = held.codeId;
+      if (id != null && p.writerIds.contains(id)) {
+        p.aliasSeenId = id;
+        continue;
+      }
+      final state = id == null ? AiAliasCodeState.notFound : await service.aliasCodeState(id);
+      if (state != AiAliasCodeState.revoked) {
+        return (index: i, error: AiLinkError(AiLinkCode.badRequest, stewardCodesAliasTakenText));
+      }
+      p.aliasSeenId = id;
+    }
+    return null;
+  }
+
+  // One box's entry in the answer: its alias once saved, its own refusal, or
+  // busy (not started, or not recorded in time). The code never leaves the app.
   Map<String, Object?> _writerCodeEntry(AiWriterCodePlan p) {
     final entry = <String, Object?>{'page': p.ask.page, 'box': p.ask.box};
-    final token = p.recordedToken;
-    if (token != null) return {...entry, 'code': token};
+    final retired = p.writerIds.isNotEmpty ? ' The earlier Writer code is already retired.' : '';
+    if (p.recordedToken != null) {
+      switch (p.aliasProgress) {
+        case AiAliasProgress.saved:
+          return {...entry, 'alias': p.ask.alias};
+        case AiAliasProgress.revoked:
+          return {
+            ...entry,
+            'refused': AiLinkCode.saveFailed.wire,
+            'message': "The alias couldn't be saved, so the new code was revoked.$retired",
+          };
+        case AiAliasProgress.leftOver:
+          return {
+            ...entry,
+            'refused': AiLinkCode.saveFailed.wire,
+            'message': "The alias couldn't be saved and the new code couldn't be revoked. A code nobody holds is left: revoke it in Noted.$retired",
+          };
+        case AiAliasProgress.pending:
+          return {
+            ...entry,
+            'refused': AiLinkCode.busy.wire,
+            'message': p.writerIds.isNotEmpty ? 'Not confirmed: check in Noted. Whether the earlier Writer code is retired is not known.' : 'Not confirmed: check in Noted.',
+          };
+      }
+    }
     final e = p.refusal;
     if (e != null) return {...entry, 'refused': e.code.wire, 'message': e.message};
     return {...entry, 'refused': AiLinkCode.busy.wire, 'message': 'Not issued: the request ran out of time. Ask again.'};
@@ -1169,14 +1270,15 @@ class AiLinkAuthority {
   Object _writerCodeAsks(Map<String, Object?> args) {
     AiLinkError bad(String m) => AiLinkError(AiLinkCode.badRequest, m);
     final raw = args['boxes'];
-    final single = ['page_id', 'box_id', 'label', 'permission', 'closed_writes'].any(args.containsKey);
-    if (raw != null && single) return bad('Give either boxes or one box (page_id, box_id, label, permission, closed_writes), not both.');
+    final single = ['page_id', 'box_id', 'alias', 'label', 'permission', 'closed_writes'].any(args.containsKey);
+    if (raw != null && single) return bad('Give either boxes or one box (page_id, box_id, alias, label, permission, closed_writes), not both.');
     if (raw != null && raw is! List) return bad('boxes must be a list.');
     final list = raw == null ? [args] : (raw as List);
     if (list.isEmpty) return bad('boxes is empty.');
     if (list.length > stewardWriterCodesMax) return bad('At most $stewardWriterCodesMax boxes in one request.');
     final out = <AiWriterCodeAsk>[];
     final seen = <String, int>{};
+    final seenAlias = <String, int>{};
     for (var i = 0; i < list.length; i++) {
       final e = list[i];
       final at = raw == null ? '' : 'boxes[$i]: ';
@@ -1186,16 +1288,25 @@ class AiLinkAuthority {
       final label = e['label'];
       final permission = e['permission'];
       final closed = e['closed_writes'];
+      final aliasArg = e['alias'];
       if (page is! String || page.isEmpty || box is! String || box.isEmpty) return bad('${at}page_id and box_id are required.');
       if (label is! String || _cleanField(label).isEmpty) return bad('${at}label is required.');
       final p = permission is String ? AiWriterPermission.values.where((v) => v.wire == permission).firstOrNull : null;
       if (p == null) return bad('${at}permission must be "append", "edit" or "full".');
       if (closed is! bool) return bad('${at}closed_writes must be true or false.');
+      // Each box takes an alias: the code never crosses the link (0272). A server
+      // older than this app sends none.
+      if (aliasArg == null) return bad('$at$stewardCodesAliasMissingText');
+      final alias = aliasArg is String ? cleanAiAliasName(aliasArg) : null;
+      if (alias == null) return bad('${at}alias: $aiAliasNameRule');
+      final sameAlias = seenAlias[alias];
+      if (sameAlias != null) return bad('${at}repeats the alias of boxes[$sameAlias]: each box needs its own alias.');
+      seenAlias[alias] = i;
       final key = '$page\u0000$box';
       final first = seen[key];
       if (first != null) return bad('${at}repeats boxes[$first]: the same box twice.');
       seen[key] = i;
-      out.add(AiWriterCodeAsk(page: page, box: box, label: _cleanField(label), permission: p, closedWrites: closed));
+      out.add(AiWriterCodeAsk(page: page, box: box, label: _cleanField(label), permission: p, closedWrites: closed, alias: alias));
     }
     return out;
   }

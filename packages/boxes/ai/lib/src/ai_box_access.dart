@@ -5,6 +5,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:noted_core/noted_core.dart';
 
+import 'ai_alias_offer.dart';
+
 /// What an AI box needs from the app to manage its own connections (per-box
 /// codes, run 2026-11-01-02). The app implements it over its local
 /// `ai-access.json` store and activity log and hands it to `AiModule`'s
@@ -57,6 +59,18 @@ abstract class AiBoxAccess implements Listenable {
   /// while Noted was closed ([AiActivityEntry.extra] `"closed": true`).
   List<AiActivityEntry> activity(String boxId);
 
+  /// The alias names saved on this computer for the code [codeId] (0272), in
+  /// the order saved. Empty when there are none or aliases aren't available.
+  List<String> aliasNames(String codeId);
+
+  /// Removes the alias [name] if it still holds the code [codeId]. Returns what
+  /// to tell the user when it couldn't be done, else null.
+  Future<String?> removeAlias(String name, String codeId);
+
+  /// The offer to save the new code [code] under an alias, or null when this
+  /// host has no alias store.
+  AiAliasOffer? aliasOffer(String code);
+
   /// A short message when the store can't be read right now, else null.
   String? get problem;
 }
@@ -101,6 +115,15 @@ final class NoAiBoxAccess extends ChangeNotifier implements AiBoxAccess {
 
   @override
   List<AiActivityEntry> activity(String boxId) => const [];
+
+  @override
+  List<String> aliasNames(String codeId) => const [];
+
+  @override
+  Future<String?> removeAlias(String name, String codeId) async => null;
+
+  @override
+  AiAliasOffer? aliasOffer(String code) => null;
 
   @override
   String? get problem => null;

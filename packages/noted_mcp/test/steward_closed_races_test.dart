@@ -192,7 +192,7 @@ void main() {
 
   group('two server processes', () {
     test('a second process writes the same page while the first waits to publish: both boxes land, neither overwrites the other', () async {
-      final process = await Process.start('dart', ['run', 'bin/noted_mcp.dart', '--data-dir', data.path], runInShell: true);
+      final process = await Process.start('dart', ['run', 'bin/noted_mcp.dart', '--data-dir', data.path, '--alias-dir', '${data.path}/no-aliases'], runInShell: true);
       // Started through the shell: on Windows kill() would end only cmd.exe, so end
       // the whole tree there.
       addTearDown(() {
