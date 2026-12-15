@@ -2121,6 +2121,14 @@ void main() {
       }, timeout: const Timeout(Duration(minutes: 1)));
     }
 
+    // A round of the mark's own timer can still hold the page (busy) after
+    // the write a test counts, or start right after a re-check freed it; a
+    // move then is refused, as it should be. Waits until neither is so.
+    Future<void> settled() => until(
+      () => nb.stuckStateForTest(id).startsWith('busy=null ') && !(nb.inFlightForTest ?? '').contains('recoverPending'),
+      'no re-check round to hold the page',
+    );
+
     // Parks the mark: sync puts the old file back at every re-check, wherever
     // the page's file is at that moment. [writes] counts the rounds.
     Future<int Function()> park() async {
@@ -2139,6 +2147,7 @@ void main() {
       await recheck();
       await recheck();
       await until(() => nb.consumedCopiesForTest.values.any((p) => p), 'the mark to be parked');
+      await settled();
       expect(writes, 3);
       return () => writes;
     }
@@ -2276,6 +2285,7 @@ void main() {
       await recheck();
       await until(() async => writes() == 4, 'the one extra round');
       expect(writes(), 4, reason: 'the one extra round');
+      await settled();
       final extraDir = await Directory('${root.path}${sep}extra').create();
       expect(await nb.moveToFolder(id, extraDir.path), isTrue);
       await nb.checkFile(pathOf(id));
