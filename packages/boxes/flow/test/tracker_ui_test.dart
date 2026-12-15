@@ -1287,6 +1287,22 @@ void main() {
       expect(find.textContaining('2. Change'), findsNothing);
     });
 
+    testWidgets('a closed Type and Priority group leaves no blank band: the list is as tall as its rows', (t) async {
+      final ops = <Object?>[
+        {'op': 'updateItem', 'id': 'w1', 'fields': {'type': 'feature'}, 'expect': {'type': 'bug'}},
+        {'op': 'updateItem', 'id': 'w4', 'fields': {'type': 'cleanup', 'priority': 'p0'}, 'expect': {'type': null, 'priority': null}},
+        {'op': 'updateItem', 'id': 'w5', 'fields': {'priority': 'p0'}, 'expect': {'priority': 'p2'}},
+      ];
+      final n = ValueNotifier([proposal('pg2', ops)]);
+      await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));
+      await openReview(t);
+      await tap(t, 'flow-proposal-approve-pg2');
+      expect(t.getSize(key('flow-approval-lines')).height, lessThan(flowApprovalListMinHeight), reason: 'one row, not a 96 px band');
+      await t.tap(key('flow-approval-group'));
+      await t.pump();
+      expect(t.getSize(key('flow-approval-lines')).height, greaterThan(flowApprovalListMinHeight), reason: 'opened, the three lines show');
+    });
+
     testWidgets('U-4: the changes are worded once when the question opens, and not again at Approve', (t) async {
       final n = ValueNotifier([proposal('pw1', [add('n1', 'New one'), add('n2', 'New two')])]);
       final p = await pumpTracker(t, trackerFlow(), boxId: trackerBoxId, module: trackerModule(source(n, [])));

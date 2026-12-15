@@ -1647,7 +1647,17 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
         showHandles: editable,
       ),
     );
-    if (!editable) return KeyedSubtree(key: const ValueKey('flow-flowchart'), child: chart);
+    // A group's name cut short in its frame is read in a tooltip on the name.
+    final tips = <Widget>[
+      for (final f in l.frames)
+        if (flowFrameTitleCut(f.rect, _shown.groupsById[f.group]?.name ?? ''))
+          Positioned.fromRect(
+            key: ValueKey('flow-frame-title-${f.group}'),
+            rect: flowFrameTitleRect(f.rect, _shown.groupsById[f.group]!.name).shift(-flowchartScroll),
+            child: Tooltip(message: _shown.groupsById[f.group]!.name, child: const SizedBox.expand()),
+          ),
+    ];
+    if (!editable) return Stack(key: const ValueKey('flow-flowchart'), children: [Positioned.fill(child: chart), ...tips]);
     chart = GestureDetector(
       key: const ValueKey('flow-flowchart'),
       behavior: HitTestBehavior.opaque,
@@ -1671,6 +1681,7 @@ class FlowBoxViewState extends State<FlowBoxView> with DraftCommitHook<FlowBoxVi
     return Stack(
       children: [
         Positioned.fill(child: chart),
+        ...tips,
         if (at != null) Positioned(
           left: at.left + 6,
           top: at.center.dy - 16,

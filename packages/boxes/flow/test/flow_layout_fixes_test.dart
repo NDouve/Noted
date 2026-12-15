@@ -11,6 +11,7 @@ import 'package:noted_box_flow/noted_box_flow.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'flow_graph_fixtures.dart';
+import 'tracker_test_support.dart';
 
 // Run 2026-12-14-02, task 8 item 8: the Flowchart's links keep clear of a
 // group's title. (Arrowheads at gaps of a few pixels and a new row in a drilled
@@ -253,4 +254,21 @@ void main() {
       }
     }
   });
+  testWidgets(
+    'a group name cut short in its frame has a tooltip with the whole name; a name that fits has none',
+    (t) async {
+      const long = 'Payments, refunds, invoices and reconciliation';
+      final data = fflow(
+        [fitem('a', group: 'g'), fitem('b', group: 'h')],
+        [flink('l', 'a', 'b')],
+        groups: [
+          FlowGroup(const {'id': 'g', 'name': long, 'order': 'a'}),
+          FlowGroup(const {'id': 'h', 'name': 'UI', 'order': 'b'}),
+        ],
+      );
+      await pumpTracker(t, data, boxId: trackerBoxId);
+      expect(find.byTooltip(long), findsOneWidget);
+      expect(find.byTooltip('UI'), findsNothing);
+    },
+  );
 }

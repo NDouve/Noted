@@ -208,6 +208,12 @@ Rect flowFrameTitleRect(Rect frame, String name) {
 /// The text style of a group's name (the colour is the painter's).
 const TextStyle flowFrameTitleStyle = TextStyle(fontSize: 10, fontWeight: FontWeight.w600);
 
+/// Whether [name] is cut short (ends in an ellipsis) in [frame].
+bool flowFrameTitleCut(Rect frame, String name) {
+  final tp = TextPainter(text: TextSpan(text: name, style: flowFrameTitleStyle), textDirection: TextDirection.ltr, maxLines: 1)..layout();
+  return tp.width > math.max(1.0, frame.width - 16);
+}
+
 /// The frame titles of [frames] that have a name in [data].
 List<Rect> flowFrameTitles(FlowData data, List<LayeredFrame> frames) => [
   for (final f in frames)

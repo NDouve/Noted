@@ -426,17 +426,33 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
     // The changes keep room for at least their first five lines, as they wrap:
     // the reason and the exit lines share what is left of the window's height
     // after the dialog's own title, buttons and margins.
+    // The Type and Priority changes are one row with their count, opened on a
+    // tap, in the place of the first of them; the rest are lines as before.
+    final typed = _typed ??= () {
+      final all = trackerTypePriorityOps(p.ops ?? const []);
+      return all.length >= flowApprovalGroupMin && all.every((n) => n < lines.length) ? all : const <int>[];
+    }();
+    final entries = [
+      for (var n = 0; n < lines.length; n++)
+        if (!typed.contains(n)) n else if (n == typed.first) -1,
+    ];
     final bodyStyle = Theme.of(context).textTheme.bodyMedium;
     var listMin = 0.0;
-    for (var n = 0; n < lines.length && n < 5; n++) {
+    for (final e in entries.take(5)) {
+      if (e < 0) {
+        listMin += 34; // the group's row
+        continue;
+      }
       final tp = TextPainter(
-        text: TextSpan(text: '${n + 1}. ${lines[n]}', style: bodyStyle),
+        text: TextSpan(text: '${e + 1}. ${lines[e]}', style: bodyStyle),
         textDirection: Directionality.of(context),
         textScaler: MediaQuery.textScalerOf(context),
       )..layout(maxWidth: dialogWidth);
       listMin += tp.height + 4;
     }
-    if (listMin < flowApprovalListMinHeight) listMin = flowApprovalListMinHeight;
+    // With the group the list is what its rows need (no blank band under a closed
+    // group); else it keeps its least height.
+    if (typed.isEmpty && listMin < flowApprovalListMinHeight) listMin = flowApprovalListMinHeight;
     final room = height - (80 + (64 + 76 + 36) * scale) - listMin - 50;
     final compact = height / scale < flowApprovalCompactHeight || width / scale < flowApprovalCompactWidth || room < 128 / 0.95;
     final reasonMax = (room * 0.4).clamp(56.0, 120.0);
@@ -450,16 +466,6 @@ class _TrackerApprovalDialogState extends State<TrackerApprovalDialog> {
           )
         : _area(context, label: label, maxHeight: maxHeight, controller: controller, key: key, child: child);
     Widget line(int n) => Padding(padding: const EdgeInsets.symmetric(vertical: 2), child: Text('${n + 1}. ${lines[n]}'));
-    // The Type and Priority changes are one row with their count, opened on a
-    // tap, in the place of the first of them; the rest are lines as before.
-    final typed = _typed ??= () {
-      final all = trackerTypePriorityOps(p.ops ?? const []);
-      return all.length >= flowApprovalGroupMin && all.every((n) => n < lines.length) ? all : const <int>[];
-    }();
-    final entries = [
-      for (var n = 0; n < lines.length; n++)
-        if (!typed.contains(n)) n else if (n == typed.first) -1,
-    ];
     Widget group() => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
