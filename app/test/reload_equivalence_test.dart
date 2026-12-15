@@ -231,7 +231,28 @@
 // 33. The re-check retires without `consumedCopyHeld` (every read counts as
 //     held): the 8 seeds of 16 that draw `revertedAfterVerify` (1, 2, 4, 5, 11,
 //     14-16) fail, and only those: "the re-check merged the kept copy again".
-//     `revertedRestart` doesn't catch it (the replay at the start has no mark).
+//     `revertedRestart` doesn't catch it as it was counted here (before run
+//     2026-12-14-02 the replay at the start had no mark); since then the new start
+//     adopts the entry's mark and its re-check does the redo, so the four
+//     variants (`revertedAfterVerify`, `revertedRestart`, `revertedSameRev`,
+//     `revertedSameRevRestart`) all reach that check, and the 8 seeds counted
+//     here are not counted again.
+//
+// Rows 50 and 51 (the design note's "rows 38 and 39", renumbered: those numbers
+// were taken; run 2026-12-14-02, task 6, the merged-copy mark in the entry): `conflict:revertedRestart`,
+// `revertedSameRevRestart`, `deletedHeldQuit` and `deletedCrash` end the app
+// with the entry kept, and the new start must adopt its mark.
+//
+// 50. The keep writes no `consumed` key (`_keepConsumedCopy`'s write and verify
+//     without it): the same 46 of the 48 seeds fail as for row 51 (all but 9 and
+//     28), "the restart adopted the merged copy's mark".
+// 51. Listing adopts no mark (`_adoptConsumed` returns at once): 46 of the 48
+//     seeds fail (all but 9 and 28; 61 failures in all, the AI and android
+//     sequences included), "the restart adopted the merged copy's mark",
+//     "the new start adopted the mark" and "a fresh notebook holds the live
+//     notebook's merged-copy marks".
+//     Isolated (the reviewer, with `restart` forced false in `_revertedCopyStep`):
+//     rows 50 and 51 give 71 and 72 failures, at `_deletedCopyStep`'s assertions.
 //
 // Rows 34-37 are for the rename-based move and the delete set-aside (run
 // 2026-11-22-01, task 2, stage D; the scripted kinds of `_xStep`, each run on its
@@ -1226,6 +1247,9 @@ class _Run {
     // A conflict copy's original holds another page of the folder for a moment
     // (own generator, after the others).
     if (_wrng.nextInt(100) < 20) await _swappedOriginalStep(n);
+    // A merged copy's page is deleted inside the window and the app ends (own
+    // generator, after the others).
+    if (_mrng.nextInt(100) < 20) await _deletedCopyStep(n);
   }
 
   /// The step `merge:originalHoldsOtherPage` after step [n] (run 2026-12-04-01,
@@ -3210,9 +3234,19 @@ class _Run {
     if (!recheck) {
       // The caller runs the re-check (for several pages at once).
     } else if (restart) {
+      // The new notebook adopts the entry's mark: its re-check, not a replay,
+      // merges the kept copy again (0183).
       final kind = _kind;
       await _opRestart();
       _kind = kind;
+      expect(nb.consumedCopiesForTest, isNotEmpty, reason: 'the restart adopted the merged copy\'s mark');
+      // The re-check waits while its page is open, and a launch may open it.
+      if (nb.currentId == id) {
+        final other = model.keys.firstWhere((k) => k != id, orElse: () => id);
+        if (other != id) await nb.open(other);
+      }
+      await _recheckConsumed();
+      expect(_disk(id).node(z.id), isNotNull, reason: 'the re-check merged the kept copy again');
     } else {
       beforeRecheck?.call();
       await _recheckConsumed();
@@ -3268,6 +3302,21 @@ class _Run {
     await nb.flush();
     final disk = _disk(id);
     final old = disk.node(zId)! as BoxRecord;
+    // Left out: no user edit, and z is in a waiting merged-copy entry at the disk's
+    // rev. The redo of the entry merges a same-rev box with other content made
+    // outside Noted as a conflict (0183 as amended by 0199 and 0203; main does the
+    // same in one session), which the model of this step does not record.
+    if (!edit) {
+      for (final e in nb.recoveryStoreForTest?.indexEntries ?? const <RecoveryEntry>[]) {
+        if (e.pageId != id || e.consumed == null) continue;
+        final theirs = e.page.node(zId);
+        if (theirs is BoxRecord && theirs.rev == old.rev) {
+          trace.add('  (left out: the redo of a merged copy would conflict it)');
+          _kind = null;
+          return;
+        }
+      }
+    }
     final o = _newBox(_text('foreign'));
     final foreign = BoxRecord.create(
       id: zId,
@@ -3413,6 +3462,76 @@ class _Run {
     m.boxes[z.id] = _val(z);
     await _copyReverted(id, path, disk, z, restart: restart, sameRev: sameRev);
     trace.add('  ($kind done)');
+    await _settle();
+    await verify('step $n ($kind)');
+    kinds.add(kind);
+    _kind = null;
+  }
+
+  /// The steps `conflict:deletedHeldQuit` and `conflict:deletedCrash` after step
+  /// [n] (run 2026-12-14-02, task 6): a conflict copy of a closed page of binder A
+  /// is merged, and the page is deleted inside the re-check's window. Then the
+  /// app ends before the re-check:
+  ///  - `deletedHeldQuit`: A's folder is held by another binder's file, and a
+  ///    normal quit lets the delete go (the held folder's entry waits); the new
+  ///    start is held too, and the hold clears after it;
+  ///  - `deletedCrash`: the app is killed (no quit) and started again.
+  /// The entry carries the merged-copy mark (0183), so the new start adopts it
+  /// and the page stays deleted: a fresh notebook, before the re-check has run,
+  /// lists no page and holds the live notebook's marks (the entry is no kept
+  /// edit). Drawn by `_mrng`, after the other steps.
+  Future<void> _deletedCopyStep(int n) async {
+    if (!_canWrite || model.length < 2) return;
+    final inA = [
+      for (final e in model.entries)
+        if (e.value.loc == 'a' &&
+            !model.values.any((c) => c.parent == e.key) &&
+            e.value.assetText == null &&
+            e.value.files.isEmpty &&
+            e.value.left.isEmpty &&
+            !e.value.hashFile)
+          e.key,
+    ];
+    if (inA.isEmpty) return;
+    final id = inA[_mrng.nextInt(inA.length)];
+    final crash = _mrng.nextBool();
+    final kind = crash ? 'conflict:deletedCrash' : 'conflict:deletedHeldQuit';
+    trace.add('$kind on ${_short(id)} in a');
+    _kind = kind;
+    // The page is closed, the copy merged and deleted: the entry is kept, marked.
+    await nb.open(model.keys.firstWhere((i) => i != id));
+    await nb.flush();
+    final disk = _disk(id);
+    final z = _newBox(_text('copy'));
+    final path = '${dirs['a']!.path}$sep$id-DESKTOP-${++_copyCounter}.canvas';
+    File(path).writeAsStringSync(writePage(disk.insertNode(z)));
+    await nb.checkFile(path);
+    expect(File(path).existsSync(), isFalse, reason: 'seed $seed: the copy is merged and deleted');
+    expect(nb.consumedCopiesForTest, isNotEmpty, reason: 'seed $seed: the merged copy is kept, marked');
+    await nb.delete(id);
+    model.remove(id);
+    final original = _aFile.readAsBytesSync();
+    if (crash) {
+      _drop();
+      await _restartAfterCrash();
+    } else {
+      final other = Binder.create(id: _newBinderId(), title: 'Held $seed', color: binderPalette[3]);
+      await _busyRetry(() async => _aFile.writeAsStringSync(other.write()));
+      await nb.checkBinderFile(_aFile.path);
+      await nb.afterHoldForTest(pathA);
+      expect(_sectionA.hold, BinderHold.otherBinder, reason: 'seed $seed: the folder is held');
+      await nb.discardPendingDelete(); // the quit lets the delete go
+      _drop();
+      await _restartAfterCrash(); // the new start is held too
+      expect(_sectionA.hold, BinderHold.otherBinder, reason: 'seed $seed: held after the start');
+      await _busyRetry(() async => _aFile.writeAsBytesSync(original));
+      await nb.checkBinderFile(_aFile.path);
+      await nb.afterHoldForTest(pathA);
+    }
+    expect(nb.consumedCopiesForTest, isNotEmpty, reason: 'seed $seed: the new start adopted the mark');
+    expect((await nb.pendingRecovery()).entries, isEmpty, reason: 'seed $seed: the entry is no kept edit');
+    // Before the re-check has run: a fresh notebook agrees (no page, the same marks).
+    await verify('step $n ($kind), before the re-check', fresh: true);
     await _settle();
     await verify('step $n ($kind)');
     kinds.add(kind);
@@ -4444,6 +4563,7 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
   late final Random _krng = Random(seed * 71 + 19); // when a landed kept file's copy is rewritten before the kept file goes (_keptReplaceStep)
   late final Random _xrng = Random(seed * 53 + 29); // the scripted move and delete kinds (_xStep)
   late final Random _wrng = Random(seed * 79 + 31); // which copies meet an original that holds another page (_swappedOriginalStep)
+  late final Random _mrng = Random(seed * 67 + 43); // which merged copies are followed by a delete and the end of the app (_deletedCopyStep)
   final Set<(String, String)> _extra = {}; // other names the scripted kinds leave in a place (place, name)
   int _xCounter = 0;
   int _binderStepCount = 0;
@@ -4792,8 +4912,10 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
     await nb.flush();
     // The entry of a merged conflict copy stays until its re-check, which
     // waits while its page is open: the page an earlier step left open may have
-    // one. A fresh launch counts it as a kept edit (the live notebook's mark is
-    // in memory only), so it is retired before the live and fresh counts are compared.
+    // one. It is retired first so that the bytes compared below (the entries of
+    // A among them) are the leg's own: a fresh launch adopts the entry's mark
+    // (0183) and does not count it as a kept edit, but the re-check would retire
+    // it while the folders are compared.
     await _recheckConsumed();
     final original = _aFile.readAsBytesSync();
     final other = Binder.create(id: _newBinderId(), title: 'Held $seed', color: binderPalette[3]);
@@ -5431,37 +5553,21 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
           ...b.tree.roots.expand((r) => [r.id, ...b.tree.descendantsOf(r.id)]),
       };
       expect(listed, model.keys.toSet(), reason: '$where: the pages a fresh notebook lists');
-      // A merged conflict copy's entry stays until its re-check (0183), and the
-      // re-check does not run in a folder held for another binder (0184: its
-      // pages are read-only, nothing is written). Only the live notebook knows
-      // the entry's mark (memory only), so a fresh launch lists the merged copy
-      // and merges it again once the hold clears. Excused only while that merge
-      // changes nothing: one that would bring back a box or a page, or record a
-      // conflict (the known gap of a mark kept in memory only), still fails, as
-      // does any other entry or one of an unheld folder.
-      bool landsWithoutEffect(RecoveryEntry e) {
-        if (e.baseText != null || !model.containsKey(e.pageId) || !File(_pathOf(e.pageId)).existsSync()) return false;
-        final disk = _disk(e.pageId);
-        final again = mergeConflictCopy(
-          disk,
-          e.page,
-          CodecRegistry(),
-          copyTime: e.time.millisecondsSinceEpoch,
-          topOfChain: nb.binderOfPage(e.pageId) == null && disk.meta.parentId == null,
-          forRecovery: true,
-        ).page;
-        return writePage(again) == writePage(disk);
-      }
-
-      final left = [
-        for (final e in (await other.pendingRecovery()).entries)
-          if (!(nb.consumedCopiesForTest.containsKey(e.gen) && nb.holdOfFolder(e.folder) != null && landsWithoutEffect(e))) e,
-      ];
+      // A merged conflict copy's entry stays until its re-check (0183) and is
+      // no edit waiting: the fresh notebook adopts the mark the entry carries,
+      // so what it has left is the same set of generations the live one has
+      // (keys only: `parked` is not stored).
+      final left = (await other.pendingRecovery()).entries;
       expect(
         left,
         isEmpty,
         reason:
             '$where: a fresh notebook has recovery entries: ${[for (final e in left) '${_short(e.pageId)}@${_xName(e.folder)} gen ${e.gen} consumedLive=${nb.consumedCopiesForTest.containsKey(e.gen)} busy=${nb.isBusy(e.pageId)} open=${nb.currentId == e.pageId}']}',
+      );
+      expect(
+        other.consumedCopiesForTest.keys.toSet(),
+        nb.consumedCopiesForTest.keys.toSet(),
+        reason: '$where: a fresh notebook holds the live notebook\'s merged-copy marks',
       );
     } finally {
       other.dispose();
@@ -7336,6 +7442,7 @@ const _expectedKinds = {
   'conflict:plain', 'conflict:replacedMidMerge', 'conflict:originalChanged',
   'conflict:stealPublish', 'conflict:scan', 'conflict:revertedAfterVerify', 'conflict:revertedRestart',
   'conflict:revertedSameRev', 'conflict:revertedSameRevRestart', //
+  'conflict:deletedHeldQuit', 'conflict:deletedCrash', //
   'merge:foreignSameRev', //
   'move:plain', 'move:pendingEdit', 'move:failDestination',
   'move:syncAtSource', //
