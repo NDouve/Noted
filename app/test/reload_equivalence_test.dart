@@ -251,6 +251,8 @@
 //     sequences included), "the restart adopted the merged copy's mark",
 //     "the new start adopted the mark" and "a fresh notebook holds the live
 //     notebook's merged-copy marks".
+//     Isolated (the reviewer, with `restart` forced false in `_revertedCopyStep`):
+//     rows 50 and 51 give 71 and 72 failures, at `_deletedCopyStep`'s assertions.
 //
 // Rows 34-37 are for the rename-based move and the delete set-aside (run
 // 2026-11-22-01, task 2, stage D; the scripted kinds of `_xStep`, each run on its
@@ -3282,12 +3284,9 @@ class _Run {
   Future<void> _foreignSameRevStep(int n) async {
     final edit = _frng.nextBool();
     bool usable(_MPage m, String b) => !m.conflicts.containsKey(b);
-    // A page with an entry waiting is left alone: replaying the entry's older
-    // version of z over the foreign one would be a conflict of its own.
-    final waiting = {for (final e in nb.recoveryStoreForTest?.indexEntries ?? const <RecoveryEntry>[]) e.pageId};
     final cands = [
       for (final e in model.entries)
-        if (!waiting.contains(e.key) && e.value.boxes.keys.any((b) => usable(e.value, b))) e.key,
+        if (e.value.boxes.keys.any((b) => usable(e.value, b))) e.key,
     ];
     if (cands.isEmpty) return;
     final id = cands[_frng.nextInt(cands.length)];
@@ -3303,6 +3302,21 @@ class _Run {
     await nb.flush();
     final disk = _disk(id);
     final old = disk.node(zId)! as BoxRecord;
+    // Left out: no user edit, and z is in a waiting merged-copy entry at the disk's
+    // rev. The redo of the entry merges a same-rev box with other content made
+    // outside Noted as a conflict (0183 as amended by 0199 and 0203; main does the
+    // same in one session), which the model of this step does not record.
+    if (!edit) {
+      for (final e in nb.recoveryStoreForTest?.indexEntries ?? const <RecoveryEntry>[]) {
+        if (e.pageId != id || e.consumed == null) continue;
+        final theirs = e.page.node(zId);
+        if (theirs is BoxRecord && theirs.rev == old.rev) {
+          trace.add('  (left out: the redo of a merged copy would conflict it)');
+          _kind = null;
+          return;
+        }
+      }
+    }
     final o = _newBox(_text('foreign'));
     final foreign = BoxRecord.create(
       id: zId,

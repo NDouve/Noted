@@ -2488,6 +2488,25 @@ void main() {
       expect((onDisk(id).node(box.id)! as BoxRecord).conflicts.single.node, readPage(before).node(box.id)!.toRaw());
     });
 
+    test('(d6) regression guard: an entry with the bytes an app without the mark wrote lists and replays as before', () async {
+      await start();
+      await withCopy();
+      await nb.checkFile(copy);
+      nb.dispose();
+      for (final f in rec.listSync().whereType<File>()) {
+        if (!f.path.endsWith('.entry')) continue;
+        final j = jsonDecode(f.readAsStringSync()) as Map<String, Object?>..remove('consumed');
+        f.writeAsStringSync(jsonEncode(j));
+      }
+      counting = CountingStore(dir);
+      nb = makeNotebook();
+      await nb.load();
+      expect(nb.consumedCopiesForTest, isEmpty, reason: 'no key, no mark');
+      await nb.recoverNowForTest(); // the start replays it, as before: no re-check is waited for
+      expect(await entries(), isEmpty);
+      expect(ids(), {box.id, extra.id}, reason: 'replayed: the copy\'s box is in the page');
+    });
+
     for (final what in ['conflict', 'marker']) {
       final issue = what == 'conflict' ? 'a recorded conflict resolved' : 'a landed marker dismissed';
       test('(f) $issue inside the window, no revert: the entry retires and the issue stays settled', () async {
@@ -3253,6 +3272,8 @@ void main() {
         nb = makeNotebook();
         await nb.load();
         expect(await entries(), hasLength(1), reason: 'a stub is not a deleted page');
+        await recheck(); // due while the page is still a stub
+        expect(await entries(), hasLength(1), reason: 'a due re-check of a stub retires nothing');
         back();
         // The adopted mark's re-check, not a replay: due once the wait is over.
         await recheck();

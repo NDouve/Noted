@@ -1652,6 +1652,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return;
     }
     await _afterResume(await _resumeOpenPage(path, force: true));
+    _usableAgain(path);
     await _recoverPending(onlyLoc: path);
     final now = _binders[path];
     if (now != null && now.available) await _returnToPage(now);
@@ -24052,6 +24053,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final e in _loc.entries.where((e) => e.value == path && e.key != currentId).toList()) {
       _forgetPage(e.key);
     }
+    // The folder is usable again: the wait of its marks starts now, before the
+    // reading below, which may re-check a page.
+    _usableAgain(path);
     final fresh = await _openBinder(path);
     // A binder removed meanwhile leaves none of the pages that were read.
     if (!_disposed && _binders[path] == null) _forgetPagesAt(path);
@@ -25573,7 +25577,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (stuck) _chain.detach();
     // The merged-copy marks being written are waited for too (0183): a quit
     // then leaves the user's own changes in the entries.
-    await _settleMarkWrites(bound);
+    await _settleMarkWrites(left());
     // A cover change still not written would be lost: asked, never silently.
     for (final key in _coverPending.keys.toList()) {
       final s = _binders.values.where((b) => _key(b.path) == key).firstOrNull;

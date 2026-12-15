@@ -1948,16 +1948,43 @@ void main() {
       expect(files('.entry'), hasLength(2));
     });
 
-    test('a leftover tmp that is identical but for the key is promoted, not deleted as identical', () async {
+    test('a crashed mark write: its tmp is the slot\'s mark write, not a second slot of one generation', () async {
       await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
       await expectLater(
         store(hook: _failAt('tmp-written')).write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, consumed: mark),
         throwsA(isA<FileSystemException>()),
       );
       final l = await store().list();
-      expect(l.entries, hasLength(2));
-      expect(l.entries.where((e) => e.consumed == mark), hasLength(1));
+      expect(l.entries, hasLength(1), reason: 'one generation, one entry');
+      expect(l.entries.single.consumed, mark);
+      expect(files('.entry'), hasLength(1));
       expect(files('.tmp'), isEmpty);
+    });
+
+    test('a tmp without the mark the slot has is dropped', () async {
+      final s = store();
+      await s.write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, consumed: mark);
+      final slot = files('.entry').single;
+      final bytes = File(slot).readAsBytesSync();
+      final j = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>..remove('consumed');
+      File('$slot.1-1.tmp').writeAsStringSync(jsonEncode(j));
+      final l = await store().list();
+      expect(l.entries.single.consumed, mark);
+      expect(files('.tmp'), isEmpty);
+      expect(File(slot).readAsBytesSync(), bytes);
+    });
+
+    test('a leftover copy of the slot that differs only in the key is removed, the mark carried first', () async {
+      final s = store();
+      await s.write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+      final slot = files('.entry').single;
+      final j = jsonDecode(File(slot).readAsStringSync()) as Map<String, dynamic>;
+      final left = File(slot.replaceFirst('.entry', '-recovered-0a1b2c3d.entry'));
+      left.writeAsStringSync(jsonEncode({...j, 'consumed': mark.toJson()}));
+      final l = await store().list();
+      expect(left.existsSync(), isFalse, reason: 'the leftover is removed');
+      expect(l.entries.single.consumed, mark, reason: 'its mark went to the slot');
+      expect(files('.entry'), hasLength(1));
     });
 
     test('verify with a mark requires the key in the file', () async {

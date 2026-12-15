@@ -214,6 +214,21 @@ void main() {
     });
   });
 
+  test('(q) the binder folder itself gone and back (_binderBack): the first re-check after it does not retire; it retires one wait later', () async {
+    await start();
+    final away = Directory('${root.path}${sep}Work-away');
+    folder.renameSync(away.path);
+    await nb.checkFolders();
+    clock = clock.add(const Duration(hours: 2)); // the wait is over while the folder is away
+    away.renameSync(folder.path);
+    await nb.checkFolders();
+    await nb.recoverNowForTest();
+    expect(await entries(), hasLength(1), reason: 'the wait started again when the folder was back');
+    await due();
+    expect(await entries(), isEmpty, reason: 'retired one wait later');
+    expect(onDisk().node(extra.id), isNotNull);
+  });
+
   test('(r) the binder file missing at quit, and back after the start: the page stays deleted', () async {
     await start();
     final original = binderFile().readAsStringSync();

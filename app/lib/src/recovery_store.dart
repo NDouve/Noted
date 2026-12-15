@@ -1356,6 +1356,21 @@ class RecoveryStore {
           for (var k = 1; ; k++) {
             if (tx?.abandoned ?? false) throw const RecoveryTimeout();
             final target = _slot(env.folder, env.id, k, raw: true);
+            if (_occupied(target)) {
+              final e = await _peek(target);
+              if (e != null && e.key == env.key && e.id == env.id && e.ai == env.ai && (e.consumed == null || env.consumed == null) && e.consumed != env.consumed && e.rawKey == env.rawKey && e.text == env.text && e.base == env.base && e.timeOk && env.timeOk && e.time == env.time && e.landed == null) {
+                // The same entry but for its merged-copy mark: a mark write that did
+                // not finish. A tmp with the mark is that slot's mark write (it
+                // replaces the slot); one without the mark the slot has is dropped.
+                if (env.consumed != null) {
+                  await f.rename(target.path);
+                  envs = null;
+                } else {
+                  await f.delete();
+                }
+                break;
+              }
+            }
             if (fresh && _occupied(target)) continue;
             if (!_occupied(target)) {
               // Never over a file that appeared meanwhile.
@@ -1965,9 +1980,16 @@ class RecoveryStore {
           final stem = _leftoverName.firstMatch(l.path.split(RegExp(r'[\\/]')).last)!.group(1)!;
           _checkIdentity(stem, _rawName(env.folder, env.id), env.id, readPage(env.text), env.base);
           final slot = slots
-              .where((s) => s.env.key == env.key && s.env.id == env.id && s.env.text == env.text && s.env.base == env.base && s.env.ai == env.ai && s.env.consumed == env.consumed)
+              .where((s) => s.env.key == env.key && s.env.id == env.id && s.env.text == env.text && s.env.base == env.base && s.env.ai == env.ai)
               .firstOrNull;
           if (slot == null) continue;
+          // The merged-copy mark is not part of what the slot holds: one the
+          // leftover has and the slot lacks is carried to the slot first.
+          if (env.consumed != null && slot.env.consumed == null && slot.env.landed == null && env.landed == null) {
+            final held = _entryOf(slot.env, readPage(slot.env.text), slot.stem);
+            final m = await _markNow(held, null, tx, sweep: false, consumed: env.consumed);
+            if (m.outcome != LandedMarkOutcome.published) continue;
+          }
           if (env.landed != null && slot.env.landed == null) {
             final held = _entryOf(slot.env, readPage(slot.env.text), slot.stem);
             final m = await _markNow(held, env.landed, tx, sweep: false);
