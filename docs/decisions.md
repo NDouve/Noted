@@ -1570,7 +1570,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0110 — How code checks work: ai-link/2 and MCP server 0.3.0
 - **Date:** 2026-11-01
-- **Status:** Active, amended by 0116 (closed-app reads, the running lock, the server log) and 0117 (closed-app writes) and 0122 (merge_requests and propose_merge) and 0133 (registering a copy) (approved by the maintainer; amends 0101 and 0106; implements invariant 4 for codes); "Order of checks" amended by 0195; "Link protocol" amended by 0225 (ai-link/3)
+- **Status:** Active, amended by 0116 (closed-app reads, the running lock, the server log) and 0117 (closed-app writes) and 0122 (merge_requests and propose_merge) and 0133 (registering a copy) (approved by the maintainer; amends 0101 and 0106; implements invariant 4 for codes); "Order of checks" amended by 0195; "Link protocol" amended by 0225 (ai-link/3); "Registering" extended by 0272's build (run 2026-12-14-02): `app/scripts/register-mcp.ps1` also sets the server in Claude desktop's config (`docs/mcp.md`)
 - **Decision:**
   - **Open pages** are read by `noted_mcp` from saved files, as before; this works with Noted closed.
   - **Anything that needs a code** (box reads and writes, Privileged pages) goes through the running app over the link, so the app checks the code, its expiry, its role and target, and the session's approval, and logs the request. With Noted closed, code-based access fails with "This needs Noted running: codes are checked by the app. Open Noted and try again."
@@ -3335,7 +3335,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0248 — The steward creates AI boxes and asks for their Writer codes
 - **Date:** 2026-12-07
-- **Status:** Active (the maintainer: scope and MCP boundary, 2026-12-07). Built in run 2026-12-07-03 as 0249 describes. Amends 0108, 0115 and 0110/0225.
+- **Status:** Active (the maintainer: scope and MCP boundary, 2026-12-07). Built in run 2026-12-07-03 as 0249 describes. Amends 0108, 0115 and 0110/0225. Delivery amended by 0272: `request_writer_code` answers an alias, never a code.
 - **Decision:**
   - A steward can create an empty AI box (`create_box` with `type: "ai"`) on a page it reaches, owned by it, under the reach, box-type and closed-write rules of note boxes (0239, 0241, 0244). It gets no write level in AI boxes: `noted.ai` stays out of the types a steward writes.
   - A steward can ask the running app for Writer codes for AI boxes it may organize (`request_writer_code`). Noted asks the user once per request. On Allow, the app issues each code through its normal path, approved, and returns it to the caller once. With Noted closed the request is refused.
@@ -3346,7 +3346,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0249 — How a steward's Writer codes are issued, and the steward levels on AI boxes
 - **Date:** 2026-12-08
-- **Status:** Active (the build team: the PM, run 2026-12-07-03; design `2026-12-07-02-steward-ai-boxes` revision 3.3). Builds 0248.
+- **Status:** Active (the build team: the PM, run 2026-12-07-03; design `2026-12-07-02-steward-ai-boxes` revision 3.3). Builds 0248. "Delivery" amended by 0272: Noted saves the new code under the alias the steward names and answers the alias, never the code.
 - **Decision:**
   - **Published first.** Each box's new Writer settings (the code's entry, the tombstones of every live Writer of the box, the Writer permission and closed writes) are written straight to the page file by compare-and-swap, whether the page is open or not. Nothing is changed in memory before. An open page takes the published file in as an outside edit, three-way, keeping unsaved edits elsewhere and its header.
   - **Delivery.** A request answers by a cutoff 45 s after it arrives. A box's code is returned if the last check before the publish said yes; a code whose publish then failed is a dud that never landed, and the old Writer stays live. A failed, contended or late publish retires nothing and answers `busy`.
@@ -3611,7 +3611,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0272 — Code aliases for the MCP connector
 - **Date:** 2026-12-14
-- **Status:** Active (the maintainer, 2026-12-13). Design and build pending.
+- **Status:** Active (the maintainer, 2026-12-13). Built in run 2026-12-14-02, task 1, details decided by the build team (PM) from the reviewed design `2026-12-14-02-t1-code-aliases` in the build repository (server 0.14.0, `code_alias` on every tool; `docs/mcp.md`, "Code aliases"). Amends 0248 and 0249: `request_writer_code` answers an alias, never a code.
 - **Decision:** a code can be saved on the user's machine under a name, and an AI passes only that name. Codes never appear in chat text, prompts, reports or logs. Noted saves an alias only when the user chooses to, and replacing or revoking a code updates or removes its aliases. An unknown alias, or one whose code is revoked or expired, is refused the same way as a bad code.
 - **Rationale:** using a code meant pasting it into a chat, where it stays in the transcript.
 - **Alternatives considered:** codes in chat text; files dropped into cloud storage for Noted to pick up (rejected: writes go through the connector).
