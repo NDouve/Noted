@@ -290,8 +290,11 @@ final class RouteCache {
   final RouteStats stats = RouteStats();
 }
 
-String _routeKey(Map<String, Rect> nodes, List<RouteLink> links, FlowDirection hint, Map<String, String> shapes) {
+String _routeKey(Map<String, Rect> nodes, List<RouteLink> links, FlowDirection hint, Map<String, String> shapes, List<Rect> keepClear) {
   final b = StringBuffer()..write(hint.name);
+  for (final r in keepClear) {
+    b..write('|clear,')..write(r.left)..write(',')..write(r.top)..write(',')..write(r.width)..write(',')..write(r.height);
+  }
   for (final id in nodes.keys.toList()..sort()) {
     final r = nodes[id]!;
     b..write('|')..write(id)..write(',')..write(r.left)..write(',')..write(r.top)..write(',')..write(r.width)..write(',')..write(r.height);
@@ -310,17 +313,20 @@ String _routeKey(Map<String, Rect> nodes, List<RouteLink> links, FlowDirection h
 /// id. A link with an end not in [nodes], or to itself, is left out. [shapes]
 /// names the shape of an item that is not a plain box ("decision", "terminal"
 /// or "note"): its links meet its outline, not its bounding rectangle.
+/// [keepClear] are places no label goes (a group's title): a label is put
+/// where it covers none of them when it can.
 List<RoutedEdge> routeLinks(
   Map<String, Rect> nodes,
   List<RouteLink> links, {
   FlowDirection hint = FlowDirection.auto,
   int maxExpansions = routeMaxExpansions,
   Map<String, String> shapes = const {},
+  List<Rect> keepClear = const [],
   RouteStats? stats,
   RouteCache? cache,
 }) {
-  if (cache == null) return _routeLinks(nodes, links, hint: hint, maxExpansions: maxExpansions, shapes: shapes, stats: stats);
-  final key = _routeKey(nodes, links, hint, shapes) + (maxExpansions == routeMaxExpansions ? '' : '#$maxExpansions');
+  if (cache == null) return _routeLinks(nodes, links, hint: hint, maxExpansions: maxExpansions, shapes: shapes, keepClear: keepClear, stats: stats);
+  final key = _routeKey(nodes, links, hint, shapes, keepClear) + (maxExpansions == routeMaxExpansions ? '' : '#$maxExpansions');
   final known = cache._entries.remove(key);
   if (known != null) {
     cache._entries[key] = known;
@@ -328,7 +334,7 @@ List<RoutedEdge> routeLinks(
     return known;
   }
   cache.computed++;
-  final made = _routeLinks(nodes, links, hint: hint, maxExpansions: maxExpansions, shapes: shapes, stats: stats ?? cache.stats);
+  final made = _routeLinks(nodes, links, hint: hint, maxExpansions: maxExpansions, shapes: shapes, keepClear: keepClear, stats: stats ?? cache.stats);
   cache._entries[key] = made;
   while (cache._entries.length > RouteCache.keep) {
     cache._entries.remove(cache._entries.keys.first);
@@ -342,6 +348,7 @@ List<RoutedEdge> _routeLinks(
   FlowDirection hint = FlowDirection.auto,
   int maxExpansions = routeMaxExpansions,
   Map<String, String> shapes = const {},
+  List<Rect> keepClear = const [],
   RouteStats? stats,
 }) {
   // Bundles.
@@ -459,7 +466,7 @@ List<RoutedEdge> _routeLinks(
     final text = labels.isEmpty ? null : labels.join(' · ');
     Rect? rect;
     if (text != null) {
-      rect = _placeLabel(pts, text, nodes.values, placed);
+      rect = _placeLabel(pts, text, [...nodes.values, ...keepClear], placed);
       placed.add(rect);
     }
     final lead = b.lead;

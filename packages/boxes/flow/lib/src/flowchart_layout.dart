@@ -203,6 +203,17 @@ final class FlowchartLayout {
 /// With [only] (a drill-down) just those items and the links between them
 /// are laid out. [previousDirection] is the direction an automatic direction
 /// last came to, so a small edit doesn't turn the chart.
+/// Where a group's name is drawn in its [frame]: 8 px in and 3 down, one line of
+/// 10 px text (about 6 px a letter, so a little over). Labels keep clear of it
+/// and the painter draws it over the links.
+Rect flowFrameTitleRect(Rect frame, String name) => Rect.fromLTWH(frame.left + 6, frame.top + 1, math.min(frame.width - 12, name.length * 6.4 + 8), 16);
+
+/// The frame titles of [frames] that have a name in [data].
+List<Rect> flowFrameTitles(FlowData data, List<LayeredFrame> frames) => [
+  for (final f in frames)
+    if ((data.groupsById[f.group]?.name ?? '').isNotEmpty) flowFrameTitleRect(f.rect, data.groupsById[f.group]!.name),
+];
+
 FlowchartLayout layoutFlowchart(FlowData data, {Set<String>? only, FlowTrackerSort sort = FlowTrackerSort.stored, FlowDirection? previousDirection, RouteCache? routeCache}) {
   data = flowViewData(data, only: only, sort: sort);
   final items = data.items;
@@ -255,6 +266,7 @@ FlowchartLayout layoutFlowchart(FlowData data, {Set<String>? only, FlowTrackerSo
     ],
     hint: direction,
     cache: routeCache,
+    keepClear: flowFrameTitles(data, frames),
     shapes: {
       for (final i in items)
         if (i.shape case final String s) i.id: s,
