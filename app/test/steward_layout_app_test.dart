@@ -2,7 +2,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -149,12 +148,36 @@ void main() {
       ('n1', const Bounds(10, 20, 300, 100)),
       ('wide', const Bounds(40, 700, 900, 60)),
       ('far', const Bounds(800, 100, 300, 90)),
+      ('mm', const Bounds(0, 900, 760, 40)),
     ];
     for (final (label, b) in specs) {
       final made = await ok('create_box', {'page_id': page, 'content': label, 'x': b.x, 'y': b.y, 'width': b.width});
       nb.current!.requestBounds(made['box']! as String, b);
     }
     await nb.flush();
+    // What a page that was managed, then free, holds: a steward box that grew, one
+    // that no longer matches its columns, and a layout box of the user.
+    var p = onDisk(page);
+    BoxRecord byText(String t) => p.nodes.whereType<BoxRecord>().firstWhere((b) => b.snapshotText == t);
+    final grown = byText('e2');
+    final mismatched = byText('mm');
+    p = p
+        .replaceNode(grown.withBounds(Bounds(grown.bounds.x, grown.bounds.y, grown.bounds.width, 260)))
+        .replaceNode(mismatched.withRawLayout(BoxLayout(area: LayoutArea.main, order: 'zz').toRaw()).withBounds(const Bounds(50, 900, 700, 40)))
+        .insertNode(
+          BoxRecord.create(
+            id: 'userlayout',
+            typeId: 'noted.note',
+            dataVersion: 1,
+            bounds: Bounds(LayoutArea.side.x, 0, LayoutArea.side.width, 80),
+            data: RawJson.encode({
+              'document': {'type': 'page', 'children': <Object?>[]},
+            }),
+            snapshotText: 'ub',
+            rev: 'r-ub',
+          ).withRawLayout(BoxLayout(area: LayoutArea.side, order: 'm').toRaw()),
+        );
+    fileOf(page).writeAsStringSync(writePage(p));
     await nb.open(pageS);
     return page;
   }
@@ -231,7 +254,9 @@ void main() {
       expect(out.isError, isFalse, reason: out.text);
       final shapes = [shape(onDisk(a)), shape(onDisk(b)), shape(onDisk(c))];
       expect(shapes[0]['managed'], isTrue);
-      expect(shapes[0]['order'], ['e1', 'n1', 'n2', 'e2', 'far', 't1', 't2', 't3', 'wide']);
+      // The user's own layout box (ub) takes its turn wherever its order key falls.
+      expect((shapes[0]['order']! as List).where((l) => l != 'ub'), ['e1', 'n1', 'n2', 'e2', 'far', 't1', 't2', 't3', 'wide', 'mm']);
+      expect((shapes[0]['boxes']! as Map)['e2'], isNotNull);
       expect(shapes[1], shapes[0], reason: 'closed page through the app');
       expect(shapes[2], shapes[0], reason: 'closed server');
       // (y, x, id): the three that share a y by x; the two new ones between e1 and e2.
