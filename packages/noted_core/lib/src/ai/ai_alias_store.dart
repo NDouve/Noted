@@ -43,6 +43,10 @@ typedef AiAliasRemoved = ({AiAliasSave status, List<String> names});
 /// Restricts [file] to the current user; false when it could not be done.
 typedef AiAliasRestrict = bool Function(File file);
 
+/// Makes sure the store's folder exists and is restricted to the current user
+/// (mode 700 where there are modes), every time; false when it could not be done.
+typedef AiAliasFolderRestrict = bool Function(Directory dir);
+
 /// The alias store (0272): `aliases.json` in a folder the caller names (a
 /// test always passes a scratch folder). Every writer holds
 /// `aliases.json.lock` from the read to the rename: read, change, a
@@ -54,11 +58,16 @@ class AiAliasStore {
     this.lockTimeout = const Duration(seconds: 2),
     this.renameWindow = const Duration(seconds: 1),
     AiAliasRestrict? restrict,
+    AiAliasFolderRestrict? restrictFolder,
     this.onStep,
     this.onRenameRetry,
-  }) : restrict = restrict ?? restrictToCurrentUser;
+  }) : restrict = restrict ?? restrictToCurrentUser,
+       restrictFolder = restrictFolder ?? restrictFolderToCurrentUser;
 
   final Directory dir;
+
+  /// Makes the folder and restricts it, on every check and every change.
+  final AiAliasFolderRestrict restrictFolder;
 
   /// How long a change waits for the lock.
   final Duration lockTimeout;
@@ -191,6 +200,7 @@ class AiAliasStore {
   /// The trial file is made and removed under the lock.
   AiAliasSave check() {
     try {
+      if (!restrictFolder(dir)) return AiAliasSave.notRestricted;
       return withFileLock(file, () {
         onStep?.call('lock');
         _sweepTemporary();
@@ -219,10 +229,7 @@ class AiAliasStore {
   ) {
     AiAliasSave status;
     try {
-      if (!dir.existsSync()) {
-        dir.createSync(recursive: true);
-        if (!Platform.isWindows) Process.runSync('chmod', ['700', dir.path]);
-      }
+      if (!restrictFolder(dir)) return AiAliasSave.notRestricted;
       status = withFileLock(file, () {
         onStep?.call('lock');
         _sweepTemporary();
@@ -376,6 +383,23 @@ bool restrictToCurrentUser(File file) {
       return removed.exitCode == 0;
     }
     return Process.runSync('chmod', ['600', file.path]).exitCode == 0;
+  } on Object {
+    return false;
+  }
+}
+
+/// The default [AiAliasFolderRestrict]: the folder is made if it is missing, and
+/// where there are modes it is set to 700 and read back, whether or not it
+/// existed (a lock helper or an earlier run may have made it with the default
+/// mode). On Windows the file's own access list does the work.
+bool restrictFolderToCurrentUser(Directory dir) {
+  try {
+    if (!dir.existsSync()) {
+      dir.createSync(recursive: true);
+    }
+    if (Platform.isWindows) return true;
+    if (Process.runSync('chmod', ['700', dir.path]).exitCode != 0) return false;
+    return dir.statSync().mode & 0x1ff == 448; // 0700
   } on Object {
     return false;
   }

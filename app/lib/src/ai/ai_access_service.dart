@@ -93,6 +93,9 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     Directory? aliasFolder,
     @visibleForTesting AiAliasStore? aliasStore,
     this.aliasNotice,
+    @visibleForTesting this.aliasSweepDelay = const Duration(seconds: 1),
+    @visibleForTesting this.aliasSweepRetry = const Duration(seconds: 10),
+    @visibleForTesting this.aliasSweepTries = 6,
   }) : store = AiAccessStore(_file(dataFolder, aiAccessFileName)),
        log = AiActivityLog(_file(dataFolder, aiActivityFileName)),
        mcpLog = _file(dataFolder, aiMcpLogFileName),
@@ -111,7 +114,8 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     entries.trim();
     _sweepLocalRevoked();
     pruneRevokedCodes();
-    unawaited(sweepAliases());
+    // No alias sweep here: the notebook asks for one once it has loaded, since
+    // before that no page can say a code is revoked.
     _stamp = _stampOf();
     _poll = Timer.periodic(interval, (_) => _check());
   }
@@ -162,7 +166,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     _pruneRevoked();
     _stamp = _stampOf();
     changed();
-    unawaited(sweepAliases());
+    requestAliasSweep();
   }
 
   /// Tells the listeners that codes, sessions or the log changed.
@@ -188,6 +192,7 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   @override
   void dispose() {
     _disposed = true;
+    _sweepTimer?.cancel();
     _poll?.cancel();
     _poll = null;
     super.dispose();
@@ -659,14 +664,18 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
   /// What the app knows of the code [codeId]: through the host (the pages it
   /// can read), else the local store. A page that can't be read now leaves the
   /// code live: it is never removed because it was merely not found.
-  Future<AiAliasCodeState> aliasCodeState(String codeId) async {
+  Future<AiAliasCodeState> aliasCodeState(String codeId) async => await _aliasStateOrNull(codeId) ?? AiAliasCodeState.live;
+
+  // The state, or null when it can't be told now (a page or the store can't be
+  // read): the caller treats that as live, and a sweep as not done.
+  Future<AiAliasCodeState?> _aliasStateOrNull(String codeId) async {
     final host = boxSettingsHost;
     if (host != null) {
       try {
         final s = await host.aiCodeState(codeId);
         if (s != AiAliasCodeState.notFound) return s;
       } on Object {
-        return AiAliasCodeState.live;
+        return null;
       }
     }
     try {
@@ -675,12 +684,19 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
       if (c.isRevoked) return AiAliasCodeState.revoked;
       return c.isExpired(DateTime.now()) ? AiAliasCodeState.expired : AiAliasCodeState.live;
     } on Object {
-      return AiAliasCodeState.live;
+      return null;
     }
   }
+
   /// Shown with the offer when the alias folder is not the real one the AI server
   /// reads (a scratch run); null otherwise.
   final String? aliasNotice;
+
+  /// How long a requested alias sweep waits, how long before a retry, and how
+  /// many tries a request gets (see [requestAliasSweep]).
+  final Duration aliasSweepDelay;
+  final Duration aliasSweepRetry;
+  final int aliasSweepTries;
 
 
   @override
@@ -741,22 +757,68 @@ class AiAccessService extends ChangeNotifier implements AiBoxAccess {
     }
   }
 
-  /// At start, and when a code list changes: removes the aliases whose code the
-  /// app knows to be revoked, and always the alias store's leftover temporary
-  /// files. An alias is never removed because its code is merely not found.
-  Future<void> sweepAliases() async {
+  /// Asks for a sweep soon (0272), after the notebook has loaded and after a
+  /// change to the documents that can revoke or retire a code (a page or binder
+  /// file from a sync, a watcher or a folder check, a merge). Calls within
+  /// [aliasSweepDelay] make one sweep. A sweep that was not done (a page or the
+  /// store couldn't be read, a removal didn't land) is tried again after
+  /// [aliasSweepRetry], up to [aliasSweepTries] times.
+  void requestAliasSweep() {
+    if (_disposed || aliases == null) return;
+    _sweepTimer ??= Timer(aliasSweepDelay, _runRequestedSweep);
+  }
+
+  /// How many requested sweeps have run (for tests).
+  @visibleForTesting
+  int aliasSweepRuns = 0;
+
+  Timer? _sweepTimer;
+  int _sweepAttempts = 0;
+
+  Future<void> _runRequestedSweep() async {
+    _sweepTimer = null;
+    if (_disposed) return;
+    aliasSweepRuns++;
+    final done = await sweepAliases();
+    if (_disposed) return;
+    if (done) {
+      _sweepAttempts = 0;
+    } else if (++_sweepAttempts < aliasSweepTries) {
+      _sweepTimer ??= Timer(aliasSweepRetry, _runRequestedSweep);
+    } else {
+      _sweepAttempts = 0; // the next request starts again
+    }
+  }
+
+  /// Removes the aliases whose code the app knows to be revoked. An alias is
+  /// never removed because its code is merely not found or expired. True when
+  /// every alias could be looked at and every removal landed; false asks for
+  /// another try.
+  Future<bool> sweepAliases() async {
     final s = aliases;
-    if (s == null || _disposed) return;
+    if (s == null || _disposed) return true;
     try {
+      final file = s.read();
+      if (!file.usable) return false;
       final revoked = <String>{};
-      for (final a in s.read().aliases) {
+      var complete = true;
+      for (final a in file.aliases) {
         final id = a.codeId;
-        if (id != null && await aliasCodeState(id) == AiAliasCodeState.revoked) revoked.add(id);
+        if (id == null) continue;
+        final state = await _aliasStateOrNull(id);
+        if (state == null) {
+          complete = false;
+        } else if (state == AiAliasCodeState.revoked) {
+          revoked.add(id);
+        }
       }
-      if (_disposed) return;
+      if (_disposed) return true;
+      if (revoked.isEmpty) return complete;
       removeAliasesOf(revoked);
+      final left = s.read();
+      return complete && left.usable && !left.aliases.any((a) => a.codeId != null && revoked.contains(a.codeId));
     } on Object {
-      // The next sweep tries again.
+      return false;
     }
   }
 

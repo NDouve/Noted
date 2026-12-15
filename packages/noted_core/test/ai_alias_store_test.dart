@@ -434,6 +434,47 @@ void main() {
     );
   });
 
+  group('the folder', () {
+    test('is made and restricted by check() on a missing folder, and again by every save', () {
+      final calls = <String>[];
+      final fresh = Directory('${dir.path}${Platform.pathSeparator}fresh');
+      final s = AiAliasStore(
+        fresh,
+        restrictFolder: (d) {
+          calls.add(d.path);
+          if (!d.existsSync()) d.createSync(recursive: true);
+          return true;
+        },
+      );
+      expect(s.check(), AiAliasSave.saved);
+      expect(calls, [fresh.path], reason: 'check restricts the folder it will use');
+      expect(s.save('One', codeWith(idA)), AiAliasSave.saved);
+      expect(s.save('Two', codeWith(idB)), AiAliasSave.saved);
+      expect(calls, hasLength(3), reason: 'every change, not only the first');
+    });
+
+    test('a folder that cannot be restricted stops a check and a save, and nothing is written', () {
+      final s = AiAliasStore(dir, restrictFolder: (_) => false);
+      expect(s.check(), AiAliasSave.notRestricted);
+      expect(s.save('One', codeWith(idA)), AiAliasSave.notRestricted);
+      expect(storeFile().existsSync(), isFalse);
+    });
+
+    test(
+      'has mode 700 after check() on a missing folder, and a folder made with another mode is set to it',
+      skip: Platform.isWindows ? 'Windows has no modes' : false,
+      () {
+        final fresh = Directory('${dir.path}/fresh');
+        expect(AiAliasStore(fresh).check(), AiAliasSave.saved);
+        expect(fresh.statSync().mode & 0x1ff, 448, reason: 'mode 700');
+        final loose = Directory('${dir.path}/loose')..createSync();
+        Process.runSync('chmod', ['755', loose.path]);
+        expect(AiAliasStore(loose).save('One', codeWith(idA)), AiAliasSave.saved);
+        expect(loose.statSync().mode & 0x1ff, 448, reason: 'set again, though it existed');
+      },
+    );
+  });
+
   test('check() is true for a missing store and a usable folder, and leaves nothing behind', () {
     expect(store.check(), AiAliasSave.saved);
     expect(leftovers(), isEmpty);

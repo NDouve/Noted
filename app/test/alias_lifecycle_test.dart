@@ -170,12 +170,54 @@ void main() {
       expect(w.aliasNames(), isEmpty);
     });
 
-    test('the sweep runs when the app starts', () async {
+    test('the sweep runs once the notebook has loaded, the app starting in its own order (polling first)', () async {
       w = await AliasWorld.boot();
       final token = await w.issueWithAlias('Gone');
       await tombstone(parseAiToken(token)!.id);
       await w.restart();
       await realIoUntil(() => w.aliasNames().isEmpty, 'the start-up sweep');
+    });
+
+    test('a revoke that arrives as a synced page file removes the alias, with no sweep called', () async {
+      w = await AliasWorld.boot();
+      final token = await w.issueWithAlias('Gone');
+      final id = parseAiToken(token)!.id;
+      final live = w.pageText(w.p1);
+      await tombstone(id);
+      final revoked = w.pageText(w.p1);
+      final file = File('${w.binderPath}/${w.p1}.canvas');
+      await w.nb.open(w.p2); // the box's page is closed
+      await w.nb.flush();
+      file.writeAsStringSync(live); // as it was before the other device revoked
+      expect(w.aliasNames(), {'Gone'});
+      file.writeAsStringSync(revoked); // the sync brings the revoke
+      await w.nb.filesChanged([file.path]);
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the alias of the synced revoke to go');
+    });
+
+    test('a sync that brings no revoke leaves the alias, and a merge of a remote page is looked at too', () async {
+      w = await AliasWorld.boot();
+      await w.issueWithAlias('Stays');
+      final file = File('${w.binderPath}/${w.p1}.canvas');
+      await w.nb.open(w.p2);
+      await w.nb.flush();
+      await w.nb.filesChanged([file.path]);
+      await realIoUntil(() => w.service.aliasSweepRuns > 0, 'a sweep to run');
+      expect(w.aliasNames(), {'Stays'}, reason: 'live, expired or not found is never removed');
+    });
+
+    test('a sweep that cannot finish is tried again', () async {
+      w = await AliasWorld.boot();
+      final token = await w.issueWithAlias('Gone');
+      await tombstone(parseAiToken(token)!.id);
+      final file = File('${w.aliasDir.path}/$aiAliasFileName');
+      final good = file.readAsStringSync();
+      file.writeAsStringSync('{"format":99,"aliases":{}}'); // not readable for now
+      w.service.requestAliasSweep();
+      await realIoUntil(() => w.service.aliasSweepRuns >= 3, 'the sweep to be tried again');
+      expect(file.readAsStringSync(), contains('"format":99'), reason: 'nothing removed from what it could not read');
+      file.writeAsStringSync(good);
+      await realIoUntil(() => w.aliasNames().isEmpty, 'the retry to remove the alias');
     });
   });
 

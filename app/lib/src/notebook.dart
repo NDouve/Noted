@@ -3238,6 +3238,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       await _scanAside(); // kept attachments of pages that are listed again
       _stewardAfterLoad(); // pending mirrors, `retired` cleared, the badge
       _trackerAfterLoad(); // the binders' proposals, read once
+      _aiDocumentsChanged(); // aliases of codes revoked while the app was closed
     } finally {
       // A load that stopped before the list was read leaves it locked; one
       // that stopped after leaves it pending, until a load succeeds.
@@ -14900,6 +14901,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     return _legacyHit(page, code)?.access.askBeforeWrite ?? false;
   }
+
+  /// A page or binder file changed from outside (a sync, a watcher event, a
+  /// folder check, a merge): a code may have been revoked or retired there, so
+  /// the aliases are looked at again (0272). Debounced by the service.
+  void _aiDocumentsChanged() {
+    if (!_disposed) aiAccess?.requestAliasSweep();
+  }
+
   // What the pages this app can read say of [codeId]: revoked (a tombstone),
   // expired or live, an Organize code of a binder's steward included; not found
   // when none holds it (its page may not be loaded). A page that can't be read
@@ -19629,8 +19638,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           );
         }
         // Null: the page was opened (or closed) while this waited; try the other path.
+        _aiDocumentsChanged();
         if (r != null) return r;
       }
+      _aiDocumentsChanged();
       return const RemoteMergeResult.changed();
     } on NotebookException catch (e) {
       return RemoteMergeResult.refused(e.message);
@@ -19877,6 +19888,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _watcherLook(String path) async {
     await checkFile(path);
     if (!_disposed && !isDataless(path)) await _recheckCopiesWaitingFor(path);
+    _aiDocumentsChanged();
   }
 
   /// Test seam: what the watcher does when the quiet time after an event on
@@ -19953,6 +19965,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     // As the watcher does: only a path in or about an assets folder.
     if (!_disposed && list.any((p) => p.contains('.assets'))) _attachments?.filesChanged();
+    _aiDocumentsChanged();
   }
 
   // The copies listed as waiting for the page file [path] (it was not
@@ -23745,7 +23758,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
-  Future<void> _checkFolders() => _inFlight('checkFolders', () => _checkFoldersInner());
+  Future<void> _checkFolders() => _inFlight('checkFolders', () async {
+    await _checkFoldersInner();
+    _aiDocumentsChanged();
+  });
 
   Future<void> _checkFoldersInner() async {
     if (_drainRuns.isNotEmpty) await Future.wait([for (final r in _drainRuns) r.then<void>((_) {}, onError: (Object _) {})]);

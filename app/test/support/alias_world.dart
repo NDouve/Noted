@@ -49,6 +49,8 @@ class AliasWorld {
     final service = AiAccessService(
       dataFolder: data,
       aliasStore: store?.call(dir) ?? AiAliasStore(dir),
+      aliasSweepDelay: const Duration(milliseconds: 50),
+      aliasSweepRetry: const Duration(milliseconds: 200),
     );
     final nb = _notebook(root, data, service);
     nb.aiApprover = (r) async => true;
@@ -82,17 +84,24 @@ class AliasWorld {
   );
 
   /// The app closed and started again over the same folders: a new service, with
-  /// its start-up sweep, and a new notebook that has the first page open.
+  /// started polling before the notebook loads, as the app does, and a new
+  /// notebook that has the first page open.
   Future<void> restart() async {
     await nb.flush();
     nb.dispose();
     service.dispose();
-    service = AiAccessService(dataFolder: data, aliasFolder: aliasDir);
+    service = AiAccessService(
+      dataFolder: data,
+      aliasFolder: aliasDir,
+      aliasSweepDelay: const Duration(milliseconds: 50),
+      aliasSweepRetry: const Duration(milliseconds: 200),
+    );
     nb = _notebook(root, data, service);
     nb.aiApprover = (r) async => true;
+    // As the app does: the service polls (and sweeps) before the notebook loads.
+    service.startPolling(const Duration(hours: 1));
     await nb.load();
     await nb.open(p1);
-    service.startPolling(const Duration(hours: 1));
   }
 
   /// A Writer code for [box] saved under [alias], as the dialog does.
