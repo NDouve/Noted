@@ -883,6 +883,10 @@ Describe 'the scratch guard' {
         @{ n = 'the command of noted'; changed = $true; j = '{ "mcpServers": { "noted": { "command": "C:\\b.exe", "args": [] } }, "projects": { "C:\\proj": { "mcpServers": { } } } }' },
         @{ n = 'a local-scope noted entry in a project, pointing at an exe that is gone'; changed = $true; j = '{ "mcpServers": { "noted": { "command": "C:\\a.exe", "args": [] } }, "projects": { "C:\\proj": { "mcpServers": { "noted": { "command": "C:\\gone\\noted_mcp.exe" } } } } }' },
         @{ n = 'a server in a project not seen before'; changed = $true; j = '{ "mcpServers": { "noted": { "command": "C:\\a.exe", "args": [] } }, "projects": { "C:\\proj": { "mcpServers": { } }, "C:\\new": { "mcpServers": { "x": { } } } } }' },
+        @{ n = 'a new project with empty mcpServers, as a session in a new worktree adds'; changed = $false; j = '{ "mcpServers": { "noted": { "command": "C:\\a.exe", "args": [] } }, "projects": { "C:\\proj": { "mcpServers": { }, "history": [1] }, "C:\\wt": { "mcpServers": { }, "allowedTools": [] } } }' },
+        @{ n = 'a new project with no mcpServers'; changed = $false; j = '{ "mcpServers": { "noted": { "command": "C:\\a.exe", "args": [] } }, "projects": { "C:\\proj": { "mcpServers": { } }, "C:\\wt": { "history": [] } } }' },
+        @{ n = 'a removed project whose mcpServers was empty'; changed = $false; j = '{ "mcpServers": { "noted": { "command": "C:\\a.exe", "args": [] } }, "projects": { } }' },
+        @{ n = 'a server in a new project beside an empty one'; changed = $true; j = '{ "mcpServers": { "noted": { "command": "C:\\a.exe", "args": [] } }, "projects": { "C:\\proj": { "mcpServers": { } }, "C:\\wt": { "mcpServers": { "noted": { "command": "C:\\gone.exe" } } } } }' },
         @{ n = 'an emptied config'; changed = $true; j = '{ }' })) {
       It "$(if ($case.changed) { 'sees' } else { 'ignores' }) $($case.n) in the Claude Code config" {
         $st = Enter-FakeReal; $f = $st.Fake

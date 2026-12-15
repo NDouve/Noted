@@ -131,23 +131,33 @@ function Get-TextHash([string]$Text) {
 # scope) and every projects.<dir>.mcpServers (local scope). Nothing else of the
 # file is kept, and no text of it is shown: only these hashes, so another
 # server, args or env on noted, or a noted entry in a project all show.
+# A project whose mcpServers is missing or empty is left out: Claude Code adds
+# such an entry for every new folder a session starts in (a new worktree), and
+# that must not read as a change. A read that fails is tried once more, as
+# Claude Code may be rewriting the file.
 function Get-ClaudeConfigHashes([string]$Path) {
-  try {
-    Add-Type -AssemblyName System.Web.Extensions
-    $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
-    $ser.MaxJsonLength = [int]::MaxValue
-    $ser.RecursionLimit = 1000
-    $o = $ser.DeserializeObject([IO.File]::ReadAllText($Path))
-    $top = Get-TextHash (ConvertTo-StableText $o['mcpServers'])
-    $proj = ''
-    if ($o['projects'] -is [Collections.IDictionary]) {
-      foreach ($dir in ($o['projects'].Keys | Sort-Object { "$_" } -CaseSensitive)) {
-        $p = $o['projects'][$dir]
-        if ($p -is [Collections.IDictionary] -and $p.ContainsKey('mcpServers')) { $proj += "$(ConvertTo-StableText "$dir")=$(ConvertTo-StableText $p['mcpServers']);" }
+  for ($try = 0; $try -lt 2; $try++) {
+    try {
+      Add-Type -AssemblyName System.Web.Extensions
+      $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+      $ser.MaxJsonLength = [int]::MaxValue
+      $ser.RecursionLimit = 1000
+      $o = $ser.DeserializeObject([IO.File]::ReadAllText($Path))
+      $top = Get-TextHash (ConvertTo-StableText $o['mcpServers'])
+      $proj = ''
+      if ($o['projects'] -is [Collections.IDictionary]) {
+        foreach ($dir in ($o['projects'].Keys | Sort-Object { "$_" } -CaseSensitive)) {
+          $p = $o['projects'][$dir]
+          if (-not ($p -is [Collections.IDictionary] -and $p.ContainsKey('mcpServers'))) { continue }
+          $m = $p['mcpServers']
+          if ($null -eq $m -or ($m -is [Collections.IDictionary] -and $m.Count -eq 0)) { continue }
+          $proj += "$(ConvertTo-StableText "$dir")=$(ConvertTo-StableText $m);"
+        }
       }
-    }
-    @{ mcpServers = $top; projects = (Get-TextHash $proj) }
-  } catch { @{ mcpServers = 'unreadable'; projects = 'unreadable' } }
+      return @{ mcpServers = $top; projects = (Get-TextHash $proj) }
+    } catch { if ($try -eq 0) { Start-Sleep -Milliseconds 200 } }
+  }
+  @{ mcpServers = 'unreadable'; projects = 'unreadable' }
 }
 
 function Get-RealTargetFiles {
@@ -427,7 +437,7 @@ function Get-UnsafeLaunches([string]$Path) {
   $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$errors)
   $found = @()
   if ($errors -and @($errors).Count -gt 0) { return @("line $(@($errors)[0].Extent.StartLineNumber): the file does not parse") }
-  $launchers = 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe', 'cmd', 'cmd.exe', 'start-process', 'saps', 'start', 'start-job', 'sajb', 'start-threadjob', 'invoke-expression', 'iex', 'invoke-command', 'icm', 'invoke-item', 'ii', 'add-type', 'set-alias', 'new-alias', 'sal', 'nal', 'claude', 'claude.cmd', 'claude.exe', 'npx', 'npx.cmd', 'node', 'node.exe', 'reg', 'reg.exe', 'setx', 'setx.exe'
+  $launchers = 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe', 'cmd', 'cmd.exe', 'start-process', 'saps', 'start', 'start-job', 'sajb', 'start-threadjob', 'invoke-expression', 'iex', 'invoke-command', 'icm', 'invoke-item', 'ii', 'add-type', 'set-alias', 'new-alias', 'sal', 'nal', 'claude', 'claude.cmd', 'claude.exe', 'npx', 'npx.cmd', 'node', 'node.exe', 'reg', 'reg.exe', 'setx', 'setx.exe', 'npm', 'npm.cmd', 'bunx', 'bun', 'bun.exe'
   $badTypes = '^(system\.)?(diagnostics\.process|diagnostics\.processstartinfo|management\.automation\.powershell|management\.automation\.runspaces\..*|powershell)$'
   $badMembers = 'invokescript', 'newscriptblock', 'addscript', 'invoke', 'invokereturnasis', 'invokewithcontext', 'invokecommand'
   $envRef = '\$env:(APPDATA|LOCALAPPDATA|USERPROFILE|CLAUDE_CONFIG_DIR|HOME)\b'
