@@ -7,8 +7,8 @@ a decision differ, the maintainer decides (0132).
 
 It covers page files (`<page id>.canvas`), binder files (`noted-binder.json`),
 attachment files (`<page id>.assets/`) and the way a sync client's conflict
-copies of page files are recognised and merged. It does not cover recovery
-entries, template files (`.notedtemplate`), `settings.json`
+copies of page files are recognised and merged. Recovery entries are covered only in section 11.
+It does not cover template files (`.notedtemplate`), `settings.json`
 or the files the AI integration keeps. Only two fields of `binders.json` are covered (section 9).
 
 Source: `packages/noted_core` (`model/page.dart`, `format/page_format.dart`,
@@ -28,6 +28,7 @@ Source: `packages/noted_core` (`model/page.dart`, `format/page_format.dart`,
 8. Compatibility rules
 9. The binder list (`binders.json`)
 10. Template files
+11. Recovery entries
 
 ## 1. Principles
 
@@ -674,3 +675,20 @@ A template is one JSON file, `<templateId>.notedtemplate` (decision 0057; the co
 | `stewardRules` | Text of steward rules, plain text, at most 4000 characters (longer, empty or not a string: ignored). Never read as markdown. The app fills it into the steward rules of a binder only from its own bundled "Development tracker" template, when the binder already has steward settings and its rules are empty. A template from a file is never used to fill rules. |
 
 An older build keeps `extensions` and every other field it does not know. A template made from a page keeps no `tracker.applied`, `review`, codes, owner or levels in its boxes. A flow box that isn't decoded (its type is disallowed on the page, or its data doesn't read) loses only its codes, owner and levels, and keeps `tracker.applied` and `review`. A version recorded in `noted.conflicts` stays as it was stored; making a page from the template drops it.
+
+## 11. Recovery entries (`.entry`)
+
+An edit that couldn't be saved is kept as one JSON file in the app's recovery folder (`recovery`, next to `binders.json`; decisions 0066, 0124). The file is `format` 2:
+
+| Key | Meaning |
+|---|---|
+| `format` | `2`. |
+| `folder` | The folder the page belongs in (on a phone `@documents/...`, section 9). |
+| `pageId`, `time` | The page and when the entry was written (UTC, ISO 8601). |
+| `base` | The page file as last read or written, the base of the three-way merge; null if unknown. |
+| `page` | Exactly the text a normal save of the page writes. |
+| `landed` | Optional. `{"done":true}` (the edits are held elsewhere; the entry is only deleted) or a settle mark (`out`, `theirs`, `copy`, `superseded`; decision 0226). |
+| `ai` | Optional. The authority of an AI write that couldn't be saved (decision 0229). |
+| `consumed` | Optional, the merged-copy mark (decision 0183): the entry holds a conflict copy that a merge consumed. It is retired by a re-check of the page file and never replayed. |
+
+`consumed` is `{"copyTime":<ms>,"own":{"deleted":["<node id>"],"ai":{"value":"<raw text>"|null},"resolved":{"<box id>":["<raw text of a conflict entry>"]},"dismissed":["<box id>"]}}`. `own` holds the user's own changes of the page since the merge, which a redo leaves as they are: the nodes they deleted, their AI access (`ai` is present exactly when they changed it; a null `value` means they removed the field), the recorded versions they resolved away and the boxes whose landed marker they dismissed. Raw values are the exact text they were read as (section 1). The key is not part of the entry's generation. A `landed` mark of the same entry beats it. An entry without the key, or with a key that can't be read, is an ordinary entry. A build that doesn't know the key ignores it, and keeps it when it writes a `landed` mark.

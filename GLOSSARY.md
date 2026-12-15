@@ -52,4 +52,5 @@ One entry per project term, with the decisions that define it. Use these terms i
 - **Recovery entry:** a machine-local file holding a page's edits that couldn't be saved; replayed and merged later, never deleted until its edits are held elsewhere. (0124, 0137)
 - **Generation:** one version of a recovery entry, identified by a hash of its content. (0124, 0142)
 - **Landed mark:** the optional `landed` key in a recovery entry recording that its edits are held elsewhere (`done`) or how it settled, so a restart neither merges it again nor brings back an old copy. (0226)
+- **Merged-copy mark:** the optional `consumed` key in a recovery entry that holds a merged conflict copy; it records that the entry is retired by a re-check of the page file, never replayed (0183, 0226).
 - **Delete hold:** the state of a deleted page while its Undo is possible; nothing may publish over it or promote a duplicate in its place. (0216)

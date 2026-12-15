@@ -1823,6 +1823,179 @@ void main() {
       }
     });
   });
+
+  group('the consumed key (the merged-copy mark)', () {
+    final theirs = RawJson.encode({'id': 'n1', 'type': 'noted.note'});
+    final conflict = BoxConflict.other(node: theirs, at: 5).raw.text;
+    final mark = RecoveryConsumed(
+      copyTime: 1234,
+      deleted: {'n2', 'n1'},
+      hasAiAccess: true,
+      aiAccess: '"guarded"',
+      resolved: {'b1': {conflict}},
+      dismissed: {'b2'},
+    );
+
+    test('round-trips through the entry, the listing and the index', () async {
+      final s = store();
+      final w = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, consumed: mark);
+      expect(w.consumed, mark);
+      expect(s.indexEntries.single.consumed, mark);
+      final e = (await s.list()).entries.single;
+      expect(e.consumed, mark);
+      expect(s.indexEntries.single.consumed, mark);
+      final j = jsonDecode(File(e.file.path).readAsStringSync())['consumed'] as Map;
+      expect(j['copyTime'], 1234);
+      expect((j['own'] as Map)['deleted'], ['n1', 'n2']);
+      expect((j['own'] as Map)['ai'], {'value': '"guarded"'});
+      expect((j['own'] as Map)['resolved'], {'b1': [conflict]});
+      expect((j['own'] as Map)['dismissed'], ['b2']);
+      // The AI field removed is a null value, not no key.
+      final removed = RecoveryConsumed(copyTime: 1, hasAiAccess: true);
+      expect(RecoveryConsumed.fromJson(removed.toJson())!.hasAiAccess, isTrue);
+      expect(RecoveryConsumed.fromJson(removed.toJson())!.aiAccess, isNull);
+      expect(RecoveryConsumed.fromJson(RecoveryConsumed(copyTime: 1).toJson())!.hasAiAccess, isFalse);
+    });
+
+    test('is not part of the generation, and a key that cannot be read is no mark', () async {
+      final s = store();
+      final w = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, consumed: mark);
+      expect(w.gen, s.generationFor('/Notes', t, null, writePage(_page('p1', 'a'))));
+      final f = files('.entry').single;
+      for (final bad in <Object?>[
+        'x',
+        3,
+        {'copyTime': 'x', 'own': {}},
+        {'copyTime': 1},
+        {'copyTime': 1, 'own': {'deleted': 'n1'}},
+        {'copyTime': 1, 'own': {'ai': {'value': '{not json'}}},
+        {'copyTime': 1, 'own': {'resolved': {'b1': ['{"a":1}']}}},
+        {'copyTime': 1, 'own': {'resolved': {'b1': ['{bad']}}},
+      ]) {
+        final j = jsonDecode(File(f).readAsStringSync()) as Map<String, dynamic>;
+        File(f).writeAsStringSync(jsonEncode({...j, 'consumed': bad}));
+        final e = (await s.list()).entries.single;
+        expect(e.consumed, isNull, reason: '$bad');
+        expect(e.gen, w.gen, reason: 'the same generation');
+      }
+    });
+
+    group('writeConsumedMark', () {
+      Future<(RecoveryStore, RecoveryEntry)> plain() async {
+        final s = store();
+        await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, consumed: RecoveryConsumed(copyTime: 1));
+        return (s, (await s.list()).entries.single);
+      }
+
+      test('writes the mark over the same generation and keeps the other keys', () async {
+        final (s, e) = await plain();
+        expect(await s.writeConsumedMark(e, mark), LandedMarkOutcome.published);
+        expect((await s.list()).entries.single.consumed, mark);
+        expect(s.indexEntries.single.consumed, mark);
+        expect((await s.list()).entries.single.gen, e.gen);
+        expect(files('.tmp'), isEmpty);
+      });
+
+      test('refuses when the bytes changed after the read, and for another generation', () async {
+        final (s0, e) = await plain();
+        final s = store(hook: (p) async {
+          if (p == 'mark-read') File(e.file.path).writeAsStringSync('${File(e.file.path).readAsStringSync()} ');
+        });
+        expect(await s.writeConsumedMark(e, mark), LandedMarkOutcome.failed, reason: 'bytes that keep changing');
+        expect((await s0.list()).entries.single.consumed, RecoveryConsumed(copyTime: 1));
+        final j = jsonDecode(File(e.file.path).readAsStringSync()) as Map<String, dynamic>;
+        File(e.file.path).writeAsStringSync(jsonEncode({...j, 'time': later.toIso8601String()}));
+        expect(await s0.writeConsumedMark(e, mark), LandedMarkOutcome.newer);
+        expect((await s0.list()).entries.single.consumed, RecoveryConsumed(copyTime: 1));
+      });
+
+      test('refuses when there is a landed mark', () async {
+        final (s, e) = await plain();
+        expect(await s.writeLandedMark(e, const RecoveryLanded.done()), LandedMarkOutcome.published);
+        final bytes = File(e.file.path).readAsBytesSync();
+        expect(await s.writeConsumedMark((await s.list()).entries.single, mark), LandedMarkOutcome.refused);
+        expect(File(e.file.path).readAsBytesSync(), bytes);
+      });
+    });
+
+    test('a landed write keeps the key, in the bytes and in the index entry', () async {
+      final s = store();
+      await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, consumed: mark);
+      final e = (await s.list()).entries.single;
+      expect(await s.writeLandedMark(e, const RecoveryLanded.done()), LandedMarkOutcome.published);
+      expect(s.indexEntries.single.consumed, mark, reason: 'the index entry');
+      expect(jsonDecode(File(e.file.path).readAsStringSync())['consumed'], isNotNull, reason: 'the bytes');
+      expect((await s.list()).entries.single.consumed, mark);
+    });
+
+    test('a write without the key passes over a marked slot, and the marked one is replaced only by a marked write', () async {
+      final s = store();
+      final m = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, consumed: mark);
+      await s.write(folder: '/Notes', page: _page('p1', 'mine'), baseText: null, time: later);
+      var l = (await s.list()).entries;
+      expect(l, hasLength(2));
+      expect(l.firstWhere((e) => e.gen == m.gen).consumed, mark);
+      expect(l.firstWhere((e) => e.gen != m.gen).consumed, isNull);
+      expect(l.firstWhere((e) => e.gen != m.gen).page.meta.title, 'mine');
+      expect(files('.entry'), hasLength(2));
+    });
+
+    test('_listOnce: the same content with and without the key lists as two entries', () async {
+      final s = store();
+      await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, consumed: mark);
+      await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true);
+      expect((await s.list()).entries.map((e) => e.consumed == null).toSet(), {true, false});
+      expect(files('.entry'), hasLength(2));
+    });
+
+    test('a leftover tmp that is identical but for the key is promoted, not deleted as identical', () async {
+      await store().write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t);
+      await expectLater(
+        store(hook: _failAt('tmp-written')).write(folder: '/n', page: _page('p1', 'one'), baseText: null, time: t, freshSlot: true, consumed: mark),
+        throwsA(isA<FileSystemException>()),
+      );
+      final l = await store().list();
+      expect(l.entries, hasLength(2));
+      expect(l.entries.where((e) => e.consumed == mark), hasLength(1));
+      expect(files('.tmp'), isEmpty);
+    });
+
+    test('verify with a mark requires the key in the file', () async {
+      final s = store();
+      final w = await s.write(folder: '/Notes', page: _page('p1', 'a'), baseText: null, time: t, freshSlot: true, consumed: mark);
+      expect(await s.verify(w, consumed: mark), isTrue);
+      expect(await s.verify(w, consumed: RecoveryConsumed(copyTime: 9)), isFalse);
+      final f = files('.entry').single;
+      final j = jsonDecode(File(f).readAsStringSync()) as Map<String, dynamic>..remove('consumed');
+      File(f).writeAsStringSync(jsonEncode(j));
+      expect(await s.verify(w, consumed: mark), isFalse, reason: 'the key is gone');
+      expect(await s.verify(w), isTrue, reason: 'the generation is the same');
+    });
+
+    test('mobile: the re-key keeps the key', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() {
+        debugDefaultTargetPlatformOverride = null;
+        resetDeviceStorage();
+      });
+      resetDeviceStorage();
+      final docs = Directory('${root.path}/Documents')..createSync(recursive: true);
+      await initDeviceStorage(documents: () async => docs, cache: () async => docs, support: () async => docs);
+      final folder = '${docs.path}/Noted/pages';
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await store().write(folder: folder, page: _page('p1', 'same'), baseText: null, time: t, freshSlot: true, consumed: mark);
+      expect(files('.entry'), hasLength(1));
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+
+      final s = store();
+      final l = await s.list();
+
+      expect(l.problems, isEmpty);
+      expect(l.entries.single.consumed, mark, reason: 'the re-keyed entry');
+      expect(s.indexEntries.single.consumed, mark, reason: 'the index entry');
+      expect(File(files('.entry').single).readAsStringSync(), allOf(contains('@documents/'), contains('"consumed"')), reason: 're-keyed, key kept in the bytes');
+    });
+  });
 }
 
 class _Busy implements StorageCoordinator {
