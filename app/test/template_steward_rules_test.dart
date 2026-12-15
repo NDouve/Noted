@@ -22,6 +22,7 @@ import 'package:noted_core/noted_core.dart';
 
 import 'support/binder_seams.dart';
 import 'support/notebook_folder.dart';
+import 'support/real_io.dart' show realIoPause;
 
 const String filledNotice =
     'Steward rules filled from the template. Change them in Binder settings → Steward.';
@@ -243,6 +244,67 @@ void main() {
       await open(TemplateListing([user], const []));
       expect(find.text('There are no templates yet.'), findsNothing);
       expect(find.text('Mine'), findsOneWidget);
+    });
+
+    Future<void> openPicker(WidgetTester tester, TemplateListing listing) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => pickTemplate(context, nb, listing, title: 'New binder'),
+              child: const Text('go'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('go'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a list of only unreadable files is not "no templates"', (tester) async {
+      await openPicker(
+        tester,
+        TemplateListing(const [], [UnreadableTemplateItem('${root.path}/x.notedtemplate', 'bad', null)]),
+      );
+      expect(find.text('There are no templates yet.'), findsNothing);
+      expect(find.text('x.notedtemplate'), findsOneWidget);
+    });
+
+    testWidgets('a list of only the built-in template is not "no templates"', (tester) async {
+      final item = TemplateItem(
+        developmentTrackerTemplate,
+        '',
+        null,
+        ContentIdentity.ofBytes(const [1]),
+        builtIn: true,
+      );
+      await openPicker(tester, TemplateListing(const [], const [], builtIn: [item]));
+      expect(find.text('There are no templates yet.'), findsNothing);
+      expect(find.text('Built in'), findsOneWidget);
+    });
+
+    testWidgets('the binder picker says there are no templates after its only one is deleted', (tester) async {
+      final saved = await tester.runAsync(() => nb.saveBinderAsTemplate(binderPath, name: 'Mine'));
+      final listing = (await tester.runAsync(() => nb.listTemplates(TemplateKind.binder)))!;
+      expect(listing.items.single.template.id, saved!.id);
+      final path = listing.items.single.path;
+      await openPicker(tester, listing);
+      expect(find.text('There are no templates yet.'), findsNothing);
+      await tester.tap(find.byKey(ValueKey('template-delete-${saved.id}')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete'));
+      await tester.pump();
+      // The delete runs on real I/O and on the fake clock: pump between polls.
+      final empty = find.text('There are no templates yet.');
+      for (var i = 0; i < 300 && empty.evaluate().isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+        await tester.runAsync(() => realIoPause(20));
+      }
+
+      await tester.pumpAndSettle();
+
+      expect(File(path).existsSync(), isFalse);
+      expect(find.text('There are no templates yet.'), findsOneWidget);
     });
   });
 
