@@ -1911,7 +1911,7 @@ void main() {
 
       test('refuses when there is a landed mark', () async {
         final (s, e) = await plain();
-        expect(await s.writeLandedMark(e, const RecoveryLanded.done()), LandedMarkOutcome.published);
+        expect(await s.writeLandedMark(e, RecoveryLanded.settle(out: writePage(_page('p1', 'a')))), LandedMarkOutcome.published);
         final bytes = File(e.file.path).readAsBytesSync();
         expect(await s.writeConsumedMark((await s.list()).entries.single, mark), LandedMarkOutcome.refused);
         expect(File(e.file.path).readAsBytesSync(), bytes);
