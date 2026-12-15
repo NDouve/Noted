@@ -1156,6 +1156,55 @@ class CanvasController extends ChangeNotifier {
     );
   }
 
+  /// Brings held box [id] of the managed page into the layout (a steward's
+  /// `move_box` with an area): [area] as asked, its place in the flow from
+  /// [hintY] or its own `y`, `estimated` when nobody measured its height at the
+  /// new width. It may replace a malformed `layout`. One undo step; the reflow
+  /// places it. False when it can't be laid out, or the page isn't managed.
+  bool bringIntoLayout(String id, {required LayoutArea area, double? hintY}) {
+    final box = _page.node(id);
+    if (!_page.meta.isManaged || !canLayout(id) || box is! BoxRecord) return false;
+    final order = orderKeyForY(_page, hintY ?? box.bounds.y, exceptId: id);
+    return _layoutCommand(
+      id,
+      (_) => BoxLayout(area: area, order: order).withEstimated(adoptionEstimated(box, area)).toRaw(),
+      bounds: Bounds(area.x, box.bounds.y, area.width, box.bounds.height),
+    );
+  }
+
+  /// Switches the page to managed layout and brings in the boxes [check]
+  /// allows (a steward's `set_page_layout`), as one undo step: the header, each
+  /// box whose bounds changed (with its own `fixedHeight`) and each box whose
+  /// `layout` changed, the reflow's included. Null, and nothing changes, when
+  /// the page is read-only or a drag, a resize or a tool session is under way.
+  /// A page that is managed already changes nothing.
+  ManagedAdoption? adoptIntoLayout(AdoptVerdict Function(BoxRecord box) check) {
+    if (_readOnly || _disposed || isInteracting) return null;
+    final before = _page;
+    final adoption = adoptIntoManaged(before, check);
+    if (before.meta.isManaged) return adoption;
+    var candidate = before.withMeta(before.meta.withManaged(true));
+    for (final r in adoption.changed) {
+      candidate = candidate.replaceNode(r);
+    }
+    // The reflowed page first, so the step records what the reflow moved too.
+    final next = _reflowed(candidate);
+    final changes = <PageChange>[PageChange.pageLayout(before.meta.rawLayoutMode)];
+    for (final b in before.nodes) {
+      final n = next.node(b.id);
+      if (b is! BoxRecord || n is! BoxRecord) continue;
+      if (n.bounds != b.bounds) {
+        changes.add(PageChange.bounds(b.id, b.bounds, fixedHeightBefore: b.fixedHeight));
+      }
+      if (n.rawLayout?.text != b.rawLayout?.text) {
+        changes.add(PageChange.layout(b.id, layoutBefore: b.rawLayout, revBefore: b.rev, baseRevBefore: b.baseRev));
+      }
+    }
+    _history.record(PageChange.group(changes, independent: true));
+    _set(next);
+    return adoption;
+  }
+
   /// Turns the page's managed layout on or off (the header's `layout`). One
   /// undo step; the page reflows when it is turned on.
   void setManaged(bool value) {
