@@ -6,6 +6,7 @@
 // app is about to overwrite or delete it (0051, 0053).
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -2713,16 +2714,271 @@ void main() {
       expect(ids(), {box.id, extra.id});
     });
 
-    test('(h) a restart before the re-check replays the entry: the box is in the file and the entry is gone', () async {
+    test('(h) a restart before the re-check keeps the entry and its mark: the first due re-check restores the box, a later one retires it', () async {
       await start();
       await withCopy();
       revertAt('copy-merged');
       await nb.checkFile(copy);
       expect(ids(), {box.id});
       await restart();
-      expect(ids(), {box.id, extra.id});
+      expect(nb.consumedCopiesForTest, hasLength(1), reason: 'the listing adopted the mark');
+      expect(ids(), {box.id}, reason: 'nothing is replayed');
+      await recheck();
+      expect(ids(), {box.id, extra.id}, reason: 'the re-check restores the missing box');
+      expect(await entries(), hasLength(1), reason: 'and keeps the entry');
+      await recheck();
+      expect(await entries(), isEmpty, reason: 'the page holds it now');
+      expect(nb.consumedCopiesForTest, isEmpty);
+    });
+
+    test('(h2) a restart with the merge in the file: the first due re-check retires the entry as held; nothing is replayed', () async {
+      await start();
+      await withCopy();
+      await nb.checkFile(copy);
+      final merged = File(pathOf(id)).readAsStringSync();
+      await restart();
+      expect(nb.consumedCopiesForTest, hasLength(1));
+      expect(await entries(), hasLength(1));
+      await recheck();
+      expect(await entries(), isEmpty);
+      expect(File(pathOf(id)).readAsStringSync(), merged, reason: 'the page file is untouched');
+    });
+
+    // The merged-copy mark (0183, run 2026-12-14-02, task 6): the entry carries
+    // `consumed`, so a restart adopts it and re-checks, never replays.
+
+    // Every entry file in the recovery folder, as JSON.
+    List<Map<String, Object?>> entryJson() => [
+      for (final f in rec.listSync().whereType<File>())
+        if (f.path.endsWith('.entry')) jsonDecode(f.readAsStringSync()) as Map<String, Object?>,
+    ];
+
+    // Polls until the single entry's mark satisfies [ok] (own changes are written
+    // apart from the edit that makes them).
+    Future<void> markHolds(bool Function(RecoveryConsumed c) ok, String what) => until(() async {
+      final es = await entries();
+      final c = es.length == 1 ? es.single.consumed : null;
+      return c != null && ok(c);
+    }, what);
+
+    test('(l) the page deleted inside the window, then a crash: after the re-check it is still deleted and no entry is left', () async {
+      await start();
+      await withCopy();
+      await nb.checkFile(copy);
+      await nb.delete(id);
+      expect(File(pathOf(id)).existsSync(), isFalse);
+      await restart(); // a crash: no quit
+      expect(nb.consumedCopiesForTest, hasLength(1), reason: 'the listing adopted the mark');
+      await recheck();
+      expect(File(pathOf(id)).existsSync(), isFalse, reason: 'the page is not recreated');
+      expect(nb.pageTitleOf(id), isNull);
       expect(await entries(), isEmpty);
     });
+
+    test('(n) a box deleted, a conflict resolved and AI access loosened, then a restart and the old original put back: the redo keeps all three', () async {
+      await start();
+      late BoxRecord stays;
+      await withCopy(
+        originalAi: AiAccess.open,
+        shape: (c) {
+          stays = noteBox('also from the copy', at: const Bounds(400, 100, 200, 40));
+          return c.withMeta(c.meta.withAiAccess(AiAccess.guarded)).replaceNode(withV1(c.node(box.id)! as BoxRecord)).insertNode(stays);
+        },
+      );
+      await nb.checkFile(copy);
+      final away = nb.currentId!;
+      await settleIssue('conflict', box.id);
+      await nb.open(id);
+      nb.current!.delete(extra.id);
+      await nb.flush();
+      await nb.open(away);
+      await nb.setAiAccess(id, AiAccess.open);
+      await nb.flush();
+      await markHolds(
+        (c) => c.deleted.contains(extra.id) && c.resolved.containsKey(box.id) && c.hasAiAccess && c.aiAccess != null,
+        'the three choices to be in the mark',
+      );
+      await restart();
+      revert(); // the pre-merge original: Open, the box without a conflict, no copy boxes
+      await recheck();
+      expect(ids(), {box.id, stays.id}, reason: 'the deleted box stays deleted');
+      expect((onDisk(id).node(box.id)! as BoxRecord).conflicts, isEmpty, reason: 'the resolved conflict stays resolved');
+      expect(onDisk(id).meta.aiAccess, AiAccess.open, reason: 'the loosened access stands');
+    });
+
+    test('(o) a crash between the keep and the copy\'s delete: the next start keeps both generations and retires both', () async {
+      await start();
+      await withCopy();
+      final copyText = File(copy).readAsStringSync();
+      await nb.checkFile(copy);
+      expect(await entries(), hasLength(1));
+      File(copy).writeAsStringSync(copyText); // the delete never happened
+      await restart();
+      await nb.checkFile(copy);
+      expect(File(copy).existsSync(), isFalse);
+      expect(await entries(), hasLength(2), reason: 'a second entry for the same copy');
+      expect(nb.consumedCopiesForTest, hasLength(2), reason: 'both generations are marked');
+      await recheck();
+      await recheck();
+      expect(await entries(), isEmpty);
+      expect(ids(), {box.id, extra.id});
+    });
+
+    test('(r) the folder gone at quit, back after the start: the page stays deleted', () async {
+      await start();
+      await withCopy();
+      await nb.checkFile(copy);
+      await nb.delete(id);
+      final gone = '${root.path}${sep}gone';
+      dir.renameSync(gone);
+      await nb.discardPendingDelete();
+      expect(await entries(), hasLength(1), reason: 'the entry waits for the folder');
+      Directory(gone).renameSync(dir.path);
+      await restart();
+      await recheck();
+      expect(File(pathOf(id)).existsSync(), isFalse);
+      expect(await entries(), isEmpty);
+    });
+
+    test('(s) a crash between the move\'s fresh write and the settling: two marked entries, both retired', () async {
+      await start();
+      await withCopy();
+      await nb.checkFile(copy);
+      final source = (await entries()).single;
+      final bytes = source.file.readAsBytesSync();
+      final extraDir = await Directory('${root.path}${sep}extra').create();
+      expect(await nb.moveToFolder(id, extraDir.path), isTrue);
+      expect((await entries()).single.consumed, isNotNull, reason: 'the copy carries the mark');
+      source.file.writeAsBytesSync(bytes); // the source's delete never happened
+      await nb.recoverNowForTest();
+      expect(await entries(), hasLength(2));
+      expect(nb.consumedCopiesForTest, hasLength(2));
+      await recheck();
+      await recheck();
+      expect(await entries(), isEmpty);
+      expect(nb.consumedCopiesForTest, isEmpty);
+    });
+
+    group('(u) the mark and a landed mark', () {
+      Future<List<RecoveryEntry>> three({required bool withPlain}) async {
+        await start();
+        await withCopy();
+        await nb.checkFile(copy);
+        await recheck();
+        await recheck();
+        expect(await entries(), isEmpty);
+        final page = readPage(before).insertNode(extra);
+        final store = nb.recoveryStoreForTest!;
+        final folder = nb.folderOfPage(id)!;
+        final t = DateTime.now().toUtc();
+        Future<RecoveryEntry> put(int k, {RecoveryLanded? landed}) => store.write(
+          folder: folder,
+          page: page,
+          baseText: null,
+          time: t.add(Duration(milliseconds: k)),
+          freshSlot: true,
+          landed: landed,
+          consumed: RecoveryConsumed(copyTime: 1),
+        );
+        final out = [
+          await put(1, landed: const RecoveryLanded.done()),
+          await put(2, landed: RecoveryLanded.settle(out: writePage(page))),
+          if (withPlain) await put(3),
+        ];
+        await store.list();
+        return out;
+      }
+
+      test('only the entry with neither a done nor a settle mark is adopted', () async {
+        final es = await three(withPlain: true);
+        expect(nb.consumedCopiesForTest.keys.toSet(), {es[2].gen});
+      });
+
+      test('with only the two landed ones, none is adopted (regression guard)', () async {
+        await three(withPlain: false);
+        expect(nb.consumedCopiesForTest, isEmpty);
+      });
+    });
+
+    test('(v) quit with a mark write pending: the write is on disk when the quit ends', () async {
+      await start();
+      await withCopy();
+      await nb.checkFile(copy);
+      final away = nb.currentId!;
+      final gate = Completer<void>();
+      final reached = Completer<void>();
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p != 'mark-landed') return;
+        if (!reached.isCompleted) reached.complete();
+        await gate.future;
+      };
+      await nb.open(id);
+      nb.current!.delete(extra.id);
+      await nb.flush();
+      await nb.open(away);
+      await reached.future.timeout(const Duration(seconds: 20));
+      var exited = false;
+      final exit = nb.prepareToExit().then((_) => exited = true);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(exited, isFalse, reason: 'the quit waits for the mark write');
+      gate.complete();
+      await exit;
+      nb.recoveryStoreForTest!.hook = null;
+      final mark = entryJson().single['consumed']! as Map;
+      expect(((mark['own']! as Map)['deleted']! as List), contains(extra.id));
+    });
+
+    group('(w) a move of a marked entry into a folder that holds an entry', () {
+      late Directory extraDir;
+      late RecoveryEntry marked;
+
+      // The page has its marked entry, an ordinary entry beside it, and the
+      // target folder holds an entry of the page already.
+      Future<void> setUpMove() async {
+        await start();
+        await withCopy();
+        await nb.checkFile(copy);
+        marked = (await entries()).single;
+        extraDir = await Directory('${root.path}${sep}extra').create();
+        final store = nb.recoveryStoreForTest!;
+        final mine = readPage(before).insertNode(noteBox('ordinary edit', at: const Bounds(500, 500, 200, 40)));
+        await store.write(folder: marked.folder, page: mine, baseText: before, time: DateTime.now(), freshSlot: true);
+        await store.write(folder: extraDir.path, page: mine, baseText: before, time: DateTime.now(), freshSlot: true);
+        await store.list();
+      }
+
+      bool hasMarkAt(String folder) => entryJson().any((j) => j['consumed'] != null && (j['folder']! as String).toLowerCase().contains(folder.toLowerCase().split(sep).last));
+
+      test('the marked copy reads back before its source is deleted, and survives the fold of the ordinary entry', () async {
+        await setUpMove();
+        var markedBeforeDelete = false;
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'delete' && !markedBeforeDelete) markedBeforeDelete = hasMarkAt('extra');
+        };
+        expect(await nb.moveToFolder(id, extraDir.path), isTrue);
+        nb.recoveryStoreForTest!.hook = null;
+        expect(markedBeforeDelete, isTrue, reason: 'the marked copy was on disk before the first delete');
+        final es = await entries();
+        final copyEntry = es.where((e) => e.consumed != null).single;
+        expect(copyEntry.folder.toLowerCase(), contains('extra'));
+        expect(nb.consumedCopiesForTest.keys, contains(copyEntry.gen));
+        expect(nb.isKeptEdit(copyEntry), isFalse);
+        expect(es.where((e) => e.consumed == null), isNotEmpty, reason: 'the ordinary entry went into the target\'s');
+      });
+
+      test('a move that fails at the copy\'s read-back leaves no copy behind', () async {
+        await setUpMove();
+        nb.recoveryStoreForTest!.hook = (p) async {
+          if (p == 'verify') throw const FileSystemException('read-back failed');
+        };
+        await expectLater(nb.moveToFolder(id, extraDir.path), throwsA(isA<NotebookException>()));
+        nb.recoveryStoreForTest!.hook = null;
+        expect(hasMarkAt('extra'), isFalse, reason: 'the copy is removed');
+        expect((await entries()).where((e) => e.consumed != null).single.gen, marked.gen, reason: 'the source stays marked');
+        expect(nb.consumedCopiesForTest.keys, [marked.gen]);
+      });
+    });
+
 
     group('(i) the page deleted inside the window', () {
       test('the entry survives the delete, waits while Undo can reach it, and goes once the delete is let go', () async {
@@ -2787,7 +3043,11 @@ void main() {
         await nb.discardPendingDelete();
         expect(await entries(), hasLength(1));
         await restart();
-        expect(ids(), {box.id, extra.id});
+        expect(nb.consumedCopiesForTest, hasLength(1), reason: 'the adopted mark holds the generation');
+        expect(ids(), {box.id}, reason: 'nothing is replayed');
+        await recheck();
+        expect(ids(), {box.id, extra.id}, reason: 'the adopted mark\'s redo brings the box back');
+        await recheck();
         expect(await entries(), isEmpty);
       });
     });
@@ -2994,7 +3254,8 @@ void main() {
         await nb.load();
         expect(await entries(), hasLength(1), reason: 'a stub is not a deleted page');
         back();
-        await nb.recoverNowForTest();
+        // The adopted mark's re-check, not a replay: due once the wait is over.
+        await recheck();
         expect(ids(), {box.id, extra.id});
         expect(await entries(), isEmpty);
       });

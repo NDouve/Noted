@@ -8,6 +8,7 @@
 // design 2026-11-26-01 revision 4.1).
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -416,6 +417,35 @@ void main() {
       expect(disk.node(baseBox.id), isNull, reason: 'the user deleted it');
       expect(disk.node(a.id), isNotNull);
       expect(await entries(), isEmpty, reason: 'the re-check retired the copy');
+    });
+
+    test('(t) the copy\'s entry holds the user\'s own deletion in its first write', () async {
+      await start();
+      final a = noteBox(
+        'only in the original',
+        at: const Bounds(400, 10, 200, 40),
+      );
+      nb.current!.delete(baseBox.id); // not saved yet: the copy still holds it
+      File(originalPath()).writeAsStringSync(
+        writePage(read(copyPath()).removeNode(baseBox.id).insertNode(a)),
+      );
+      // The entry's file as the keep first wrote it, read at its read-back.
+      final firstWrite = <String>[];
+      nb.recoveryStoreForTest!.hook = (p) async {
+        if (p != 'verify') return;
+        for (final f in recDir.listSync()) {
+          if (f is File && f.path.endsWith('.entry')) firstWrite.add(f.readAsStringSync());
+        }
+      };
+      await nb.checkFile(copyPath()).timeout(within);
+      nb.recoveryStoreForTest!.hook = null;
+      expect(firstWrite, hasLength(1));
+      expect(firstWrite.single, contains('"consumed"'));
+      expect(
+        (((jsonDecode(firstWrite.single) as Map)['consumed'] as Map)['own'] as Map)['deleted'],
+        contains(baseBox.id),
+        reason: 'the user\'s deletion is in the mark\'s first write',
+      );
     });
 
     test('an issue settled before the merge is not brought back by the copy\'s re-check', () async {
