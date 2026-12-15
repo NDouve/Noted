@@ -261,7 +261,10 @@ MoveOutcome moveExclusiveUncoordinated(
     if (checkDataless) _requireDownloaded(from);
     throw FileSystemException('The source is missing', from);
   }
-  if (_isNotFound(code)) {
+  // A missing target folder is told by looking, not by the code: a held source
+  // (Windows: a sharing violation, which the call reports before the missing
+  // folder) would otherwise read as busy.
+  if (_isNotFound(code) || _isAbsent(folderOf(to))) {
     throw FileSystemException('The target folder is missing', to);
   }
   if (code == _unknownError) return (_outcomeWithoutCode(from, to), code);
