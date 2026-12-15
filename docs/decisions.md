@@ -3528,9 +3528,9 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0265 — Flow boxes lay out a Flowchart by themselves
 - **Date:** 2026-12-14
-- **Status:** Active (the build team: the PM, runs 2026-12-13-01 and 2026-12-13-02; design `2026-12-13-01-t9-flow-auto-layout`). Extends 0204.
+- **Status:** Active (the build team: the PM, runs 2026-12-13-01 and 2026-12-13-02; design `2026-12-13-01-t9-flow-auto-layout`). Extends 0204. Text corrected to the built design in run 2026-12-14-02 (Codex run-diff-5 2026-12-14 R-1): Auto-arrange is one-shot and pins count in Manual only.
 - **Decision:**
-  - A Flowchart is Auto or Manual. In Auto, Noted places the items in layers and routes the links around them, downward or to the right; a pinned item keeps its place. In Manual, the places are the user's. Auto-arrange returns a Manual chart to Auto.
+  - A Flowchart is Auto or Manual. In Auto, Noted places every item in layers and routes the links around them, downward or to the right. In Manual, the places are the user's, and pins count only there. Auto-arrange, offered in a Manual chart, places every item that isn't pinned once, by the same layered layout, around the pinned ones; the chart stays Manual.
   - A steward sets the layout and the direction, but no positions in an Auto box.
   - Switching to Manual, pinning and dragging save a place for every item that had none, so nothing jumps.
 - **Rationale:** charts made by an AI had no usable positions, and links crossed the items.
