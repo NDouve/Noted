@@ -646,6 +646,63 @@ void main() {
       }
     });
   });
+
+  group('decodable', () {
+    test('boxDataReads (the closed server\'s check) agrees with the codecs the app asks, for each supported type', () {
+      final stroke = {'id': 's', 'tool': 'pen', 'color': '#ff000000', 'size': 2, 'pts': [0, 0, 1, 1]};
+      final cases = <String, List<Object?>>{
+        'noted.note': [
+          {'document': {'type': 'page', 'children': <Object?>[]}},
+          {'document': null},
+          {'document': 'text'},
+          {'document': <Object?>[]},
+          <String, Object?>{},
+          null,
+          'x',
+          5,
+        ],
+        'noted.ai': [
+          {'document': {'type': 'page', 'children': <Object?>[]}},
+          {'document': null},
+          {'document': 'text'},
+          null,
+        ],
+        'noted.drawing': [
+          {'origin': [0, 0], 'strokes': [stroke]},
+          {'origin': [0, 0], 'strokes': <Object?>[]},
+          {'origin': [0], 'strokes': <Object?>[]},
+          {'origin': [0, 0], 'strokes': 'no'},
+          {'origin': [0, 0], 'strokes': [{...stroke, 'pts': [0, 0, 1]}]},
+          {'origin': [0, 0], 'strokes': [{...stroke, 'color': 5}]},
+          {'origin': [0, 0], 'strokes': [stroke], 'erased': [1]},
+          null,
+        ],
+        'noted.flow': [
+          <String, Object?>{},
+          {'items': 'no'},
+          {'items': [5]},
+          null,
+          'x',
+        ],
+        'noted.image': [null, <String, Object?>{}, 'x'],
+        'noted.file': [null, <String, Object?>{}, 'x'],
+      };
+      for (final e in cases.entries) {
+        for (final json in e.value) {
+          final box = BoxRecord.create(
+            id: 'b',
+            typeId: e.key,
+            dataVersion: 1,
+            bounds: const Bounds(0, 0, 100, 100),
+            data: RawJson.encode(json),
+            snapshotText: '',
+            rev: 'r',
+          );
+          expect(boxDataReads(e.key, json), nb.modules.codecs.resolve(box) is LiveBox, reason: '${e.key} $json');
+        }
+      }
+    });
+  });
 }
 
 NotedToolbox _closed(Directory data, String code) => NotedToolbox(

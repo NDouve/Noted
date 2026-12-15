@@ -2398,9 +2398,20 @@ final class ClosedAccess {
     return null;
   }
 
+  // Whether [box]'s data reads as its module reads it ([boxDataReads]). Decoded
+  // only by [_boxJson], after the type and version gate; an image or a file box
+  // reads whatever it holds.
+  bool _dataReads(BoxRecord box) {
+    if (box.typeId == 'noted.image' || box.typeId == 'noted.file') return true;
+    final json = _boxJson(box, box.typeId, box.dataVersion);
+    return json != null && boxDataReads(box.typeId, json);
+  }
+
   // Moving or resizing [box] needs Organize in it, confirmed on this machine
   // (a sealed box's levels grant nothing). Null: allowed.
   AiLinkError? _moveLevelRefusal(BoxRecord box, LibraryPage page, _StewardChecked c) {
+    // A box whose data doesn't read the way its module reads it is not moved, as the app refuses it.
+    if (!_dataReads(box)) return _error(AiLinkCode.notWritable);
     final json = _boxJson(box, box.typeId, box.dataVersion);
     final why = stewardMoveRefusal(
       json == null ? null : grantingSettings(box, settingsOfData(json)),

@@ -315,6 +315,64 @@ String? stewardEditRefusal(
   return null;
 }
 
+/// Whether the data [json] of a box of [typeId] reads the way the box's module
+/// reads it (its codec's `decode` does not throw), for the types the closed
+/// writers support. The one structural check the closed server's `move_box`
+/// and `set_page_layout` use for "decodable", where the app asks its codecs;
+/// `steward_layout_app_test.dart` keeps the two in step. A type not listed
+/// here reads as false.
+bool boxDataReads(String typeId, Object? json) {
+  switch (typeId) {
+    case 'noted.note':
+    case aiBoxTypeId:
+      return json is Map<String, Object?> && json['document'] is Map<String, Object?>;
+    // An image or a file box with no readable reference is an empty box, not an unreadable one.
+    case 'noted.image':
+    case 'noted.file':
+      return true;
+    case 'noted.flow':
+      try {
+        FlowData.fromJson(json);
+        return true;
+      } on Object {
+        return false;
+      }
+    case 'noted.drawing':
+      return _drawingReads(json);
+    default:
+      return false;
+  }
+}
+
+bool _drawingReads(Object? json) {
+  try {
+    if (json is! Map) return false;
+    final origin = json['origin'];
+    final strokes = json['strokes'];
+    final erased = json['erased'];
+    if (origin is! List || origin.length != 2 || strokes is! List) return false;
+    (origin[0] as num).toDouble();
+    (origin[1] as num).toDouble();
+    for (final s in strokes) {
+      if (s is! Map) return false;
+      final pts = s['pts'];
+      if (pts is! List || pts.isEmpty || pts.length % 4 != 0) return false;
+      s['id'] as String;
+      s['tool'] as String?;
+      int.parse((s['color'] as String).substring(1), radix: 16);
+      (s['size'] as num).toDouble();
+      (s['t0'] as num?)?.toInt();
+      for (final v in pts) {
+        (v as num).toDouble();
+      }
+    }
+    if (erased is List) erased.cast<String>().toList();
+    return true;
+  } on Object {
+    return false;
+  }
+}
+
 /// Why the steward of [code] may not move or resize the box whose settings
 /// are [settings] (it needs Organize), or null.
 String? stewardMoveRefusal(

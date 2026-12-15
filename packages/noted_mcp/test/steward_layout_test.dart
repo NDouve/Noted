@@ -329,6 +329,36 @@ void main() {
     }
   });
 
+  test('a box whose data does not read as its module reads it (a null document, a wrong-typed one) keeps its bytes, closed: set_page_layout skips it and move_box with area refuses it', () async {
+    final page = await freePage();
+    final good = await note(page, const Bounds(0, 0, 300, 100), content: 'good');
+    final nul = await note(page, const Bounds(10, 10, 300, 100), content: 'null document');
+    final wrong = await note(page, const Bounds(20, 20, 300, 100), content: 'wrong type');
+    // The settings stay intact, so only the document tells it can't be read.
+    void corrupt(String id, Object? document) {
+      final p = load(page);
+      final b = p.node(id)! as BoxRecord;
+      final data = Map<String, Object?>.from(b.data!.decode()! as Map)..['document'] = document;
+      save(page, p.replaceNode(b.withContent(data: RawJson.encode(data), dataVersion: 1, snapshotText: b.snapshotText, newRev: 'r-bad-$id')));
+    }
+
+    corrupt(nul, null);
+    corrupt(wrong, 'a string');
+    final bytes = {for (final id in [nul, wrong]) id: boxOf(page, id).toRaw().text};
+    final out = await call('set_page_layout', {'page_id': page, 'layout': 'managed'});
+    expect(out.isError, isFalse, reason: out.text);
+    expect(json(out)['adopted'], 1, reason: 'only the box that reads');
+    expect(boxOf(page, good).layout, isNotNull);
+    for (final id in [nul, wrong]) {
+      expect(boxOf(page, id).toRaw().text, bytes[id], reason: '$id keeps its bytes');
+      expect(boxOf(page, id).layout, isNull);
+      final moved = await call('move_box', {'page_id': page, 'box_id': id, 'area': 'side'});
+      expect(moved.isError, isTrue, reason: id);
+      expect(moved.text, linkErrorOutput(AiLinkError(AiLinkCode.notWritable)).text, reason: id);
+      expect(boxOf(page, id).toRaw().text, bytes[id], reason: '$id after move_box');
+    }
+  });
+
   test('refused where the tool says so: free layout, another binder\'s code and a code that is no steward code, each beside an accepted call', () async {
     final page = await freePage();
     final free = await call('set_page_layout', {'page_id': page, 'layout': 'free'});
