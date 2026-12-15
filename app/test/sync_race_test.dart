@@ -2281,6 +2281,8 @@ void main() {
       await nb.checkFile(pathOf(id));
       expect(nb.stuckStateForTest(id), contains('unparked=true'), reason: 'the move keeps that the one extra round is spent');
       await foreign('${extraDir.path}$sep$id.canvas');
+      await nb.checkFile('${extraDir.path}$sep$id.canvas');
+      expect(nb.stuckStateForTest(id), contains(' parked=true'), reason: 'the change in the new folder does not unpark it again');
       await recheck();
       await recheck();
       await pumpEventQueue();
