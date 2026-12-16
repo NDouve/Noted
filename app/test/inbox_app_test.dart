@@ -422,6 +422,108 @@ void main() {
     });
   });
 
+  // Reviewer round 1 of the design: the filed-box check against what can happen to a page.
+  group('reviewer 1: filed boxes and pages', () {
+    late String text, h;
+    setUp(() async {
+      await start();
+      text = entry('2026-12-15T09:00:00Z', 'A', 'to be filed');
+      outsideAppend(text);
+      h = hashOf(text);
+    });
+    File pageFile(String id) => File('$binderPath$sep$id.canvas');
+
+    test('file, then undo on the open page: the box stays filed', () async {
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      nb.current!.undo();
+      await nb.flush();
+      expect(readPage(pageFile(pageId).readAsStringSync()).node(inboxFileBoxId(h, pageId)), isNotNull);
+      expect((await item(h)).status, 'filed');
+    });
+
+    test('the box deleted, +31 days, cleanup: the entry is still in Inbox.md and shown unfiled', () async {
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      final f = pageFile(pageId);
+      f.writeAsStringSync(writePage(readPage(f.readAsStringSync()).removeNode(inboxFileBoxId(h, pageId))));
+      nb.now = () => DateTime.now().add(const Duration(days: 31));
+      expect(await nb.inboxCleanup(binderPath), 0);
+      expect(parsed().counts[h], 1);
+      final i = await item(h);
+      expect(i.status, 'open');
+      expect(i.unfiled, 1);
+    });
+
+    test('the page file replaced by earlier bytes (an older sync copy): the entry is shown unfiled and cleanup keeps it', () async {
+      final before = pageFile(pageId).readAsBytesSync();
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      await nb.flush();
+      expect((await item(h)).status, 'filed');
+      pageFile(pageId).writeAsBytesSync(before);
+      nb.now = () => DateTime.now().add(const Duration(days: 31));
+      expect(await nb.inboxCleanup(binderPath), 0);
+      expect(parsed().counts[h], 1);
+      expect((await item(h)).unfiled, 1);
+    });
+
+    test('a conflict resolved by keeping the side without the box: the entry shows unfiled, cleanup keeps it', () async {
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      final f = pageFile(pageId);
+      final withBox = readPage(f.readAsStringSync());
+      // The other side of the conflict (the page without the box) wins.
+      f.writeAsStringSync(writePage(withBox.removeNode(inboxFileBoxId(h, pageId))));
+      nb.now = () => DateTime.now().add(const Duration(days: 62));
+      expect(await nb.inboxCleanup(binderPath), 0);
+      expect(parsed().counts[h], 1);
+      expect((await item(h)).boxGone, isTrue);
+    });
+  });
+
+  group('E: one box per entry and page', () {
+    test('two pages make two boxes with different ids; one page twice makes one', () async {
+      await start();
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'on two pages');
+      outsideAppend(text);
+      final h = hashOf(text);
+      final second = await nb.createPage(binderPath: binderPath);
+      await nb.inboxFileToPage(binderPath, h, pageId);
+      await nb.inboxFileToPage(binderPath, h, second);
+      final a = inboxFileBoxId(h, pageId), b = inboxFileBoxId(h, second);
+      expect(a, isNot(b));
+      expect(state().record(h)!.filed.map((t) => t.box).toSet(), {a, b});
+      await nb.inboxFileToPage(binderPath, h, second);
+      final p2 = readPage(File('$binderPath$sep$second.canvas').readAsStringSync());
+      expect(p2.nodes.whereType<BoxRecord>().where((x) => x.id == b), hasLength(1));
+    });
+
+    test('two devices filing the same entry to the same page make one box (the derived id)', () async {
+      await start();
+      final text = entry('2026-12-15T09:00:00Z', 'A', 'filed by two devices');
+      outsideAppend(text);
+      final h = hashOf(text);
+      await nb.flush();
+      final data2 = await Directory('${root.path}/data2').create();
+      final nb2 = Notebook(
+        PageStore(await Directory('${data2.path}/pages').create()),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: File('${data2.path}/binders.json'),
+        deviceName: 'second',
+      );
+      try {
+        await nb2.load();
+        await nb2.addBinder(binderPath);
+        await nb.inboxFileToPage(binderPath, h, pageId);
+        await nb2.inboxFileToPage(binderPath, h, pageId);
+        final p = readPage(File('$binderPath$sep$pageId.canvas').readAsStringSync());
+        expect(p.nodes.whereType<BoxRecord>().where((x) => x.id == inboxFileBoxId(h, pageId)), hasLength(1));
+        expect(state().record(h)!.status, 'filed');
+      } finally {
+        await nb2.flush();
+        nb2.dispose();
+      }
+    });
+  });
+
   group('D: copies', () {
     test('a copy with an extra entry is merged into Inbox.md; its Delete passes only once everything is in', () async {
       await start();
