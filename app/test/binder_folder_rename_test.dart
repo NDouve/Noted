@@ -1293,6 +1293,33 @@ void main() {
     });
   });
 
+  // A folder renamed by another device, found by discovery (R-8, R-9, R-6).
+  group('a folder renamed elsewhere, followed by discovery', () {
+    BoxRecord extra(String id) =>
+        BoxRecord.create(id: id, typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'extra', rev: 'r-$id');
+
+    test('a conflict copy that came with the folder is merged at once (R-8)', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final newer = '${binderRoot().path}/Work';
+      Directory(a.path).renameSync(newer);
+      final original = readPage(File('$newer/$x.canvas').readAsStringSync());
+      final copy = File('$newer/$x-DESKTOP-4QK2N8L.canvas');
+      copy.writeAsStringSync(writePage(NotedPage.fromParts(original.top, original.meta, [...original.nodes, extra('fromcopy')])));
+      await nb.checkFolders();
+      await nb.discoverBinders();
+      await nb.settleRenamesForTest();
+      expect(name(pathOf(nb, id)), 'Work', reason: 'the binder was followed');
+      expect(copy.existsSync(), isFalse, reason: 'the copy was merged, with no later file event');
+      expect(readPage(File('$newer/$x.canvas').readAsStringSync()).node('fromcopy'), isNotNull);
+    });
+  });
+
   // R-10 negatives: a writable binder is re-homed only on a clear single match.
   group('a folder renamed elsewhere is not followed when it is not clear', () {
     test('the old folder still holds a page file', () async {

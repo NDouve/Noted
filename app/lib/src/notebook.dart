@@ -24521,6 +24521,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (_folderMoves.containsKey(id)) unawaited(_recoverPending(onlyLoc: to));
     }
     await _promoteReleased();
+    // Conflict copies found at the destination are merged now, as when a binder comes back.
+    if (writable && !_disposed) await _mergePendingCopies(inQueue: true);
     if (openHere && _current == null && !_disposed && !superseded) {
       try {
         await _openFallback(to);
