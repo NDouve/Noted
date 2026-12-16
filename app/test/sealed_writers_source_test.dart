@@ -141,6 +141,22 @@ const Map<String, (int, String)> _callers = {
     1,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses',
   ),
+  'packages/boxes/code/lib/src/code_editor_box.dart|commit': (
+    3,
+    'BoxContext.commit: read-only binding; CanvasController.commit refuses (null: the editor reports the refusal and keeps its text, _write)',
+  ),
+  'packages/boxes/code/lib/src/code_editor_box.dart|editBox': (
+    2,
+    'editBox refuses a sealed record (null): the editor reports it (_refused) and ends the session without an undo step; a sealed box opens no editor (read-only binding)',
+  ),
+  'packages/boxes/code/lib/src/text_file_module.dart|commitBox': (
+    1,
+    'a new text file box (createBox): never sealed',
+  ),
+  'packages/boxes/code/lib/src/text_file_module.dart|commit': (
+    3,
+    'the binding wrapper forwarding to BoxContext.commit (read-only binding), and _commit: CanvasController.commit refuses (null) and the save stops; the fallback is the read-only BoxContext.commit',
+  ),
   'packages/boxes/encrypted/lib/src/encrypted_module.dart|commit': (
     2,
     'BoxContext.commit: read-only binding; CanvasController.commit refuses',

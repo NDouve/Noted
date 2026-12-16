@@ -401,6 +401,11 @@ void main() {
     await frames(t);
     await ctrlK(t);
     final before = pageText(t);
+    // Every transaction the old editor takes from here on (a disposed
+    // editor's document is empty, so it can't be read for a link).
+    final applied = <Transaction>[];
+    final sub = editor.transactionStream.listen((e) => applied.add(e.$2));
+    addTearDown(sub.cancel);
     c.readOnly = true;
     await frames(t, 10);
     await t.enterText(find.byKey(const ValueKey('link-address')), 'https://noted.example');
@@ -408,7 +413,7 @@ void main() {
     await frames(t, 20);
     expect(find.text(linkNotAddedNotice), findsOneWidget);
     expect(pageText(t), before);
-    expect(delta(editor).any((op) => op['attributes'] != null), isFalse, reason: 'no link drawn in the old editor');
+    expect(applied, isEmpty, reason: 'no link drawn in the old editor');
     expect(lines.last, 'insert link skipped: note gone or not editable');
   });
 

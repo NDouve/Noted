@@ -299,8 +299,17 @@ void _pasteMultipleLinesInText(
   editorState.apply(transaction);
 }
 
-void handlePaste(EditorState editorState) async {
+void handlePaste(EditorState editorState) =>
+    _handlePaste(WeakReference(editorState));
+
+// Noted patch: the editor is held weakly across the clipboard wait, so a
+// pending paste does not keep a disposed editor (and its document) alive.
+void _handlePaste(WeakReference<EditorState> weak) async {
   final data = await AppFlowyClipboard.getData();
+  final editorState = weak.target;
+  if (editorState == null || editorState.isDisposed) {
+    return;
+  }
 
   if (editorState.selection?.isCollapsed ?? false) {
     return _pasteRichClipboard(editorState, data);
