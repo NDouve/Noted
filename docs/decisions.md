@@ -3676,7 +3676,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0278 — Remote AI access is in scope: one connector core, queued remote writes
 - **Date:** 2026-12-14
-- **Status:** Active (the maintainer, 2026-12-14; phase lists updated the same day). Steps 1–4 queued; nothing built yet
+- **Status:** Active (the maintainer, 2026-12-14; phase lists updated the same day). Steps 1–4 queued; nothing built yet. Amended by 0283: "Invariant 4 is unchanged" and "any change to invariant 4" are superseded for the queue append, which invariant 4 now allows; direct remote writes stay not approved
 - **Decision:**
   - **Goal:** any AI, for any Noted user, reads and writes Noted under the same rules as today, with no developer-run backend.
   - **One connector core, several deployments:** local (stdio, today's server), a standalone Docker connector, the user's own cloud account (Cloudflare Workers as one target, not a dependency), and later hosting from the desktop app. Every deployment shares the tool schemas, permission enforcement, the Box API contract, validation, conflict rules and the audit log.
@@ -3722,17 +3722,32 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0282 — The code block and the text file box
 - **Date:** 2026-12-16
-- **Status:** Active (the build team (PM), lane file-code, design `lane-file-code-design` revision 3; scope by 0269 and 0275; merged in run 2026-12-15-01). Refines 0269's "File box": the text file is a separate type, `noted.textfile`, not a capability of `noted.file`. The data layouts wait for the maintainer's confirmation (0098)
+- **Status:** Active (the build team (PM), lane file-code, design `lane-file-code-design` revision 3; scope by 0269 and 0275; merged in run 2026-12-15-01). Refines 0269's "File box": the text file is a separate type, `noted.textfile`, not a capability of `noted.file`. The data layouts are confirmed by the maintainer (2026-12-16, 0098). `re_highlight` as a direct dependency: 0284
 - **Decision:**
   - Two box types in the package `packages/boxes/code`: the **code block** (`noted.code`) and the **text file** box (`noted.textfile`). `noted.file` is unchanged (0098, 0121).
   - **Code block:** data `{"language","text"}` (v1, unknown keys kept), fixed size, up to 256 KB of text, line numbers, Tab and Shift+Tab indent, Copy, export as text with the language's extension. Its snapshot is a fenced block, the fence one backtick longer than any run in the text.
   - **Text file:** a `.txt`, `.md`, `.json`, `.csv` or source file stored by 0098's rules. Data `{"file":<ref>,"preview","draft"?,"draftBy"?}` (v1, unknown keys kept). Unsaved text is the `draft`, committed on every keystroke with the device that wrote it. A save writes the draft as a new content-hash file (or new embedded bytes) and points the box at it; nothing is written over or deleted. A box holding this device's draft is saved when it loads; another device's draft waits for Save. A draft against another device's save is a per-box conflict (0020). UTF-8 only; BOM, line endings and the final line break are kept. Editable up to 1 MB, read-only up to 5 MB; larger or non-UTF-8 files are refused at insert. "Open a copy in another app" opens a temporary copy (0134).
   - **Both:** every editor change commits; each editing session is one canvas undo step; the editor's own undo works while it has focus and is cleared when outside data loads. Unsupported builds and disallowed pages show the snapshot text. No AI or steward writes; the MCP server shows them as unsupported. Insert → Code block, Text file, New text file; drops, paste and Insert → File still make file boxes.
-  - **Dependency:** `re_editor` 0.10.0 (MIT, pinned; approved by 0269), with `re_highlight` 0.0.3, `isolate_manager` 4.1.5+1 and `isolate_contactor` 4.1.0 (MIT) as transitive dependencies; a test pins all four. Syntax highlighting waits for `re_highlight` as a direct dependency.
+  - **Dependency:** `re_editor` 0.10.0 (MIT, pinned; approved by 0269), with `re_highlight` 0.0.3, `isolate_manager` 4.1.5+1 and `isolate_contactor` 4.1.0 (MIT) as transitive dependencies; a test pins all four. Syntax highlighting waits for `re_highlight` as a direct dependency (approved in 0284, not built).
   - **Goldens:** the package's golden tests run on Linux only, with a 0.5 % tolerance (Windows renders text about 3 % differently).
   - **Limits:** old file versions stay in the assets folder; the browser build would need the JavaScript build (`isolate_contactor` 4.1.0 uses `dart:html`); a draft is tied to a device name, which isn't unique on every platform.
 - **Rationale:** an in-place text file under 0098's write-once names can't silently overwrite another writer's version, and a draft in the box data survives page switches, quits and crashes.
 - **Alternatives considered:** opening in place as a capability of `noted.file` (would change its snapshot and 0098); a stable file name replaced with publish-if-unchanged (a Box API change and a new conflict model for attachments); a module-owned list of kept versions (replaced by the host's per-box conflict).
+
+## 0283 — Invariant 4: the connector may append change requests to a binder's queue file
+- **Date:** 2026-12-16
+- **Status:** Active (the maintainer, 2026-12-16). Amends 0278 ("Invariant 4 is unchanged") and extends 0241. Nothing is built yet (0278's steps are queued)
+- **Decision:** invariant 4 (in `CLAUDE.md`) now allows a fourth write: a change request appended to a binder's queue file (0278), within the connection's grant. It is held to the same conditions as the server's other writes to a binder: only while Noted isn't running and the binder allows writes while Noted is closed, by publish-if-unchanged, with any replaced bytes kept as a conflict copy and never deleted, never reading or writing encrypted content, and carrying unsupported box data byte for byte. While Noted is running, writes still go to the app over the local link. Applying a request stays with a running Noted, through its normal save path.
+- **Rationale:** 0278's queued remote writes need the connector to put the request where a running Noted finds it. The queue append is that one write; the binder's pages and boxes are still changed only by Noted or by writes (2) and (3).
+- **Limits:** read with the rule that writes go to the app while Noted runs, a remote connector appends only while Noted isn't running. How a remote connector knows that, and on which device, is open for step 3's design.
+- **Alternatives considered:** treating the remote connector as a separate writer under its own rule (two rules for one core).
+
+## 0284 — `re_highlight` 0.0.3 for syntax highlighting in the code block
+- **Date:** 2026-12-16
+- **Status:** Active (the maintainer, 2026-12-16). Not built yet: the code block has no highlighting until a run adds the dependency and uses it
+- **Decision:** `re_highlight` 0.0.3 may be a direct dependency of `packages/boxes/code`, pinned exactly, for the code block's syntax highlighting. Licence check (run 2026-12-15-01): MIT, copyright Reqable (as `re_editor`); its language grammars come from highlight.js (BSD-3-Clause), highlightjs-GN (MIT) and highlightjs-vue (BSD-3-Clause); its own dependencies are `path` and `collection` (Dart team, BSD). It is already in the lockfile as a dependency of `re_editor` 0.10.0 (0282).
+- **Rationale:** `re_editor` highlights only with `re_highlight`'s rules and doesn't re-export them.
+- **Alternatives considered:** a highlighter of Noted's own (`re_editor` has no hook for one); no highlighting.
 
 ---
 
