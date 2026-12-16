@@ -23,6 +23,8 @@ import 'support/fake_cloud_folder_channel.dart';
 import 'support/notebook_folder.dart';
 
 // Binder folders take the binder's name and follow renames (task 6).
+
+
 void main() {
   late Directory root;
   late Directory pages;

@@ -4601,8 +4601,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           // takes its result.
           final oldTitle = s.saved?.title;
           s.saved = done.binder;
-          if (oldTitle != null && oldTitle != done.binder.title) _titleLanded(s.path, oldTitle);
           s.pending.remove(c);
+          if (oldTitle != null && oldTitle != done.binder.title) _titleLanded(s.path, oldTitle);
           if (done.wrote) s.lastEdited = now();
           _recompute(s);
           notifyListeners();
