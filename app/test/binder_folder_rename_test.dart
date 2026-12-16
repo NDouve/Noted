@@ -442,6 +442,249 @@ void main() {
     });
   });
 
+  // Test 13 and R-8: a kill between the move (step 3) and the swap (step 6),
+  // then a restart, ends where a rename that was not interrupted ends.
+  group('a kill between the move and the list write', () {
+    // The state a restart reaches, free of paths: per binder (in list order) its
+    // title and its pages (id, title, box ids), and the recovery entries left.
+    List<Object?> signature(Notebook nb) {
+      final out = <Object?>[];
+      for (final b in nb.binders) {
+        final pagesOf = <Object?>[];
+        for (final f in Directory(b.path).listSync().whereType<File>().where((f) => f.path.endsWith('.canvas')).toList()
+          ..sort((x, y) => x.path.compareTo(y.path))) {
+          final pg = readPage(f.readAsStringSync());
+          pagesOf.add([pg.meta.id, pg.meta.title, pg.nodes.map((n) => n.id).toList()..sort()]);
+        }
+        out.add([b.binder?.id, b.binder?.title, pagesOf]);
+      }
+      return out;
+    }
+
+    // Runs the scenario in a fresh root and returns what a restart shows. With
+    // [kill] the process stops after the move (the hook throws), before the swap.
+    Future<({List<Object?> signature, String folder, List<String> list, Map<String, Object?> file})> scenario(
+      String title, {
+      required bool kill,
+    }) async {
+      if (binderRoot().existsSync()) binderRoot().deleteSync(recursive: true);
+      if (pages.existsSync()) pages.deleteSync(recursive: true);
+      for (final f in [binders, settingsFile]) {
+        if (f.existsSync()) f.deleteSync();
+      }
+      final nb = make();
+      await nb.load();
+      final first = await nb.createBinder();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      final text = File('$p/$x.canvas').readAsStringSync();
+      final box = BoxRecord.create(id: 'awaybox', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'away', rev: 'r-away');
+      final edited = readPage(text).let((pg) => NotedPage.fromParts(pg.top, pg.meta, [...pg.nodes, box]));
+      // An edit kept in recovery from a second store, under the old folder.
+      await nb.recoveryStoreForTest!.write(folder: p, page: edited, baseText: text, time: DateTime.now());
+      if (kill) {
+        nb.binderHook = (point, path) async {
+          if (point == 'renamed-moved') throw StateError('killed after the move');
+        };
+      }
+      expect(await nb.updateBinder(p, title: title), isTrue);
+      await nb.settleRenamesForTest();
+      if (kill) {
+        nb.binderHook = null;
+        // On disk: the folder moved, the list still names the old one.
+        expect(Directory(p).existsSync(), isFalse);
+        expect((saved()['binders']! as List).map((e) => name(e as String)), contains('New binder 2'));
+      }
+      // The restart: a new notebook over the same files; the old one is abandoned.
+      final again = make();
+      await again.load();
+      await again.discoverBinders();
+      await until(again, () => again.folderMovesForTest.isEmpty && again.binders.any((b) => b.binder?.id == id && b.available));
+      await until(again, () => again.recoveryStoreForTest!.indexEntries.isEmpty);
+      await again.flush();
+      final here = pathOf(again, id);
+      expect(first.binder!.id, isNot(id));
+      // Ids are random per run: name each by its place in the signature.
+      final text0 = jsonEncode(signature(again));
+      final ids = RegExp(r'[0-9a-f]{16}').allMatches(text0).map((m) => m.group(0)!).toSet().toList();
+      var normal = text0;
+      for (var i = 0; i < ids.length; i++) {
+        normal = normal.replaceAll(ids[i], 'id$i');
+      }
+      return (signature: [normal], folder: name(here), list: [for (final b in again.binders) name(b.path)], file: saved());
+    }
+
+    for (final c in [(title: 'Work', want: 'Work'), (title: 'Project.assets', want: 'Project_assets')]) {
+      test('a kill after the move, then a restart: same as an uninterrupted rename (${c.title})', () async {
+        final control = await scenario(c.title, kill: false);
+        final killed = await scenario(c.title, kill: true);
+        expect(killed.folder, c.want);
+        expect(control.folder, c.want);
+        expect(killed.signature, control.signature, reason: 'ids, titles, pages and the kept edit match');
+        expect(killed.list, control.list, reason: 'the list keeps its order');
+        // The kept edit landed at the new folder.
+        expect(jsonEncode(killed.signature), contains('awaybox'));
+        for (final f in [killed.file, control.file]) {
+          expect(f.containsKey('folderRenames'), isFalse);
+          expect(f.containsKey('folderMoves'), isFalse, reason: 'gone once replay settles');
+          expect(((f['binderIds']! as Map).keys).map((k) => name(k as String)), contains(c.want));
+        }
+        expect(killed.file['removedBinders'], control.file['removedBinders']);
+      });
+    }
+  });
+
+  // Test 12: two devices rename the same folder.
+  group('two devices rename the same folder', () {
+    Notebook device2() {
+      final settings = AppSettings(File('${root.path}/app2/settings.json'));
+      openedSettings.add(settings);
+      final nb = Notebook(
+        PageStore(Directory('${root.path}/pages2')),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: File('${root.path}/app2/binders.json'),
+        settings: settings,
+        folderCheckInterval: Duration.zero,
+      );
+      opened.add(nb);
+      return nb;
+    }
+
+    // Device 1 renames to [first] (then [second]); device 2, which kept the old
+    // listing and owes a rename to "Work", starts afterwards.
+    Future<void> run(String first, String? second) async {
+      final one = make();
+      await one.load();
+      final a = await one.createBinder();
+      final id = a.binder!.id;
+      final x = await one.createPage(binderPath: a.path);
+      await one.createPage();
+      await one.flush();
+      // Device 2's copy of the app state, with its own due record.
+      Directory('${root.path}/app2').createSync(recursive: true);
+      final state = jsonDecode(binders.readAsStringSync()) as Map<String, Object?>;
+      state['folderRenames'] = {id: {'from': 'New binder', 'to': 'Work'}};
+      File('${root.path}/app2/binders.json').writeAsStringSync(jsonEncode(state));
+      await retitle(one, a.path, first);
+      if (second != null) await retitle(one, pathOf(one, id), second);
+      final target = second ?? first;
+      expect(folders(), [target]);
+      final two = device2();
+      await two.load();
+      await two.discoverBinders();
+      await until(two, () => two.binders.any((b) => b.binder?.id == id && b.available));
+      await until(two, () => two.folderRenamesForTest.isEmpty);
+      await two.flush();
+      final listed = two.binders.where((b) => b.binder?.id == id).toList();
+      expect(listed, hasLength(1), reason: 'one listing, no duplicate');
+      expect(name(listed.single.path), target, reason: 'found by id at the folder device 1 made');
+      expect(File('${listed.single.path}/$x.canvas').existsSync(), isTrue);
+      expect(folders(), [target], reason: 'nothing was created or deleted');
+    }
+
+    test('the same target', () => run('Work', null));
+    test('different targets', () => run('Work', 'Home'));
+  });
+
+  // R-9: renames run only after the launch load and its list hold.
+  group('a rename due at launch', () {
+    // Leaves a due rename ("New binder" to "Work") with no page of the binder
+    // open: the first job timed out on the parent's lock.
+    Future<String> dueAtQuit() async {
+      Notebook.pairLockLimit = const Duration(milliseconds: 100);
+      Notebook.pairRetryDelay = const Duration(milliseconds: 10);
+      addTearDown(() {
+        Notebook.pairLockLimit = const Duration(seconds: 5);
+        Notebook.pairRetryDelay = const Duration(milliseconds: 500);
+      });
+      final locks = FolderLocks();
+      final settings = AppSettings(settingsFile);
+      openedSettings.add(settings);
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: binders,
+        settings: settings,
+        folderLocks: locks,
+        folderCheckInterval: Duration.zero,
+      );
+      opened.add(nb);
+      await nb.load();
+      final a = await nb.createBinder();
+      await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final gate = Completer<void>();
+      final held = locks.run(binderRoot(), () => gate.future);
+      expect(await nb.updateBinder(a.path, title: 'Work'), isTrue);
+      await nb.settleRenamesForTest();
+      gate.complete();
+      await held;
+      expect(nb.folderRenamesForTest[a.binder!.id]?.to, 'Work');
+      await nb.flush();
+      expect(saved()['folderRenames'], isNotNull);
+      nb.dispose();
+      opened.remove(nb);
+      return a.binder!.id;
+    }
+
+    test('it runs right after the list is read, not during the load', () async {
+      final id = await dueAtQuit();
+      final seen = <String>[];
+      final again = make();
+      again.binderHook = (point, path) async {
+        if (point == 'settings-loaded') seen.add(folders().join(','));
+      };
+      await again.load();
+      expect(seen, ['New binder'], reason: 'nothing moved before the load reached the list');
+      await until(again, () => folders().contains('Work'));
+      expect(name(pathOf(again, id)), 'Work');
+    });
+
+    test('a launch whose list could not be read moves nothing until the retry adopts it', () async {
+      final id = await dueAtQuit();
+      final good = binders.readAsBytesSync();
+      binders.deleteSync();
+      Directory(binders.path).createSync(); // a folder where the list should be: unreadable
+      final again = make();
+      await again.load();
+      await again.settleRenamesForTest();
+      expect(folders(), ['New binder'], reason: 'nothing moves while the list is held');
+      Directory(binders.path).deleteSync();
+      binders.writeAsBytesSync(good);
+      expect(await again.retrySettings(), isTrue);
+      await until(again, () => folders().contains('Work'));
+      expect(name(pathOf(again, id)), 'Work');
+    });
+
+    test('a binder that holds the first page waits until a page elsewhere is opened', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final x = await nb.createPage(binderPath: a.path);
+      await retitle(nb, a.path, 'Work'); // x is open: due
+      expect(folders(), ['New binder']);
+      await nb.flush();
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      await again.settleRenamesForTest();
+      if (again.currentId == x) {
+        expect(folders(), ['New binder'], reason: 'the first page is the binder\'s: no move');
+        await again.createPage();
+        await again.settleRenamesForTest();
+      }
+      expect(folders(), ['Work']);
+    });
+  });
+
   // Test 10: every precondition refuses the rename and records it as due; the
   // rename runs once the work ends.
   group('a rename waits for the work that needs the folder', () {
