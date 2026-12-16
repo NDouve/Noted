@@ -10,9 +10,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart' show MaterialApp, Scaffold, SizedBox, TextButton;
+import 'package:flutter/material.dart' show MaterialApp, Scaffold, SizedBox, TextButton, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_code/noted_box_code.dart';
+import 'package:noted_box_code/src/text_file_codec.dart' show debugDecodes;
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -24,8 +25,12 @@ import 'text_test_support.dart';
 class _SlowReadStore extends FakeStore {
   final Map<String, Completer<void>> readGates = {};
 
+  /// How many reads each file had.
+  final Map<String, int> reads = {};
+
   @override
   Future<Uint8List?> read(String fileName) async {
+    reads[fileName] = (reads[fileName] ?? 0) + 1;
     await readGates[fileName]?.future;
     return super.read(fileName);
   }
@@ -160,8 +165,10 @@ void main() {
       await t.pump();
       final raw = (h.c.page.node(h.id)! as BoxRecord).data;
       h.c.disallowedTypes = {TextFileCodec.id};
+      final decodes = debugDecodes;
       store.putGate!.complete();
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      expect(debugDecodes, decodes, reason: 'a disallowed record is never decoded (0111)');
       expect(identical((h.c.page.node(h.id)! as BoxRecord).data, raw), isTrue, reason: 'the draft stays as it was');
       await t.pumpWidget(
         MaterialApp(
@@ -231,6 +238,49 @@ void main() {
       await h.settle(t);
       expect(h.controllerIn(t).text, 'aye');
       expect(find.text('Loading…'), findsNothing);
+      expect(store.reads[a.file.file], 1, reason: 'the read in flight is for this file: no second one');
+    });
+
+    codeTest('a re-read of the loaded file runs on when an outside change keeps the file', (t) async {
+      final store = _SlowReadStore();
+      final a = await textData(store, 'aye', name: 'a.txt');
+      final bytes = store.folder.remove(a.file.file)!;
+      final h = await TextHarness.pump(t, store: store, data: a);
+      expect(find.byKey(const ValueKey('still-syncing')), findsOneWidget);
+      store.readGates[a.file.file!] = Completer<void>();
+      store.arrive(a.file.file!, bytes); // the store's change starts a re-read, held
+      await t.pump();
+      h.c.editBox(h.id, a.copyWith(preview: 'another preview')); // the same file
+      await t.pump();
+      store.readGates[a.file.file!]!.complete();
+      await h.settle(t);
+      expect(find.byKey(const ValueKey('still-syncing')), findsNothing);
+      expect(h.controllerIn(t).text, 'aye');
+    });
+
+    codeTest('a save commits while a read of another file is held: the late read is dropped', (t) async {
+      final store = _SlowReadStore();
+      final a = await textData(store, 'aye', name: 'a.txt');
+      final b = await textData(store, 'bee', name: 'b.txt');
+      final h = await TextHarness.pump(t, store: store, data: a);
+      await h.focusEditor(t);
+      await h.type(t, 'X');
+      final orig = h.c.page;
+      store.putGate = Completer<void>();
+      h.c.commitOpenEditors(); // the save A to A' waits at its put
+      await t.pump();
+      store.readGates[b.file.file!] = Completer<void>();
+      h.c.applyExternal(_withData(h, b));
+      await t.pump(); // the box reads B; that read is held
+      h.c.applyExternal(orig); // back to the page as it was
+      store.putGate!.complete();
+      await h.settle(t); // the save commits A to A'
+      store.readGates[b.file.file!]!.complete();
+      await h.settle(t);
+      expect(find.text('Loading…'), findsNothing);
+      expect(h.saved.draft, isNull);
+      expect(utf8.decode(store.folder[h.saved.file.file!]!), contains('X'));
+      expect(h.controllerIn(t).text, contains('X'));
     });
 
     codeTest('a save A to B, then undo to A with a draft: the draft saves (characterisation)', (t) async {
@@ -279,6 +329,21 @@ void main() {
       expect(find.text(_readBackNotice), findsNothing);
     });
 
+    codeTest('the notice goes when the box no longer holds a draft', (t) async {
+      final store = _LyingStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base);
+      await h.focusEditor(t);
+      store.lie = true;
+      await h.type(t, 'A');
+      await h.blur(t);
+      expect(find.text(_readBackNotice), findsOneWidget);
+      h.c.editBox(h.id, base); // an undo, a merge or a conflict choice: no draft
+      await h.settle(t);
+      expect(find.text(_readBackNotice), findsNothing);
+      expect(find.text('Unsaved'), findsNothing);
+    });
+
     codeTest('reload equivalence: the page saved and read again holds the same box, whose draft saves on load', (t) async {
       final store = _LyingStore();
       final base = await textData(store, 'start');
@@ -302,7 +367,7 @@ void main() {
     });
 
     codeTest('a good save is read back and loaded from the bytes read', (t) async {
-      final store = FakeStore();
+      final store = _SlowReadStore();
       final base = await textData(store, 'start');
       final h = await TextHarness.pump(t, store: store, data: base);
       await h.focusEditor(t);
@@ -310,8 +375,8 @@ void main() {
       await h.blur(t);
       expect(h.saved.draft, isNull);
       expect(find.text('Unsaved'), findsNothing);
-      final reads = store.folder[h.saved.file.file!];
-      expect(reads, isNotNull);
+      expect(store.reads[h.saved.file.file], 1, reason: 'the saved file was read back once');
+      expect(store.reads[base.file.file], 1, reason: 'the first file was read at load only');
     });
   });
 

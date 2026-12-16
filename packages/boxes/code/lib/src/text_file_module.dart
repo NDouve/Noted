@@ -371,16 +371,27 @@ class _TextFileBoxState extends State<_TextFileBox> {
       _againForce = false;
     }
     if (widget.editable && fresh.draft != null) _wantLoadSave = true;
+    if (fresh.draft == null && _failure != null) {
+      // A failed save's notice is for a draft this box no longer holds.
+      if (mounted) {
+        setState(() => _failure = null);
+      } else {
+        _failure = null;
+      }
+    }
     if (fresh.file == _loadedRef) {
-      // Back at the file that was read: a read for another one is dropped.
-      _loadSeq++;
-      _requestedRef = _loadedRef;
-      _readPending = false;
-      if (_status != _loadedStatus) {
-        if (mounted) {
-          setState(() => _status = _loadedStatus);
-        } else {
-          _status = _loadedStatus;
+      if (_requestedRef != _loadedRef) {
+        // Back at the file that was read: a read for another one is dropped.
+        // (A re-read of this very file runs on.)
+        _loadSeq++;
+        _requestedRef = _loadedRef;
+        _readPending = false;
+        if (_status != _loadedStatus) {
+          if (mounted) {
+            setState(() => _status = _loadedStatus);
+          } else {
+            _status = _loadedStatus;
+          }
         }
       }
       _afterLoad();
