@@ -7,7 +7,7 @@
 // toolbar's Undo and Redo see an open session. Driven through the canvas's
 // commands (`enabled` and `run`), as the toolbar does.
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_box_code/noted_box_code.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -98,6 +98,21 @@ void main() {
     });
   });
 
+  group('3.8.1 LiveBlocked: a session over a record the module can no longer write', () {
+    codeTest('a box sealed by a sync, then read-only before a frame: no step, editor blocked', (t) async {
+      final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
+      await h.focusEditor(t);
+      await h.type(t, 'a');
+      final record = h.c.page.node(h.id)! as BoxRecord;
+      final sealed = record.withSeal(BoxSeal(rev: record.rev, at: 5, by: 'steward'));
+      h.c.applyExternal(h.c.page.replaceNode(sealed));
+      h.c.readOnly = true;
+      expect(h.c.canUndo, isFalse);
+      expect(h.editor(t).blocked, isTrue);
+      expect(h.c.hasOpenEditorCommits, isFalse);
+    });
+  });
+
   group('B1: the editor commit registry never notifies mid-unmount', () {
     codeTest('a code block deleted mid-session', (t) async {
       final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
@@ -124,13 +139,29 @@ void main() {
       expect(_cmd(t, CanvasCommands.undo).enabled, isFalse);
     });
 
-    codeTest('the canvas widget closed mid-session', (t) async {
+    codeTest('the canvas widget closed mid-session notifies nobody while the tree unmounts', (t) async {
       final h = await CodeHarness.pump(t, data: const CodeData(text: 'start'));
+      // A widget outside the canvas that rebuilds on every notification, as
+      // the toolbar does: a notification while the tree unmounts asserts.
+      Widget tree({required bool canvas}) => MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              ListenableBuilder(listenable: h.c, builder: (_, _) => const SizedBox.shrink()),
+              if (canvas) Expanded(child: PageCanvas(controller: h.c)),
+            ],
+          ),
+        ),
+      );
+      await t.pumpWidget(tree(canvas: true));
+      await t.pump();
       await h.focusEditor(t);
       await h.type(t, 'a');
-      await t.pumpWidget(const SizedBox());
+      expect(h.c.hasOpenEditorCommits, isTrue);
+      await t.pumpWidget(tree(canvas: false));
       await t.pump();
       expect(t.takeException(), isNull);
+      expect(h.c.hasOpenEditorCommits, isFalse);
     });
   });
 }
