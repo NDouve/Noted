@@ -56,7 +56,7 @@ void main() {
 
   // Pumps the panel of a page or binder on its own.
   Future<void> pumpPanel(WidgetTester t, Widget panel, {double width = 1000}) async {
-    t.view.physicalSize = Size(width, 2000);
+    t.view.physicalSize = Size(width, 2400);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(MaterialApp(home: Scaffold(body: panel)));
