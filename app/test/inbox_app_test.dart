@@ -412,6 +412,16 @@ void main() {
     });
   });
 
+  group('iCloud inbox kind: decided from the binder model', () {
+    test('a binder folder is the inbox kind once its inbox is identified, never before, and no other folder is', () async {
+      expect(nb.isIdentifiedInboxFolderForTest(binderPath), isFalse, reason: 'no inbox identified yet');
+      await start();
+      expect(nb.isIdentifiedInboxFolderForTest(binderPath), isTrue);
+      expect(nb.isIdentifiedInboxFolderForTest(root.path), isFalse);
+      expect(nb.isIdentifiedInboxFolderForTest('${root.path}${sep}Other'), isFalse);
+    });
+  });
+
   group('D: copies', () {
     test('a copy with an extra entry is merged into Inbox.md; its Delete passes only once everything is in', () async {
       await start();

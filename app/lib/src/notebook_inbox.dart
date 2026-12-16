@@ -824,6 +824,19 @@ extension NotebookInbox on Notebook {
   // A seam tests use to stop a step between two writes.
   void _inboxSeam(String name) => inboxSeamForTest?.call(name);
 
+  // The inbox version kind (iCloud): the folder of a listed binder whose
+  // `inboxState` has `identified`.
+  bool _isIdentifiedInboxFolder(String dir) {
+    final k = Notebook._key(dir);
+    for (final s in _binders.values) {
+      if (Notebook._key(s.path) == k) return s.binder?.inboxState.identifiedAt != null;
+    }
+    return false;
+  }
+
+  @visibleForTesting
+  bool isIdentifiedInboxFolderForTest(String dir) => _isIdentifiedInboxFolder(dir);
+
   /// Whether this device still owes the binder inbox work: an entry in
   /// `pending` (not yet confirmed in `Inbox.md`) or a `filing` in progress.
   /// Removing the binder from the sidebar asks first.
@@ -832,7 +845,7 @@ extension NotebookInbox on Notebook {
       final bs = await _inboxBinderStates(binderPath);
       if (!bs.ok) return false;
       final st = bs.state;
-      final dev = '$_inboxDevice';
+      final dev = _inboxDevice;
       return st.pending.keys.any((k) => k.endsWith(':$dev')) || st.entries.values.any((r) => r.filing != null);
     } on Object {
       return false;

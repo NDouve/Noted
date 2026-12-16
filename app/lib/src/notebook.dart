@@ -1121,6 +1121,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     assert(liveForTest.add(this)); // debug and test builds only
     _chain.onDetachedJobEnded = _oldJobEnded;
     icloud?.onRootWritable = _rootWritable;
+    icloud?.inboxFolder = _isIdentifiedInboxFolder;
     // A file that is not downloaded is asked for through the platform (R5.5).
     if (icloud != null && icloud!.active) askDownload = icloud!.askDownload;
     icloud?.addListener(_notifyLoad);

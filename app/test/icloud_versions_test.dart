@@ -630,6 +630,92 @@ void main() {
     }
   });
 
+  // The inbox version kind (binder inbox design, "iCloud inbox version kind"):
+  // `Inbox.md`, its copy names and their leftovers in an identified binder's
+  // folder land as `Inbox-icloud-<h>.md`, like page versions.
+  group('the inbox kind', () {
+    String inboxCopy8(String s) => 'Inbox-icloud-${h8(s)}.md';
+    String inboxCopy16(String s) => 'Inbox-icloud-${h16(s)}.md';
+
+    test('a version of Inbox.md lands as Inbox-icloud-<h8>.md, a copy name Noted reads, and is resolved after the read-back', () async {
+      final f = await w.picked();
+      f.inboxFolder = (dir) => dir == w.drive.path;
+      final file = w.write('Inbox.md', '<!-- noted-inbox 1: x -->\ncurrent');
+      channel.addVersion(file.path, b('<!-- noted-inbox 1: x -->\ntheirs'));
+      f.landingStep = (step, path) async {
+        if (step == 'resolved') expect(File(w.path(inboxCopy8('<!-- noted-inbox 1: x -->\ntheirs'))).existsSync(), isTrue, reason: 'published before it is resolved');
+      };
+      await f.landVersions([file.path]);
+      final name = inboxCopy8('<!-- noted-inbox 1: x -->\ntheirs');
+      expect(text(name), '<!-- noted-inbox 1: x -->\ntheirs');
+      expect(text('Inbox.md'), '<!-- noted-inbox 1: x -->\ncurrent');
+      expect(channel.unresolvedOf(file.path), isEmpty);
+      expect(inboxNameKind(name), InboxNameKind.copyShaped);
+      expect(isNotedInboxCopyName(name), isTrue);
+      expect(temps(), isEmpty);
+    });
+
+    test('a version of a copy name (Inbox (1).md) lands the same way', () async {
+      final f = await w.picked();
+      f.inboxFolder = (dir) => dir == w.drive.path;
+      final file = w.write('Inbox (1).md', 'copy');
+      channel.addVersion(file.path, b('their copy'));
+      await f.landVersions([file.path]);
+      expect(text(inboxCopy8('their copy')), 'their copy');
+      expect(channel.unresolvedOf(file.path), isEmpty);
+    });
+
+    test('an unequal file under the 8-hex name sends it to the 16-hex name; both taken is a row that keeps the version', () async {
+      final f = await w.picked();
+      f.inboxFolder = (dir) => dir == w.drive.path;
+      final file = w.write('Inbox.md', 'current');
+      w.write(inboxCopy8('theirs'), 'something else');
+      channel.addVersion(file.path, b('theirs'));
+      await f.landVersions([file.path]);
+      expect(text(inboxCopy16('theirs')), 'theirs');
+      final other = w.write('Inbox (2).md', 'current 2');
+      w.write(inboxCopy8('t2'), 'x');
+      w.write(inboxCopy16('t2'), 'y');
+      channel.addVersion(other.path, b('t2'));
+      await f.landVersions([other.path]);
+      expect(channel.unresolvedOf(other.path), hasLength(1), reason: 'not resolved: nothing to keep it in');
+      expect(f.versionIssues.single.text, "iCloud holds versions of Inbox (2).md that Noted can't keep yet");
+    });
+
+    test('a folder that is not an identified binder folder keeps the file as any other: its version stays in iCloud', () async {
+      final f = await w.picked();
+      f.inboxFolder = (dir) => false;
+      final file = w.write('Inbox.md', 'current');
+      channel.addVersion(file.path, b('theirs'));
+      await f.landVersions([file.path]);
+      expect(w.names().where((n) => n.startsWith('Inbox-icloud-')), isEmpty);
+      expect(channel.unresolvedOf(file.path), hasLength(1));
+    });
+
+    test('Delete and replace of Inbox.md are busy (versionsPending) until the versions have landed, then pass (reviewer 6)', () async {
+      final f = await w.picked();
+      f.inboxFolder = (dir) => dir == w.drive.path;
+      final file = w.write('Inbox.md', 'current');
+      channel.addVersion(file.path, b('theirs'));
+      await expectLater(
+        deleteFileIfMatches(file.path, bytes: b('current')),
+        throwsA(isA<StorageBusy>().having((e) => e.reason, 'reason', StorageBusyReason.versionsPending)),
+      );
+      expect(file.existsSync(), isTrue);
+      await waitFor(() => channel.unresolvedOf(file.path).isEmpty, what: 'the landing');
+      expect(text(inboxCopy8('theirs')), 'theirs');
+      final tmp = w.write('Inbox.tmp-new', 'next');
+      channel.addVersion(file.path, b('more'));
+      await expectLater(
+        replaceIfUnchanged(tmp, file.path, b('current')),
+        throwsA(isA<StorageBusy>().having((e) => e.reason, 'reason', StorageBusyReason.versionsPending)),
+      );
+      await waitFor(() => channel.unresolvedOf(file.path).isEmpty, what: 'the landing');
+      final r = await replaceIfUnchanged(tmp, file.path, b('current'));
+      expect(r.outcome, ReplaceOutcome.replaced);
+    });
+  });
+
   group('pending: the busy path retries after the landing (R5.4, R5.8)', () {
     test('a delete is refused while a version is unresolved, nothing is lost, and it succeeds after the landing', () async {
       final f = await w.picked();

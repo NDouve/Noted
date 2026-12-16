@@ -404,7 +404,7 @@ class CloudVersionIssue {
 /// The words of the action on an attachment's other-version row.
 const String keepInICloudText = 'Keep it in iCloud';
 
-enum _VKind { page, binder, attachment, template, other }
+enum _VKind { page, binder, attachment, template, inbox, other }
 
 final RegExp _versionTemp = RegExp(r'^\.(.+)\.noted-version-[0-9a-f]{16}\.tmp$');
 
@@ -516,6 +516,11 @@ class IcloudFolders extends ChangeNotifier {
 
   /// The least time between two self-tests of a root that was busy.
   final Duration retryBusyAfter;
+
+  /// Whether [dir] is a listed binder's folder whose inbox is identified: an
+  /// inbox file in it is the inbox version kind (decided from the binder model,
+  /// with no read of `Inbox.md`). Set by the notebook.
+  bool Function(String dir)? inboxFolder;
 
   /// Folders inside the app's own storage, which need no bookmark.
   final List<String> ownFolders;
@@ -1214,7 +1219,7 @@ class IcloudFolders extends ChangeNotifier {
         } else if (e is File) {
           if (_isVersionTemp(e.path)) {
             hasTemp = true;
-          } else if (!name.startsWith('.') && _kindOf(_targetOf(name).name) != _VKind.other) {
+          } else if (!name.startsWith('.') && _kindOf(_targetOf(name).name, dir.path) != _VKind.other) {
             files.add(e.path);
           }
         }
@@ -1245,7 +1250,7 @@ class IcloudFolders extends ChangeNotifier {
   void _askVersions(String path) {
     if (_disposed || !_trigger('event') || _entryFor(path) == null || !mayLand(path)) return;
     final name = path.split(RegExp(r'[\\/]')).last;
-    if (name.startsWith('.') || _isVersionTemp(path) || _kindOf(_targetOf(name).name) == _VKind.other) return;
+    if (name.startsWith('.') || _isVersionTemp(path) || _kindOf(_targetOf(name).name, File(path).parent.path) == _VKind.other) return;
     _versionAsk.add(path);
     _versionAskTimer ??= Timer(versionAskDelay, _flushAsk);
   }
@@ -1479,7 +1484,10 @@ class IcloudFolders extends ChangeNotifier {
     return (name: name, leftover: false);
   }
 
-  _VKind _kindOf(String targetName) {
+  // [dir]: the folder the file is in; an inbox file is the inbox kind only in a listed
+  // binder folder whose inbox is identified (decided from the binder model, no read).
+  _VKind _kindOf(String targetName, [String? dir]) {
+    if (dir != null && inboxNameKind(targetName) != InboxNameKind.other && (inboxFolder?.call(dir) ?? false)) return _VKind.inbox;
     if (targetName.endsWith(PageStore.extension)) return _VKind.page;
     if (targetName == binderFileName) return _VKind.binder;
     if (targetName.endsWith('.notedtemplate')) return _VKind.template;
@@ -1490,6 +1498,7 @@ class IcloudFolders extends ChangeNotifier {
   // `<stem>-icloud-<h>.canvas` or `noted-binder-icloud-<h>.json`, with the
   // first 8 hex of the hash, then the first 16.
   List<String> _copyNames(String dir, String targetName, _VKind kind, String hash) {
+    if (kind == _VKind.inbox) return [for (final n in [8, 16]) '$dir$_sep' 'Inbox-icloud-${hash.substring(0, n)}.md'];
     final stem = kind == _VKind.binder ? 'noted-binder' : targetName.substring(0, targetName.length - PageStore.extension.length);
     final ext = kind == _VKind.binder ? '.json' : PageStore.extension;
     return [for (final n in [8, 16]) '$dir$_sep$stem-icloud-${hash.substring(0, n)}$ext'];
@@ -1540,7 +1549,7 @@ class IcloudFolders extends ChangeNotifier {
     final dir = File(path).parent.path;
     final target = _targetOf(path.split(RegExp(r'[\\/]')).last);
     out.leftover = target.leftover;
-    final kind = _kindOf(target.name);
+    final kind = _kindOf(target.name, dir);
     // Temps left by a landing that was cut short, before anything new is made.
     await _landTemps(dir, out);
     if (isDataless(path)) {
@@ -1599,6 +1608,7 @@ class IcloudFolders extends ChangeNotifier {
         switch (kind) {
           case _VKind.page:
           case _VKind.binder:
+          case _VKind.inbox:
             await _landPageVersion(path, id, tmp, dir, target.name, kind, out);
           case _VKind.attachment:
             await _landAttachmentVersion(path, id, tmp, target.name, out, sole: list.length == 1);
@@ -1889,7 +1899,7 @@ class IcloudFolders extends ChangeNotifier {
     if (m == null) return;
     final name = m.group(1)!;
     final target = _targetOf(name);
-    final kind = _kindOf(target.name);
+    final kind = _kindOf(target.name, dir);
     // A leftover temp that is not downloaded (or can't be read) is left for the
     // next sweep.
     final read = await readStored(t.path, ask: askDownload);
@@ -1903,6 +1913,7 @@ class IcloudFolders extends ChangeNotifier {
     switch (kind) {
       case _VKind.page:
       case _VKind.binder:
+      case _VKind.inbox:
         final hash = contentHash(bytes);
         final current = await _readOrNull(path);
         if (current != null && contentHash(current) == hash) {
