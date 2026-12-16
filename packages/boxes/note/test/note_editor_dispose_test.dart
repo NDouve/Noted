@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Backstop for an encrypted box (invariant 3): a disposed note editor keeps
-// nothing of its undo and redo history, whatever still points to it by mistake.
+// neither its undo and redo history nor its document's content, whatever still
+// points to it by mistake.
 
 import 'package:appflowy_editor/appflowy_editor.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,7 +29,7 @@ void main() {
     }),
   );
 
-  test('dispose clears the undo and redo history', () async {
+  test('dispose clears the undo and redo history and the document\'s content', () async {
     final editor = make();
     final node = editor.document.root.children.single;
     await editor.apply(editor.transaction..insertText(node, 0, 'TYPED '));
@@ -41,6 +42,10 @@ void main() {
 
     expect(editor.undoManager.undoStack.isEmpty, isTrue);
     expect(editor.undoManager.redoStack.isEmpty, isTrue);
+    expect(editor.document.root.children, isEmpty);
+    expect(node.delta, isNull);
+    expect(node.attributes, isEmpty);
+    expect(node.parent, isNull);
   });
 
   test('before dispose the document and its history are whole', () async {

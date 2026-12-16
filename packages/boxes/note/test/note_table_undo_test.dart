@@ -88,6 +88,7 @@ String _state(EditorState e) {
 
 void main() {
   late ModuleRegistry modules;
+  late CanvasController opened; // the controller of the last [open]
 
   setUp(() {
     modules = ModuleRegistry()
@@ -118,6 +119,7 @@ void main() {
       ),
     );
     final c = CanvasController(p, modules);
+    opened = c;
     await t.pumpWidget(
       MaterialApp(
         localizationsDelegates: noteLocalizationsDelegates,
@@ -335,6 +337,34 @@ void main() {
       expect(width(0), w0, reason: 'one undo');
       await key(t, LogicalKeyboardKey.keyY);
       expect(width(0), resized, reason: 'one redo');
+    });
+
+    // A note with a table that is replaced from outside (a sync landing) while
+    // its text is being typed: the old editor is disposed in the frame that
+    // draws the new one, and its table must not read the emptied document.
+    testWidgets('a table note replaced from outside while typing throws nothing', (t) async {
+      final editor = await open(t);
+      final a1 = _cell(editor, 0, 0).children.first;
+      await editor.apply(editor.transaction..insertText(a1, 1, 'typed '));
+      opened.replaceBoxData({
+        'n': NoteData({
+          'document': {
+            'type': 'page',
+            'children': [
+              _table([
+                ['9', '=A1*3'],
+                ['8', '=A2*3'],
+              ]),
+            ],
+          },
+        }),
+      });
+      await t.pump();
+      await frames(t, 20);
+      expect(t.takeException(), isNull);
+      final next = t.widget<AppFlowyEditor>(find.byType(AppFlowyEditor)).editorState;
+      expect(identical(next, editor), isFalse);
+      expect(_cell(next, 0, 0).children.first.delta!.toPlainText(), '9');
     });
 
     testWidgets('the table measuring itself adds no undo step', (t) async {
