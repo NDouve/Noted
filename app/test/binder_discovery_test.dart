@@ -555,7 +555,8 @@ void main() {
                 // A found add is undone (another binder there, or no binder file any
                 // more): nothing is listed and binders.json is as it was.
                 expect(nb.binders, isEmpty);
-                expect(saved(), {'format': 1, 'binders': <String>[], 'binderIds': <String, Object?>{}});
+                // (The list now also carries the empty `namedFolders` of the folder-name step.)
+                expect(saved(), {'format': 1, 'binders': <String>[], 'binderIds': <String, Object?>{}, 'namedFolders': <String, Object?>{}});
                 return;
               }
               final live = nb.binders.single;
