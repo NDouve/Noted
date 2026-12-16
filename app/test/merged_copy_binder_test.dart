@@ -191,6 +191,8 @@ void main() {
     await nb.checkFolders();
     await nb.discoverBinders();
     await nb.recoverNowForTest();
+    await nb.recoverNowForTest(); // a second pass: an entry whose old wait ran out would be decided now
+    await nb.recoverNowForTest();
     expect(nb.binders.single.path, renamed.path, reason: 'the renamed binder was followed');
     expect((await entries()).where((e) => e.folder.endsWith('Work2')), hasLength(1), reason: 'the wait started again at the move: no retire on an absent page');
     away.copySync('${renamed.path}$sep$pageId.canvas'); // the page arrives
