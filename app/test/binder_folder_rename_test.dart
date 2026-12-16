@@ -806,10 +806,28 @@ void main() {
       expect(rs.indexEntries.where((e) => name(e.folder) == 'New binder'), isEmpty, reason: 'moved at once, not waiting for the other entry');
       expect(Directory(t.p).existsSync(), isFalse);
     });
+
+    test('R-10 is a twin only when the whole mark matches: a different decision keeps both entries', () async {
+      final t = await setup();
+      final rs = t.nb.recoveryStoreForTest!;
+      final q = '${binderRoot().path}/Work';
+      final stamp = DateTime.now().millisecondsSinceEpoch;
+      await rs.write(folder: q, page: t.edited, baseText: t.text, time: DateTime.now(), consumed: RecoveryConsumed(copyTime: stamp));
+      await rs.write(
+        folder: t.p,
+        page: t.edited,
+        baseText: t.text,
+        time: DateTime.now(),
+        consumed: RecoveryConsumed(copyTime: stamp, deleted: {'awaybox'}),
+      );
+      await retitle(t.nb, t.p, 'Work');
+      await until(t.nb, () => rs.indexEntries.every((e) => name(e.folder) != 'New binder'));
+      final here = rs.indexEntries.where((e) => name(e.folder) == 'Work').toList();
+      expect(here, hasLength(2), reason: 'the decisions differ: neither stands for the other');
+      expect(here.any((e) => e.consumed?.deleted.contains('awaybox') ?? false), isTrue, reason: 'the deletion decision survives');
+    });
   });
 
-  // Test 14: the rename with the real directory watchers running; the old folder
-  // is never re-created (the Windows case: a watcher handle on a folder).
   group('with the real file watchers', () {
     test('the rename runs, the old folder is not re-created and the page saves at the new one', () async {
       final settings = AppSettings(settingsFile);

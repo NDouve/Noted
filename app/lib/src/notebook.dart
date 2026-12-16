@@ -19191,7 +19191,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // went): the old entry is dropped, never written twice.
     final twin = rec
         .entriesFor(toFolder, e.pageId)
-        .where((o) => o.consumed != null && o.pageText == e.pageText && o.baseText == e.baseText && o.ai == e.ai)
+        .where((o) => o.consumed != null && e.consumed != null && o.pageText == e.pageText && o.baseText == e.baseText && o.ai == e.ai && _sameConsumed(o.consumed!, e.consumed!))
         .firstOrNull;
     if (twin != null) {
       _adoptMarks([twin]);
@@ -24554,6 +24554,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on Object catch (e) {
       debugPrint('Choosing $path again for page $id failed: $e');
     }
+  }
+
+  // Two merged-copy marks that record the same copy, deletions, access change,
+  // resolved versions and dismissals (R-10): one stands for the other.
+  static bool _sameConsumed(RecoveryConsumed a, RecoveryConsumed b) {
+    bool sameSet(Set<String> x, Set<String> y) => x.length == y.length && x.containsAll(y);
+    if (a.copyTime != b.copyTime || a.hasAiAccess != b.hasAiAccess || a.aiAccess != b.aiAccess) return false;
+    if (!sameSet(a.deleted, b.deleted) || !sameSet(a.dismissed, b.dismissed)) return false;
+    if (a.resolved.length != b.resolved.length) return false;
+    for (final k in a.resolved.keys) {
+      final o = b.resolved[k];
+      if (o == null || !sameSet(a.resolved[k]!, o)) return false;
+    }
+    return true;
   }
 
   bool _notABinderFolderName(String name) =>
