@@ -104,6 +104,8 @@ final CommandShortcutEvent _pasteCommand = pasteCommand.copyWith(
         // read-only meanwhile, even if not yet collected).
         if (editor != null && !editor.isDisposed && identical(target.commandEditor, editor)) {
           target.insertFilesBeside(images);
+        } else {
+          linkLog('paste image skipped: the note was locked, gone or not focused');
         }
       } else if (editor != null && !editor.isDisposed) {
         pasteCommand.handler(editor);

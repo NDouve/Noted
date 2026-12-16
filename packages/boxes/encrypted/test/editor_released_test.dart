@@ -73,6 +73,8 @@ void main() {
   late ModuleRegistry modules;
   late GlobalKey<PageCanvasState> key;
   Completer<void>? clipGate;
+  var clipReads = 0; // Clipboard.getData calls the mock has seen
+  var imageReads = 0; // FileClipboard.read calls of a gated image paste
 
   setUp(() {
     debugAllowWeakKdf = true;
@@ -82,6 +84,8 @@ void main() {
       ..register(const NoteModule(), alwaysOn: true, isDefault: true)
       ..register(EncryptedModule(access: access, derive: fakeDerive));
     clipGate = null;
+    clipReads = 0;
+    imageReads = 0;
     pinned = null;
   });
 
@@ -118,6 +122,7 @@ void main() {
     addTearDown(t.view.reset);
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method == 'Clipboard.getData') {
+        clipReads++;
         await clipGate?.future;
         return {'text': 'pasted'};
       }
@@ -316,6 +321,7 @@ void main() {
   Completer<void> gateImages() {
     final gate = Completer<void>();
     FileClipboard.read = () async {
+      imageReads++;
       await gate.future;
       return [IncomingFile('SECRET.png', Uint8List.fromList([1, 2, 3]))];
     };
@@ -359,7 +365,6 @@ void main() {
 
   pending.forEach((name, how) {
     ends.forEach((endName, end) {
-      if (endName == 'a page switch') return;
       testWidgets('a pending $name paste does not keep the editor after $endName', (t) async {
         final read = FileClipboard.read;
         addTearDown(() => FileClipboard.read = read);
@@ -368,6 +373,8 @@ void main() {
         final nodes = c.page.nodes.length;
         final gate = how.gate();
         await how.paste(t);
+        // The request is really pending when the box ends.
+        expect(name == 'image' ? imageReads : clipReads, greaterThanOrEqualTo(1), reason: 'the $name paste never asked the clipboard');
         await end(t, c);
         await t.pumpAndSettle();
         await t.pump(const Duration(seconds: 2));

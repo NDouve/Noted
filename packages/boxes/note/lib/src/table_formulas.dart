@@ -368,10 +368,9 @@ final class TableFormulas {
     unawaited(
       _pasteShifted(
         original: original,
-        editor: WeakReference(editor),
+        formulas: WeakReference(this),
         state: WeakReference(state),
         para: WeakReference(target.para),
-        copiedText: copied.text,
         dRow: target.row - copied.row,
         dCol: target.col - copied.col,
         start: selection.start.offset,
@@ -622,15 +621,16 @@ TextSpan? _formulaSpan(
 }
 
 /// The paste of a copied formula, shifted to the cell it goes in, once the
-/// clipboard answers. Top-level, and given weak references and plain values
-/// only, so the wait holds neither [TableFormulas] nor its editor (invariant
-/// 3): if the box locked meanwhile, nothing is pasted.
+/// clipboard answers. Top-level, and given weak references and numbers only,
+/// so the wait holds neither [TableFormulas], nor its editor, nor any text of
+/// the document (a copied formula is read from [formulas] after the wait,
+/// never carried through it; invariant 3): if the box locked meanwhile, nothing
+/// is pasted.
 Future<void> _pasteShifted({
   required CommandShortcutEventHandler original,
-  required WeakReference<EditorState> editor,
+  required WeakReference<TableFormulas> formulas,
   required WeakReference<EditorState> state,
   required WeakReference<Node> para,
-  required String copiedText,
   required int dRow,
   required int dCol,
   required int start,
@@ -638,12 +638,13 @@ Future<void> _pasteShifted({
 }) async {
   final data = await AppFlowyClipboard.getData();
   final text = data.text;
-  final live = editor.target;
+  final owner = formulas.target;
+  final live = owner?.editor;
   final at = state.target;
-  if (live == null || at == null || live.isDisposed) return;
+  if (owner == null || live == null || at == null || live.isDisposed) return;
   final shifted = text == null ? null : shiftFormula(text, dRow, dCol);
   final cell = para.target;
-  if (text != copiedText || shifted == null || start != 0 || cell == null || cell.parent == null) {
+  if (text != owner._copied?.text || shifted == null || start != 0 || cell == null || cell.parent == null) {
     original(at);
     return;
   }

@@ -144,6 +144,10 @@ void main() {
       await gate.future;
       return [IncomingFile('Pasted image.png', Uint8List.fromList([1, 2, 3]))];
     };
+    final lines = <String>[];
+    final original = linkLog;
+    linkLog = lines.add;
+    addTearDown(() => linkLog = original);
     await newNote(t, 'caption');
     await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await t.sendKeyEvent(LogicalKeyboardKey.keyV);
@@ -159,6 +163,7 @@ void main() {
     });
     await frames(t, 4);
     expect(c.page.nodes.whereType<BoxRecord>().where((b) => b.typeId == 'test.image'), isEmpty);
+    expect(lines.where((l) => l.startsWith('paste image skipped')), hasLength(1));
   });
 
   testWidgets('text on the clipboard is pasted into the note as before', (t) async {
