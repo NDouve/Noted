@@ -15,6 +15,7 @@ import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
 
 import 'ai/ai_access_service.dart' show AiAccessException;
+import 'inbox_view.dart';
 import 'notebook.dart';
 
 /// What the Steward section says while the binder's AI access is Guarded.
@@ -666,6 +667,14 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
       SizedBox(height: m.space3),
       Text('Inbox', key: const ValueKey('steward-inbox'), style: sub),
       SizedBox(height: m.space1),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          key: const ValueKey('open-inbox'),
+          onPressed: () => showInboxPage(context, nb, path),
+          child: Text('Open the Inbox (${nb.inboxCount(path)})'),
+        ),
+      ),
     ]);
     if (view.inboxes.length > 1) {
       children.add(
@@ -728,7 +737,7 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
       }
       for (final x in open) {
         children.add(
-          _EntryCard(
+          StewardEntryCard(
             key: ValueKey('steward-entry-${x.id}'),
             entry: x,
             notebook: nb,
@@ -854,8 +863,8 @@ class _StewardSettingsSectionState extends State<StewardSettingsSection> {
 
 /// One open inbox entry: tags, title, the body as a read-only note, source,
 /// who and when, and File, Route, Defer, Mark handled.
-class _EntryCard extends StatelessWidget {
-  const _EntryCard({
+class StewardEntryCard extends StatelessWidget {
+  const StewardEntryCard({
     super.key,
     required this.entry,
     required this.notebook,
@@ -1106,9 +1115,13 @@ class _EntryCard extends StatelessWidget {
 /// An inbox entry's body: its markdown through [markdownToNoteBlocks], shown
 /// by the note box's read-only view (never as raw markdown).
 class StewardEntryBody extends StatefulWidget {
-  const StewardEntryBody({super.key, required this.entry});
+  const StewardEntryBody({super.key, this.entry, this.text, this.bodyId}) : assert(entry != null || (text != null && bodyId != null));
 
-  final StewardEntry entry;
+  final StewardEntry? entry;
+
+  /// A markdown text and its id, for an entry that is not a box entry (Inbox.md).
+  final String? text;
+  final String? bodyId;
 
   @override
   State<StewardEntryBody> createState() => _StewardEntryBodyState();
@@ -1119,7 +1132,7 @@ class _StewardEntryBodyState extends State<StewardEntryBody> {
 
   @override
   Widget build(BuildContext context) {
-    final blocks = markdownToNoteBlocks(widget.entry.text);
+    final blocks = markdownToNoteBlocks(widget.text ?? widget.entry!.text);
     final data = NoteData({
       'document': {'type': 'page', 'children': blocks},
     });
@@ -1131,7 +1144,7 @@ class _StewardEntryBodyState extends State<StewardEntryBody> {
           child: NoteEditorView(
             editable: false,
             box: _ReadOnlyNote(
-              boxId: 'steward-entry-${widget.entry.id}',
+              boxId: 'steward-entry-${widget.bodyId ?? widget.entry!.id}',
               data: data,
               bounds: Rect.fromLTWH(0, 0, width, _height),
               onBounds: (r) {

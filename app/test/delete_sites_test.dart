@@ -437,6 +437,8 @@ const List<Site> writeSites = [
     1,
     '$_outsideMark: not a file, the system clipboard (a secure copy from an encrypted box)',
   ),
+  ('app/lib/src/notebook_inbox.dart', 'await tmp.writeAsBytes(bytes, flush: true);', 1, _freshTemp),
+  ('app/lib/src/notebook_inbox.dart', 'await tmp.writeAsBytes(next, flush: true);', 1, _freshTemp),
   ('app/lib/src/binder_zip/binder_share.dart', 'File(dst).createSync(exclusive: true);', 1, _zipLocal),
   ('app/lib/src/binder_zip/binder_share.dart', 'final raf = File(dst).openSync(mode: FileMode.append);', 1, _zipLocal),
   ('app/lib/src/binder_zip/binder_share.dart', 'File(_zip).createSync(exclusive: true);', 1, _zipLocal),

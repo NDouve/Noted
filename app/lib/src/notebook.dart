@@ -23973,6 +23973,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       unawaited(cloud.scanForVersions());
     }
     await checkFolders();
+    // The binder inbox pass (settle, create, merge copies, daily cleanup).
+    for (final b in binders) {
+      if (b.available && !b.missing && !b.readOnly && b.other == null) {
+        unawaited(inboxPass(b.path).then<void>((_) {}, onError: (Object e) => debugPrint('The inbox pass failed: $e')));
+      }
+    }
   }
 
   /// One tick of the folder timer, as a test runs it: the scan for iCloud
