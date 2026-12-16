@@ -2559,17 +2559,14 @@ final class ClosedAccess {
     Object? before, {
     List<String> boxProblems = const [],
   }) {
-    final items = <({DateTime? time, String id, Map<String, Object?> json, int bytes})>[];
+    final items = <({DateTime? time, String id, Map<String, Object?> json})>[];
     for (final v in union.entries) {
       if (status != null && v.status != status) continue;
-      final json = v.toJson();
-      final filed = json['filed'];
-      if (filed is List) {
-        json['filed'] = [
-          for (final t in v.filed) ids.contains(t.page) ? t.toJson() : {'page': '(not reachable)'},
-        ];
-      }
-      items.add((time: v.time, id: v.id, json: _boundInboxJson(json), bytes: 0));
+      // The targets are built once, with the unreachable ones hidden.
+      final json = v.toJson(
+        filed: [for (final t in v.filed) ids.contains(t.page) ? t.toJson() : {'page': '(not reachable)'}],
+      );
+      items.add((time: v.time, id: v.id, json: _boundInboxJson(json)));
     }
     for (final e in box) {
       final created = e.json['created'];
@@ -2581,7 +2578,6 @@ final class ClosedAccess {
         time: created is String ? DateTime.tryParse(created)?.toUtc() : null,
         id: e.id,
         json: _boundInboxJson(json),
-        bytes: 0,
       ));
     }
     // Newest first; no time last; then by id.
@@ -2607,45 +2603,48 @@ final class ClosedAccess {
         if (start < 0) start = items.length;
       }
     }
-    final out = <Map<String, Object?>>[];
-    var bytes = 0;
-    var i = start;
-    for (; i < items.length && out.length < inboxReadMaxEntries; i++) {
-      var json = items[i].json;
-      // The budget counts the encoded entry, every field (plus the comma).
-      var size = utf8.encode(jsonEncode(json)).length + 1;
-      if (out.isNotEmpty && bytes + size > inboxReadMaxBytes) break;
-      if (size > inboxReadMaxBytes) {
-        // Only the first entry of an answer can be this large: its text is cut
-        // until the encoded entry fits.
-        var text = json['text'] is String ? json['text']! as String : '';
-        var cut = inboxReadMaxBytes - (size - utf8.encode(text).length) - 64;
-        while (true) {
-          text = _cutUtf8(text, cut < 0 ? 0 : cut);
-          json = {...json, 'text': text, 'truncated': true};
-          size = utf8.encode(jsonEncode(json)).length + 1;
-          if (size <= inboxReadMaxBytes || text.isEmpty) break;
-          cut = utf8.encode(text).length ~/ 2;
-        }
-      }
-      if (size > inboxReadMaxBytes) {
-        // Still too large (a nested map or list): only the id is kept.
-        json = {'id': items[i].id, 'truncated': true};
-        size = utf8.encode(jsonEncode(json)).length + 1;
-      }
-      bytes += size;
-      out.add(json);
-    }
-    final more = i < items.length;
-    final last = more ? items[i - 1] : null;
     final problems = [...union.problems, ...boxProblems];
-    return {
-      'entries': out,
-      if (more) 'more': true,
-      if (last != null) 'before': '${last.time?.toIso8601String() ?? ''}~${last.id}',
-      if (problems.isNotEmpty) 'problems': problems,
-      'note': inboxEntriesAreDataText,
-    };
+    // The answer as toolbox.dart emits it (indented), so the budget is measured
+    // on the bytes the client gets (design R-6 residual).
+    Map<String, Object?> answer(List<Map<String, Object?>> out, int taken) {
+      final more = start + taken < items.length;
+      final last = taken > 0 ? items[start + taken - 1] : null;
+      return {
+        'entries': out,
+        if (more) 'more': true,
+        if (more && last != null) 'before': '${last.time?.toIso8601String() ?? ''}~${last.id}',
+        if (problems.isNotEmpty) 'problems': problems,
+        // With no Inbox.md at all the answer is the box's, as it was before it.
+        if (union.identified || union.entries.isNotEmpty || union.problems.isNotEmpty) 'note': inboxEntriesAreDataText,
+      };
+    }
+
+    int emitted(Map<String, Object?> r) => utf8.encode(const JsonEncoder.withIndent('  ').convert(r)).length;
+    final out = <Map<String, Object?>>[];
+    // An entry that can't fit an answer alone has its text cut until it does,
+    // and failing that is replaced by its id.
+    Map<String, Object?> soloFit(Map<String, Object?> json, String id) {
+      if (emitted(answer([json], 1)) <= inboxReadMaxBytes) return json;
+      var text = json['text'] is String ? json['text']! as String : '';
+      var cut = utf8.encode(text).length - (emitted(answer([json], 1)) - inboxReadMaxBytes) - 64;
+      var cutJson = json;
+      while (true) {
+        text = _cutUtf8(text, cut < 0 ? 0 : cut);
+        cutJson = {...json, 'text': text, 'truncated': true};
+        if (emitted(answer([cutJson], 1)) <= inboxReadMaxBytes || text.isEmpty) break;
+        cut = utf8.encode(text).length ~/ 2;
+      }
+      // Still too large (a nested map or list): only the id is kept.
+      return emitted(answer([cutJson], 1)) > inboxReadMaxBytes ? {'id': id, 'truncated': true} : cutJson;
+    }
+
+    for (var i = start; i < items.length && out.length < inboxReadMaxEntries; i++) {
+      out.add(soloFit(items[i].json, items[i].id));
+    }
+    while (out.length > 1 && emitted(answer(out, out.length)) > inboxReadMaxBytes) {
+      out.removeLast();
+    }
+    return answer(out, out.length);
   }
 
   // [json] with every string but `text` cut to 4 KB and `filed` limited to 20
@@ -2712,34 +2711,56 @@ final class ClosedAccess {
         // The binder's Inbox.md and its copies, read-only, with the box's
         // entries as today. With neither file nor entries the answer is the
         // box's alone, as it was before Inbox.md.
-        final union = await readBinderInbox(c.location.path, c.binder, await LockIdentity.of(dataDir));
-        // An identified inbox file, however few entries it holds (or a `before`
-        // cursor from an earlier answer), makes it the union's answer: the
-        // path never depends on the entry count.
-        if (union.identified || !union.isEmpty || union.problems.isNotEmpty || args['before'] != null) {
-          return AiLinkStewardDone(
-            _unionInbox(
-              union,
-              inbox is StewardInboxData ? inbox.entriesFor(c.code.id, status: status).toList() : const [],
-              ids,
-              status,
-              args['before'],
-              // The steward box's own trouble (two boxes, a newer version, no
-              // box) is said, not hidden: Inbox.md's entries still come.
-              boxProblems: [if (inbox is AiLinkError) inbox.message],
-            ),
-          );
+        final identity = await LockIdentity.of(dataDir);
+        // The page of each target, only if it is listed in this binder (not
+        // locked, not ambiguous); its note boxes at version 1 are read, where
+        // the type is allowed (invariant 2, 0166).
+        final listed = {
+          for (final p in library.pages)
+            if (p.location.binder?.id == c.binder && !p.locked && !library.isAmbiguous(p.id)) p.id: p,
+        };
+        bool markedBox(LibraryPage p, String entryId) {
+          if (!effectiveBoxTypeAllowed('noted.note', _chain(library, p).metas, binder: p.location.binder).allowed) return false;
+          for (final n in p.page.nodes) {
+            if (n is! BoxRecord || n.typeId != 'noted.note' || n.dataVersion != 1 || isEncrypted(n)) continue;
+            final d = _boxJson(n, 'noted.note', 1);
+            if (d != null && noteDocumentHasEntry(d['document'], entryId)) return true;
+          }
+          return false;
         }
-        if (inbox is AiLinkError) return inbox;
-        return AiLinkStewardDone({
-          'entries': [
-            for (final e in (inbox as StewardInboxData).entriesFor(c.code.id, status: status))
-              {
-                ...e.json,
-                if (e.filed != null && !ids.contains(e.filed!.page)) 'filed': '(not reachable)',
-              },
-          ],
-        });
+
+        final union = await readBinderInbox(
+          c.location.path,
+          c.binder,
+          identity,
+          filedBoxHeld: (hash, filed) {
+            for (final t in filed) {
+              final p = listed[t.page];
+              if (p != null && markedBox(p, inboxEntryId(hash))) return true;
+            }
+            return false;
+          },
+        );
+        // The binder file can't be verified now: no entries, `busy` (design R-3).
+        if (union.busy) return AiLinkError(AiLinkCode.busy, inboxBinderUnreadableText);
+        // Always the paged, newest-first answer (design R-5 residual), unless
+        // there is neither a file nor a box entry to show and the box has
+        // trouble of its own.
+        if (inbox is AiLinkError && !union.identified && union.isEmpty && union.problems.isEmpty && args['before'] == null) {
+          return inbox;
+        }
+        return AiLinkStewardDone(
+          _unionInbox(
+            union,
+            inbox is StewardInboxData ? inbox.entriesFor(c.code.id, status: status).toList() : const [],
+            ids,
+            status,
+            args['before'],
+            // The steward box's own trouble (two boxes, a newer version, no
+            // box) is said, not hidden: Inbox.md's entries still come.
+            boxProblems: [if (inbox is AiLinkError) inbox.message],
+          ),
+        );
       default:
         final own = <Map<String, Object?>>[];
         for (final p in reach) {

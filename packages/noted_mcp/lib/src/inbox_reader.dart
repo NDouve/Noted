@@ -42,7 +42,12 @@ final class InboxView {
     required this.status,
     required this.filed,
     required this.unfiledCount,
+    this.filedBoxGone = false,
   });
+
+  /// A filed record whose marked box no page of the binder holds now: the entry
+  /// is open again, and keeps its targets.
+  final bool filedBoxGone;
 
   final String hash;
   final DateTime? time;
@@ -56,20 +61,25 @@ final class InboxView {
 
   String get id => inboxEntryId(hash);
 
-  Map<String, Object?> toJson() => {
+  /// [filed] is the targets as JSON when the caller has already built them.
+  Map<String, Object?> toJson({List<Object?>? filed}) => {
     'id': id,
     'time': time?.toIso8601String(),
     'writer': writer,
     'text': text,
     'status': status,
-    if (filed.isNotEmpty) 'filed': [for (final t in filed) t.toJson()],
+    if (this.filed.isNotEmpty) 'filed': filed ?? [for (final t in this.filed) t.toJson()],
+    if (filedBoxGone) 'note': 'Its filed box is gone',
     if (unfiledCount > 1) 'occurrences': unfiledCount,
   };
 }
 
 /// The union read of one binder folder's inbox.
 final class InboxRead {
-  const InboxRead(this.entries, {this.problems = const [], this.identified = false});
+  const InboxRead(this.entries, {this.problems = const [], this.identified = false, this.busy = false});
+
+  /// No entries, the binder file unverifiable (design R-3).
+  static const InboxRead unverified = InboxRead([], busy: true);
 
   /// Every distinct entry (unordered).
   final List<InboxView> entries;
@@ -81,16 +91,24 @@ final class InboxRead {
   /// union's, not the box's alone.
   final bool identified;
 
+  /// The binder file couldn't be verified now (missing, not downloaded,
+  /// unreadable, malformed or another binder's): no entries are returned, and
+  /// the answer is `busy` (design R-3).
+  final bool busy;
+
   bool get isEmpty => entries.isEmpty;
 }
+
+/// The answer when the binder file can't be verified (design R-3).
+const String inboxBinderUnreadableText = "The binder file can't be read now";
 
 // The bytes of [path], or null when it isn't downloaded, can't be read, is the
 // running-lock file (0144) or is over [inboxFileMaxBytes] (the length is
 // checked before anything is read).
-Future<List<int>?> _read(LockIdentity identity, String path) async {
+Future<List<int>?> _read(LockIdentity identity, String path, {bool capped = true}) async {
   try {
     if (isDataless(path)) return null;
-    if (File(path).lengthSync() > inboxFileMaxBytes) return null;
+    if (capped && File(path).lengthSync() > inboxFileMaxBytes) return null;
     return await identity.readBytes(path);
   } on FileSystemException {
     return null;
@@ -102,7 +120,20 @@ Future<List<int>?> _read(LockIdentity identity, String path) async {
 /// same id count (a foreign copy's state is never read). Files not downloaded
 /// or unreadable are left out; a headerless Inbox.md counts only when the
 /// state says it was adopted; a copy only with the header.
-Future<InboxRead> readBinderInbox(String folder, String binderId, LockIdentity identity) async {
+///
+/// The binder file must be downloaded, read through [identity], parsed and hold
+/// [binderId], or nothing is returned and [InboxRead.busy] is set (design R-3).
+/// An adopted inbox's copies are parsed as adopted too; with the header, the
+/// copies Noted makes are ([isNotedInboxCopyName]). [filedBoxHeld] says whether
+/// a page listed in this binder still holds the marked box of a filed entry;
+/// without one a filed record counts only as the entry's filed state: with it,
+/// a filed entry whose box is gone is open again ("Its filed box is gone").
+Future<InboxRead> readBinderInbox(
+  String folder,
+  String binderId,
+  LockIdentity identity, {
+  bool Function(String hash, List<InboxTarget> filed)? filedBoxHeld,
+}) async {
   final names = <String>[];
   final stateCopies = <String>[];
   try {
@@ -117,22 +148,24 @@ Future<InboxRead> readBinderInbox(String folder, String binderId, LockIdentity i
   }
   final sep = Platform.pathSeparator;
   final states = <InboxState>[];
-  // Whether the binder file is [binderId]'s: unreadable or unparseable gives no
-  // state; another binder's id gives nothing at all.
+  // Whether the file is [binderId]'s binder file. A copy that is unreadable or
+  // unparseable gives no state; the main file must verify (design R-3), and the
+  // 16 MB cap is for Inbox.md and its copies only.
   Future<bool> addState(String name, {required bool main}) async {
-    final bytes = await _read(identity, '$folder$sep$name');
-    if (bytes == null) return true;
+    final bytes = await _read(identity, '$folder$sep$name', capped: false);
+    if (bytes == null) return !main;
     try {
       final b = Binder.parse(utf8.decode(bytes));
       if (b.id != binderId) return !main;
       states.add(b.inboxState);
     } on Object {
       // Unreadable: no state from it.
+      return !main;
     }
     return true;
   }
 
-  if (!await addState(binderFileName, main: true)) return const InboxRead([]);
+  if (!await addState(binderFileName, main: true)) return InboxRead.unverified;
   stateCopies.sort();
   for (final n in stateCopies) {
     await addState(n, main: false);
@@ -163,7 +196,9 @@ Future<InboxRead> readBinderInbox(String folder, String binderId, LockIdentity i
     final bytes = await _read(identity, path);
     if (bytes == null) continue;
     final isMain = inboxNameKind(name) == InboxNameKind.inbox;
-    final file = InboxFile.parse(bytes, adopted: isMain && state.adopted);
+    // An adopted inbox's copies are headerless too; with the header, the
+    // copies Noted makes are parsed as adopted (design Format).
+    final file = InboxFile.parse(bytes, adopted: state.adopted || (!isMain && isNotedInboxCopyName(name)));
     if (file.problem == InboxFileProblem.notIdentified) continue;
     identified = true;
     if (file.problemText != null) {
@@ -203,8 +238,14 @@ Future<InboxRead> readBinderInbox(String folder, String binderId, LockIdentity i
     }
     final rec = state.record(h);
     final mainCount = [mainCounts[h] ?? 0, pendingCount[h] ?? 0].reduce((a, b) => a > b ? a : b);
+    // The filed-box check (reviewer 1): a filed record covers its occurrences
+    // only while a target page of this binder holds its marked box.
+    final boxGone = rec != null &&
+        rec.knownStatus == 'filed' &&
+        filedBoxHeld != null &&
+        !filedBoxHeld(h, rec.filed);
     // R-1: the same rule a copy's merge uses.
-    final unfiled = inboxUnfiledOccurrences(state, h, mainCount, copyCounts[h] ?? const []);
+    final unfiled = inboxUnfiledOccurrences(state, h, mainCount, copyCounts[h] ?? const [], ignoreFiled: boxGone);
     views.add(
       InboxView(
         hash: h,
@@ -214,6 +255,7 @@ Future<InboxRead> readBinderInbox(String folder, String binderId, LockIdentity i
         status: unfiled > 0 || rec?.knownStatus == null ? 'open' : rec!.knownStatus!,
         filed: rec?.filed ?? const [],
         unfiledCount: unfiled,
+        filedBoxGone: boxGone,
       ),
     );
   }

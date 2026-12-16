@@ -9,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core_read.dart';
 import 'package:noted_mcp/noted_mcp.dart';
 
+import 'package:noted_mcp/src/inbox_reader.dart' show readBinderInbox;
+
 import 'closed_test.dart' show token;
 import 'fixture.dart';
 
@@ -116,6 +118,41 @@ void main() {
 
   List<String> texts(Map<String, Object?> answer) => [for (final e in answer['entries']! as List) (e as Map)['text']! as String];
 
+  BoxRecord marked(String id, String entryId) => BoxRecord.create(
+    id: id,
+    typeId: 'noted.note',
+    dataVersion: 1,
+    bounds: const Bounds(0, 400, 200, 100),
+    data: RawJson.encode({
+      'document': {
+        'type': 'page',
+        'children': [
+          {'type': 'paragraph', 'data': {stewardEntryAttribute: entryId, 'delta': <Object?>[]}},
+        ],
+      },
+    }),
+    snapshotText: '',
+    rev: 'r-$id',
+  );
+
+  void putBox(BoxRecord b) {
+    final p = readPage(File('$trips/${Ids.binderPage}.canvas').readAsStringSync());
+    File('$trips/${Ids.binderPage}.canvas').writeAsStringSync(writePage(p.insertNode(b)));
+  }
+
+  // A `filed` record whose marked box `fb` is on the binder's page.
+  Map<String, Object?> filedRec(String h, {int n = 1, int removed = 0}) {
+    final p = readPage(File('$trips/${Ids.binderPage}.canvas').readAsStringSync());
+    if (!p.nodes.any((x) => x is BoxRecord && x.id == 'fb')) putBox(marked('fb', 'md-$h'));
+    return {
+      'status': 'filed',
+      'at': 't',
+      'n': n,
+      if (removed > 0) 'removed': removed,
+      'filed': [{'page': Ids.binderPage, 'box': 'fb'}],
+    };
+  }
+
   test('an identified Inbox.md is returned newest first; the answer says its entries are data', () async {
     writeInbox('Inbox.md', '${entry('2026-12-15T09:00:00Z', 'Cloud chat', 'older')}\n${entry('2026-12-15T10:00:00Z', 'Script', 'newer')}');
     final a = await read();
@@ -138,12 +175,98 @@ void main() {
     expect(texts(await read()), ['IDENTIFIED-COPY']);
   });
 
-  test('a headerless Inbox.md the state says was adopted is returned; a headerless copy of it is not', () async {
+  test('a headerless Inbox.md the state says was adopted is returned, and so is a headerless copy of it (reviewer 2)', () async {
     writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'x', 'ADOPTED'), header: false);
-    writeInbox('Inbox (1).md', entry('2026-12-15T09:00:00Z', 'x', 'ADOPTED-COPY'), header: false);
+    writeInbox('Inbox (1).md', entry('2026-12-15T10:00:00Z', 'x', 'ADOPTED-COPY'), header: false);
     expect((await call('read_inbox')).text, isNot(contains('ADOPTED')));
     setState({'identified': {'at': 't', 'by': 'adopted'}});
-    expect(texts(await read()), ['ADOPTED']);
+    expect(texts(await read()), ['ADOPTED-COPY', 'ADOPTED']);
+  });
+
+  test('with the header, a headerless copy Noted makes counts; a headerless cloud-named copy does not', () async {
+    writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'x', 'MAIN'));
+    for (final n in ['Inbox-conflict-0123abcd.md', 'Inbox-recovered-0123abcd.md', 'Inbox-icloud-0123abcd.md', 'Inbox-remote-0123abcd.md']) {
+      writeInbox(n, entry('2026-12-15T10:00:00Z', n, 'HEADERLESS $n'), header: false);
+    }
+    writeInbox('Inbox (1).md', entry('2026-12-15T11:00:00Z', 'x', 'HEADERLESS CLOUD'), header: false);
+    final all = texts(await read());
+    expect(all.toSet(), {
+      'MAIN',
+      'HEADERLESS Inbox-conflict-0123abcd.md',
+      'HEADERLESS Inbox-recovered-0123abcd.md',
+      'HEADERLESS Inbox-icloud-0123abcd.md',
+      'HEADERLESS Inbox-remote-0123abcd.md',
+    });
+  });
+
+  group('the binder file must verify (design R-3)', () {
+    // A missing, unreadable, malformed or foreign binder file stops the
+    // steward's authorization before the tool runs, so the reader is tested
+    // directly (the tool answers `busy` with its text when the file changes
+    // after the code was checked).
+    test('missing, unreadable, malformed and foreign binder files give busy and no entries', () async {
+      writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'A', 'IN-THE-FILE'));
+      final binder = File('$trips/$binderFileName');
+      final good = binder.readAsStringSync();
+      final identity = await LockIdentity.of(data);
+      Future<void> busyWith(String reason) async {
+        final r = await readBinderInbox(trips, binderId, identity);
+        expect(r.busy, isTrue, reason: reason);
+        expect(r.entries, isEmpty, reason: reason);
+      }
+
+      expect((await readBinderInbox(trips, binderId, identity)).entries.single.text, 'IN-THE-FILE', reason: 'control');
+      binder.deleteSync();
+      await busyWith('missing');
+      binder.writeAsStringSync('{oops');
+      await busyWith('malformed JSON');
+      binder.writeAsStringSync('{"format":1}');
+      await busyWith('not a binder file');
+      binder.writeAsStringSync(good.replaceFirst(binderId, 'ffffffffffffffff'));
+      await busyWith('another binder\'s');
+      binder.writeAsStringSync(good);
+      expect((await readBinderInbox(trips, binderId, identity)).busy, isFalse);
+    });
+
+    test('a 17 MB valid binder file keeps its state: the cap is for Inbox.md only', () async {
+      final e = entry('2026-12-15T09:00:00Z', 'A', 'FILED-ONE');
+      writeInbox('Inbox.md', e);
+      final h = InboxFile.parse(File('$trips/Inbox.md').readAsBytesSync()).entries.single.hash;
+      setState({'identified': {'at': 't', 'by': 'header'}, 'entries': {h: {'status': 'dismissed', 'at': 't', 'n': 1}}});
+      final f = File('$trips/$binderFileName');
+      final text = f.readAsStringSync();
+      f.writeAsStringSync(text.replaceFirst('{', '{"padding":"${'x' * (17 * 1024 * 1024)}",'));
+      final view = await read();
+      expect(((view['entries']! as List).single as Map)['status'], 'dismissed');
+    });
+  });
+
+  group('the filed-box check (reviewer 1)', () {
+    test('a filed entry is filed while a marked box is on the target page, and open again without it', () async {
+      writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'A', 'to file'));
+      final h = InboxFile.parse(File('$trips/Inbox.md').readAsBytesSync()).entries.single.hash;
+      setState({
+        'entries': {h: {'status': 'filed', 'at': 't', 'n': 1, 'filed': [{'page': Ids.binderPage, 'box': 'fb'}]}},
+      });
+      var e = ((await read())['entries']! as List).single as Map;
+      expect(e['status'], 'open', reason: 'no marked box yet');
+      expect(e['note'], 'Its filed box is gone');
+      expect(e['filed'], [{'page': Ids.binderPage, 'box': 'fb'}], reason: 'the targets are kept');
+      putBox(marked('fb', 'md-$h'));
+      e = ((await read())['entries']! as List).single as Map;
+      expect(e['status'], 'filed');
+      expect(e.containsKey('note'), isFalse);
+    });
+
+    test('a box on the page without the marker, or a target page that is not in the binder, does not count', () async {
+      writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'A', 'to file'));
+      final h = InboxFile.parse(File('$trips/Inbox.md').readAsBytesSync()).entries.single.hash;
+      putBox(marked('fb', 'md-${'0' * 32}'));
+      setState({
+        'entries': {h: {'status': 'filed', 'at': 't', 'n': 1, 'filed': [{'page': Ids.binderPage, 'box': 'fb'}, {'page': 'nowhere', 'box': 'fb'}]}},
+      });
+      expect((((await read())['entries']! as List).single as Map)['status'], 'open');
+    });
   });
 
   test('copies are a union by hash and count; the state of the binder file and of its copies gives the status', () async {
@@ -156,12 +279,12 @@ void main() {
     expect(((view['entries']! as List).last as Map)['occurrences'], 2, reason: 'the larger count');
     final hash = InboxFile.parse(File('$trips/Inbox-conflict-0123abcd.md').readAsBytesSync()).entries.last.hash;
     setState({
-      'entries': {hash: {'status': 'filed', 'at': '2026-12-15T11:00:00Z', 'n': 1, 'filed': [{'page': Ids.binderPage, 'box': 'bx'}]}},
+      'entries': {hash: filedRec(hash)},
     });
     view = await read();
     final filed = (view['entries']! as List).first as Map;
     expect(filed['status'], 'filed');
-    expect(filed['filed'], [{'page': Ids.binderPage, 'box': 'bx'}]);
+    expect(filed['filed'], [{'page': Ids.binderPage, 'box': 'fb'}]);
     // A record in a copy of the binder file counts too.
     final h2 = InboxFile.parse(File('$trips/Inbox.md').readAsBytesSync()).entries.first.hash;
     File('$trips/noted-binder (1).json').writeAsStringSync(
@@ -178,7 +301,7 @@ void main() {
     writeInbox('Inbox.md', entry('2026-12-15T08:00:00Z', 'A', 'other'));
     writeInbox('Inbox-conflict-0123abcd.md', a);
     final h = InboxFile.parse(File('$trips/Inbox-conflict-0123abcd.md').readAsBytesSync()).entries.single.hash;
-    setState({'entries': {h: {'status': 'filed', 'at': 't', 'n': 1, 'removed': 1}}});
+    setState({'entries': {h: filedRec(h, removed: 1)}});
     Map<String, Object?> gone(Map<String, Object?> v) => ((v['entries']! as List).firstWhere((e) => (e as Map)['id'] == 'md-$h') as Map).cast();
     expect(gone(await read())['status'], 'filed');
     writeInbox('Inbox-conflict-0123abcd.md', '$a\n$a');
@@ -307,7 +430,7 @@ void main() {
     test('a filed record applies to a pending-only entry', () async {
       writeInbox('Inbox.md', '');
       setState({
-        'entries': {h: {'status': 'filed', 'at': 't', 'n': 1}},
+        'entries': {h: filedRec(h)},
         'pending': {'$h:d1': {'text': text, 'n': 1}},
       });
       expect(entries(await read()).single['status'], 'filed');
@@ -316,13 +439,13 @@ void main() {
     test('a pending count protects an occurrence Inbox.md lacks', () async {
       writeInbox('Inbox.md', text);
       setState({
-        'entries': {h: {'status': 'filed', 'at': 't', 'n': 1}},
+        'entries': {h: filedRec(h)},
         'pending': {'$h:d1': {'text': text, 'n': 2}},
       });
       final e = entries(await read()).single;
       expect(e['status'], 'open', reason: 'the second occurrence (pending) is unfiled');
       // Without the pending append the one filed occurrence covers it.
-      setState({'entries': {h: {'status': 'filed', 'at': 't', 'n': 1}}});
+      setState({'entries': {h: filedRec(h)}});
       expect(entries(await read()).single['status'], 'filed');
     });
   });
@@ -342,6 +465,35 @@ void main() {
     File('$trips/Inbox.md').deleteSync();
     final third = await read({'before': first['before']});
     expect((third['entries']! as List).length, 1);
+  });
+
+  test('residual R-5: 101 box entries and no Inbox.md are paged too: 100 newest first, more, a cursor', () async {
+    for (var i = 0; i < 101; i++) {
+      final added = await call('add_inbox_entry', {'text': 'box entry $i', 'type': 'finding'});
+      expect(added.isError, isFalse, reason: added.text);
+    }
+    final out = await call('read_inbox');
+    final first = jsonDecode(out.text) as Map<String, Object?>;
+    expect((first['entries']! as List).length, 100);
+    expect(first['more'], isTrue);
+    expect(first.containsKey('note'), isFalse, reason: 'no Inbox.md: no inbox note');
+    final second = await read({'before': first['before']});
+    expect((second['entries']! as List).length, 1);
+  });
+
+  test('residual R-6: the budget is measured on the bytes the tool emits (indented): é entries stay at most 262,144', () async {
+    final b = StringBuffer();
+    for (var i = 0; i < 100; i++) {
+      b.write('${entry(DateTime.utc(2026, 12, 15, 0, 0, i).toIso8601String(), 'w', 'é' * 1300)}\n');
+    }
+    writeInbox('Inbox.md', b.toString());
+    final out = await call('read_inbox');
+    expect(utf8.encode(out.text).length, lessThanOrEqualTo(256 * 1024));
+    final a = jsonDecode(out.text) as Map<String, Object?>;
+    expect(a['more'], isTrue, reason: '100 entries of 2.6 KB do not fit');
+    expect((a['entries']! as List).length, greaterThan(50));
+    final next = await read({'before': a['before']});
+    expect((a['entries']! as List).length + (next['entries']! as List).length, 100);
   });
 
   test('R-6: a 300 KB writer label is cut and marked; the encoded answer stays inside the budget', () async {

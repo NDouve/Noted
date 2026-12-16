@@ -79,6 +79,13 @@ InboxNameKind inboxNameKind(String name) {
   return conflictCopyOriginalStems(stem).contains('Inbox') ? InboxNameKind.copyShaped : InboxNameKind.other;
 }
 
+/// Whether [name] is a copy Noted itself makes (`Inbox-conflict-…`,
+/// `-recovered-`, `-icloud-` or `-remote-`). Such a copy is parsed as adopted
+/// (headerless counts) in every inbox (design Format).
+bool isNotedInboxCopyName(String name) =>
+    inboxNameKind(name) == InboxNameKind.copyShaped &&
+    RegExp(r'^Inbox-(conflict|recovered|icloud|remote)-[^/\\]+\.md$').hasMatch(name);
+
 /// The id tools and the app use for the Inbox.md entry with hash [hash].
 String inboxEntryId(String hash) => 'md-$hash';
 

@@ -574,7 +574,16 @@ final class InboxState {
 /// dismissed record. [mainCount] is its occurrences in the inbox file (0 when none) and
 /// [copyCounts] those in each identified copy. The same rule decides what D
 /// appends from a copy.
-int inboxUnfiledOccurrences(InboxState state, String hash, int mainCount, Iterable<int> copyCounts) {
+///
+/// [ignoreFiled]: the record's filed box is gone (the filed-box check), so it
+/// covers nothing and every occurrence is open.
+int inboxUnfiledOccurrences(
+  InboxState state,
+  String hash,
+  int mainCount,
+  Iterable<int> copyCounts, {
+  bool ignoreFiled = false,
+}) {
   final removed = state.record(hash)?.removed ?? 0;
   var extra = 0;
   for (final c in copyCounts) {
@@ -583,7 +592,7 @@ int inboxUnfiledOccurrences(InboxState state, String hash, int mainCount, Iterab
   }
   // Inbox.md after D's merge holds main + extra; `held` of those are filed or
   // dismissed.
-  final open = mainCount + extra - (state.record(hash)?.held ?? 0);
+  final open = mainCount + extra - (ignoreFiled ? 0 : (state.record(hash)?.held ?? 0));
   return open > 0 ? open : 0;
 }
 
