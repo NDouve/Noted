@@ -10520,9 +10520,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       throw const NotebookException('That is not a page template.');
     }
     final loc = await _placeFor(parentId, binderPath, folderPath);
-    final page = template.instantiatePage(
+    final made = template.instantiatePage(
       parentId: parentId,
       order: _treeOf(loc).nextOrder(parentId),
+    );
+    final page = _settleTemplatePage(
+      made,
+      [made.meta, if (parentId != null) ..._metaChain(parentId)],
+      _binders[loc]?.saved,
     );
     // Its images and files first, so the page never shows without them.
     await _copyTemplateAssets(template, template.page.id, loc, page.id);
@@ -10544,6 +10549,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await open(page.id);
     return page.id;
   }
+
+  /// [page], just made from a template, before its first write: each box's
+  /// frame fitted to its content ([fitTemplateBoxes]), then a managed page
+  /// reflowed, so the stored layout record and the heights agree.
+  NotedPage _settleTemplatePage(NotedPage page, List<PageMeta> chain, Binder? binder) =>
+      reflowManaged(fitTemplateBoxes(page, modules), fileDisallowed: fileDisallowedBoxTypes(chain, binder: binder));
 
   /// Creates a binder in the folder [path] from the binder template
   /// [template]: its settings (with a new binder id) and page tree (with new
@@ -10590,7 +10601,20 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _assertTested(path);
     final dir = Directory(path);
     final binders = BinderStore(dir);
-    final made = template.instantiateBinder();
+    final raw = template.instantiateBinder();
+    final metaById = {for (final p in raw.pages) p.id: p.meta};
+    List<PageMeta> chainOf(PageMeta m) {
+      final chain = <PageMeta>[];
+      final seen = <String>{};
+      for (PageMeta? at = m; at != null && seen.add(at.id); at = metaById[at.parentId]) {
+        chain.add(at);
+      }
+      return chain;
+    }
+
+    final made = BinderFromTemplate(raw.binder, [
+      for (final p in raw.pages) _settleTemplatePage(p, chainOf(p.meta), raw.binder),
+    ]);
     final pages = storeFactory(dir);
     final written = <NotedPage>[];
     final copies = <String, AttachmentCopy>{}; // by new page id: its copy of its template files
