@@ -1270,6 +1270,44 @@ void main() {
     });
   });
 
+  group('a different binder at an old folder (R-4)', () {
+    test('does not capture the moved binder\'s waiting entries: they wait for A, and nothing is written into B', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Arrives later', order: 0));
+      final rs = nb.recoveryStoreForTest!;
+      await rs.write(folder: p, page: stray, baseText: null, time: DateTime.now());
+      await retitle(nb, p, 'Work');
+      await nb.recoverNowForTest();
+      expect(nb.folderMovesForTest[id]!.from.map(name), ['New binder']);
+      // Sync puts another binder at the old folder.
+      Directory(p).createSync();
+      File('$p/$binderFileName').writeAsStringSync(Binder.create(title: 'Other', color: binderPalette[2]).write());
+      await nb.checkFolders();
+      await nb.discoverBinders();
+      await nb.settleRenamesForTest();
+      await nb.recoverNowForTest();
+      expect(nb.binders.map((b) => name(b.path)), containsAll(['Work', 'New binder']), reason: 'B is listed at the old folder');
+      expect(File('$p/eeeeeeeeeeeeeeee.canvas').existsSync(), isFalse, reason: 'A\'s kept page is not made inside B');
+      expect(rs.indexEntries.where((e) => name(e.folder) == 'New binder'), hasLength(1), reason: 'the entry still waits for A\'s page');
+      // The page arrives at A's folder: the entry lands there.
+      final work = pathOf(nb, id);
+      File('$work/eeeeeeeeeeeeeeee.canvas').writeAsStringSync(writePage(stray));
+      for (var i = 0; i < 3; i++) {
+        await nb.checkFile('$work/eeeeeeeeeeeeeeee.canvas');
+        await nb.recoverNowForTest();
+      }
+      expect(File('$p/eeeeeeeeeeeeeeee.canvas').existsSync(), isFalse);
+      expect(rs.indexEntries.where((e) => name(e.folder) == 'New binder'), isEmpty);
+    });
+  });
+
   group('the zip share check (R-7)', () {
     test('counts a kept edit that still waits under the folder the binder left', () async {
       final nb = make();

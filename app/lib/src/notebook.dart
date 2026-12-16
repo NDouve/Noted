@@ -10116,9 +10116,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final e in _folderMoves.entries) {
       if (!e.value.from.any((p) => _key(p) == k)) continue;
       final at = _pathOfId(e.key);
-      if (at != null) return at;
+      if (at != null && _key(at) != k) return at;
     }
     return null;
+  }
+
+  // Where recovery entry [e], kept under an old folder of a renamed binder, goes: the
+  // binder's folder now. Another binder may have come to the old folder since (sync):
+  // the entry is still the moved binder's unless its page is listed in that other
+  // binder (R-4). Null when the entry is not under an old folder.
+  String? _mappedLocOf(RecoveryEntry e) {
+    final moved = _movedLocOf(e.folder);
+    if (moved == null) return null;
+    final at = _locOfFolder(e.folder);
+    if (at == null) return moved;
+    return _loc[e.pageId] == at ? null : moved;
   }
 
   /// Asks for a folder with [pickFolder] and adds it as a binder (see
@@ -18121,7 +18133,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool stale(RecoveryEntry e) {
       final listed = _loc[e.pageId];
       // An entry kept under a binder's old folder is re-keyed to its folder now.
-      if (_locOfFolder(e.folder) == null && _movedLocOf(e.folder) != null) return true;
+      if (_mappedLocOf(e) != null) return true;
       final at = _locOfFolder(e.folder);
       // An entry of a held folder lands only there (N6).
       if (at != null && _keyedOnlyHere(at)) return false;
@@ -18143,7 +18155,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final id = e.pageId;
         if (_isBusy(id) || _deleteHolds(id) || _isEditableOpen(id)) continue; // a held page replays after the hold (B10)
         // Under an old folder of a renamed binder, its folder now (`folderMoves`).
-        final loc = _locOfFolder(e.folder) ?? _movedLocOf(e.folder);
+        final loc = _mappedLocOf(e) ?? _locOfFolder(e.folder);
         if (loc == null || _isLocked(loc) || (onlyLoc != null && loc != onlyLoc)) continue;
         if (_noteUnadoptable(e)) continue;
         if (_superseded.containsKey(e.gen)) {
@@ -18195,7 +18207,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var all = true;
     for (final e in [...rec.entriesOfPage(id)]) {
       if (rec.isLanded(e.gen)) continue;
-      final loc = _locOfFolder(e.folder) ?? _movedLocOf(e.folder);
+      final loc = _mappedLocOf(e) ?? _locOfFolder(e.folder);
       if (loc == null || _isLocked(loc)) {
         all = false;
         continue;
@@ -19090,7 +19102,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // An entry under an old folder of a renamed binder (`folderMoves`) is never
     // replayed in place, even when its page is listed in the folder it maps to:
     // it is re-keyed there (task 6, item 1). A page not listed yet waits.
-    final mapped = _locOfFolder(e.folder) == null && _movedLocOf(e.folder) != null;
+    final mapped = _mappedLocOf(e) != null;
     if (mapped && listed == null) return false;
     if (listed == loc && !mapped) return null;
     if (listed == null) {
@@ -19320,7 +19332,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (mark != null) {
       // Under an old folder of a renamed binder it is first moved, as an exact
       // marked copy, also into a folder that holds an entry already (R-10).
-      if (_locOfFolder(e.folder) == null && _movedLocOf(e.folder) != null) {
+      if (_mappedLocOf(e) != null) {
         return _rekeyConsumedCopy(rec, e, st, mark);
       }
       return _recheckConsumedCopy(rec, e, loc, mark);
