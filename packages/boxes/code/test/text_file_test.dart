@@ -4,6 +4,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart' show Color, Icons, StatefulElement, Text, TextButton, Theme, ValueKey;
 import 'package:flutter/services.dart';
@@ -532,8 +533,12 @@ void main() {
     });
 
     codeTest('asks first for a file the system would run', (t) async {
+      // A name the platform running the test treats as runnable: `sh` is not
+      // on Windows' list, `bat` is.
+      final name = Platform.isWindows ? 'run.bat' : 'run.sh';
+      expect(isRunnableFileName(name), isTrue, reason: 'the test needs a runnable name on this platform');
       final store = FakeStore();
-      final data = await textData(store, 'echo hi', name: 'run.sh');
+      final data = await textData(store, 'echo hi', name: name);
       final h = await TextHarness.pump(t, store: store, data: data);
       await openMenu(t);
       await h.settle(t);
