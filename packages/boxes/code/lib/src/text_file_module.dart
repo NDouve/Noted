@@ -457,8 +457,8 @@ class _TextFileBoxState extends State<_TextFileBox> {
 
   // The one place the loaded state is set (a finished read, a finished save):
   // the ref, what it read as and its status go together, and none is pending.
-  // The `_loadSeq` bump is a safeguard only: no read can be in flight when a
-  // save commits, and `_outsideChange` drops a read for another file itself.
+  // The `_loadSeq` bump drops any read still in flight (one an undo or redo
+  // started during a save): the box now points at `ref`.
   void _setLoaded(AttachmentRef ref, DecodedTextFile? decoded, _Status status) {
     _loadedRef = ref;
     _requestedRef = ref;
