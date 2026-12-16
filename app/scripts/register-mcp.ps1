@@ -568,14 +568,36 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         # only if it still is the file that was probed; anything else is kept.
         $gone = NewName 'gone'
         try { Move-Plain $f.FullName $gone } catch { Write-Host "Kept $($f.FullName): it could not be renamed to be deleted."; continue }
-        $h2 = $null; try { $h2 = Get-Sha $gone } catch { }
-        if ($h2 -ne $h0) {
-          $other = NewName 'unexpected'
-          try { Move-Plain $gone $other; $where = $other } catch { $where = $gone }
-          Write-Host "Kept ${where}: the file at $($f.FullName) was changed after it was checked, so it was not deleted."
-          continue
+        Step 'gone'
+        # Held with no sharing, and set to be deleted when closed: what is
+        # hashed through this handle is exactly what closing it deletes. A
+        # file that cannot be held (a running exe) goes back to an aside name.
+        $gh = $null
+        try { $gh = New-Object IO.FileStream($gone, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose) } catch { }
+        if (-not $gh) { try { Move-Plain $gone (NewName 'old') } catch { }; continue }
+        $h2 = $null; try { $h2 = Get-GuardSha $gh } catch { }
+        Step 'gone-hashed'
+        if ($h2 -eq $h0) { $gh.Dispose(); $gh = $null; continue }
+        # Not the file that was probed: its bytes are copied out, and checked,
+        # before the handle is closed.
+        $other = NewName 'unexpected'
+        $saved = $false
+        try {
+          $gh.Position = 0
+          $out = [IO.File]::Open($other, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+          try { $gh.CopyTo($out); $out.Flush($true) } finally { $out.Dispose() }
+          $saved = ((Get-Sha $other) -eq $h2)
+        } catch { }
+        if ($saved) {
+          Write-Host "Kept ${other}: the file at $($f.FullName) was changed after it was checked, so it was not deleted."
+        } else {
+          # It could not be copied out: leave it at the private name, not deleted.
+          # (Closing the handle would delete it, so the handle is kept until
+          # the install ends.)
+          Write-Host "The file at $($f.FullName) was changed after it was checked and could not be copied to ${other}; it is at $gone until this install ends."
+          $keep = $gh; $gh = $null
         }
-        if (-not (Remove-Plain $gone)) { try { Move-Plain $gone (NewName 'old') } catch { } }
+        if ($gh) { $gh.Dispose() }
       }
       Step '6'
       $after = $null
@@ -1040,12 +1062,18 @@ function Get-ExpectedServerVersion([string]$Path) {
 
 # -NoCopy (0133) registers the exe in place, but only after it is checked: it
 # must answer as the Noted server, with the expected version (0285).
+# Returns the handle that holds the exe (readable, not replaceable) from before
+# its probe; the caller keeps it until both clients are registered.
 function Assert-InPlaceServer([string]$Path) {
   $expect = Get-ExpectedServerVersion $Path
-  $r = Get-McpServerVersion $Path (Join-Path ([IO.Path]::GetTempPath()) "noted-mcp-probe-$([guid]::NewGuid().ToString('N'))")
-  if (-not $r.Ok) { throw "$Path did not answer as the Noted server ($($r.Error)); nothing was registered with Claude." }
-  if ($r.Name -cne 'noted') { throw "$Path answers as '$($r.Name)', not as the Noted server; nothing was registered with Claude." }
-  if ($expect -and $r.Version -cne $expect) { throw "$Path is server version $($r.Version), but $expect is expected (noted_mcp.version beside it, or the server pubspec.yaml); nothing was registered with Claude." }
+  $held = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+  try {
+    $r = Get-McpServerVersion $Path (Join-Path ([IO.Path]::GetTempPath()) "noted-mcp-probe-$([guid]::NewGuid().ToString('N'))")
+    if (-not $r.Ok) { throw "$Path did not answer as the Noted server ($($r.Error)); nothing was registered with Claude." }
+    if ($r.Name -cne 'noted') { throw "$Path answers as '$($r.Name)', not as the Noted server; nothing was registered with Claude." }
+    if ($expect -and $r.Version -cne $expect) { throw "$Path is server version $($r.Version), but $expect is expected (noted_mcp.version beside it, or the server pubspec.yaml); nothing was registered with Claude." }
+  } catch { $held.Dispose(); throw }
+  $held
 }
 
 $sourceError = $null
@@ -1076,22 +1104,23 @@ if ($PrintOnly) {
       $script:foundExe
     } catch { $script:sourceError = $_.Exception.Message; $null }
   }
-  if ($sourceError) { throw $sourceError }
+  if ($sourceError) { if ($installStatus.Guard) { $installStatus.Guard.Dispose() }; throw $sourceError }
   if ($copy) { $Exe = $copy; $hold = $installStatus.Guard }
   elseif ($installStatus.Ran) {
     # There is a LOCALAPPDATA, and the install left no copy that was checked as
     # the server (the exe failed its check, a competing file is at the path,
     # another install held the lock, or the copy could not be made). Nothing is
     # registered, in place or otherwise; it has said what to do.
+    if ($installStatus.Guard) { $installStatus.Guard.Dispose() }
     throw "The MCP server was not installed, so nothing was registered with Claude. See the messages above; fix the cause (or put back the previous copy as printed) and run this script again."
   } else {
     # There is no LOCALAPPDATA: the exe is registered where it is.
     $Exe = if ($foundExe) { $foundExe } else { Find-McpExe $Exe }
-    Assert-InPlaceServer $Exe
+    $hold = Assert-InPlaceServer $Exe
     Write-Warning "Could not make the copy in %LOCALAPPDATA%\Noted\mcp, so '$Exe' is registered in place. A Claude session running it will block rebuilding the release zip. Run this script again when the copy can be made."
   }
 } else {
-  Assert-InPlaceServer $Exe
+  $hold = Assert-InPlaceServer $Exe
   Write-Warning "-NoCopy: '$Exe' is registered in place. A Claude session running it holds that file, which blocks rebuilding the release zip, and a rebuild can replace it under the session. Run this script without -NoCopy to register a copy in %LOCALAPPDATA%\Noted\mcp."
 }
 

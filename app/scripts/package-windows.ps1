@@ -492,14 +492,36 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         # only if it still is the file that was probed; anything else is kept.
         $gone = NewName 'gone'
         try { Move-Plain $f.FullName $gone } catch { Write-Host "Kept $($f.FullName): it could not be renamed to be deleted."; continue }
-        $h2 = $null; try { $h2 = Get-Sha $gone } catch { }
-        if ($h2 -ne $h0) {
-          $other = NewName 'unexpected'
-          try { Move-Plain $gone $other; $where = $other } catch { $where = $gone }
-          Write-Host "Kept ${where}: the file at $($f.FullName) was changed after it was checked, so it was not deleted."
-          continue
+        Step 'gone'
+        # Held with no sharing, and set to be deleted when closed: what is
+        # hashed through this handle is exactly what closing it deletes. A
+        # file that cannot be held (a running exe) goes back to an aside name.
+        $gh = $null
+        try { $gh = New-Object IO.FileStream($gone, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose) } catch { }
+        if (-not $gh) { try { Move-Plain $gone (NewName 'old') } catch { }; continue }
+        $h2 = $null; try { $h2 = Get-GuardSha $gh } catch { }
+        Step 'gone-hashed'
+        if ($h2 -eq $h0) { $gh.Dispose(); $gh = $null; continue }
+        # Not the file that was probed: its bytes are copied out, and checked,
+        # before the handle is closed.
+        $other = NewName 'unexpected'
+        $saved = $false
+        try {
+          $gh.Position = 0
+          $out = [IO.File]::Open($other, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+          try { $gh.CopyTo($out); $out.Flush($true) } finally { $out.Dispose() }
+          $saved = ((Get-Sha $other) -eq $h2)
+        } catch { }
+        if ($saved) {
+          Write-Host "Kept ${other}: the file at $($f.FullName) was changed after it was checked, so it was not deleted."
+        } else {
+          # It could not be copied out: leave it at the private name, not deleted.
+          # (Closing the handle would delete it, so the handle is kept until
+          # the install ends.)
+          Write-Host "The file at $($f.FullName) was changed after it was checked and could not be copied to ${other}; it is at $gone until this install ends."
+          $keep = $gh; $gh = $null
         }
-        if (-not (Remove-Plain $gone)) { try { Move-Plain $gone (NewName 'old') } catch { } }
+        if ($gh) { $gh.Dispose() }
       }
       Step '6'
       $after = $null

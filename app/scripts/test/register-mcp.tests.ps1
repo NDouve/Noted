@@ -574,6 +574,70 @@ foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
       (Get-Mcp 'noted_mcp.gone-*.exe').Count | Should Be 0
     }
 
+    It 'keeps the bytes put at the private name between the rename and the delete, and holds the file while it is hashed (B1)' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $p = Start-Running $script:stable
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      Stop-ScratchExe $p
+      $script:procs = @()
+      # Before the hold: other bytes appear at the private name.
+      $script:InstallHook = { param($s)
+        if ($s -eq 'gone') { [IO.File]::WriteAllText((Get-Mcp 'noted_mcp.gone-*.exe')[0].FullName, 'bytes put during the delete') }
+        # After the hash, while held: a write must fail.
+        if ($s -eq 'gone-hashed') { try { [IO.File]::WriteAllText((Get-Mcp 'noted_mcp.gone-*.exe')[0].FullName, 'too late') } catch { } }
+      }
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      $script:InstallHook = $null
+      $kept = Get-Mcp 'noted_mcp.unexpected-*.exe'
+      $kept.Count | Should Be 1
+      [IO.File]::ReadAllText($kept[0].FullName) | Should Be 'bytes put during the delete'
+      (Get-Mcp 'noted_mcp.gone-*.exe').Count | Should Be 0
+      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 0
+    }
+
+    It 'does not let bytes be put at the private name after it was hashed (B1)' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $p = Start-Running $script:stable
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      Stop-ScratchExe $p
+      $script:procs = @()
+      $script:InstallHook = { param($s)
+        if ($s -eq 'gone-hashed') { try { [IO.File]::WriteAllText((Get-Mcp 'noted_mcp.gone-*.exe')[0].FullName, 'too late') } catch { $script:blocked = $true } }
+      }
+      $script:blocked = $false
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      $script:InstallHook = $null
+      $script:blocked | Should Be $true
+      (Get-Mcp 'noted_mcp.unexpected-*.exe').Count | Should Be 0
+      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 0
+      (Get-Mcp 'noted_mcp.gone-*.exe').Count | Should Be 0
+    }
+
+    It 'turns a leftover gone-* file back into an aside, and deletes it only after a probe says it is the server (N4)' {
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      $good = Join-Path $script:mcp "noted_mcp.gone-$('a' * 32).exe"
+      $bad = Join-Path $script:mcp "noted_mcp.gone-$('b' * 32).exe"
+      Copy-Item -LiteralPath $script:v1 $good
+      [IO.File]::WriteAllText($bad, 'not a server')
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      (Get-Mcp 'noted_mcp.gone-*.exe').Count | Should Be 0
+      $left = Get-Mcp 'noted_mcp.old-*.exe'
+      $left.Count | Should Be 1
+      [IO.File]::ReadAllText($left[0].FullName) | Should Be 'not a server'
+    }
+
+    It 'puts a file back to an old-* name when it cannot be held to be deleted, and leaves no gone-* file (N4)' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $p = Start-Running $script:stable
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      # The old copy still runs: a second install cannot delete it.
+      $out = Invoke-Install $script:v2 '0.2'
+      (Get-Mcp 'noted_mcp.gone-*.exe').Count | Should Be 0
+      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 1
+      $p.HasExited | Should Be $false
+      Get-Returned $out | Should Be $script:stable
+    }
+
     It 'never touches names it does not own' {
       Invoke-Install $script:v1 '0.1' | Out-Null
       $foreign = 'aliases.json', 'aliases.json.lock', 'aliases.json.x.tmp', 'noted_mcp.old-notes.txt', 'other.exe'
@@ -951,6 +1015,21 @@ Describe 'register-mcp.ps1' {
     try { Run-Register @{ SkipCode = $false; InstallLockWait = 0 } | Out-Null } catch { $msg = $_.Exception.Message } finally { $lock.Dispose() }
     $msg | Should Match 'nothing was registered|not installed|nothing to check'
     Test-Path (Join-Path $script:app 'fakebin\claude.log') | Should Be $false
+  }
+
+  It 'keeps an exe registered in place from being replaced while the clients are registered (N2)' {
+    New-FakeMcpServer $script:release '0.3' 'in place'
+    $rival = Join-Path $script:app 'rival\noted_mcp.exe'
+    New-FakeMcpServer $rival '0.3' 'rival'
+    $bin = Join-Path $script:app 'swapbin'
+    New-Item -ItemType Directory -Force $bin | Out-Null
+    $cmd = Join-Path $bin 'claude.cmd'
+    $lines = @('@echo off', 'if "%2"=="remove" (', "  move /y `"$($script:release)`" `"$($script:release).moved`" >nul 2>&1", "  copy /y `"$rival`" `"$($script:release)`" >nul 2>&1", ')', 'echo %CLAUDE_CONFIG_DIR%^|%*>>"%~dp0claude.log"', 'exit /b 0')
+    [IO.File]::WriteAllText($cmd, ($lines -join "`r`n") + "`r`n")
+    $before = (Get-FileHash -LiteralPath $script:release).Hash
+    Run-Register @{ NoCopy = $true; SkipCode = $false; ClaudeCommand = $cmd } | Out-Null
+    (Get-FileHash -LiteralPath $script:release).Hash | Should Be $before
+    Test-Path "$($script:release).moved" | Should Be $false
   }
 
   It 'keeps the verified copy from being replaced while the clients are registered (R-2)' {
