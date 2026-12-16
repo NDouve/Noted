@@ -108,8 +108,10 @@ param(
   [switch]$CheckInstalled,
   [string]$Expect,
   [string]$Package,
-  # Tests only: the answer of the Windows packaged-process check to use.
-  [Parameter(DontShow)][int]$PackageApiResult = -1
+  # Tests only: the answer of the Windows packaged-process check to use, and
+  # how long to wait for another install's lock.
+  [Parameter(DontShow)][int]$PackageApiResult = -1,
+  [Parameter(DontShow)][int]$InstallLockWait = 60
 )
 
 $ErrorActionPreference = 'Stop'
@@ -169,8 +171,9 @@ function Get-McpServerVersion([string]$Exe, [string]$EmptyDir, [int]$TimeoutSec 
 # is overwritten: every move is a plain move, and a failed step puts the old
 # name back. Returns the path of a copy that was checked (or the old one,
 # kept), or $null when there is none or the file at the path was not checked
-# as the server. Sets $Status.Ran once the install lock is held, so a caller
-# can tell "did not run" (no root, lock skipped) from "ran and failed".
+# as the server. Sets $Status.Ran when there is a root, so a caller can tell
+# "no root" from "ran and failed or skipped"; $Status.ExpectVersion, if the
+# finder sets it, is the version the source must report.
 # Never throws. $FindSource, if given, is called under the lock to find the
 # source (it may throw or return nothing). $script:InstallHook, when set (tests
 # only), is called with the name of each step after it ran.
@@ -178,6 +181,9 @@ function Get-McpServerVersion([string]$Exe, [string]$EmptyDir, [int]$TimeoutSec 
 # register-mcp.ps1 (which ships alone in the zip); keep the two identical.
 function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [string]$ExpectVersion, [int]$LockWait = 60, [string]$ProbeRoot = [IO.Path]::GetTempPath(), [int]$ProbeTimeout = 10, [scriptblock]$FindSource, [hashtable]$Status) {
   if (-not $Root) { return $null }
+  # A root was given: a caller that gets no path back must not register
+  # anything in its place (no lock, a failed check, a lost race).
+  if ($Status) { $Status.Ran = $true }
   $dir = Join-Path $Root 'Noted\mcp'
   $stable = Join-Path $dir 'noted_mcp.exe'
   $hook = $script:InstallHook
@@ -227,7 +233,10 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       try {
         $before = Get-Sha $a.FullName
         Move-Plain $a.FullName $stable
-        if ((Get-Sha $stable) -ne $before) {
+        Step 'restored'
+        $after = $null
+        try { $after = Get-Sha $stable } catch { }
+        if ($after -ne $before) {
           Write-Host "The previous MCP copy was put back at $stable but does not match what was moved; it was not checked as the server. Run package-windows.ps1 or register-mcp.ps1 again."
           return 'mismatch'
         }
@@ -268,10 +277,13 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       Write-Host "Another install of the MCP server is running; this one was skipped (the MCP copy was not changed): $stable"
       return (Get-Result)
     }
-    # From here the install ran: a caller that gets no path back must not
-    # register anything in its place.
-    if ($Status) { $Status.Ran = $true }
     Step '0'
+
+    # A missing copy with a previous copy aside (a kill or a failed step left
+    # it) is put back first, whatever the source turns out to do.
+    if (-not (Test-Path -LiteralPath $stable)) {
+      if ((Restore-Aside) -eq 'mismatch') { return $null }
+    }
 
     # 1 and 2. Find the source, stage a copy of it and ask the copy who it is.
     $staged = $null
@@ -280,6 +292,9 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     $problem = $null
     try {
       if ($FindSource) { $Source = & $FindSource }
+      # The finder may know the version the package declares (it is a file
+      # beside the exe in a release folder).
+      if (-not $ExpectVersion -and $Status -and $Status.ExpectVersion) { $ExpectVersion = [string]$Status.ExpectVersion }
       if (-not $Source) { throw 'no noted_mcp.exe to install was found' }
       if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) { throw "$Source does not exist" }
       $hash = Get-Sha $Source
@@ -302,13 +317,17 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     }
     if ($problem) {
       if (Test-Path -LiteralPath $stable) {
-        Write-Host "The MCP copy was NOT refreshed ($problem); the existing copy is untouched: $stable"
-        return $stable
+        # The existing copy is returned only if it answers as the server.
+        $e = Probe $stable
+        if ($e.Ok -and $e.Name -ceq 'noted') {
+          Write-Host "The MCP copy was NOT refreshed ($problem); the existing copy is untouched: $stable"
+          return $stable
+        }
+        Write-Host "The MCP copy was NOT refreshed ($problem), and the existing copy at $stable does not answer as the Noted server, so it is not used."
+        return $null
       }
       Write-Host "The MCP server was NOT installed ($problem); there is no copy at $stable."
-      $restored = Restore-Aside
-      if ($restored -eq 'ok') { return $stable }
-      if ($restored -eq 'none') { Write-NoCopy }
+      Write-NoCopy
       return $null
     }
 
@@ -351,6 +370,18 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
           Write-Host "The MCP copy was NOT refreshed (the old copy cannot be renamed: $($_.Exception.Message)); it is kept: $stable"
           return (Get-Result)
         }
+        # What went aside must be the copy that was compared; anything else
+        # was put at the name in between, and is kept under a name nothing
+        # sweeps, unchecked.
+        $asideHash = $null
+        try { $asideHash = Get-Sha $aside } catch { }
+        if ($asideHash -ne $oldHash) {
+          $kept = Join-Path $dir "noted_mcp.unexpected-$([guid]::NewGuid().ToString('N')).exe"
+          try { Move-Plain $aside $kept } catch { $kept = $aside }
+          [void](Remove-Plain $staged)
+          Write-Host "The MCP copy was NOT refreshed: the file at $stable was not the copy that was checked (another program replaced it). It was not deleted or checked as the server; it is kept as $kept. Look at it, then move it back with: Move-Item -LiteralPath '$(Quote $kept)' -Destination '$(Quote $stable)' (or delete it), and run package-windows.ps1 or register-mcp.ps1 again."
+          return $null
+        }
         Step '5b'
         # (c) The new copy takes the name.
         try { Move-Plain $staged $stable } catch {
@@ -382,11 +413,13 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         Step '5d'
       }
     } else {
-      # 4. Repair: no copy at all.
+      # 4. No copy at all: the new one takes the name. If another program took
+      # it first, that file was not checked, so no path comes back.
+      Step '4'
       try { Move-Plain $staged $stable } catch {
         [void](Remove-Plain $staged)
         Write-Host "The MCP copy could NOT be made at ${stable}: $($_.Exception.Message)"
-        return (Get-Result)
+        return $null
       }
       Step '5c'
     }
@@ -705,6 +738,16 @@ function Write-DesktopConfig([string]$Path, [string]$Name, [string]$Exe) {
     $start = if ($Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) { 3 } else { 0 }
     (New-Object Text.UTF8Encoding($false, $true)).GetString($Bytes, $start, $Bytes.Length - $start)
   }
+  # The mcpServers.<Name> entry of a config's text as normalized JSON text
+  # ('' when there is none).
+  function Get-EntryText([string]$T) {
+    try {
+      $s = New-JsonSerializer
+      $o = $s.DeserializeObject($T)
+      if ($o -is [Collections.IDictionary] -and $o['mcpServers'] -is [Collections.IDictionary] -and $o['mcpServers'].ContainsKey($Name)) { return $s.Serialize($o['mcpServers'][$Name]) }
+    } catch { }
+    ''
+  }
   $utf8 = New-Object Text.UTF8Encoding($false)
 
   $bytes = Read-ConfigBytes $Path
@@ -742,8 +785,15 @@ function Write-DesktopConfig([string]$Path, [string]$Name, [string]$Exe) {
   if (-not (Test-SameBytes $cur $newBytes)) { throw "$stop The file changed again, so this script stopped." }
   try {
     $other = [IO.File]::ReadAllBytes($kept)
-    $merged = Set-McpServerEntry (ConvertFrom-ConfigBytes $other) $Name $Exe
+    $otherText = ConvertFrom-ConfigBytes $other
+    $merged = Set-McpServerEntry $otherText $Name $Exe
   } catch { throw "$stop It could not be merged ($($_.Exception.Message)); $Path holds the entry on the text this script read. Add the entry to the kept file's content by hand, or run the script again." }
+  # The other program's change to this very entry is not ours to replace: its
+  # arguments or environment would survive only in the kept file.
+  if ((Get-EntryText $text) -cne (Get-EntryText $otherText)) {
+    Write-Warning "UNRESOLVED CONFLICT: another program changed mcpServers.$Name in $Path while this script wrote it. $Path now holds this script's entry; the other program's version of the whole file, including its mcpServers.$Name, is kept as $kept. Compare the two and merge by hand; do not delete the kept file before."
+    return
+  }
   try { $r2 = Publish-Bytes ($utf8.GetBytes($merged)) $newBytes } catch { throw "$stop $($_.Exception.Message)" }
   $left2 = Remove-DisplacedIfSame $r2.Displaced $r2.Now
   if ($left2 -eq 'differs' -or $left2 -eq 'unread') { throw "$stop The file changed once more while the merged entry was written, or could not be read to check; that version is kept as $($r2.Displaced). Compare both kept files with $Path and merge by hand." }
@@ -792,7 +842,10 @@ if ($CheckInstalled) {
       Write-Host "Installed MCP server: version $($r.Version) at $stable"
       if ($Expect -and $r.Version -cne $Expect) { $bad += "the installed server is version $($r.Version), expected $Expect" }
     }
-    if (Test-Path -LiteralPath $pkg) {
+    if ($Package -and -not (Test-Path -LiteralPath $pkg)) {
+      # A package that was named must be there to compare with.
+      $bad += "the package copy named with -Package does not exist: $pkg"
+    } elseif (Test-Path -LiteralPath $pkg) {
       $a = (Get-FileHash -LiteralPath $stable -Algorithm SHA256).Hash
       $b = (Get-FileHash -LiteralPath $pkg -Algorithm SHA256).Hash
       if ($a -ne $b) { $bad += "the installed server is not the package's ($pkg): different SHA-256" }
@@ -816,20 +869,25 @@ if ($PrintOnly) {
   # The exe is found under the install lock, so a missing one still lets the
   # install put back a copy a killed install left aside.
   $installStatus = @{}
-  $copy = Install-McpServer $null $LocalAppData -Status $installStatus -FindSource {
-    try { $script:foundExe = Find-McpExe $Exe; $script:foundExe } catch { $script:sourceError = $_.Exception.Message; $null }
+  $copy = Install-McpServer $null $LocalAppData -LockWait $InstallLockWait -Status $installStatus -FindSource {
+    try {
+      $script:foundExe = Find-McpExe $Exe
+      # A release folder carries the version its server must report.
+      $vf = Join-Path (Split-Path -Parent $script:foundExe) 'noted_mcp.version'
+      if (Test-Path -LiteralPath $vf) { $installStatus.ExpectVersion = ([IO.File]::ReadAllText($vf)).Trim() }
+      $script:foundExe
+    } catch { $script:sourceError = $_.Exception.Message; $null }
   }
   if ($sourceError) { throw $sourceError }
   if ($copy) { $Exe = $copy }
   elseif ($installStatus.Ran) {
-    # The install ran and left no copy that was checked as the server (the
-    # exe failed its check, a competing file is at the path, or the copy could
-    # not be made). Nothing is registered, in place or otherwise; it has said
-    # what to do.
+    # There is a LOCALAPPDATA, and the install left no copy that was checked as
+    # the server (the exe failed its check, a competing file is at the path,
+    # another install held the lock, or the copy could not be made). Nothing is
+    # registered, in place or otherwise; it has said what to do.
     throw "The MCP server was not installed, so nothing was registered with Claude. See the messages above; fix the cause (or put back the previous copy as printed) and run this script again."
   } else {
-    # The install did not run (no LOCALAPPDATA, or another install held the
-    # lock): the exe is registered where it is.
+    # There is no LOCALAPPDATA: the exe is registered where it is.
     $Exe = if ($foundExe) { $foundExe } else { Find-McpExe $Exe }
     Write-Warning "Could not make the copy in %LOCALAPPDATA%\Noted\mcp, so '$Exe' is registered in place. A Claude session running it will block rebuilding the release zip. Run this script again when the copy can be made."
   }

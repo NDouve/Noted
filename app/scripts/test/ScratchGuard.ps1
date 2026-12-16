@@ -404,11 +404,31 @@ function New-FakeMcpServer([string]$Path, [string]$Version, [string]$Payload = '
   Assert-ScratchPath $Path 'fake server exe'
   $template = @'
 using System;
+using System.IO;
 public static class FakeServer {
   static readonly string Payload = "@PAYLOAD@";
   static readonly string Mode = "@MODE@";
+  static bool Same(string a, string b) {
+    return a != null && b != null && string.Equals(Path.GetFullPath(a).TrimEnd('\\'), Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+  }
   public static int Main(string[] args) {
     if (args.Length > 0 && args[0] == "--payload") Console.Out.WriteLine(Payload);
+    // The probe must point every place the real server reads or writes
+    // (--data-dir, --alias-dir, APPDATA, LOCALAPPDATA) at one empty folder.
+    // A fake started for another purpose says so with --no-isolation-check.
+    bool check = true; string dd = null, ad = null;
+    for (int i = 0; i < args.Length; i++) {
+      if (args[i] == "--no-isolation-check") check = false;
+      if (args[i] == "--data-dir" && i + 1 < args.Length) dd = args[i + 1];
+      if (args[i] == "--alias-dir" && i + 1 < args.Length) ad = args[i + 1];
+    }
+    if (check) {
+      string app = Environment.GetEnvironmentVariable("APPDATA"), loc = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+      if (!Same(dd, ad) || !Same(dd, app) || !Same(dd, loc) || !Directory.Exists(dd) || Directory.GetFileSystemEntries(dd).Length != 0) {
+        Console.Error.WriteLine("isolation broken");
+        return 3;
+      }
+    }
     string line;
     while ((line = Console.In.ReadLine()) != null) {
       if (Mode != "silent" && line.Contains("\"initialize\"")) {
@@ -454,7 +474,7 @@ function Start-ScratchExe([string]$Path, [string[]]$ArgList = @()) {
   Assert-ScratchPath $Path 'exe'
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = $Path
-  $psi.Arguments = $ArgList -join ' '
+  $psi.Arguments = (@('--no-isolation-check') + $ArgList) -join ' '
   $psi.UseShellExecute = $false
   $psi.CreateNoWindow = $true
   $psi.RedirectStandardInput = $true
