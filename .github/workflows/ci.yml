@@ -210,6 +210,15 @@ jobs:
           NOTED_MS_CLIENT_ID: ${{ vars.NOTED_MS_CLIENT_ID }}
         run: ./app/scripts/package-windows.ps1
 
+      # The packaging run installed the server into %LOCALAPPDATA%\Noted\mcp
+      # under pwsh (0278): it must answer as the package's version and be the
+      # package's file.
+      - name: Check the installed MCP server
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path packages/noted_mcp/pubspec.yaml -Pattern '^version:\s*(\S+)').Matches[0].Groups[1].Value
+          ./app/scripts/register-mcp.ps1 -CheckInstalled -Expect $v
+
       - uses: actions/upload-artifact@v4
         with:
           name: Noted-windows-x64
