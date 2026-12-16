@@ -1075,9 +1075,11 @@ void main() {
         final shown = NotebookTracker.trackerOpsSignature(savedBinder().trackerProposals.firstWhere((r) => r.id == a));
         // A read of the binder file still open (a watcher check, a refresh)
         // makes the delete fail on Windows (errno 32): let the notebook's reads
-        // settle first.
-        await until(() => !nb.trackerBusyForTest, what: 'the readings of the proposals to end');
+        // settle first. A refresh timer can start as other work ends, so both
+        // must be quiet in the same poll, after the settle as well.
+        await until(() => !nb.trackerBusyForTest && nb.inFlightForTest == null, what: 'the readings of the proposals to end');
         await settleNotebooks(notebooks: [nb]);
+        await until(() => !nb.trackerBusyForTest && nb.inFlightForTest == null, what: 'the readings of the proposals to end');
         damage(File('$binderPath/$binderFileName'));
         var committed = 0;
         await expectLater(
