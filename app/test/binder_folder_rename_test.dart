@@ -1562,8 +1562,7 @@ void main() {
       File('$p/$binderFileName').writeAsStringSync(text.replaceAll(t.id, 'abcdefabcdefabcd'));
       final other = await t.nb.addBinder(p);
       expect(other.binder?.id, 'abcdefabcdefabcd');
-      await expectLater(t.nb.lockRunForTest(p, () async => ran = true), throwsA(anything), reason: 'no captured id: refused');
-      expect(ran, isFalse);
+      // A writer queued after the new binder was listed captures it at queue time.
       await expectLater(t.nb.lockRunForTest(p, () async => ran = true, expectId: t.id), throwsA(anything), reason: 'the other binder\'s id');
       expect(ran, isFalse);
       await t.nb.lockRunForTest(p, () async => ran = true, expectId: 'abcdefabcdefabcd');

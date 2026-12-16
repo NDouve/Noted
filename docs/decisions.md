@@ -3760,7 +3760,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Kept edits (amends 0184).** A renaming binder counts as locked for replay. The rename runs only when a complete recovery listing holds no entry under the folder (no problems, no damaged entry, and on a phone a finished re-key pass); it is tried again after each replay pass. A keep whose folder is the one a binder was renamed out of is written under the new folder.
   - **Finishing an interrupted rename (amends 0140).** At launch and at a folder check, a due record with `moving` set, whose folder is gone and holds no binder file, whose section is missing and not held, and whose parent has exactly one unlisted sibling holding the id and named `moving` (a complete enumeration, no dataless binder file), is re-pointed to it, with the same swap and list write. Anything else leaves the listing as it is, with "Moved to another folder".
   - **Reservation.** One test (listed binders and folders, default folders, claims, this session's old folders, the folder of any recovery entry or one inside it, anything on disk) applies to a new binder, a template binder, a rename's target and the folder a `.zip` open names, and again just before the move.
-  - **Stale paths.** A job that has no binder section at a folder this session renamed away from, or whose captured binder id differs from the listed one, is refused.
+  - **Stale paths.** A job that has no binder section at a folder this session renamed away from, or whose captured binder id differs from the listed one, is refused. A job captures the id of its folder when it is queued, or from the work that holds the folder (`_holdLocs`).
   - **The command.** Binder settings, Location: "Rename folder to match title". Pressing it makes the folder follow later title changes and renames at once unless blocked; the blocker is shown and the rename stays due.
 - **Limits:**
   - A rename can stay due indefinitely (kept edits waiting, a page of the binder open); Binder settings shows the reason.
@@ -3768,7 +3768,6 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - Other devices show "Moved to another folder" until part (b) (re-homing by id).
   - A recovery entry whose file is damaged does not reserve its folder.
   - The Linux case of a name in another Unicode normal form that the approved note lists.
-  - Callers that hold a binder path across a rename are refused by the stale-path gate only where they pass the captured binder id; in this build the test seam and the rename's own jobs do.
 - **Rationale:** part (a) gives the user folders named after binders without re-keying recovery entries or following another device's rename, so no entry is ever left under a folder nobody lists.
 - **Alternatives considered:** the whole of 0280 in one build (parked as part (b): move records, re-keying, re-homing by id); automatic renames off with only new-binder naming and the command.
 

@@ -1299,8 +1299,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [expectId] (S4): the binder id the caller captured with the path. A folder
   // this notebook renamed a binder out of refuses a job that has no section
   // there, or whose section holds another id than the one captured.
+  //
+  // A caller that gives none expects what it captured: the id its work holds the
+  // folder for (`_holdLocs`), else the binder listed at the folder now, when the
+  // job is queued. A job queued before a rename therefore never writes to
+  // another binder that is listed at the old folder later.
+  static const Object _heldIdsKey = #notedHeldBinderIds;
+
+  String? _capturedId(Directory folder) {
+    final k = _key(_normalizePath(folder.path));
+    return (Zone.current[_heldIdsKey] as Map<String, String>?)?[k] ?? _binderIds[k];
+  }
+
   Future<T> _lockRun<T>(Directory folder, Future<T> Function() job, {bool gate = true, String? expectId}) {
-    final run = _lockRunRaw(folder, gate ? () => _gated(folder, job, expectId: expectId) : job);
+    final want = expectId ?? _capturedId(folder);
+    final run = _lockRunRaw(folder, gate ? () => _gated(folder, job, expectId: want) : job);
     _afterLockJob(run);
     return run;
   }
@@ -10413,8 +10426,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final m = _holds.putIfAbsent(k, () => {});
       m[why] = (m[why] ?? 0) + 1;
     }
+    // The binder ids of the held folders, captured now (S4): every folder job the
+    // work runs for one of them expects its binder.
+    final captured = <String, String>{
+      ...?(Zone.current[_heldIdsKey] as Map<String, String>?),
+      for (final k in held)
+        if (_binderIds[k] != null) k: _binderIds[k]!,
+    };
     try {
-      return await job();
+      return await runZoned(job, zoneValues: {_heldIdsKey: captured});
     } finally {
       for (final k in held) {
         final m = _holds[k];
@@ -12437,7 +12457,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool createFolder = true,
     bool sweep = true,
     String? expectId,
+    String? takeOver,
+    List<_PageReg>? collect,
   }) async {
+    // [takeOver] and [collect] (step 6 of a rename): the pages of the folder
+    // [takeOver] are still registered, so a page of this folder with one of their
+    // ids is not a duplicate, and nothing is registered here: the pages are
+    // returned in [collect] for the swap, which registers them in one synchronous
+    // step with the re-pointing of the binder.
     BinderSection unavailable(String why, {bool missing = false, List<BinderCopy> copies = const [], bool fileMissing = false}) =>
         BinderSection._(
           path,
@@ -12567,17 +12594,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           bad.add(UnreadablePage(e.path, 'duplicate page id ${e.meta.id}'));
           continue;
         }
-        if ((_metas.containsKey(e.meta.id) && _loc[e.meta.id] != path) ||
-            _notThePage(e.meta.id, e.path)) {
-          _noteDeferral(e.meta.id, e.path);
+        final taken = takeOver != null && _loc[e.meta.id] == takeOver;
+        final notThePage = takeOver == null
+            ? _notThePage(e.meta.id, e.path)
+            : _deleteHolds(e.meta.id) && !_heldPath(e.meta.id, e.path);
+        if ((_metas.containsKey(e.meta.id) && _loc[e.meta.id] != path && !taken) || notThePage) {
+          if (takeOver == null) _noteDeferral(e.meta.id, e.path);
           bad.add(UnreadablePage(e.path, 'duplicate page id ${e.meta.id}'));
           continue;
         }
-        _metas[e.meta.id] = e.meta;
-        _loc[e.meta.id] = path;
-        _pathId[_key(e.path)] = e.meta.id;
-        _recordStamp(_key(e.path), e.stamp);
-        if (e.conflicted) _conflicts.add(e.meta.id);
+        if (collect != null) {
+          collect.add(_PageReg(e.meta, e.path, e.stamp, e.conflicted));
+        } else {
+          _metas[e.meta.id] = e.meta;
+          _loc[e.meta.id] = path;
+          _pathId[_key(e.path)] = e.meta.id;
+          _recordStamp(_key(e.path), e.stamp);
+          if (e.conflicted) _conflicts.add(e.meta.id);
+        }
         final m = await File(e.path).lastModified();
         if (m.isAfter(latest)) latest = m;
       }
@@ -24773,34 +24807,67 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     bool insideFrom(String p) => _key(File(p).parent.path) == fromDir;
     final keptPinned = {for (final e in _pinned.entries) if (insideFrom(e.value)) e.key: e.value};
     final keptAuto = {for (final e in _autoPromoted.entries) if (insideFrom(e.value)) e.key: e.value};
+    final BinderSection fresh;
     if (writable) {
+      // Step 6: the new folder is opened first, while every page keeps its
+      // location; the pages it found are registered in the one synchronous step
+      // below, with the re-pointing of the binder (R2-R-5).
+      final regs = <_PageReg>[];
+      try {
+        fresh = await _openBinder(to, createFolder: false, sweep: false, expectId: id, takeOver: from, collect: regs);
+      } on Object {
+        _binderText.remove(_key(to));
+        rethrow;
+      }
+      if (_disposed) return;
+      final editingNow = currentId;
+      final stillBinder = identical(_binders[from], old) && fresh.available && fresh.binder?.id == id;
+      final blocked =
+          editingNow != null &&
+          _loc[editingNow] == from &&
+          (_pendingSave?.id == editingNow || (_trouble.kind == TroubleKind.recoveryFailing && _trouble.pageId == editingNow));
+      if (!stillBinder || blocked) {
+        _undoOpen(to);
+        return;
+      }
       for (final i in keptPinned.keys) {
         _pinned.remove(i);
       }
       _holdAdopted.removeWhere((_, h) => insideFrom(h.path));
-    }
-    _dropAdoptionsIn(from);
-    for (final i in ids) {
-      _forgetPage(i);
-    }
-    final BinderSection fresh;
-    try {
-      fresh = await _openBinder(to, createFolder: false, sweep: false, expectId: id);
-    } on Object {
-      putBack();
-      _adoptedFiles.addAll(keptAdopted);
-      _goneChosen.addAll(keptGone);
-      rethrow;
-    }
-    if (_disposed) return;
-    if (!identical(_binders[from], old) || !fresh.available || fresh.binder?.id != id) {
-      _undoOpen(to);
-      if (identical(_binders[from], old)) {
+      _dropAdoptionsIn(from);
+      for (final i in ids) {
+        _forgetPage(i);
+      }
+      for (final r in regs) {
+        _metas[r.meta.id] = r.meta;
+        _loc[r.meta.id] = to;
+        _pathId[_key(r.path)] = r.meta.id;
+        _recordStamp(_key(r.path), r.stamp);
+        if (r.conflicted) _conflicts.add(r.meta.id);
+      }
+    } else {
+      _dropAdoptionsIn(from);
+      for (final i in ids) {
+        _forgetPage(i);
+      }
+      try {
+        fresh = await _openBinder(to, createFolder: false, sweep: false, expectId: id);
+      } on Object {
         putBack();
         _adoptedFiles.addAll(keptAdopted);
         _goneChosen.addAll(keptGone);
+        rethrow;
       }
-      return;
+      if (_disposed) return;
+      if (!identical(_binders[from], old) || !fresh.available || fresh.binder?.id != id) {
+        _undoOpen(to);
+        if (identical(_binders[from], old)) {
+          putBack();
+          _adoptedFiles.addAll(keptAdopted);
+          _goneChosen.addAll(keptGone);
+        }
+        return;
+      }
     }
     // The destination is registered in the place of the old one, in the same
     // position in the list.
@@ -27459,6 +27526,15 @@ class _IssueMark {
 // landed entries to delete, whether the job holds the replay mark, and whether
 // the file was absent (to be read again, outside the chain).
 typedef _OpenFirst = ({bool done, List<RecoveryEntry> landed, bool ownsBusy, bool absent});
+
+// A page a binder scan found, to be registered by the caller (a rename's swap).
+class _PageReg {
+  const _PageReg(this.meta, this.path, this.stamp, this.conflicted);
+  final PageMeta meta;
+  final String path;
+  final FileStamp? stamp;
+  final bool conflicted;
+}
 
 /// An open that ended with its file absent or changed: [Notebook._open] shows
 /// another page for it, unless a newer open took the screen since [token].
