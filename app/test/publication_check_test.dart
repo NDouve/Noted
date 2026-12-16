@@ -18,14 +18,16 @@ import 'support/notebook_folder.dart';
 /// Releases its root as the grant of a call that names a page's temporary file begins,
 /// then runs the body.
 class _ReleaseOnPage implements StorageCoordinator {
-  _ReleaseOnPage(this.root);
+  _ReleaseOnPage(this.root, {this.nth = 1});
 
   final String root;
+  final int nth; // the publication to release at
+  var seen = 0;
   var released = false;
 
   @override
   Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
-    if (write.intents.any((i) => i.path.contains('.canvas.') && i.path.endsWith('.tmp'))) {
+    if (!released && write.intents.any((i) => i.path.contains('.canvas.') && i.path.endsWith('.tmp')) && ++seen >= nth) {
       released = true;
       unregisterCoordinator(root);
     }
@@ -107,5 +109,28 @@ void main() {
     }
     expect(c.released, isTrue, reason: 'the publication reached its grant');
     expect(canvasFiles(target), isEmpty, reason: 'a page was published with no coordination');
+  });
+
+  test('a binder from a two-page template: the root released at the second page leaves the rollback deleting nothing', () async {
+    final nb = make();
+    await nb.load();
+    final src = await Directory('$real/src').create();
+    final section = await nb.addBinder(src.path);
+    await nb.createPage(binderPath: section.path);
+    await nb.createPage(binderPath: section.path);
+    await nb.flush();
+    final t = await nb.saveBinderAsTemplate(section.path, name: 'Tpl');
+    await nb.removeBinder(section.path);
+    final target = await Directory('$real/binders/Made').create(recursive: true);
+    final c = _ReleaseOnPage(real, nth: 2);
+    registerCoordinator(real, c);
+    try {
+      await nb.createBinderFromTemplate(t, target.path, openCover: false);
+    } on Object {
+      // Busy: what matters is what is on disk.
+    }
+    expect(c.released, isTrue, reason: 'the second publication reached its grant');
+    expect(canvasFiles(target), hasLength(1), reason: 'the first page was deleted with no coordination');
+    expect(File('${target.path}/$binderFileName').existsSync(), isTrue, reason: 'the binder file was deleted with no coordination');
   });
 }
