@@ -1,0 +1,394 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+import 'package:re_editor/re_editor.dart';
+
+import 'code_highlighting.dart';
+import 'json_equal.dart';
+import 'tab_indent.dart';
+
+/// The code font size, in the editor and in the read-only view.
+const double codeFontSize = 13;
+
+/// The line height, as a multiple of [codeFontSize].
+const double codeLineHeight = 1.4;
+
+const List<String> _codeFontFallback = ['Consolas', 'Menlo', 'Courier New'];
+
+TextStyle _codeTextStyle(Color color) => TextStyle(
+  fontFamily: 'monospace',
+  fontFamilyFallback: _codeFontFallback,
+  fontSize: codeFontSize,
+  height: codeLineHeight,
+  color: color,
+);
+
+/// A `re_editor` editor in the look both the editor and the read-only view
+/// share: monospace, line numbers, no word wrap, the code starting at the
+/// header's left inset.
+CodeEditor buildCodeSurface(
+  BuildContext context, {
+  required CodeLineEditingController controller,
+  required bool readOnly,
+  FocusNode? focusNode,
+  bool autofocus = false,
+  CodeHighlightTheme? codeTheme,
+  Map<Type, Action<Intent>>? shortcutOverrideActions,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  return CodeEditor(
+    controller: controller,
+    focusNode: focusNode,
+    autofocus: autofocus,
+    readOnly: readOnly,
+    showCursorWhenReadOnly: false,
+    wordWrap: false,
+    autocompleteSymbols: false,
+    margin: EdgeInsets.only(left: NotedMetrics.of(context).space2),
+    indicatorBuilder: (context, editingController, chunkController, notifier) => DefaultCodeLineNumber(
+      controller: editingController,
+      notifier: notifier,
+      textStyle: _codeTextStyle(scheme.onSurfaceVariant),
+      focusedTextStyle: _codeTextStyle(scheme.onSurface),
+      minNumberCount: 1,
+    ),
+    style: CodeEditorStyle(
+      fontFamily: 'monospace',
+      fontFamilyFallback: _codeFontFallback,
+      fontSize: codeFontSize,
+      fontHeight: codeLineHeight,
+      textColor: scheme.onSurface,
+      codeTheme: codeTheme,
+    ),
+    shortcutOverrideActions: shortcutOverrideActions,
+  );
+}
+
+/// The code editor both the code block and the text file use: `re_editor`
+/// with line numbers and no word wrap, committing to the page on every
+/// change.
+///
+/// - Every change goes to the page through the canvas controller's `commit`
+///   (no undo step), so the page always holds the editor's text.
+/// - An editing session starts at the first change and ends when focus
+///   leaves the editor, on Escape or when the host asks open editors to
+///   commit; it records one canvas undo step ([undoFor] of the data it
+///   started with) when the data changed.
+/// - A [BoxContext.data] whose encoding differs from the last JSON this
+///   editor wrote is an outside change: the editor loads its text, clears its
+///   own history and starts over.
+class CodeEditorBox<D> extends StatefulWidget {
+  const CodeEditorBox({
+    super.key,
+    required this.box,
+    required this.codec,
+    required this.textOf,
+    required this.withText,
+    required this.undoFor,
+    required this.maxBytes,
+    required this.capNotice,
+    this.language = 'plain',
+    this.highlighting = const NoCodeHighlighting(),
+    this.headerBuilder,
+    this.readOnly = false,
+  });
+
+  final BoxContext<D> box;
+  final BoxCodec<D> codec;
+
+  /// The editor's text in [data].
+  final String Function(D data) textOf;
+
+  /// [data] with [text] in place of its text, everything else kept.
+  final D Function(D data, String text) withText;
+
+  /// The page undo step that restores [before].
+  final BoxEdit Function(D before) undoFor;
+
+  /// The most UTF-8 bytes the text may hold; an edit over it is refused with
+  /// [capNotice].
+  final int maxBytes;
+  final String capNotice;
+
+  /// The language id the [highlighting] seam is asked about.
+  final String language;
+  final CodeHighlighting highlighting;
+
+  /// The header above the editor; it can reach the editor through its state.
+  final Widget Function(BuildContext context, CodeEditorBoxState<D> editor)? headerBuilder;
+
+  /// The editor can't be changed (for example the text is too large to edit).
+  final bool readOnly;
+
+  @override
+  State<CodeEditorBox<D>> createState() => CodeEditorBoxState<D>();
+}
+
+class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
+  late final CodeLineEditingController _ctl;
+  final FocusNode _focus = FocusNode(debugLabel: 'CodeEditorBox');
+  CanvasController? _canvas;
+
+  // The box's data as this editor knows it, and the JSON it last wrote or
+  // loaded. A box.data that encodes differently came from outside.
+  late D _data;
+  Object? _ownJson;
+  late String _lastText;
+  late CodeLineEditingValue _lastValue;
+  bool _applying = false;
+  bool _blocked = false;
+  String? _notice;
+
+  // The open editing session: the data it started with.
+  D? _sessionStart;
+  Object? _sessionJson;
+  bool _sessionOpen = false;
+
+  /// The data the box holds now, text included.
+  D get data => _data;
+
+  /// Whether the page refused a write: the editor is read-only.
+  bool get blocked => _blocked;
+
+  /// The editor's text.
+  String get text => _ctl.text;
+
+  @override
+  void initState() {
+    super.initState();
+    _data = widget.box.data;
+    _ownJson = widget.codec.encode(_data);
+    _ctl = CodeLineEditingController.fromText(widget.textOf(_data));
+    _lastText = _ctl.text;
+    _lastValue = _ctl.value;
+    _ctl.addListener(_onController);
+    _focus.addListener(_onFocus);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+  }
+
+  @override
+  void didUpdateWidget(CodeEditorBox<D> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final incoming = widget.box.data;
+    if (jsonDeepEquals(widget.codec.encode(incoming), _ownJson)) return;
+    _loadOutside(incoming);
+  }
+
+  @override
+  void dispose() {
+    // An open session is not ended here: its undo step would be an editBox on
+    // the page while the tree is locked for unmounting (it notifies the canvas,
+    // which can't rebuild then), and a deferred one could reach a page that has
+    // closed. Every change is already in the page; a page switch, close or exit
+    // ran commitOpenEditors first, and a deleted box has no step to record.
+    _canvas?.removeEditorCommit(_endSession);
+    _ctl.removeListener(_onController);
+    _focus.removeListener(_onFocus);
+    _ctl.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  // An outside change (undo, redo, reload, merge, conflict choice): its text
+  // replaces the editor's, whose own history must not bring back older text,
+  // and the session starts over from it with no undo step.
+  void _loadOutside(D incoming) {
+    _dropSession();
+    _data = incoming;
+    _ownJson = widget.codec.encode(incoming);
+    _applying = true;
+    _ctl.text = widget.textOf(incoming);
+    _ctl.clearHistory();
+    _applying = false;
+    _lastText = _ctl.text;
+    _lastValue = _ctl.value;
+    _notice = null;
+    if (mounted) setState(() {});
+  }
+
+  void _onFocus() {
+    if (!_focus.hasFocus) _endSession();
+  }
+
+  void _onController() {
+    if (_applying) return;
+    final text = _ctl.text;
+    if (text == _lastText) {
+      _lastValue = _ctl.value;
+      return;
+    }
+    if (_refusedByCap(text)) {
+      // Refused: back to the last accepted value.
+      _applying = true;
+      _ctl.value = _lastValue;
+      _applying = false;
+      setState(() => _notice = widget.capNotice);
+      return;
+    }
+    _lastText = text;
+    _lastValue = _ctl.value;
+    _writeText(text);
+  }
+
+  // Over the cap and longer than the last accepted text: a block that is over
+  // (foreign data, a larger cap before) can still be trimmed, never grown.
+  bool _refusedByCap(String text) {
+    if (text.length * 3 <= widget.maxBytes) return false;
+    final bytes = utf8.encode(text).length;
+    return bytes > widget.maxBytes && bytes > utf8.encode(_lastText).length;
+  }
+
+  void _writeText(String text) {
+    final before = _data;
+    final beforeJson = _ownJson;
+    final next = widget.withText(before, text);
+    if (!_write(next)) return;
+    if (!_sessionOpen) {
+      _sessionOpen = true;
+      _sessionStart = before;
+      _sessionJson = beforeJson;
+      _canvas?.addEditorCommit(_endSession);
+    }
+    if (_notice != null) setState(() => _notice = null);
+  }
+
+  // Puts [next] in the page without an undo step. False: refused.
+  bool _write(D next) {
+    final canvas = _canvas;
+    if (canvas != null) {
+      if (canvas.commit(widget.box.boxId, next) == null) {
+        _refused();
+        return false;
+      }
+    } else {
+      widget.box.commit(next);
+    }
+    _data = next;
+    _ownJson = widget.codec.encode(next);
+    return true;
+  }
+
+  void _refused() {
+    _dropSession();
+    if (mounted) setState(() => _blocked = true);
+  }
+
+  // Forgets the session with no undo step (an outside change replaced it).
+  void _dropSession() {
+    if (!_sessionOpen) return;
+    _sessionOpen = false;
+    _sessionStart = null;
+    _sessionJson = null;
+    _canvas?.removeEditorCommit(_endSession);
+  }
+
+  /// Ends the editing session: one undo step when the data changed since it
+  /// began. Safe to call with no session open.
+  void endSession() => _endSession();
+
+  void _endSession() {
+    if (!_sessionOpen) return;
+    final start = _sessionStart as D;
+    final startJson = _sessionJson;
+    _dropSession();
+    if (jsonDeepEquals(startJson, _ownJson)) return;
+    final canvas = _canvas;
+    if (canvas == null) return;
+    if (canvas.editBox(widget.box.boxId, _data, undo: widget.undoFor(start)) == null) _refused();
+  }
+
+  /// Changes the data other than by typing (the code block's language) as its
+  /// own undo step, after ending the open session. [next] must carry the
+  /// current [text].
+  void editData(D next) {
+    _endSession();
+    if (_blocked) return;
+    final before = _data;
+    final canvas = _canvas;
+    if (canvas != null) {
+      if (canvas.editBox(widget.box.boxId, next, undo: widget.undoFor(before)) == null) {
+        _refused();
+        return;
+      }
+    } else {
+      widget.box.commit(next);
+    }
+    _data = next;
+    _ownJson = widget.codec.encode(next);
+    if (mounted) setState(() {});
+  }
+
+  /// Copies the whole text to the clipboard.
+  Future<void> copyText() => Clipboard.setData(ClipboardData(text: _ctl.text));
+
+  bool get _readOnly => widget.readOnly || _blocked;
+
+  @override
+  Widget build(BuildContext context) {
+    final m = NotedMetrics.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final notice = _notice;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ?widget.headerBuilder?.call(context, this),
+        Expanded(
+          child: buildCodeSurface(
+            context,
+            controller: _ctl,
+            focusNode: _focus,
+            autofocus: widget.box.autofocus,
+            readOnly: _readOnly,
+            codeTheme: widget.highlighting.themeFor(widget.language),
+            shortcutOverrideActions: {
+              CodeShortcutIndentIntent: _EditorAction<CodeShortcutIndentIntent>(
+                enabledWhen: () => !_readOnly && !_ctl.isComposing,
+                onInvoke: () => indentSelection(_ctl),
+              ),
+              CodeShortcutOutdentIntent: _EditorAction<CodeShortcutOutdentIntent>(
+                enabledWhen: () => !_readOnly && !_ctl.isComposing,
+                onInvoke: () => outdentSelection(_ctl),
+              ),
+              // Escape always leaves the editor (the canvas takes it), even
+              // with a selection, so Tab never traps focus.
+              CodeShortcutEscIntent: _EditorAction<CodeShortcutEscIntent>(enabledWhen: () => false, onInvoke: () {}),
+            },
+          ),
+        ),
+        if (notice != null)
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: m.space2, vertical: m.space1),
+            child: Text(notice, style: NotedTypography.of(context).small.copyWith(color: scheme.error)),
+          ),
+      ],
+    );
+  }
+}
+
+class _EditorAction<T extends Intent> extends Action<T> {
+  _EditorAction({required this.enabledWhen, required this.onInvoke});
+
+  final bool Function() enabledWhen;
+  final VoidCallback onInvoke;
+
+  @override
+  bool isEnabled(T intent) => enabledWhen();
+
+  @override
+  Object? invoke(T intent) {
+    onInvoke();
+    return null;
+  }
+}
