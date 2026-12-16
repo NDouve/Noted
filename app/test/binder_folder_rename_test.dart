@@ -16,6 +16,7 @@ import 'package:noted/src/recovery_store.dart' show RecoveryAiOrigin, RecoveryCo
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode;
+import 'support/binder_seams.dart';
 import 'support/fake_cloud_folder_channel.dart';
 import 'support/notebook_folder.dart';
 
@@ -655,6 +656,169 @@ void main() {
       await until(t.nb, () => rs.indexEntries.every((e) => name(e.folder) != 'New binder'));
       expect(rs.indexEntries.where((e) => name(e.folder) == 'New binder'), isEmpty, reason: 'moved at once, not waiting for the other entry');
       expect(Directory(t.p).existsSync(), isFalse);
+    });
+  });
+
+  // R-7, tests 16 and 19: names Noted makes while renames run.
+  group('new binder names', () {
+    test('R-7: the old name stays out of new names this session and is free after a restart', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      await retitle(nb, a.path, 'Work');
+      expect(folders(), ['Work']);
+      final b = await nb.createBinder();
+      expect(name(b.path), 'New binder 2', reason: 'not New binder, in this session');
+      await nb.flush();
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      final c = await again.createBinder();
+      expect(name(c.path), 'New binder', reason: 'after a restart nothing stale survives');
+    });
+
+    test('test 16: entries remain for the old folder, then a new binder does not take it', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final stray = NotedPage.create(PageMeta.create(id: 'dddddddddddddddd', title: 'Waits', order: 0));
+      await nb.recoveryStoreForTest!.write(folder: a.path, page: stray, baseText: null, time: DateTime.now());
+      await retitle(nb, a.path, 'Work');
+      await nb.recoverNowForTest();
+      expect(nb.folderMovesForTest, isNotEmpty);
+      final b = await nb.createBinder();
+      expect(name(b.path), isNot('New binder'), reason: 'the old folder is not taken while the record lists it');
+      expect(Directory(a.path).existsSync(), isFalse);
+      // And after a restart the record still keeps it out.
+      await nb.flush();
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      final c = await again.createBinder();
+      expect(name(c.path), isNot('New binder'), reason: 'a record still lists it');
+    });
+
+    test('test 19: a new binder made while the job runs takes a number of its own and never shares the new folder', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final title = nb.updateBinder(a.path, title: 'Work');
+      final made = nb.createBinder();
+      expect(await title, isTrue);
+      final b = await made;
+      await nb.settleRenamesForTest();
+      expect(name(b.path), isNot('Work'));
+      expect(name(b.path), isNot('New binder'));
+      expect(folders().toSet(), {'Work', name(b.path)});
+      expect(folders(), hasLength(2));
+    });
+  });
+
+  // R-6 and test 11: cover state moves with the binder.
+  group('the cover follows the binder to its new folder', () {
+    Notebook seamed(Seams seams) {
+      final settings = AppSettings(settingsFile);
+      openedSettings.add(settings);
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: binders,
+        settings: settings,
+        binderStoreFactory: (d) => SeamStore(d, seams),
+        folderCheckInterval: Duration.zero,
+        coverRetryFirst: const Duration(milliseconds: 60),
+      );
+      opened.add(nb);
+      return nb;
+    }
+
+    test('R-6: a refused cover edit stays pending, and lands at the folder another device renamed', () async {
+      final seams = Seams();
+      final nb = seamed(seams);
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      await nb.createPage();
+      await nb.flush();
+      seams.failMoves = 100;
+      expect(await nb.updateBinder(a.path, description: 'Draft notes'), isFalse);
+      expect(nb.coverPendingFor(a.path), hasLength(1));
+      // Another device renames the folder.
+      final q = '${binderRoot().path}/Work';
+      Directory(a.path).renameSync(q);
+      seams.failMoves = 0;
+      await nb.checkFolders();
+      await nb.discoverBinders();
+      await until(nb, () => nb.binders.any((b) => b.binder?.id == id && name(b.path) == 'Work' && nb.coverPendingFor(b.path).isEmpty));
+      expect(File('$q/$binderFileName').readAsStringSync(), contains('Draft notes'), reason: 'landed with no further typing');
+      expect(nb.binders, hasLength(1));
+    });
+
+    test('test 11: text typed in the cover during the rename lands at the new folder', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      await nb.createPage();
+      await nb.flush();
+      const base = (title: 'New binder', description: '', owner: '');
+      var typed = (title: 'Work', description: '', owner: '');
+      nb.registerCoverTyping(a.path, () => (text: typed, applied: base, shownId: id));
+      nb.binderHook = (point, path) async {
+        if (point != 'renamed-moved') return;
+        typed = (title: 'Work', description: 'typed while the folder moved', owner: '');
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      };
+      expect(await nb.updateBinder(a.path, title: 'Work'), isTrue); // Enter
+      await nb.settleRenamesForTest();
+      nb.binderHook = null;
+      final q = pathOf(nb, id);
+      expect(name(q), 'Work');
+      await nb.coverHidden(); // the cover is hidden: its typing is taken
+      await until(nb, () => File('$q/$binderFileName').readAsStringSync().contains('typed while the folder moved'));
+      expect(File('$q/$binderFileName').readAsStringSync(), allOf(contains('typed while the folder moved'), contains('Work')));
+      nb.unregisterCoverTyping(a.path); // the cover still names the old folder
+      expect(nb.binders, hasLength(1));
+    });
+  });
+
+  // R-5(a): the record goes only after a complete listing.
+  group('the record and an incomplete listing', () {
+    test('a damaged leftover in the recovery folder keeps the record; once it is gone, the record goes', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      final text = File('$p/$x.canvas').readAsStringSync();
+      final box = BoxRecord.create(id: 'cutbox', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'cut', rev: 'r-cut');
+      final edited = readPage(text).let((pg) => NotedPage.fromParts(pg.top, pg.meta, [...pg.nodes, box]));
+      final rs = nb.recoveryStoreForTest!;
+      final entry = await rs.write(folder: p, page: edited, baseText: text, time: DateTime.now());
+      // A leftover that is cut short: the listing has problems and is not complete.
+      final bad = File('${entry.file.path}.1-1.tmp')..writeAsStringSync('{ "cut');
+      await retitle(nb, p, 'Work');
+      for (var i = 0; i < 5; i++) {
+        await nb.recoverNowForTest();
+      }
+      final q = pathOf(nb, id);
+      expect(readPage(File('$q/$x.canvas').readAsStringSync()).node('cutbox'), isNotNull, reason: 'the entry itself landed at the new folder');
+      expect(nb.folderMovesForTest.keys, [id], reason: 'a listing with problems never removes the record');
+      bad.deleteSync();
+      await until(nb, () => nb.folderMovesForTest.isEmpty);
+      expect(nb.folderMovesForTest, isEmpty);
     });
   });
 

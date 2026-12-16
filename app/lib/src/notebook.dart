@@ -10020,6 +10020,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       (_coverPending[b] ??= []).addAll(pending);
     }
+    // What the open cover has typed follows the binder to its new folder.
+    final typing = _coverTypingPath;
+    if (typing != null && _key(typing) == a) {
+      _coverTypingPath = to;
+      (_coverTypingFrom ??= {}).add(a);
+    }
     final delay = _coverDelay.remove(a);
     if (delay != null) _coverDelay[b] = delay;
     if (_coverHalted.remove(a)) _coverHalted.add(b);
@@ -11565,6 +11571,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     CoverText? applied,
     String? shownId,
   }) async {
+    // A cover edit made while the binder's folder is being renamed waits for the
+    // job and then goes to the binder at its new folder (by id).
+    if (!_insideCheckJob && !_chain.insideJob && _renaming.contains(_key(path))) {
+      final renamedId = _binderIds[_key(path)];
+      while (!_disposed && _renaming.contains(_key(path))) {
+        await _renameIdle.future;
+      }
+      if (!_binders.containsKey(path) && renamedId != null) path = _pathOfId(renamedId) ?? path;
+    }
     final s = _binders[path];
     if (s == null || _pullOnly(path)) return false;
     final key = _key(path);
@@ -11715,13 +11730,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   void registerCoverTyping(String path, CoverTyping? Function() read) {
     _coverTypingPath = path;
     _coverTyping = read;
+    _coverTypingFrom = null;
   }
 
   void unregisterCoverTyping(String path) {
-    if (_coverTypingPath != path) return;
+    // A cover that was open when its folder was renamed still names the old one.
+    if (_coverTypingPath != path && !(_coverTypingFrom?.contains(_key(path)) ?? false)) return;
     _coverTypingPath = null;
     _coverTyping = null;
+    _coverTypingFrom = null;
   }
+
+  // The old folders of the open cover's binder (it registered under one of them).
+  Set<String>? _coverTypingFrom;
 
   /// The app is being hidden (on a phone, the last chance): takes what the open
   /// cover has typed, tries each pending cover change once, then writes
