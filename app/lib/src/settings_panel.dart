@@ -146,7 +146,18 @@ class _SettingsPanelState extends State<SettingsPanel> {
   Notebook get nb => widget.notebook;
   AiAccessService? get ai => nb.aiAccess;
   String? get _pid => widget.pageId;
-  String? get _path => widget.binderPath;
+
+  // The binder this panel was opened for, by id: its folder can be renamed
+  // while the panel is open, so the path is found again by id before each
+  // build and write (task 6a).
+  late final String? _binderId = widget.binderPath == null ? null : nb.binderIdForPath(widget.binderPath!);
+  String? get _path {
+    final id = _binderId;
+    return (id == null ? null : nb.binderPathForId(id)) ?? widget.binderPath;
+  }
+
+  // What the last "Rename folder to match title" said, when it did not rename.
+  String? _renameNote;
 
   // Why the last change could not be made, and a note about the last
   // conversion of attachments.
@@ -250,6 +261,10 @@ class _SettingsPanelState extends State<SettingsPanel> {
           _layoutMode(context),
           _divider(m),
         ],
+        if (!widget.isPage) ...[
+          _binderLocation(context),
+          _divider(m),
+        ],
         _imagesAndFiles(context),
         _divider(m),
         _aiAccess(context),
@@ -257,7 +272,7 @@ class _SettingsPanelState extends State<SettingsPanel> {
         // The steward (curator stage 1): set up here, its inbox included.
         if (!widget.isPage) ...[
           StewardSettingsSection(
-            key: ValueKey('steward-section-$_path'),
+            key: ValueKey('steward-section-${_binderId ?? _path}'),
             notebook: nb,
             binderPath: _path!,
             readOnly: _readOnly,
@@ -416,6 +431,70 @@ class _SettingsPanelState extends State<SettingsPanel> {
       ],
     );
   }
+
+  // The binder's folder, the command that renames it to the title, and what
+  // holds a rename that is due (task 6a, decision 0287).
+  Widget _binderLocation(BuildContext context) {
+    final m = NotedMetrics.of(context);
+    final path = _path!;
+    final st = nb.folderRenameState(path);
+    final canRename = st.enabled && !_readOnly;
+    final dueTo = st.dueTo;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _heading(context, 'Location'),
+        SizedBox(height: m.space1),
+        _muted(context, 'Its files are in this folder:'),
+        SizedBox(height: m.space1),
+        SelectableText(
+          path,
+          key: const ValueKey('settings-binder-location-path'),
+          style: Theme.of(context).textTheme.bodyMedium,
+        ),
+        SizedBox(height: m.space2),
+        Wrap(
+          spacing: m.space2,
+          children: [
+            if (!isMobilePlatform)
+              OutlinedButton.icon(
+                key: const ValueKey('settings-binder-location-show'),
+                icon: const Icon(Icons.folder_open_rounded),
+                label: Text(showFolderLabel()),
+                onPressed: () => _showFolder(path),
+              ),
+            OutlinedButton.icon(
+              key: const ValueKey('settings-binder-rename-folder'),
+              icon: const Icon(Icons.drive_file_rename_outline_rounded),
+              label: const Text('Rename folder to match title'),
+              onPressed: canRename ? _renameFolder : null,
+            ),
+          ],
+        ),
+        if (!canRename && st.why != null && !_readOnly) ...[
+          SizedBox(height: m.space1),
+          _muted(context, st.why!, key: const ValueKey('settings-binder-rename-why')),
+        ],
+        if (dueTo != null) ...[
+          SizedBox(height: m.space1),
+          _muted(
+            context,
+            'The folder will be renamed to "$dueTo" once it can be.${st.dueWhy == null ? '' : ' ${st.dueWhy}'}',
+            key: const ValueKey('settings-binder-rename-due'),
+          ),
+        ],
+        if (_renameNote != null) ...[
+          SizedBox(height: m.space1),
+          _muted(context, _renameNote!, key: const ValueKey('settings-binder-rename-note')),
+        ],
+      ],
+    );
+  }
+
+  Future<void> _renameFolder() => _run(() async {
+    final note = await nb.renameFolderToMatchTitle(_path!);
+    if (mounted) setState(() => _renameNote = note);
+  });
 
   Future<void> _showFolder(String folder) async {
     final ok = await showFolderInFileManager(folder);

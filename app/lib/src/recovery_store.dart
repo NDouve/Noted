@@ -586,6 +586,11 @@ class RecoveryStore {
   /// Whether a listing has filled the index.
   bool get indexed => _indexed;
 
+  /// Whether the index can be taken as every entry there is, as far as the
+  /// re-key pass goes: always on a desktop; on a phone once a pass has looked at
+  /// every old-form file and read all of them (decision 0287, S1).
+  bool get rekeyComplete => !isMobilePlatform || (_rekeyComplete && _unreadStems.isEmpty);
+
   /// Every entry the index holds.
   List<RecoveryEntry> get indexEntries => List.unmodifiable(_index);
 

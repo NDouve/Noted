@@ -553,6 +553,19 @@ extension NotebookSteward on Notebook {
   /// Test seam: when a test sets it, the binder paths a saved change or deferral asked to read again.
   static List<String>? refreshedForTest;
 
+  // A binder's folder was renamed (task 6a, step 6): its steward view, the
+  // settle in progress and a reading waiting for it follow it to [to].
+  void _stewardMoved(String from, String to) {
+    final view = _stewardViews.remove(from);
+    if (view != null) _stewardViews[to] = view;
+    if (_stewardSettling.remove(from)) _stewardSettling.add(to);
+    final timer = _stewardRefreshTimers.remove(from);
+    if (timer != null) {
+      timer.cancel();
+      _stewardRefreshSoon(to);
+    }
+  }
+
   // Binder [path]'s steward read again shortly, once for a burst of changes.
   void _stewardRefreshSoon(String path, [String? slot]) {
     refreshedForTest?.add(path);
@@ -775,10 +788,24 @@ extension NotebookSteward on Notebook {
   Future<Binder> _stewardChange(
     BinderSection s,
     Binder Function(Binder onDisk) apply,
-  ) => _afterSaves(
-    () => _stewardChangeNow(s, apply),
-    what: 'binder steward change of ${s.path}',
-  );
+  ) {
+    // Held like an AI write (task 6a): the binder's folder isn't renamed while
+    // it runs, and one being renamed is waited for, the binder found again by id.
+    final id = _binderIds[Notebook._key(s.path)] ?? s.saved?.id;
+    String? there() => id == null ? s.path : _pathOfId(id);
+    return _holdLocs(
+      () => [there()],
+      'a steward write',
+      () {
+        final at = there();
+        final cur = at == null ? s : (_binders[at] ?? s);
+        return _afterSaves(
+          () => _stewardChangeNow(cur, apply),
+          what: 'binder steward change of ${cur.path}',
+        );
+      },
+    );
+  }
 
   // The settings changed by [change] (an absent member is new settings with id
   // [freshId], when given; else nothing changes).

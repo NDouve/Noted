@@ -724,6 +724,38 @@ extension NotebookTracker on Notebook {
     }
   }
 
+  // A binder's folder was renamed (task 6a, step 6): what is kept for it by
+  // path follows it to [to]; a reading waiting for it is armed again there. The
+  // numbers move too, so a reading still running for the old path stays older.
+  void _trackerMoved(String from, String to) {
+    final state = _trackerBinders.remove(from);
+    if (state != null) _trackerBinders[to] = state;
+    final issued = _trackerGenIssued.remove(from);
+    if (issued != null) _trackerGenIssued[to] = issued;
+    final gen = _trackerGen.remove(from);
+    if (gen != null) _trackerGen[to] = gen;
+    final refused = _trackerLandRefused.remove(from);
+    if (refused != null) _trackerLandRefused[to] = refused;
+    final member = _trackerFileMember.remove(from);
+    if (member != null) _trackerFileMember[to] = member;
+    // Readings that began for the old path are older than any after the move.
+    _trackerGenIssued[from] = (_trackerGenIssued[from] ?? 0) + 1;
+    _trackerGen[from] = _trackerGenIssued[from]!;
+    final timer = _trackerRefreshTimers.remove(from);
+    if (timer != null) {
+      timer.cancel();
+      _trackerRefreshTimers[to] = Timer(const Duration(milliseconds: 150), () {
+        _trackerRefreshTimers.remove(to);
+        if (_disposed) return;
+        _spawnOutside(() => unawaited(_track('tracker reading of $to', _trackerRefreshNow(to))));
+      });
+    }
+    if (state != null) {
+      _trackerPublish();
+      notifyListeners();
+    }
+  }
+
   // After a load: each available binder whose file holds proposals is read once
   // (the badge and the boxes show the count after a restart without any click);
   // never awaited by the load.

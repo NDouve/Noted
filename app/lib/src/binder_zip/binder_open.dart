@@ -35,6 +35,12 @@ class _ReadBackFailed implements Exception {
   const _ReadBackFailed();
 }
 
+// The name became reserved (S8) between the check and the OS call: the
+// attempt is refused as a taken name.
+class _NameReserved implements Exception {
+  const _NameReserved();
+}
+
 /// How an open ended: the notice, and the binder's folder when it was added.
 final class BinderZipOpened {
   const BinderZipOpened(this.message, {this.path});
@@ -235,17 +241,23 @@ class BinderZipOpen {
   // free; a busy rename is tried again for [busyFor]. Just before the OS call
   // the binder file is read back once more (Z1; on Apple after the move's walk).
   Future<String> _rename(String staging, String parent, String name, ContentIdentity written, String id) async {
-    void check() {
-      if (!_readBackSync(staging, written, id)) throw const _ReadBackFailed();
-    }
-
     for (var n = 1; n <= 99; n++) {
       final to = '$parent$_sep${n == 1 ? name : '$name ($n)'}';
+      // S8: a name another folder is named for, or an entry is kept under, is
+      // skipped; the same test runs again beside the read-back.
+      if (await notebook.folderNameReserved(to)) continue;
+      void check() {
+        if (!_readBackSync(staging, written, id)) throw const _ReadBackFailed();
+        if (notebook.folderNameReservedNow(to)) throw const _NameReserved();
+      }
+
       final clock = Stopwatch()..start();
       while (true) {
-        final MoveOutcome r;
+        MoveOutcome r;
         try {
           r = await mover(staging, to, beforeOsCall: check);
+        } on _NameReserved {
+          r = MoveOutcome.targetExists;
         } on _ReadBackFailed {
           throw zipRefused('its binder file changed while it was opened');
         } on FileSystemException catch (e) {
