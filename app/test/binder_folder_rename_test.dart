@@ -2,14 +2,20 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
+import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_core/noted_core.dart';
+import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode;
+import 'support/fake_cloud_folder_channel.dart';
 import 'support/notebook_folder.dart';
 
 // Binder folders take the binder's name and follow renames (task 6).
@@ -244,6 +250,96 @@ void main() {
     });
   });
 
+  // Test 18: while the job waits for the folder's lock, nothing starts a page
+  // save in the old folder, and removing the binder waits for the job.
+  group('the lock wait of a rename', () {
+    test('opening a page and creating one wait; nothing is written at the old folder', () async {
+      final locks = FolderLocks();
+      final settings = AppSettings(settingsFile);
+      openedSettings.add(settings);
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: binders,
+        settings: settings,
+        folderLocks: locks,
+        folderCheckInterval: Duration.zero,
+      );
+      opened.add(nb);
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      final before = File('$p/$x.canvas').readAsStringSync();
+      final gate = Completer<void>();
+      final held = locks.run(binderRoot(), () => gate.future); // the parent's lock: the job waits for it
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(await nb.updateBinder(p, title: 'Work'), isTrue);
+      // The job is queued and waits for the lock: the binder counts as renaming.
+      final opening = nb.open(x);
+      Object? created;
+      final making = nb.createPage(binderPath: p).then<void>((v) => created = v, onError: (Object e) => created = e);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(nb.currentId, isNot(x), reason: 'the open waits for the rename');
+      expect(created, isNull, reason: 'the new page is not opened before the rename');
+      expect(File('$p/$x.canvas').readAsStringSync(), before);
+      // A page made now is written before the job's turn and moves with the folder; none is open.
+      gate.complete();
+      await held;
+      await opening;
+      await making;
+      await nb.settleRenamesForTest();
+      await nb.flush();
+      expect(Directory(p).existsSync(), isFalse, reason: 'nothing was written at the old folder, which is gone');
+      final q = pathOf(nb, id);
+      expect(name(q), 'Work');
+      expect(nb.currentId, created is String ? created : x);
+      if (created is String) expect(File('$q/$created.canvas').existsSync(), isTrue);
+    });
+
+    test('removing the binder waits for the job and then removes it at its new folder', () async {
+      final locks = FolderLocks();
+      final settings = AppSettings(settingsFile);
+      openedSettings.add(settings);
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: binders,
+        settings: settings,
+        folderLocks: locks,
+        folderCheckInterval: Duration.zero,
+      );
+      opened.add(nb);
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final gate = Completer<void>();
+      final held = locks.run(binderRoot(), () => gate.future);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(await nb.updateBinder(a.path, title: 'Work'), isTrue);
+      var removed = false;
+      final removing = nb.removeBinder(a.path).then((_) => removed = true);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(removed, isFalse, reason: 'removal waits for the rename job');
+      expect(nb.binders, hasLength(1));
+      gate.complete();
+      await held;
+      await removing;
+      await nb.settleRenamesForTest();
+      expect(nb.binders, isEmpty, reason: 'the binder listed at its new folder was removed');
+      expect(binderRoot().listSync().whereType<Directory>().map((d) => name(d.path)), ['Work'], reason: 'its folder stays on disk');
+      expect((saved()['removedBinders'] as List?) ?? const [], contains(id));
+    });
+  });
+
   group('recovery entries kept under the old folder', () {
     test('an entry for a page of the binder is re-keyed to the new folder and replays there', () async {
       final nb = make();
@@ -343,6 +439,220 @@ void main() {
       await nb.discoveryIdle;
       expect(nb.binders.map((s) => s.path).contains(a.path), isTrue, reason: 'A stays listed where it was');
       expect(nb.binders.any((s) => name(s.path) == 'Other'), isFalse);
+    });
+  });
+
+  // Test 10: every precondition refuses the rename and records it as due; the
+  // rename runs once the work ends.
+  group('a rename waits for the work that needs the folder', () {
+    // A binder "New binder" with a page that is not open, and the one title.
+    Future<({Notebook nb, BinderSection a, String x, String id})> idle({Notebook? using}) async {
+      final nb = using ?? make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      return (nb: nb, a: a, x: x, id: a.binder!.id);
+    }
+
+    // Retitles while [held] is true, expects the folder unchanged and due, then
+    // [release]s and expects the rename.
+    Future<void> refusedThenRuns(Notebook nb, String path, String id, Future<void> Function() release) async {
+      expect(await nb.updateBinder(path, title: 'Work'), isTrue);
+      await nb.settleRenamesForTest();
+      expect(folders(), contains('New binder'), reason: 'refused while the work runs');
+      expect(folders(), isNot(contains('Work')));
+      expect(nb.folderRenamesForTest[id]?.to, 'Work', reason: 'recorded as due');
+      await release();
+      await until(nb, () => folders().contains('Work'));
+      expect(folders(), contains('Work'));
+      expect(nb.folderRenamesForTest, isEmpty);
+    }
+
+    test('a .zip export of the binder', () async {
+      final t = await idle();
+      final gate = Completer<void>();
+      final job = t.nb.holdBinderForZip(t.a.path, () => gate.future);
+      await refusedThenRuns(t.nb, t.a.path, t.id, () async {
+        gate.complete();
+        await job;
+      });
+    });
+
+    test('a page move that is running', () async {
+      // A picked folder keeps its name until asked: the hand rename is the probe
+      // (a title change would queue behind the move itself).
+      final picked = await Directory('${root.path}/Elsewhere').create();
+      final nb = make(pick: picked.path);
+      await nb.load();
+      // The destination binder: no page of it is busy, only the move holds it.
+      final a = (await nb.newBinderInFolder())!;
+      expect(await nb.updateBinder(a.path, title: 'Work'), isTrue);
+      final b = await nb.createBinder();
+      final x = await nb.createPage(binderPath: b.path);
+      await nb.createPage();
+      await nb.flush();
+      final gate = Completer<void>();
+      nb.syncHook = (point, path) async {
+        if (point == 'move-before-rename') await gate.future;
+      };
+      final move = nb.moveToLocation(x, binderPath: a.path);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await expectLater(
+        nb.renameFolderToMatchTitle(a.path),
+        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('moving a page'))),
+      );
+      expect(picked.existsSync(), isTrue);
+      gate.complete();
+      await move;
+      await nb.renameFolderToMatchTitle(a.path);
+      await nb.settleRenamesForTest();
+      expect(picked.existsSync(), isFalse);
+      expect(Directory('${root.path}/Work').existsSync(), isTrue);
+    });
+
+    test('originals kept by a copy-and-keep move, until they are deleted', () async {
+      final nb = make();
+      final t = await idle(using: nb);
+      final b = await nb.createBinder();
+      await nb.flush();
+      Notebook.forceCopyMoveForTest = true;
+      addTearDown(() => Notebook.forceCopyMoveForTest = false);
+      CopiedMove? kept;
+      try {
+        await nb.moveToLocation(t.x, binderPath: b.path);
+      } on OriginalsKeptException catch (e) {
+        kept = e.move;
+      }
+      expect(kept, isNotNull);
+      Notebook.forceCopyMoveForTest = false;
+      await refusedThenRuns(nb, t.a.path, t.id, () async {
+        await nb.deleteOriginals(kept!);
+      });
+    });
+
+    test('a template operation', () async {
+      final nb = make();
+      final t = await idle(using: nb);
+      final gate = Completer<void>();
+      nb.templateStepHook = (step) async {
+        if (step == 'sweep') await gate.future;
+      };
+      final listing = nb.listTemplates(TemplateKind.page, binderPath: t.a.path);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await refusedThenRuns(nb, t.a.path, t.id, () async {
+        gate.complete();
+        await listing;
+      });
+    });
+
+    test('an AI write that waits for approval', () async {
+      final data = await Directory('${root.path}/data').create();
+      final service = AiAccessService(dataFolder: data);
+      addTearDown(service.dispose);
+      final settings = AppSettings(settingsFile);
+      openedSettings.add(settings);
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: binders,
+        settings: settings,
+        aiAccess: service,
+        folderCheckInterval: Duration.zero,
+      );
+      opened.add(nb);
+      final t = await idle(using: nb);
+      // An AI box on a page of the binder; the open page is another one.
+      await nb.open(t.x);
+      const codec = AiCodec();
+      nb.current!.insertBox(
+        BoxRecord.create(
+          id: 'aibox',
+          typeId: aiBoxTypeId,
+          dataVersion: codec.dataVersion,
+          bounds: const Bounds(40, 40, 400, 120),
+          data: RawJson.encode(codec.encode(codec.create())),
+          snapshotText: '',
+          rev: 'r0',
+        ),
+      );
+      await nb.flush();
+      await nb.createPage();
+      await nb.flush();
+      final code = await service.issue(AiCodeTarget.box('aibox'), role: AiCodeRole.writer, label: 'Chat');
+      await service.setWriterPermission('aibox', AiWriterPermission.full);
+      await service.setAskBeforeWrite('aibox', true);
+      final answer = Completer<bool>();
+      var asking = false;
+      nb.aiApprover = (r) {
+        if (!r.perWrite) return Future.value(true);
+        asking = true;
+        return answer.future;
+      };
+      final write = nb.handleAiLink(
+        AiLinkWriteBox(code: code, session: 's1', app: 'Claude Code', box: 'aibox', mode: AiLinkMode.replace, content: 'hello'),
+      );
+      for (var i = 0; i < 100 && !asking; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(asking, isTrue, reason: 'the write is waiting for the user');
+      await refusedThenRuns(nb, t.a.path, t.id, () async {
+        answer.complete(true);
+        expect((await write).ok, isTrue);
+      });
+    });
+
+    test('a folder-access entry inside the binder (B6)', () async {
+      final access = File('${root.path}/app/folder-access.json');
+      final channel = FakeCloudFolderChannel();
+      final f = IcloudFolders(channel: channel, file: access, platform: CloudPlatform.macos);
+      addTearDown(f.dispose);
+      await f.start();
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: binders,
+        settings: AppSettings(settingsFile)..let(openedSettings.add),
+        icloud: f,
+        folderCheckInterval: Duration.zero,
+      );
+      opened.add(nb);
+      final t = await idle(using: nb);
+      final inner = await Directory('${t.a.path}/Sub').create();
+      channel.ubiquitous.add(inner.resolveSymbolicLinksSync());
+      await f.pick(pickDirectory: () async => inner.path);
+      expect(f.entries.any((e) => e.path.endsWith('Sub')), isTrue);
+      expect(await nb.updateBinder(t.a.path, title: 'Work'), isTrue);
+      await nb.settleRenamesForTest();
+      expect(folders(), ['New binder']);
+      expect(nb.folderRenamesForTest[t.id]?.to, 'Work');
+    });
+
+    test('on Apple, a parent outside every live folder-access entry', () async {
+      debugAppleMode = true;
+      addTearDown(() => debugAppleMode = null);
+      final access = File('${root.path}/app/folder-access.json');
+      final f = IcloudFolders(channel: FakeCloudFolderChannel(), file: access, platform: CloudPlatform.macos);
+      addTearDown(f.dispose);
+      await f.start();
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: binders,
+        settings: AppSettings(settingsFile)..let(openedSettings.add),
+        icloud: f,
+        folderCheckInterval: Duration.zero,
+      );
+      opened.add(nb);
+      final t = await idle(using: nb);
+      expect(await nb.updateBinder(t.a.path, title: 'Work'), isTrue);
+      await nb.settleRenamesForTest();
+      expect(folders(), ['New binder'], reason: 'no live entry holds the binders folder');
+      expect(nb.folderRenamesForTest[t.id]?.to, 'Work');
     });
   });
 

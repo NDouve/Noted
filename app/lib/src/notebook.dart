@@ -8764,6 +8764,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
     // The copies are the pages now; each original stays, listed as a duplicate.
     final result = CopiedMove._(fromLoc, toLoc);
+    _copiedMoves.add(result);
     for (var i = 0; i < ids.length; i++) {
       final p = ids[i];
       final oldKey = _key(sourcePaths[i]);
@@ -8856,6 +8857,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       );
     } finally {
       move._running = false;
+      // A folder rename that waited for the originals is tried again.
+      if (!_disposed && _folderRenames.isNotEmpty) scheduleMicrotask(_scheduleOpenRenames);
     }
   }
 
@@ -9016,7 +9019,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// renamed (never replacing a file), page by page. Where it can't be renamed
   /// (another drive or cloud) the pages are copied and the originals kept, and
   /// the message offers [deleteOriginals]. A taken name stays, reported.
-  Future<void> _moveAcross(String id, String toLoc, {String? parentId, int? index}) async {
+  Future<void> _moveAcross(String id, String toLoc, {String? parentId, int? index}) => _holdLocs(
+    () => [_loc[id], toLoc],
+    'moving a page',
+    () => _moveAcrossHeld(id, toLoc, parentId: parentId, index: index),
+  );
+
+  Future<void> _moveAcrossHeld(String id, String toLoc, {String? parentId, int? index}) async {
     final fromLoc = _loc[id]!;
     _heldPlacement.remove(id); // a move of its own supersedes a held placement (N8)
     _assertWritable(fromLoc);
@@ -9594,6 +9603,25 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       ?settings?.defaultPageFolder,
     ];
     if (recorded.any((p) => _key(p).startsWith(inner))) return 'Another folder Noted uses is inside this binder.';
+    // Kept recovery edits are not a blocker: the rename re-keys them.
+    bool inBinder(String? pid) {
+      final loc = pid == null ? null : _loc[pid];
+      return loc != null && loc != _standalone && _key(loc) == key;
+    }
+
+    if (inBinder(_pendingSave?.id) || (_trouble.kind != TroubleKind.saved && inBinder(_trouble.pageId))) {
+      return 'This binder has changes that are not saved yet.';
+    }
+    // Originals kept after a copy-and-keep move are deleted by path: the folder
+    // stays until they are deleted.
+    _copiedMoves.removeWhere((m) => m.pending == 0 && !m._running);
+    if (_copiedMoves.any((m) => _key(m.fromLoc) == key || _key(m.toLoc) == key)) {
+      return 'Originals kept by a move are not deleted yet.';
+    }
+    final holding = _holdName(key);
+    if (holding != null) return 'This binder is busy with $holding.';
+    final access = _folderAccessBlocker(path);
+    if (access != null) return access;
     if (!_mayTouch(path)) return _untestedMessage(path);
     return null;
   }
@@ -9891,6 +9919,76 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } else if (due != null && _folderName(to).toLowerCase() != due.from.toLowerCase()) {
       _folderRenames.remove(id);
     }
+  }
+
+  // Moves that kept originals (copy-and-keep), until each is deleted.
+  final List<CopiedMove> _copiedMoves = [];
+
+  // Work that keeps a binder's folder in place: a move or copy-and-keep, a
+  // template operation, an AI write that waits for approval or is applying, a
+  // .zip export. By folder key, then the work's name, counted.
+  final Map<String, Map<String, int>> _holds = {};
+
+  /// Runs [job] as work that keeps the folders [locs] gives in place (a folder
+  /// rename refuses to run while it holds). A folder that is being renamed is
+  /// waited for first (outside a queued check job, which would deadlock the
+  /// job it waits for); [locs] is read again after the wait.
+  Future<T> _holdLocs<T>(List<String?> Function() locs, String why, Future<T> Function() job) async {
+    List<String> keys() => [
+      for (final l in locs())
+        if (l != null && l != _standalone) _key(l),
+    ];
+    while (!_disposed && !_insideCheckJob && !_chain.insideJob && keys().any(_renaming.contains)) {
+      await _renameIdle.future;
+    }
+    final held = keys();
+    for (final k in held) {
+      final m = _holds.putIfAbsent(k, () => {});
+      m[why] = (m[why] ?? 0) + 1;
+    }
+    try {
+      return await job();
+    } finally {
+      for (final k in held) {
+        final m = _holds[k];
+        if (m == null) continue;
+        final n = (m[why] ?? 1) - 1;
+        if (n <= 0) {
+          m.remove(why);
+        } else {
+          m[why] = n;
+        }
+        if (m.isEmpty) _holds.remove(k);
+      }
+      // A rename that was refused for it is tried again.
+      if (!_disposed && _folderRenames.isNotEmpty) scheduleMicrotask(_scheduleOpenRenames);
+    }
+  }
+
+  /// Holds binder [path] for a .zip export: the folder isn't renamed meanwhile.
+  Future<T> holdBinderForZip<T>(String path, Future<T> Function() job) =>
+      _holdLocs(() => [_binders.keys.where((b) => _key(b) == _key(path)).firstOrNull ?? path], 'a .zip export', job);
+
+  // Whether a folder key is held by work, and the work's name.
+  String? _holdName(String key) => _holds[key]?.keys.firstOrNull ?? _holds['*']?.keys.firstOrNull;
+
+  // The folder-access.json rules: an entry inside P other than P's own
+  // refuses the rename (B6), and on Apple devices the parent must lie in a live
+  // entry other than P's own.
+  String? _folderAccessBlocker(String path) {
+    final cloud = icloud;
+    if (cloud == null || !cloud.active) return null;
+    final k = _key(path);
+    final parent = _key(File(path).parent.path);
+    // The app's own storage needs no entry.
+    var parentOk = !appleMode() || cloud.ownFolders.any((o) => parent == _key(o) || parent.startsWith('${_key(o)}/'));
+    for (final e in cloud.entries) {
+      final ek = _key(e.path);
+      if (ek == k) continue;
+      if (ek.startsWith('$k/')) return 'A folder Noted keeps access to is inside this binder.';
+      if (cloud.accessOf(e.path) == CloudAccess.live && (parent == ek || parent.startsWith('$ek/'))) parentOk = true;
+    }
+    return parentOk ? null : "Noted doesn't have access to the folder that holds this binder.";
   }
 
   // Whether [dir] still holds a page file.
@@ -10488,7 +10586,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<void> _templateChain = Future<void>.value();
 
   Future<T> _templateTurn<T>(Future<T> Function() job) {
-    final run = _templateChain.then((_) => job());
+    // A template operation spans several binder gates: no folder is renamed
+    // meanwhile (key '*' holds every binder).
+    final m = _holds.putIfAbsent('*', () => {});
+    m['a template operation'] = (m['a template operation'] ?? 0) + 1;
+    final run = _templateChain.then((_) => job()).whenComplete(() {
+      final h = _holds['*'];
+      if (h == null) return;
+      final n = (h['a template operation'] ?? 1) - 1;
+      if (n <= 0) {
+        h.remove('a template operation');
+      } else {
+        h['a template operation'] = n;
+      }
+      if (h.isEmpty) _holds.remove('*');
+      if (!_disposed && _folderRenames.isNotEmpty) scheduleMicrotask(_scheduleOpenRenames);
+    });
     _templateChain = run.then<void>((_) {}, onError: (Object _) {});
     return run;
   }
@@ -11324,6 +11437,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// binder out again).
   Future<void> removeBinder(String path, {bool recordRemoved = true}) async {
     _refuseWhileHeld();
+    // A folder rename that is queued or running finishes first; the binder is
+    // then found again by its id, at its new folder.
+    if (_renaming.contains(_key(path))) {
+      final renamedId = _binderIds[_key(path)];
+      while (!_disposed && _renaming.contains(_key(path))) {
+        await _renameIdle.future;
+      }
+      if (_disposed) return;
+      if (!_binders.containsKey(path) && renamedId != null) path = _pathOfId(renamedId) ?? path;
+      _refuseWhileHeld();
+    }
     final section = _binders[path];
     _dropLandedIn(path);
     if (section == null) return;
@@ -12706,23 +12830,27 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     if (found == null) return AiLinkResponse.error(AiLinkCode.noBox);
     final pageId = found;
-    if (confirm != null) {
-      // Ask only about a write that would go through, outside the queue so a
-      // question that waits doesn't hold up other requests.
-      final no = await _aiPrecheck(pageId, request, code, recheck);
-      if (no != null) return no;
-      onAsked?.call(true);
-      final AiLinkCode? refused;
-      try {
-        refused = await confirm();
-      } finally {
-        onAsked?.call(false);
+    // The binder's folder isn't renamed while the question waits or the write
+    // applies; a rename in progress is waited for first.
+    return _holdLocs(() => [_loc[pageId]], 'an AI write', () async {
+      if (confirm != null) {
+        // Ask only about a write that would go through, outside the queue so a
+        // question that waits doesn't hold up other requests.
+        final no = await _aiPrecheck(pageId, request, code, recheck);
+        if (no != null) return no;
+        onAsked?.call(true);
+        final AiLinkCode? refused;
+        try {
+          refused = await confirm();
+        } finally {
+          onAsked?.call(false);
+        }
+        if (refused != null) return AiLinkResponse.error(refused);
       }
-      if (refused != null) return AiLinkResponse.error(refused);
-    }
-    final run = _aiQueue.then((_) => _aiApply(pageId, request, code, recheck));
-    _aiQueue = run.then((_) {}, onError: (_) {});
-    return run;
+      final run = _aiQueue.then((_) => _aiApply(pageId, request, code, recheck));
+      _aiQueue = run.then((_) {}, onError: (_) {});
+      return run;
+    });
   }
 
   // The answer a write would get now, or null if it would go through.

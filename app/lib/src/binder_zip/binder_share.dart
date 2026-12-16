@@ -220,7 +220,8 @@ class BinderZipShare {
   Future<BinderZipMade> run() async {
     assert(Notebook.binderZipJobKind == null, 'a share started inside a binder .zip job');
     try {
-      return await _run();
+      // The binder's folder isn't renamed while the zip is built.
+      return await notebook.holdBinderForZip(binderPath, _run);
     } on BinderZipException {
       rethrow;
     } on FileSystemException catch (e) {
