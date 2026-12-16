@@ -12174,7 +12174,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return AiLinkResponse.error(await _pageFileGone(e, pageId) ? AiLinkCode.noBox : AiLinkCode.busy);
       }
     }
-    var no = _aiPrepare(page, loc, readOnly, code, req, recheck, saved: c == null || c.page.id != pageId).error;
+    final no = _aiPrepare(page, loc, readOnly, code, req, recheck, saved: c == null || c.page.id != pageId).error;
     if (req.entryId != null) {
       // A `stale` is held until the entry check has run: a retry of an entry
       // that landed is not stale (0264, rule 3). Once no earlier try may have
