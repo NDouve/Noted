@@ -1,0 +1,51 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Run 2026-12-15-01, task 2c: the engine's start-of-round sweep keeps to the
+// coordination that held when it decided to sweep. A root released while it
+// runs leaves the set-aside file where it is.
+
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'harness.dart';
+
+/// Releases its own root as the sweep's coordinated call starts.
+class _ReleasingCoordinator implements StorageCoordinator {
+  _ReleasingCoordinator(this.root);
+
+  final String root;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    unregisterCoordinator(root);
+    return body();
+  }
+}
+
+void main() {
+  late Harness h;
+  setUp(() async => h = await Harness.create());
+  tearDown(() async {
+    debugResetCoordination();
+    await h.close();
+  });
+
+  test('the start-of-round sweep: a root released after the decision puts nothing back', () async {
+    for (var i = 0; i < 3; i++) {
+      h.remote.addFile('Noted/p$i.canvas', Harness.b('page $i'));
+    }
+    await h.round();
+    final aside = '${h.path('p0.canvas')}.1-2-3.cas-old';
+    h.file('p0.canvas').renameSync(aside);
+    h.restart();
+    final real = h.work.resolveSymbolicLinksSync();
+    registerCoordinator(real, _ReleasingCoordinator(real));
+    await h.round();
+    expect(File(aside).existsSync(), isTrue, reason: 'the sweep lost its coordination and moved nothing');
+    expect(File(h.path('p0.canvas')).existsSync(), isFalse);
+  });
+}

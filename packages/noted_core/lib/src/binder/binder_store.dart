@@ -698,6 +698,9 @@ class BinderStore {
   /// lists every `noted-binder*` file except the binder file. It never
   /// deletes anything.
   Future<BinderSweep> sweepLeftovers({required bool restore}) async {
+    // Taken before the first await: the sweep keeps to the coordination that
+    // held when this call decided to sweep (t2c).
+    final check = captureCoordinationCheck([directory.path]);
     if (!await directory.exists()) return const BinderSweep();
     var restored = const <String>[];
     if (restore) {
@@ -706,6 +709,7 @@ class BinderStore {
           directory,
           extension: '',
           only: (name) => name.startsWith('noted-binder'),
+          expect: check,
         );
       } on FileSystemException {
         // Left for the next call.

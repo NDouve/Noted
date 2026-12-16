@@ -90,6 +90,7 @@ class GatedPageStore extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) async {
     final g = gate;
     if (g != null) {
@@ -110,6 +111,7 @@ class GatedPageStore extends PageStore {
       onPublishStamp: onPublishStamp,
       stillAllowed: stillAllowed,
       stillRedundant: stillRedundant,
+      expect: expect,
     );
   }
 }

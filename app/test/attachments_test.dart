@@ -32,12 +32,12 @@ class _FailNewStore extends PageStore {
   Directory get directory => broken ? unwritable : super.directory;
 
   @override
-  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed}) async {
+  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed, CoordinationCheck? expect,}) async {
     if (page.id == failId) {
       broken = true;
       return false;
     }
-    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed, expect: expect);
   }
 }
 
@@ -58,6 +58,7 @@ class _DeleteHookStore extends PageStore {
     Future<void> Function(String path)? beforeAsideDelete,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
+    CoordinationCheck? expect,
   }) {
     final f = beforeDeleteOnce;
     beforeDeleteOnce = null;
@@ -72,6 +73,7 @@ class _DeleteHookStore extends PageStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      expect: expect,
     );
   }
 }

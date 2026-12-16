@@ -521,8 +521,10 @@ final class TemplateStore {
   /// that may write to the folder, and has no delete of its own in flight on
   /// it, passes it. Without it such a leftover is listed as unreadable.
   Future<List<TemplateEntry>> scan({bool sweep = false}) async {
+    // Taken before the first await (t2c): see [captureCoordinationCheck].
+    final check = captureCoordinationCheck([directory.path]);
     if (!await directory.exists()) return const [];
-    if (sweep) await sweepAsideFiles(directory, extension: templateExtension);
+    if (sweep) await sweepAsideFiles(directory, extension: templateExtension, expect: check);
     final entries = <TemplateEntry>[];
     await for (final listed in directory.list()) {
       // A `.<name>.icloud` stub is listed as `<name>`, not downloaded; a file

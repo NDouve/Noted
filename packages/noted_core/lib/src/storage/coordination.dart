@@ -161,30 +161,6 @@ String _keyOf(List<String> resolved) {
   return parts.join('|');
 }
 
-/// The coordination a host call rests on, carried in the zone so the
-/// [PageStore] methods (which tests and hosts override, so they take no extra
-/// parameter) can pass it to their primitives: see [withCoordination].
-final class CoordinationScope {
-  const CoordinationScope(this.check, [this.stillAllowed]);
-
-  final CoordinationCheck check;
-
-  /// The caller's authority to sweep or save, asked at each OS call too.
-  final bool Function()? stillAllowed;
-}
-
-/// Runs [body] with [check] (and [stillAllowed]) as the coordination of the
-/// storage calls it starts: the [PageStore] methods read it with
-/// [coordinationScope] and pass it on as `expect:`. Host-only.
-Future<T> withCoordination<T>(
-  CoordinationCheck check,
-  Future<T> Function() body, {
-  bool Function()? stillAllowed,
-}) => runZoned(body, zoneValues: {#notedCoordinationScope: CoordinationScope(check, stillAllowed)});
-
-/// The scope [withCoordination] set for the running call, or null.
-CoordinationScope? get coordinationScope => Zone.current[#notedCoordinationScope] as CoordinationScope?;
-
 /// Ends the process of the folder tree at [realRoot] (host-only): its
 /// coordination is gone and nothing may be written under it until a root is
 /// registered at, above or below it. What a gone process still had running

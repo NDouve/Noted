@@ -36,9 +36,10 @@ class HookedStore extends PageStore {
     Future<void> Function(String path)? beforeAsideDelete,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
+    CoordinationCheck? expect,
   }) {
     onDelete?.call();
-    return super.deleteIfUnchanged(pageId, expectedText);
+    return super.deleteIfUnchanged(pageId, expectedText, expect: expect);
   }
 
   /// Makes every saveNewText fail while set.
@@ -50,9 +51,10 @@ class HookedStore extends PageStore {
     String text, {
     Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at,
     bool Function()? stillAllowed,
+    CoordinationCheck? expect,
   }) async {
     if (failNewText) throw const FileSystemException('destination gone');
-    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
+    return super.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed, expect: expect);
   }
 
   @override
@@ -60,9 +62,10 @@ class HookedStore extends PageStore {
     NotedPage page, {
     Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at,
     bool Function()? stillAllowed,
+    CoordinationCheck? expect,
   }) async {
     if (onSaveNew?.call() ?? false) return false;
-    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed, expect: expect);
   }
 }
 

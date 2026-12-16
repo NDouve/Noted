@@ -5282,10 +5282,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }
 
   // The paths of the files in [dir], for a coordinated folder move (they are
-  // checked with it), or none when the folder isn't under a registered root.
-  static List<String> _alsoMovedFor(Directory dir, [FolderWalk? walk]) {
+  // checked with it), or none when [check], the move attempt's own coordination
+  // check, found the folder under no registered root (t2c).
+  static List<String> _alsoMovedFor(CoordinationCheck check, Directory dir, [FolderWalk? walk]) {
     try {
-      if (!underCoordination([dir.path])) return const [];
+      if (!check.coordinated) return const [];
       if (walk != null) return List.of(walk.files); // the one walk of this move
       return [
         for (final e in dir.listSync(recursive: true, followLinks: false))
@@ -6807,10 +6808,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         // Apple: the folder is walked by name; a file evicted since the delete's
         // walk makes the move busy and is asked for (`ask`).
         final walk = appleMode() ? folderWalk(dir.path) : null;
-        final also = _alsoMovedFor(dir, walk);
         var o = MoveOutcome.busy;
         for (var i = 0; i < 3; i++) {
-          o = await moveExclusive(dir.path, target.path, alsoMoved: also, ask: askDownload, walk: walk);
+          // Each attempt takes its own check, and the files it moves with the
+          // folder come from that check (t2c).
+          final check = captureCoordinationCheck([dir.path, target.path]);
+          final also = _alsoMovedFor(check, dir, walk);
+          o = await moveExclusive(dir.path, target.path, alsoMoved: also, ask: askDownload, walk: walk, expect: check);
           if (o != MoveOutcome.busy) break;
           await Future<void>.delayed(const Duration(milliseconds: 50));
         }
@@ -8012,9 +8016,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         });
       }
       try {
-        final also = _alsoMovedFor(src, walk);
         for (var i = 0; i < 3; i++) {
-          r = await moveExclusive(src.path, dst.path, alsoMoved: also, ask: askDownload, walk: walk);
+          // Each attempt takes its own check (t2c), as in _setAsideInPlace.
+          final check = captureCoordinationCheck([src.path, dst.path]);
+          final also = _alsoMovedFor(check, src, walk);
+          r = await moveExclusive(src.path, dst.path, alsoMoved: also, ask: askDownload, walk: walk, expect: check);
           if (r != MoveOutcome.busy) break;
           await Future<void>.delayed(const Duration(milliseconds: 50));
         }
@@ -8302,6 +8308,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   }) async {
     _assertWritable(fromLoc);
     _assertWritable(toLoc);
+    // The coordination the move rests on, taken with the gate above (t2c).
+    final check = captureCoordinationCheck([fromStore.directory.path, toStore.directory.path]);
     if (!fromStore.directory.existsSync() || !toStore.directory.existsSync()) {
       throw NotebookException('${_placeName(forward ? fromLoc : toLoc)} is not available right now.');
     }
@@ -8325,7 +8333,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var r = MoveOutcome.busy;
     try {
       for (var i = 0; i < 3; i++) {
-        r = await fromStore.moveTo(p, toStore);
+        r = await fromStore.moveTo(p, toStore, expect: check);
         if (r != MoveOutcome.busy) break;
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
@@ -10682,8 +10690,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // survives keeps its attachments.
       for (final p in written) {
         try {
+          final check = captureCoordinationCheck([pages.directory.path]);
           final r = await folderLocks.run(pages.directory, () async {
-            final r = await pages.deleteIfUnchanged(p.id, writePage(p));
+            final r = await pages.deleteIfUnchanged(p.id, writePage(p), expect: check);
             if (r.deleted) _emitDeleted(pages.pathFor(p.id));
             return r;
           });
@@ -19167,6 +19176,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _assertWritable(loc);
     final st = _storeOf(loc);
     final key = _key(at ?? st.pathFor(id));
+    // The coordination this delete rests on, taken with the gate above, before any await (t2c).
+    final check = captureCoordinationCheck([st.directory.path]);
     // One at a time with a scan of the folder, which would put the set-aside
     // file back (see _underFolderLock). The job is the single store call.
     final ticket = _pageWriteTicket();
@@ -19175,8 +19186,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final path = at ?? st.pathFor(id);
       await ticket.enter();
       final r = at == null
-          ? await st.deleteIfUnchanged(id, expectedText)
-          : await _mapped(st, id, at, () => st.deleteIfUnchanged(id, expectedText));
+          ? await st.deleteIfUnchanged(id, expectedText, expect: check)
+          : await _mapped(st, id, at, () => st.deleteIfUnchanged(id, expectedText, expect: check));
       if (r.deleted) _emitDeleted(path);
       return r;
     }).whenComplete(ticket.done);
@@ -19235,7 +19246,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Checked again inside the lock: the location may have gone while this waited.
       final check = captureCoordinationCheck([st.directory.path]);
       await _assertCanWrite(loc);
-      if (!await withCoordination(check, () => st.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at))) return false;
+      if (!await st.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, expect: check)) return false;
       _emitPublished(path, identity, () => text);
       if (at != null) _registerRestored(loc, st, page, key, text, pubStamp);
       return true;
@@ -19414,7 +19425,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // The coordination this write rests on, taken in the step the job starts (t2c).
       final check = captureCoordinationCheck([st.directory.path]);
       await _assertCanWrite(loc);
-      if (!await withCoordination(check, () => st.saveNew(page, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, stillAllowed: stillAllowed))) {
+      if (!await st.saveNew(page, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, stillAllowed: stillAllowed, expect: check)) {
         return false;
       }
       _emitPublished(path, identity, () => writePage(page));
@@ -19568,17 +19579,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         registered[oc] = of;
       }
       // The coordination check is taken in the step that decides to sweep (t2c):
-      // the scan's body starts at once, so the arguments below are evaluated in
-      // that same step. The scan asks the check again after each await and
-      // before each OS call of the sweep.
-      final entries = await withCoordination(
-        captureCoordinationCheck([st.directory.path]),
-        () => st.scan(
-          createFolder: createFolder && !_pullOnly(st.directory.path),
-          stamps: true,
-          sweep: sweep && _sweepOff == 0 && mayWrite && _mayTouch(st.directory.path) && (opening || !_heldAt(s?.path ?? '')),
-          registered: registered,
-        ),
+      // the arguments below are evaluated with no await between. The scan asks
+      // the check again after each await and before each OS call of the sweep.
+      final entries = await st.scan(
+        createFolder: createFolder && !_pullOnly(st.directory.path),
+        stamps: true,
+        sweep: sweep && _sweepOff == 0 && mayWrite && _mayTouch(st.directory.path) && (opening || !_heldAt(s?.path ?? '')),
+        registered: registered,
+        expect: captureCoordinationCheck([st.directory.path]),
         stillAllowed: () => !_disposed,
       );
       // A chosen file that now holds another page: the open or a busy page
@@ -19789,8 +19797,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // lock was the long one; this is the re-check under it).
       await ticket.enter();
       final r = atPath != null
-          ? await withCoordination(check, () => st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest))
-          : await withCoordination(check, () => st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest));
+          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check)
+          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest, expect: check);
       if (r.replaced) {
         publishedAt = path;
         // A listener that subscribed after the check above: hashed inside the

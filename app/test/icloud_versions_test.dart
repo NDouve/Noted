@@ -703,6 +703,33 @@ void main() {
       expect((await nb.pendingRecovery()).entries, hasLength(1));
     });
 
+    test('a delete in flight across the release of its root is busy: the page file stays and nothing is set aside', () async {
+      final f = await w.picked();
+      final nb = w.notebook(f);
+      await nb.load();
+      final id = nb.currentId!;
+      await nb.flush();
+      final file = File(w.path('$id.canvas'));
+      final current = file.readAsStringSync();
+      var released = false;
+      debugBeforeCompare = (t) {
+        if (released) return;
+        released = true;
+        unregisterCoordinator(w.drive.path);
+      };
+      addTearDown(() => debugBeforeCompare = null);
+      try {
+        await nb.delete(id);
+      } on Object {
+        // Busy or refused: what matters is what is on disk.
+      }
+      debugBeforeCompare = null;
+      expect(released, isTrue, reason: 'the delete reached its compare');
+      expect(file.existsSync(), isTrue, reason: 'the delete moved a file with no coordination');
+      expect(file.readAsStringSync(), current);
+      expect(w.names().where((n) => n.contains('.cas-')), isEmpty);
+    });
+
     test('two leftovers with the root released at the first OS call: the first is consumed, the second untouched', () async {
       await w.picked();
       final one = w.write('p1.canvas.1a2b3c.cas-old', 'one');

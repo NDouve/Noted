@@ -527,11 +527,13 @@ Future<void> sweepAttachmentLeftovers(
   bool Function(String)? isPlaceholder,
 }) async {
   final sep = Platform.pathSeparator;
+  // Taken before the first await (t2c).
+  final check = captureCoordinationCheck([dir.path]);
   if (await dir.exists()) {
     try {
       // What was put back is not a loss; what was kept under another name (a
       // newer file was in the way) or could not be moved is reported.
-      for (final p in await sweepAsideFiles(dir, extension: '')) {
+      for (final p in await sweepAsideFiles(dir, extension: '', expect: check)) {
         if (p.contains('-recovered-') || p.contains('-conflict-')) r.keptAside.add(p);
       }
       await for (final e in dir.list(followLinks: false)) {

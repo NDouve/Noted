@@ -138,6 +138,7 @@ class _Store extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) {
     int? attempt;
     var landed = false;
@@ -182,6 +183,7 @@ class _Store extends PageStore {
         await beforeFinalCheck?.call(p);
       },
       afterFinalRead: afterFinalRead,
+      expect: expect,
     );
   }
   // A test's one-shot step before the next read of a page's text (a daemon write
@@ -203,6 +205,7 @@ class _Store extends PageStore {
     void Function(FileStamp?)? onPublishStamp,
     String? at,
     bool Function()? stillAllowed,
+    CoordinationCheck? expect,
   }) {
     int? attempt;
     return super.saveNewText(
@@ -219,6 +222,7 @@ class _Store extends PageStore {
       },
       at: at,
       stillAllowed: stillAllowed,
+      expect: expect,
     );
   }
 }

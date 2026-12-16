@@ -64,6 +64,7 @@ class HookStore extends PageStore {
     Future<void> Function(String path)? afterFinalRead,
     bool Function()? stillAllowed,
     bool Function()? stillRedundant,
+    CoordinationCheck? expect,
   }) {
     final hook = this.beforeMoveAside;
     this.beforeMoveAside = null;
@@ -78,6 +79,7 @@ class HookStore extends PageStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      expect: expect,
     ).then((r) {
       if (r.replaced) writes++;
       return r;
@@ -85,10 +87,10 @@ class HookStore extends PageStore {
   }
 
   @override
-  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed}) async {
+  Future<bool> saveNew(NotedPage page, {Future<void> Function()? beforePublish, void Function(FileStamp?)? onPublishStamp, String? at, bool Function()? stillAllowed, CoordinationCheck? expect,}) async {
     final s = stallSaveNew;
     if (s != null) await s.future;
-    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed);
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed, expect: expect);
   }
 }
 
@@ -692,8 +694,9 @@ class FlakyDelete extends PageStore {
     Future<void> Function(String path)? beforeAsideDelete,
     Future<void> Function(String path)? beforeFinalCheck,
     Future<void> Function(String path)? afterFinalRead,
+    CoordinationCheck? expect,
   }) async {
     if (failDelete) throw const FileSystemException('delete failed');
-    return super.deleteIfUnchanged(pageId, expectedText);
+    return super.deleteIfUnchanged(pageId, expectedText, expect: expect);
   }
 }
