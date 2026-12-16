@@ -337,7 +337,8 @@ class _EraserSession extends ToolSession {
       // is allowed again.
       final off = c.disallowedTypes.contains(box.typeId);
       final r = off ? null : c.modules.codecs.resolve(box);
-      if (r is LiveBox && r.codec.isEmpty(r.data)) {
+      // A box with a recorded other version is never removed (0020, 0120).
+      if (r is LiveBox && !box.hasRecordedConflicts && r.codec.isEmpty(r.data)) {
         // Emptied: delete it, and let one undo bring it back with its ink.
         c.delete(id, undoTo: _before[id]);
       } else {

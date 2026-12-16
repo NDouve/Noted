@@ -1220,7 +1220,7 @@ class CanvasController extends ChangeNotifier {
     if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return false;
     // A recorded other version is the user's to resolve, never removed with
     // the box, whatever the module calls empty (0020, 0120).
-    if (box.isConflicted) return false;
+    if (box.hasRecordedConflicts) return false;
     final r = modules.codecs.resolve(box);
     return r is LiveBox && r.codec.isEmpty(r.data);
   }

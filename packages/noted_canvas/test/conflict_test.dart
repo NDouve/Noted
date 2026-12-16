@@ -86,6 +86,19 @@ void main() {
       expect(c.page.nodes, hasLength(1));
     });
 
+    test('a box whose recorded conflict entry is unreadable (a newer format) is kept too', () {
+      final text = _box('a', '').toRaw().text.replaceFirst(
+        '"noted":{',
+        '"noted":{"conflicts":[{"future":true}],',
+      );
+      final box = BoxRecord.tryRead(RawObject.parse(text), RawJson.trusted(text))!;
+      expect(box.isConflicted, isFalse);
+      final c = controllerOf(box);
+      c.setEditing('a', true);
+      c.setEditing('a', false);
+      expect(c.page.node('a'), isNotNull);
+    });
+
     test('an empty box with no conflict is still removed', () {
       final c = controllerOf(_box('a', ''));
       c.setEditing('a', true);
