@@ -411,6 +411,16 @@ InboxEntry _make(Uint8List d, int start, int end, {required bool pseudo}) {
   );
 }
 
+/// The first 32 hex of SHA-256 over [bytes] as they are: how a cleanup names
+/// the `Inbox.md` it started from and meant to publish (`cleaning.from`, `to`).
+String inboxBytesHash32(List<int> bytes) => sha256.convert(bytes).toString().substring(0, 32);
+
+/// The id of the note box File to page… makes for the entry with hash [hash] on
+/// page [pageId]: the first 16 hex of SHA-256 of `"noted-inbox-file\0" + H +
+/// "\0" + page id`, so two devices filing one entry onto one page make one box.
+String inboxFileBoxId(String hash, String pageId) =>
+    sha256.convert(utf8.encode('noted-inbox-file\u0000$hash\u0000$pageId')).toString().substring(0, 16);
+
 /// The hash of an entry's [bytes] (see [InboxEntry.hash]).
 String inboxEntryHash(List<int> bytes) {
   final norm = <int>[];

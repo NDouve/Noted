@@ -189,4 +189,13 @@ void main() {
       expect(utf8.decode(out), file('## 2026-12-15T10:00:00Z · A\n\none\n\n## 2026-12-15T12:00:00Z · C\n\nthree\n'));
     });
   });
+
+  test('the box id File to page makes is derived from the entry and the page; the bytes hash is the first 32 hex of SHA-256', () {
+    const h = '0123456789abcdef0123456789abcdef';
+    expect(inboxFileBoxId(h, 'p1'), matches(RegExp(r'^[0-9a-f]{16}$')));
+    expect(inboxFileBoxId(h, 'p1'), inboxFileBoxId(h, 'p1'));
+    expect(inboxFileBoxId(h, 'p1'), isNot(inboxFileBoxId(h, 'p2')));
+    expect(inboxFileBoxId(h, 'p1'), isNot(inboxFileBoxId('f${h.substring(1)}', 'p1')));
+    expect(inboxBytesHash32(utf8.encode('abc')), 'ba7816bf8f01cfea414140de5dae2223');
+  });
 }
