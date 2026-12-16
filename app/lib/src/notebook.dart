@@ -24501,6 +24501,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // the binder's id, so they land only where the binder file holds it.
     if (writable) _moveCoverState(from, to);
     var superseded = false;
+    String? reopenAfterRecovery;
     // The files the user chose for pages with a twin id (R-9) are chosen again at
     // the new place, when they are there and hold the same page.
     if (writable) {
@@ -24510,7 +24511,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     if (openHere && currentId == openId) {
-      if (_loc[openId] == to) {
+      final rec = _recovery;
+      // Edits kept under the old folder for this page are resolved first (R-6): the
+      // page is opened again once recovery has moved them, never from the older file.
+      final keptOld = writable && rec != null && rec.entriesFor(_normalizePath(from), openId).any((x) => _waitingEntry(rec, x));
+      if (keptOld && _loc[openId] == to) {
+        _disposeCurrent();
+        reopenAfterRecovery = openId;
+        superseded = true; // no fallback page: the page itself comes back
+      } else if (_loc[openId] == to) {
         _disposeCurrent();
         final chosen = writable ? keptAdopted[openId] : null;
         if (chosen != null) await _readopt(openId, chosen, to);
@@ -24553,7 +24562,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (writable && !_disposed) {
       _queueCoverTries(force: false);
       // Entries kept under the old folder are re-keyed to the new one.
-      if (_folderMoves.containsKey(id)) unawaited(_recoverPending(onlyLoc: to));
+      if (_folderMoves.containsKey(id)) {
+        final reopen = reopenAfterRecovery;
+        unawaited(
+          _recoverPending(onlyLoc: to).then<void>((_) async {
+            if (reopen == null || _disposed || _current != null || _openingId != null) return;
+            try {
+              await open(reopen);
+            } on Object catch (e) {
+              debugPrint('Opening page $reopen after its kept edits moved failed: $e');
+            }
+          }),
+        );
+      }
     }
     await _promoteReleased();
     // Conflict copies found at the destination are merged now, as when a binder comes back.

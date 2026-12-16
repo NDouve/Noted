@@ -1351,6 +1351,31 @@ void main() {
       expect(File('$newer/$x.canvas').readAsStringSync().contains('typed') || nb.current?.page.node('typed') != null || kept, isTrue, reason: 'the edit is not lost');
     });
 
+    test('an open page with edits kept under the old folder is not opened from the older file (R-6)', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.open(x);
+      await nb.flush();
+      final newer = '${binderRoot().path}/Work';
+      Directory(a.path).renameSync(newer);
+      nb.current!.insertBox(extra('typed'));
+      await nb.flush(); // the folder is gone: the save fails and the edit is kept in recovery
+      expect(nb.trouble.kind, TroubleKind.failing);
+      await nb.checkFolders();
+      await nb.discoverBinders();
+      await nb.settleRenamesForTest();
+      await until(nb, () => File('$newer/$x.canvas').readAsStringSync().contains('typed'));
+      expect(name(pathOf(nb, id)), 'Work');
+      expect(File('$newer/$x.canvas').readAsStringSync().contains('typed'), isTrue, reason: 'the kept edit landed in the new folder');
+      await until(nb, () => nb.currentId == x);
+      expect(nb.current!.page.node('typed'), isNotNull, reason: 'the page on screen has the kept edit');
+      expect(nb.current!.readOnly, isFalse);
+      expect((await nb.recoveryStoreForTest!.list()).entries, isEmpty);
+    });
+
     test('a conflict copy that came with the folder is merged at once (R-8)', () async {
       final nb = make();
       await nb.load();
