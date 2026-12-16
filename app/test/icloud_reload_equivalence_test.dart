@@ -1282,12 +1282,13 @@ class _Sim {
         await quit();
         await launch();
       case 'closeDuringSweep':
-        // The folder is released and picked again (a binder closed, a folder
+        // The folder is released (a binder closed, a folder
         // switched, a re-pick) while a scan's sweep is held at its first await.
-        await duringSweep(() async {
-          unregisterCoordinator(drivePath);
-          _wrap();
-        });
+        // It is picked again only after the held sweep went on without a root.
+        await duringSweep(
+          () async => unregisterCoordinator(drivePath),
+          after: () async => _wrap(),
+        );
       case 'quitDuringSweep':
         // The process ends while a scan's sweep is held; the sweep is released
         // after the folder access ended and before the new life registers.
@@ -2406,7 +2407,11 @@ class _Sim {
   /// has ended the folder access, before anything registers again. The verify
   /// then finds the marker in a saved file only if nothing moved the leftover
   /// meanwhile and the new life landed the version.
-  Future<void> duringSweep(Future<void> Function() during, {bool releaseAtEnd = false}) async {
+  Future<void> duringSweep(
+    Future<void> Function() during, {
+    bool releaseAtEnd = false,
+    Future<void> Function()? after,
+  }) async {
     final file = pick((f) => !evicted.containsKey(f.path));
     if (file == null) return;
     final text = readText(file);
@@ -2458,6 +2463,7 @@ class _Sim {
     } on Object {
       // A scan of a life that ended fails; what it left is in the files.
     }
+    await after?.call();
   }
 
   Future<void> plantLeftover() async {
