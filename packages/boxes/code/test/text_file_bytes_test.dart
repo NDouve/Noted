@@ -116,6 +116,7 @@ void main() {
         jsonEncode((reloaded.node(h.id)! as BoxRecord).data!.decode()),
         jsonEncode((h.c.page.node(h.id)! as BoxRecord).data!.decode()),
       );
+      expect(((reloaded.node(h.id)! as BoxRecord).data!.decode()! as Map)['file'], containsPair('later', 1));
     });
   });
 
@@ -185,6 +186,16 @@ void main() {
       await h.type(t, '\ntwo\nthree');
       await h.blur(t);
       expect(savedText(h, store), 'one\ntwo\nthree');
+    });
+
+    codeTest('the edit cap counts CRLF for every break of a file with any CRLF, even when the first is LF', (t) async {
+      // Text 1048570 bytes + 2 LF; the cap counts 2 per break (4) and 2 for the
+      // final break: exactly 1 MiB, so one more line is over.
+      final raw = '${'a' * 300000}\n${'b' * 300000}\r\n${'c' * 448570}\r\n';
+      final (h, _) = await open(t, utf8.encode(raw));
+      await h.type(t, '\n');
+      expect(h.saved.draft, isNull);
+      expect(find.text('A text file can be edited here up to 1 MB.'), findsOneWidget);
     });
 
     test('the export of a draft equal to the file is the file, byte for byte', () async {
