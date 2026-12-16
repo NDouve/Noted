@@ -156,7 +156,7 @@ void main() {
     expect(((view['entries']! as List).last as Map)['occurrences'], 2, reason: 'the larger count');
     final hash = InboxFile.parse(File('$trips/Inbox-conflict-0123abcd.md').readAsBytesSync()).entries.last.hash;
     setState({
-      'entries': {hash: {'status': 'filed', 'at': '2026-12-15T11:00:00Z', 'n': 1, 'removed': 1, 'filed': [{'page': Ids.binderPage, 'box': 'bx'}]}},
+      'entries': {hash: {'status': 'filed', 'at': '2026-12-15T11:00:00Z', 'n': 1, 'filed': [{'page': Ids.binderPage, 'box': 'bx'}]}},
     });
     view = await read();
     final filed = (view['entries']! as List).first as Map;

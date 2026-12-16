@@ -29,6 +29,11 @@ const int inboxStateFormat = 1;
 
 Map<String, Object?> _map(Object? v) => v is Map ? {for (final e in v.entries) '${e.key}': e.value} : <String, Object?>{};
 
+// Whether the unreadable key [k] (`entries/<key>` or `pending/<key>`) has a
+// readable record or pending append.
+bool _hasReadable(String k, Map<String, InboxRecord> entries, Map<String, InboxPending> pending) =>
+    k.startsWith('entries/') ? entries.containsKey(k.substring(8)) : pending.containsKey(k.substring(k.indexOf('/') + 1));
+
 int _count(Object? v, int fallback) => v is int && v >= 0 ? v : fallback;
 
 String? _str(Object? v) => v is String ? v : null;
@@ -351,12 +356,14 @@ final class InboxState {
       'identified': {...identifiedExtra, if (identifiedAt != null) 'at': identifiedAt, if (identifiedBy != null) 'by': identifiedBy},
     'entries': {
       for (final e in entries.entries) e.key: e.value.toJson(),
-      for (final e in unreadable.entries) if (e.key.startsWith('entries/')) e.key.substring(8): e.value,
+      for (final e in unreadable.entries)
+        if (e.key.startsWith('entries/') && !entries.containsKey(e.key.substring(8))) e.key.substring(8): e.value,
     },
     if (pending.isNotEmpty || unreadable.keys.any((k) => k.startsWith('pending/')))
       'pending': {
         for (final e in pending.entries) e.key: e.value.toJson(),
-        for (final e in unreadable.entries) if (e.key.startsWith('pending/')) e.key.substring(8): e.value,
+        for (final e in unreadable.entries)
+          if (e.key.startsWith('pending/') && !pending.containsKey(e.key.substring(8))) e.key.substring(8): e.value,
       },
   };
 
@@ -380,7 +387,11 @@ final class InboxState {
       identifiedAt: idFirst ? identifiedAt : (o.identifiedAt ?? identifiedAt),
       identifiedBy: idFirst ? identifiedBy : (o.identifiedBy ?? identifiedBy),
       identifiedExtra: {...o.identifiedExtra, ...identifiedExtra},
-      unreadable: {...o.unreadable, ...unreadable},
+      // An unreadable value never stands beside a readable one of its key.
+      unreadable: {
+        for (final e in {...o.unreadable, ...unreadable}.entries)
+          if (!_hasReadable(e.key, entries, pending)) e.key: e.value,
+      },
       entries: entries,
       pending: pending,
       extra: {...o.extra, ...extra},
@@ -400,9 +411,10 @@ final class InboxState {
 }
 
 /// The unfiled occurrences of [hash] across Inbox.md and its copies (R-1):
-/// `max(0, mainCount - held) + max(0, max over copies (copyCount - mainCount
-/// - removed))`, where `held` is `n - removed` of its filed or dismissed
-/// record. [mainCount] is its occurrences in the inbox file (0 when none) and
+/// `max(0, main + extra - held)`, where `extra` is the most any copy holds
+/// beyond `main + removed` (`max over copies of max(0, copyCount - main -
+/// removed)`, what D would append) and `held` is `n - removed` of its filed or
+/// dismissed record. [mainCount] is its occurrences in the inbox file (0 when none) and
 /// [copyCounts] those in each identified copy. The same rule decides what D
 /// appends from a copy.
 int inboxUnfiledOccurrences(InboxState state, String hash, int mainCount, Iterable<int> copyCounts) {
@@ -412,7 +424,10 @@ int inboxUnfiledOccurrences(InboxState state, String hash, int mainCount, Iterab
     final e = c - mainCount - removed;
     if (e > extra) extra = e;
   }
-  return state.unfiled(hash, mainCount) + extra;
+  // Inbox.md after D's merge holds main + extra; `held` of those are filed or
+  // dismissed.
+  final open = mainCount + extra - (state.record(hash)?.held ?? 0);
+  return open > 0 ? open : 0;
 }
 
 /// Which occurrences of each hash of a copy [copy] Inbox.md is missing:

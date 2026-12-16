@@ -86,6 +86,29 @@ void main() {
     expect(inboxUnfiledOccurrences(kept, 'h', 2, [2]), 1);
     expect(inboxUnfiledOccurrences(kept, 'h', 1, [3]), 2, reason: 'a copy holding more than Inbox.md and removed');
     expect(inboxUnfiledOccurrences(InboxState.empty, 'h', 0, [1]), 1);
+    // Filed once, a copy holds it and Inbox.md doesn't (D would append it): not open.
+    expect(inboxUnfiledOccurrences(kept, 'h', 0, [1]), 0);
+    // Cleaned up since: not open either.
+    expect(inboxUnfiledOccurrences(s, 'h', 0, [1]), 0);
+    // One in Inbox.md filed; the copy holds two: one is open.
+    expect(inboxUnfiledOccurrences(kept, 'h', 1, [2]), 1);
+  });
+
+  test('an unreadable value never overrides a readable record or pending append of its key', () {
+    final good = read({
+      'entries': {'h': {'status': 'filed', 'at': 't', 'n': 1}},
+      'pending': {'h:d': {'text': 'x', 'n': 1}},
+    });
+    final broken = read({
+      'entries': {'h': 'junk', 'k': 'junk-only'},
+      'pending': {'h:d': 7},
+    });
+    for (final u in [InboxState.union([good, broken]), InboxState.union([broken, good])]) {
+      final j = jsonDecode(jsonEncode(u.toJson())) as Map;
+      expect((j['entries'] as Map)['h'], {'status': 'filed', 'at': 't', 'n': 1});
+      expect((j['entries'] as Map)['k'], 'junk-only', reason: 'alone, it is kept');
+      expect((j['pending'] as Map)['h:d'], {'text': 'x', 'n': 1});
+    }
   });
 
   test('a newer format is read-only', () {
