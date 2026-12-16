@@ -581,6 +581,12 @@ void main() {
       String title, {
       required bool kill,
     }) async {
+      // The notebooks of an earlier run are done: none may look at the files being cleared.
+      for (final old in [...opened]) {
+        await old.flush();
+        old.dispose();
+      }
+      opened.clear();
       if (binderRoot().existsSync()) binderRoot().deleteSync(recursive: true);
       if (pages.existsSync()) pages.deleteSync(recursive: true);
       for (final f in [binders, settingsFile]) {

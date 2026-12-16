@@ -10046,14 +10046,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final cloud = icloud;
     if (cloud == null || !cloud.active) return null;
     final k = _key(path);
+    final kr = cloud.keyOf(path);
     final parent = _key(File(path).parent.path);
+    final parentR = cloud.keyOf(File(path).parent.path);
     // The app's own storage needs no entry.
     var parentOk = !appleMode() || cloud.ownFolders.any((o) => parent == _key(o) || parent.startsWith('${_key(o)}/'));
     for (final e in cloud.entries) {
       final ek = _key(e.path);
-      if (ek == k) continue;
-      if (ek.startsWith('$k/')) return 'A folder Noted keeps access to is inside this binder.';
-      if (cloud.accessOf(e.path) == CloudAccess.live && (parent == ek || parent.startsWith('$ek/'))) parentOk = true;
+      final er = cloud.keyOf(e.path);
+      if (ek == k || er == kr) continue;
+      // Entries are real paths: the binder is compared by its real path too.
+      if (ek.startsWith('$k/') || er.startsWith('$kr/') || er.startsWith('$k/')) return 'A folder Noted keeps access to is inside this binder.';
+      final live = cloud.accessOf(e.path) == CloudAccess.live;
+      if (live && (parent == ek || parent.startsWith('$ek/') || parentR == er || parentR.startsWith('$er/'))) parentOk = true;
     }
     return parentOk ? null : "Noted doesn't have access to the folder that holds this binder.";
   }

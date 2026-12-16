@@ -750,6 +750,10 @@ class IcloudFolders extends ChangeNotifier {
     return k;
   }
 
+  /// The comparison key of [path]: its real path, so that a short (8.3) name,
+  /// a link or a differing case does not tell two spellings of one folder apart.
+  String keyOf(String path) => _k(path);
+
   bool _same(String a, String b) => _k(a) == _k(b);
 
   // The probe on record for [path] in [list], carried over a replaced entry.
