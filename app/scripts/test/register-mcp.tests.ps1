@@ -595,6 +595,31 @@ foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
       (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 0
     }
 
+    It 'leaves the changed bytes on disk when they cannot be renamed to unexpected-*, and the next sweep turns them into an aside (B2)' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $p = Start-Running $script:stable
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      Stop-ScratchExe $p
+      $script:procs = @()
+      $script:InstallHook = { param($s)
+        if ($s -eq 'gone') { [IO.File]::WriteAllText((Get-Mcp 'noted_mcp.gone-*.exe')[0].FullName, 'bytes that must survive') }
+        # The rename to unexpected-* cannot happen: another program holds the file.
+        if ($s -eq 'mismatch-closed') { Hold-File ((Get-Mcp 'noted_mcp.gone-*.exe')[0].FullName) 'None' | Out-Null }
+      }
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      $script:InstallHook = $null
+      Release-Held
+      $left = Get-Mcp 'noted_mcp.gone-*.exe'
+      $left.Count | Should Be 1
+      [IO.File]::ReadAllText($left[0].FullName) | Should Be 'bytes that must survive'
+      # The next install turns it into an aside and, as it does not answer as the server, keeps it.
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      (Get-Mcp 'noted_mcp.gone-*.exe').Count | Should Be 0
+      $aside = Get-Mcp 'noted_mcp.old-*.exe'
+      $aside.Count | Should Be 1
+      [IO.File]::ReadAllText($aside[0].FullName) | Should Be 'bytes that must survive'
+    }
+
     It 'does not let bytes be put at the private name after it was hashed (B1)' {
       Invoke-Install $script:v1 '0.1' | Out-Null
       $p = Start-Running $script:stable
@@ -1030,6 +1055,15 @@ Describe 'register-mcp.ps1' {
     Run-Register @{ NoCopy = $true; SkipCode = $false; ClaudeCommand = $cmd } | Out-Null
     (Get-FileHash -LiteralPath $script:release).Hash | Should Be $before
     Test-Path "$($script:release).moved" | Should Be $false
+  }
+
+  It 'refuses to register an exe in place that another program holds without sharing, saying it could not be held (N2)' {
+    New-FakeMcpServer $script:release '0.3' 'in place'
+    $h = New-Object IO.FileStream($script:release, 'Open', 'Read', ([IO.FileShare]'None'))
+    $msg = ''
+    try { Run-Register @{ NoCopy = $true; SkipCode = $false } | Out-Null } catch { $msg = $_.Exception.Message } finally { $h.Dispose() }
+    $msg | Should Match 'could not be held to check it; nothing was registered'
+    Test-Path (Join-Path $script:app 'fakebin\claude.log') | Should Be $false
   }
 
   It 'keeps the verified copy from being replaced while the clients are registered (R-2)' {

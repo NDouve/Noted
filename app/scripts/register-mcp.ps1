@@ -569,35 +569,50 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         $gone = NewName 'gone'
         try { Move-Plain $f.FullName $gone } catch { Write-Host "Kept $($f.FullName): it could not be renamed to be deleted."; continue }
         Step 'gone'
-        # Held with no sharing, and set to be deleted when closed: what is
-        # hashed through this handle is exactly what closing it deletes. A
-        # file that cannot be held (a running exe) goes back to an aside name.
-        $gh = $null
-        try { $gh = New-Object IO.FileStream($gone, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose) } catch { }
-        if (-not $gh) { try { Move-Plain $gone (NewName 'old') } catch { }; continue }
-        $h2 = $null; try { $h2 = Get-GuardSha $gh } catch { }
-        Step 'gone-hashed'
-        if ($h2 -eq $h0) { $gh.Dispose(); $gh = $null; continue }
-        # Not the file that was probed: its bytes are copied out, and checked,
-        # before the handle is closed.
-        $other = NewName 'unexpected'
-        $saved = $false
+        # Held with no sharing (readable, deletable by this handle only):
+        # what is hashed through the handle is exactly what its delete
+        # removes. A file that cannot be held (a running exe) goes back to an
+        # aside name. Nothing is ever deleted by a handle that was not hashed.
+        $sh = $null
         try {
-          $gh.Position = 0
-          $out = [IO.File]::Open($other, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-          try { $gh.CopyTo($out); $out.Flush($true) } finally { $out.Dispose() }
-          $saved = ((Get-Sha $other) -eq $h2)
-        } catch { }
-        if ($saved) {
-          Write-Host "Kept ${other}: the file at $($f.FullName) was changed after it was checked, so it was not deleted."
-        } else {
-          # It could not be copied out: leave it at the private name, not deleted.
-          # (Closing the handle would delete it, so the handle is kept until
-          # the install ends.)
-          Write-Host "The file at $($f.FullName) was changed after it was checked and could not be copied to ${other}; it is at $gone until this install ends."
-          $keep = $gh; $gh = $null
+          if (-not ('NotedFileHold' -as [type])) {
+            Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class NotedFileHold {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetFileInformationByHandle(SafeFileHandle handle, int infoClass, ref byte info, int size);
+  public static SafeFileHandle Open(string path) { return CreateFileW(path, 0x80000000u | 0x00010000u, 0, IntPtr.Zero, 3, 0x80, IntPtr.Zero); }
+  public static bool Delete(SafeFileHandle handle) { byte on = 1; return SetFileInformationByHandle(handle, 4, ref on, 1); }
+}
+"@
+          }
+          $sh = [NotedFileHold]::Open($gone)
+          if ($sh.IsInvalid) { $sh = $null }
+        } catch { $sh = $null }
+        if (-not $sh) { try { Move-Plain $gone (NewName 'old') } catch { }; continue }
+        $gs = New-Object IO.FileStream($sh, [IO.FileAccess]::Read)
+        $h2 = $null; try { $h2 = Get-GuardSha $gs } catch { }
+        Step 'gone-hashed'
+        if ($h2 -eq $h0) {
+          $deleted = $false
+          try { $deleted = [NotedFileHold]::Delete($sh) } catch { }
+          $gs.Dispose()
+          # A file that is still there (a running exe cannot be deleted) is an aside again.
+          if (Test-Path -LiteralPath $gone) { try { Move-Plain $gone (NewName 'old') } catch { } }
+          continue
         }
-        if ($gh) { $gh.Dispose() }
+        # Not the file that was probed: it is kept, never deleted. Renamed to
+        # unexpected-*; where that fails it stays at the private name, which
+        # the next sweep turns into an aside.
+        $gs.Dispose()
+        Step 'mismatch-closed'
+        $other = NewName 'unexpected'
+        try { Move-Plain $gone $other; Write-Host "Kept ${other}: the file at $($f.FullName) was changed after it was checked, so it was not deleted." }
+        catch { Write-Host "Kept ${gone}: the file at $($f.FullName) was changed after it was checked, so it was not deleted; the next install sweeps it." }
       }
       Step '6'
       $after = $null
@@ -1066,7 +1081,11 @@ function Get-ExpectedServerVersion([string]$Path) {
 # its probe; the caller keeps it until both clients are registered.
 function Assert-InPlaceServer([string]$Path) {
   $expect = Get-ExpectedServerVersion $Path
-  $held = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+  $held = $null
+  for ($i = 1; $i -le 5 -and -not $held; $i++) {
+    try { $held = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read) } catch { if ($i -lt 5) { Start-Sleep -Milliseconds 200 } }
+  }
+  if (-not $held) { throw "$Path could not be held to check it; nothing was registered with Claude." }
   try {
     $r = Get-McpServerVersion $Path (Join-Path ([IO.Path]::GetTempPath()) "noted-mcp-probe-$([guid]::NewGuid().ToString('N'))")
     if (-not $r.Ok) { throw "$Path did not answer as the Noted server ($($r.Error)); nothing was registered with Claude." }
