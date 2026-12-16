@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted_core/noted_core.dart';
 
@@ -56,6 +58,48 @@ void main() {
 
     test('handles empty arrays', () {
       expect(JsonSpanReader.readArray(' [ ] '), isEmpty);
+    });
+  });
+
+  group('removeTopLevelMembers (design R-6)', () {
+    String cut(String src, Set<String> keys, {bool bom = false}) {
+      final bytes = [if (bom) ...[0xEF, 0xBB, 0xBF], ...utf8.encode(src)];
+      final out = removeTopLevelMembers(bytes, keys);
+      expect(bom ? out.take(3).toList() : <int>[], bom ? [0xEF, 0xBB, 0xBF] : <int>[], reason: 'the BOM stays');
+      final text = utf8.decode(bom ? out.sublist(3) : out);
+      expect(() => jsonDecode(text), returnsNormally, reason: 'the output parses: $text');
+      return text;
+    }
+
+    const indented = '{\r\n  "a": 1,\r\n  "b": {"x": [1, 2]},\r\n  "c": "three",\r\n  "d": null\r\n}\r\n';
+
+    test('the member first, middle, last and only', () {
+      expect(cut(indented, {'a'}), '{\r\n  "b": {"x": [1, 2]},\r\n  "c": "three",\r\n  "d": null\r\n}\r\n');
+      expect(cut(indented, {'b'}), '{\r\n  "a": 1,\r\n  "c": "three",\r\n  "d": null\r\n}\r\n');
+      expect(cut(indented, {'d'}), '{\r\n  "a": 1,\r\n  "b": {"x": [1, 2]},\r\n  "c": "three"\r\n}\r\n');
+      expect(cut('{"only":1}', {'only'}), '{}');
+    });
+
+    test('adjacent members form one run; every member removed cuts no comma', () {
+      expect(cut(indented, {'a', 'b'}), '{\r\n  "c": "three",\r\n  "d": null\r\n}\r\n');
+      expect(cut(indented, {'c', 'd'}), '{\r\n  "a": 1,\r\n  "b": {"x": [1, 2]}\r\n}\r\n');
+      expect(cut('{"a":1, "b":2}', {'a', 'b'}), '{}');
+      expect(cut(indented, {'a', 'c'}), '{\r\n  "b": {"x": [1, 2]},\r\n  "d": null\r\n}\r\n');
+    });
+
+    test('a duplicate key next to itself, and an escaped spelling, are removed', () {
+      expect(cut('{"a":1,"x":1,"x":2,"b":3}', {'x'}), '{"a":1,"b":3}');
+      expect(cut(r'{"a":1,"x":2,"b":3,"x":4}', {'x'}), '{"a":1,"b":3}');
+    });
+
+    test('BOM, no final newline and unrelated bytes stay', () {
+      expect(cut('{"a":1.50,"inboxState":{"k":1},"z":"\\u00e9"}', {'inboxState'}, bom: true), '{"a":1.50,"z":"\\u00e9"}');
+    });
+
+    test('no listed member: the bytes come back as they were; not an object throws', () {
+      final src = utf8.encode(' { "a" : 1 } ');
+      expect(removeTopLevelMembers(src, {'q'}), src);
+      expect(() => removeTopLevelMembers(utf8.encode('[1]'), {'a'}), throwsFormatException);
     });
   });
 

@@ -31,8 +31,17 @@ Map<String, Object?> _map(Object? v) => v is Map ? {for (final e in v.entries) '
 
 // Whether the unreadable key [k] (`entries/<key>` or `pending/<key>`) has a
 // readable record or pending append.
-bool _hasReadable(String k, Map<String, InboxRecord> entries, Map<String, InboxPending> pending) =>
-    k.startsWith('entries/') ? entries.containsKey(k.substring(8)) : pending.containsKey(k.substring(k.indexOf('/') + 1));
+bool _hasReadable(
+  String k,
+  Map<String, InboxRecord> entries,
+  Map<String, InboxPending> pending,
+  Map<String, InboxCleaning> cleaning,
+) {
+  final key = k.substring(k.indexOf('/') + 1);
+  return k.startsWith('entries/')
+      ? entries.containsKey(key)
+      : (k.startsWith('cleaning/') ? cleaning.containsKey(key) : pending.containsKey(key));
+}
 
 int _count(Object? v, int fallback) => v is int && v >= 0 ? v : fallback;
 
@@ -72,6 +81,49 @@ final class InboxTarget {
     );
   }
 
+  /// This target and [other] (equal by page and box) as one: the union of the
+  /// keys they don't know. On a key both hold, [preferThis] says whose value
+  /// wins; null takes the smaller canonical JSON.
+  InboxTarget mergedWith(InboxTarget other, {bool? preferThis}) {
+    final out = <String, Object?>{...other.extra, ...extra};
+    for (final k in extra.keys) {
+      if (!other.extra.containsKey(k)) continue;
+      final mine = preferThis ?? _canonical(extra[k]).compareTo(_canonical(other.extra[k])) <= 0;
+      out[k] = mine ? extra[k] : other.extra[k];
+    }
+    return InboxTarget(page, box, extra: out);
+  }
+
+  /// [first] then [second], targets equal by page and box merged into one at
+  /// the first's position. [firstWins]: see [mergedWith].
+  static List<InboxTarget> mergeLists(Iterable<InboxTarget> first, Iterable<InboxTarget> second, {bool? firstWins}) {
+    final out = dedupe(first);
+    for (final t in dedupe(second)) {
+      final i = out.indexOf(t);
+      if (i < 0) {
+        out.add(t);
+      } else {
+        out[i] = out[i].mergedWith(t, preferThis: firstWins);
+      }
+    }
+    return out;
+  }
+
+  /// [targets] with those equal by page and box merged (the smaller canonical
+  /// JSON on a clash), in first-seen order.
+  static List<InboxTarget> dedupe(Iterable<InboxTarget> targets) {
+    final out = <InboxTarget>[];
+    for (final t in targets) {
+      final i = out.indexOf(t);
+      if (i < 0) {
+        out.add(t);
+      } else {
+        out[i] = out[i].mergedWith(t);
+      }
+    }
+    return out;
+  }
+
   Map<String, Object?> toJson() => {...extra, 'page': page, if (box != null) 'box': box};
 
   @override
@@ -84,11 +136,16 @@ final class InboxTarget {
 /// A File in progress: the page and the box id it finishes into, and who is
 /// filing (`user`; only a user's filing is resumed).
 final class InboxFiling {
-  const InboxFiling(this.page, this.box, {this.by, this.extra = const {}});
+  const InboxFiling(this.page, this.box, {this.by, this.c, this.r, this.extra = const {}});
 
   final String page;
   final String box;
   final String? by;
+
+  /// The union count of the entry's occurrences and its `removed`, read when
+  /// the user acted: the filing ends with `n = max(n, r + c)` (design R-5).
+  final int? c;
+  final int? r;
   final Map<String, Object?> extra;
 
   bool get byUser => by == 'user';
@@ -102,11 +159,77 @@ final class InboxFiling {
       m['page']! as String,
       m['box']! as String,
       by: _str(m['by']),
-      extra: {for (final e in m.entries) if (!const {'page', 'box', 'by'}.contains(e.key)) e.key: e.value},
+      c: _count(m['c'], -1) < 0 ? null : m['c']! as int,
+      r: _count(m['r'], -1) < 0 ? null : m['r']! as int,
+      extra: {for (final e in m.entries) if (!const {'page', 'box', 'by', 'c', 'r'}.contains(e.key)) e.key: e.value},
     );
   }
 
-  Map<String, Object?> toJson() => {...extra, 'page': page, 'box': box, if (by != null) 'by': by};
+  Map<String, Object?> toJson() => {
+    ...extra,
+    'page': page,
+    'box': box,
+    if (by != null) 'by': by,
+    if (c != null) 'c': c,
+    if (r != null) 'r': r,
+  };
+}
+
+Map<String, int> _counts(Object? v) => {
+  for (final e in _map(v).entries)
+    if (e.value is int && (e.value as int) >= 0) e.key: e.value as int,
+};
+
+/// A cleanup this device started and hasn't settled (design C): the `Inbox.md`
+/// it started from and meant to publish (by `H32`), and per hash how many
+/// occurrences it cuts (`k`) and the `removed` that gives (`removedTo`).
+final class InboxCleaning {
+  const InboxCleaning({
+    required this.from,
+    required this.to,
+    this.k = const {},
+    this.removedTo = const {},
+    this.at,
+    this.extra = const {},
+  });
+
+  final String from;
+  final String to;
+  final Map<String, int> k;
+  final Map<String, int> removedTo;
+  final String? at;
+  final Map<String, Object?> extra;
+
+  static InboxCleaning? tryRead(Object? v) {
+    if (v is! Map || v['from'] is! String || v['to'] is! String) return null;
+    final m = _map(v);
+    return InboxCleaning(
+      from: m['from']! as String,
+      to: m['to']! as String,
+      k: _counts(m['k']),
+      removedTo: _counts(m['removedTo']),
+      at: _str(m['at']),
+      extra: {for (final e in m.entries) if (!const {'from', 'to', 'k', 'removedTo', 'at'}.contains(e.key)) e.key: e.value},
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    ...extra,
+    'from': from,
+    'to': to,
+    'k': k,
+    'removedTo': removedTo,
+    if (at != null) 'at': at,
+  };
+
+  /// The earlier `at`, then the smaller canonical JSON.
+  InboxCleaning merge(InboxCleaning o) {
+    if (at != o.at) {
+      final first = at == null ? false : (o.at == null || at!.compareTo(o.at!) < 0);
+      return first ? this : o;
+    }
+    return _canonical(toJson()).compareTo(_canonical(o.toJson())) <= 0 ? this : o;
+  }
 }
 
 /// What the binder records about one entry hash.
@@ -156,15 +279,16 @@ final class InboxRecord {
     if (f is List) {
       for (final t in f) {
         final r = InboxTarget.tryRead(t);
-        if (r != null && !filed.contains(r)) filed.add(r);
+        if (r != null) filed.add(r);
       }
     }
+    final merged = InboxTarget.dedupe(filed);
     return InboxRecord(
       status: status,
       at: _str(m['at']),
       n: _count(m['n'], status == null ? 0 : 1),
       removed: _count(m['removed'], 0),
-      filed: filed,
+      filed: merged,
       filing: InboxFiling.tryRead(m['filing']),
       extra: {for (final e in m.entries) if (!_known.contains(e.key)) e.key: e.value},
     );
@@ -200,7 +324,7 @@ final class InboxRecord {
     } else {
       (win, lose) = _canonical(toJson()).compareTo(_canonical(other.toJson())) <= 0 ? (this, other) : (other, this);
     }
-    final filed = [...win.filed, for (final t in lose.filed) if (!win.filed.contains(t)) t];
+    final filed = InboxTarget.mergeLists(win.filed, lose.filed, firstWins: true);
     InboxFiling? filing;
     for (final f in [win.filing, lose.filing]) {
       if (f != null && !filed.contains(f.target)) {
@@ -267,6 +391,7 @@ final class InboxState {
     this.identifiedExtra = const {},
     this.entries = const {},
     this.pending = const {},
+    this.cleaning = const {},
     this.unreadable = const {},
     this.extra = const {},
   });
@@ -298,6 +423,15 @@ final class InboxState {
         unreadable['pending/${e.key}'] = e.value;
       }
     }
+    final cleaning = <String, InboxCleaning>{};
+    for (final e in _map(m['cleaning']).entries) {
+      final c = InboxCleaning.tryRead(e.value);
+      if (c != null) {
+        cleaning[e.key] = c;
+      } else {
+        unreadable['cleaning/${e.key}'] = e.value;
+      }
+    }
     return InboxState(
       format: _count(m['format'], inboxStateFormat),
       created: _str(m['created']),
@@ -306,12 +440,13 @@ final class InboxState {
       identifiedExtra: id is Map ? {for (final e in _map(id).entries) if (!const {'at', 'by'}.contains(e.key)) e.key: e.value} : const {},
       entries: entries,
       pending: pending,
+      cleaning: cleaning,
       unreadable: unreadable,
       extra: {for (final e in m.entries) if (!_known.contains(e.key)) e.key: e.value},
     );
   }
 
-  static const _known = {'format', 'created', 'identified', 'entries', 'pending'};
+  static const _known = {'format', 'created', 'identified', 'entries', 'pending', 'cleaning'};
 
   final int format;
 
@@ -331,6 +466,9 @@ final class InboxState {
 
   final Map<String, InboxRecord> entries;
   final Map<String, InboxPending> pending;
+
+  /// Cleanups not yet settled, by device.
+  final Map<String, InboxCleaning> cleaning;
   final Map<String, Object?> extra;
 
   /// A newer format: read, never written ("Update Noted").
@@ -365,7 +503,20 @@ final class InboxState {
         for (final e in unreadable.entries)
           if (e.key.startsWith('pending/') && !pending.containsKey(e.key.substring(8))) e.key.substring(8): e.value,
       },
+    if (cleaning.isNotEmpty || unreadable.keys.any((k) => k.startsWith('cleaning/')))
+      'cleaning': {
+        for (final e in cleaning.entries) e.key: e.value.toJson(),
+        for (final e in unreadable.entries)
+          if (e.key.startsWith('cleaning/') && !cleaning.containsKey(e.key.substring(9))) e.key.substring(9): e.value,
+      },
   };
+
+  /// Whether this state holds everything [o] holds: folding [o] in (the union)
+  /// changes nothing. The check before a binder temp or copy carrying inbox
+  /// state may go: every `pending` key with its text and an `n` at least as
+  /// high, every record's `n`, `removed`, status and targets, `filing`,
+  /// `cleaning` and `identified`.
+  bool covers(InboxState o) => _canonical(merge(o).toJson()) == _canonical(toJson());
 
   /// The union of two states (a binder file and a copy of it).
   InboxState merge(InboxState o) {
@@ -379,6 +530,11 @@ final class InboxState {
       final mine = pending[e.key];
       pending[e.key] = mine == null ? e.value : mine.merge(e.value);
     }
+    final cleaning = <String, InboxCleaning>{...this.cleaning};
+    for (final e in o.cleaning.entries) {
+      final mine = cleaning[e.key];
+      cleaning[e.key] = mine == null ? e.value : mine.merge(e.value);
+    }
     String? earlier(String? a, String? b) => a == null ? b : (b == null ? a : (a.compareTo(b) <= 0 ? a : b));
     final idFirst = identifiedAt != null && (o.identifiedAt == null || identifiedAt!.compareTo(o.identifiedAt!) <= 0);
     return InboxState(
@@ -390,10 +546,11 @@ final class InboxState {
       // An unreadable value never stands beside a readable one of its key.
       unreadable: {
         for (final e in {...o.unreadable, ...unreadable}.entries)
-          if (!_hasReadable(e.key, entries, pending)) e.key: e.value,
+          if (!_hasReadable(e.key, entries, pending, cleaning)) e.key: e.value,
       },
       entries: entries,
       pending: pending,
+      cleaning: cleaning,
       extra: {...o.extra, ...extra},
     );
   }

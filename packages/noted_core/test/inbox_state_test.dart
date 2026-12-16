@@ -173,6 +173,72 @@ void main() {
     expect(s.unfiled('zz', 3), 3);
   });
 
+  group('targets equal by (page, box) merge their unknown keys (design R-5)', () {
+    Map<String, Object?> rec(List<Map<String, Object?>> filed, {String at = 't'}) => {
+      'entries': {'h': {'status': 'filed', 'at': at, 'n': 1, 'filed': filed}},
+    };
+
+    Map<String, Object?> back(InboxState s) => jsonDecode(jsonEncode(s.toJson())) as Map<String, Object?>;
+
+    test('a union keeps both sides keys; on a key both hold, the winning record wins', () {
+      final a = read(rec([{'page': 'p', 'box': 'b', 'x': 1, 'both': 'a'}], at: '1'));
+      final b = read(rec([{'page': 'p', 'box': 'b', 'y': 2, 'both': 'b'}], at: '2'));
+      for (final u in [a.merge(b), b.merge(a)]) {
+        final filed = ((back(u)['entries'] as Map)['h'] as Map)['filed'] as List;
+        expect(filed, [{'page': 'p', 'box': 'b', 'x': 1, 'y': 2, 'both': 'a'}], reason: 'the earlier at wins');
+      }
+    });
+
+    test('duplicates inside one record merge their keys, the smaller canonical JSON on a clash', () {
+      final s = read(rec([{'page': 'p', 'box': 'b', 'x': 1, 'both': 'z'}, {'page': 'p', 'box': 'b', 'y': 2, 'both': 'a'}]));
+      final filed = ((back(s)['entries'] as Map)['h'] as Map)['filed'] as List;
+      expect(filed, [{'page': 'p', 'box': 'b', 'x': 1, 'y': 2, 'both': 'a'}]);
+    });
+  });
+
+  group('cleaning and filing counts', () {
+    test('filing.c and filing.r and a cleaning record are read, merged per device and written back', () {
+      final a = read({
+        'entries': {'h': {'at': 't', 'n': 0, 'filing': {'page': 'p', 'box': 'b', 'by': 'user', 'c': 2, 'r': 1, 'future': 1}}},
+        'cleaning': {
+          'd1': {'from': 'aa', 'to': 'bb', 'k': {'h': 1}, 'removedTo': {'h': 1}, 'at': '1', 'future': true},
+          'd2': {'from': 'cc', 'to': 'dd', 'k': {'h': 1}, 'removedTo': {'h': 3}, 'at': '1'},
+        },
+      });
+      final f = a.entries['h']!.filing!;
+      expect((f.c, f.r), (2, 1));
+      expect(a.cleaning.keys, ['d1', 'd2']);
+      expect(a.cleaning['d1']!.removedTo, {'h': 1});
+      final b = read({
+        'cleaning': {'d2': {'from': 'cc', 'to': 'ee', 'k': {'h': 1}, 'removedTo': {'h': 3}, 'at': '2'}},
+      });
+      final u = a.merge(b);
+      expect(u.cleaning['d2']!.to, 'dd', reason: 'the earlier at, as for records');
+      final json = jsonDecode(jsonEncode(u.toJson())) as Map;
+      expect(((json['cleaning'] as Map)['d1'] as Map)['future'], true);
+      expect((((json['entries'] as Map)['h'] as Map)['filing'] as Map)['c'], 2);
+      expect(read(json).toJson(), json);
+    });
+
+    test('covers: every pending key, record count, status, target, filing, cleaning and identified', () {
+      final base = read({
+        'identified': {'at': 't', 'by': 'header'},
+        'entries': {'h': {'status': 'dismissed', 'at': 't', 'n': 1}},
+        'pending': {'h:d': {'text': 'x', 'n': 1, 'at': 't'}},
+      });
+      expect(base.covers(base), isTrue);
+      expect(base.covers(InboxState.empty), isTrue);
+      expect(InboxState.empty.covers(base), isFalse);
+      expect(base.covers(read({'pending': {'g:d': {'text': 'y', 'n': 1}}})), isFalse, reason: 'a pending key it lacks');
+      expect(base.covers(read({'pending': {'h:d': {'text': 'x', 'n': 2}}})), isFalse, reason: 'a lower n');
+      expect(base.covers(read({'entries': {'h': {'status': 'dismissed', 'n': 2, 'at': 't'}}})), isFalse);
+      expect(base.covers(read({'entries': {'h': {'status': 'filed', 'n': 1, 'at': 't'}}})), isFalse, reason: 'a higher status');
+      expect(base.covers(read({'entries': {'h': {'at': 't', 'filing': {'page': 'p', 'box': 'b'}}}})), isFalse);
+      expect(base.covers(read({'cleaning': {'d': {'from': 'a', 'to': 'b', 'at': 't'}}})), isFalse);
+      expect(base.covers(read({'entries': {'h': {'status': 'dismissed', 'at': 't', 'n': 1, 'removed': 1}}})), isFalse);
+    });
+  });
+
   test('missing occurrences of a copy: count in copy - (count in Inbox.md + removed)', () {
     final s = read({'entries': {'h': {'status': 'filed', 'n': 1, 'removed': 1}}});
     expect(inboxMissingOccurrences({'h': 2, 'k': 1}, {'h': 0, 'k': 1}, s), {'h': 1});

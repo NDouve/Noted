@@ -7,6 +7,7 @@ import 'dart:io';
 
 import '../ai/ai_access.dart';
 import '../format/flow/flow_proposals.dart';
+import '../format/inbox_state.dart';
 import '../model/box_types.dart';
 import '../storage/coordination.dart';
 import '../storage/dataless.dart';
@@ -602,6 +603,20 @@ class BinderStore {
     }
   }
 
+  /// Whether the binder file is present, readable, has id [binderId] and its
+  /// `inboxState` holds everything [state] holds ([InboxState.covers]), read
+  /// synchronously.
+  bool fileHoldsInboxStateSync(String binderId, InboxState state) {
+    try {
+      final r = readStoredSync(file.path);
+      if (r is! StoredBytes) return false;
+      final b = Binder.parse(utf8.decode(r.bytes));
+      return b.id == binderId && b.inboxState.covers(state);
+    } on Object {
+      return false;
+    }
+  }
+
   /// [fileHoldsTrackerRecordsSync] for a copy given as its [copyBytes]: the
   /// records of its `trackerProposals`, less those with an id in [except]. A
   /// copy with none to hold needs nothing of the file (so the only readable
@@ -616,12 +631,26 @@ class BinderStore {
     Set<String> except = const {},
   }) {
     final List<TrackerProposalEntry>? entries;
+    final Binder copy;
     try {
-      entries = Binder.parse(utf8.decode(copyBytes)).trackerProposalEntries;
+      copy = Binder.parse(utf8.decode(copyBytes));
+      entries = copy.trackerProposalEntries;
     } on Object {
       return true;
     }
     if (entries == null) return false;
+    // Inbox state (design R-2): pending text, records, filing, cleaning and
+    // identified go only when the file holds all of it. A member that can't be
+    // read holds something the file can't be shown to have.
+    if (copy.hasInboxState) {
+      final InboxState mine;
+      try {
+        mine = InboxState.read(copy.fields[inboxStateKey]!.decode());
+      } on FormatException {
+        return false;
+      }
+      if (!fileHoldsInboxStateSync(binderId, mine)) return false;
+    }
     final owed = [
       for (final e in entries)
         if (e.record == null || !except.contains(e.record!.id)) e,

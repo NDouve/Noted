@@ -101,6 +101,46 @@ void main() {
       expect(names().where((n) => n.endsWith('.tmp')), isEmpty);
     });
 
+    group('inbox state (design R-2)', () {
+      final held = InboxState.read({
+        'pending': {'h:d': {'text': 'PENDING TEXT', 'n': 1, 'at': 't'}},
+      });
+      BinderDelta addPending() => BinderDelta(
+        binderId: original.id,
+        kind: BinderDeltaKind.setting,
+        apply: (b) => b.withInboxState(b.inboxState.merge(held)),
+      );
+
+      test('a temp carrying pending text is kept while the binder file lacks it, folded in by a later write, then removed', () async {
+        final d = addPending();
+        final r = await store.update(d, stillAllowed: () => false);
+        expect((r as BinderRefused).kind, BinderRefusal.denied);
+        expect(d.temps, isNotEmpty);
+        // A same-id version of the binder file without the pending text.
+        binderFile().writeAsStringSync(original.write());
+        var stayed = await store.removeTemps(d);
+        expect(stayed, isNotEmpty, reason: 'the pending text would be lost with the temp');
+        expect(names().where((n) => n.endsWith('.tmp')), isNotEmpty);
+        // The retry that succeeds folds it in.
+        expect(await store.update(addPending()), isA<BinderUpdated>());
+        stayed = await store.removeTemps(d);
+        expect(stayed, isEmpty);
+        expect(names().where((n) => n.endsWith('.tmp')), isEmpty);
+      });
+
+      test('a binder copy carrying inbox state is redundant only once the binder file holds it', () {
+        final copy = utf8.encode(original.withInboxState(held).write());
+        bool redundant() => store.fileHoldsCopyRecordsSync(original.id, copy, now: 1);
+        expect(redundant(), isFalse);
+        binderFile().writeAsStringSync(original.withInboxState(held).write());
+        expect(redundant(), isTrue);
+        binderFile().writeAsStringSync(
+          original.withInboxState(InboxState.read({'pending': {'h:d': {'text': 'PENDING TEXT', 'n': 0}}})).write(),
+        );
+        expect(redundant(), isFalse, reason: 'an n lower than the copy\'s is not enough');
+      });
+    });
+
     test('the filing is reapplied to the list on disk: a record another device added meanwhile is kept', () async {
       final r = await store.update(
         file(record('mine')),
