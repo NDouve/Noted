@@ -9809,11 +9809,26 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Step 5 and 6: the section is swapped as a re-home swaps it, and
       // binders.json is written once.
       await _rehome(id, from, to, writable: true, renamed: true);
+      _reportLeftBehind(from);
     } finally {
       _renaming.remove(fromKey);
       for (final k in claims) {
         _claims.remove(k);
       }
+    }
+  }
+
+  // Step 7: an old folder that still exists and holds anything is reported;
+  // nothing in it is moved or deleted.
+  void _reportLeftBehind(String from) {
+    if (_disposed || _notices.isClosed) return;
+    try {
+      final dir = Directory(from);
+      if (dir.existsSync() && dir.listSync(followLinks: false).isNotEmpty) {
+        _notices.add('Some files stayed in the old folder $from');
+      }
+    } on FileSystemException {
+      // Not looked at: nothing to report.
     }
   }
 

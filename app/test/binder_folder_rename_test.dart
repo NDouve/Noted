@@ -14,6 +14,7 @@ import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/recovery_store.dart' show RecoveryAiOrigin, RecoveryConsumed, RecoveryLanded;
 import 'package:noted_box_ai/noted_box_ai.dart';
+import 'package:noted_mcp/noted_mcp.dart' show NotedLibrary;
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode;
 import 'support/binder_seams.dart';
@@ -656,6 +657,96 @@ void main() {
       await until(t.nb, () => rs.indexEntries.every((e) => name(e.folder) != 'New binder'));
       expect(rs.indexEntries.where((e) => name(e.folder) == 'New binder'), isEmpty, reason: 'moved at once, not waiting for the other entry');
       expect(Directory(t.p).existsSync(), isFalse);
+    });
+  });
+
+  // Step 7: the old folder is reported when it holds files after the swap.
+  group('files left in the old folder', () {
+    test('a file that appears in the old folder is reported and left alone', () async {
+      final nb = make();
+      final notices = <String>[];
+      final sub = nb.attachmentNotices.listen(notices.add);
+      addTearDown(sub.cancel);
+      await nb.load();
+      final a = await nb.createBinder();
+      await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      // A sync client or an appender puts a file in the old folder after the move.
+      nb.binderHook = (point, path) async {
+        if (point != 'renamed-moved') return;
+        Directory(p).createSync();
+        File('$p/Inbox.md').writeAsStringSync('late line');
+      };
+      await retitle(nb, p, 'Work');
+      nb.binderHook = null;
+      await Future<void>.delayed(Duration.zero);
+      expect(notices.where((n) => n.startsWith('Some files stayed in the old folder')), hasLength(1));
+      expect(notices.single, contains('New binder'));
+      expect(File('$p/Inbox.md').readAsStringSync(), 'late line', reason: 'nothing moved or deleted');
+      expect(folders(), ['New binder', 'Work']);
+    });
+
+    test('nothing is reported when the old folder is gone', () async {
+      final nb = make();
+      final notices = <String>[];
+      final sub = nb.attachmentNotices.listen(notices.add);
+      addTearDown(sub.cancel);
+      await nb.load();
+      final a = await nb.createBinder();
+      await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      await retitle(nb, a.path, 'Work');
+      await Future<void>.delayed(Duration.zero);
+      expect(notices, isEmpty);
+    });
+  });
+
+  // Test 8: a binder code (and so its alias, which names the code) reaches the
+  // same pages after the rename, in the app and in the MCP server's library.
+  group('a binder code after the rename', () {
+    test('the app and NotedLibrary.load grant the same pages', () async {
+      final data = await Directory('${root.path}/data').create();
+      final service = AiAccessService(dataFolder: data);
+      addTearDown(service.dispose);
+      final settings = AppSettings(settingsFile);
+      openedSettings.add(settings);
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: binders,
+        settings: settings,
+        aiAccess: service,
+        folderCheckInterval: Duration.zero,
+      );
+      opened.add(nb);
+      nb.aiApprover = (r) async => true;
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.setBinderAiAccess(a.path, AiAccess.privileged);
+      await nb.flush();
+      final code = await service.issue(AiCodeTarget.binder(id), role: AiCodeRole.reader, label: 'Binder');
+      Future<List<String>> granted() async {
+        final r = await nb.handleAiLink(AiLinkAccess(code: code, session: 's1', app: 'A', action: AiLinkAction.listPages));
+        return ((r as AiLinkGranted).grant as AiLinkPagesGrant).pages.toList()..sort();
+      }
+
+      expect(await granted(), [x]);
+      await retitle(nb, a.path, 'Work');
+      expect(folders(), ['Work']);
+      expect(await granted(), [x], reason: 'the same code reaches the same page at the new folder');
+      await nb.flush();
+      // The MCP server reads the saved files: it finds the binder's pages by id at the new folder.
+      final library = await NotedLibrary.load(Directory('${root.path}/app'));
+      expect(library.pages.map((p) => p.page.id), contains(x));
+      expect(library.binders.map((b) => name(b.path)), ['Work']);
+      expect(library.unusableBinders, isEmpty);
     });
   });
 
