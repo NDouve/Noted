@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:appflowy_editor/appflowy_editor.dart';
@@ -135,6 +136,29 @@ void main() {
     expect(image.bounds.x, greaterThan(n.x + n.width));
     expect(image.bounds.y, n.y, reason: 'top-aligned with the note');
     expect(text(editor), 'caption', reason: 'nothing pasted inline');
+  });
+
+  testWidgets('an image that arrives after the note stopped being edited is dropped', (t) async {
+    final gate = Completer<void>();
+    FileClipboard.read = () async {
+      await gate.future;
+      return [IncomingFile('Pasted image.png', Uint8List.fromList([1, 2, 3]))];
+    };
+    await newNote(t, 'caption');
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyV);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await frames(t);
+    // The note's editor goes (no garbage collection in between), then the
+    // answer comes.
+    c.readOnly = true;
+    await frames(t);
+    await t.runAsync(() async {
+      gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await frames(t, 4);
+    expect(c.page.nodes.whereType<BoxRecord>().where((b) => b.typeId == 'test.image'), isEmpty);
   });
 
   testWidgets('text on the clipboard is pasted into the note as before', (t) async {

@@ -362,38 +362,22 @@ final class TableFormulas {
         target.table != copied.table) {
       return original(state);
     }
-    // The editor, its state and the cell stay weakly held across the clipboard
-    // wait, so a box that locks meanwhile is not kept alive by it
-    // (invariant 3). Nothing here reaches [this] after the wait except through
-    // [weakEditor].
-    final weakEditor = WeakReference(editor);
-    final weakState = WeakReference(state);
-    final weakPara = WeakReference(target.para);
-    final copiedText = copied.text;
-    final dRow = target.row - copied.row;
-    final dCol = target.col - copied.col;
-    final start = selection.start.offset;
-    final length = selection.end.offset - start;
-    () async {
-      final data = await AppFlowyClipboard.getData();
-      final text = data.text;
-      final editor = weakEditor.target;
-      final state = weakState.target;
-      if (editor == null || state == null || editor.isDisposed) return;
-      final shifted = text == null ? null : shiftFormula(text, dRow, dCol);
-      final para = weakPara.target;
-      if (text != copiedText || shifted == null || start != 0 || para == null || para.parent == null) {
-        original(state);
-        return;
-      }
-      final tx = editor.transaction;
-      if (length > 0) tx.deleteText(para, start, length);
-      tx.insertText(para, start, shifted);
-      tx.afterSelection = Selection.collapsed(
-        Position(path: para.path, offset: start + shifted.length),
-      );
-      await editor.apply(tx);
-    }();
+    // The wait is a top-level function that is given weak references and plain
+    // values only (a closure here would keep [this], and its editor, alive;
+    // invariant 3).
+    unawaited(
+      _pasteShifted(
+        original: original,
+        editor: WeakReference(editor),
+        state: WeakReference(state),
+        para: WeakReference(target.para),
+        copiedText: copied.text,
+        dRow: target.row - copied.row,
+        dCol: target.col - copied.col,
+        start: selection.start.offset,
+        length: selection.end.offset - selection.start.offset,
+      ),
+    );
     return KeyEventResult.handled;
   };
 
@@ -635,4 +619,39 @@ TextSpan? _formulaSpan(
       if (rest.isNotEmpty) TextSpan(text: rest, style: hidden),
     ],
   );
+}
+
+/// The paste of a copied formula, shifted to the cell it goes in, once the
+/// clipboard answers. Top-level, and given weak references and plain values
+/// only, so the wait holds neither [TableFormulas] nor its editor (invariant
+/// 3): if the box locked meanwhile, nothing is pasted.
+Future<void> _pasteShifted({
+  required CommandShortcutEventHandler original,
+  required WeakReference<EditorState> editor,
+  required WeakReference<EditorState> state,
+  required WeakReference<Node> para,
+  required String copiedText,
+  required int dRow,
+  required int dCol,
+  required int start,
+  required int length,
+}) async {
+  final data = await AppFlowyClipboard.getData();
+  final text = data.text;
+  final live = editor.target;
+  final at = state.target;
+  if (live == null || at == null || live.isDisposed) return;
+  final shifted = text == null ? null : shiftFormula(text, dRow, dCol);
+  final cell = para.target;
+  if (text != copiedText || shifted == null || start != 0 || cell == null || cell.parent == null) {
+    original(at);
+    return;
+  }
+  final tx = live.transaction;
+  if (length > 0) tx.deleteText(cell, start, length);
+  tx.insertText(cell, start, shifted);
+  tx.afterSelection = Selection.collapsed(
+    Position(path: cell.path, offset: start + shifted.length),
+  );
+  await live.apply(tx);
 }

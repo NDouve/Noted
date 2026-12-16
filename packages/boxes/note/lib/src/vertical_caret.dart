@@ -100,7 +100,11 @@ final CommandShortcutEvent _pasteCommand = pasteCommand.copyWith(
       final editor = weakEditor.target;
       final target = weakTarget?.target;
       if (images.isNotEmpty && target != null) {
-        target.insertFilesBeside(images);
+        // Only into the note that still has this editor (not locked, gone or
+        // read-only meanwhile, even if not yet collected).
+        if (editor != null && !editor.isDisposed && identical(target.commandEditor, editor)) {
+          target.insertFilesBeside(images);
+        }
       } else if (editor != null && !editor.isDisposed) {
         pasteCommand.handler(editor);
       }

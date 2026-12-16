@@ -313,27 +313,61 @@ void main() {
   // A clipboard answer that has not come yet must not keep the editor state
   // alive: the editor is collected while the request is pending, and the late
   // answer then pastes nothing.
-  for (final (name, held) in [
-    ('text', () => clipGate = Completer<void>()),
-    ('image', () {
-      final gate = Completer<void>();
-      FileClipboard.read = () async {
-        await gate.future;
-        return [IncomingFile('SECRET.png', Uint8List.fromList([1, 2, 3]))];
-      };
-      return gate;
-    }),
-  ]) {
-    ends.forEach((how, end) {
-      if (how == 'a page switch') return;
-      testWidgets('a pending $name paste does not keep the editor after $how', (t) async {
+  Completer<void> gateImages() {
+    final gate = Completer<void>();
+    FileClipboard.read = () async {
+      await gate.future;
+      return [IncomingFile('SECRET.png', Uint8List.fromList([1, 2, 3]))];
+    };
+    return gate;
+  }
+
+  Future<void> ctrlShiftV(WidgetTester t) async {
+    await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await t.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await t.sendKeyEvent(LogicalKeyboardKey.keyV);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await frames(t);
+  }
+
+  final pending = <String, ({bool table, Completer<void> Function() gate, Future<void> Function(WidgetTester t) paste})>{
+    'text': (table: false, gate: () => clipGate = Completer<void>(), paste: (t) => ctrl(t, LogicalKeyboardKey.keyV)),
+    'image': (table: false, gate: gateImages, paste: (t) => ctrl(t, LogicalKeyboardKey.keyV)),
+    'plain text (Ctrl+Shift+V)': (table: false, gate: () => clipGate = Completer<void>(), paste: ctrlShiftV),
+    'context menu': (
+      table: false,
+      gate: () => clipGate = Completer<void>(),
+      paste: (t) async {
+        final editor = ed(t);
+        handlePaste(editor);
+      },
+    ),
+    'table formula': (
+      table: true,
+      gate: () => clipGate = Completer<void>(),
+      paste: (t) async {
+        // The formula cell (the table is the third block, its first cell the
+        // first), copied whole, then pasted over itself.
+        ed(t).selection = Selection(start: Position(path: [2, 0, 0]), end: Position(path: [2, 0, 0], offset: 4));
+        await frames(t);
+        await ctrl(t, LogicalKeyboardKey.keyC);
+        await ctrl(t, LogicalKeyboardKey.keyV);
+      },
+    ),
+  };
+
+  pending.forEach((name, how) {
+    ends.forEach((endName, end) {
+      if (endName == 'a page switch') return;
+      testWidgets('a pending $name paste does not keep the editor after $endName', (t) async {
         final read = FileClipboard.read;
         addTearDown(() => FileClipboard.read = read);
-        final c = await open(t);
+        final c = await open(t, table: how.table);
         final weak = WeakReference<EditorState>(ed(t));
         final nodes = c.page.nodes.length;
-        final gate = held();
-        await ctrl(t, LogicalKeyboardKey.keyV);
+        final gate = how.gate();
+        await how.paste(t);
         await end(t, c);
         await t.pumpAndSettle();
         await t.pump(const Duration(seconds: 2));
@@ -342,10 +376,25 @@ void main() {
         gate.complete();
         await frames(t);
         expect(t.takeException(), isNull);
-        expect(c.page.nodes.length, how == 'the box deleted' ? nodes - 1 : nodes);
+        expect(c.page.nodes.length, endName == 'the box deleted' ? nodes - 1 : nodes);
       });
     });
-  }
+  });
+
+  // The post-frame work of a table (its row heights) runs after the editor
+  // went in, in the frame that removed it.
+  ends.forEach((endName, end) {
+    testWidgets('typing in a table, then $endName in the same frame, throws nothing', (t) async {
+      final c = await open(t, table: true);
+      ed(t).selection = Selection.collapsed(Position(path: [2, 0, 0]));
+      await frames(t);
+      await ed(t).insertTextAtCurrentSelection('TYPEDSECRET');
+      await end(t, c);
+      await t.pump();
+      await frames(t);
+      expect(t.takeException(), isNull);
+    });
+  });
 
   // What is open over the editor when the box ends: nothing, or a menu or
   // dialog that holds the editor in its closures.

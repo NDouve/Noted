@@ -109,12 +109,16 @@ Upstream main (checked 2026-12-08, `cabdd281`) still builds its own
 - Files: `lib/src/editor/editor_component/service/shortcuts/command/paste_command.dart`,
   `lib/src/service/internal_key_event_handlers/copy_paste_handler.dart`,
   `lib/src/editor_state.dart`, `lib/src/core/document/document.dart`,
-  `lib/src/core/document/node.dart`.
+  `lib/src/core/document/node.dart`,
+  `lib/src/editor/block_component/table_block_component/table_col.dart`.
 - What: the paste handlers hold the `EditorState` as a `WeakReference` across
   the `await` on the clipboard, and drop the paste if it is gone or disposed.
   `EditorState.dispose` clears the undo and redo stacks, and `Document.dispose`
   empties every node (children, attributes, parent) through
-  `Node.releaseContent`.
+  `Node.releaseContent`. The table's post-frame row-height callback returns
+  when the editor is disposed or the column unmounted (emptying the document
+  once broke it, so it was undone before; now nothing reads the document after
+  dispose).
 - Why: a paste suspended on a slow clipboard kept the editor state strongly
   reachable after the box locked, and disposal left its document and history in
   it (invariant 3).
