@@ -2628,6 +2628,11 @@ final class ClosedAccess {
           cut = utf8.encode(text).length ~/ 2;
         }
       }
+      if (size > inboxReadMaxBytes) {
+        // Still too large (a nested map or list): only the id is kept.
+        json = {'id': items[i].id, 'truncated': true};
+        size = utf8.encode(jsonEncode(json)).length + 1;
+      }
       bytes += size;
       out.add(json);
     }

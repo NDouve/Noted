@@ -354,6 +354,40 @@ void main() {
     expect(e['text'], 'x');
   });
 
+  test('an entry that is still over the budget after its text is cut (a huge nested value) is replaced by its id and truncated', () async {
+    writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'w', 'x'));
+    final page = readPage(File('$trips/${Ids.binderPage}.canvas').readAsStringSync());
+    final inbox = StewardInboxData.empty().withEntry({
+      'id': 'huge1',
+      'text': 'small',
+      'type': 'finding',
+      'status': 'open',
+      'by': {'kind': 'steward', 'code': _id},
+      'created': '2026-12-15T12:00:00.000Z',
+      'extra': {'k': List.filled(40000, 'nested value')},
+    });
+    File('$trips/${Ids.binderPage}.canvas').writeAsStringSync(
+      writePage(
+        page.replaceNode(
+          BoxRecord.create(
+            id: 'inb',
+            typeId: stewardInboxTypeId,
+            dataVersion: 1,
+            bounds: const Bounds(320, 200, 300, 100),
+            data: RawJson.encode(inbox.json),
+            snapshotText: '',
+            rev: 'r-inb2',
+          ),
+        ),
+      ),
+    );
+    final out = await call('read_inbox');
+    expect(utf8.encode(out.text).length, lessThan(256 * 1024 + 4096));
+    final es = ((jsonDecode(out.text) as Map)['entries']! as List).cast<Map<String, Object?>>();
+    expect(es.firstWhere((e) => e['id'] == 'huge1'), {'id': 'huge1', 'truncated': true});
+    expect(es.any((e) => e['text'] == 'x'), isTrue);
+  });
+
   test('R-8: an invalid byte in the header is named as a problem, nothing is returned', () async {
     File('$trips/Inbox.md').writeAsBytesSync([...utf8.encode('<!-- noted-inbox 1: x'), 0xFF, ...utf8.encode(' -->\n\n## 2026-12-15T10:00:00Z · A\n\nhi\n')]);
     final view = await read();

@@ -37,8 +37,13 @@ void main() {
         ? await Process.run('fsutil', ['hardlink', 'create', '$folder/Inbox.md', lock])
         : await Process.run('ln', [lock, '$folder/Inbox.md']);
     if (r.exitCode != 0) {
-      markTestSkipped('this machine cannot create hard links');
-      return;
+      // Only Windows may lack the right to make a hard link (`fsutil`); on
+      // Linux and macOS, where the lock matters, a failure is a failure.
+      if (Platform.isWindows) {
+        markTestSkipped('this machine cannot create hard links');
+        return;
+      }
+      fail('ln failed: ${r.stderr}');
     }
     final id = await LockIdentity.forLockFile(lock);
     final linked = await readBinderInbox(folder, binder.id, id);
