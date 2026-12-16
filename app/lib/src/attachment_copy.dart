@@ -13,24 +13,26 @@ import 'package:noted_core/noted_core.dart';
 /// folder that holds it (N4). A folder that is there costs no call. Throws
 /// [StorageBusy] when the coordination refuses: nothing was made, and the
 /// caller must not fall back to another way of making it.
-Future<void> createFolderCoordinated(Directory dir, {bool recursive = true}) async {
+Future<void> createFolderCoordinated(Directory dir, {bool recursive = true, CoordinationCheck? expect}) async {
   if (await dir.exists()) return;
   await coordinated(
     CoordinatedWrite([CoordinationIntent(dir.parent.path, CoordinationKind.write)]),
     () async {
       await dir.create(recursive: recursive);
     },
+    expect: expect,
   );
 }
 
 /// Removes the folder [dir] as one coordinated write on the folder that holds
 /// it (N4); without [recursive] only if it is empty. Throws [StorageBusy] when
 /// the coordination refuses: nothing was removed.
-Future<void> removeFolderCoordinated(Directory dir, {bool recursive = false}) => coordinated(
+Future<void> removeFolderCoordinated(Directory dir, {bool recursive = false, CoordinationCheck? expect}) => coordinated(
   CoordinatedWrite([CoordinationIntent(dir.parent.path, CoordinationKind.write)]),
   () async {
     await dir.delete(recursive: recursive);
   },
+  expect: expect,
 );
 
 /// A source attachment file and the copy that was verified equal to it.
@@ -525,10 +527,12 @@ Future<void> sweepAttachmentLeftovers(
   Directory dir,
   AttachmentCopy r, {
   bool Function(String)? isPlaceholder,
+  CoordinationCheck? expect,
 }) async {
   final sep = Platform.pathSeparator;
-  // Taken before the first await (t2c).
-  final check = captureCoordinationCheck([dir.path]);
+  // The decision to sweep is the caller's (taken before its first await), or is
+  // taken here before ours; it rides the aside sweep and the temporary-file pass (t2c).
+  final check = expect ?? captureCoordinationCheck([dir.path]);
   if (await dir.exists()) {
     try {
       // What was put back is not a loss; what was kept under another name (a
@@ -563,7 +567,7 @@ Future<void> sweepAttachmentLeftovers(
             r.notDownloaded.add(target);
             continue;
           }
-          if (await publishExclusive(f, target)) continue;
+          if (await publishExclusive(f, target, expect: check)) continue;
         }
         if (FileSystemEntity.typeSync(target, followLinks: false) == FileSystemEntityType.file &&
             await sameContent(f, File(target))) {
@@ -574,6 +578,7 @@ Future<void> sweepAttachmentLeftovers(
           final del = await deleteFileIfMatches(
             f.path,
             identity: id,
+            expect: check,
             beforeFinalCheck: attachmentLeftoverBeforeFinalCheckHook,
             stillRedundant: () => copyHeldSync(target, id, isPlaceholder: isPlaceholder ?? _placeholderByState) == CopyHeld.held,
           );
@@ -739,10 +744,12 @@ Future<PutBackEnd> putBackEnd(Directory from, Directory to, {bool Function(Strin
 ///
 /// With [sweepSource] false the leftovers in [from] are not put back or
 /// reported: a source that is only read (a pull-only folder) is never written.
-Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, {bool sweepSource = true}) async {
+Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, {bool sweepSource = true, CoordinationCheck? expect}) async {
+  // The sweep's decision, taken before the source's existence is awaited (t2c).
+  final check = expect ?? captureCoordinationCheck([from.path]);
   if (!await from.exists()) return;
   r.sourceExisted = true;
-  if (sweepSource) await sweepAttachmentLeftovers(from, r);
+  if (sweepSource) await sweepAttachmentLeftovers(from, r, expect: check);
   if (!await to.exists()) {
     await createFolderCoordinated(to);
     r.created.add(to.path);
@@ -751,7 +758,7 @@ Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, 
   await for (final e in from.list()) {
     final raw = _baseName(e.path);
     if (e is Directory) {
-      await copyAttachmentTree(e, Directory('${to.path}$sep$raw'), r, sweepSource: sweepSource);
+      await copyAttachmentTree(e, Directory('${to.path}$sep$raw'), r, sweepSource: sweepSource, expect: check);
       continue;
     }
     if (e is! File) continue;

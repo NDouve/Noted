@@ -1,0 +1,111 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Run 2026-12-15-01, task 2c (Codex R-4): a page published into a new binder
+// or as a saved copy carries the coordination decision taken in its job. A
+// root released while the publication waits for its grant publishes nothing.
+
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'support/notebook_folder.dart';
+
+/// Releases its root as the grant of a call that names a page's temporary file begins,
+/// then runs the body.
+class _ReleaseOnPage implements StorageCoordinator {
+  _ReleaseOnPage(this.root);
+
+  final String root;
+  var released = false;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    if (write.intents.any((i) => i.path.contains('.canvas.') && i.path.endsWith('.tmp'))) {
+      released = true;
+      unregisterCoordinator(root);
+    }
+    return body();
+  }
+}
+
+
+void main() {
+  late Directory root;
+  late String real;
+  late Directory pages;
+  late List<Notebook> opened;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('noted_publication');
+    real = root.resolveSymbolicLinksSync();
+    pages = await Directory('$real/pages').create();
+    opened = [];
+  });
+  tearDown(() async {
+    debugResetCoordination();
+    for (final nb in opened) {
+      await nb.flush();
+      nb.dispose();
+    }
+    await deleteTestFolder(root);
+  });
+
+  Notebook make({Future<String?> Function()? pick}) {
+    final nb = Notebook(
+      PageStore(pages),
+      buildModules(),
+      saveDelay: Duration.zero,
+      bindersFile: File('$real/app/binders.json'),
+      templatesDirectory: Directory('$real/app/templates'),
+      pickFolder: pick,
+    );
+    opened.add(nb);
+    return nb;
+  }
+
+  List<String> canvasFiles(Directory d) => [
+    for (final e in d.listSync()) if (e.path.endsWith('.canvas')) e.path,
+  ];
+
+  test('save a copy elsewhere: the root released while the copy waits for its grant publishes no page', () async {
+    final dest = await Directory('$real/dest').create();
+    final nb = make(pick: () async => dest.path);
+    await nb.load();
+    await nb.flush();
+    final c = _ReleaseOnPage(real);
+    registerCoordinator(real, c);
+    try {
+      await nb.saveCopyElsewhere();
+    } on Object {
+      // Busy: what matters is what is on disk.
+    }
+    expect(c.released, isTrue, reason: 'the publication reached its grant');
+    expect(canvasFiles(dest), isEmpty, reason: 'the copy was published with no coordination');
+  });
+
+  test('a binder from a template: the root released while a page waits for its grant publishes no page', () async {
+    final nb = make();
+    await nb.load();
+    final src = await Directory('$real/src').create();
+    final section = await nb.addBinder(src.path);
+    await nb.createPage(binderPath: section.path);
+    await nb.flush();
+    final t = await nb.saveBinderAsTemplate(section.path, name: 'Tpl');
+    await nb.removeBinder(section.path);
+    final target = await Directory('$real/binders/Made').create(recursive: true);
+    final c = _ReleaseOnPage(real);
+    registerCoordinator(real, c);
+    try {
+      await nb.createBinderFromTemplate(t, target.path, openCover: false);
+    } on Object {
+      // Busy: what matters is what is on disk.
+    }
+    expect(c.released, isTrue, reason: 'the publication reached its grant');
+    expect(canvasFiles(target), isEmpty, reason: 'a page was published with no coordination');
+  });
+}

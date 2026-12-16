@@ -520,9 +520,9 @@ final class TemplateStore {
   /// set-aside name (see [sweepAsideFiles]); that writes, so only a caller
   /// that may write to the folder, and has no delete of its own in flight on
   /// it, passes it. Without it such a leftover is listed as unreadable.
-  Future<List<TemplateEntry>> scan({bool sweep = false}) async {
+  Future<List<TemplateEntry>> scan({bool sweep = false, CoordinationCheck? expect}) async {
     // Taken before the first await (t2c): see [captureCoordinationCheck].
-    final check = captureCoordinationCheck([directory.path]);
+    final check = expect ?? captureCoordinationCheck([directory.path]);
     if (!await directory.exists()) return const [];
     if (sweep) await sweepAsideFiles(directory, extension: templateExtension, expect: check);
     final entries = <TemplateEntry>[];

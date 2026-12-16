@@ -537,6 +537,9 @@ Future<ReplaceResult> _replaceIfUnchanged(
   // back after the merge. That is preferred to losing the only copy. If the
   // rename fails the original is put back and the error is the caller's.
   try {
+    // Asked right before the rename (R-3): the aside already has a name and a
+    // refusal here keeps it under that name (the put-back below is refused too).
+    _requireHolds(expect, target);
     final base = aside.path.substring(0, aside.path.length - asideSuffix.length);
     aside = await aside.rename('$base$verifiedSuffix');
   } catch (_) {

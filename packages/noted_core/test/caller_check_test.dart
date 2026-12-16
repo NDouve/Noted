@@ -50,6 +50,15 @@ void main() {
     expect(names(), before);
   });
 
+  test('TemplateStore.scan(sweep, expect): the caller\'s check, lapsed before the call, puts nothing back', () async {
+    File(p('a$templateExtension.1-2-3$asideSuffix')).writeAsStringSync('{}');
+    final before = names();
+    final check = captureCoordinationCheck([real]);
+    unregisterCoordinator(real);
+    await TemplateStore(Directory(real)).scan(sweep: true, expect: check);
+    expect(names(), before);
+  });
+
   test('PageStore.deleteIfUnchanged: a lapsed check is busy and the page file stays', () async {
     final store = PageStore(Directory(real));
     final page = NotedPage.create(PageMeta.create(id: 'p1', title: 'One', order: 0));

@@ -2540,7 +2540,7 @@ class _Sim {
     await quit();
     // The server is another process: it registers no coordinator and meets no
     // root that the app's ended (t2c).
-    debugResetCoordination();
+    debugResetCoordination([w.root.path]);
     final text = readText(file);
     if (text != null) {
       final m = marker();
@@ -3107,7 +3107,6 @@ class _Sim {
     Notebook.strayQuiet = const Duration(seconds: 30);
     Notebook.saveTraceForTest = null;
     await w.dispose();
-    debugResetCoordination();
     if (snapRoot.existsSync()) await deleteTestFolder(snapRoot);
   }
 }

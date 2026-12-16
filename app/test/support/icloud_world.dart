@@ -147,7 +147,7 @@ class IcloudWorld {
       f.dispose();
     }
     // A disposed folder access leaves its root ended (t2c): none outlives the test.
-    debugResetCoordination();
+    debugResetCoordination([root.path]);
     await deleteTestFolder(root);
     // t3c: no version was resolved without its temp holding the bytes.
     expect(channel.resolveViolations, isEmpty);

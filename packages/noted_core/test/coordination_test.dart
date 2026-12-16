@@ -513,14 +513,30 @@ void main() {
       expect(check.holds(), isFalse);
     });
 
-    test('with no root registered the check is a constant that makes no system call and fails once one is', () {
+    test('with no root registered the check keeps its raw paths (no system call) and fails only once a root is over them', () {
       unregisterCoordinator(realA);
-      final check = captureCoordinationCheck(['/no/such/\u0000folder/f.canvas']);
+      final raw = '/no/such/\u0000folder/f.canvas';
+      final check = captureCoordinationCheck([raw]);
       expect(check.coordinated, isFalse);
-      expect(identical(check, captureCoordinationCheck(const [])), isTrue);
-      expect(check.holds(), isTrue);
+      expect(check.holds(), isTrue, reason: 'nothing registered: no path is resolved');
+      registerCoordinator(realB, c);
+      expect(check.holds(), isTrue, reason: 'a root elsewhere is not over the path');
       registerCoordinator(realA, c);
-      expect(check.holds(), isFalse);
+      unregisterCoordinator(realA);
+      unregisterCoordinator(realB);
+      final over = captureCoordinationCheck([a('f.canvas')]);
+      registerCoordinator(realA, c);
+      expect(over.holds(), isFalse);
+    });
+
+    test('a grant pending when the root ends is busy even with no expect', () async {
+      c.beforeBody = (_) async => endCoordinator(realA);
+      var ran = 0;
+      await expectLater(
+        coordinated(CoordinatedWrite([w(a('f.canvas'))]), () async => ran++),
+        throwsA(isA<StorageBusy>().having((e) => e.reason, 'reason', StorageBusyReason.coordination)),
+      );
+      expect(ran, 0);
     });
 
     test('expect failing before the fast path: busy, the body does not run, the coordinator is not asked', () async {

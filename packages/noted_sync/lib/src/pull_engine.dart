@@ -385,8 +385,11 @@ class PullEngine {
   }
 
   Future<void> _sweepFolder(Directory d, [CoordinationCheck? taken]) async {
-    // Taken before the lock is awaited (t2c), unless the caller took it.
-    final check = taken ?? captureCoordinationCheck([d.path]);
+    // The roots over this folder, taken before its lock is awaited (t2c); the
+    // caller's earlier check (of the working copy, taken when the round decided
+    // to sweep) must hold too, and neither is ever taken again.
+    final check = captureCoordinationCheck([d.path]);
+    if (taken != null && !taken.holds()) return;
     try {
       await locks.run(
         Directory(_lockDirForAbsDir(d.path)),

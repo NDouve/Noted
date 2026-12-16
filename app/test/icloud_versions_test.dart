@@ -637,9 +637,25 @@ void main() {
   // first await. A root released meanwhile (a binder closed, a folder switched,
   // a prune) made the sweep move an aside whose iCloud version was unresolved.
   group('a sweep held across the release of its root (t2c)', () {
+    test('a late disposal of another world leaves this world\'s registration alone (R-7)', () async {
+      final retiring = IcloudWorld();
+      await retiring.init();
+      final old = await retiring.picked();
+      old.dispose(); // its root is ended; the disposal that cleans up is still to come
+      await w.picked();
+      expect(captureCoordinationCheck([w.drive.path]).coordinated, isTrue);
+      await retiring.dispose();
+      expect(captureCoordinationCheck([w.drive.path]).coordinated, isTrue, reason: 'the late disposal cleared another world');
+      expect(captureCoordinationCheck([retiring.drive.path]).coordinated, isFalse);
+    });
+
     final releases = <String, Future<void> Function(IcloudFolders f)>{
       'the folder is released (binder close, folder switch)': (f) => f.released(w.drive.path, () => const []),
       'the folders are pruned': (f) => f.prune(() => const []),
+      'the folder is released and registered again (another epoch)': (f) async {
+        await f.released(w.drive.path, () => const []);
+        registerCoordinator(w.drive.path, _PassThroughCoordinator());
+      },
     };
     for (final r in releases.entries) {
       test('${r.key}: the aside, its page and its unresolved version stay as they were; the next life lands the version', () async {
@@ -1031,4 +1047,10 @@ void main() {
     // Only the notebook's look at the new copy can bring the box in.
     await waitFor(() => nb.current!.page.node(box.id) != null, what: 'the copy to be merged');
   });
+}
+
+/// Runs every call's body at once.
+class _PassThroughCoordinator implements StorageCoordinator {
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) => body();
 }

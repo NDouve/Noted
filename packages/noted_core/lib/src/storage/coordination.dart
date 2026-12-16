@@ -114,13 +114,14 @@ int _changes = 0;
 /// destructive step (the entry of [coordinated] and the OS call of each
 /// primitive) asks [holds] again, because a root released or registered in
 /// between (a binder closed, a folder switched) would otherwise send the call
-/// down the other path. Host-only: the MCP server takes the constant check.
+/// down the other path. Host-only: the MCP server takes the check with nothing registered, which makes no system call.
 final class CoordinationCheck {
   CoordinationCheck._(this._paths, this._key, this._seen);
 
-  static final CoordinationCheck _none = CoordinationCheck._(const [], null, 0);
-
   final List<String> _paths;
+
+  // Null for a check taken with nothing registered: its paths are still as
+  // given and are resolved only if a root is registered later.
   final String? _key;
   int _seen;
 
@@ -128,12 +129,17 @@ final class CoordinationCheck {
   bool get coordinated => _key != null && _key.isNotEmpty;
 
   /// True while the roots the paths are under, and their epochs, are the ones
-  /// recorded. The constant check taken with nothing registered holds only
-  /// while nothing is registered.
+  /// recorded. A check taken with nothing registered holds while no registered
+  /// or ended root is over its paths; it resolves them (a system call) only
+  /// when some root exists.
   bool holds() {
-    if (identical(this, _none)) return _roots.isEmpty && _ended.isEmpty;
     if (_seen == _changes) return true;
-    if (_keyOf(_paths) != _key) return false;
+    if (_key == null) {
+      if (_roots.isEmpty && _ended.isEmpty) return true;
+      if (_keyOf(_resolve(_paths)).isNotEmpty) return false;
+    } else if (_keyOf(_paths) != _key) {
+      return false;
+    }
     _seen = _changes;
     return true;
   }
@@ -142,11 +148,13 @@ final class CoordinationCheck {
   String toString() => 'CoordinationCheck(${_key ?? 'none'})';
 }
 
+List<String> _resolve(Iterable<String> paths) => [for (final p in paths) _trim(_real(_absolute(p)))];
+
 /// Takes the check for a call on [paths], synchronously. With no root
-/// registered and none ended it returns a constant and resolves nothing.
+/// registered and none ended it resolves nothing.
 CoordinationCheck captureCoordinationCheck(Iterable<String> paths) {
-  if (_roots.isEmpty && _ended.isEmpty) return CoordinationCheck._none;
-  final resolved = [for (final p in paths) _trim(_real(_absolute(p)))];
+  if (_roots.isEmpty && _ended.isEmpty) return CoordinationCheck._(List.of(paths), null, _changes);
+  final resolved = _resolve(paths);
   return CoordinationCheck._(resolved, _keyOf(resolved), _changes);
 }
 
@@ -174,12 +182,23 @@ void endCoordinator(String realRoot) {
   _changes++;
 }
 
-/// Forgets every registration and ended root (for tests' tear-down).
-void debugResetCoordination() {
-  _roots.clear();
-  _epochs.clear();
-  _ended.clear();
-  _coordinator = null;
+/// Forgets every registration and ended root (for tests' tear-down). With
+/// [roots], only those at or under them: another test's registrations stay.
+void debugResetCoordination([Iterable<String>? roots]) {
+  if (roots == null) {
+    _roots.clear();
+    _epochs.clear();
+    _ended.clear();
+  } else {
+    final scope = [for (final r in roots) _trim(_real(_absolute(r)))];
+    bool mine(String p) => scope.any((r) => _under(p, r));
+    for (final r in _roots.where(mine).toList()) {
+      _roots.remove(r);
+      _epochs.remove(r);
+    }
+    _ended.removeWhere(mine);
+  }
+  if (_roots.isEmpty) _coordinator = null;
   _changes++;
 }
 
@@ -252,6 +271,11 @@ Future<T> coordinated<T>(
     }
     if (expect != null && !expect.holds()) {
       throw StorageBusy(StorageBusyReason.coordination, paths, 'The folder\'s coordination changed');
+    }
+    // A root that ended while the grant was pending ends the call too, with
+    // or without a caller's check.
+    if (_ended.isNotEmpty && _anyUnder(paths, _ended)) {
+      throw StorageBusy(StorageBusyReason.coordination, paths, 'The folder\'s process has ended');
     }
     started = true;
     timer.cancel();

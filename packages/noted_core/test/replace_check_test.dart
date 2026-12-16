@@ -98,6 +98,31 @@ void main() {
       expect(names(), ['a.bin', 'a.tmp']);
     });
 
+    test('the root released after the compare (afterRead): the aside is not renamed again and stays under its own name', () async {
+      registerCoordinator(real, c);
+      File(p('a.bin')).writeAsBytesSync([1, 2, 3]);
+      final tmp = File(p('a.tmp'))..writeAsBytesSync([7, 8]);
+      Object? error;
+      try {
+        await replaceIfUnchanged(
+          tmp,
+          p('a.bin'),
+          [1, 2, 3],
+          expect: captureCoordinationCheck([p('a.bin')]),
+          afterRead: () => unregisterCoordinator(real),
+        );
+      } on FileSystemException catch (e) {
+        error = e;
+      }
+      expect(error, isA<FileSystemException>());
+      expect(names().where((n) => n.endsWith(verifiedSuffix)), isEmpty, reason: '${names()}');
+      final kept = names().where((n) => n.endsWith(asideSuffix)).toList();
+      expect(kept, hasLength(1), reason: '${names()}');
+      expect(File(p(kept.single)).readAsBytesSync(), [1, 2, 3]);
+      expect(File(p('a.bin')).existsSync(), isFalse);
+      expect(File(p('a.tmp')).existsSync(), isTrue);
+    });
+
     test('the root released after the target was moved aside, before the publish: nothing is published, the original stays under an aside name', () async {
       registerCoordinator(real, c);
       File(p('a.bin')).writeAsBytesSync([1, 2, 3]);

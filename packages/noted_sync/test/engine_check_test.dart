@@ -48,4 +48,17 @@ void main() {
     expect(File(aside).existsSync(), isTrue, reason: 'the sweep lost its coordination and moved nothing');
     expect(File(h.path('p0.canvas')).existsSync(), isFalse);
   });
+
+  test('a root nested in the working copy, released during its sweep grant: its leftover stays', () async {
+    h.remote.addFile('Noted/p0.assets/a.bin', Harness.b('page'));
+    await h.round();
+    final aside = '${h.path('p0.assets/a.bin')}.1-2-3.cas-old';
+    h.file('p0.assets/a.bin').renameSync(aside);
+    h.restart();
+    final real = Directory(h.path('p0.assets')).resolveSymbolicLinksSync();
+    registerCoordinator(real, _ReleasingCoordinator(real));
+    await h.round();
+    expect(File(aside).existsSync(), isTrue, reason: 'the sweep lost its coordination and moved nothing');
+    expect(File(h.path('p0.assets/a.bin')).existsSync(), isFalse);
+  });
 }
