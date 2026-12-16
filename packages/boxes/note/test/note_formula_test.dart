@@ -950,6 +950,49 @@ void main() {
       expect(valueAt(editor, 2, 1), '7');
       expect(t.takeException(), isNull);
     });
+
+    testWidgets('a copy made while a paste waits for the clipboard cancels the shift', (t) async {
+      final c = await pump(
+        t,
+        doc([
+          table([
+            ['1', '=A1*2'],
+            ['2', '=A1*2'],
+            ['3', '=A1*2'],
+          ]),
+        ]),
+      );
+      final editor = await edit(t, c);
+      final gate = Completer<void>();
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') {
+          await gate.future;
+          return {'text': '=A1*2'};
+        }
+        return null;
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      Node para(int r, int col) => cellAt(editor, r, col).children.first;
+      Future<void> select(int r) async {
+        editor.selection = Selection(
+          start: Position(path: para(r, 1).path),
+          end: Position(path: para(r, 1).path, offset: 5),
+        );
+        await frames(t);
+      }
+
+      await select(0);
+      await chord(t, LogicalKeyboardKey.keyC);
+      await select(1);
+      await chord(t, LogicalKeyboardKey.keyV); // waits for the clipboard
+      // The same formula text is copied again, from another cell, meanwhile.
+      await select(2);
+      await chord(t, LogicalKeyboardKey.keyC);
+      gate.complete();
+      await frames(t);
+      expect(textAt(editor, 1, 1), '=A1*2', reason: 'the first copy no longer applies: no shifted paste into the cell');
+      expect(t.takeException(), isNull);
+    });
   });
 }
 

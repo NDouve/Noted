@@ -211,7 +211,7 @@ jobs:
         run: ./app/scripts/package-windows.ps1
 
       # The packaging run installed the server into %LOCALAPPDATA%\Noted\mcp
-      # under pwsh (0278): it must answer as the package's version and be the
+      # under pwsh (0285): it must answer as the package's version and be the
       # package's file.
       - name: Check the installed MCP server
         shell: pwsh

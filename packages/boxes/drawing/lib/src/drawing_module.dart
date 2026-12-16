@@ -189,7 +189,7 @@ class _DrawingViewState extends State<DrawingView> {
             scroll.dx.clamp(min.dx, max.dx),
             scroll.dy.clamp(min.dy, max.dy),
           );
-          return RepaintBoundary(
+          final ink = RepaintBoundary(
             child: CustomPaint(
               size: Size.infinite,
               painter: StrokesPainter(
@@ -200,7 +200,43 @@ class _DrawingViewState extends State<DrawingView> {
               ),
             ),
           );
+          // An empty box shows its area, on screen only: not in the raster
+          // of an export, and not in a read-only box.
+          if (data.strokes.isNotEmpty || widget.box.offscreen || widget.box.readOnly) return ink;
+          return Stack(
+            fit: StackFit.expand,
+            children: [ink, const EmptyDrawingHint()],
+          );
         },
+      ),
+    );
+  }
+}
+
+/// What an empty drawing box shows on screen: a subtle outline
+/// (`outlineVariant`) and a muted hint (`onSurfaceVariant`), as the design
+/// system maps its tokens. It takes no pointer input.
+class EmptyDrawingHint extends StatelessWidget {
+  const EmptyDrawingHint({super.key});
+
+  /// The hint's words.
+  static const String hint = 'Draw here';
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border.all(color: scheme.outlineVariant),
+          borderRadius: BorderRadius.circular(DesignMetrics.radiusMd),
+        ),
+        child: Center(
+          child: Text(
+            hint,
+            style: DesignType.body.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ),
       ),
     );
   }

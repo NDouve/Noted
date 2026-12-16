@@ -126,6 +126,11 @@ class _TableColState extends State<TableCol> {
 
   void updateRowHeightCallback(int row) =>
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        // Noted patch: the editor may have gone (a lock) in the frame this
+        // was asked in; its document is empty then.
+        if (!mounted || widget.editorState.isDisposed) {
+          return;
+        }
         if (row >= widget.tableNode.rowsLen) {
           return;
         }

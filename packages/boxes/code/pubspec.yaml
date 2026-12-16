@@ -1,0 +1,27 @@
+name: noted_box_code
+description: "The code block box module for Noted: source code in a monospace editor, and the shared code editor."
+publish_to: none
+version: 0.1.0
+resolution: workspace
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  noted_core:
+    path: ../../noted_core
+  noted_canvas:
+    path: ../../noted_canvas
+  noted_box_attachments:
+    path: ../attachments
+  re_editor: 0.10.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

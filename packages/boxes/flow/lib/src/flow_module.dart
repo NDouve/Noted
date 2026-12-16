@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter/material.dart';
@@ -12,6 +13,10 @@ import 'flow_clock.dart';
 import 'flow_codec.dart';
 import 'flow_commands.dart' show flowCommands, newFlowBoxSize;
 import 'flow_export.dart';
+import 'flow_header.dart' show flowHeaderHeight;
+import 'flowchart_layout.dart';
+import 'roadmap_layout.dart';
+import 'tracker_bar.dart' show flowTrackerExtraHeight;
 import 'flow_view.dart';
 import 'tracker_support.dart' show FlowProposals;
 
@@ -67,6 +72,36 @@ final class FlowModule extends BoxModule<FlowData> {
         return null;
     }
   }
+
+  /// A flow box from a template fits its frame to what it shows: the
+  /// Roadmap's columns (with the "Add phase" column) or the Flowchart's laid
+  /// out items (0265, Auto or Manual places alike), under the header (and a
+  /// tracker's row and checks strip) and with a few pixels of slack. It
+  /// replaces the template's size both ways, so a frame that is too small
+  /// grows and one that is much too tall shrinks; never below
+  /// [minTemplateSize]. The host bounds the other end. Timeline and Org
+  /// chart keep the frame (null).
+  @override
+  Size? templateSize(FlowData data, Size current) {
+    final Size content;
+    switch (data.view) {
+      case FlowView.roadmap:
+        final l = layoutRoadmap(data);
+        content = Size(l.contentWidth, l.contentHeight);
+      case FlowView.flowchart:
+        content = layoutFlowchart(data).bounds.size;
+      default:
+        return null;
+    }
+    final head = flowHeaderHeight + flowTrackerExtraHeight(data, strip: true);
+    return Size(
+      math.max(minTemplateSize.width, content.width),
+      math.max(minTemplateSize.height, head + content.height + 8),
+    );
+  }
+
+  /// The smallest frame [templateSize] gives.
+  static const Size minTemplateSize = Size(320, 200);
 
   @override
   List<Command> commands(CommandHost host) => flowCommands(this, host);
