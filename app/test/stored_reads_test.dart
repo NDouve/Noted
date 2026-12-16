@@ -109,6 +109,7 @@ const Map<String, _Allowed> _allowed = {
   // The MCP server (its own guarded funnel, behind isDataless).
   'packages/noted_mcp/lib/src/running_probe.dart::LockIdentity.readBytes::readAsBytes': (count: 1, reason: _mcp),
   'packages/noted_mcp/lib/src/running_probe.dart::LockGate.take::open': (count: 1, reason: _mcp),
+  'packages/noted_mcp/lib/src/inbox_reader.dart::_read::readAsBytesSync': (count: 1, reason: _mcp),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.replacePage::readAsBytes': (count: 4, reason: _mcp),
   'packages/noted_core/lib/src/storage/archive_holds.dart::archiveHoldsSync::readAsBytesSync': (count: 1, reason: _failClosed),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.archiveHoldsFileSync::readAsBytesSync': (count: 1, reason: _failClosed),

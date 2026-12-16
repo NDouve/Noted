@@ -247,6 +247,29 @@ void main() {
     });
   });
 
+  group('the inbox in a zip', () {
+    test('a zip carrying inboxState and Inbox.md opens without the key and without the file', () async {
+      const secret = 'SECRET-INBOX-TEXT';
+      const key = ',"inboxState":{"format":1,"pending":{"0123456789abcdef0123456789abcdef:dev":{"text":"$secret"}}}';
+      final zip = zipOf([
+        CraftedEntry('Shared/noted-binder.json', binderJson(ai: 'open', extra: key)),
+        CraftedEntry('Shared/noted-binder (1).json', binderJson(ai: 'open', extra: key)),
+        CraftedEntry('Shared/Inbox.md', '$inboxHeaderLine\n\n## 2026-12-15T10:00:00Z · A\n\n$secret\n'),
+        CraftedEntry('Shared/$_pageA.canvas', pageText(_pageA, title: 'First', ai: AiAccess.open)),
+      ]);
+      final nb = await started();
+      final r = await opener(nb, zip).run();
+      final folder = Directory(r.path!);
+      final files = folder.listSync(recursive: true).whereType<File>().toList();
+      expect(files.length, 3, reason: 'binder file, its copy, the page: no Inbox.md');
+      expect(File('${folder.path}${sep}Inbox.md').existsSync(), isFalse);
+      for (final e in files) {
+        expect(e.readAsStringSync(), isNot(contains(secret)), reason: e.path);
+        expect(e.readAsStringSync(), isNot(contains('inboxState')), reason: e.path);
+      }
+    });
+  });
+
   group('rollback (R-1 and CRC)', () {
     List<CraftedEntry> badLast() => [
       CraftedEntry('Shared/noted-binder.json', binderJson()),

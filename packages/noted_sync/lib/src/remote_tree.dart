@@ -32,6 +32,24 @@ bool isAttachmentPath(String path) {
   return false;
 }
 
+/// Whether [path] is an inbox file of a binder (`Inbox.md` or a name shaped
+/// like its copy, at a binder's top level). A pull mirrors it read-only: a
+/// remote change is applied while the local file is untouched, a local change
+/// is never replaced or uploaded, and a pull never deletes it (the user's
+/// Delete does).
+bool isInboxPath(String path) {
+  final segs = path.split('/');
+  return segs.length == 2 && isInboxFileName(segs.last);
+}
+
+/// Whether [name] (any case) is `Inbox.md` or shaped like a copy of it. The
+/// header isn't checked here: a name is all a mirror filter sees.
+bool isInboxFileName(String name) {
+  final n = foldKey(name);
+  if (!n.startsWith('inbox') || !n.endsWith('.md')) return false;
+  return inboxNameKind('Inbox${name.substring(5)}') != InboxNameKind.other;
+}
+
 final RegExp _remoteCopy = RegExp(r'-remote-[0-9a-f]{8}\.canvas$');
 
 bool _neverTransferred(String name) {
@@ -237,6 +255,7 @@ _Kind _mirrorKind(List<String> segs, Set<String> binderKeys) {
       return inBinder ? _Kind.mirrored : _Kind.rootBinder;
     }
     if (n.endsWith('.canvas')) return _Kind.mirrored;
+    if (inBinder && isInboxFileName(name)) return _Kind.mirrored;
     return _Kind.skip;
   }
   final first = foldKey(rest[0]);

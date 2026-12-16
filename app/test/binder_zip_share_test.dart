@@ -838,6 +838,39 @@ void main() {
     });
   });
 
+  group('the inbox stays out of the zip', () {
+    const secret = 'SECRET-INBOX-TEXT';
+    const state =
+        '{"format":1,"entries":{"0123456789abcdef0123456789abcdef":{"status":"filed","at":"2026-12-01T00:00:00Z","n":1}},'
+        '"pending":{"0123456789abcdef0123456789abcdef:dev":{"text":"$secret","n":1}}}';
+
+    String withState(String text) => Binder.tryRead(Binder.parse(text).fields.set(inboxStateKey, const RawJson.trusted(state)))!.write();
+
+    test('Inbox.md and its copies are left out; inboxState is stripped from the binder file and its copies', () async {
+      final w = await world();
+      final f = w.folder.path;
+      final file = File('$f$sep$binderFileName');
+      final plain = file.readAsStringSync();
+      file.writeAsStringSync(withState(plain));
+      File('$f${sep}noted-binder (1).json').writeAsStringSync(withState(plain));
+      File('$f${sep}Inbox.md').writeAsStringSync('$inboxHeaderLine\n\n## 2026-12-15T10:00:00Z · A\n\n$secret\n');
+      File('$f${sep}Inbox-conflict-ab12cd34.md').writeAsStringSync('$inboxHeaderLine\n\n## 2026-12-15T10:00:00Z · A\n\n$secret\n');
+      final made = await share(w.nb, w.b).run();
+      final zipped = zipFiles(made.path);
+      expect(zipped.keys.where((k) => k.endsWith('.md')), isEmpty);
+      expect(zipped['Work/$binderFileName'], Uint8List.fromList(utf8.encode(plain)), reason: 'the file as it was without the member');
+      expect(zipped['Work/noted-binder (1).json'], Uint8List.fromList(utf8.encode(plain)));
+      for (final e in zipped.entries) {
+        expect(utf8.decode(e.value, allowMalformed: true), isNot(contains(secret)), reason: e.key);
+        expect(utf8.decode(e.value, allowMalformed: true), isNot(contains(inboxStateKey)), reason: e.key);
+      }
+      // The positive control: the source has them.
+      expect(file.readAsStringSync(), contains(inboxStateKey));
+      expect(File('$f${sep}Inbox.md').readAsStringSync(), contains(secret));
+      await made.remove();
+    });
+  });
+
   test('the limits', () {
     expect(BinderZipLimits.entries, 20000);
     expect(BinderZipLimits.archiveBytes, 1 << 30);

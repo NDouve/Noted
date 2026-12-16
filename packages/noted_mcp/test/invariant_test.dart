@@ -162,6 +162,8 @@ void main() {
     expect(found, {
       'package:noted_core/src/ai/ai_code_format.dart: import \'package:crypto/crypto.dart\' show sha256;',
       'package:noted_core/src/ai/ai_link.dart: import \'package:crypto/crypto.dart\' show Hmac, sha256;',
+      // The inbox entry hash `H` (SHA-256 of an entry's text; identifies an entry, keys nothing).
+      'package:noted_core/src/format/inbox_file.dart: import \'package:crypto/crypto.dart\' show sha256;',
     });
     // No other digest, MAC or crypto API is named by any Noted library in the graph. Hmac is named in
     // the link helper only (a MAC key that unlocks no data; it verifies the app's proof).
@@ -173,10 +175,11 @@ void main() {
     ];
     expect(bad, isEmpty);
     expect([for (final e in sources.entries) if (RegExp(r'\bHmac\b').hasMatch(e.value)) e.key], [linkLib]);
-    // sha256 is used in those two libraries only.
+    // sha256 is used in those three libraries only.
     expect([for (final e in sources.entries) if (RegExp(r'\bsha256\b').hasMatch(e.value)) e.key]..sort(), [
       'package:noted_core/src/ai/ai_code_format.dart',
       linkLib,
+      'package:noted_core/src/format/inbox_file.dart',
     ]);
   });
 

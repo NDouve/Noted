@@ -78,6 +78,32 @@ void _cases(RemoteKind kind) {
       expect(h.issueText().join('\n'), contains('noted-binder.json'));
     });
 
+    test('a binder\'s Inbox.md and its copy-shaped names are mirrored read-only; no other .md, nothing outside a binder', () async {
+      h.remote.addFile('Noted/B1/noted-binder.json', Harness.b('{}'));
+      h.remote.addFile('Noted/B1/Inbox.md', Harness.b('inbox'));
+      h.remote.addFile('Noted/B1/Inbox-conflict-0123abcd.md', Harness.b('copy'));
+      h.remote.addFile('Noted/B1/Inbox (1).md', Harness.b('copy 1'));
+      h.remote.addFile('Noted/B1/Notes.md', Harness.b('notes'));
+      h.remote.addFile('Noted/B1/Inbox.md.tmp', Harness.b('tmp'));
+      h.remote.addFile('Noted/Inbox.md', Harness.b('top'));
+      h.remote.addFile('Noted/Plain/p.canvas', Harness.b('P'));
+      h.remote.addFile('Noted/Plain/Inbox.md', Harness.b('plain'));
+      final r = await h.round();
+      expect(r.error, isNull);
+      expect(h.tree(), ['B1/Inbox (1).md', 'B1/Inbox-conflict-0123abcd.md', 'B1/Inbox.md', 'B1/noted-binder.json']);
+      expect(h.read('B1/Inbox.md'), 'inbox');
+      // A remote change is pulled; a remote delete never removes the local file.
+      h.remote.replaceFile('Noted/B1/Inbox.md', Harness.b('inbox 2'));
+      await h.round();
+      expect(h.read('B1/Inbox.md'), 'inbox 2');
+      h.remote.delete('Noted/B1/Inbox.md');
+      for (var i = 0; i < 3; i++) {
+        h.clock.advance(const Duration(seconds: 31));
+        await h.round();
+      }
+      expect(h.read('B1/Inbox.md'), 'inbox 2', reason: 'never deleted by a pull');
+    });
+
     test('a delete\'s in-place set-aside folder is not mirrored (N12)', () async {
       h.remote.addFile('Noted/a.canvas', Harness.b('A'));
       h.remote.addFile('Noted/a.assets/img.png', Harness.b('IMG'));

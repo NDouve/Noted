@@ -892,7 +892,7 @@ class PullEngine {
         _issue(rec.path, 'No longer mirrored; left here');
         continue;
       }
-      if (isAttachmentPath(key)) {
+      if (isAttachmentPath(key) || isInboxPath(key)) {
         rec.retained = true;
         continue;
       }

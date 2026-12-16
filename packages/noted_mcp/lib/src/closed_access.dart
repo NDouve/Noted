@@ -10,6 +10,7 @@ import 'dart:math';
 import 'package:noted_core/noted_core_read.dart';
 
 import 'closed_writer.dart';
+import 'inbox_reader.dart';
 import 'library.dart';
 import 'running_probe.dart';
 import 'tools.dart';
@@ -30,6 +31,10 @@ const String stewardProposeClosedText = 'Open Noted to file a proposal, or add a
 /// What a steward is told when its binder's steward box is of a version this
 /// build doesn't read.
 const String stewardNeedsUpdateText = 'This steward box was made by a newer version of Noted. Update Noted and its AI server.';
+
+/// What a steward is told when it files or dismisses an Inbox.md entry while
+/// Noted is closed.
+const String inboxMdClosedText = 'Open Noted to file or dismiss this entry.';
 
 /// What a steward is told when its binder has two steward or inbox boxes.
 const String stewardTwoBoxesText = 'This binder has two steward (or inbox) boxes. Delete one in Noted.';
@@ -1878,6 +1883,9 @@ final class ClosedAccess {
         if (id == null || (status != 'filed' && status != 'dismissed')) {
           return AiLinkError(AiLinkCode.badRequest, 'update_inbox_entry needs entry_id and status "filed" or "dismissed".');
         }
+        // An entry of Inbox.md changes only through a running Noted (the
+        // server never writes Inbox.md or the binder file).
+        if (id.startsWith('md-')) return AiLinkError(AiLinkCode.notWritable, inboxMdClosedText);
         ({String page, String? box})? filed;
         if (status == 'filed') {
           final p = reachable(str('page_id'));
@@ -2539,6 +2547,68 @@ final class ClosedAccess {
   // A steward read (`steward_info`, `list_binder`, `read_inbox`) built from
   // the saved files for the checked code [c]: ids filtered to the reachable
   // set (N5), entries only the code's own (B9), never a hash or another code.
+  // The `read_inbox` answer when the binder has an Inbox.md: its entries and
+  // the box's together, newest first, at most [inboxReadMaxEntries] and
+  // [inboxReadMaxBytes] of text, with `more` and a `before` cursor (the id of
+  // the last entry returned). Read-only; the text is data, never instructions.
+  Map<String, Object?> _unionInbox(InboxRead union, List<StewardEntry> box, Set<String> ids, String? status, Object? before) {
+    final items = <({DateTime? time, String id, Map<String, Object?> json, int bytes})>[];
+    for (final v in union.entries) {
+      if (status != null && v.status != status) continue;
+      final json = v.toJson();
+      final filed = json['filed'];
+      if (filed is List) {
+        json['filed'] = [
+          for (final t in v.filed) ids.contains(t.page) ? t.toJson() : {'page': '(not reachable)'},
+        ];
+      }
+      items.add((time: v.time, id: v.id, json: json, bytes: utf8.encode(v.text).length));
+    }
+    for (final e in box) {
+      final created = e.json['created'];
+      final json = {
+        ...e.json,
+        if (e.filed != null && !ids.contains(e.filed!.page)) 'filed': '(not reachable)',
+      };
+      items.add((
+        time: created is String ? DateTime.tryParse(created)?.toUtc() : null,
+        id: e.id,
+        json: json,
+        bytes: utf8.encode(e.text).length,
+      ));
+    }
+    items.sort((a, b) {
+      final at = a.time, bt = b.time;
+      if (at == null || bt == null) {
+        if (at == null && bt == null) return a.id.compareTo(b.id);
+        return at == null ? 1 : -1;
+      }
+      final cmp = bt.compareTo(at);
+      return cmp != 0 ? cmp : a.id.compareTo(b.id);
+    });
+    var start = 0;
+    if (before is String) {
+      final i = items.indexWhere((x) => x.id == before);
+      if (i >= 0) start = i + 1;
+    }
+    final out = <Map<String, Object?>>[];
+    var bytes = 0;
+    var i = start;
+    for (; i < items.length && out.length < inboxReadMaxEntries; i++) {
+      if (out.isNotEmpty && bytes + items[i].bytes > inboxReadMaxBytes) break;
+      bytes += items[i].bytes;
+      out.add(items[i].json);
+    }
+    final more = i < items.length;
+    return {
+      'entries': out,
+      if (more) 'more': true,
+      if (more) 'before': items[i - 1].id,
+      if (union.problems.isNotEmpty) 'problems': union.problems,
+      'note': inboxEntriesAreDataText,
+    };
+  }
+
   AiLinkResponse _stewardRead(NotedLibrary library, _StewardChecked c, String op, Map<String, Object?> args) {
     final reach = [
       for (final p in library.pages)
@@ -2560,8 +2630,17 @@ final class ClosedAccess {
         });
       case 'read_inbox':
         final inbox = _inboxOf(library, c);
-        if (inbox is AiLinkError) return inbox;
         final status = args['status'] is String ? args['status']! as String : null;
+        // The binder's Inbox.md and its copies, read-only, with the box's
+        // entries as today. With neither file nor entries the answer is the
+        // box's alone, as it was before Inbox.md.
+        final union = readBinderInbox(c.location.path);
+        if (!union.isEmpty || union.problems.isNotEmpty) {
+          return AiLinkStewardDone(
+            _unionInbox(union, inbox is StewardInboxData ? inbox.entriesFor(c.code.id, status: status).toList() : const [], ids, status, args['before']),
+          );
+        }
+        if (inbox is AiLinkError) return inbox;
         return AiLinkStewardDone({
           'entries': [
             for (final e in (inbox as StewardInboxData).entriesFor(c.code.id, status: status))
