@@ -300,6 +300,55 @@ void main() {
     });
   });
 
+  group('another device renames the folder', () {
+    test('this device finds the binder by id in its parent, lists it there and replays through folderMoves', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      final text = File('$p/$x.canvas').readAsStringSync();
+      final box = BoxRecord.create(id: 'awaybox', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'away', rev: 'r-away');
+      final edited = readPage(text).let((pg) => NotedPage.fromParts(pg.top, pg.meta, [...pg.nodes, box]));
+      await nb.recoveryStoreForTest!.write(folder: p, page: edited, baseText: text, time: DateTime.now());
+      // The other device renamed the synced folder (here: the file manager does).
+      final q = '${binderRoot().path}/Renamed elsewhere';
+      Directory(p).renameSync(q);
+      await nb.checkFolders();
+      await nb.discoverBinders();
+      await nb.discoveryIdle;
+      await until(nb, () => nb.folderMovesForTest.isEmpty && nb.binders.any((b) => name(b.path) == 'Renamed elsewhere'));
+      expect(nb.binders.map((b) => name(b.path)), ['Renamed elsewhere']);
+      expect(nb.binderMovedTo(nb.binders.single.path), isEmpty);
+      expect(nb.binders.single.available, isTrue);
+      expect(pathOf(nb, id), nb.binders.single.path);
+      // The entry kept under the old folder landed at the new one; the old one is not made again.
+      expect(readPage(File('$q/$x.canvas').readAsStringSync()).node('awaybox'), isNotNull);
+      expect(Directory(p).existsSync(), isFalse);
+      expect((saved()['binders']! as List).map((e) => name(e as String)), ['Renamed elsewhere']);
+    });
+
+    test('a folder that holds another binder resolves nothing: the listing stays and says where it went', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final b = await nb.createBinder();
+      await nb.flush();
+      // Binder A's folder goes; a sibling now holds binder B's file in a folder named like A's.
+      Directory(a.path).deleteSync(recursive: true);
+      final q = Directory('${binderRoot().path}/Other')..createSync();
+      File('${b.path}/$binderFileName').copySync('${q.path}/$binderFileName');
+      await nb.checkFolders();
+      await nb.discoverBinders();
+      await nb.discoveryIdle;
+      expect(nb.binders.map((s) => s.path).contains(a.path), isTrue, reason: 'A stays listed where it was');
+      expect(nb.binders.any((s) => name(s.path) == 'Other'), isFalse);
+    });
+  });
+
   group('after a restart', () {
     test('a binder listed under its new folder is found there; the upgrade step admits only default names in the default folder', () async {
       final picked = await Directory('${root.path}/Elsewhere/New binder 7').create(recursive: true);

@@ -25,7 +25,10 @@ void main() {
     root = await Directory.systemTemp.createTemp('noted_binder_gone');
     pages = await Directory('${root.path}/pages').create();
     folder = await Directory('${root.path}/Work').create();
-    away = Directory('${root.path}/Work-away');
+    // Away in another parent: a sibling that held the binder's id would be found
+    // by discovery and followed (task 6), which these tests are not about.
+    await Directory('${root.path}/elsewhere').create();
+    away = Directory('${root.path}/elsewhere/Work');
     opened = [];
   });
 
