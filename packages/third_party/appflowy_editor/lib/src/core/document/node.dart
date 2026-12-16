@@ -93,6 +93,16 @@ final class Node extends ChangeNotifier with LinkedListEntry<Node> {
 
   List<Node>? _cacheChildren;
 
+  /// Noted patch: drops the node's children and attributes (its text) and its
+  /// parent. Only for a document that is being disposed; unlike [unlink] it
+  /// notifies nobody.
+  void releaseContent() {
+    _children.clear();
+    _cacheChildren = null;
+    _attributes = const {};
+    parent = null;
+  }
+
   /// The attributes of the node.
   Attributes _attributes;
 

@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
+import 'package:noted_box_code/noted_box_code.dart';
 import 'package:noted_box_drawing/noted_box_drawing.dart';
 import 'package:noted_box_encrypted/noted_box_encrypted.dart';
 import 'package:noted_box_flow/noted_box_flow.dart';
@@ -77,6 +78,8 @@ ModuleRegistry buildModules({
       // file box (BoxModule.fileAffinity).
       ..register(const ImageModule())
       ..register(const FileModule())
+      ..register(const CodeModule())
+      ..register(TextFileModule())
       ..register(AiModule(access: aiAccess))
       ..register(FlowModule(proposals: flowProposals))
       ..register(EncryptedModule(access: encryptedAccess, derive: encryptedDerive))

@@ -414,6 +414,11 @@ class EditorState {
     onDispose.value += 1;
     onDispose.dispose();
     document.dispose();
+    // Noted patch: a disposed editor state holds no history either, so
+    // whatever still reaches it (a late callback) finds neither text nor undo
+    // steps.
+    undoManager.undoStack.clear();
+    undoManager.redoStack.clear();
     selectionNotifier.dispose();
     _subscription?.cancel();
     _onScrollViewScrolledListeners.clear();

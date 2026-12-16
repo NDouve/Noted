@@ -36,11 +36,18 @@ CommandShortcutEventHandler _pasteTextWithoutFormattingCommandHandler =
     return KeyEventResult.ignored;
   }
 
+  // Noted patch: the editor is held weakly across the clipboard wait, so a
+  // pending paste does not keep a disposed editor (and its document) alive.
+  final weak = WeakReference(editorState);
   () async {
     final data = await AppFlowyClipboard.getData();
     final text = data.text;
+    final editor = weak.target;
+    if (editor == null || editor.isDisposed) {
+      return;
+    }
     if (text != null && text.isNotEmpty) {
-      await editorState.pastePlainText(text);
+      await editor.pastePlainText(text);
     }
   }();
 
@@ -53,20 +60,26 @@ CommandShortcutEventHandler _pasteCommandHandler = (editorState) {
     return KeyEventResult.ignored;
   }
 
+  // Noted patch: held weakly across the clipboard wait (see above).
+  final weak = WeakReference(editorState);
   () async {
     final data = await AppFlowyClipboard.getData();
     final text = data.text;
     final html = data.html;
+    final editor = weak.target;
+    if (editor == null || editor.isDisposed) {
+      return;
+    }
     if (html != null && html.isNotEmpty) {
       // if the html is pasted successfully, then return
       // otherwise, paste the plain text
-      if (await editorState.pasteHtml(html)) {
+      if (await editor.pasteHtml(html)) {
         return;
       }
     }
 
     if (text != null && text.isNotEmpty) {
-      await editorState.pastePlainText(text);
+      await editor.pastePlainText(text);
     }
   }();
 
