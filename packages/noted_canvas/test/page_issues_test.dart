@@ -589,6 +589,61 @@ void main() {
         expect(c.page.node('a'), isNotNull);
       });
 
+      // The note's table of actions while the prompt is open (task 2b).
+      testWidgets('the dialog gone during the question (page left, deleted, binder removed, exit): nothing is settled', (t) async {
+        final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+        final pending = Completer<bool>();
+        await pump(t, c, unlock: gate((mine, theirs, {required keepTheirs}) => pending.future));
+        await t.tap(key('conflict-keep-mine'));
+        await t.pump();
+        await t.pumpWidget(const SizedBox());
+        pending.complete(true);
+        await t.pumpAndSettle();
+        expect(c.hasConflicts, isTrue);
+        expect(t.takeException(), isNull);
+      });
+
+      testWidgets('the page made read-only during the question: nothing is settled', (t) async {
+        final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+        final pending = Completer<bool>();
+        await pump(t, c, unlock: gate((mine, theirs, {required keepTheirs}) => pending.future));
+        await t.tap(key('conflict-keep-mine'));
+        await t.pump();
+        c.readOnly = true;
+        pending.complete(true);
+        await t.pumpAndSettle();
+        expect(c.hasConflicts, isTrue);
+      });
+
+      testWidgets('a lock all during the question (the gate answers false): nothing is settled', (t) async {
+        final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
+        final pending = Completer<bool>();
+        await pump(t, c, unlock: gate((mine, theirs, {required keepTheirs}) => pending.future));
+        await t.tap(key('conflict-keep-mine'));
+        await t.pump();
+        pending.complete(false);
+        await t.pumpAndSettle();
+        expect(c.hasConflicts, isTrue);
+        expect(key('conflict-keep-note'), findsNothing);
+      });
+
+      testWidgets('a rename, or a change to another box, during the question: still settles', (t) async {
+        final c = controllerOf([
+          _conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted'),
+          _box('b', 'plain', y: 400),
+        ]);
+        final pending = Completer<bool>();
+        await pump(t, c, unlock: gate((mine, theirs, {required keepTheirs}) => pending.future));
+        await t.tap(key('conflict-keep-mine'));
+        await t.pump();
+        var next = c.page.withMeta(c.page.meta.withTitle('Renamed'));
+        next = next.replaceNode(_box('b', 'plain changed', y: 400));
+        c.applyExternal(next);
+        pending.complete(true);
+        await t.pumpAndSettle();
+        expect(c.hasConflicts, isFalse);
+      });
+
       testWidgets('a move during the question doesn\'t stop it settling', (t) async {
         final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
         final pending = Completer<bool>();
