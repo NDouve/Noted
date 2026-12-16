@@ -699,6 +699,12 @@ void main() {
         expect(consumedCopyHeld(pageOf([mine, y]), copy, topOfChain: false), contains('recorded'));
       });
 
+      test('the copy box\'s landed marker stays on X after Place both, Y has none: held', () {
+        final copy = pageOf([a.withLanded(BoxLanded(at: 5))]);
+        expect(consumedCopyHeld(pageOf([mine.withLanded(BoxLanded(at: 9)), y]), copy, topOfChain: false), isNull);
+        expect(consumedCopyHeld(pageOf([mine, y]), copy, topOfChain: false), contains('landed'));
+      });
+
       test('a copy box without a rev held under another id: held', () {
         String text(String id) =>
             '{"id":"$id","x":0,"y":0,"width":50,"height":50,"text":"snap:same",'

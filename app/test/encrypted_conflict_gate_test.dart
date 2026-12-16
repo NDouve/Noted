@@ -120,6 +120,105 @@ void main() {
     );
   }
 
+  // The note's table of actions while the prompt is open (task 2b): the page
+  // deleted, the app ended, the page moved to another binder.
+  for (final action in ['delete, then Undo', 'exit', 'move to another binder (the page is reopened)']) {
+    testWidgets('an action during the prompt: $action', (t) async {
+      t.view.physicalSize = const Size(1400, 900);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      late Directory root;
+      late Notebook nb;
+      late PageStore store;
+      final conflict = BoxConflict.other(node: _encrypted('theirs').toRaw(), at: 5, device: 'Laptop');
+      final mine = _encrypted('mine').withConflict(conflict);
+      NotedPage page(String id) => NotedPage.create(PageMeta.create(id: id, title: id, order: id == 'alpha' ? 0 : 1));
+      BoxConflict? recorded(NotedPage p) => (p.node('e') as BoxRecord?)?.conflicts.singleOrNull;
+      NotedPage readAlpha() {
+        final f = root
+            .listSync(recursive: true)
+            .whereType<File>()
+            .singleWhere((f) => f.path.endsWith('alpha.canvas'));
+        return readPage(f.readAsStringSync());
+      }
+
+      await t.runAsync(() async {
+        root = await Directory.systemTemp.createTemp('noted_enc_gate_act');
+        final pages = await Directory('${root.path}/pages').create();
+        store = PageStore(pages);
+        await store.save(page('alpha').insertNode(mine));
+        await store.save(page('beta'));
+        nb = Notebook(
+          store,
+          buildModules(),
+          saveDelay: const Duration(hours: 1),
+          bindersFile: File('${root.path}/binders.json'),
+        );
+        await nb.load();
+        await nb.open('alpha');
+      });
+      final controller = nb.current!;
+      final gate = Completer<bool>();
+      await t.pumpWidget(
+        MaterialApp(
+          theme: notedThemeData(Brightness.light),
+          home: Scaffold(
+            body: PageCanvas(
+              controller: controller,
+              unlockToKeep: ConflictUnlock(blocker: (_) => null, unlock: (m, o, {required keepTheirs}) => gate.future),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('conflict-keep-mine')));
+      await t.pump();
+      switch (action) {
+        case 'delete, then Undo':
+          await t.runAsync(() async {
+            final deleted = await nb.delete('alpha');
+            gate.complete(true);
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            expect(File(store.pathFor('alpha')).existsSync(), isFalse, reason: 'nothing was saved back');
+            await nb.undoDelete(deleted);
+            await nb.open('alpha');
+            expect(recorded(nb.current!.page), conflict, reason: 'both versions are back');
+            expect(recorded(readAlpha()), conflict);
+          });
+        case 'exit':
+          await t.pumpWidget(const SizedBox());
+          await t.runAsync(() async {
+            await nb.flush();
+            nb.dispose();
+            gate.complete(true);
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+            expect(recorded(readAlpha()), conflict, reason: 'the file keeps both versions');
+          });
+        default:
+          await t.runAsync(() async {
+            final b = await nb.addBinder((await Directory('${root.path}/binder').create()).path);
+            await nb.moveToLocation('alpha', binderPath: b.path);
+          });
+          gate.complete(true);
+          await t.pumpAndSettle();
+          await t.runAsync(() async {
+            await nb.flush();
+            expect(readAlpha().node('e'), isNotNull);
+            expect(nb.current?.page.id, 'alpha');
+            // A move reopens the page: its dialog is disposed and nothing is settled.
+            expect(identical(nb.current, controller), isFalse, reason: 'the move reopened the page');
+            expect(recorded(readAlpha()), conflict, reason: 'the file in the new binder keeps both versions');
+          });
+      }
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(milliseconds: 300));
+      await t.runAsync(() async {
+        if (action != 'exit') nb.dispose();
+        await deleteTestFolder(root);
+      });
+    });
+  }
+
   for (final off in [false, true]) {
   testWidgets(off ? 'a page that disallows encrypted boxes: Keep is off with that reason, the module is not asked' : 'the canvas gets the encrypted module unlock; Keep needs it (no module reason shown)', (t) async {
     t.view.physicalSize = const Size(1400, 900);

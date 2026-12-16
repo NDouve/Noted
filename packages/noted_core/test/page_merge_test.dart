@@ -489,6 +489,14 @@ void main() {
         }
       });
 
+      test('theirs is the recorded version without its seal: it is not that version, the record stays', () {
+        final sealedRecord = recorded.withSeal(BoxSeal(rev: recorded.rev, at: 1, by: 'steward'));
+        final cs = BoxConflict.other(node: sealedRecord.toRaw(), at: 5);
+        final r = merge(pageOf([plain.withConflict(cs)]), settled, pageOf([recorded]));
+        expect(dataOf(r.page.node('b')), 'recorded');
+        expect(conflictsOf(r.page), [cs]);
+      });
+
       test('theirs unchanged: the removed record stays removed', () {
         final r = merge(withC, settled, withC);
         expect(dataOf(r.page.node('b')), 'two');

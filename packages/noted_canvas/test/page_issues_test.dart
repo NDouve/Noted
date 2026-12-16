@@ -613,6 +613,8 @@ void main() {
         pending.complete(true);
         await t.pumpAndSettle();
         expect(c.hasConflicts, isTrue);
+        expect(key('conflict-keep-note'), findsNothing, reason: 'no "Choose again"');
+        expect(c.canUndo, isFalse, reason: 'no history step');
       });
 
       testWidgets('a lock all during the question (the gate answers false): nothing is settled', (t) async {
