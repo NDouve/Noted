@@ -1041,6 +1041,103 @@ void main() {
       expect(textAt(editor, 1, 1), '=A1*2');
       expect(t.takeException(), isNull);
     });
+
+    // A formula (row 0) is copied and pasted into row 1 with the clipboard
+    // delayed; [during] happens while the paste waits; then the clipboard
+    // answers [answer].
+    Future<({int reads, Node table, dynamic editor})> delayedPaste(
+      WidgetTester t, {
+      required Future<void> Function(EditorState editor, Future<void> Function(int row) select) during,
+      String answer = '=A1*2',
+    }) async {
+      final c = await pump(
+        t,
+        doc([
+          table([
+            ['1', '=A1*2'],
+            ['2', '=A1*2'],
+            ['3', '=A1*2'],
+            ['4', 'plain'],
+          ]),
+        ]),
+      );
+      final editor = await edit(t, c);
+      final gate = Completer<void>();
+      var reads = 0;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') {
+          reads++;
+          await gate.future;
+          return {'text': answer};
+        }
+        return null;
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      Node para(int r, int col) => cellAt(editor, r, col).children.first;
+      Future<void> select(int r) async {
+        editor.selection = Selection(
+          start: Position(path: para(r, 1).path),
+          end: Position(path: para(r, 1).path, offset: 5),
+        );
+        await frames(t);
+      }
+
+      await select(0);
+      await chord(t, LogicalKeyboardKey.keyC);
+      await select(1);
+      await chord(t, LogicalKeyboardKey.keyV); // waits for the clipboard
+      await during(editor, select);
+      gate.complete();
+      await frames(t);
+      return (reads: reads, table: editor.document.root.children.first, editor: editor);
+    }
+
+    testWidgets('a cut while a paste waits cancels the paste', (t) async {
+      final r = await delayedPaste(
+        t,
+        during: (editor, select) async {
+          await select(2);
+          await chord(t, LogicalKeyboardKey.keyX);
+          await select(3);
+        },
+      );
+      expect(r.reads, 1);
+      expect(textAt(r.editor as EditorState, 3, 1), 'plain');
+      expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
+    });
+
+    testWidgets('a row inserted while a paste waits cancels the paste', (t) async {
+      final r = await delayedPaste(
+        t,
+        during: (editor, select) async {
+          TableActions.add(editor.document.root.children.first, 4, editor, TableDirection.row);
+          await frames(t, 10);
+          await select(3);
+        },
+      );
+      expect(r.reads, 1);
+      expect(textAt(r.editor as EditorState, 3, 1), 'plain');
+      expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
+    });
+
+    testWidgets('a copy of a plain cell while a paste waits cancels the paste', (t) async {
+      final r = await delayedPaste(
+        t,
+        during: (editor, select) async {
+          await select(3);
+          await chord(t, LogicalKeyboardKey.keyC);
+        },
+      );
+      expect(r.reads, 1);
+      expect(textAt(r.editor as EditorState, 3, 1), 'plain');
+      expect(textAt(r.editor as EditorState, 1, 1), '=A1*2');
+    });
+
+    testWidgets('a clipboard that no longer holds the copied formula still pastes as usual', (t) async {
+      final r = await delayedPaste(t, during: (editor, select) async {}, answer: '=Z9');
+      expect(r.reads, 2, reason: 'the ordinary paste reads the clipboard itself');
+      expect(textAt(r.editor as EditorState, 1, 1), '=Z9');
+    });
   });
 }
 

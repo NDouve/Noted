@@ -114,7 +114,10 @@ final class TableFormulas {
       if (prev == null) continue;
       final edits = _inferEdits(prev, next);
       // A copied cell's position is meaningless once rows or columns moved.
-      if (edits.isNotEmpty && _copied?.table == table) _copied = null;
+      if (edits.isNotEmpty && _copied?.table == table) {
+        _copied = null;
+        _copySeq++; // a paste still waiting for the clipboard is cancelled
+      }
       // A duplicate already rewrote its formulas in its own transaction.
       if (!rewriting || edits.isEmpty || table == _duplicating) continue;
       for (final cell in prev.positions.keys) {
@@ -304,6 +307,7 @@ final class TableFormulas {
           e.copyWith(
             handler: (s) {
               _copied = null;
+              _copySeq++; // a paste still waiting for the clipboard is cancelled
               return e.handler(s);
             },
           )
