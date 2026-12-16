@@ -282,6 +282,45 @@ void main() {
       expect(h.controllerIn(t).text, contains('X'));
     });
 
+    codeTest('a read an undo and redo started during a save is dropped when the save commits', (t) async {
+      final store = _SlowReadStore();
+      final a0 = await textData(store, 'old', name: 'a.txt', draft: 'xxx', draftBy: 'device-b');
+      final a = await textData(store, 'aye', name: 'a.txt');
+      final h = await TextHarness.pump(t, store: store, data: a0);
+      expect(h.controllerIn(t).text, 'xxx');
+      // {A0, draft X} -> {A} -> {A, draft Y}, this device's, which saves.
+      final d1 = a;
+      final d2 = a.copyWith(draft: 'yyy', draftBy: TextHarness.device);
+      final newName = attachmentFileName(contentHash(bytesOf('yyy')), 'txt');
+      store.readGates[newName] = Completer<void>(); // the save's read-back waits
+      h.c.editBox(h.id, d1, undo: TextFileEdit(a0));
+      await h.settle(t);
+      h.c.editBox(h.id, d2, undo: TextFileEdit(d1));
+      await h.settle(t);
+      expect(store.folder, contains(newName), reason: 'the save is at its read-back');
+      h.c.undo(); // {A}
+      await h.settle(t);
+      h.c.undo(); // {A0, draft X}: its file is read and loaded
+      await h.settle(t);
+      store.readGates[a.file.file!] = Completer<void>(); // the next read of A is held
+      h.c.redo(); // {A}: a read of A starts
+      await h.settle(t);
+      h.c.redo(); // {A, draft Y}: that read is the one running
+      await h.settle(t);
+      store.readGates[newName]!.complete(); // the save commits A to A'
+      await h.settle(t);
+      expect(h.saved.draft, isNull);
+      expect(h.saved.file.file, newName);
+      store.readGates[a.file.file!]!.complete(); // the late read of A
+      await h.settle(t);
+      expect(find.text('Loading…'), findsNothing);
+      await h.focusEditor(t);
+      await h.type(t, 'Z');
+      await h.blur(t); // the next edit's save goes through
+      expect(h.saved.draft, isNull, reason: 'the box is not stuck waiting for a file that was dropped');
+      expect(utf8.decode(store.folder[h.saved.file.file!]!), contains('Z'));
+    });
+
     codeTest('a save A to B, then undo to A with a draft: the draft saves (characterisation)', (t) async {
       final store = PageFolderFakeStore();
       final base = await textData(store, 'start');
