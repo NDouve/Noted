@@ -361,7 +361,7 @@ function Import-ScriptFunction([string]$Path, [string[]]$Name) {
 
 # Removes the functions Import-ScriptFunction defined (all, or those named), so
 # a later call in the same shell cannot reach a script's defaults, such as the
-# real LOCALAPPDATA of Update-McpCopy.
+# real LOCALAPPDATA of Install-McpServer.
 function Remove-ImportedScriptFunction([string[]]$Name) {
   foreach ($n in @($global:NotedImported)) {
     if ($Name -and $Name -notcontains $n) { continue }
@@ -393,6 +393,82 @@ function Get-ShortcutTarget([string]$Lnk) {
   $shell.CreateShortcut($Lnk).TargetPath
 }
 
+# A fake Noted MCP server: a real console exe (so Windows holds its image
+# while it runs, as it does the real server), built here, outside the suites,
+# from source this file owns, and cached per argument set. It answers
+# `initialize` with serverInfo { name, version }, then waits on stdin until
+# EOF. -Payload is a string compiled in, so two fakes of one version can have
+# different bytes. -Mode: answer (default), silent (never answers) or
+# wrongName (answers as another server).
+function New-FakeMcpServer([string]$Path, [string]$Version, [string]$Payload = '', [ValidateSet('answer', 'silent', 'wrongName')][string]$Mode = 'answer') {
+  Assert-ScratchPath $Path 'fake server exe'
+  $template = @'
+using System;
+public static class FakeServer {
+  static readonly string Payload = "@PAYLOAD@";
+  static readonly string Mode = "@MODE@";
+  public static int Main(string[] args) {
+    if (args.Length > 0 && args[0] == "--payload") Console.Out.WriteLine(Payload);
+    string line;
+    while ((line = Console.In.ReadLine()) != null) {
+      if (Mode != "silent" && line.Contains("\"initialize\"")) {
+        Console.Out.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"serverInfo\":{\"name\":\"" + (Mode == "wrongName" ? "other" : "noted") + "\",\"version\":\"@VERSION@\"}}}");
+        Console.Out.Flush();
+      }
+    }
+    return 0;
+  }
+}
+'@
+  $safe = { param($s) ($s -replace '[^A-Za-z0-9 ._-]', '_') }
+  $src = $template.Replace('@PAYLOAD@', (& $safe $Payload)).Replace('@MODE@', $Mode).Replace('@VERSION@', (& $safe $Version))
+  $key = Get-TextHash $src
+  $cache = Join-Path $global:NotedRealEnv.TempPath 'noted-fake-mcp-cache'
+  Assert-ScratchPath $cache 'fake server cache'
+  New-Item -ItemType Directory -Force $cache | Out-Null
+  $built = Join-Path $cache "$($key.Replace('-', '').Substring(0, 24)).exe"
+  if (-not (Test-Path -LiteralPath $built)) {
+    # Add-Type -OutputType ConsoleApplication writes a DLL in Windows
+    # PowerShell 5.1, so the .NET Framework's own compiler is run.
+    $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+    $id = [guid]::NewGuid().ToString('N')
+    $part = Join-Path $cache "$id.exe"
+    $cs = Join-Path $cache "$id.cs"
+    [IO.File]::WriteAllText($cs, $src)
+    $log = & $csc /nologo /target:exe "/out:$part" $cs 2>&1
+    Remove-Item -LiteralPath $cs -Force
+    if (-not (Test-Path -LiteralPath $part)) { throw "the fake server did not compile: $($log -join ' ')" }
+    if (-not (Test-Path -LiteralPath $built)) { Move-Item -LiteralPath $part $built } else { Remove-Item -LiteralPath $part -Force }
+  }
+  New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
+  Copy-Item -LiteralPath $built $Path -Force
+}
+
+# Starts a scratch exe (a fake server) with stdin held open, and waits until
+# it has answered `initialize` (so its image is loaded). Returns the process.
+function Start-ScratchExe([string]$Path, [string[]]$ArgList = @()) {
+  Assert-ScratchPath $Path 'exe'
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = $Path
+  $psi.Arguments = $ArgList -join ' '
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $p = [Diagnostics.Process]::Start($psi)
+  $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize"}')
+  $p.StandardInput.Flush()
+  [void]$p.StandardOutput.ReadLineAsync().Wait(5000)
+  $p
+}
+
+# Ends a process Start-ScratchExe started: stdin closed, then waited for.
+function Stop-ScratchExe($Process) {
+  try { $Process.StandardInput.Close() } catch { }
+  if (-not $Process.WaitForExit(5000)) { $Process.Kill(); [void]$Process.WaitForExit(5000) }
+  $Process.Dispose()
+}
+
 # A fake `claude` command: appends "<CLAUDE_CONFIG_DIR>|<arguments>" to
 # <dir>\claude.log and exits 0. Returns its path.
 function New-FakeClaude([string]$Dir) {
@@ -406,11 +482,19 @@ function New-FakeClaude([string]$Dir) {
 # The guarded in-process functions: parameter names in order. A call must give
 # every one, by name or position (a named argument counts once).
 $script:GuardedFunctions = @{
-  'update-mcpcopy'           = @('Source', 'Root')
+  'install-mcpserver'        = @('Source', 'Root')
+  'get-mcpserverversion'     = @('Exe', 'EmptyDir')
+  'publish-configbytes'      = @('Tmp', 'Path', 'Displaced')
   'get-desktopconfigtarget'  = @('AppData', 'LocalAppData', 'Override')
   'write-desktopconfig'      = @('Path', 'Name', 'Exe')
   'test-mcpentry'            = @('Path', 'Name')
   'read-configbytes'         = @('Path')
+}
+# Further named parameters of a guarded function that name no real target (a
+# version, a wait, the folder the probe makes its empty folder in), allowed.
+$script:GuardedOptional = @{
+  'install-mcpserver'    = @('ExpectVersion', 'LockWait', 'ProbeRoot', 'ProbeTimeout', 'FindSource')
+  'get-mcpserverversion' = @('TimeoutSec')
 }
 
 # Finds the ways a suite starts a script, or runs script text, other than
@@ -471,7 +555,10 @@ function Get-UnsafeLaunches([string]$Path) {
         $e = $els[$i]
         if ($e -is [Management.Automation.Language.CommandParameterAst]) {
           $m = @($params | Where-Object { $_ -like "$($e.ParameterName)*" })
-          if ($m.Count -ne 1) { $bad = $true } else { $named += $m[0] }
+          $o = @(@($script:GuardedOptional[$lower]) | Where-Object { $_ -and $_ -like "$($e.ParameterName)*" })
+          if ($m.Count -eq 1 -and $o.Count -eq 0) { $named += $m[0] }
+          elseif ($m.Count -eq 0 -and $o.Count -eq 1) { }
+          else { $bad = $true }
           if (-not $e.Argument) { $i++ }
         } elseif ($e -is [Management.Automation.Language.VariableExpressionAst] -and $e.Splatted) { $bad = $true }
         else { $pos++ }

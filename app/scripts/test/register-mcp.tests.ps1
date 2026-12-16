@@ -51,87 +51,326 @@ function Get-RegisterTargets([string]$App) {
 }
 
 foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
-  Describe "Update-McpCopy in $name" {
-    Import-ScriptFunction (Join-Path $scripts $name) 'Update-McpCopy'
-
+  Describe "Install-McpServer in $name" {
     BeforeEach {
       $ErrorActionPreference = 'Stop'  # as the scripts run
+      Import-ScriptFunction (Join-Path $scripts $name) 'Get-McpServerVersion', 'Install-McpServer'
+      $script:InstallHook = $null
+      $global:TestHeld = @()
+      $script:procs = @()
       $script:root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
-      $script:src = Join-Path $script:root 'src\noted_mcp.exe'
-      $script:dest = Join-Path $script:root 'local\Noted\mcp\noted_mcp.exe'
-      New-Exe $script:src 'new'
+      $script:local = Join-Path $script:root 'local'
+      $script:mcp = Join-Path $script:local 'Noted\mcp'
+      $script:stable = Join-Path $script:mcp 'noted_mcp.exe'
+      $script:probe = Join-Path $script:root 'probe'
+      $script:v1 = Join-Path $script:root 'src\v1\noted_mcp.exe'
+      $script:v2 = Join-Path $script:root 'src\v2\noted_mcp.exe'
+      New-FakeMcpServer $script:v1 '0.1' 'one'
+      New-FakeMcpServer $script:v2 '0.2' 'two'
+    }
+    AfterEach {
+      $script:InstallHook = $null
+      foreach ($h in @($global:TestHeld)) { try { $h.Dispose() } catch { } }
+      $global:TestHeld = @()
+      foreach ($p in @($script:procs)) { Stop-ScratchExe $p }
+    }
+
+    # Every call names the source and the root, as the scratch guard requires.
+    function Invoke-Install([string]$Src, [string]$Ver = '', [int]$Wait = 60) {
+      Install-McpServer $Src $script:local -ExpectVersion $Ver -LockWait $Wait -ProbeRoot $script:probe -ProbeTimeout 3 6>&1
+    }
+    function Get-Said($Out) { ($Out | Out-String -Width 4000) }
+    function Get-Returned($Out) { @($Out | Where-Object { $_ -is [string] }) }
+    function Test-SameFile([string]$A, [string]$B) { (Get-FileHash -LiteralPath $A).Hash -eq (Get-FileHash -LiteralPath $B).Hash }
+    function Get-Served([string]$Exe) {
+      $r = Get-McpServerVersion $Exe (Join-Path $script:root ('p' + [guid]::NewGuid().ToString('N'))) 5
+      if ($r.Ok) { $r.Version }
+    }
+    function Get-Mcp([string]$Filter) { @(Get-ChildItem -LiteralPath $script:mcp -Filter $Filter -Force -ErrorAction SilentlyContinue) }
+    function Get-Leftover { @(Get-ChildItem -LiteralPath $script:mcp -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^noted_mcp\.(new|old)-[0-9a-f]{32}\.exe$|^noted_mcp\.exe\.tmp$|~RF' }) }
+    function Hold-File([string]$Path, [string]$Share) {
+      $h = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]$Share)
+      $global:TestHeld += $h
+      $h
+    }
+    function Release-Held { foreach ($h in @($global:TestHeld)) { $h.Dispose() }; $global:TestHeld = @() }
+    function Start-Running([string]$Exe) { $p = Start-ScratchExe $Exe; $script:procs += $p; $p }
+    function New-Aside([string]$From) {
+      # What a kill between steps 5b and 5c leaves: the old copy under an aside name.
+      Move-Item -LiteralPath $From (Join-Path $script:mcp "noted_mcp.old-$([guid]::NewGuid().ToString('N')).exe")
     }
 
     It 'returns null without a LOCALAPPDATA root' {
-      Update-McpCopy $script:src '' 6>$null | Should BeNullOrEmpty
+      Install-McpServer $script:v1 '' 6>$null | Should BeNullOrEmpty
     }
 
-    It 'is the same function in both scripts' {
-      $a = (Get-ScriptFunctionText (Join-Path $scripts 'register-mcp.ps1') 'Update-McpCopy') -replace "`r`n", "`n"
-      $b = (Get-ScriptFunctionText (Join-Path $scripts 'package-windows.ps1') 'Update-McpCopy') -replace "`r`n", "`n"
+    It 'makes the first copy, which answers as the server' {
+      $out = Invoke-Install $script:v1 '0.1'
+      Get-Returned $out | Should Be $script:stable
+      Test-SameFile $script:stable $script:v1 | Should Be $true
+      Get-Said $out | Should Match 'Installed MCP server 0\.1'
+      Get-Leftover | Should BeNullOrEmpty
+      Test-Path (Join-Path $script:mcp 'noted_mcp.install.lock') | Should Be $false
+    }
+
+    It 'replaces a running exe, which keeps running, and a later install deletes the aside' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $p = Start-Running $script:stable
+      $out = Invoke-Install $script:v2 '0.2'
+      Get-Returned $out | Should Be $script:stable
+      Test-SameFile $script:stable $script:v2 | Should Be $true
+      Get-Served $script:stable | Should Be '0.2'
+      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 1
+      $p.HasExited | Should Be $false
+      Stop-ScratchExe $p
+      $script:procs = @()
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 0
+      Get-Leftover | Should BeNullOrEmpty
+    }
+
+    foreach ($share in 'Read', 'None') {
+      It "keeps a copy that is held with FileShare.$share, says so, and leaves no staged copy" {
+        Invoke-Install $script:v1 '0.1' | Out-Null
+        Hold-File $script:stable $share | Out-Null
+        $out = Invoke-Install $script:v2 '0.2'
+        Release-Held
+        Get-Returned $out | Should Be $script:stable
+        Get-Said $out | Should Match 'NOT refreshed'
+        Test-SameFile $script:stable $script:v1 | Should Be $true
+        Get-Leftover | Should BeNullOrEmpty
+      }
+    }
+
+    It 'keeps the old copy when the staged copy cannot be moved (hold after the probe)' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $script:InstallHook = { param($s) if ($s -eq '2') { Hold-File ((Get-Mcp 'noted_mcp.new-*.exe')[0].FullName) 'Read' | Out-Null } }
+      $out = Invoke-Install $script:v2 '0.2'
+      $script:InstallHook = $null
+      Release-Held
+      Get-Said $out | Should Match 'NOT refreshed'
+      Test-SameFile $script:stable $script:v1 | Should Be $true
+      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 0
+      # The next install sweeps what the hold left.
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      Test-SameFile $script:stable $script:v2 | Should Be $true
+      Get-Leftover | Should BeNullOrEmpty
+    }
+
+    It 'puts the old copy back when the new one cannot take the name (hold after the pre-flight)' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $script:InstallHook = { param($s) if ($s -eq '5a2') { Hold-File ((Get-Mcp 'noted_mcp.new-*.exe')[0].FullName) 'Read' | Out-Null } }
+      $out = Invoke-Install $script:v2 '0.2'
+      $script:InstallHook = $null
+      Release-Held
+      Get-Returned $out | Should Be $script:stable
+      Get-Said $out | Should Match 'put back'
+      Test-SameFile $script:stable $script:v1 | Should Be $true
+      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 0
+    }
+
+    It 'prints the repair command when the aside cannot be put back, and the next install repairs' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $script:InstallHook = { param($s)
+        if ($s -eq '5a2') { Hold-File ((Get-Mcp 'noted_mcp.new-*.exe')[0].FullName) 'Read' | Out-Null }
+        if ($s -eq '5b') { Hold-File ((Get-Mcp 'noted_mcp.old-*.exe')[0].FullName) 'Read' | Out-Null }
+      }
+      $out = Invoke-Install $script:v2 '0.2'
+      $script:InstallHook = $null
+      $aside = (Get-Mcp 'noted_mcp.old-*.exe')[0].FullName
+      Get-Returned $out | Should BeNullOrEmpty
+      Get-Said $out | Should Match ([regex]::Escape("Move-Item -LiteralPath '$aside' -Destination '$($script:stable)'"))
+      Test-Path $script:stable | Should Be $false
+      Release-Held
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      Test-SameFile $script:stable $script:v2 | Should Be $true
+      Get-Leftover | Should BeNullOrEmpty
+    }
+
+    It 'keeps a file another program put at the name before the new copy was moved in' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $script:InstallHook = { param($s) if ($s -eq '5b') { [IO.File]::WriteAllText($script:stable, 'someone else') } }
+      $out = Invoke-Install $script:v2 '0.2'
+      $script:InstallHook = $null
+      Get-Said $out | Should Match 'another program put a file'
+      [IO.File]::ReadAllText($script:stable) | Should Be 'someone else'
+      (Get-Mcp 'noted_mcp.new-*.exe').Count | Should Be 0
+      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 1
+    }
+
+    It 'keeps the old copy when the new one fails its probe: silent, wrong name, wrong version, not a program' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $bad = Join-Path $script:root 'bad'
+      New-FakeMcpServer (Join-Path $bad 'silent.exe') '0.2' 'x' 'silent'
+      New-FakeMcpServer (Join-Path $bad 'wrongname.exe') '0.2' 'x' 'wrongName'
+      New-FakeMcpServer (Join-Path $bad 'wrongversion.exe') '0.9' 'x'
+      New-Exe (Join-Path $bad 'text.exe') 'not a program'
+      foreach ($f in 'silent', 'wrongname', 'wrongversion', 'text') {
+        $out = Invoke-Install (Join-Path $bad "$f.exe") '0.2'
+        Get-Returned $out | Should Be $script:stable
+        Get-Said $out | Should Match 'NOT refreshed'
+        Test-SameFile $script:stable $script:v1 | Should Be $true
+        Get-Leftover | Should BeNullOrEmpty
+        @(Get-ChildItem -LiteralPath $script:probe -ErrorAction SilentlyContinue).Count | Should Be 0
+      }
+    }
+
+    It 'installs without an expected version when none is given' {
+      Invoke-Install $script:v2 | Out-Null
+      Test-SameFile $script:stable $script:v2 | Should Be $true
+    }
+
+    It 'puts the copy back from an aside when there is none, and installs the new one when the source is good' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      New-Aside $script:stable
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      Test-SameFile $script:stable $script:v2 | Should Be $true
+      Get-Leftover | Should BeNullOrEmpty
+    }
+
+    It 'restores the newest aside that answers when the source fails its probe' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      New-Aside $script:stable
+      $bad = Join-Path $script:root 'bad\noted_mcp.exe'
+      New-FakeMcpServer $bad '0.2' 'x' 'wrongName'
+      $out = Invoke-Install $bad '0.2'
+      Get-Returned $out | Should Be $script:stable
+      Test-SameFile $script:stable $script:v1 | Should Be $true
+      Get-Said $out | Should Match 'Restored'
+    }
+
+    It 'restores the aside when the source is missing or its search throws, and says what to do when there is none' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      New-Aside $script:stable
+      $out = Install-McpServer $null $script:local -FindSource { throw 'no exe here' } -ProbeRoot $script:probe -ProbeTimeout 3 6>&1
+      Get-Returned $out | Should Be $script:stable
+      Test-SameFile $script:stable $script:v1 | Should Be $true
+      Remove-Item -LiteralPath $script:stable
+      Get-Mcp 'noted_mcp.old-*.exe' | Remove-Item
+      $out = Install-McpServer (Join-Path $script:root 'src\gone.exe') $script:local -ProbeRoot $script:probe 6>&1
+      Get-Returned $out | Should BeNullOrEmpty
+      Get-Said $out | Should Match 'no previous copy'
+    }
+
+    It 'skips when another install holds the lock, and changes nothing' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $lock = New-Object IO.FileStream((Join-Path $script:mcp 'noted_mcp.install.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+      try { $out = Invoke-Install $script:v2 '0.2' 0 } finally { $lock.Dispose() }
+      Get-Said $out | Should Match 'Another install'
+      Test-SameFile $script:stable $script:v1 | Should Be $true
+      Get-Leftover | Should BeNullOrEmpty
+    }
+
+    It 'never touches names it does not own' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $foreign = 'aliases.json', 'aliases.json.lock', 'aliases.json.x.tmp', 'noted_mcp.old-notes.txt', 'other.exe'
+      $before = @{}
+      foreach ($f in $foreign) {
+        $p = Join-Path $script:mcp $f
+        [IO.File]::WriteAllText($p, "bytes of $f")
+        (Get-Item $p).LastWriteTimeUtc = [DateTime]'2020-01-02 03:04:05'
+        $before[$f] = "$([IO.File]::ReadAllText($p))|$((Get-Item $p).LastWriteTimeUtc.Ticks)"
+      }
+      # Leftovers of the installer's own names, which are swept.
+      [IO.File]::WriteAllText((Join-Path $script:mcp 'noted_mcp.exe.tmp'), 'x')
+      [IO.File]::WriteAllText((Join-Path $script:mcp 'noted_mcp.exe~RF1a2b.TMP'), 'x')
+      [IO.File]::WriteAllText((Join-Path $script:mcp "noted_mcp.new-$('a' * 32).exe"), 'x')
+      $p = Start-Running $script:stable
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      Hold-File $script:stable 'Read' | Out-Null
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      Release-Held
+      Stop-ScratchExe $p
+      $script:procs = @()
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      foreach ($f in $foreign) {
+        $p = Join-Path $script:mcp $f
+        "$([IO.File]::ReadAllText($p))|$((Get-Item $p).LastWriteTimeUtc.Ticks)" | Should Be $before[$f]
+      }
+      Get-Leftover | Should BeNullOrEmpty
+    }
+
+    It 'leaves an up-to-date copy alone even while it runs' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $p = Start-Running $script:stable
+      $out = Invoke-Install $script:v1 '0.1'
+      Get-Said $out | Should Match 'up to date'
+      Get-Said $out | Should Not Match 'NOT refreshed'
+      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 0
+      $p.HasExited | Should Be $false
+    }
+
+    It 'refuses a source whose version is not the expected one' {
+      $out = Invoke-Install $script:v2 '0.1'
+      Get-Returned $out | Should BeNullOrEmpty
+      Test-Path $script:stable | Should Be $false
+    }
+  }
+}
+
+Describe 'Install-McpServer killed between steps' {
+  # The child script is text, written to the scratch folder by BeforeEach.
+  $child = @'
+param([string]$Guard, [string]$Script, [string]$Source, [string]$Local, [string]$Probe, [string]$Version)
+$ErrorActionPreference = 'Stop'
+. $Guard
+Import-ScriptFunction $Script 'Get-McpServerVersion', 'Install-McpServer'
+$global:InstallHook = { param($s) if ($s -eq $env:NOTED_TEST_KILL_AT) { Stop-Process -Id $PID -Force } }
+Install-McpServer $Source $Local -ExpectVersion $Version -LockWait 0 -ProbeRoot $Probe -ProbeTimeout 5 | Out-Null
+'@
+
+  BeforeEach {
+    $ErrorActionPreference = 'Stop'
+    Import-ScriptFunction (Join-Path $scripts 'register-mcp.ps1') 'Get-McpServerVersion', 'Install-McpServer'
+    $script:root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $script:local = Join-Path $script:root 'local'
+    $script:mcp = Join-Path $script:local 'Noted\mcp'
+    $script:stable = Join-Path $script:mcp 'noted_mcp.exe'
+    $script:probe = Join-Path $script:root 'probe'
+    $script:v1 = Join-Path $script:root 'src\v1\noted_mcp.exe'
+    $script:v2 = Join-Path $script:root 'src\v2\noted_mcp.exe'
+    New-FakeMcpServer $script:v1 '0.1' 'one'
+    New-FakeMcpServer $script:v2 '0.2' 'two'
+    $script:childFile = Join-Path $script:root 'child.ps1'
+    Set-Content -LiteralPath $script:childFile $child
+  }
+  function Get-Served([string]$Exe) {
+    $r = Get-McpServerVersion $Exe (Join-Path $script:root ('p' + [guid]::NewGuid().ToString('N'))) 5
+    if ($r.Ok) { $r.Version }
+  }
+
+  # What each kill leaves (a step's name is the step that had just finished).
+  foreach ($case in @(
+      @{ step = '0'; now = '0.1' }, @{ step = '1'; now = '0.1' }, @{ step = '2'; now = '0.1' }, @{ step = '3'; now = '0.1' },
+      @{ step = '5a'; now = '0.1' }, @{ step = '5a2'; now = '0.1' }, @{ step = '5b'; now = $null },
+      @{ step = '5c'; now = '0.2' }, @{ step = '5d'; now = '0.2' }, @{ step = '6'; now = '0.2' })) {
+    It "killed after step $($case.step): complete files only, no lock, and the next install ends clean" {
+      Install-McpServer $script:v1 $script:local -ExpectVersion '0.1' -ProbeRoot $script:probe 6>$null | Out-Null
+      $args2 = @('-Guard', (Join-Path $scripts 'test\ScratchGuard.ps1'), '-Script', (Join-Path $scripts 'register-mcp.ps1'), '-Source', $script:v2, '-Local', $script:local, '-Probe', $script:probe, '-Version', '0.2')
+      Invoke-ScratchPowerShell $script:childFile $args2 $script:root @{ NOTED_TEST_KILL_AT = $case.step } | Out-Null
+      Test-Path (Join-Path $script:mcp 'noted_mcp.install.lock') | Should Be $false
+      if ($null -eq $case.now) {
+        Test-Path $script:stable | Should Be $false
+        $aside = @(Get-ChildItem -LiteralPath $script:mcp -Filter 'noted_mcp.old-*.exe')
+        $aside.Count | Should Be 1
+        Get-Served $aside[0].FullName | Should Be '0.1'
+        @(Get-ChildItem -LiteralPath $script:mcp -Filter 'noted_mcp.new-*.exe').Count | Should Be 1
+      } else {
+        Get-Served $script:stable | Should Be $case.now
+      }
+      Install-McpServer $script:v2 $script:local -ExpectVersion '0.2' -ProbeRoot $script:probe 6>$null | Out-Null
+      (Get-FileHash -LiteralPath $script:stable).Hash | Should Be (Get-FileHash -LiteralPath $script:v2).Hash
+      @(Get-ChildItem -LiteralPath $script:mcp -Force | Where-Object { $_.Name -match '^noted_mcp\.(new|old)-|\.tmp$|\.lock$' }).Count | Should Be 0
+    }
+  }
+}
+
+Describe 'Install-McpServer is the same in both scripts' {
+  foreach ($fn in 'Install-McpServer', 'Get-McpServerVersion') {
+    It "has one $fn in register-mcp.ps1 and package-windows.ps1" {
+      $a = (Get-ScriptFunctionText (Join-Path $scripts 'register-mcp.ps1') $fn) -replace "`r`n", "`n"
+      $b = (Get-ScriptFunctionText (Join-Path $scripts 'package-windows.ps1') $fn) -replace "`r`n", "`n"
       $a | Should BeExactly $b
-    }
-
-    It 'leaves an up-to-date copy alone, even when a process holds it' {
-      New-Exe $script:dest 'new'
-      $h = Hold $script:dest
-      try {
-        $out = Update-McpCopy $script:src (Join-Path $script:root 'local') 2>$null 6>&1
-      } finally { $h.Dispose() }
-      ($out | Where-Object { $_ -is [string] }) | Should Be $script:dest
-      ($out | Out-String) | Should Match 'up to date'
-      ($out | Out-String) | Should Not Match 'NOT refreshed'
-      Test-Path "$($script:dest).tmp" | Should Be $false
-    }
-
-    It 'makes the first copy' {
-      $r = Update-McpCopy $script:src (Join-Path $script:root 'local') 6>$null
-      $r | Should Be $script:dest
-      Read-Text $script:dest | Should Be 'new'
-      Test-Path "$($script:dest).tmp" | Should Be $false
-    }
-
-    It 'refreshes an older copy' {
-      New-Exe $script:dest 'old'
-      Update-McpCopy $script:src (Join-Path $script:root 'local') 6>$null | Out-Null
-      Read-Text $script:dest | Should Be 'new'
-    }
-
-    It 'keeps a held copy and returns its path' {
-      New-Exe $script:dest 'old'
-      $h = Hold $script:dest
-      try {
-        $out = Update-McpCopy $script:src (Join-Path $script:root 'local') 2>$null 6>&1
-      } finally { $h.Dispose() }
-      ($out | Where-Object { $_ -is [string] }) | Should Be $script:dest
-      ($out | Out-String) | Should Match 'NOT refreshed because a process holds it'
-      Read-Text $script:dest | Should Be 'old'
-      Test-Path "$($script:dest).tmp" | Should Be $false
-    }
-
-    It 'keeps the existing copy when the copy fails' {
-      New-Exe $script:dest 'old'
-      $missing = Join-Path $script:root 'src\gone.exe'
-      $out = Update-McpCopy $missing (Join-Path $script:root 'local') 2>$null 6>&1
-      ($out | Where-Object { $_ -is [string] }) | Should Be $script:dest
-      ($out | Out-String) | Should Match 'existing copy is untouched'
-      Read-Text $script:dest | Should Be 'old'
-    }
-
-    It 'keeps the existing copy when the hash check fails' {
-      New-Exe $script:dest 'old'
-      Mock Copy-Item { [IO.File]::WriteAllText($Destination, 'corrupt') }
-      $out = Update-McpCopy $script:src (Join-Path $script:root 'local') 2>$null 6>&1
-      ($out | Where-Object { $_ -is [string] }) | Should Be $script:dest
-      ($out | Out-String) | Should Match 'does not match the source'
-      Read-Text $script:dest | Should Be 'old'
-      Test-Path "$($script:dest).tmp" | Should Be $false
-    }
-
-    It 'returns null when the copy fails and there is no copy' {
-      $r = Update-McpCopy (Join-Path $script:root 'src\gone.exe') (Join-Path $script:root 'local') 2>$null 6>$null
-      $r | Should BeNullOrEmpty
-      Test-Path $script:dest | Should Be $false
     }
   }
 }
@@ -176,12 +415,12 @@ Describe 'register-mcp.ps1' {
   }
 
   It 'does not print the -NoCopy warning when it copies' {
-    New-Exe $script:release 'exe'
+    New-FakeMcpServer $script:release '0.3' 'release'
     $out = Run-Register
     $out | Should Not Match '-NoCopy'
-    $out | Should Match 'Copied noted_mcp.exe'
+    $out | Should Match 'Installed MCP server 0\.3'
     $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
-    Read-Text $dest | Should Be 'exe'
+    (Get-FileHash $dest).Hash | Should Be (Get-FileHash $script:release).Hash
     Get-PrintedCommand $out | Should Be $dest
   }
 
@@ -216,15 +455,104 @@ Describe 'register-mcp.ps1' {
     Run-Register @{ NoCopy = $true } | Should Match 'noted_mcp\.new\.exe'
   }
 
-  It 'registers the held copy path and keeps it when a process holds the copy' {
-    New-Exe $script:release 'new'
+  It 'replaces the copy a running server holds, and registers the copy path' {
+    New-FakeMcpServer $script:release '0.4' 'new'
     $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
-    New-Exe $dest 'old'
-    $h = Hold $dest
-    try { $out = Run-Register } finally { $h.Dispose() }
-    $out | Should Match 'NOT refreshed because a process holds it'
-    Read-Text $dest | Should Be 'old'
+    New-FakeMcpServer $dest '0.3' 'old'
+    $p = Start-ScratchExe $dest
+    try { $out = Run-Register } finally { Stop-ScratchExe $p }
+    $out | Should Match 'Installed MCP server 0\.4'
+    (Get-FileHash $dest).Hash | Should Be (Get-FileHash $script:release).Hash
     Get-PrintedCommand $out | Should Be $dest
+  }
+
+  It 'registers the copy path and keeps the old copy when a process holds it without sharing' {
+    New-FakeMcpServer $script:release '0.4' 'new'
+    $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
+    New-FakeMcpServer $dest '0.3' 'old'
+    $before = (Get-FileHash $dest).Hash
+    $h = New-Object IO.FileStream($dest, 'Open', 'Read', ([IO.FileShare]'None'))
+    try { $out = Run-Register } finally { $h.Dispose() }
+    $out | Should Match 'NOT refreshed'
+    (Get-FileHash $dest).Hash | Should Be $before
+    Get-PrintedCommand $out | Should Be $dest
+  }
+
+  It 'puts a copy back and stops, registering nothing, when no exe to install is found' {
+    $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
+    New-FakeMcpServer $dest '0.3' 'old'
+    $aside = Join-Path $script:local "Noted\mcp\noted_mcp.old-$('b' * 32).exe"
+    Move-Item $dest $aside
+    $failed = $false; $out = ''
+    try { $out = Run-Register } catch { $failed = $true; $out = $_.Exception.Message }
+    $failed | Should Be $true
+    $out | Should Match 'noted_mcp.exe not found'
+    Test-Path $dest | Should Be $true
+    Test-Path $aside | Should Be $false
+  }
+
+  It 'prints how to put a copy back, and stops, when there is no copy and no exe to install' {
+    $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
+    New-Item -ItemType Directory -Force (Split-Path -Parent $dest) | Out-Null
+    $aside = Join-Path $script:local "Noted\mcp\noted_mcp.old-$('b' * 32).exe"
+    New-Exe $aside 'a text file: it does not answer as the server'
+    $all = New-Object Collections.ArrayList
+    try { Run-Register | ForEach-Object { [void]$all.Add("$_") } } catch { [void]$all.Add($_.Exception.Message) }
+    ($all -join "`n") | Should Match 'noted_mcp.exe not found'
+    Test-Path $dest | Should Be $false
+    Test-Path $aside | Should Be $true
+  }
+
+  Context 'the finish check (-CheckInstalled)' {
+    function Run-Check([hashtable]$More = @{}) {
+      $p = @{ CheckInstalled = $true } + (Get-RegisterTargets $script:app)
+      foreach ($k in $More.Keys) { $p[$k] = $More[$k] }
+      $global:LASTEXITCODE = 0
+      $out = (Invoke-ScratchScript $script:reg $p $script:app | Out-String -Width 4000)
+      @{ Out = $out; Code = $LASTEXITCODE }
+    }
+    BeforeEach {
+      $script:pkgExe = Join-Path $script:app 'pkg\noted_mcp.exe'
+      $script:installed = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
+      New-FakeMcpServer $script:pkgExe '0.5' 'pkg'
+      New-FakeMcpServer $script:installed '0.5' 'pkg'
+    }
+
+    It 'passes when the installed server answers with the expected version and is the package copy' {
+      $r = Run-Check @{ Expect = '0.5'; Package = $script:pkgExe }
+      $r.Code | Should Be 0
+      $r.Out | Should Match 'version 0\.5'
+      $r.Out | Should Match 'is current'
+    }
+
+    It 'fails on another version' {
+      $r = Run-Check @{ Expect = '0.6'; Package = $script:pkgExe }
+      $r.Code | Should Be 1
+      $r.Out | Should Match 'CHECK FAILED: the installed server is version 0\.5, expected 0\.6'
+    }
+
+    It 'fails when the installed copy is not the package copy' {
+      New-FakeMcpServer $script:installed '0.5' 'older build'
+      $r = Run-Check @{ Expect = '0.5'; Package = $script:pkgExe }
+      $r.Code | Should Be 1
+      $r.Out | Should Match 'different SHA-256'
+    }
+
+    It 'fails when there is no installed server, or it does not answer' {
+      Remove-Item $script:installed
+      (Run-Check @{ Expect = '0.5' }).Code | Should Be 1
+      New-Exe $script:installed 'not a program'
+      $r = Run-Check @{ Expect = '0.5' }
+      $r.Code | Should Be 1
+      $r.Out | Should Match 'did not answer'
+    }
+
+    It 'changes nothing' {
+      $before = (Get-FileHash $script:installed).Hash
+      Run-Check @{ Expect = '0.5'; Package = $script:pkgExe } | Out-Null
+      (Get-FileHash $script:installed).Hash | Should Be $before
+      @(Get-ChildItem (Split-Path -Parent $script:installed)).Count | Should Be 1
+    }
   }
 }
 
@@ -428,6 +756,97 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
     Leftovers $script:pkgDir | Should Be 0
   }
 
+  # A save that lands after the second read, as the config is replaced (R-1).
+  # The second Read-ConfigBytes call is the check just before the publish: it
+  # captures the bytes, lets a program save, and returns the captured bytes, so
+  # the check passes and the publish displaces the save.
+  function Get-Displaced { @(Get-ChildItem -LiteralPath $script:pkgDir -Filter '*.displaced' -Force) }
+
+  It 'keeps and merges a save that lands after the second read (11a)' {
+    Import-ScriptFunction $script:reg
+    Put $script:pkgCfg (Utf8 $other)
+    $script:calls = 0
+    function Read-ConfigBytes([string]$Path) {
+      $script:calls++
+      $fs = New-Object IO.FileStream($Path, 'Open', 'Read', ([IO.FileShare]'ReadWrite, Delete'))
+      try { $ms = New-Object IO.MemoryStream; $fs.CopyTo($ms); $got = $ms.ToArray() } finally { $fs.Dispose() }
+      if ($script:calls -eq 2) { [IO.File]::WriteAllText($Path, '{ "theme": "light" }') }
+      , $got
+    }
+    Write-DesktopConfig $script:pkgCfg 'noted' $script:exe 6>$null
+    $o = (Read-Text $script:pkgCfg) | ConvertFrom-Json
+    $o.theme | Should Be 'light'
+    $o.mcpServers.noted.command | Should Be $script:exe
+    $d = Get-Displaced
+    $d.Count | Should Be 1
+    Read-Text $d[0].FullName | Should BeExactly '{ "theme": "light" }'
+    @(Get-ChildItem -LiteralPath $script:pkgDir -Filter '*.tmp' -Force).Count | Should Be 0
+  }
+
+  It 'puts the config back when the publish fails after the move (11b)' {
+    Import-ScriptFunction $script:reg
+    Put $script:pkgCfg (Utf8 $other)
+    function Publish-ConfigBytes([string]$Tmp, [string]$Path, [string]$Displaced) {
+      [IO.File]::Move($Path, $Displaced)
+      throw 'ERROR_UNABLE_TO_MOVE_REPLACEMENT_2'
+    }
+    { Write-DesktopConfig $script:pkgCfg 'noted' $script:exe } | Should Throw 'was not changed'
+    Read-Text $script:pkgCfg | Should BeExactly $other
+    Leftovers $script:pkgDir | Should Be 0
+  }
+
+  It 'keeps both files and names the displaced one when a program re-created the config meanwhile (11c)' {
+    Import-ScriptFunction $script:reg
+    Put $script:pkgCfg (Utf8 $other)
+    function Publish-ConfigBytes([string]$Tmp, [string]$Path, [string]$Displaced) {
+      [IO.File]::Move($Path, $Displaced)
+      [IO.File]::WriteAllText($Path, '{ "theme": "new" }')
+      throw 'ERROR_UNABLE_TO_MOVE_REPLACEMENT_2'
+    }
+    $msg = ''
+    try { Write-DesktopConfig $script:pkgCfg 'noted' $script:exe } catch { $msg = $_.Exception.Message }
+    $msg | Should Not Match 'was not changed'
+    $d = Get-Displaced
+    $d.Count | Should Be 1
+    $msg.Contains($d[0].FullName) | Should Be $true
+    Read-Text $d[0].FullName | Should BeExactly $other
+    Read-Text $script:pkgCfg | Should BeExactly '{ "theme": "new" }'
+    @(Get-ChildItem -LiteralPath $script:pkgDir -Filter '*.tmp' -Force).Count | Should Be 0
+  }
+
+  foreach ($case in @(@{ n = 'a save that is not JSON'; later = $false }, @{ n = 'another save before the merge re-reads the config'; later = $true })) {
+    It "stops, keeps the save and names it, for $($case.n) (11d)" {
+      Import-ScriptFunction $script:reg
+      Put $script:pkgCfg (Utf8 $other)
+      $script:calls = 0
+      $script:later = $case.later
+      function Read-ConfigBytes([string]$Path) {
+        $script:calls++
+        # Call 3 is the merge's re-read of the config.
+        if ($script:calls -eq 3 -and $script:later) { [IO.File]::WriteAllText($Path, '{ "theme": "again" }') }
+        $fs = New-Object IO.FileStream($Path, 'Open', 'Read', ([IO.FileShare]'ReadWrite, Delete'))
+        try { $ms = New-Object IO.MemoryStream; $fs.CopyTo($ms); $got = $ms.ToArray() } finally { $fs.Dispose() }
+        if ($script:calls -eq 2) { [IO.File]::WriteAllText($Path, $(if ($script:later) { '{ "theme": "light" }' } else { 'not json' })) }
+        , $got
+      }
+      $msg = ''
+      try { Write-DesktopConfig $script:pkgCfg 'noted' $script:exe 6>$null } catch { $msg = $_.Exception.Message }
+      $d = Get-Displaced
+      $d.Count | Should Be 1
+      $msg.Contains($d[0].FullName) | Should Be $true
+      if ($case.later) {
+        Read-Text $script:pkgCfg | Should BeExactly '{ "theme": "again" }'
+        Read-Text $d[0].FullName | Should BeExactly '{ "theme": "light" }'
+      } else {
+        Read-Text $d[0].FullName | Should BeExactly 'not json'
+        $o = (Read-Text $script:pkgCfg) | ConvertFrom-Json
+        $o.theme | Should Be 'dark'
+        $o.mcpServers.noted.command | Should Be $script:exe
+      }
+      @(Get-ChildItem -LiteralPath $script:pkgDir -Filter '*.tmp' -Force).Count | Should Be 0
+    }
+  }
+
   It 'is not a packaged process here' {
     Import-ScriptFunction $script:reg
     Test-PackagedProcess | Should Be $false
@@ -512,27 +931,33 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
 
 Describe 'package-windows.ps1' {
   BeforeEach {
-    $script:app = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    # A fake repository: <tree>\app (the app) and <tree>\packages\noted_mcp,
+    # whose pubspec.yaml declares the version the server must report.
+    $script:tree = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $script:app = Join-Path $script:tree 'app'
     $s =Join-Path $script:app 'scripts'
     New-Item -ItemType Directory -Force $s | Out-Null
     Copy-Item (Join-Path $scripts 'package-windows.ps1') $s
     Set-Content (Join-Path $s 'install-shortcuts.ps1') '# fake'
     Set-Content (Join-Path $s 'register-mcp.ps1') '# fake'
     Set-Content (Join-Path $script:app 'pubspec.yaml') 'version: 1.2.3'
+    New-Item -ItemType Directory -Force (Join-Path $script:tree 'packages\noted_mcp') | Out-Null
+    Set-Content (Join-Path $script:tree 'packages\noted_mcp\pubspec.yaml') "name: noted_mcp`nversion: 0.7.0"
     $script:pkg = Join-Path $s 'package-windows.ps1'
     $script:release = Join-Path $script:app 'build\windows\x64\runner\Release'
     New-Exe (Join-Path $script:release 'noted.exe') 'app'
     $script:local = Join-Path $script:app 'local'
     $global:FakeDartArgs = $null
+    # What the fake compiler writes: a fake server of this version and payload.
     $global:FakeDartContent = 'compiled'
+    $global:FakeDartVersion = '0.7.0'
     function global:git { 'abc1234' }
     # Visible to the script run below (PowerShell scopes are dynamic).
     function global:flutter { throw 'flutter must not run in tests' }
     function global:dart {
       $global:FakeDartArgs = $args
       $out = $args[$args.IndexOf('-o') + 1]
-      New-Item -ItemType Directory -Force (Split-Path -Parent $out) | Out-Null
-      [IO.File]::WriteAllText($out, $global:FakeDartContent)
+      New-FakeMcpServer $out $global:FakeDartVersion $global:FakeDartContent
       $global:LASTEXITCODE = 0
     }
   }
@@ -542,22 +967,50 @@ Describe 'package-windows.ps1' {
   AfterEach {
     # The fakes this Describe defines.
     Remove-Item function:\dart, function:\flutter, function:\git -Force -ErrorAction SilentlyContinue
-    Remove-Variable FakeDartArgs, FakeDartContent, GitCalls, FlutterCwd, FakeRepoRoot -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable FakeDartArgs, FakeDartContent, FakeDartVersion, GitCalls, FlutterCwd, FakeRepoRoot -Scope Global -ErrorAction SilentlyContinue
   }
 
-  It 'builds the zip and refreshes the copy' {
+  It 'builds the zip and installs the copy, which answers as the server' {
     Run-Pkg @{ SkipBuild = $true } | Out-Null
     Test-Path (Join-Path $script:app 'build\Noted-windows-x64.zip') | Should Be $true
-    Read-Text (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') | Should Be 'compiled'
+    $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
+    $built = Join-Path $script:app 'build\package\Noted\noted_mcp.exe'
+    (Get-FileHash $dest).Hash | Should Be (Get-FileHash $built).Hash
+    Import-ScriptFunction (Join-Path $scripts 'package-windows.ps1') 'Get-McpServerVersion'
+    $r = Get-McpServerVersion $dest (Join-Path $script:app 'probe') 5
+    $r.Ok | Should Be $true
+    $r.Version | Should Be '0.7.0'
   }
 
-  It 'keeps a held copy and still builds the zip' {
+  It 'replaces the copy a running server holds, and still builds the zip' {
     $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
-    New-Exe $dest 'old'
-    $h = Hold $dest
+    New-FakeMcpServer $dest '0.6.0' 'old'
+    $p = Start-ScratchExe $dest
+    try { $out = (Run-Pkg @{ SkipBuild = $true } | Out-String -Width 4000) } finally { Stop-ScratchExe $p }
+    $out | Should Match 'Installed MCP server 0\.7\.0'
+    (Get-FileHash $dest).Hash | Should Be (Get-FileHash (Join-Path $script:app 'build\package\Noted\noted_mcp.exe')).Hash
+    Test-Path (Join-Path $script:app 'build\Noted-windows-x64.zip') | Should Be $true
+  }
+
+  It 'keeps the old copy, and still builds the zip, when a process holds it without sharing' {
+    $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
+    New-FakeMcpServer $dest '0.6.0' 'old'
+    $before = (Get-FileHash $dest).Hash
+    $h = New-Object IO.FileStream($dest, 'Open', 'Read', ([IO.FileShare]'None'))
     try { $out = (Run-Pkg @{ SkipBuild = $true } | Out-String -Width 4000) } finally { $h.Dispose() }
-    $out | Should Match 'NOT refreshed because a process holds it'
-    Read-Text $dest | Should Be 'old'
+    $out | Should Match 'NOT refreshed'
+    (Get-FileHash $dest).Hash | Should Be $before
+    Test-Path (Join-Path $script:app 'build\Noted-windows-x64.zip') | Should Be $true
+  }
+
+  It 'keeps the old copy and still builds the zip when the compiled server is not the version the package declares' {
+    $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
+    New-FakeMcpServer $dest '0.6.0' 'old'
+    $before = (Get-FileHash $dest).Hash
+    $global:FakeDartVersion = '0.1.0'
+    $out = (Run-Pkg @{ SkipBuild = $true } | Out-String -Width 4000)
+    $out | Should Match 'NOT refreshed'
+    (Get-FileHash $dest).Hash | Should Be $before
     Test-Path (Join-Path $script:app 'build\Noted-windows-x64.zip') | Should Be $true
   }
 
@@ -570,14 +1023,17 @@ Describe 'package-windows.ps1' {
 
   It 'compiles to noted_mcp.new.exe when a process holds the release exe' {
     $rel = Join-Path $script:release 'noted_mcp.exe'
-    New-Exe $rel 'running'
+    New-FakeMcpServer $rel '0.7.0' 'running'
+    $before = (Get-FileHash $rel).Hash
     $global:FakeDartContent = 'fresh'
     $h = Hold $rel
     try { Run-Pkg @{ SkipBuild = $true } | Out-Null } finally { $h.Dispose() }
     $global:FakeDartArgs[$global:FakeDartArgs.IndexOf('-o') + 1] | Should Be (Join-Path $script:app 'build\noted_mcp.new.exe')
-    Read-Text $rel | Should Be 'running'
-    Read-Text (Join-Path $script:app 'build\package\Noted\noted_mcp.exe') | Should Be 'fresh'
-    Read-Text (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') | Should Be 'fresh'
+    (Get-FileHash $rel).Hash | Should Be $before
+    $packaged = (Get-FileHash (Join-Path $script:app 'build\package\Noted\noted_mcp.exe')).Hash
+    $packaged | Should Be (Get-FileHash (Join-Path $script:app 'build\noted_mcp.new.exe')).Hash
+    $packaged | Should Not Be $before
+    (Get-FileHash (Join-Path $script:local 'Noted\mcp\noted_mcp.exe')).Hash | Should Be $packaged
     Test-Path (Join-Path $script:app 'build\Noted-windows-x64.zip') | Should Be $true
   }
 
@@ -597,6 +1053,8 @@ Describe 'package-windows.ps1' {
       if ($args[2] -eq 'worktree' -and $args[3] -eq 'add') {
         New-Item -ItemType Directory -Force (Join-Path $args[5] $global:FakeAppName) | Out-Null
         Set-Content (Join-Path $args[5] "$global:FakeAppName\pubspec.yaml") 'version: 9.9.9'
+        New-Item -ItemType Directory -Force (Join-Path $args[5] 'packages\noted_mcp') | Out-Null
+        Set-Content (Join-Path $args[5] 'packages\noted_mcp\pubspec.yaml') 'version: 0.7.0'
         return
       }
       if ($args[2] -eq 'worktree' -and $args[3] -eq 'remove') { Remove-Item -Recurse -Force $args[5]; return }
@@ -699,12 +1157,16 @@ Describe 'the scratch guard' {
       @{ n = 'setx'; c = 'setx CLAUDE_CONFIG_DIR C:\x' },
       @{ n = 'a call of Get-DesktopConfigTarget with the real environment'; c = 'Get-DesktopConfigTarget $env:APPDATA' },
       @{ n = 'a full call of Get-DesktopConfigTarget with the real environment'; c = 'Get-DesktopConfigTarget $env:APPDATA $env:LOCALAPPDATA ''''' },
-      @{ n = 'Update-McpCopy -Source only'; c = 'Update-McpCopy -Source $src' },
-      @{ n = 'Update-McpCopy with no root'; c = 'Update-McpCopy $src' },
-      @{ n = 'Update-McpCopy given the real LOCALAPPDATA'; c = 'Update-McpCopy $src $env:LOCALAPPDATA' },
+      @{ n = 'Install-McpServer -Source only'; c = 'Install-McpServer -Source $src' },
+      @{ n = 'Install-McpServer with no root'; c = 'Install-McpServer $src' },
+      @{ n = 'Install-McpServer given the real LOCALAPPDATA'; c = 'Install-McpServer $src $env:LOCALAPPDATA' },
+      @{ n = 'Install-McpServer given the real LOCALAPPDATA by name'; c = 'Install-McpServer -Source $src -Root $env:LOCALAPPDATA' },
+      @{ n = 'Get-McpServerVersion with no empty folder'; c = 'Get-McpServerVersion $exe' },
+      @{ n = 'Get-McpServerVersion given the real LOCALAPPDATA as its folder'; c = 'Get-McpServerVersion $exe $env:LOCALAPPDATA' },
+      @{ n = 'Publish-ConfigBytes without its displaced name'; c = 'Publish-ConfigBytes $t $p' },
       @{ n = 'Write-DesktopConfig by path only'; c = 'Write-DesktopConfig -Path $p' },
-      @{ n = 'a splatted Update-McpCopy'; c = 'Update-McpCopy @args' },
-      @{ n = 'a file that does not parse'; c = 'Update-McpCopy $src (' })) {
+      @{ n = 'a splatted Install-McpServer'; c = 'Install-McpServer @args' },
+      @{ n = 'a file that does not parse'; c = 'Install-McpServer $src (' })) {
     It "flags $($case.n)" {
       @(Get-Launches $case.c).Count | Should BeGreaterThan 0
     }
@@ -713,10 +1175,12 @@ Describe 'the scratch guard' {
   foreach ($case in @(
       @{ n = 'Invoke-ScratchScript'; c = 'Invoke-ScratchScript $script:reg @{} $x' },
       @{ n = 'Invoke-ScratchPowerShell'; c = 'Invoke-ScratchPowerShell $s @() $x' },
-      @{ n = 'Import-ScriptFunction'; c = 'Import-ScriptFunction $script:reg ''Update-McpCopy''' },
-      @{ n = 'Update-McpCopy with a root'; c = 'Update-McpCopy $src $root' },
-      @{ n = 'Update-McpCopy by name, in any order'; c = 'Update-McpCopy -Root $r -Source $s' },
-      @{ n = 'Update-McpCopy with a named and a positional argument'; c = 'Update-McpCopy $s -Root $r' },
+      @{ n = 'Import-ScriptFunction'; c = 'Import-ScriptFunction $script:reg ''Install-McpServer''' },
+      @{ n = 'Install-McpServer with a root'; c = 'Install-McpServer $src $root' },
+      @{ n = 'Install-McpServer by name, in any order'; c = 'Install-McpServer -Root $r -Source $s' },
+      @{ n = 'Install-McpServer with a named and a positional argument, and options'; c = 'Install-McpServer $s -Root $r -ExpectVersion 1 -ProbeRoot $p' },
+      @{ n = 'Get-McpServerVersion with both targets'; c = 'Get-McpServerVersion $exe $dir 5' },
+      @{ n = 'Publish-ConfigBytes with all three'; c = 'Publish-ConfigBytes -Tmp $t -Path $p -Displaced $d' },
       @{ n = 'Get-DesktopConfigTarget with every argument'; c = 'Get-DesktopConfigTarget $a $l ''''' },
       @{ n = 'Write-DesktopConfig by name'; c = 'Write-DesktopConfig -Path $p -Name noted -Exe $e' },
       @{ n = 'a plain function dot-sourced'; c = '. Get-Fn ''X''' },
@@ -951,7 +1415,8 @@ Describe 'the imported script functions' {
   It 'are removed again, so a later call cannot reach a script default such as the real LOCALAPPDATA' {
     Remove-ImportedScriptFunction
     @($global:NotedImported).Count | Should Be 0
-    Get-Command Update-McpCopy -ErrorAction SilentlyContinue | Should BeNullOrEmpty
+    Get-Command Install-McpServer -ErrorAction SilentlyContinue | Should BeNullOrEmpty
+    Get-Command Get-McpServerVersion -ErrorAction SilentlyContinue | Should BeNullOrEmpty
     Get-Command Write-DesktopConfig -ErrorAction SilentlyContinue | Should BeNullOrEmpty
   }
 }
