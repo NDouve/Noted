@@ -43,6 +43,7 @@ Future<AuthGrant> _appAuthSignIn(AuthConfig config) async {
           tokenEndpoint: config.tokenEndpoint.toString(),
         ),
         scopes: config.scopes,
+        additionalParameters: AuthConfig.promptParameters,
       ),
     );
   } on FlutterAppAuthUserCancelledException {

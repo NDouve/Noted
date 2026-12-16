@@ -341,7 +341,7 @@ class AppMenuBarState extends State<AppMenuBar> {
           id: AppCommands.helpAbout,
           label: 'About Noted',
           icon: Icons.info_outline_rounded,
-          invoke: () => showAboutNoted(context, ms),
+          invoke: () => showAboutNoted(context),
         ),
       );
     }
