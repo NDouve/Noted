@@ -6,6 +6,7 @@
 // The app hands the encrypted module's unlock to the canvas, so an encrypted
 // box's conflict can't be settled by keeping a version without it (0020).
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -32,7 +33,93 @@ BoxRecord _encrypted(String text) => BoxRecord.create(
   rev: 'r-$text',
 );
 
+// The same box under the same rev with other bytes (sync replaced it).
+BoxRecord _replaced(BoxRecord b) => BoxRecord.create(
+  id: b.id,
+  typeId: b.typeId,
+  dataVersion: b.dataVersion,
+  bounds: b.bounds,
+  data: RawJson.encode({'text': 'replaced ciphertext'}),
+  snapshotText: b.snapshotText,
+  rev: b.rev!,
+);
+
 void main() {
+  // Run 2026-12-16-01, task 2b (R-4): the file is replaced (the same rev, other
+  // ciphertext, the same recorded version) while the passphrase prompt is open.
+  // The unlock checked the old bytes: nothing is settled against the new ones.
+  for (final watcherSeesIt in [false, true]) {
+    testWidgets(
+      watcherSeesIt
+          ? 'a file replaced during the prompt and seen by the watcher: nothing is settled, Choose again'
+          : 'a file replaced during the prompt, merged only when the keep is saved: the file still records the other version',
+      (t) async {
+        t.view.physicalSize = const Size(1400, 900);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        late Directory root;
+        late Notebook nb;
+        late PageStore store;
+        final conflict = BoxConflict.other(node: _encrypted('theirs').toRaw(), at: 5, device: 'Laptop');
+        final mine = _encrypted('mine').withConflict(conflict);
+        final replaced = _replaced(mine).withConflict(conflict);
+        await t.runAsync(() async {
+          root = await Directory.systemTemp.createTemp('noted_enc_gate_race');
+          final pages = await Directory('${root.path}/pages').create();
+          store = PageStore(pages);
+          await store.save(NotedPage.create(PageMeta.create(id: 'alpha', title: 'Alpha', order: 0)).insertNode(mine));
+          nb = Notebook(
+            store,
+            buildModules(),
+            saveDelay: const Duration(hours: 1),
+            bindersFile: File('${root.path}/binders.json'),
+          );
+          await nb.load();
+          await nb.open('alpha');
+        });
+        final gate = Completer<bool>();
+        await t.pumpWidget(
+          MaterialApp(
+            theme: notedThemeData(Brightness.light),
+            home: Scaffold(
+              body: PageCanvas(
+                controller: nb.current!,
+                unlockToKeep: ConflictUnlock(blocker: (_) => null, unlock: (m, o, {required keepTheirs}) => gate.future),
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('conflict-keep-mine')));
+        await t.pump();
+        await t.runAsync(() async {
+          await store.save(NotedPage.create(PageMeta.create(id: 'alpha', title: 'Alpha', order: 0)).insertNode(replaced));
+          if (watcherSeesIt) await nb.checkFile(store.pathFor('alpha'));
+        });
+        gate.complete(true);
+        await t.pumpAndSettle();
+        late NotedPage onDisk;
+        await t.runAsync(() async {
+          await nb.flush();
+          onDisk = readPage(File(store.pathFor('alpha')).readAsStringSync());
+        });
+        final saved = onDisk.node('e')! as BoxRecord;
+        expect(saved.conflicts, [conflict], reason: 'the other version is still recorded in the file');
+        expect(saved.data!.text, replaced.data!.text);
+        if (watcherSeesIt) {
+          expect(nb.current!.hasConflicts, isTrue);
+          expect(find.text('The box changed. Choose again.'), findsOneWidget);
+        }
+        await t.pumpWidget(const SizedBox());
+        await t.pump(const Duration(milliseconds: 300));
+        await t.runAsync(() async {
+          nb.dispose();
+          await deleteTestFolder(root);
+        });
+      },
+    );
+  }
+
   for (final off in [false, true]) {
   testWidgets(off ? 'a page that disallows encrypted boxes: Keep is off with that reason, the module is not asked' : 'the canvas gets the encrypted module unlock; Keep needs it (no module reason shown)', (t) async {
     t.view.physicalSize = const Size(1400, 900);

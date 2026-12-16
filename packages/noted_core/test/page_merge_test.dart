@@ -441,6 +441,60 @@ void main() {
       final r = merge(base, base, base.replaceNode(flagged));
       expect((r.page.node('a')! as BoxRecord).conflicts.single.at, 9);
     });
+
+    // A conflict settled here against the box as it was, while the other side
+    // changed the box's content (an encrypted box keeps the bytes it unlocked,
+    // task 2b, R-4): the settling isn't made against these bytes, so the
+    // record stays and the user chooses again. Boxes of every type.
+    group('settled here, the box changed meanwhile', () {
+      final plain = box('b', 'test.plain', 'two');
+      final recorded = box('b', 'test.plain', 'recorded', rev: 'r-rec');
+      final c = BoxConflict.other(node: recorded.toRaw(), at: 5);
+      final withC = pageOf([plain.withConflict(c)]);
+      final settled = pageOf([plain]);
+      final replaced = edit(plain, 'replaced');
+
+      List<BoxConflict> conflictsOf(NotedPage p) => (p.node('b')! as BoxRecord).conflicts;
+
+      test('theirs changed the box and still records it: the record is kept, once', () {
+        final theirs = pageOf([replaced.withConflict(c)]);
+        final r = merge(withC, settled, theirs);
+        expect(dataOf(r.page.node('b')), 'replaced');
+        expect(conflictsOf(r.page), [c]);
+        final back = readPage(writePage(r.page));
+        expect(conflictsOf(back), [c]);
+        expect(conflictsOf(merge(withC, back, theirs).page), [c], reason: 'merged again');
+      });
+
+      test('theirs changed the box and records nothing: the removed record is kept', () {
+        final r = merge(withC, settled, pageOf([replaced]));
+        expect(dataOf(r.page.node('b')), 'replaced');
+        expect(conflictsOf(r.page), [c]);
+      });
+
+      test('the union is ordered and has no repeats: mine, then the base, then theirs', () {
+        final x = BoxConflict.other(node: box('b', 'test.plain', 'x', rev: 'r-x').toRaw(), at: 6);
+        final y = BoxConflict.other(node: box('b', 'test.plain', 'y', rev: 'r-y').toRaw(), at: 7);
+        final base3 = pageOf([plain.withConflicts([x, c])]);
+        final mine = pageOf([plain.withConflicts([x])]);
+        final theirs = pageOf([replaced.withConflicts([c, y])]);
+        expect(conflictsOf(merge(base3, mine, theirs).page), [x, c, y]);
+      });
+
+      test('theirs kept the recorded version itself: that version, no conflict against itself', () {
+        for (final tc in [<BoxConflict>[], [c]]) {
+          final r = merge(withC, settled, pageOf([recorded.withConflicts(tc)]));
+          expect(dataOf(r.page.node('b')), 'recorded');
+          expect(conflictsOf(r.page), isEmpty);
+        }
+      });
+
+      test('theirs unchanged: the removed record stays removed', () {
+        final r = merge(withC, settled, withC);
+        expect(dataOf(r.page.node('b')), 'two');
+        expect(conflictsOf(r.page), isEmpty);
+      });
+    });
   });
   group('a local restack against the other side (0132, 0134)', () {
     NotedPage ids(List<String> l, {Map<String, String> edited = const {}}) =>

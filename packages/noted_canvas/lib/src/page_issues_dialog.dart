@@ -248,10 +248,11 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
     required bool keepTheirs,
     required BoxRecord box,
     required CanvasNode? other,
+    required BoxConflict? conflict,
     required void Function() action,
   }) {
     if (gated) {
-      unawaited(_keepEncrypted(box, other, keepTheirs, action));
+      unawaited(_keepEncrypted(box, other, conflict, keepTheirs, action));
     } else {
       _resolve(action);
     }
@@ -277,9 +278,23 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
   /// Settles an encrypted box by keeping one version, only after the kept
   /// side unlocks. A cancelled or failed unlock, or a box that changed
   /// meanwhile, changes nothing.
-  Future<void> _keepEncrypted(BoxRecord box, CanvasNode? other, bool keepTheirs, void Function() action) async {
+  ///
+  /// The unlock checked the bytes of both versions as they were at the tap:
+  /// the box ([BoxIdentity]) and the recorded version [conflict] (equal by its
+  /// raw text, so a deletion or a foreign record counts too). Sync can replace
+  /// either with the same `rev` and other bytes, so only a box and a record
+  /// that are still those are settled, and the action runs in the same turn.
+  Future<void> _keepEncrypted(
+    BoxRecord box,
+    CanvasNode? other,
+    BoxConflict? conflict,
+    bool keepTheirs,
+    void Function() action,
+  ) async {
     final gate = widget.unlockToKeep;
     if (gate == null || _unlocking) return;
+    final mine = BoxIdentity.of(box);
+    final c = conflict ?? (box.conflicts.isEmpty ? null : box.conflicts.first);
     final kept = keepTheirs ? (other is BoxRecord ? other : null) : box;
     if (kept != null && _disallows(kept)) return;
     setState(() {
@@ -296,10 +311,10 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
       if (mounted) setState(() => _unlocking = false);
     }
     if (!ok || !mounted || _closing || _c.readOnly) return;
-    // Only the revision that was checked is settled (a move or resize of the
-    // box doesn't change it).
+    // Only the bytes that were checked are settled (a move or resize of the
+    // box doesn't change them).
     final now = _c.page.node(box.id);
-    if (now is! BoxRecord || now.rev != box.rev || now.conflicts.isEmpty) {
+    if (now is! BoxRecord || c == null || !mine.matches(now) || !now.conflicts.contains(c)) {
       if (mounted) setState(() => _note = 'The box changed. Choose again.');
       return;
     }
@@ -654,6 +669,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
                         keepTheirs: false,
                         box: box,
                         other: null,
+                        conflict: c,
                         action: () => _c.resolveKeepMine(id, conflict: c),
                       ),
                 child: const Text('Keep the box'),
@@ -701,6 +717,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
                           keepTheirs: true,
                           box: box,
                           other: otherNode,
+                          conflict: c,
                           action: () => _c.resolveKeepTheirs(id, conflict: c),
                         ),
                   child: const Text('Keep the other version'),
@@ -715,6 +732,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
                           keepTheirs: false,
                           box: box,
                           other: otherNode,
+                          conflict: c,
                           action: () => _c.resolveKeepMine(id, conflict: c),
                         ),
                   child: const Text('Keep this version'),
@@ -729,6 +747,7 @@ class _PageIssuesDialogState extends State<PageIssuesDialog> {
                           keepTheirs: false,
                           box: box,
                           other: otherNode,
+                          conflict: c,
                           action: () => _c.resolveKeepMine(id, conflict: c),
                         ),
                   child: const Text('Keep this version'),

@@ -198,6 +198,66 @@ void main() {
     check('conflict page', writePage(conflicted.page));
     expect(typed.data!.text, isNot(contains(_marker)));
 
+    // A conflict of the box settled through the real gate (task 2b, R-4): Keep
+    // this version with the passphrase, and again with the box replaced during
+    // the prompt ("Choose again"). Neither leaves plaintext in the page, its
+    // undo history or the saved file.
+    final canvasState = t.state<PageCanvasState>(find.byType(PageCanvas));
+    Future<void> openPrompt() async {
+      c.applyExternal(conflicted.page);
+      await t.pump();
+      unawaited(canvasState.openIssues());
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('conflict-keep-mine')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('enc-passphrase')), findsOneWidget);
+    }
+
+    Future<void> answerPrompt() async {
+      await t.enterText(find.byKey(const ValueKey('enc-passphrase')), _passphrase);
+      await t.tap(find.byKey(const ValueKey('enc-ok')));
+      await t.pumpAndSettle();
+    }
+
+    access.lockAllNow();
+    await openPrompt();
+    await answerPrompt();
+    expect(c.hasConflicts, isFalse, reason: 'the gated keep settled');
+    check('gated keep, page', writePage(c.page));
+    access.lockAllNow();
+    await t.pumpAndSettle();
+    await openPrompt();
+    final atPrompt = c.page.node(box.id)! as BoxRecord;
+    final replaced = BoxRecord.create(
+      id: atPrompt.id,
+      typeId: atPrompt.typeId,
+      dataVersion: atPrompt.dataVersion,
+      bounds: atPrompt.bounds,
+      data: RawJson.encode({...(atPrompt.data!.decode()! as Map<String, Object?>), 'later': 2}),
+      snapshotText: atPrompt.snapshotText,
+      rev: atPrompt.rev!,
+    ).withConflicts(atPrompt.conflicts);
+    c.applyExternal(c.page.replaceNode(replaced));
+    await answerPrompt();
+    expect(c.hasConflicts, isTrue, reason: 'the box changed during the prompt: nothing settled');
+    expect(find.text('The box changed. Choose again.'), findsOneWidget);
+    check('choose again, page', writePage(c.page));
+    access.lockAllNow();
+    await t.pumpAndSettle();
+    var undone = 0;
+    while (c.canUndo && undone < 30) {
+      c.undo();
+      await t.pump();
+      check('gate history back $undone', writePage(c.page));
+      undone++;
+    }
+    while (c.canRedo) {
+      c.redo();
+      await t.pump();
+      check('gate history forward', writePage(c.page));
+    }
+    await settleSaves(t, nb);
+
     // A template of the page, and Copy page text.
     await t.runAsync(() => nb.savePageAsTemplate(first, name: 'Marker template'));
     final pageText = nb.pageText();

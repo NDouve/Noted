@@ -531,6 +531,64 @@ void main() {
         expect(t.widget<ButtonStyleButton>(key('conflict-keep-mine')).onPressed, isNotNull);
       });
 
+      // Sync can replace either version with the same rev and other bytes
+      // while the question is open: what was unlocked isn't what is settled
+      // (task 2b, R-4).
+      BoxRecord sameRevOther(BoxRecord b, String text) => BoxRecord.create(
+        id: b.id,
+        typeId: b.typeId,
+        dataVersion: b.dataVersion,
+        bounds: b.bounds,
+        data: RawJson.encode(text),
+        snapshotText: text,
+        rev: b.rev!,
+      );
+
+      testWidgets('Keep this version: this version replaced by the same rev and other data settles nothing', (t) async {
+        final box = _conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted');
+        final c = controllerOf([box]);
+        final pending = Completer<bool>();
+        await pump(t, c, unlock: gate((mine, theirs, {required keepTheirs}) => pending.future));
+        await t.tap(key('conflict-keep-mine'));
+        await t.pump();
+        final replaced = sameRevOther(box, 'other bytes').withConflict(box.conflicts.single);
+        expect(replaced.rev, box.rev);
+        c.applyExternal(c.page.replaceNode(replaced));
+        pending.complete(true);
+        await t.pumpAndSettle();
+        expect(c.hasConflicts, isTrue);
+        expect((c.page.node('a')! as BoxRecord).snapshotText, 'other bytes');
+        expect(t.widget<Text>(key('conflict-keep-note')).data, 'The box changed. Choose again.');
+      });
+
+      testWidgets('Keep the other version: the recorded version replaced by the same rev and other data settles nothing', (t) async {
+        final box = _conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted');
+        final c = controllerOf([box]);
+        final pending = Completer<bool>();
+        await pump(t, c, unlock: gate((mine, theirs, {required keepTheirs}) => pending.future));
+        await t.tap(key('conflict-keep-theirs'));
+        await t.pump();
+        final recorded = BoxRecord.tryRead(RawObject.parse(box.conflicts.single.node!.text), box.conflicts.single.node!)!;
+        final replaced = box.withConflicts([
+          BoxConflict.other(node: sameRevOther(recorded, 'other bytes').toRaw(), at: 5, device: 'Laptop'),
+        ]);
+        c.applyExternal(c.page.replaceNode(replaced));
+        pending.complete(true);
+        await t.pumpAndSettle();
+        expect(c.hasConflicts, isTrue);
+        expect((c.page.node('a')! as BoxRecord).conflicts, replaced.conflicts);
+        expect(t.widget<Text>(key('conflict-keep-note')).data, 'The box changed. Choose again.');
+      });
+
+      testWidgets('deleted on the other side: Keep the box settles after a correct unlock', (t) async {
+        final box = _box('a', 'Encrypted box', type: 'test.encrypted').withConflict(BoxConflict.deleted(at: 5));
+        final c = controllerOf([box]);
+        await pump(t, c, unlock: gate((mine, theirs, {required keepTheirs}) async => true));
+        await choose(t, 'conflict-keep-mine');
+        expect(c.hasConflicts, isFalse);
+        expect(c.page.node('a'), isNotNull);
+      });
+
       testWidgets('a move during the question doesn\'t stop it settling', (t) async {
         final c = controllerOf([_conflicted('a', 'Encrypted box', 'Encrypted box', type: 'test.encrypted')]);
         final pending = Completer<bool>();

@@ -4,10 +4,11 @@
 
 import '../box_api/box_codec.dart';
 import '../box_api/codec_registry.dart';
+import '../json/raw_json.dart';
 import '../model/ids.dart';
 import '../model/managed_layout.dart';
 import '../model/page.dart';
-import 'conflict_copy.dart' show sameBoxContent;
+import 'conflict_copy.dart' show sameBoxContent, sameBoxVersion;
 import 'merge_rules.dart';
 import 'page_issues.dart';
 
@@ -282,6 +283,33 @@ bool _unchanged(CanvasNode a, CanvasNode b) => _same(a, b) || onlyReflowMoved(a,
   final List<BoxConflict> want;
   if (_sameList(mc, bc)) {
     want = tc;
+  } else if (b != null &&
+      changedFromBase(t, b) &&
+      !changedFromBase(m, b) &&
+      mc.length < bc.length &&
+      mc.every(bc.contains)) {
+    // This side only removed records (a conflict settled against the box as it
+    // was) and the other side changed the box's content meanwhile: the settling
+    // wasn't made against these bytes, so the removed records stay and the user
+    // chooses again. An ordered union without repeats, and no record of the
+    // box's own version (it is already kept).
+    final own = r.withoutConflicts();
+    bool isOwn(BoxConflict c) {
+      final node = c.node;
+      if (c.deleted || node == null || !node.isObject) return false;
+      if (node == own.toRaw()) return true;
+      try {
+        final x = BoxRecord.tryRead(RawObject.parse(node.text), node);
+        return x != null && sameBoxVersion(x, own) && x.noted['seal']?.text == own.noted['seal']?.text;
+      } on FormatException {
+        return false;
+      }
+    }
+
+    want = [];
+    for (final c in [...mc, ...bc, ...tc]) {
+      if (!want.contains(c) && !isOwn(c)) want.add(c);
+    }
   } else if (_sameList(tc, bc)) {
     want = mc;
   } else {
