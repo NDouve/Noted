@@ -478,6 +478,149 @@ void main() {
       expect(primitivesInIsolateWork('x() => Isolate.run(() => moveExclusiveUncoordinated(a, b));'), isEmpty);
     });
   });
+
+  // Run 2026-12-15-01, task 2c: the caller's decision to be coordinated or not
+  // is a check that every destructive step asks again.
+  group('the coordination check (t2c)', () {
+    setUp(() => addTearDown(debugResetCoordination));
+
+    Future<int> run({CoordinationCheck? expect, Future<void> Function()? inBody}) async {
+      var ran = 0;
+      await coordinated(CoordinatedWrite([w(a('f.canvas'))]), () async {
+        ran++;
+        await inBody?.call();
+      }, expect: expect);
+      return ran;
+    }
+
+    test('it holds while nothing changes, and fails after the root is released or registered again', () {
+      final check = captureCoordinationCheck([a('f.canvas')]);
+      expect(check.coordinated, isTrue);
+      expect(check.holds(), isTrue);
+      unregisterCoordinator(realA);
+      expect(check.holds(), isFalse);
+      registerCoordinator(realA, c);
+      expect(check.holds(), isFalse, reason: 'a fresh registration is another epoch');
+    });
+
+    test('a path outside every root holds while roots elsewhere come and go, and fails when one appears above it', () {
+      final check = captureCoordinationCheck([o('f.canvas')]);
+      expect(check.coordinated, isFalse);
+      registerCoordinator(realB, c);
+      unregisterCoordinator(realB);
+      expect(check.holds(), isTrue);
+      registerCoordinator(outside.resolveSymbolicLinksSync(), c);
+      expect(check.holds(), isFalse);
+    });
+
+    test('with no root registered the check is a constant that makes no system call and fails once one is', () {
+      unregisterCoordinator(realA);
+      final check = captureCoordinationCheck(['/no/such/\u0000folder/f.canvas']);
+      expect(check.coordinated, isFalse);
+      expect(identical(check, captureCoordinationCheck(const [])), isTrue);
+      expect(check.holds(), isTrue);
+      registerCoordinator(realA, c);
+      expect(check.holds(), isFalse);
+    });
+
+    test('expect failing before the fast path: busy, the body does not run, the coordinator is not asked', () async {
+      final check = captureCoordinationCheck([a('f.canvas')]);
+      unregisterCoordinator(realA);
+      await expectLater(run(expect: check), throwsA(isA<StorageBusy>()));
+      expect(c.calls, isEmpty);
+    });
+
+    test('expect failing inside the grant (after the coordinator was asked): busy, the body does not run', () async {
+      final check = captureCoordinationCheck([a('f.canvas')]);
+      c.beforeBody = (_) async => unregisterCoordinator(realA);
+      var ran = 0;
+      await expectLater(
+        coordinated(CoordinatedWrite([w(a('f.canvas'))]), () async => ran++, expect: check),
+        throwsA(isA<StorageBusy>().having((e) => e.reason, 'reason', StorageBusyReason.coordination)),
+      );
+      expect(c.calls, hasLength(1));
+      expect(ran, 0);
+    });
+
+    test('an uncoordinated decision fails when a root is registered before the call', () async {
+      unregisterCoordinator(realA);
+      final check = captureCoordinationCheck([a('f.canvas')]);
+      registerCoordinator(realA, c);
+      await expectLater(run(expect: check), throwsA(isA<StorageBusy>()));
+    });
+
+    test('an ended root is busy for coordinated(), and underCoordination says yes', () async {
+      endCoordinator(realA);
+      expect(underCoordination([a('f.canvas')]), isTrue);
+      await expectLater(run(), throwsA(isA<StorageBusy>()));
+      expect(c.calls, isEmpty);
+    });
+
+    test('registering at, above or below an ended root clears it', () async {
+      for (final root in [realA, folderOf(realA), '$realA${sep}sub']) {
+        endCoordinator(realA);
+        registerCoordinator(root, c);
+        expect(await run(), 1, reason: root);
+        unregisterCoordinator(root);
+        registerCoordinator(realA, c);
+      }
+    });
+
+    test('publishExclusive and moveExclusive with a lapsed check write nothing', () async {
+      final check = captureCoordinationCheck([a('f.canvas')]);
+      final tmp = File(a('t.tmp'))..writeAsStringSync('x');
+      File(a('m.bin')).writeAsStringSync('m');
+      unregisterCoordinator(realA);
+      await expectLater(publishExclusive(tmp, a('f.canvas'), expect: check), throwsA(isA<StorageBusy>()));
+      expect(File(a('f.canvas')).existsSync(), isFalse);
+      expect(await moveExclusive(a('m.bin'), a('n.bin'), expect: check), MoveOutcome.busy);
+      expect(File(a('m.bin')).existsSync(), isTrue);
+    });
+
+    test('moveExclusive: the check lapsing at the OS call (the hook) moves nothing', () async {
+      final check = captureCoordinationCheck([a('m.bin')]);
+      File(a('m.bin')).writeAsStringSync('m');
+      final out = await moveExclusive(
+        a('m.bin'),
+        a('n.bin'),
+        expect: check,
+        beforeOsCall: () => unregisterCoordinator(realA),
+      );
+      expect(out, MoveOutcome.busy);
+      expect(File(a('m.bin')).existsSync(), isTrue);
+      expect(File(a('n.bin')).existsSync(), isFalse);
+    });
+
+    test('the sweep: the check lapsing between the listing and the grant, or at the first OS call, moves nothing', () async {
+      final left = File(a('p1.canvas.1a2b3c$asideSuffix'))..writeAsStringSync('one');
+      final check = captureCoordinationCheck([rootA.path]);
+      c.beforeBody = (_) async => unregisterCoordinator(realA);
+      expect(await sweepAsideFiles(rootA, expect: check), isEmpty);
+      expect(left.existsSync(), isTrue);
+      expect(File(a('p1.canvas')).existsSync(), isFalse);
+    });
+
+    test('the sweep with no check given sweeps as before', () async {
+      final left = File(a('p1.canvas.1a2b3c$asideSuffix'))..writeAsStringSync('one');
+      expect(await sweepAsideFiles(rootA), hasLength(1));
+      expect(left.existsSync(), isFalse);
+      expect(File(a('p1.canvas')).readAsStringSync(), 'one');
+    });
+
+    test('the sweep stops before a seam-held await resumes into a released root', () async {
+      final left = File(a('p1.canvas.1a2b3c$asideSuffix'))..writeAsStringSync('one');
+      final check = captureCoordinationCheck([rootA.path]);
+      final gate = Completer<void>();
+      debugSweepExists = () => gate.future;
+      addTearDown(() => debugSweepExists = null);
+      final sweep = sweepAsideFiles(rootA, expect: check);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      unregisterCoordinator(realA);
+      gate.complete();
+      expect(await sweep, isEmpty);
+      expect(left.existsSync(), isTrue);
+    });
+  });
 }
 
 /// Runs the body, then fails with a StorageBusy of its own.

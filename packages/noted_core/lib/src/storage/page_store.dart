@@ -113,6 +113,10 @@ class PageStore {
     void Function(String path)? afterFileRead,
     Map<String, String> registered = const {},
   }) async {
+    // The caller's coordination (see [withCoordination]): the folder create and
+    // the sweep ask it again, so a root released since the caller decided
+    // sweeps and creates nothing.
+    final scope = coordinationScope;
     if (createFolder && !await directory.exists()) {
       // One coordinated write on the folder that holds it (N4); a folder that
       // is there costs no call.
@@ -121,11 +125,19 @@ class PageStore {
         () async {
           await directory.create(recursive: true);
         },
+        expect: scope?.check,
       );
     }
     // Put back what a crashed or failed replace left under a set-aside name
     // (see [sweepAsideFiles]); one that can't be moved yet is listed below.
-    if (sweep) await sweepAsideFiles(directory, extension: extension);
+    if (sweep) {
+      await sweepAsideFiles(
+        directory,
+        extension: extension,
+        expect: scope?.check,
+        stillAllowed: scope?.stillAllowed,
+      );
+    }
     _paths.clear();
     _released = const {};
     final entries = <PageEntry>[];
@@ -477,9 +489,10 @@ class PageStore {
       if (onPublishStamp != null) stamp = fileStamp(tmp.path);
       // The guard is asked inside the coordinated body, right before the OS
       // call, so a coordination wait can't outlive the authority.
+      final expect = coordinationScope?.check;
       published = stillAllowed == null
-          ? await publishExclusive(tmp, path)
-          : await publishExclusiveIf(tmp, path, stillAllowed: stillAllowed) == ExclusivePublish.published;
+          ? await publishExclusive(tmp, path, expect: expect)
+          : await publishExclusiveIf(tmp, path, stillAllowed: stillAllowed, expect: expect) == ExclusivePublish.published;
     } catch (_) {
       if (await tmp.exists()) await tmp.delete();
       rethrow;
@@ -624,6 +637,7 @@ class PageStore {
         afterFinalRead: afterFinalRead,
         stillAllowed: stillAllowed,
         stillRedundant: stillRedundant,
+        expect: coordinationScope?.check,
       );
       if (result.replaced) onPublishStamp?.call(stamp);
       return result;
@@ -655,6 +669,7 @@ class PageStore {
       beforeAsideDelete: beforeAsideDelete,
       beforeFinalCheck: beforeFinalCheck,
       afterFinalRead: afterFinalRead,
+      expect: coordinationScope?.check,
     );
     if (r.deleted || r.outcome == DeleteOutcome.absent) _paths.remove(pageId);
     return r;
@@ -674,7 +689,7 @@ class PageStore {
   Future<MoveOutcome> moveTo(String pageId, PageStore to, {void Function()? beforeOsCall}) async {
     final from = _pathFor(pageId);
     final target = '${to.directory.path}${Platform.pathSeparator}${_name(from)}';
-    final outcome = await moveExclusive(from, target, beforeOsCall: beforeOsCall);
+    final outcome = await moveExclusive(from, target, beforeOsCall: beforeOsCall, expect: coordinationScope?.check);
     if (outcome == MoveOutcome.moved) {
       _paths.remove(pageId);
       _adopted.remove(pageId);

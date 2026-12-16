@@ -1024,6 +1024,7 @@ class _Sim {
     checkSegment();
     w.notebooks.remove(nb);
     f.dispose();
+    onEnded?.call();
     await Future<void>.delayed(const Duration(milliseconds: 60));
   }
 
@@ -1173,7 +1174,7 @@ class _Sim {
   /// The durable markers that are not preserved (not found) or whose
   /// preservation is unknown (not found, and a file of the world could not be
   /// read), with why. Both fail the checks; unknown is never proof.
-  Map<String, Held> unpreserved({bool withTemps = false, Set<String> staleTemps = const {}}) {
+  Map<String, Held> unpreserved({bool withTemps = false, Set<String> staleTemps = const {}, bool strictVersions = false}) {
     final texts = <String, String>{};
     final unreadable = <String, String>{};
     for (final e in w.root.listSync(recursive: true, followLinks: false)) {
@@ -1203,7 +1204,8 @@ class _Sim {
       final h = markerIn(e.key, texts, unreadable: unreadable, show: (k) => k.startsWith('evicted:') ? 'evicted ${_base(k)}' : _base(k));
       if (h.isPreserved) continue;
       final v = versionOfMarker[e.key];
-      if (v != null &&
+      if (!strictVersions &&
+          v != null &&
           w.channel
               .versionsOf(v.path)
               .any((x) => x.id == v.id && !x.resolved)) {
@@ -1279,6 +1281,20 @@ class _Sim {
       case 'restart':
         await quit();
         await launch();
+      case 'closeDuringSweep':
+        // The folder is released and picked again (a binder closed, a folder
+        // switched, a re-pick) while a scan's sweep is held at its first await.
+        await duringSweep(() async {
+          unregisterCoordinator(drivePath);
+          _wrap();
+        });
+      case 'quitDuringSweep':
+        // The process ends while a scan's sweep is held; the sweep is released
+        // after the folder access ended and before the new life registers.
+        await duringSweep(() async {
+          await quit();
+          await launch();
+        }, releaseAtEnd: true);
       case 'serverWrite':
         await serverWrite();
       case 'daemonEvictAttachment':
@@ -2379,6 +2395,71 @@ class _Sim {
 
   /// What a crashed replace leaves: the page's earlier bytes under an aside
   /// name, sometimes with a version of its own (R-4).
+  /// Called by [quit] right after the folder access ended (t2c): releases a
+  /// sweep that was held across the end of its life.
+  void Function()? onEnded;
+
+  /// Run 2026-12-15-01, task 2c (diagnose R-1): a leftover of a page with a
+  /// version of its own (a marker only that version holds), a scan's sweep held
+  /// at its first await ([debugSweepExists]), [during] run while it is held,
+  /// then the sweep released: at once, or ([releaseAtEnd]) the moment [quit]
+  /// has ended the folder access, before anything registers again. The verify
+  /// then finds the marker in a saved file only if nothing moved the leftover
+  /// meanwhile and the new life landed the version.
+  Future<void> duringSweep(Future<void> Function() during, {bool releaseAtEnd = false}) async {
+    final file = pick((f) => !evicted.containsKey(f.path));
+    if (file == null) return;
+    final text = readText(file);
+    if (text == null) return;
+    final NotedPage page;
+    try {
+      page = readPage(text);
+    } on Object {
+      return;
+    }
+    final left = File(
+      '${file.path}.${rnd.nextInt(0xffffff).toRadixString(16).padLeft(6, '0')}$asideSuffix',
+    );
+    daemonWrite(left, text);
+    final m = marker();
+    final id = w.channel.addVersion(left.path, utf8.encode(writePage(page.insertNode(box(m)))));
+    versions.add((path: left.path, id: id));
+    claim(m, 'a version of a leftover of ${_base(file.path)}');
+    versionOfMarker[m] = versions.last;
+    final reached = Completer<void>();
+    final release = Completer<void>();
+    debugSweepExists = () async {
+      if (reached.isCompleted) return;
+      reached.complete();
+      await release.future;
+    };
+    void let() {
+      if (!release.isCompleted) release.complete();
+    }
+
+    if (releaseAtEnd) onEnded = let;
+    Future<Object?>? scan;
+    try {
+      scan = nb.scanLocationForTest(''); // the default folder, as verify scans it
+      await reached.future.timeout(const Duration(seconds: 2), onTimeout: () {});
+      if (reached.isCompleted) {
+        await during();
+      } else {
+        // The step would test nothing: the harness, not the app, is wrong.
+        throw _HarnessError('duringSweep: no sweep reached its first await');
+      }
+    } finally {
+      onEnded = null;
+      let();
+      debugSweepExists = null;
+    }
+    try {
+      await scan;
+    } on Object {
+      // A scan of a life that ended fails; what it left is in the files.
+    }
+  }
+
   Future<void> plantLeftover() async {
     final file = pick((f) => !evicted.containsKey(f.path));
     if (file == null) return;
@@ -2447,6 +2528,9 @@ class _Sim {
     final file = pick((f) => !evicted.containsKey(f.path));
     if (file == null) return;
     await quit();
+    // The server is another process: it registers no coordinator and meets no
+    // root that the app's ended (t2c).
+    debugResetCoordination();
     final text = readText(file);
     if (text != null) {
       final m = marker();
@@ -2826,7 +2910,7 @@ class _Sim {
     await nb.flush();
     // 2. every version is a page or a listed copy: before the reload, in a
     // file or in recovery (what a restart would replay).
-    for (final e in unpreserved().entries) {
+    for (final e in unpreserved(strictVersions: true).entries) {
       problems.add('${e.key} (${durable[e.key]}) is in no file before the reload [${e.value}]');
     }
     for (final v in versions) {
@@ -2936,7 +3020,7 @@ class _Sim {
         );
       }
     }
-    for (final e in unpreserved().entries) {
+    for (final e in unpreserved(strictVersions: true).entries) {
       final m = e.key;
       if (!problems.any((p) => p.startsWith('$m '))) {
         problems.add(
@@ -3013,6 +3097,7 @@ class _Sim {
     Notebook.strayQuiet = const Duration(seconds: 30);
     Notebook.saveTraceForTest = null;
     await w.dispose();
+    debugResetCoordination();
     if (snapRoot.existsSync()) await deleteTestFolder(snapRoot);
   }
 }
@@ -3411,6 +3496,10 @@ void main() {
     });
 
     for (final entry in <String, List<String>>{
+      // t2c (diagnose R-1): a scan's sweep held while its folder is released, or
+      // its life ends; the leftover's version must still land (verify finds its marker).
+      'a sweep held across the release of its folder': ['appEdit', 'closeDuringSweep', 'appCheck'],
+      'a sweep held across the end of its life': ['appEdit', 'quitDuringSweep', 'appCheck'],
       'a move between the two folders, with files that are present': ['appMove', 'appMove', 'restart'],
       'an eviction, a paste and a move': [
         'daemonEvictAttachment',

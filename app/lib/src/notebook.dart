@@ -6924,7 +6924,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // quit: the sweep has no time limit; what it would put back stays).
     if (deadline == null) {
       try {
-        await sweepAsideFiles(rec.dir, extension: '');
+        await sweepAsideFiles(
+          rec.dir,
+          extension: '',
+          expect: captureCoordinationCheck([rec.dir.path]),
+          stillAllowed: () => !_disposed,
+        );
       } on Object catch (e) {
         debugPrint('Sweeping ${rec.dir.path} failed: $e');
       }
@@ -7211,7 +7216,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       return _PutBackResult(_PutBack.transient, error: e);
     }
     try {
-      await sweepAsideFiles(rec.dir, extension: '');
+      await sweepAsideFiles(
+        rec.dir,
+        extension: '',
+        expect: captureCoordinationCheck([rec.dir.path]),
+        stillAllowed: () => !_disposed,
+      );
     } on Object catch (e) {
       debugPrint('Sweeping ${rec.dir.path} failed: $e'); // what it left keeps the folder owed
     }
@@ -19223,8 +19233,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     FileStamp? pubStamp;
     final published = await _underFolderLock(st, () async {
       // Checked again inside the lock: the location may have gone while this waited.
+      final check = captureCoordinationCheck([st.directory.path]);
       await _assertCanWrite(loc);
-      if (!await st.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at)) return false;
+      if (!await withCoordination(check, () => st.saveNewText(page, text, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at))) return false;
       _emitPublished(path, identity, () => text);
       if (at != null) _registerRestored(loc, st, page, key, text, pubStamp);
       return true;
@@ -19400,8 +19411,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     FileStamp? pubStamp;
     final published = await _underFolderLock(st, () async {
       // Checked again inside the lock: the location may have gone while this waited.
+      // The coordination this write rests on, taken in the step the job starts (t2c).
+      final check = captureCoordinationCheck([st.directory.path]);
       await _assertCanWrite(loc);
-      if (!await st.saveNew(page, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, stillAllowed: stillAllowed)) {
+      if (!await withCoordination(check, () => st.saveNew(page, beforePublish: beforePublish, onPublishStamp: (s) => pubStamp = s, at: at, stillAllowed: stillAllowed))) {
         return false;
       }
       _emitPublished(path, identity, () => writePage(page));
@@ -19554,11 +19567,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (oc != null && of != null && _orphanLoc != null && !registered.containsKey(oc) && _key(File(of).parent.path) == dir) {
         registered[oc] = of;
       }
-      final entries = await st.scan(
-        createFolder: createFolder && !_pullOnly(st.directory.path),
-        stamps: true,
-        sweep: sweep && _sweepOff == 0 && mayWrite && _mayTouch(st.directory.path) && (opening || !_heldAt(s?.path ?? '')),
-        registered: registered,
+      // The coordination check is taken in the step that decides to sweep (t2c):
+      // the scan's body starts at once, so the arguments below are evaluated in
+      // that same step. The scan asks the check again after each await and
+      // before each OS call of the sweep.
+      final entries = await withCoordination(
+        captureCoordinationCheck([st.directory.path]),
+        () => st.scan(
+          createFolder: createFolder && !_pullOnly(st.directory.path),
+          stamps: true,
+          sweep: sweep && _sweepOff == 0 && mayWrite && _mayTouch(st.directory.path) && (opening || !_heldAt(s?.path ?? '')),
+          registered: registered,
+        ),
+        stillAllowed: () => !_disposed,
       );
       // A chosen file that now holds another page: the open or a busy page
       // keeps it (its next save meets that page and is blocked); any other
@@ -19735,6 +19756,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final ticket = _pageWriteTicket();
     await ticket.beforeLock();
     final result = await _underFolderLock(st, () async {
+      // The coordination this write rests on, taken in the step the job starts (t2c).
+      final check = captureCoordinationCheck([st.directory.path]);
       await _assertCanWrite(loc);
       if (authorize != null && (denied = ask()) != null) return null;
       final path = atPath ?? st.pathFor(page.id);
@@ -19766,8 +19789,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // lock was the long one; this is the re-check under it).
       await ticket.enter();
       final r = atPath != null
-          ? await st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest)
-          : await st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest);
+          ? await withCoordination(check, () => st.publishAtIfUnchanged(atPath, page, expectedText!, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest))
+          : await withCoordination(check, () => st.saveIfUnchanged(page, expectedText, onPublishStamp: (s) => pubStamp = s, stillAllowed: stillAllowed, stillRedundant: stillRedundant, beforeAsideDelete: asideDeleteHookForTest, afterFinalRead: asideFinalReadHookForTest));
       if (r.replaced) {
         publishedAt = path;
         // A listener that subscribed after the check above: hashed inside the
@@ -23874,7 +23897,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (binder != null) await _restoreAside(binder);
     final loc = _locationOf('$dir${Platform.pathSeparator}x${PageStore.extension}');
     if (loc == null || !_mayTouch(loc) || _pullOnly(loc)) return const [];
-    return _lockRunUngated(Directory(dir), () => sweepAsideFiles(Directory(dir)));
+    // Taken in the step that decided to sweep: the lock below is awaited, and a
+    // root released meanwhile must stop the sweep (t2c).
+    final check = captureCoordinationCheck([dir]);
+    return _lockRunUngated(
+      Directory(dir),
+      () => sweepAsideFiles(Directory(dir), expect: check, stillAllowed: () => !_disposed),
+    );
   }
 
   /// The rows about iCloud versions Noted can't keep yet, or keeps in iCloud
