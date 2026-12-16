@@ -332,10 +332,13 @@ Uint8List? guardedBinderBytes(Uint8List bytes) {
 Uint8List? binderBytesWithoutProposals(Uint8List bytes) {
   try {
     final b = Binder.parse(utf8.decode(bytes));
-    var fields = b.fields;
+    final fields = b.fields;
     if (!fields.containsKey(trackerProposalsKey) && !fields.containsKey(inboxStateKey)) return bytes;
-    fields = fields.remove(trackerProposalsKey).remove(inboxStateKey);
-    return Uint8List.fromList(utf8.encode(Binder.tryRead(fields)!.write()));
+    // Only the members' bytes are cut: BOM, indentation, line endings and the
+    // final newline stay (design R-6).
+    final out = removeTopLevelMembers(bytes, const [trackerProposalsKey, inboxStateKey]);
+    // The result must still be a binder file with the same id.
+    return Binder.parse(utf8.decode(out)).id == b.id ? out : null;
   } on FormatException {
     return null;
   } on BinderFormatException {

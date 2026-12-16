@@ -838,6 +838,51 @@ void main() {
     });
   });
 
+  group('stripping inboxState and trackerProposals changes no other byte (design R-6)', () {
+    Uint8List? strip(String text, {bool bom = false}) =>
+        binderBytesWithoutProposals(Uint8List.fromList([if (bom) ...[0xEF, 0xBB, 0xBF], ...utf8.encode(text)]));
+
+    String cut(String text, {bool bom = false}) {
+      final out = strip(text, bom: bom)!;
+      expect(bom ? out.take(3).toList() : <int>[], bom ? [0xEF, 0xBB, 0xBF] : <int>[]);
+      final s = utf8.decode(bom ? out.sublist(3) : out);
+      expect(() => jsonDecode(s), returnsNormally, reason: s);
+      expect(s, isNot(contains('inboxState')));
+      expect(s, isNot(contains('trackerProposals')));
+      return s;
+    }
+
+    const head = '"format": 1,\r\n  "binderId": "aa11",\r\n  "title": "T"';
+
+    test('indented, CRLF, with and without a BOM and a final newline: the member first, middle and last', () {
+      expect(cut('{\r\n  "inboxState": {"format": 1},\r\n  $head\r\n}\r\n'), '{\r\n  $head\r\n}\r\n');
+      expect(cut('{\r\n  $head,\r\n  "inboxState": {"format": 1},\r\n  "z": 1\r\n}\r\n'), '{\r\n  $head,\r\n  "z": 1\r\n}\r\n');
+      expect(cut('{\r\n  $head,\r\n  "inboxState": {"format": 1}\r\n}'), '{\r\n  $head\r\n}');
+      expect(cut('{"inboxState":{"a":1},"binderId":"x","format":1}', bom: true), '{"binderId":"x","format":1}');
+    });
+
+    test('both members, adjacent or not, the first two and the last two adjacent', () {
+      const p = '"trackerProposals": []';
+      const i = '"inboxState": {"format": 1}';
+      expect(cut('{\r\n  $p,\r\n  $i,\r\n  $head\r\n}\r\n'), '{\r\n  $head\r\n}\r\n');
+      expect(cut('{\r\n  $head,\r\n  $p,\r\n  $i\r\n}\r\n'), '{\r\n  $head\r\n}\r\n');
+      expect(cut('{\r\n  $p,\r\n  $head,\r\n  $i\r\n}\r\n'), '{\r\n  $head\r\n}\r\n');
+    });
+
+    test('an escaped key and a duplicate next to itself are cut too', () {
+      expect(
+        cut(r'{"format":1,"binderId":"x","inbox\u0053tate":{"x":1},"inboxState":{"y":2},"b":2}'),
+        '{"format":1,"binderId":"x","b":2}',
+      );
+    });
+
+    test('a file with neither member comes back as it was; an unreadable one is null', () {
+      final bytes = Uint8List.fromList(utf8.encode(binderJson()));
+      expect(strip(binderJson()), bytes);
+      expect(strip('{oops'), isNull);
+    });
+  });
+
   group('the inbox stays out of the zip', () {
     const secret = 'SECRET-INBOX-TEXT';
     const state =
