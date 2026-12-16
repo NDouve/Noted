@@ -91,6 +91,9 @@ CodeEditor buildCodeSurface(
 ///   an outside change and the write is dropped; one the module can't write
 ///   (sealed, switched off, disallowed, a newer data version) turns the editor
 ///   read-only.
+/// - When the canvas turns read-only with a session open, the session's undo
+///   step is recorded history-only (`recordContentStep`) after the same check,
+///   and the session is dropped.
 class CodeEditorBox<D> extends StatefulWidget {
   const CodeEditorBox({
     super.key,
@@ -215,7 +218,28 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    final canvas = context.findAncestorStateOfType<PageCanvasState>()?.controller;
+    if (!identical(canvas, _canvas)) {
+      _canvas?.removeListener(_onCanvas);
+      _canvas = canvas;
+      canvas?.addListener(_onCanvas);
+    }
+  }
+
+  // The canvas turned read-only with a session open: it can't be ended through
+  // editBox any more, so its undo step is recorded history-only. Only when the
+  // page still holds this editor's record (the live-record guard, which loads
+  // a changed one or turns the editor read-only): a session over a record that
+  // changed under it gets no step.
+  void _onCanvas() {
+    final canvas = _canvas;
+    if (canvas == null || !canvas.readOnly || !_sessionOpen) return;
+    final start = _sessionStart as D;
+    final startJson = _sessionJson;
+    if (!_liveMatches()) return;
+    _dropSession();
+    if (jsonDeepEquals(startJson, _ownJson)) return;
+    canvas.recordContentStep(widget.box.boxId, widget.undoFor(start));
   }
 
   @override
@@ -234,6 +258,7 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     // closed. Every change is already in the page; a page switch, close or exit
     // ran commitOpenEditors first, and a deleted box has no step to record.
     _canvas?.removeEditorCommit(_endSession);
+    _canvas?.removeListener(_onCanvas);
     _ctl.removeListener(_onController);
     _focus.removeListener(_onFocus);
     _ctl.dispose();

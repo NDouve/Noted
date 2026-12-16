@@ -284,8 +284,8 @@ void main() {
     h.controllerIn(t).replaceSelection('b'); // no frame yet: the editor is still mounted
     expect(h.saved.text, 'a', reason: 'the page keeps what the last commit left');
     expect(h.editor(t).blocked, isTrue);
-    h.c.commitOpenEditors(); // a read-only page records nothing
-    expect(h.c.canUndo, isFalse);
+    h.c.commitOpenEditors(); // a read-only page ends nothing
+    expect(h.c.canUndo, isTrue, reason: 'the session open at the flip was recorded then (task 4)');
   });
 
   codeTest('a page that goes read-only mid-typing shows the read-only view; the typed text is in the page', (t) async {
