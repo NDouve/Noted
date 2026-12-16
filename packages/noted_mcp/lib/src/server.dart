@@ -41,7 +41,7 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
          responseTimeout: responseTimeout,
        ),
        super.fromStreamChannel(
-         implementation: Implementation(name: 'noted', version: '0.14.0'),
+         implementation: Implementation(name: 'noted', version: '0.15.0'),
          instructions:
              'Access to the user\'s Noted pages. Without a code you see only '
              'pages the user set to Open, and boxes only by their id. If the '
@@ -283,12 +283,13 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         'nothing was changed. Ask again; the user may be away. '
         'Every box you read shows its revision, and a successful write answers '
         'with the box\'s new one. Give the revision you read as expect_revision '
-        'with "replace" or "replace_ai": if the box has changed since (the user '
+        'with any mode, "append" too: if the box has changed since (the user '
         'typed, or another AI wrote), nothing is written and the answer is '
         'stale, with the box\'s current revision. Read it again, then write. '
-        'An append ignores expect_revision, and the revision it answers with '
-        'also covers text that was already in the box: read the box again '
-        'before a replace. '
+        'To chain appends, give each the revision from the answer to the last '
+        'one. An append without expect_revision always lands, and the '
+        'revision it answers with also covers text that was already in the '
+        'box: read the box again before a replace. '
         'Give each "append" an entry_id of your own, new for every entry. If '
         'the answer is lost, times out or fails, send the same append again '
         'with the same entry_id: it lands at most once, and one that had '
@@ -309,8 +310,8 @@ base class NotedMcpServer extends MCPServer with ToolsSupport {
         ),
         'expect_revision': Schema.string(
           description:
-              'Optional, for "replace" and "replace_ai": the revision of the box as you read it. The write is '
-              'refused as stale if the box has changed since.',
+              'Optional, for every mode: the revision of the box as you read it, or as the last write answered. '
+              'The write is refused as stale if the box has changed since, an append too.',
         ),
         'entry_id': Schema.string(
           description:

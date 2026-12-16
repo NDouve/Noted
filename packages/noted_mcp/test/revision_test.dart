@@ -233,11 +233,120 @@ void main() {
       expect((await toolbox().readBox('aiA')).text, isNot(contains('my replacement')));
     });
 
-    test('an append ignores expect_revision, even a stale one (regression guard)', () async {
+    // 0264, run 2026-12-16-01, task 7b: an append names a revision like any write.
+    test('an append that names a stale revision is refused: nothing is written, the answer says the current revision', () async {
       allowFull();
-      final out = await write('append', 'added anyway', expect: '0000000000000000');
+      final r = await readRevision('aiA');
+      expect((await write('append', 'someone else was here')).isError, isFalse);
+      final current = await readRevision('aiA');
+      final before = File(aiOpenPath()).readAsStringSync();
+      final out = await write('append', 'written for the old box', expect: r);
+      expect(out.isError, isTrue);
+      expect(out.text, contains('changed since you read it'));
+      expect(out.text, contains('(now revision $current)'));
+      expect(File(aiOpenPath()).readAsStringSync(), before);
+      expect([for (final e in readLog(data)) e.result].last, 'stale');
+    });
+
+    test('an append that names the current revision lands, and the answer\'s revision chains the next one (guard)', () async {
+      allowFull();
+      final r = await readRevision('aiA');
+      final first = await write('append', 'chained one', expect: r);
+      expect(first.isError, isFalse, reason: first.text);
+      final next = RegExp(r'revision: ([0-9a-f]{16})').firstMatch(first.text)![1]!;
+      final second = await write('append', 'chained two', expect: next);
+      expect(second.isError, isFalse, reason: second.text);
+      final text = (await toolbox().readBox('aiA')).text;
+      expect(text, contains('chained one'));
+      expect(text, contains('chained two'));
+    });
+
+    test('an append without expect_revision lands over any change (guard)', () async {
+      allowFull();
+      expect((await write('append', 'one')).isError, isFalse);
+      final out = await write('append', 'added anyway');
       expect(out.isError, isFalse, reason: out.text);
       expect((await toolbox().readBox('aiA')).text, contains('added anyway'));
+    });
+
+    for (final kind in ['conflicted', 'sealed']) {
+      test('a $kind box with a stale revision answers its own refusal, not stale', () async {
+        allowFull();
+        final r = await readRevision('aiA');
+        expect((await write('append', 'moves the revision on')).isError, isFalse);
+        final path = aiOpenPath();
+        final p = readPage(File(path).readAsStringSync());
+        final b = p.node('aiA')! as BoxRecord;
+        File(path).writeAsStringSync(
+          writePage(
+            p.replaceNode(
+              kind == 'conflicted'
+                  ? b.withConflict(BoxConflict.deleted(at: 1))
+                  : b.withSeal(BoxSeal(rev: b.rev, at: 1, by: 'steward', from: 0, to: 86400000)),
+            ),
+          ),
+        );
+        final out = await write('append', 'x', expect: r);
+        expect(out.isError, isTrue);
+        expect(out.text, kind == 'conflicted' ? contains('sync conflict') : isNot(contains('changed since you read it')));
+        expect(out.text, isNot(contains('changed since you read it')));
+        expect([for (final e in readLog(data)) e.result].last, isNot('stale'));
+      });
+    }
+
+    group('a retried append with an entry_id and expect_revision', () {
+      NotedToolbox plain({Future<void> Function(int attempt)? beforeReplace}) => NotedToolbox(
+        data,
+        session: 's',
+        app: 'Test App',
+        greetingTimeout: const Duration(milliseconds: 500),
+        responseTimeout: const Duration(seconds: 5),
+        beforeClosedReplace: beforeReplace,
+      );
+      Future<ToolOutput> entry(String text, {String? expect, NotedToolbox? t}) => (t ?? plain()).writeBox(
+        boxId: 'aiA',
+        code: token(idWriter),
+        mode: 'append',
+        content: text,
+        expectRevision: expect,
+        entryId: 'e1',
+      );
+      int copies(String text) => text.allMatches((readPage(File(aiOpenPath()).readAsStringSync()).node('aiA')! as BoxRecord).snapshotText).length;
+
+      test('after it landed, the retry answers "Already written." with the landed revision, and writes once', () async {
+        allowFull();
+        final r = await readRevision('aiA');
+        final first = await entry('wombat entry', expect: r);
+        expect(first.isError, isFalse, reason: first.text);
+        final landedAt = RegExp(r'revision: ([0-9a-f]{16})').firstMatch(first.text)![1];
+        final again = await entry('wombat entry', expect: r);
+        expect(again.isError, isFalse, reason: again.text);
+        expect(again.text, 'Already written. revision: $landedAt');
+        expect(copies('wombat entry'), 1);
+      });
+
+      test('a first try that never finished and settles as not landed, over a box that is stale now: stale, nothing written', () async {
+        allowFull();
+        final r = await readRevision('aiA');
+        expect((await write('append', 'someone else was here')).isError, isFalse);
+        // The first try (no revision named) stopped before its publish.
+        await expectLater(entry('wombat entry', t: plain(beforeReplace: (_) => throw StateError('crash'))), throwsStateError);
+        final before = File(aiOpenPath()).readAsStringSync();
+        final out = await entry('wombat entry', expect: r);
+        expect(out.isError, isTrue);
+        expect(out.text, contains('changed since you read it'));
+        expect(File(aiOpenPath()).readAsStringSync(), before);
+        expect(copies('wombat entry'), 0);
+      });
+
+      test('a stale revision with no earlier try is stale and leaves no started row (guard)', () async {
+        allowFull();
+        final r = await readRevision('aiA');
+        expect((await write('append', 'someone else was here')).isError, isFalse);
+        final out = await entry('wombat entry', expect: r);
+        expect(out.isError, isTrue);
+        expect(File('${data.path}/$aiMcpLogFileName').existsSync() && File('${data.path}/$aiMcpLogFileName').readAsStringSync().contains('"started"'), isFalse);
+      });
     });
 
     test('a replace on an unchanged box after a move still lands (regression guard)', () async {
@@ -300,10 +409,28 @@ void main() {
       expect((f.requests.single as AiLinkWriteBox).expectRevision, '0123456789abcdef');
     });
 
-    test('an append goes to an older app, without expect_revision (regression guard)', () async {
-      final f = await app();
+    test('an append that names a revision is refused for an app without revision2, and nothing is sent', () async {
+      // An app of the revision1 days: it compares a replace, and would ignore an append's key.
+      final f = await app(features: [aiLinkFeatureRevision, aiLinkFeatureEntry]);
       f.answer = (r) => const AiLinkWritten(box: 'aiA').encode();
       final out = await write('append', 'x', expect: '0123456789abcdef');
+      expect(out.isError, isTrue);
+      expect(out.text, contains('older than this server'));
+      expect(f.lines, isEmpty, reason: 'the request never left');
+    });
+
+    test('an append that names a revision goes to an app that lists revision2', () async {
+      final f = await app(features: aiLinkFeatures);
+      f.answer = (r) => const AiLinkWritten(box: 'aiA', revision: 'abcdef0123456789').encode();
+      final out = await write('append', 'x', expect: '0123456789abcdef');
+      expect(out.isError, isFalse, reason: out.text);
+      expect((f.requests.single as AiLinkWriteBox).expectRevision, '0123456789abcdef');
+    });
+
+    test('an append without a revision goes to an older app (guard)', () async {
+      final f = await app();
+      f.answer = (r) => const AiLinkWritten(box: 'aiA').encode();
+      final out = await write('append', 'x');
       expect(out.isError, isFalse, reason: out.text);
       expect((f.requests.single as AiLinkWriteBox).expectRevision, isNull);
       expect(f.lines.single, isNot(contains('expect_revision')));

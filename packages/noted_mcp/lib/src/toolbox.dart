@@ -347,8 +347,8 @@ final class NotedToolbox {
 
   /// Asks the app to write [content] (markdown) to the AI box [boxId] with
   /// the Writer [code]. [expectRevision] (a `revision` from a read) makes a
-  /// replace refuse as `stale` when the box has changed since; an append
-  /// ignores it. [entryId] (an append only) is the AI's own id for the entry:
+  /// write, an append too, refuse as `stale` when the box has changed since.
+  /// [entryId] (an append only) is the AI's own id for the entry:
   /// sent again, it is not written twice.
   Future<ToolOutput> writeBox({
     required String boxId,
@@ -368,8 +368,7 @@ final class NotedToolbox {
     final m = AiLinkMode.fromWire(mode);
     if (m == null) return _error('mode must be "append", "replace_ai" or "replace".');
     if (boxId.isEmpty) return _error('box_id is required.');
-    // An append never loses anything, so it is not made conditional.
-    final expect = m == AiLinkMode.append ? null : expectRevision?.trim();
+    final expect = expectRevision?.trim();
     if (expect != null && !RegExp(r'^[0-9a-f]{16}$').hasMatch(expect)) {
       return _error('expect_revision must be a revision from a read (16 hex characters).');
     }

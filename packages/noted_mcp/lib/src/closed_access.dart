@@ -554,9 +554,10 @@ final class ClosedAccess {
   /// is changed. [ClosedWriteResult.runningNow] says Noted turned out to be
   /// running: the caller sends the write over the link instead.
   ///
-  /// [expectRevision] (task 7): a replace is refused as `stale` unless the box
-  /// in the exact bytes it would replace has that content revision
-  /// ([boxContentRevision]); an append ignores it.
+  /// [expectRevision] (task 7, 0264): a write, an append too, is refused as
+  /// `stale` unless the box in the exact bytes it would replace has that
+  /// content revision ([boxContentRevision]). An entry that landed answers
+  /// "written" before `stale` does.
   ///
   /// [entryId] (run 2026-12-13-02): an append that landed under this id before,
   /// here or in the app, is answered as written and not written again. Each try
@@ -787,12 +788,15 @@ final class ClosedAccess {
         page.location.binder,
         [for (final o in others) (o.$1.metas.skip(1).toList(), o.$2)],
         doc ? (NotedPage p) => _docDenied(p, code.id, boxId, mode, again.view!) : (NotedPage p) => _legacyDenied(p, code.id, boxId, chain.metas.skip(1).toList(), page.location.binder),
-        mode == AiLinkMode.append ? null : expectRevision,
+        expectRevision,
       );
       // The page moved under another parent since the library load: look again.
       if (next == null) return attempt == 0 ? null : _Refusal(AiLinkCode.busy, page);
       if (next is AiLinkCode) return _Refusal(next, page);
-      if (next is _Deny) return _Refusal(next.code, page, next.message, next.result);
+      // `stale` waits for the entry check: an entry that landed answers
+      // "Already written" whatever the box holds now (0264, rule 3).
+      if (next is _Deny && next.code != AiLinkCode.stale) return _Refusal(next.code, page, next.message, next.result);
+      final stale = next is _Deny ? next : null;
       if (expired) return _Refusal(AiLinkCode.busy, page);
       // ---- The entry (`entry_id`) -----------------------------------------
       // The logs are read after the bytes: a writer that landed in between has
@@ -843,6 +847,7 @@ final class ClosedAccess {
           case AiEntryStanding.none:
             break;
         }
+        if (stale != null) return _Refusal(stale.code, page, stale.message, stale.result);
         final started = AiEntryRow(
           time: _clock().toUtc(),
           code: code.id,
@@ -859,6 +864,7 @@ final class ClosedAccess {
         row = started;
         if (expired) return stop(_Refusal(AiLinkCode.busy, page));
       }
+      if (stale != null) return _Refusal(stale.code, page, stale.message, stale.result);
       // The saved codes are read once more after the page read and the
       // splice, the last wait before the replace: a store that changed under
       // the hold (a synced copy) is honoured. Noted itself can't change it

@@ -4804,11 +4804,14 @@ void main() {
       });
     });
 
-    test('open page: an append ignores expect_revision, even a stale one (regression guard)', () async {
+    test('open page: an append that names a stale revision is refused, and writes nothing (0264)', () async {
       final t = await withBox();
-      final r = await write(t.nb, t.code, 'append', ' tail', expect: '0000000000000000');
-      expect(r.ok, isTrue);
-      expect(dataOf(t.nb, 'ba')['text'], 'old tail');
+      final read = savedRevision(t.a);
+      expect((await write(t.nb, t.code, 'append', ' first')).ok, isTrue);
+      final now = savedRevision(t.a);
+      expectStale(await write(t.nb, t.code, 'append', ' tail', expect: read), revision: now);
+      expect(dataOf(t.nb, 'ba')['text'], 'old first');
+      expect(savedText(t.a), 'old first');
     });
 
     test('closed page: a matching revision lands, the answer names the saved revision, and a reload shows it', () async {
@@ -4924,6 +4927,254 @@ void main() {
 
   // A retried append lands once (run 2026-12-13-02, task 1): a local log of
   // what each try of an `entry_id` came to.
+  // 0264, run 2026-12-16-01, task 7b: an append that names `expect_revision` is
+  // judged like any write, on the file being replaced, and an entry that landed
+  // answers "Already written." before `stale` does.
+  group('append with expect_revision (0264, task 7b)', () {
+    File fileOf(String pageId) => File('${pages.path}/$pageId.canvas');
+    BoxRecord savedBox(String pageId) => readPage(fileOf(pageId).readAsStringSync()).node('ba')! as BoxRecord;
+    String savedText(String pageId) => (savedBox(pageId).data!.decode()! as Map)['text']! as String;
+    String savedRevision(String pageId) => boxContentRevision(savedBox(pageId).data!.decode());
+
+    const tail = ' wombat';
+    int copies(String text) => tail.allMatches(text).length;
+
+    AiLinkWriteBox appendReq(String code, {String? id, String content = tail, String? expect}) =>
+        AiLinkRequest.parse(
+              jsonEncode({
+                'noted': 'ai-link/3',
+                'op': 'write_box',
+                'code': code,
+                'session': 's1',
+                'app': 'Claude Code',
+                'box': 'ba',
+                'mode': 'append',
+                'content': content,
+                'entry_id': ?id,
+                'expect_revision': ?expect,
+              }),
+            )!
+            as AiLinkWriteBox;
+
+    Future<AiLinkResponse> append(Notebook nb, String code, {String? id, String content = tail, String? expect}) =>
+        nb.handleAiLink(appendReq(code, id: id, content: content, expect: expect));
+
+    void expectStale(AiLinkResponse r, {String? revision}) {
+      expect(r, isA<AiLinkError>(), reason: 'the append was refused');
+      expect((r as AiLinkError).wireCode, 'stale', reason: r.message);
+      if (revision != null) expect(aiStaleRevisionIn(r.message), revision, reason: r.message);
+    }
+
+    void expectWritten(AiLinkResponse r, {bool? duplicate, String? revision}) {
+      expect(r, isA<AiLinkWritten>(), reason: r is AiLinkError ? r.message : '');
+      if (duplicate != null) expect((r as AiLinkWritten).duplicate, duplicate);
+      if (revision != null) expect((r as AiLinkWritten).revision, revision);
+    }
+
+    File appLog() => File('${data.path}/ai-entries.jsonl');
+    List<Object?> states() => [
+      if (appLog().existsSync())
+        for (final l in appLog().readAsLinesSync())
+          if (l.trim().isNotEmpty) (jsonDecode(l) as Map)['state'],
+    ];
+
+    // A row an earlier try of entry `e1` left, its time a minute ago.
+    void earlier(String codeText, String state, {String? before, String? after}) {
+      appLog().writeAsStringSync(
+        '${jsonEncode({
+          't': DateTime.now().toUtc().subtract(const Duration(minutes: 1)).toIso8601String(),
+          'code': parseAiToken(codeText)!.id,
+          'box': 'ba',
+          'entry': 'e1',
+          'content': aiKeyHash(tail).substring(0, 16),
+          'attempt': 'earlier',
+          'state': state,
+          'before': ?before,
+          'after': ?after,
+        })}\n',
+        mode: FileMode.append,
+      );
+    }
+
+    // The open page `a` with boxes 'ba' (a full Writer code) and 'bb'; with
+    // [closed], the page is not the open one.
+    Future<({Notebook nb, String a, String code})> page(bool closed, {PageStore? store}) async {
+      final nb = make(store: store, recovery: Directory('${root.path}/rec'));
+      await nb.load();
+      final a = nb.currentId!;
+      nb.current!.insertBox(box('ba', text: 'old'));
+      nb.current!.insertBox(box('bb', text: 'b-old'));
+      await nb.flush();
+      final code = await issue('ba');
+      if (closed) await nb.createPage();
+      return (nb: nb, a: a, code: code);
+    }
+
+    // A sync client puts another version of box 'ba' in the file of page [id];
+    // the app is not told.
+    void syncWrites(String id, String text) {
+      final disk = readPage(fileOf(id).readAsStringSync());
+      final b = disk.node('ba')! as BoxRecord;
+      fileOf(id).writeAsStringSync(
+        writePage(
+          disk.replaceNode(
+            b.withContent(data: RawJson.encode({'by': 'sync', 'text': text}), dataVersion: 1, snapshotText: text, newRev: 'sync-rev'),
+          ),
+        ),
+      );
+    }
+
+    test('open page: the file was replaced before the app took it in (the screen still shows the box as read): stale, file untouched, a reload shows the same box', () async {
+      final t = await page(false);
+      final read = savedRevision(t.a);
+      syncWrites(t.a, 'old plus sync');
+      final bytes = fileOf(t.a).readAsBytesSync();
+      final onFile = savedRevision(t.a);
+
+      final r = await append(t.nb, t.code, expect: read);
+
+      expectStale(r, revision: onFile);
+      expect(fileOf(t.a).readAsBytesSync(), bytes, reason: 'the other writer\'s file is untouched');
+      expect(dataOf(t.nb, 'ba')['text'], isNot(contains('wombat')));
+      // Reload equivalence: the same box bytes and revision as before the call.
+      await t.nb.flush();
+      t.nb.dispose();
+      opened.remove(t.nb);
+      final again = make();
+      await again.load();
+      await again.open(t.a);
+      expect(boxContentRevision((again.current!.page.node('ba')! as BoxRecord).data!.decode()), onFile);
+      expect(fileOf(t.a).readAsBytesSync(), bytes);
+    });
+
+    test('closed page: an append that names a stale revision is refused with the file\'s revision, and writes nothing', () async {
+      final t = await page(true);
+      final read = savedRevision(t.a);
+      expectWritten(await append(t.nb, t.code, content: ' first'));
+      final now = savedRevision(t.a);
+      final bytes = fileOf(t.a).readAsBytesSync();
+      expectStale(await append(t.nb, t.code, expect: read), revision: now);
+      expect(fileOf(t.a).readAsBytesSync(), bytes);
+    });
+
+    for (final closed in [false, true]) {
+      final where = closed ? 'closed page' : 'open page';
+
+      test('$where: an append that names the current revision lands, and one without a revision is unchanged (guard)', () async {
+        final t = await page(closed);
+        final read = savedRevision(t.a);
+        final first = await append(t.nb, t.code, expect: read);
+        expectWritten(first);
+        expect(savedText(t.a), 'old wombat');
+        expect((first as AiLinkWritten).revision, savedRevision(t.a));
+        // The answer's revision chains the next one.
+        expectWritten(await append(t.nb, t.code, content: ' two', expect: first.revision));
+        expectWritten(await append(t.nb, t.code, content: ' three'));
+        expect(savedText(t.a), 'old wombat two three');
+      });
+
+      test('$where: a retry with the entry_id and the old revision after the first landed: "Already written", written once', () async {
+        final t = await page(closed);
+        final read = savedRevision(t.a);
+        final first = await append(t.nb, t.code, id: 'e1', expect: read);
+        expectWritten(first, duplicate: false);
+        final at = (first as AiLinkWritten).revision;
+        expect(states(), ['started', 'landed'], reason: 'a first try leaves a started and a landed row');
+        expectWritten(await append(t.nb, t.code, id: 'e1', expect: read), duplicate: true, revision: at);
+        expect(copies(savedText(t.a)), 1);
+        expect(states(), ['started', 'landed']);
+      });
+
+      test('$where: only the started row is in the log and the append is in the file (settled as landed): "Already written", not stale', () async {
+        final t = await page(closed);
+        final read = savedRevision(t.a);
+        expectWritten(await append(t.nb, t.code, content: tail));
+        earlier(t.code, 'started', before: read, after: savedRevision(t.a));
+        final bytes = fileOf(t.a).readAsBytesSync();
+        expectWritten(await append(t.nb, t.code, id: 'e1', expect: read), duplicate: true, revision: savedRevision(t.a));
+        expect(fileOf(t.a).readAsBytesSync(), bytes);
+        expect(copies(savedText(t.a)), 1);
+        expect(states().last, 'landed', reason: 'the settled try got its landed row');
+      });
+
+      test('$where: ask before each write: the retry of a landed entry is not asked about', () async {
+        final t = await page(closed);
+        await service.setAskBeforeWrite('ba', true);
+        final read = savedRevision(t.a);
+        expectWritten(await append(t.nb, t.code, id: 'e1', expect: read), duplicate: false);
+        expect(asked.where((a) => a.perWrite), hasLength(1), reason: 'the first try was asked');
+        expectWritten(await append(t.nb, t.code, id: 'e1', expect: read), duplicate: true);
+        expect(asked.where((a) => a.perWrite), hasLength(1), reason: 'the retry was not');
+        expect(copies(savedText(t.a)), 1);
+      });
+
+      test('$where: a first try that never finished and settles as not landed, over a box that is stale now: stale, nothing written', () async {
+        final t = await page(closed);
+        final read = savedRevision(t.a);
+        expectWritten(await append(t.nb, t.code, content: ' other'));
+        earlier(t.code, 'started', before: savedRevision(t.a), after: 'aaaaaaaaaaaaaaaa');
+        final bytes = fileOf(t.a).readAsBytesSync();
+        expectStale(await append(t.nb, t.code, id: 'e1', expect: read));
+        expect(fileOf(t.a).readAsBytesSync(), bytes);
+        expect(copies(savedText(t.a)), 0);
+      });
+
+      test('$where: ask before each write: a log that holds only a started row, with the append in the file: "Already written", no question (R-11)', () async {
+        final t = await page(closed);
+        // The append landed; the app stopped before its landed row.
+        expectWritten(await append(t.nb, t.code, content: tail));
+        earlier(t.code, 'started', before: 'bbbbbbbbbbbbbbbb', after: savedRevision(t.a));
+        await service.setAskBeforeWrite('ba', true);
+        final r = await append(t.nb, t.code, id: 'e1');
+        expectWritten(r, duplicate: true, revision: savedRevision(t.a));
+        expect(asked.where((a) => a.perWrite), isEmpty);
+        expect(copies(savedText(t.a)), 1);
+      });
+
+      test('$where: ask before each write: a started row that did not land: the question is asked, and the append lands', () async {
+        final t = await page(closed);
+        earlier(t.code, 'started', before: savedRevision(t.a), after: 'aaaaaaaaaaaaaaaa');
+        await service.setAskBeforeWrite('ba', true);
+        expectWritten(await append(t.nb, t.code, id: 'e1'), duplicate: false);
+        expect(asked.where((a) => a.perWrite), hasLength(1));
+      });
+
+      test('$where: ask before each write: a started row that cannot be told: busy, no question', () async {
+        final t = await page(closed);
+        earlier(t.code, 'started', before: 'bbbbbbbbbbbbbbbb', after: 'aaaaaaaaaaaaaaaa');
+        await service.setAskBeforeWrite('ba', true);
+        final bytes = fileOf(t.a).readAsBytesSync();
+        final r = await append(t.nb, t.code, id: 'e1');
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.busy);
+        expect(asked.where((a) => a.perWrite), isEmpty);
+        expect(fileOf(t.a).readAsBytesSync(), bytes);
+      });
+    }
+
+    test('open page: a stale append with an entry_id leaves no started row', () async {
+      final t = await page(false);
+      final read = savedRevision(t.a);
+      expectWritten(await append(t.nb, t.code, content: ' other'));
+      expectStale(await append(t.nb, t.code, id: 'e1', expect: read));
+      expect(states(), isEmpty);
+    });
+
+    test('a conditional write whose folder is gone at the publish: save_failed, nothing is kept for recovery', () async {
+      final store = _SyncingStore(pages);
+      final t = await page(true, store: store);
+      final read = savedRevision(t.a);
+      store.beforeWrite = () => pages.deleteSync(recursive: true);
+      final r = await append(t.nb, t.code, id: 'e1', expect: read);
+      expect(r, isA<AiLinkError>());
+      expect((r as AiLinkError).code, AiLinkCode.saveFailed);
+      expect(r.message, isNot(aiKeptText));
+      final rec = Directory('${root.path}/rec');
+      expect(!rec.existsSync() || rec.listSync(recursive: true).whereType<File>().isEmpty, isTrue, reason: 'nothing kept');
+      expect(states(), ['started', 'void'], reason: 'the entry settled as not landed');
+    });
+  });
+
   group('entry_id', () {
     Directory recDir() => Directory('${root.path}/rec');
     File fileOf(String pageId) => File('${pages.path}/$pageId.canvas');
