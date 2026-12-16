@@ -12176,10 +12176,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     var no = _aiPrepare(page, loc, readOnly, code, req, recheck, saved: c == null || c.page.id != pageId).error;
     if (req.entryId != null) {
-      // A `stale` is left to the write, which runs the entry check first: a
-      // retry of an entry that landed is not stale (0264, rule 3).
-      if (no is AiLinkError && no.code == AiLinkCode.stale) no = null;
-      if (no == null) {
+      // A `stale` is held until the entry check has run: a retry of an entry
+      // that landed is not stale (0264, rule 3). Once no earlier try may have
+      // landed, the stale answer is given here, without a question.
+      if (no == null || (no is AiLinkError && no.code == AiLinkCode.stale)) {
         // An entry whose log holds only a `started` row is settled against the
         // saved content before anyone is asked (rule 5b).
         final view = _aiEntryView(req, code);

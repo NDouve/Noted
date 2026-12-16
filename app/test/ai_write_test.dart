@@ -5160,19 +5160,63 @@ void main() {
       expect(states(), isEmpty);
     });
 
-    test('a conditional write whose folder is gone at the publish: save_failed, nothing is kept for recovery', () async {
-      final store = _SyncingStore(pages);
-      final t = await page(true, store: store);
-      final read = savedRevision(t.a);
-      store.beforeWrite = () => pages.deleteSync(recursive: true);
-      final r = await append(t.nb, t.code, id: 'e1', expect: read);
-      expect(r, isA<AiLinkError>());
-      expect((r as AiLinkError).code, AiLinkCode.saveFailed);
-      expect(r.message, isNot(aiKeptText));
-      final rec = Directory('${root.path}/rec');
-      expect(!rec.existsSync() || rec.listSync(recursive: true).whereType<File>().isEmpty, isTrue, reason: 'nothing kept');
-      expect(states(), ['started', 'void'], reason: 'the entry settled as not landed');
-    });
+    for (final mode in ['append', 'replace', 'replace_ai']) {
+      test('a conditional $mode whose folder is gone at the publish: save_failed, nothing is kept for recovery, the file is unchanged', () async {
+        final store = _SyncingStore(pages);
+        final t = await page(true, store: store);
+        final read = savedRevision(t.a);
+        final bytes = fileOf(t.a).readAsBytesSync();
+        final away = Directory('${pages.path}-away');
+        store.beforeWrite = () => pages.renameSync(away.path);
+        final r = await t.nb.handleAiLink(
+          AiLinkRequest.parse(
+                jsonEncode({
+                  'noted': 'ai-link/3',
+                  'op': 'write_box',
+                  'code': t.code,
+                  'session': 's1',
+                  'app': 'Claude Code',
+                  'box': 'ba',
+                  'mode': mode,
+                  'content': ' wombat',
+                  'entry_id': ?(mode == 'append' ? 'e1' : null),
+                  'expect_revision': read,
+                }),
+              )!
+              as AiLinkWriteBox,
+        );
+        expect(r, isA<AiLinkError>());
+        expect((r as AiLinkError).code, AiLinkCode.saveFailed);
+        expect(r.message, isNot(aiKeptText));
+        final rec = Directory('${root.path}/rec');
+        expect(!rec.existsSync() || rec.listSync(recursive: true).whereType<File>().isEmpty, isTrue, reason: 'nothing kept');
+        expect(File('${away.path}/${t.a}.canvas').readAsBytesSync(), bytes, reason: 'the file is as it was');
+        if (mode == 'append') expect(states(), ['started', 'void'], reason: 'the entry settled as not landed');
+      });
+    }
+
+    for (final closed in [false, true]) {
+      test('${closed ? 'closed' : 'open'} page: ask before each write: a new entry_id with an old revision is stale, and no question is asked', () async {
+        final t = await page(closed);
+        final read = savedRevision(t.a);
+        expectWritten(await append(t.nb, t.code, content: ' other'));
+        await service.setAskBeforeWrite('ba', true);
+        final bytes = fileOf(t.a).readAsBytesSync();
+        expectStale(await append(t.nb, t.code, id: 'e9', expect: read));
+        expect(asked.where((a) => a.perWrite), isEmpty);
+        expect(fileOf(t.a).readAsBytesSync(), bytes);
+      });
+
+      test('${closed ? 'closed' : 'open'} page: ask before each write: a started row that did not land, over a stale revision: stale, no question', () async {
+        final t = await page(closed);
+        final read = savedRevision(t.a);
+        expectWritten(await append(t.nb, t.code, content: ' other'));
+        earlier(t.code, 'started', before: savedRevision(t.a), after: 'aaaaaaaaaaaaaaaa');
+        await service.setAskBeforeWrite('ba', true);
+        expectStale(await append(t.nb, t.code, id: 'e1', expect: read));
+        expect(asked.where((a) => a.perWrite), isEmpty);
+      });
+    }
   });
 
   group('entry_id', () {

@@ -288,7 +288,7 @@ void main() {
         );
         final out = await write('append', 'x', expect: r);
         expect(out.isError, isTrue);
-        expect(out.text, kind == 'conflicted' ? contains('sync conflict') : isNot(contains('changed since you read it')));
+        expect(out.text, kind == 'conflicted' ? contains('sync conflict') : contains(sealedBoxText));
         expect(out.text, isNot(contains('changed since you read it')));
         expect([for (final e in readLog(data)) e.result].last, isNot('stale'));
       });
