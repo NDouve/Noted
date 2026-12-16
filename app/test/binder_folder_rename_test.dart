@@ -1270,6 +1270,24 @@ void main() {
     });
   });
 
+  group('the zip share check (R-7)', () {
+    test('counts a kept edit that still waits under the folder the binder left', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Arrives later', order: 0));
+      await nb.recoveryStoreForTest!.write(folder: a.path, page: stray, baseText: null, time: DateTime.now());
+      await retitle(nb, a.path, 'Work');
+      await nb.recoverNowForTest();
+      expect(nb.recoveryStoreForTest!.indexEntries.any((e) => name(e.folder) == 'New binder'), isTrue, reason: 'the entry waits under the old folder');
+      expect(nb.binderHasUnsavedEdits(pathOf(nb, id)), isTrue);
+    });
+  });
+
   // Test 20: step 5 fails after the move; the same session re-homes by id.
   group('a failed swap', () {
     test('the claim and the renaming mark are cleared and the folder check re-homes the binder', () async {

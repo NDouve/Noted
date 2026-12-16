@@ -10461,8 +10461,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     final rec = _recovery;
     if (rec != null) {
+      // The folders the binder left whose kept edits have not been moved yet count too (R-7).
+      final id = _binderIds[key];
+      final olds = {
+        for (final p in _folderMoves[id]?.from ?? const <String>[]) _key(p),
+        for (final s in _sessionMoves.entries)
+          if (_key(_normalizePath(s.value)) == key) _key(s.key),
+      };
       for (final e in rec.indexEntries) {
-        if (_key(e.folder) == key && isKeptEdit(e) && !rec.isLanded(e.gen) && !_superseded.containsKey(e.gen)) return true;
+        final at = _key(e.folder);
+        if ((at == key || olds.contains(at)) && isKeptEdit(e) && !rec.isLanded(e.gen) && !_superseded.containsKey(e.gen)) return true;
       }
     }
     return false;
