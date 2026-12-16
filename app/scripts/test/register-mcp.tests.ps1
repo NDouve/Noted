@@ -420,19 +420,31 @@ foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
       $script:InstallHook = { param($s) if ($s -eq '5d') { try { [IO.File]::WriteAllText($script:stable, 'changed after the check') } catch { } } }
       $out = Invoke-Install $script:v2 '0.2'
       $script:InstallHook = $null
-      if (Test-SameFile $script:stable $script:v2) {
-        # Held: the write failed, and the new copy is what comes back.
-        Get-Returned $out | Should Be $script:stable
-      } else {
-        # Not held: the bytes must have been kept and the previous copy put back
-        # (or the repair command printed), never left unexplained.
-        Get-Returned $out | Should BeNullOrEmpty
-        $kept = Get-Mcp 'noted_mcp.unexpected-*.exe'
-        $kept.Count | Should Be 1
-        $back = Test-SameFile $script:stable $script:v1
-        $cmd = (Get-Said $out) -match 'Move-Item -LiteralPath'
-        ($back -or $cmd) | Should Be $true
-      }
+      # Held: the write failed, and the new copy is what comes back.
+      Test-SameFile $script:stable $script:v2 | Should Be $true
+      Get-Returned $out | Should Be $script:stable
+      (Get-Mcp 'noted_mcp.unexpected-*.exe').Count | Should Be 0
+    }
+
+    It 'prints the repair command, keeping the previous copy, when the new copy is held with no sharing before it can be checked (B1)' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $script:InstallHook = { param($s) if ($s -eq '5c') { Hold-File $script:stable 'None' | Out-Null } }
+      $out = Invoke-Install $script:v2 '0.2'
+      $script:InstallHook = $null
+      $aside = (Get-Mcp 'noted_mcp.old-*.exe')[0].FullName
+      Release-Held
+      Get-Returned $out | Should BeNullOrEmpty
+      Get-Said $out | Should Match ([regex]::Escape("Move-Item -LiteralPath '$aside' -Destination '$($script:stable)'"))
+      Test-SameFile $aside $script:v1 | Should Be $true
+    }
+
+    It 'refuses when the package version changed while it waited for the lock (N2)' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $script:st = @{}
+      $out = Install-McpServer $null $script:local -ExpectVersion '0.1' -ProbeRoot $script:probe -ProbeTimeout 3 -Status $script:st -FindSource { $script:st.ExpectVersion = '0.2'; $script:v1 } 6>&1
+      Get-Returned $out | Should BeNullOrEmpty
+      Get-Said $out | Should Match 'changed while'
+      Test-SameFile $script:stable $script:v1 | Should Be $true
     }
 
     It 'takes the expected version from the finder through Status (R-2)' {

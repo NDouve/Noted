@@ -250,11 +250,16 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     $hash = $null
     $version = $null
     $problem = $null
+    $changed = $null
     try {
       if ($FindSource) { $Source = & $FindSource }
       # The finder may know the version the package declares (it is a file
       # beside the exe in a release folder).
-      if (-not $ExpectVersion -and $Status -and $Status.ExpectVersion) { $ExpectVersion = [string]$Status.ExpectVersion }
+      if ($Status -and $Status.ExpectVersion) {
+        # A version read before the lock must still be the package's now.
+        if ($ExpectVersion -and $ExpectVersion -cne [string]$Status.ExpectVersion) { $changed = "the package changed while this waited for the lock (its server version was $ExpectVersion, now $($Status.ExpectVersion))" }
+        else { $ExpectVersion = [string]$Status.ExpectVersion }
+      }
       if (-not $Source) { throw 'no noted_mcp.exe to install was found' }
       if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) { throw "$Source does not exist" }
       $hash = Get-Sha $Source
@@ -274,6 +279,11 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     } catch {
       $problem = $_.Exception.Message
       if ($staged) { [void](Remove-Plain $staged) }
+    }
+    if ($changed) {
+      if ($staged) { [void](Remove-Plain $staged) }
+      Write-Host "The MCP server was NOT installed ($changed); nothing was changed, and no path is used. Run this again."
+      return $null
     }
     if ($problem) {
       if (Test-Path -LiteralPath $stable) {

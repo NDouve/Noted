@@ -1865,7 +1865,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0133 — Attachment names are checked before use; the MCP server runs from a copy
 - **Date:** 2026-11-04
-- **Status:** Active (the attachment name rule and the MCP copy approved by the maintainer for this run; the Box API 0.12 additions decided by the PM under delegated authority; amends 0063, 0098 and 0110); the MCP copy's refresh is amended by 0285
+- **Status:** Active (the attachment name rule and the MCP copy approved by the maintainer for this run; the Box API 0.12 additions decided by the PM under delegated authority; amends 0063, 0098 and 0110); the MCP copy's refresh and `-NoCopy`'s check are amended by 0285
 - **Decision:**
   - **Attachment names (amends 0098):** a box's `file` value is used as a file name only when it is `<64 lowercase hex>` or `<64 lowercase hex>.<1–10 lowercase letters or digits>`, the only names Noted writes.
     - Every place that turns a box's `file` value into a path checks this first: reading, verifying, display copies (before the cache is looked up), opening, embedding and converting, and the recovery folder's copy.
