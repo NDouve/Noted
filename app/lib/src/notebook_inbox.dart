@@ -824,6 +824,21 @@ extension NotebookInbox on Notebook {
   // A seam tests use to stop a step between two writes.
   void _inboxSeam(String name) => inboxSeamForTest?.call(name);
 
+  /// Whether this device still owes the binder inbox work: an entry in
+  /// `pending` (not yet confirmed in `Inbox.md`) or a `filing` in progress.
+  /// Removing the binder from the sidebar asks first.
+  Future<bool> inboxWorkOwed(String binderPath) async {
+    try {
+      final bs = await _inboxBinderStates(binderPath);
+      if (!bs.ok) return false;
+      final st = bs.state;
+      final dev = '$_inboxDevice';
+      return st.pending.keys.any((k) => k.endsWith(':$dev')) || st.entries.values.any((r) => r.filing != null);
+    } on Object {
+      return false;
+    }
+  }
+
   /// Settle only (what a restart runs first), for tests that stop between steps.
   @visibleForTesting
   Future<void> inboxSettleForTest(String binderPath) => _inboxSerial(binderPath, () => _inboxSettle(binderPath));

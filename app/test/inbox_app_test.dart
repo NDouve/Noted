@@ -384,6 +384,34 @@ void main() {
     });
   });
 
+  group('Remove binder: work this device still owes', () {
+    test('inboxWorkOwed is true while an append is pending or a filing is in progress, and false once both are done', () async {
+      await start();
+      expect(await nb.inboxWorkOwed(binderPath), isFalse);
+      nb.inboxSeamForTest = (s) {
+        if (s == 'pending-written') throw StateError('kill');
+      };
+      await expectLater(nb.inboxAppendEntry(binderPath, label: 'Me', body: 'unfinished'), throwsStateError);
+      nb.inboxSeamForTest = null;
+      expect(await nb.inboxWorkOwed(binderPath), isTrue);
+      await start();
+      expect(parsed().entries.map((e) => e.body.trim()), ['unfinished']);
+      nb.now = () => DateTime.now().add(const Duration(minutes: 5));
+      await start();
+      expect(await nb.inboxWorkOwed(binderPath), isFalse);
+      final e = entry('2026-12-15T09:00:00Z', 'A', 'to file');
+      outsideAppend(e);
+      nb.inboxSeamForTest = (s) {
+        if (s == 'filing-written') throw StateError('kill');
+      };
+      await expectLater(nb.inboxFileToPage(binderPath, hashOf(e), pageId), throwsStateError);
+      nb.inboxSeamForTest = null;
+      expect(await nb.inboxWorkOwed(binderPath), isTrue);
+      await start();
+      expect(await nb.inboxWorkOwed(binderPath), isFalse);
+    });
+  });
+
   group('D: copies', () {
     test('a copy with an extra entry is merged into Inbox.md; its Delete passes only once everything is in', () async {
       await start();

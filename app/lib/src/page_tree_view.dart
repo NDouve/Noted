@@ -1131,12 +1131,15 @@ class PageTreeViewState extends State<PageTreeView> implements PageTreeActions {
 
   @override
   Future<void> binderRemove(BinderSection b) async {
+    final owed = await _nb.inboxWorkOwed(b.path);
+    if (!mounted) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Remove binder from sidebar?'),
         content: Text(
-          '"${b.title}" will no longer be listed. Its folder and files are not deleted.',
+          '"${b.title}" will no longer be listed. Its folder and files are not deleted.'
+          "${owed ? '\n\nThis device still has inbox work to finish (an entry not yet in Inbox.md, or a filing). It resumes when the binder is listed again.' : ''}",
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
