@@ -9400,10 +9400,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           'The default binder folder was not found. Choose another one in Settings.',
         );
       }
-      final base = binderFolderName(name);
+      // One numbered-name calculation for creation, matching and renaming.
+      String nameFor(int n) => binderFolderNameForTitle(name, number: n) ?? (n == 1 ? 'New binder' : 'New binder $n');
       for (var n = 1;; n++) {
         final path = _normalizePath(
-          '$root${Platform.pathSeparator}${n == 1 ? base : '$base $n'}',
+          '$root${Platform.pathSeparator}${nameFor(n)}',
         );
         if (_binders.keys.any((b) => _key(b) == _key(path)) ||
             _claims.contains(_key(path)) ||
@@ -9550,10 +9551,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // Whether [name] is the folder name for [title], or that with ` N`.
   bool _folderNameFits(String name, String title) {
-    final base = binderFolderNameForTitle(title)?.toLowerCase();
-    if (base == null) return false;
-    final n = name.toLowerCase();
-    return n == base || RegExp('^${RegExp.escape(base)} ([2-9]|[1-9][0-9]+)\$').hasMatch(n);
+    final lower = name.toLowerCase();
+    // The name the title gives, plain or numbered (the number is the one the name ends in).
+    final m = RegExp(r' ([2-9]|[1-9][0-9]+)$').firstMatch(name);
+    for (final n in [1, if (m != null) int.parse(m.group(1)!)]) {
+      if (binderFolderNameForTitle(title, number: n)?.toLowerCase() == lower) return true;
+    }
+    return false;
   }
 
   String? _pathOfId(String id) {
@@ -9708,7 +9712,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// the binder counts as locked (`renaming`) from this call and the job is
   /// queued. A rename that can't run now is recorded as due. Returns the job,
   /// or null when none was queued ([reason] then says why, for a hand rename).
-  Future<void>? _requestRename(String id, {bool manual = false, void Function(String)? reason}) {
+  Future<void>? _requestRename(String id) {
     if (_disposed) return null;
     final path = _pathOfId(id);
     if (path == null) return null;
@@ -9717,12 +9721,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _renameAgain.add(id); // the title may have changed under the running job
       return null;
     }
-    if (!manual && !_namedFolders.containsKey(id)) return null;
+    if (!_namedFolders.containsKey(id)) return null;
     final s = _binders[path];
     final title = s?.saved?.title.trim() ?? '';
     final base = title.isEmpty ? null : binderFolderNameForTitle(title);
     if (base == null) {
-      reason?.call('The title makes no folder name.');
       return null;
     }
     final name = _folderName(path);
@@ -9733,14 +9736,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         _folderRenames.remove(id);
         unawaited(_saveSettings());
       }
-      reason?.call('The folder already has the title\'s name.');
       return null;
     }
     // An old-form entry learns the name it has now when that is one Noted gave.
     if ((_namedFolders[id] ?? 'x').isEmpty && (_isDefaultFolderName(name) || (due != null && due.from.toLowerCase() == name.toLowerCase()))) {
       _namedFolders[id] = name;
     }
-    final qualifies = manual || _isDefaultFolderName(name) || _isGivenName(id, name) || (due != null && (due.from.toLowerCase() == name.toLowerCase()));
+    final qualifies = _isDefaultFolderName(name) || _isGivenName(id, name) || (due != null && (due.from.toLowerCase() == name.toLowerCase()));
     if (!qualifies) {
       // The name Noted gave it last, or a due name: left as it is, no rename here.
       final last = _folderMoves[id];
@@ -9755,13 +9757,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final blocked = _renameBlocker(path);
     if (blocked != null) {
       _setDue(id, name, base);
-      reason?.call(blocked);
       return null;
     }
     _setDue(id, name, base, save: false);
     _renaming.add(key);
     if (_renameIdle.isCompleted) _renameIdle = Completer<void>();
-    return _queued(() => _renameJob(id, manual: manual)).then<void>((_) {}, onError: (Object e) {
+    return _queued(() => _renameJob(id)).then<void>((_) {}, onError: (Object e) {
       debugPrint('Renaming the folder of binder $id failed: $e');
     }).whenComplete(() {
       _renaming.remove(key);
@@ -9770,26 +9771,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     });
   }
 
-  /// Renames the folder of binder [path] to match its title (Binder settings,
-  /// Location). The binder's folder then follows its title from now on.
-  /// Throws a [NotebookException] with the reason when it can't be done now.
-  Future<void> renameFolderToMatchTitle(String path) async {
-    _refuseWhileHeld();
-    final id = _binderIds[_key(path)];
-    if (id == null || _binders[path] == null) throw const NotebookException('That binder is not listed.');
-    String? why;
-    final job = _requestRename(id, manual: true, reason: (r) => why = r);
-    if (job == null) {
-      if (why != null) throw NotebookException(why!);
-      return;
-    }
-    if (!_namedFolders.containsKey(id) || !_namedFoldersKnown) {
-      _namedFolders[id] = _folderName(path);
-      _namedFoldersKnown = true;
-      await _saveSettings();
-    }
-    await job;
-  }
+  /// Why binder [path]'s folder can't be renamed now, or null (tests).
+  @visibleForTesting
+  String? renameBlockerForTest(String path) => _renameBlocker(path);
 
   // The room left for the folder name where long paths count (Windows): the
   // longest path inside the folder, with the name, stays under 260 characters.
@@ -9821,7 +9805,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // The job: steps 2 and 3 under the locks of the parent and the folder, then
   // the swap and the `binders.json` write. Runs inside `_queued`.
-  Future<void> _renameJob(String id, {required bool manual}) async {
+  Future<void> _renameJob(String id) async {
     final from = _pathOfId(id);
     if (from == null) return;
     final fromKey = _key(from);
@@ -9830,7 +9814,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final parent = Directory(File(from).parent.path);
       String? to;
       try {
-        to = await _underPair(parent, Directory(from), () => _renameInTurn(id, from, claims, manual));
+        to = await _underPair(parent, Directory(from), () => _renameInTurn(id, from, claims));
       } on _LockTimeout catch (e) {
         debugPrint('The folder lock of ${e.path} was busy; the rename of $from is due.');
         _dueFor(id, from);
@@ -9882,7 +9866,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Step 2 and 3, inside the pair's lock turn: nothing awaits between the
   // conditions, the name and the claim. Returns the new folder, or null when
   // nothing moved.
-  Future<String?> _renameInTurn(String id, String from, List<String> claims, bool manual) async {
+  Future<String?> _renameInTurn(String id, String from, List<String> claims) async {
     final s = _binders[from];
     if (s == null || _binderIds[_key(from)] != id || _disposed) return null;
     final blocked = _renameBlocker(from);
@@ -9893,7 +9877,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final name = _folderName(from);
     final title = s.saved?.title.trim() ?? '';
     final due = _folderRenames[id];
-    if (!manual && !(_isDefaultFolderName(name) || _isGivenName(id, name) || (due != null && due.from.toLowerCase() == name.toLowerCase()))) {
+    if (!(_isDefaultFolderName(name) || _isGivenName(id, name) || (due != null && due.from.toLowerCase() == name.toLowerCase()))) {
       // The user renamed the folder meanwhile.
       if ((_namedFolders.remove(id) != null) | (_folderRenames.remove(id) != null)) unawaited(_saveSettings());
       return null;

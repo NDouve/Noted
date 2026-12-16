@@ -126,6 +126,26 @@ void main() {
       expect(name(b.path), 'New binder 2', reason: 'the old name is not reused in this session');
     });
 
+    test('a long title: the second binder gets a numbered name of at most 80 units that is the title\'s name, also after a reload', () async {
+      final long = 'L' * 90;
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder(name: long);
+      final b = await nb.createBinder(name: long);
+      expect(name(a.path), 'L' * 80);
+      expect(name(b.path), '${'L' * 78} 2', reason: 'the number counts in the 80 units');
+      await nb.flush();
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      for (final s in again.binders) {
+        await retitle(again, s.path, long); // the title the folder was named for: nothing to rename
+      }
+      expect(folders()..sort(), ['${'L' * 78} 2', 'L' * 80]);
+      expect(again.folderRenamesForTest, isEmpty);
+    });
+
     test('a title that is taken gets Title 2, a change renames again', () async {
       final nb = make();
       await nb.load();
@@ -160,22 +180,6 @@ void main() {
       expect(nb.binders.single.binder!.title, 'Work');
     });
 
-    test('Rename folder to match title renames a folder Noted did not name and adds the id', () async {
-      final picked = await Directory('${root.path}/Elsewhere').create();
-      final nb = make(pick: picked.path);
-      await nb.load();
-      final s = (await nb.newBinderInFolder())!;
-      await retitle(nb, s.path, 'Work');
-      expect(picked.existsSync(), isTrue);
-      await nb.renameFolderToMatchTitle(s.path);
-      await nb.settleRenamesForTest();
-      expect(picked.existsSync(), isFalse);
-      expect(Directory('${root.path}/Work').existsSync(), isTrue);
-      expect(nb.namedFolderIdsForTest, contains(s.binder!.id));
-      // From now on it follows the title.
-      await retitle(nb, pathOf(nb, s.binder!.id), 'Home');
-      expect(Directory('${root.path}/Home').existsSync(), isTrue);
-    });
 
     test('a folder the user renamed by hand is theirs: the id and the due record go', () async {
       final nb = make();
@@ -1507,14 +1511,10 @@ void main() {
     });
 
     test('a page move that is running', () async {
-      // A picked folder keeps its name until asked: the hand rename is the probe
-      // (a title change would queue behind the move itself).
-      final picked = await Directory('${root.path}/Elsewhere').create();
-      final nb = make(pick: picked.path);
+      final nb = make();
       await nb.load();
       // The destination binder: no page of it is busy, only the move holds it.
-      final a = (await nb.newBinderInFolder())!;
-      expect(await nb.updateBinder(a.path, title: 'Work'), isTrue);
+      final a = await nb.createBinder();
       final b = await nb.createBinder();
       final x = await nb.createPage(binderPath: b.path);
       await nb.createPage();
@@ -1524,19 +1524,14 @@ void main() {
         if (point == 'move-before-rename') await gate.future;
       };
       final move = nb.moveToLocation(x, binderPath: a.path);
-      // no-fixed-wait: a negative check: the hand rename is refused while the move holds the folder
+      // no-fixed-wait: a negative check: the folder is refused while the move holds it
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      await expectLater(
-        nb.renameFolderToMatchTitle(a.path),
-        throwsA(isA<NotebookException>().having((e) => e.message, 'message', contains('moving a page'))),
-      );
-      expect(picked.existsSync(), isTrue);
+      expect(nb.renameBlockerForTest(a.path), contains('moving a page'));
       gate.complete();
       await move;
-      await nb.renameFolderToMatchTitle(a.path);
-      await nb.settleRenamesForTest();
-      expect(picked.existsSync(), isFalse);
-      expect(Directory('${root.path}/Work').existsSync(), isTrue);
+      expect(nb.renameBlockerForTest(a.path), isNull);
+      await retitle(nb, pathOf(nb, a.binder!.id), 'Work');
+      expect(folders(), contains('Work'));
     });
 
     test('originals kept by a copy-and-keep move, until they are deleted', () async {
