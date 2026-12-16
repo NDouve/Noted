@@ -274,6 +274,8 @@ function Assert-ScriptArguments([string]$Script, [hashtable]$Params, [string[]]$
   }
   foreach ($k in $Params.Keys) {
     if ($k -eq 'RegistryRoot') { Assert-ScratchRegistryRoot ([string]$Params[$k]) }
+    # An empty -LocalAppData means none: nothing to point at, so nothing real.
+    elseif ($k -eq 'LocalAppData' -and -not [string]$Params[$k]) { }
     elseif ($k -in 'AppData', 'LocalAppData', 'ClaudeCommand', 'ClaudeConfigDir', 'DesktopConfig', 'StartMenu', 'Desktop') { Assert-ScratchPath ([string]$Params[$k]) "-$k" }
   }
 }

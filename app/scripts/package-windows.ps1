@@ -251,6 +251,12 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         # The existing copy is returned only if it answers as the server.
         $e = Probe $stable
         if ($e.Ok -and $e.Name -ceq 'noted') {
+          # The version the source was held to applies to the copy that stands
+          # in for it: a copy of another version is not a fallback.
+          if ($ExpectVersion -and $e.Version -cne $ExpectVersion) {
+            Write-Host "The MCP copy was NOT refreshed ($problem), and the existing copy at $stable is version $($e.Version), not the expected $ExpectVersion, so it is not used."
+            return $null
+          }
           Write-Host "The MCP copy was NOT refreshed ($problem); the existing copy is untouched: $stable"
           return $stable
         }
@@ -346,7 +352,37 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         $now = $null
         try { $now = Get-Sha $stable } catch { }
         if ($now -ne $hash) {
-          Write-Host "The MCP copy at $stable does not match the new server; nothing was deleted. Run package-windows.ps1 or register-mcp.ps1 again."
+          # Not the bytes that were checked. They are kept (never deleted,
+          # never registered) as noted_mcp.unexpected-<guid>.exe, and the
+          # previous copy goes back to the name; where it cannot, the repair
+          # command is printed.
+          Step 'mismatch'
+          $other = Join-Path $dir "noted_mcp.unexpected-$([guid]::NewGuid().ToString('N')).exe"
+          $moved = $false
+          try { Move-Plain $stable $other; $moved = $true } catch { }
+          $back = $false
+          if ($moved) { try { Move-Plain $aside $stable; $back = $true } catch { } }
+          if ($back) {
+            $again = $null
+            try { $again = Get-Sha $stable } catch { }
+            if ($again -eq $oldHash) {
+              Write-Host "The MCP copy at $stable does not match the new server (another program changed it after it was checked). Those bytes are kept as $other; the previous copy was put back. Look at it, and run package-windows.ps1 or register-mcp.ps1 again."
+              $u = Probe $stable
+              if ($u.Ok -and $u.Name -ceq 'noted' -and (-not $ExpectVersion -or $u.Version -ceq $ExpectVersion)) { return $stable }
+              return $null
+            }
+            Write-Host "The MCP copy at $stable does not match the new server; the previous copy was put back but does not match what was moved, so it is not used. The bytes found are kept as $other. Run package-windows.ps1 or register-mcp.ps1 again."
+            return $null
+          }
+          Write-Host "The MCP copy at $stable does not match the new server (another program changed it after it was checked); nothing was deleted, and no path is used."
+          if ($moved) {
+            Write-Host "Those bytes are kept as $other. The previous copy is kept as $aside. Put it back with:"
+            Write-Host "  Move-Item -LiteralPath '$(Quote $aside)' -Destination '$(Quote $stable)'"
+          } else {
+            Write-Host "They could not be moved aside. The previous copy is kept as $aside. Move the file at $stable away, then put the previous copy back with:"
+            Write-Host "  Move-Item -LiteralPath '$(Quote $aside)' -Destination '$(Quote $stable)'"
+          }
+          Write-Host 'or run package-windows.ps1 or register-mcp.ps1 again.'
           return $null
         }
         Step '5d'
@@ -364,23 +400,44 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     }
 
     # 6. Sweep: only behind a copy that is the probed server.
-    $current = $null
-    try { $current = Get-Sha $stable } catch { }
-    if ($current -ne $verified) {
-      Write-Host "The MCP copy at $stable is not the server that was checked; nothing was deleted. Run package-windows.ps1 or register-mcp.ps1 again."
-      return $null
+    # The verified copy is held open (readable, not writable, renamable or
+    # deletable by anyone else) from the check to the end of the sweep, so it
+    # cannot be replaced while the old copies are probed and deleted; the path
+    # comes back only if the held file still is the verified one.
+    $guard = $null
+    try {
+      try { $guard = Retry { New-Object IO.FileStream($stable, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read) } } catch { }
+      function Get-GuardSha {
+        $guard.Position = 0
+        [BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash($guard))
+      }
+      $current = $null
+      if ($guard) { try { $current = Get-GuardSha } catch { } }
+      if ($current -ne $verified) {
+        Write-Host "The MCP copy at $stable is not the server that was checked; nothing was deleted. Run package-windows.ps1 or register-mcp.ps1 again."
+        return $null
+      }
+      Step 'sweep'
+      foreach ($pattern in $reStaged, $reLegacy) {
+        foreach ($f in @(Get-Entries $pattern)) { [void](Remove-Plain $f.FullName) }
+      }
+      # An aside is deleted only if it answers as the Noted server: a file that
+      # does not was not checked, and may be bytes another program put there.
+      foreach ($f in @(Get-Entries $reAside)) {
+        $r = Probe $f.FullName
+        if ($r.Ok -and $r.Name -ceq 'noted') { [void](Remove-Plain $f.FullName) }
+        else { Write-Host "Kept $($f.FullName): it does not answer as the Noted server, so it is not deleted." }
+      }
+      Step '6'
+      $after = $null
+      try { $after = Get-GuardSha } catch { }
+      if ($after -ne $verified) {
+        Write-Host "The MCP copy at $stable is not the server that was checked; no path is used. Run package-windows.ps1 or register-mcp.ps1 again."
+        return $null
+      }
+    } finally {
+      if ($guard) { $guard.Dispose() }
     }
-    foreach ($pattern in $reStaged, $reLegacy) {
-      foreach ($f in @(Get-Entries $pattern)) { [void](Remove-Plain $f.FullName) }
-    }
-    # An aside is deleted only if it answers as the Noted server: a file that
-    # does not was not checked, and may be bytes another program put there.
-    foreach ($f in @(Get-Entries $reAside)) {
-      $r = Probe $f.FullName
-      if ($r.Ok -and $r.Name -ceq 'noted') { [void](Remove-Plain $f.FullName) }
-      else { Write-Host "Kept $($f.FullName): it does not answer as the Noted server, so it is not deleted." }
-    }
-    Step '6'
 
     if ($state -eq 'unchanged') { Write-Host "MCP server $version is up to date: $stable" }
     else { Write-Host "Installed MCP server ${version}: $stable" }
