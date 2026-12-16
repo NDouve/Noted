@@ -224,7 +224,9 @@ final class TextFileModule extends BoxModule<TextFileData> {
     final decoded = fileBytes == null ? null : decodeTextFile(fileBytes);
     return ExportedFile(
       data.file.name,
-      encodeTextFile(draft, decoded?.format ?? const TextFileFormat()),
+      decoded == null
+          ? encodeTextFile(draft, const TextFileFormat())
+          : encodeEditedTextFile(decoded, draft),
     );
   }
 
@@ -473,8 +475,8 @@ class _TextFileBoxState extends State<_TextFileBox> {
     final draft = d.draft;
     if (draft == null) return;
     if (!force && !_mine) return;
-    final format = _loaded?.format;
-    if (_status != _Status.ok || _loadedRef != d.file || format == null) {
+    final loaded = _loaded;
+    if (_status != _Status.ok || _loadedRef != d.file || loaded == null) {
       // Wait until the current file reads fine: its BOM and line breaks are
       // written back.
       _waitingSave = true;
@@ -484,14 +486,12 @@ class _TextFileBoxState extends State<_TextFileBox> {
     }
     final store = _store;
     final AttachmentRef ref;
+    final bytes = encodeEditedTextFile(loaded, draft);
     try {
       if (store == null) {
         throw StateError('This page has no place to keep files');
       }
-      ref = await storeIncoming(
-        IncomingFile(d.file.name, encodeTextFile(draft, format)),
-        store,
-      );
+      ref = await storeIncoming(IncomingFile(d.file.name, bytes), store);
     } on Object catch (e) {
       if (mounted) setState(() => _failure = _failureNotice(e));
       return;
@@ -516,7 +516,8 @@ class _TextFileBoxState extends State<_TextFileBox> {
       return;
     }
     _loadedRef = ref;
-    _loaded = DecodedTextFile(draft, format);
+    // The bytes just written, so the next save diffs against this file.
+    _loaded = decodeTextFile(bytes) ?? DecodedTextFile(draft, loaded.format);
     _status = _Status.ok;
     _failure = null;
     if (mounted) setState(() {});
@@ -653,10 +654,13 @@ class _TextFileBoxState extends State<_TextFileBox> {
     maxBytes: textFileEditMaxBytes,
     capNotice: textFileCapNotice,
     extraBytes: (lines) {
-      final f = _loaded?.format ?? const TextFileFormat();
+      final l = _loaded;
+      final f = l?.format ?? const TextFileFormat();
+      // Two bytes per break in a file with any CRLF: a new line may take one.
+      final crlf = l?.hasCrlf ?? false;
       return (f.bom ? 3 : 0) +
-          (f.crlf ? lines - 1 : 0) +
-          (f.finalBreak ? (f.crlf ? 2 : 1) : 0);
+          (crlf ? lines - 1 : 0) +
+          (f.finalBreak ? (crlf ? 2 : 1) : 0);
     },
     headerBuilder: (context, editor) => _header(context, editor),
     onSessionEnded: () => unawaited(save()),
