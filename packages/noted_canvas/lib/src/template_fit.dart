@@ -30,12 +30,17 @@ const Size templateFitMaxSize = Size(1600, 1000);
 /// is pushed in turn until nothing moves. A frame that shrinks pulls nothing.
 /// Boxes with a layout are never moved by it.
 ///
+/// A box whose type is in [disallowed] (the types the page header, its parent
+/// chain, the binder or this device don't allow, 0166) is neither fitted nor
+/// moved: its bytes stay as read, and a grown frame that covers it leaves it.
+///
 /// Call it once, on a page made by `instantiatePage` or `instantiateBinder`,
 /// before it is first saved. It runs on no other page.
-NotedPage fitTemplateBoxes(NotedPage page, ModuleRegistry registry) {
+NotedPage fitTemplateBoxes(NotedPage page, ModuleRegistry registry, {Set<String> disallowed = const {}}) {
   final boxes = [for (final n in page.nodes) if (n is BoxRecord) n];
   final fitted = <String, Bounds>{};
   for (final box in boxes) {
+    if (disallowed.contains(box.typeId)) continue;
     final b = box.bounds;
     final module = registry.moduleFor(box.typeId);
     if (module == null) continue;
@@ -70,7 +75,7 @@ NotedPage fitTemplateBoxes(NotedPage page, ModuleRegistry registry) {
     if (n is! BoxRecord) continue;
     cur[n.id] = fitted[n.id] ?? n.bounds;
     first[n.id] = n.bounds;
-    if (n.layout == null) movable.add(n.id);
+    if (n.layout == null && !disallowed.contains(n.typeId)) movable.add(n.id);
   }
 
   // Push what a changed frame covers, again for what that pushes, until

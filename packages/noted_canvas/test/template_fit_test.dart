@@ -134,6 +134,26 @@ void main() {
     expect(layoutMismatch(a, a.layout!), isFalse);
   });
 
+  test('a disallowed type is neither fitted nor moved; the others still are', () {
+    final page = _page([
+      _box('off', 't.fit', at: const Bounds(0, 0, 300, 100)),
+      _box('ok', 't.fit', at: const Bounds(600, 0, 300, 100)),
+      _box('below', 't.fit', at: const Bounds(0, 120, 100, 50)),
+    ]);
+    final out = fitTemplateBoxes(page, registry, disallowed: {'t.fit'});
+    expect(identical(out, page), isTrue, reason: 'every box is of the disallowed type');
+    // Another type is pushed by a fit box, but not when it is the disallowed one.
+    final mixed = _page([
+      _box('grow', 't.fit', at: const Bounds(0, 0, 300, 100)),
+      _box('stay', 't.null', at: const Bounds(0, 120, 100, 50)),
+      _box('held', 't.huge', at: const Bounds(0, 130, 100, 50)),
+    ]);
+    final o = fitTemplateBoxes(mixed, registry, disallowed: {'t.huge'});
+    expect(_at(o, 'grow'), const Bounds(0, 0, 500, 250));
+    expect(_at(o, 'stay'), const Bounds(0, 270, 100, 50));
+    expect(_at(o, 'held'), const Bounds(0, 130, 100, 50), reason: 'neither fitted nor pushed');
+  });
+
   group('boxes the grown frame would cover', () {
     // The fit box is (100, 100, 300 x 100) and grows to 500 x 250 (+200, +150).
     final fit = _box('fit', 't.fit', at: const Bounds(100, 100, 300, 100));

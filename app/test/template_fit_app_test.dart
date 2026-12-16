@@ -118,14 +118,63 @@ void main() {
     expect(identical(reflowManaged(made), made), isTrue, reason: 'nothing left to move');
   });
 
-  test('a foreign node in a template page is byte-identical after creation', () async {
+  test('a foreign node in a template page is as instantiation alone leaves it', () async {
     final text = ForeignNode.read(RawJson.trusted(_foreign), fallbackId: 't');
-    final made = await madeFrom(pageWith([_flow('f', const Bounds(40, 60, 300, 100)), text]));
+    final template = NotedTemplate.forPage(
+      name: 'T',
+      page: pageWith([_flow('f', const Bounds(40, 60, 300, 100)), text]),
+    );
+    final alone = template.instantiatePage(order: 0).nodes.whereType<ForeignNode>().single;
+    final id = await nb.createPageFromTemplate(template);
+    await nb.flush();
+    final made = readPage(File(PageStore(Directory('${root.path}/pages')).pathFor(id)).readAsStringSync());
     final t = made.nodes.whereType<ForeignNode>().single; // a new page's nodes get new ids
-    // Instantiation gives the node a new id and compacts its text; the fit adds nothing.
-    expect(t.raw.text, '{"id":"${t.id}","type":"text","x":100.0,"y":150.0,"width":100,"height":50,"text":"hi"}');
-    expect(t.bounds, const Bounds(100, 150, 100, 50));
-    expect(made.nodes.whereType<BoxRecord>().single.bounds.height, want.height);
+    expect(t.raw.text, alone.raw.text.replaceFirst(alone.id, t.id), reason: 'only the id differs');
+    expect(t.bounds, alone.bounds);
+    expect(made.nodes.whereType<BoxRecord>().single.bounds.height, want.height, reason: 'the box was fitted');
+  });
+
+  test('a box type the page header disallows keeps its frame and bytes', () async {
+    var page = pageWith([_flow('f', const Bounds(40, 60, 300, 100))]);
+    page = page.withMeta(page.meta.withBoxType(flowTypeId, false));
+    final template = NotedTemplate.forPage(name: 'T', page: page);
+    final alone = template.instantiatePage(order: 0).nodes.whereType<BoxRecord>().single;
+    final made = await madeFrom(page);
+    final f = made.nodes.whereType<BoxRecord>().single;
+    expect(f.bounds, const Bounds(40, 60, 300, 100));
+    // Instantiation mints a new id and revision; nothing else differs.
+    expect(
+      f.toRaw().text,
+      alone.toRaw().text.replaceFirst(alone.id, f.id).replaceFirst(alone.rev!, f.rev!),
+    );
+  });
+
+  test('a managed page of a binder made from a template is reflowed before its first write', () async {
+    final full = BoxLayout(area: LayoutArea.full, order: 'a0000').toRaw();
+    final next = BoxLayout(area: LayoutArea.full, order: 'a0001').toRaw();
+    final tpl = NotedTemplate.forBinder(
+      name: 'B',
+      binder: Binder.create(title: 'B', color: binderPalette.first),
+      pages: [
+        pageWith([
+          _flow('f', const Bounds(0, 0, 1152, 100), layout: full),
+          _note('n', const Bounds(0, 124, 1152, 100), next),
+        ], managed: true),
+      ],
+    );
+    final target = await Directory('${root.path}/binders/Managed').create(recursive: true);
+    await nb.createBinderFromTemplate(tpl, target.path, openCover: false);
+    await nb.flush();
+    final store = PageStore(target);
+    final ext = store.pathFor('x').substring(store.pathFor('x').lastIndexOf('.'));
+    final page = readPage(
+      target.listSync().whereType<File>().singleWhere((f) => f.path.endsWith(ext)).readAsStringSync(),
+    );
+    final boxes = page.nodes.whereType<BoxRecord>().toList();
+    final f = boxes.firstWhere((b) => b.typeId == flowTypeId);
+    final n = boxes.firstWhere((b) => b.typeId == 'noted.note');
+    expect(f.bounds.height, want.height);
+    expect(n.bounds.y, greaterThanOrEqualTo(f.bounds.bottom + layoutRowGap));
   });
 
   test('a binder made from a template fits every page', () async {
