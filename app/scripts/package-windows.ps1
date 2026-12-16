@@ -119,6 +119,8 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
   $stable = Join-Path $dir 'noted_mcp.exe'
   $hook = $script:InstallHook
   $lock = $null
+  # The verified copy, held open (see Open-Guard); disposed in the finally.
+  $guard = $null
   # Only these names are ever touched, by exact name.
   $reStaged = '^noted_mcp\.new-[0-9a-f]{32}\.exe$'
   $reAside = '^noted_mcp\.old-[0-9a-f]{32}\.exe$'
@@ -188,6 +190,17 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     }
   }
   function Get-Result { if (Test-Path -LiteralPath $stable) { $stable } else { $null } }
+  # Holds the copy at the name open, readable but not writable, renamable or
+  # deletable by anyone else, so it cannot be replaced while it is checked and
+  # while the old copies are swept; nothing is registered from a file that was
+  # not hashed through this handle.
+  function Open-Guard {
+    try { Retry { New-Object IO.FileStream($stable, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read) } } catch { $null }
+  }
+  function Get-GuardSha($Held) {
+    $Held.Position = 0
+    [BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash($Held))
+  }
   # The path of a copy that was kept after a refresh failed or was skipped,
   # only if it answers as the Noted server with the expected version (the
   # same probe the new copy passed); otherwise no path.
@@ -195,7 +208,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     if (-not (Test-Path -LiteralPath $stable)) { return $null }
     $u = Probe $stable
     if (-not ($u.Ok -and $u.Name -ceq 'noted')) {
-      Write-Host "The existing copy at $stable could not be checked as the Noted server, so it is not used."
+      Write-Host "The existing copy at $stable could not be checked as the Noted server ($($u.Error)); another program may hold it open without sharing, so it is not used."
       return $null
     }
     if ($ExpectVersion -and $u.Version -cne $ExpectVersion) {
@@ -364,10 +377,13 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
           return (Get-Checked)
         }
         Step '5c'
-        # (d)
+        # (d) Held first, then hashed through the handle, so a replacement
+        # after the check cannot happen; one before the hold is a mismatch.
+        $guard = Open-Guard
         $now = $null
-        try { $now = Get-Sha $stable } catch { }
+        if ($guard) { try { $now = Get-GuardSha $guard } catch { } }
         if ($now -ne $hash) {
+          if ($guard) { $guard.Dispose(); $guard = $null }
           # Not the bytes that were checked. They are kept (never deleted,
           # never registered) as noted_mcp.unexpected-<guid>.exe, and the
           # previous copy goes back to the name; where it cannot, the repair
@@ -383,9 +399,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
             try { $again = Get-Sha $stable } catch { }
             if ($again -eq $oldHash) {
               Write-Host "The MCP copy at $stable does not match the new server (another program changed it after it was checked). Those bytes are kept as $other; the previous copy was put back. Look at it, and run package-windows.ps1 or register-mcp.ps1 again."
-              $u = Probe $stable
-              if ($u.Ok -and $u.Name -ceq 'noted' -and (-not $ExpectVersion -or $u.Version -ceq $ExpectVersion)) { return $stable }
-              return $null
+              return (Get-Checked)
             }
             Write-Host "The MCP copy at $stable does not match the new server; the previous copy was put back but does not match what was moved, so it is not used. The bytes found are kept as $other. Run package-windows.ps1 or register-mcp.ps1 again."
             return $null
@@ -420,15 +434,11 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     # deletable by anyone else) from the check to the end of the sweep, so it
     # cannot be replaced while the old copies are probed and deleted; the path
     # comes back only if the held file still is the verified one.
-    $guard = $null
+    # (After a swap it is already held, from step (d).)
+    if (-not $guard) { $guard = Open-Guard }
     try {
-      try { $guard = Retry { New-Object IO.FileStream($stable, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read) } } catch { }
-      function Get-GuardSha {
-        $guard.Position = 0
-        [BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash($guard))
-      }
       $current = $null
-      if ($guard) { try { $current = Get-GuardSha } catch { } }
+      if ($guard) { try { $current = Get-GuardSha $guard } catch { } }
       if ($current -ne $verified) {
         Write-Host "The MCP copy at $stable is not the server that was checked; nothing was deleted. Run package-windows.ps1 or register-mcp.ps1 again."
         return $null
@@ -446,13 +456,13 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       }
       Step '6'
       $after = $null
-      try { $after = Get-GuardSha } catch { }
+      try { $after = Get-GuardSha $guard } catch { }
       if ($after -ne $verified) {
         Write-Host "The MCP copy at $stable is not the server that was checked; no path is used. Run package-windows.ps1 or register-mcp.ps1 again."
         return $null
       }
     } finally {
-      if ($guard) { $guard.Dispose() }
+      if ($guard) { $guard.Dispose(); $guard = $null }
     }
 
     if ($state -eq 'unchanged') { Write-Host "MCP server $version is up to date: $stable" }
@@ -462,6 +472,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     Write-Host "The MCP server was NOT installed: $($_.Exception.Message)"
     return (Get-Checked)
   } finally {
+    if ($guard) { $guard.Dispose() }
     if ($lock) { $lock.Dispose() }
   }
 }

@@ -14,7 +14,8 @@
   replaced even while a chat runs it: the running file is renamed aside and
   deleted by a later install once nothing runs it; the new copy must answer
   as the Noted server before anything is renamed, else the old copy is kept,
-  with a message), adds the copy to Claude Code with
+  with a message, and is registered only if it answers as the expected
+  version; otherwise nothing is registered), adds the copy to Claude Code with
   `claude mcp add` (user scope, so every project sees it; an earlier
   registration with the same name is replaced), and sets mcpServers.<Name> in
   Claude desktop's claude_desktop_config.json, the file the app reads: for the
@@ -40,10 +41,10 @@
   Claude Code scope: user (default), local or project.
 
 .PARAMETER NoCopy
-  Register the exe where it is, without copying it. Allowed only when there
-  is no %LOCALAPPDATA% (the script refuses otherwise); the exe must still
-  answer as the Noted server, with the version in noted_mcp.version beside it
-  if there is one.
+  Register the exe where it is, without copying it (0133). It is registered
+  only after it answers as the Noted server with the expected version (the
+  noted_mcp.version beside it, else, for an exe this script found, the
+  version in packages\noted_mcp\pubspec.yaml).
 
 .PARAMETER PrintOnly
   Only print the Claude desktop entry, with the exe where it is; change
@@ -191,6 +192,8 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
   $stable = Join-Path $dir 'noted_mcp.exe'
   $hook = $script:InstallHook
   $lock = $null
+  # The verified copy, held open (see Open-Guard); disposed in the finally.
+  $guard = $null
   # Only these names are ever touched, by exact name.
   $reStaged = '^noted_mcp\.new-[0-9a-f]{32}\.exe$'
   $reAside = '^noted_mcp\.old-[0-9a-f]{32}\.exe$'
@@ -260,6 +263,17 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     }
   }
   function Get-Result { if (Test-Path -LiteralPath $stable) { $stable } else { $null } }
+  # Holds the copy at the name open, readable but not writable, renamable or
+  # deletable by anyone else, so it cannot be replaced while it is checked and
+  # while the old copies are swept; nothing is registered from a file that was
+  # not hashed through this handle.
+  function Open-Guard {
+    try { Retry { New-Object IO.FileStream($stable, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read) } } catch { $null }
+  }
+  function Get-GuardSha($Held) {
+    $Held.Position = 0
+    [BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash($Held))
+  }
   # The path of a copy that was kept after a refresh failed or was skipped,
   # only if it answers as the Noted server with the expected version (the
   # same probe the new copy passed); otherwise no path.
@@ -267,7 +281,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     if (-not (Test-Path -LiteralPath $stable)) { return $null }
     $u = Probe $stable
     if (-not ($u.Ok -and $u.Name -ceq 'noted')) {
-      Write-Host "The existing copy at $stable could not be checked as the Noted server, so it is not used."
+      Write-Host "The existing copy at $stable could not be checked as the Noted server ($($u.Error)); another program may hold it open without sharing, so it is not used."
       return $null
     }
     if ($ExpectVersion -and $u.Version -cne $ExpectVersion) {
@@ -436,10 +450,13 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
           return (Get-Checked)
         }
         Step '5c'
-        # (d)
+        # (d) Held first, then hashed through the handle, so a replacement
+        # after the check cannot happen; one before the hold is a mismatch.
+        $guard = Open-Guard
         $now = $null
-        try { $now = Get-Sha $stable } catch { }
+        if ($guard) { try { $now = Get-GuardSha $guard } catch { } }
         if ($now -ne $hash) {
+          if ($guard) { $guard.Dispose(); $guard = $null }
           # Not the bytes that were checked. They are kept (never deleted,
           # never registered) as noted_mcp.unexpected-<guid>.exe, and the
           # previous copy goes back to the name; where it cannot, the repair
@@ -455,9 +472,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
             try { $again = Get-Sha $stable } catch { }
             if ($again -eq $oldHash) {
               Write-Host "The MCP copy at $stable does not match the new server (another program changed it after it was checked). Those bytes are kept as $other; the previous copy was put back. Look at it, and run package-windows.ps1 or register-mcp.ps1 again."
-              $u = Probe $stable
-              if ($u.Ok -and $u.Name -ceq 'noted' -and (-not $ExpectVersion -or $u.Version -ceq $ExpectVersion)) { return $stable }
-              return $null
+              return (Get-Checked)
             }
             Write-Host "The MCP copy at $stable does not match the new server; the previous copy was put back but does not match what was moved, so it is not used. The bytes found are kept as $other. Run package-windows.ps1 or register-mcp.ps1 again."
             return $null
@@ -492,15 +507,11 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     # deletable by anyone else) from the check to the end of the sweep, so it
     # cannot be replaced while the old copies are probed and deleted; the path
     # comes back only if the held file still is the verified one.
-    $guard = $null
+    # (After a swap it is already held, from step (d).)
+    if (-not $guard) { $guard = Open-Guard }
     try {
-      try { $guard = Retry { New-Object IO.FileStream($stable, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read) } } catch { }
-      function Get-GuardSha {
-        $guard.Position = 0
-        [BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash($guard))
-      }
       $current = $null
-      if ($guard) { try { $current = Get-GuardSha } catch { } }
+      if ($guard) { try { $current = Get-GuardSha $guard } catch { } }
       if ($current -ne $verified) {
         Write-Host "The MCP copy at $stable is not the server that was checked; nothing was deleted. Run package-windows.ps1 or register-mcp.ps1 again."
         return $null
@@ -518,13 +529,13 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       }
       Step '6'
       $after = $null
-      try { $after = Get-GuardSha } catch { }
+      try { $after = Get-GuardSha $guard } catch { }
       if ($after -ne $verified) {
         Write-Host "The MCP copy at $stable is not the server that was checked; no path is used. Run package-windows.ps1 or register-mcp.ps1 again."
         return $null
       }
     } finally {
-      if ($guard) { $guard.Dispose() }
+      if ($guard) { $guard.Dispose(); $guard = $null }
     }
 
     if ($state -eq 'unchanged') { Write-Host "MCP server $version is up to date: $stable" }
@@ -534,6 +545,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     Write-Host "The MCP server was NOT installed: $($_.Exception.Message)"
     return (Get-Checked)
   } finally {
+    if ($guard) { $guard.Dispose() }
     if ($lock) { $lock.Dispose() }
   }
 }
@@ -948,23 +960,34 @@ if ($CheckInstalled) {
   exit 0
 }
 
-# An exe is registered in place only when there is no %LOCALAPPDATA% (0133,
-# 0285); with one, the exe is installed and checked first.
-function Assert-InPlaceServer([string]$Path) {
-  $expect = $null
+# The version the exe at $Path must report: the noted_mcp.version beside it (a
+# package carries one); else, for an exe found by this script (not named with
+# -Exe: $Given), the version in the server's pubspec.yaml, and a throw when
+# there is none to check against. $null for an exe the caller named.
+function Get-ExpectedServerVersion([string]$Path, [bool]$Given) {
   $vf = Join-Path (Split-Path -Parent $Path) 'noted_mcp.version'
-  if (Test-Path -LiteralPath $vf) { $expect = ([IO.File]::ReadAllText($vf)).Trim() }
+  if (Test-Path -LiteralPath $vf) { return ([IO.File]::ReadAllText($vf)).Trim() }
+  if ($Given) { return $null }
+  $pub = Join-Path $PSScriptRoot '..\..\packages\noted_mcp\pubspec.yaml'
+  $m = $null
+  if (Test-Path -LiteralPath $pub) { $m = Select-String -LiteralPath $pub -Pattern '^version:\s*(\S+)' | Select-Object -First 1 }
+  if (-not $m) { throw "$Path has no noted_mcp.version beside it and no packages\noted_mcp\pubspec.yaml was found to take the version from, so it is not used. Build the package (app\scripts\package-windows.ps1) or pass -Exe." }
+  $m.Matches[0].Groups[1].Value
+}
+
+# -NoCopy (0133) registers the exe in place, but only after it is checked: it
+# must answer as the Noted server, with the expected version (0285).
+function Assert-InPlaceServer([string]$Path, [bool]$Given) {
+  $expect = Get-ExpectedServerVersion $Path $Given
   $r = Get-McpServerVersion $Path (Join-Path ([IO.Path]::GetTempPath()) "noted-mcp-probe-$([guid]::NewGuid().ToString('N'))")
   if (-not $r.Ok) { throw "$Path did not answer as the Noted server ($($r.Error)); nothing was registered with Claude." }
   if ($r.Name -cne 'noted') { throw "$Path answers as '$($r.Name)', not as the Noted server; nothing was registered with Claude." }
-  if ($expect -and $r.Version -cne $expect) { throw "$Path is server version $($r.Version), but noted_mcp.version beside it says $expect; nothing was registered with Claude." }
+  if ($expect -and $r.Version -cne $expect) { throw "$Path is server version $($r.Version), but $expect is expected (noted_mcp.version beside it, or the server pubspec.yaml); nothing was registered with Claude." }
 }
 
 $sourceError = $null
 $foundExe = $null
-if ($NoCopy -and $LocalAppData -and -not $PrintOnly) {
-  throw "-NoCopy registers the exe in place, which is allowed only when there is no %LOCALAPPDATA% (decisions 0133 and 0285). There is one ($LocalAppData), so run this script without -NoCopy to install and check the copy."
-}
+$exeGiven = [bool]$Exe
 if ($PrintOnly -or $NoCopy) {
   $Exe = Find-McpExe $Exe
 }
@@ -974,22 +997,17 @@ if ($PrintOnly) {
   # The exe is found under the install lock, so a missing one still lets the
   # install put back a copy a killed install left aside.
   $installStatus = @{}
-  $copy = Install-McpServer $null $LocalAppData -LockWait $InstallLockWait -Status $installStatus -FindSource {
+  # The version is read before the lock too, so a kept copy is checked against
+  # it when another install holds the lock (a failure to find it is reported
+  # by the finder below).
+  $preVersion = $null
+  try { $preVersion = Get-ExpectedServerVersion (Find-McpExe $Exe) $exeGiven } catch { }
+  $copy = Install-McpServer $null $LocalAppData -ExpectVersion $preVersion -LockWait $InstallLockWait -Status $installStatus -FindSource {
     try {
       $script:foundExe = Find-McpExe $Exe
-      # A release folder carries the version its server must report.
-      $vf = Join-Path (Split-Path -Parent $script:foundExe) 'noted_mcp.version'
-      if (Test-Path -LiteralPath $vf) { $installStatus.ExpectVersion = ([IO.File]::ReadAllText($vf)).Trim() }
-      elseif (-not $Exe) {
-        # An exe found in the repository's build output has no version file:
-        # it must report the version in the server's pubspec.yaml, else it is
-        # refused (an exe named with -Exe is the caller's own choice).
-        $pub = Join-Path $PSScriptRoot '..\..\packages\noted_mcp\pubspec.yaml'
-        $m = $null
-        if (Test-Path -LiteralPath $pub) { $m = Select-String -LiteralPath $pub -Pattern '^version:\s*(\S+)' | Select-Object -First 1 }
-        if (-not $m) { throw "$($script:foundExe) has no noted_mcp.version beside it and no packages\noted_mcp\pubspec.yaml was found to take the version from, so it is not installed. Build the package (app\scripts\package-windows.ps1) or pass -Exe." }
-        $installStatus.ExpectVersion = $m.Matches[0].Groups[1].Value
-      }
+      # A release folder carries the version its server must report; an exe
+      # found in the repository's build output must report the pubspec's.
+      $installStatus.ExpectVersion = Get-ExpectedServerVersion $script:foundExe $exeGiven
       $script:foundExe
     } catch { $script:sourceError = $_.Exception.Message; $null }
   }
@@ -1004,11 +1022,11 @@ if ($PrintOnly) {
   } else {
     # There is no LOCALAPPDATA: the exe is registered where it is.
     $Exe = if ($foundExe) { $foundExe } else { Find-McpExe $Exe }
-    Assert-InPlaceServer $Exe
+    Assert-InPlaceServer $Exe $exeGiven
     Write-Warning "Could not make the copy in %LOCALAPPDATA%\Noted\mcp, so '$Exe' is registered in place. A Claude session running it will block rebuilding the release zip. Run this script again when the copy can be made."
   }
 } else {
-  Assert-InPlaceServer $Exe
+  Assert-InPlaceServer $Exe $exeGiven
   Write-Warning "-NoCopy: '$Exe' is registered in place. A Claude session running it holds that file, which blocks rebuilding the release zip, and a rebuild can replace it under the session. Run this script without -NoCopy to register a copy in %LOCALAPPDATA%\Noted\mcp."
 }
 
