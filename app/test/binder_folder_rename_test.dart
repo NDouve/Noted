@@ -1,0 +1,353 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted/main.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted/src/app_settings.dart';
+import 'package:noted/src/notebook.dart';
+import 'package:noted_core/noted_core.dart';
+import 'support/notebook_folder.dart';
+import 'support/real_io.dart';
+
+// Binder folders take the binder's name and follow renames (task 6).
+void main() {
+  late Directory root;
+  late Directory pages;
+  late File binders;
+  late File settingsFile;
+  late List<Notebook> opened;
+  late List<AppSettings> openedSettings;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('noted_folder_name');
+    pages = Directory('${root.path}/pages');
+    binders = File('${root.path}/app/binders.json');
+    settingsFile = File('${root.path}/app/settings.json');
+    opened = [];
+    openedSettings = [];
+  });
+
+  tearDown(() async {
+    for (final nb in [...opened]) {
+      await nb.flush();
+      nb.dispose();
+    }
+    opened.clear();
+    for (final s in openedSettings) {
+      s.dispose();
+    }
+    await deleteTestFolder(root);
+  });
+
+  Notebook make({String? pick}) {
+    final settings = AppSettings(settingsFile);
+    openedSettings.add(settings);
+    final nb = Notebook(
+      PageStore(pages),
+      buildModules(),
+      saveDelay: Duration.zero,
+      bindersFile: binders,
+      settings: settings,
+      pickFolder: pick == null ? null : () async => pick,
+      folderCheckInterval: Duration.zero,
+    );
+    opened.add(nb);
+    return nb;
+  }
+
+  String norm(String p) => p.replaceAll(r'\', '/');
+  Directory binderRoot() => Directory('${root.path}/app/binders');
+  String name(String path) => norm(path).split('/').last;
+  Map<String, Object?> saved() => jsonDecode(binders.readAsStringSync()) as Map<String, Object?>;
+  List<String> folders() => [
+    if (binderRoot().existsSync())
+      for (final e in binderRoot().listSync()) if (e is Directory) name(e.path),
+  ]..sort();
+
+  // Retitles the binder at [path] the way its cover does and waits for the rename.
+  Future<void> retitle(Notebook nb, String path, String title) async {
+    expect(await nb.updateBinder(path, title: title), isTrue);
+    await nb.settleRenamesForTest();
+  }
+
+  // Runs replay passes and the rename queue until [ok] holds (a pass the rename
+  // starts runs beside a test's own, which skips the pages it is on).
+  Future<void> until(Notebook nb, bool Function() ok) async {
+    for (var i = 0; i < 200 && !ok(); i++) {
+      await nb.settleRenamesForTest();
+      await nb.recoverNowForTest();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+
+  String pathOf(Notebook nb, String id) => nb.binders.firstWhere((b) => b.binder?.id == id).path;
+
+  group('the folder follows the title', () {
+    test('a title set and a title change rename the folder; numbers on a collision', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      expect(folders(), ['New binder']);
+      await retitle(nb, a.path, 'Work');
+      // The rename happened: the new folder is there and the old one is not.
+      expect(folders(), ['Work']);
+      final here = pathOf(nb, id);
+      expect(name(here), 'Work');
+      expect(File('$here/$binderFileName').existsSync(), isTrue);
+      expect(nb.binders.single.available, isTrue);
+      expect(nb.binders.single.binder!.title, 'Work');
+      // The list names the new folder, the id follows it, and the move is recorded.
+      await nb.recoverNowForTest();
+      await nb.flush();
+      final s = saved();
+      expect((s['binders']! as List).map((p) => name(p as String)), ['Work']);
+      expect((s['binderIds']! as Map).keys.map((p) => name(p)), ['Work']);
+      expect((s['namedFolders']! as List), [id]);
+      expect(s.containsKey('folderRenames'), isFalse);
+      // No recovery entry was kept under the old folder: the record is gone at once.
+      expect(nb.folderMovesForTest, isEmpty);
+      expect(s.containsKey('folderMoves'), isFalse);
+
+      // The old name stays out of new names for the rest of the session (R-7).
+      final b = await nb.createBinder();
+      expect(name(b.path), 'New binder 2', reason: 'the old name is not reused in this session');
+    });
+
+    test('a title that is taken gets Title 2, a change renames again', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final b = await nb.createBinder();
+      await retitle(nb, a.path, 'Work');
+      await retitle(nb, b.path, 'Work');
+      expect(folders(), ['Work', 'Work 2']);
+      await retitle(nb, pathOf(nb, b.binder!.id), 'Home');
+      expect(folders(), ['Home', 'Work']);
+      // Short titles are fine; a name that is the title already does nothing.
+      await retitle(nb, pathOf(nb, a.binder!.id), 'work');
+      expect(folders(), ['Home', 'Work'], reason: 'case only: no rename');
+    });
+
+    test('a name that is not a legal file name is made one', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      await retitle(nb, a.path, 'Plans: 2027?');
+      expect(folders(), ['Plans_ 2027_']);
+    });
+
+    test('a picked folder and an opened folder are never renamed', () async {
+      final picked = await Directory('${root.path}/Elsewhere').create();
+      final nb = make(pick: picked.path);
+      await nb.load();
+      final s = (await nb.newBinderInFolder())!;
+      await retitle(nb, s.path, 'Work');
+      expect(File('${picked.path}/$binderFileName').existsSync(), isTrue);
+      expect(nb.namedFolderIdsForTest, isEmpty);
+      expect(nb.binders.single.binder!.title, 'Work');
+    });
+
+    test('Rename folder to match title renames a folder Noted did not name and adds the id', () async {
+      final picked = await Directory('${root.path}/Elsewhere').create();
+      final nb = make(pick: picked.path);
+      await nb.load();
+      final s = (await nb.newBinderInFolder())!;
+      await retitle(nb, s.path, 'Work');
+      expect(picked.existsSync(), isTrue);
+      await nb.renameFolderToMatchTitle(s.path);
+      await nb.settleRenamesForTest();
+      expect(picked.existsSync(), isFalse);
+      expect(Directory('${root.path}/Work').existsSync(), isTrue);
+      expect(nb.namedFolderIdsForTest, contains(s.binder!.id));
+      // From now on it follows the title.
+      await retitle(nb, pathOf(nb, s.binder!.id), 'Home');
+      expect(Directory('${root.path}/Home').existsSync(), isTrue);
+    });
+
+    test('a folder the user renamed by hand is theirs: the id and the due record go', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      await retitle(nb, a.path, 'Work');
+      final p = pathOf(nb, id);
+      await nb.flush();
+      // The user renames the folder in the file manager.
+      Directory(p).renameSync('${binderRoot().path}/Mine');
+      final again = make();
+      await again.load();
+      await again.discoverBinders();
+      await again.settleRenamesForTest();
+      // The old list names a folder that is gone; the user's own name is found by id.
+      await retitle(again, pathOf(again, id), 'Other');
+      expect(folders(), ['Mine']);
+      expect(again.namedFolderIdsForTest, isNot(contains(id)));
+      expect(again.folderRenamesForTest, isEmpty);
+    });
+  });
+
+  group('a page of the binder is open', () {
+    test('no rename until it closes; edits before and after are both there after a restart', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      expect(nb.currentId, x);
+      await nb.flush();
+      await retitle(nb, a.path, 'Work');
+      // The page is open: the folder keeps its name and the rename is due.
+      expect(folders(), ['New binder']);
+      expect(nb.folderRenamesForTest[id]!.to, 'Work');
+      expect(nb.folderRenamesForTest[id]!.from, 'New binder');
+      await nb.flush();
+      expect((saved()['folderRenames']! as Map).keys, [id]);
+      // Typing in the open page, then leaving it: the due rename runs.
+      nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+      await nb.flush();
+      await nb.createPage();
+      await nb.settleRenamesForTest();
+      expect(folders(), ['Work']);
+      expect(nb.folderRenamesForTest, isEmpty);
+      // Edit again at the new place, then restart: both edits are present.
+      await nb.open(x);
+      nb.current!.createBoxAt(const Bounds(120, 120, 0, 0));
+      await nb.flush();
+      final again = make();
+      await again.load();
+      await again.open(x);
+      expect(again.current!.page.nodes.whereType<BoxRecord>(), hasLength(2));
+      expect(name(pathOf(again, id)), 'Work');
+    });
+
+    test('a page opened while the job runs waits for it and is read from the new folder', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final done = nb.updateBinder(a.path, title: 'Work');
+      // As soon as the title lands the job is queued and the binder counts as renaming.
+      await done;
+      final opening = nb.open(x);
+      await opening;
+      await nb.settleRenamesForTest();
+      expect(folders(), ['Work']);
+      expect(nb.currentId, x);
+      expect(name(pathOf(nb, id)), 'Work');
+    });
+  });
+
+  group('recovery entries kept under the old folder', () {
+    test('an entry for a page of the binder is re-keyed to the new folder and replays there', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      final text = File('$p/$x.canvas').readAsStringSync();
+      final box = BoxRecord.create(id: 'awaybox', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'away', rev: 'r-away');
+      final edited = readPage(text).let((pg) => NotedPage.fromParts(pg.top, pg.meta, [...pg.nodes, box]));
+      final rs = nb.recoveryStoreForTest!;
+      await rs.write(folder: p, page: edited, baseText: text, time: DateTime.now());
+      await retitle(nb, p, 'Work');
+      expect(folders(), ['Work']);
+      final q = pathOf(nb, a.binder!.id);
+      await until(nb, () => readPage(File('$q/$x.canvas').readAsStringSync()).node('awaybox') != null && nb.folderMovesForTest.isEmpty);
+      expect(readPage(File('$q/$x.canvas').readAsStringSync()).node('awaybox'), isNotNull, reason: 'the kept edit landed at the new folder');
+      expect(Directory(p).existsSync(), isFalse, reason: 'the old folder is never re-created');
+      expect(rs.indexEntries.where((e) => norm(e.folder) == norm(p)), isEmpty);
+      expect(nb.folderMovesForTest, isEmpty, reason: 'the record goes once no entry is left under the old folder');
+      await nb.flush();
+      expect(saved().containsKey('folderMoves'), isFalse);
+    });
+
+    test('an entry whose page is not at the new folder keeps the record, and nothing is made at the old one', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      final text = File('$p/$x.canvas').readAsStringSync();
+      // A page of this binder that has not arrived here (another device's sync).
+      final stray = NotedPage.create(PageMeta.create(id: 'ffffffffffffffff', title: 'Not here yet', order: 0));
+      final rs = nb.recoveryStoreForTest!;
+      await rs.write(folder: p, page: stray, baseText: null, time: DateTime.now());
+      await retitle(nb, p, 'Work');
+      await nb.recoverNowForTest();
+      await nb.recoverNowForTest();
+      final id = a.binder!.id;
+      expect(nb.folderMovesForTest[id]!.from.map(name), ['New binder']);
+      expect(saved().containsKey('folderMoves'), isTrue);
+      expect(Directory(p).existsSync(), isFalse, reason: 'the old folder is never re-created');
+      expect(File('${pathOf(nb, id)}/ffffffffffffffff.canvas').existsSync(), isFalse, reason: 'nothing is made at the new folder');
+      expect(rs.indexEntries.where((e) => norm(e.folder) == norm(p)), hasLength(1));
+      // A new binder in the same session never takes the old folder.
+      final b = await nb.createBinder();
+      expect(name(b.path), 'New binder 2');
+    });
+  });
+
+  group('after a restart', () {
+    test('a binder listed under its new folder is found there; the upgrade step admits only default names in the default folder', () async {
+      final picked = await Directory('${root.path}/Elsewhere/New binder 7').create(recursive: true);
+      final nb = make(pick: picked.path);
+      await nb.load();
+      final own = await nb.createBinder();
+      final theirs = (await nb.newBinderInFolder())!;
+      await nb.flush();
+      // Take the field away, as a list written before this build has it.
+      final file = saved()..remove('namedFolders');
+      binders.writeAsStringSync(jsonEncode(file));
+      final again = make();
+      await again.load();
+      expect(again.namedFolderIdsForTest, {own.binder!.id}, reason: 'only the one in the default binder folder, with a default name');
+      expect(theirs.binder!.id, isNot(own.binder!.id));
+      expect(saved().containsKey('namedFolders'), isTrue, reason: 'the field closes the step');
+      await retitle(again, pathOf(again, own.binder!.id), 'Work');
+      await retitle(again, pathOf(again, theirs.binder!.id), 'Mine');
+      expect(folders(), ['Work']);
+      expect(picked.existsSync(), isTrue, reason: 'a picked folder is never renamed');
+    });
+
+    test('a rename that was due at quit runs at the next launch', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.flush();
+      await retitle(nb, a.path, 'Work');
+      expect(folders(), ['New binder']);
+      await nb.flush();
+      expect(saved()['folderRenames'], isNotNull);
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      await again.settleRenamesForTest();
+      // The first page shown at launch is the binder's (its tree is first), or
+      // another; either way the rename runs once no page of the binder is open.
+      if (again.currentId == x) await again.createPage();
+      await again.settleRenamesForTest();
+      expect(folders(), ['Work']);
+      expect(name(pathOf(again, id)), 'Work');
+    });
+  });
+}
+
+extension _Let<T> on T {
+  R let<R>(R Function(T) f) => f(this);
+}

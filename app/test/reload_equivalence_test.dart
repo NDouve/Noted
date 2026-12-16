@@ -4680,8 +4680,15 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
           ..[_norm(to.path)] = to.path;
         await nb.checkFolders();
         await nb.discoverBinders();
-        // Listed at the old folder (now away); the new folder is only a hint.
-        expect(nb.binderMovedTo(_listedPath(target)).map(_norm), [_norm(to.path)], reason: 'seed $seed: the hint');
+        await nb.discoveryIdle;
+        // The folder was renamed inside its parent and holds the one binder with
+        // this id: the listing follows it by id (task 6), with no hint left.
+        expect(nb.binders.any((b) => _norm(b.path) == _norm(to.path)), isTrue, reason: 'seed $seed: re-homed');
+        expect(nb.binderMovedTo(_listedPath(_norm(to.path))), isEmpty, reason: 'seed $seed: no hint after a re-home');
+        // The model follows: the binder is listed at its new folder.
+        _foundListed
+          ..remove(target)
+          ..[_norm(to.path)] = id;
         await verify('binder moved away');
         await _busyRetry(() async => to.rename(from.path));
         _devFolders
@@ -4692,6 +4699,11 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
           ..[target] = from.path;
         await nb.checkFolders();
         await nb.discoverBinders();
+        await nb.discoveryIdle;
+        expect(nb.binders.any((b) => _norm(b.path) == target), isTrue, reason: 'seed $seed: back at its folder');
+        _foundListed
+          ..remove(_norm(to.path))
+          ..[target] = id;
       case 'duplicate/twoRoots':
         final id = _newBinderId();
         await _deviceBinder(id, inDefaultFolder: false, name: 'Twin${_binderCounter}a');

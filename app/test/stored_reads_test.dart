@@ -152,6 +152,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/storage_check.dart::freeSpaceBytes::open': (count: 1, reason: _notFile),
   'app/lib/src/known_folders.dart::_roaming::open': (count: 3, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::_moveWindows::open': (count: 1, reason: _notFile),
+  'packages/noted_core/lib/src/storage/exclusive_move.dart::_mkdirOs::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_move.dart::syncRootOf::open': (count: 1, reason: _notFile),
   'packages/noted_core/lib/src/storage/exclusive_publish.dart::_moveWindows::open': (count: 1, reason: _notFile),
   // The `open()` callbacks (is the client still waiting), not files.

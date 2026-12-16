@@ -9,7 +9,7 @@ It covers page files (`<page id>.canvas`), binder files (`noted-binder.json`),
 attachment files (`<page id>.assets/`) and the way a sync client's conflict
 copies of page files are recognised and merged. Recovery entries are covered only in section 11.
 It does not cover template files (`.notedtemplate`), `settings.json`
-or the files the AI integration keeps. Only two fields of `binders.json` are covered (section 9).
+or the files the AI integration keeps. Only the fields of `binders.json` named in section 9 are covered.
 
 Source: `packages/noted_core` (`model/page.dart`, `format/page_format.dart`,
 `attachments/attachments.dart`, `binder/binder.dart`, `binder/binder_store.dart`,
@@ -659,6 +659,14 @@ device made and remember the ones this device removed. `format` stays 1.
 - `removedBinders`: an array of binder ids this device took out of its list (at most 1000, oldest dropped first). Discovery never lists such a binder again; opening its folder by hand does, and clears the id.
 
 Both are optional. An older build keeps fields it does not know, so it keeps both; a `binderIds` key whose path has left `binders` (an older build removed that binder) is read as a removal. Discovery reads shared storage and never writes a file or folder there.
+
+Three more optional fields record how this device names binder folders (decision 0084's amendment: a binder's folder takes its title and follows renames). They are device-local like the rest of the file, are never written into a binder folder or synced, and `format` stays 1:
+
+- `namedFolders`: an array of binder ids whose folder Noted named, and so renames when the title changes. Present once the first launch of a build that names folders has run (that launch adds each listed binder whose folder is a default name such as `New binder` or `New binder 2`, directly in the default binder folder). A binder opened from a picked folder is never added; removing the binder, or finding its folder under a name that is none of Noted's, removes the id.
+- `folderRenames`: an object from a binder id to `{"from":"<folder name>","to":"<target name>"}`, a rename that is due: the title changed and the folder, still called `from`, has not been renamed yet (a page of the binder was open, or the folder was busy). Removed when the rename is done or the user renames the folder.
+- `folderMoves`: an object from a binder id to `{"from":["<old folder path>", …],"to":"<current folder path>"}`, written with the list change that re-points a renamed binder to its new folder (paths in the form of `binders`). Recovery entries kept under an old folder are re-keyed to the binder's folder through the ordinary replay rules; the record is removed once a complete replay pass leaves no entry under any old folder. Removing the binder removes it.
+
+An older build keeps all three. It lists the binder under its old folder, finds it again by `binderId` and says it moved.
 
 A file that is locked or damaged is never rewritten, renamed or copied. While it can't be read, binders and extra page folders are hidden and binder and folder changes are refused; the app reads it again and carries on once it can. A file that stays missing is created again as `{"format":1,"binders":[],"binderIds":{}}`, never over another file.
 

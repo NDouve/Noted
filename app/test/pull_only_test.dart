@@ -644,13 +644,37 @@ void main() {
       expect(nb.binders.single.path.endsWith('Copy 3'), isTrue, reason: 'exactly one, every file read');
     });
 
-    test('a binder outside any read-only root is never re-homed', () async {
+    // Task 6: a writable binder (outside any read-only root) follows a rename
+    // inside its parent by id; this was a hint only before.
+    test('a binder outside any read-only root is re-homed when its folder was renamed inside its parent', () async {
       final nb = w.pull(roots: const []);
       await nb.load();
       final oldPath = w.work.path;
       await rename(oldPath, '${w.acct.path}/Work moved');
       await nb.checkFolders();
       await nb.discoverBinders();
+      await nb.discoveryIdle;
+      expect(nb.binders.single.path.endsWith('Work moved'), isTrue, reason: 'listed where it is now');
+      expect(nb.binderMovedTo(nb.binders.single.path), isEmpty);
+    });
+
+    test('a binder outside any read-only root with two new places for its id keeps its listing and the hint', () async {
+      final nb = w.pull(roots: const []);
+      await nb.load();
+      final oldPath = w.work.path;
+      Directory('${w.acct.path}/Copy 1').createSync();
+      Directory('${w.acct.path}/Copy 2').createSync();
+      final text = File('$oldPath/$binderFileName').readAsStringSync();
+      File('${w.acct.path}/Copy 1/$binderFileName').writeAsStringSync(text);
+      File('${w.acct.path}/Copy 2/$binderFileName').writeAsStringSync(text);
+      File('$oldPath/$binderFileName').deleteSync();
+      for (final f in Directory(oldPath).listSync()) {
+        f.deleteSync(recursive: true);
+      }
+      Directory(oldPath).deleteSync();
+      await nb.checkFolders();
+      await nb.discoverBinders();
+      await nb.discoveryIdle;
       expect(nb.binders.single.path, oldPath, reason: 'as before: listed where it was, with a note of where it went');
       expect(nb.binderMovedTo(oldPath), isNotEmpty);
     });

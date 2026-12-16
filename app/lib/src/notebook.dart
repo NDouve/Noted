@@ -22,6 +22,7 @@ import 'ai/ai_merge_service.dart';
 import 'ai/approval_attention.dart';
 import 'app_settings.dart';
 import 'attachment_copy.dart';
+import 'binder_folder_name.dart';
 import 'device_storage.dart';
 import 'icloud_folders.dart';
 import 'page_attachments.dart';
@@ -1348,7 +1349,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   // [job] in its own turn at [folder], after the binder-file check (G2).
   Future<T> _gated<T>(Directory folder, Future<T> Function() job) async {
+    // A folder this notebook renamed away from is never written again: a stale
+    // path would re-create it as a second binder folder (task 6).
     final s = _disposed ? null : _sectionAt(folder.path);
+    if (s == null && _sessionMoves.isNotEmpty) {
+      final k = _key(_normalizePath(folder.path));
+      if (_sessionMoves.keys.any((old) => k == old || k.startsWith('$old/'))) {
+        throw _GateRefused('That binder folder was renamed.', folder.path);
+      }
+    }
     if (s != null) await _gateLocked(s);
     return job();
   }
@@ -2746,6 +2755,22 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Ids of binders this device took out of its list (oldest first): discovery
   // never adds them again.
   final List<String> _removedBinders = [];
+  // Binder folder names (task 6), device-local like the rest of `binders.json`:
+  // the ids of binders whose folder Noted named; the due renames
+  // (`folderRenames`, by id); and the old folders of renamed binders
+  // (`folderMoves`, by id) that recovery entries may still be keyed to.
+  final Set<String> _namedFolders = {};
+  // The `namedFolders` field is there (the upgrade step has run).
+  bool _namedFoldersKnown = false;
+  final Map<String, ({String from, String to})> _folderRenames = {};
+  final Map<String, ({List<String> from, String to})> _folderMoves = {};
+  // Ids whose `folderMoves` record is on disk: only these can be retired.
+  final Set<String> _movesWritten = {};
+  // Folder keys of binders being renamed: the section counts as locked.
+  final Set<String> _renaming = {};
+  // This session's old folder (key) to the folder it became, kept until the app closes.
+  final Map<String, String> _sessionMoves = {};
+  Completer<void> _renameIdle = Completer<void>()..complete();
   // What the settings file looked like at load (see [_SettingsKind]).
   _SettingsKind _settingsKind = _SettingsKind.fresh;
   // Folders (by key) a binder is being made in: discovery leaves them alone.
@@ -3457,6 +3482,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _adoptDefault(entries);
     _binderIds.clear();
     _removedBinders.clear();
+    _clearFolderNames();
     _settingsKind = _SettingsKind.fresh;
     _SettingsHold? launchHold;
     var adopted = (listed: const <String>[], recorded: const <String, String>{});
@@ -3508,6 +3534,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (redo) await _saveSettings();
     _listSettled = false;
     await _binderSeam('settings-loaded', settingsFile?.path ?? '');
+    // Folder names: the one-time upgrade step, then the renames that are due or
+    // that a default name asks for. Nothing moves before the list can be written (R-9).
+    if (_settingsHeld == null) {
+      await _upgradeNamedFolders();
+      _scheduleOpenRenames();
+    }
     // The hold lifted and both files read: unused folder access is pruned (R5.3).
     if (icloud != null && _settingsHeld == null) _cloudWork = _cloudWork.then((_) => _pruneCloudAccess());
     // Binders other devices made are looked for once the notebook is shown;
@@ -3601,6 +3633,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _binderIds.clear();
     _removedBinders.clear();
     _settings = f;
+    _readFolderNames();
     _settingsKind = f.containsKey('binderIds') ? _SettingsKind.current : _SettingsKind.upgrade;
     final removed = f['removedBinders']?.decode();
     for (final id in removed is List ? removed : const []) {
@@ -3882,6 +3915,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _settingsDelay = null;
     notifyListeners();
     unawaited(discoverBinders());
+    // The retry adopted the list: the renames that waited for it (R-9).
+    unawaited(_upgradeNamedFolders().then((_) => _scheduleOpenRenames()));
     // 6. The page the user was on, or a fallback if it is gone. The hold is
     // lifted, so a page made in the chosen folder is not refused.
     if (left && _current == null && _orphanLoc == null) {
@@ -4236,6 +4271,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // Only once the page is open: a failed open leaves the notice for the next
     // look.
     if (_landedProblems.remove(id) != null) notifyListeners();
+    // A rename that was due waits for no page of its binder to be open.
+    if (_folderRenames.isNotEmpty) _scheduleOpenRenames();
   }
 
   // N8: the place a moved root was given while it wasn't downloaded, written
@@ -9268,7 +9305,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _refuseWhileHeld();
     final path = await _newBinderFolder(name);
     try {
-      return _showNewBinder(await addBinder(path));
+      final section = await addBinder(path);
+      await _markNamed(section);
+      return _showNewBinder(section);
     } on StorageBusy {
       throw const NotebookException('Could not create the binder: the folder is busy. Try again.');
     } on FileSystemException catch (e) {
@@ -9285,7 +9324,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _refuseWhileHeld();
     final path = await _newBinderFolder(template.name);
     try {
-      return _showNewBinder(await createBinderFromTemplate(template, path, openCover: false));
+      final section = await createBinderFromTemplate(template, path, openCover: false);
+      await _markNamed(section);
+      return _showNewBinder(section);
     } on Object {
       try {
         final dir = Directory(path);
@@ -9317,6 +9358,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// folder the user chose is never created: a missing one throws a
   /// [NotebookException].
   Future<String> _newBinderFolder(String name) async {
+    // Inside `_queued`, as a folder rename is: it never sees a name the rename
+    // is moving to, or the one it is moving from.
+    final path = await _queued(() => _newBinderFolderInTurn(name));
+    if (path == null) throw const NotebookException('Noted is closing.');
+    return path;
+  }
+
+  Future<String> _newBinderFolderInTurn(String name) async {
     final root = defaultBinderFolderPath;
     if (_pullOnly(root)) throw NotebookException(pullOnlyMessageFor(root));
     _assertTested(root);
@@ -9335,10 +9384,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
           '$root${Platform.pathSeparator}${n == 1 ? base : '$base $n'}',
         );
         if (_binders.keys.any((b) => _key(b) == _key(path)) ||
-            await FileSystemEntity.type(path) != FileSystemEntityType.notFound) {
+            _claims.contains(_key(path)) ||
+            _isOldFolder(path) ||
+            await FileSystemEntity.type(path, followLinks: false) != FileSystemEntityType.notFound) {
           continue;
         }
-        await createFolderCoordinated(Directory(path), recursive: false);
+        // Exclusive: a name taken since the check above is the next number.
+        final made = await createFolderExclusive(path);
+        if (made == CreateOutcome.exists) continue;
+        if (made == CreateOutcome.busy) {
+          throw const NotebookException('Could not create the binder: the folder is busy. Try again.');
+        }
         // A bookmark of its own, on record before binders.json lists the binder (R5.3).
         await icloud?.bookmarkCreated(path);
         return path;
@@ -9348,6 +9404,546 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     } on FileSystemException catch (e) {
       throw NotebookException('Could not create the binder: ${e.message}');
     }
+  }
+
+  // Binder folder names (task 6) -------------------------------------------------
+
+  void _clearFolderNames() {
+    _namedFolders.clear();
+    _namedFoldersKnown = false;
+    _folderRenames.clear();
+    _folderMoves.clear();
+    _movesWritten.clear();
+  }
+
+  // Takes the three folder-name fields out of the settings file in memory.
+  void _readFolderNames() {
+    _clearFolderNames();
+    final named = _settings['namedFolders']?.decode();
+    if (named is List) {
+      _namedFoldersKnown = true;
+      for (final id in named) {
+        if (id is String && id.isNotEmpty) _namedFolders.add(id);
+      }
+    }
+    final renames = _settings['folderRenames']?.decode();
+    if (renames is Map) {
+      for (final e in renames.entries) {
+        final v = e.value;
+        if (e.key is String && v is Map && v['from'] is String && v['to'] is String) {
+          _folderRenames[e.key as String] = (from: v['from'] as String, to: v['to'] as String);
+        }
+      }
+    }
+    final moves = _settings['folderMoves']?.decode();
+    if (moves is Map) {
+      for (final e in moves.entries) {
+        final v = e.value;
+        if (e.key is String && v is Map && v['from'] is List && v['to'] is String) {
+          _folderMoves[e.key as String] = (
+            from: [for (final p in v['from'] as List) if (p is String && p.isNotEmpty) resolveStoredPath(p)],
+            to: resolveStoredPath(v['to'] as String),
+          );
+        }
+      }
+    }
+    _movesWritten.addAll(_folderMoves.keys);
+  }
+
+  // [f] with the folder-name fields as they are now: `namedFolders` once the
+  // upgrade step has run, the other two only while they hold something.
+  RawObject _withFolderNames(RawObject f) {
+    var o = f;
+    if (_namedFoldersKnown) o = o.set('namedFolders', RawJson.encode(_namedFolders.toList()));
+    if (_folderRenames.isEmpty) {
+      o = o.remove('folderRenames');
+    } else {
+      o = o.set(
+        'folderRenames',
+        RawJson.encode({for (final e in _folderRenames.entries) e.key: {'from': e.value.from, 'to': e.value.to}}),
+      );
+    }
+    if (_folderMoves.isEmpty) {
+      o = o.remove('folderMoves');
+    } else {
+      o = o.set(
+        'folderMoves',
+        RawJson.encode({
+          for (final e in _folderMoves.entries)
+            e.key: {'from': [for (final p in e.value.from) storedPath(p)], 'to': storedPath(e.value.to)},
+        }),
+      );
+    }
+    return o;
+  }
+
+  /// The ids of the binders whose folder Noted names and renames.
+  @visibleForTesting
+  Set<String> get namedFolderIdsForTest => {..._namedFolders};
+
+  /// The due renames: binder id to the folder name it had and the one it should get.
+  @visibleForTesting
+  Map<String, ({String from, String to})> get folderRenamesForTest => {..._folderRenames};
+
+  /// The old folders of renamed binders, by binder id.
+  @visibleForTesting
+  Map<String, ({List<String> from, String to})> get folderMovesForTest => {..._folderMoves};
+
+  /// Completes when no folder rename is running or queued and the jobs queued
+  /// before have ended.
+  @visibleForTesting
+  Future<void> settleRenamesForTest() async {
+    for (var i = 0; i < 50; i++) {
+      await _renameIdle.future;
+      await _checking;
+      await Future<void>.delayed(Duration.zero);
+      if (_renaming.isEmpty && _renameAgain.isEmpty) return;
+    }
+  }
+
+  // A folder this notebook renamed away from, in the record or this session:
+  // never the name of a new folder (an old job may still name it).
+  bool _isOldFolder(String path) {
+    final k = _key(_normalizePath(path));
+    return _sessionMoves.containsKey(k) || _folderMoves.values.any((m) => m.from.any((p) => _key(p) == k));
+  }
+
+  // The folder name Noted gives a new binder: `New binder`, with ` N` from 2.
+  bool _isDefaultFolderName(String name) {
+    final base = binderFolderName('New binder').toLowerCase();
+    final n = name.toLowerCase();
+    return n == base || RegExp('^${RegExp.escape(base)} ([2-9]|[1-9][0-9]+)\$').hasMatch(n);
+  }
+
+  // Whether [name] is the folder name for [title], or that with ` N`.
+  bool _folderNameFits(String name, String title) {
+    final base = binderFolderNameForTitle(title)?.toLowerCase();
+    if (base == null) return false;
+    final n = name.toLowerCase();
+    return n == base || RegExp('^${RegExp.escape(base)} ([2-9]|[1-9][0-9]+)\$').hasMatch(n);
+  }
+
+  String? _pathOfId(String id) {
+    for (final b in _binders.values) {
+      if (_binderIds[_key(b.path)] == id) return b.path;
+    }
+    return null;
+  }
+
+  // Records [id] as a binder whose folder Noted names (a new binder).
+  Future<void> _markNamed(BinderSection section) async {
+    final id = section.binder?.id ?? _binderIds[_key(section.path)];
+    if (id == null) return;
+    if (_namedFolders.add(id) || !_namedFoldersKnown) {
+      _namedFoldersKnown = true;
+      await _saveSettings();
+    }
+  }
+
+  // The one-time step on the first launch of a build that names folders: each
+  // listed binder whose folder is a default name, directly in the default
+  // binder folder, joins. The field's presence closes it. It is written with
+  // the next list write, or at once when the step admitted a binder; a launch
+  // that changes nothing leaves the file as it is.
+  Future<void> _upgradeNamedFolders() async {
+    if (_namedFoldersKnown || _settingsHeld != null || _disposed) return;
+    final roots = {_key(defaultBinderFolderPath), _key(builtinBinderFolderPath)};
+    for (final b in _binders.values) {
+      final id = _binderIds[_key(b.path)];
+      if (id == null || !roots.contains(_key(File(b.path).parent.path))) continue;
+      if (_isDefaultFolderName(_folderName(b.path))) _namedFolders.add(id);
+    }
+    _namedFoldersKnown = true;
+    if (_namedFolders.isNotEmpty && _settingsKind != _SettingsKind.fresh) await _saveSettings();
+  }
+
+  // Why the folder of binder [path] can't be renamed now (the step-1 conditions
+  // that can be told without waiting), or null. Every one is also checked again
+  // inside the job's lock turn.
+  String? _renameBlocker(String path) {
+    final s = _binders[path];
+    if (s == null) return 'That binder is not listed.';
+    if (_settingsHeld != null) return "Noted can't write its binder list right now.";
+    final key = _key(path);
+    if (_pullOnly(path)) return pullOnlyMessageFor(path);
+    if (!s.available || s.missing || s._hold != null) return 'That binder is not available.';
+    if (_folders.keys.any((f) => _key(f) == key)) return 'That folder also holds standalone pages.';
+    if (_coverPending[key]?.isNotEmpty ?? false) return "The binder's cover has changes that aren't saved yet.";
+    if (s.pending.isNotEmpty) return "The binder's settings have changes that aren't saved yet.";
+    final open = currentId;
+    if ((open != null && _loc[open] == path) || (_openingId != null && _openingLoc == path)) {
+      return 'Close the pages of this binder first.';
+    }
+    for (final e in _loc.entries) {
+      if (e.value == path && (_isBusy(e.key) || _deleteHolds(e.key))) return 'A page of this binder is being saved or deleted.';
+    }
+    final last = _lastDeleted;
+    if ((last != null && last._location == path) || _held.any((d) => d._location == path)) {
+      return 'Pages of this binder were just deleted.';
+    }
+    if (_asidePending.any((r) => _key(r.loc) == key) || _runningAside.any((r) => _key(r.loc) == key)) {
+      return 'Deleted pages of this binder are still being cleared.';
+    }
+    // Any other recorded folder inside this one stops the rename (B6).
+    final inner = '$key/';
+    final recorded = [
+      ..._binders.keys.where((b) => _key(b) != key),
+      ..._folders.keys,
+      defaultFolderPath,
+      defaultBinderFolderPath,
+      ?settings?.defaultPageFolder,
+    ];
+    if (recorded.any((p) => _key(p).startsWith(inner))) return 'Another folder Noted uses is inside this binder.';
+    if (!_mayTouch(path)) return _untestedMessage(path);
+    return null;
+  }
+
+  // Records binder [id]'s rename as due (the folder is still called [from]).
+  void _setDue(String id, String from, String to, {bool save = true}) {
+    final old = _folderRenames[id];
+    final same = old != null && old.from == from && old.to == to;
+    if (same && (!save || !_dueUnsaved.contains(id))) return;
+    _folderRenames[id] = (from: from, to: to);
+    if (!save) {
+      _dueUnsaved.add(id);
+    } else if (!_disposed) {
+      _dueUnsaved.remove(id);
+      unawaited(_saveSettings());
+    }
+  }
+
+  // Due records set in memory and not asked to be written yet.
+  final Set<String> _dueUnsaved = {};
+
+  // Binder renames the title landed for while one was running.
+  final Set<String> _renameAgain = {};
+
+  /// Called when binder [path]'s title has landed in its file ([oldTitle] is
+  /// the title before). A binder whose folder Noted named is renamed after it.
+  void _titleLanded(String path, String? oldTitle) {
+    final id = _binderIds[_key(path)];
+    if (id == null || !_namedFolders.contains(id)) return;
+    final name = _folderName(path);
+    final s = _binders[path];
+    final title = s?.saved?.title.trim() ?? '';
+    // The folder carried the old title's name: it is due for the new one.
+    if (oldTitle != null && title.isNotEmpty && _folderNameFits(name, oldTitle) && !_folderNameFits(name, title)) {
+      final base = binderFolderNameForTitle(title);
+      if (base != null) _setDue(id, name, base, save: false);
+    }
+    unawaited(_requestRename(id));
+  }
+
+  /// Looks at every binder whose folder Noted named, for a default name or a
+  /// due rename: at launch once the list is settled, and when a page opens.
+  void _scheduleOpenRenames() {
+    if (_disposed || _settingsHeld != null || _namedFolders.isEmpty) return;
+    for (final id in _namedFolders.toList()) {
+      unawaited(_requestRename(id));
+    }
+  }
+
+  /// Decides at once whether binder [id]'s folder is renamed now: when it is,
+  /// the binder counts as locked (`renaming`) from this call and the job is
+  /// queued. A rename that can't run now is recorded as due. Returns the job,
+  /// or null when none was queued ([reason] then says why, for a hand rename).
+  Future<void>? _requestRename(String id, {bool manual = false, void Function(String)? reason}) {
+    if (_disposed) return null;
+    final path = _pathOfId(id);
+    if (path == null) return null;
+    final key = _key(path);
+    if (_renaming.contains(key)) {
+      _renameAgain.add(id); // the title may have changed under the running job
+      return null;
+    }
+    if (!manual && !_namedFolders.contains(id)) return null;
+    final s = _binders[path];
+    final title = s?.saved?.title.trim() ?? '';
+    final base = title.isEmpty ? null : binderFolderNameForTitle(title);
+    if (base == null) {
+      reason?.call('The title makes no folder name.');
+      return null;
+    }
+    final name = _folderName(path);
+    final due = _folderRenames[id];
+    if (_folderNameFits(name, title)) {
+      // Already named for the title.
+      if (due != null) {
+        _folderRenames.remove(id);
+        unawaited(_saveSettings());
+      }
+      reason?.call('The folder already has the title\'s name.');
+      return null;
+    }
+    final qualifies = manual || _isDefaultFolderName(name) || (due != null && (due.from.toLowerCase() == name.toLowerCase()));
+    if (!qualifies) {
+      // The name Noted gave it last, or a due name: left as it is, no rename here.
+      final last = _folderMoves[id];
+      if ((last != null && _folderName(last.to).toLowerCase() == name.toLowerCase()) ||
+          (due != null && due.to.toLowerCase() == name.toLowerCase())) {
+        return null;
+      }
+      // Neither a default name nor one Noted gave: the user renamed it, so it is theirs.
+      if (_namedFolders.remove(id) | (_folderRenames.remove(id) != null)) unawaited(_saveSettings());
+      return null;
+    }
+    final blocked = _renameBlocker(path);
+    if (blocked != null) {
+      _setDue(id, name, base);
+      reason?.call(blocked);
+      return null;
+    }
+    _setDue(id, name, base, save: false);
+    _renaming.add(key);
+    if (_renameIdle.isCompleted) _renameIdle = Completer<void>();
+    return _queued(() => _renameJob(id, manual: manual)).then<void>((_) {}, onError: (Object e) {
+      debugPrint('Renaming the folder of binder $id failed: $e');
+    }).whenComplete(() {
+      _renaming.remove(key);
+      if (_renaming.isEmpty && !_renameIdle.isCompleted) _renameIdle.complete();
+      if (_renameAgain.remove(id) && !_disposed) unawaited(_requestRename(id));
+    });
+  }
+
+  /// Renames the folder of binder [path] to match its title (Binder settings,
+  /// Location). The binder's folder then follows its title from now on.
+  /// Throws a [NotebookException] with the reason when it can't be done now.
+  Future<void> renameFolderToMatchTitle(String path) async {
+    _refuseWhileHeld();
+    final id = _binderIds[_key(path)];
+    if (id == null || _binders[path] == null) throw const NotebookException('That binder is not listed.');
+    String? why;
+    final job = _requestRename(id, manual: true, reason: (r) => why = r);
+    if (job == null) {
+      if (why != null) throw NotebookException(why!);
+      return;
+    }
+    if (_namedFolders.add(id) || !_namedFoldersKnown) {
+      _namedFoldersKnown = true;
+      await _saveSettings();
+    }
+    await job;
+  }
+
+  // The room left for the folder name where long paths count (Windows): the
+  // longest path inside the folder, with the name, stays under 260 characters.
+  int? _renameBudget(String from, String parent) {
+    if (!Platform.isWindows) return null;
+    var longest = 0;
+    try {
+      for (final e in Directory(from).listSync(recursive: true, followLinks: false)) {
+        final rel = e.path.length - from.length - 1;
+        if (rel > longest) longest = rel;
+      }
+    } on FileSystemException {
+      // What can't be listed can't be measured: the name keeps its 80 units.
+    }
+    return 259 - parent.length - 1 - (longest > 0 ? longest + 1 : 0);
+  }
+
+  // Waits while the folder of page [id]'s binder is being renamed, then returns
+  // (the page's folder is read again by the caller).
+  Future<void> _waitRenamed(String id) async {
+    while (!_disposed) {
+      final loc = _loc[id];
+      if (loc == null || !_renaming.contains(_key(loc))) return;
+      await _renameIdle.future;
+    }
+  }
+
+  // The job: steps 2 and 3 under the locks of the parent and the folder, then
+  // the swap and the `binders.json` write. Runs inside `_queued`.
+  Future<void> _renameJob(String id, {required bool manual}) async {
+    final from = _pathOfId(id);
+    if (from == null) return;
+    final fromKey = _key(from);
+    final claims = <String>[];
+    try {
+      final parent = Directory(File(from).parent.path);
+      String? to;
+      try {
+        to = await _underPair(parent, Directory(from), () => _renameInTurn(id, from, claims, manual));
+      } on _LockTimeout catch (e) {
+        debugPrint('The folder lock of ${e.path} was busy; the rename of $from is due.');
+        _dueFor(id, from);
+        return;
+      } on _GateRefused catch (e) {
+        debugPrint('The binder gate refused the rename of $from: ${e.message}');
+        _dueFor(id, from);
+        return;
+      } on NotebookException catch (e) {
+        debugPrint('The rename of $from was refused: ${e.message}');
+        _dueFor(id, from);
+        return;
+      }
+      if (to == null || _disposed) return;
+      await _binderSeam('renamed-moved', to);
+      // Step 5 and 6: the section is swapped as a re-home swaps it, and
+      // binders.json is written once.
+      await _rehome(id, from, to, writable: true, renamed: true);
+    } finally {
+      _renaming.remove(fromKey);
+      for (final k in claims) {
+        _claims.remove(k);
+      }
+    }
+  }
+
+  void _dueFor(String id, String from) {
+    final s = _binders[from];
+    final title = s?.saved?.title.trim() ?? '';
+    final base = title.isEmpty ? null : binderFolderNameForTitle(title);
+    if (base != null) _setDue(id, _folderName(from), base);
+  }
+
+  // Step 2 and 3, inside the pair's lock turn: nothing awaits between the
+  // conditions, the name and the claim. Returns the new folder, or null when
+  // nothing moved.
+  Future<String?> _renameInTurn(String id, String from, List<String> claims, bool manual) async {
+    final s = _binders[from];
+    if (s == null || _binderIds[_key(from)] != id || _disposed) return null;
+    final blocked = _renameBlocker(from);
+    if (blocked != null) {
+      _dueFor(id, from);
+      return null;
+    }
+    final name = _folderName(from);
+    final title = s.saved?.title.trim() ?? '';
+    final due = _folderRenames[id];
+    if (!manual && !(_isDefaultFolderName(name) || (due != null && due.from.toLowerCase() == name.toLowerCase()))) {
+      // The user renamed the folder meanwhile.
+      if (_namedFolders.remove(id) | (_folderRenames.remove(id) != null)) unawaited(_saveSettings());
+      return null;
+    }
+    if (title.isEmpty) return null;
+    if (_folderNameFits(name, title)) {
+      if (_folderRenames.remove(id) != null) unawaited(_saveSettings());
+      return null;
+    }
+    final parentPath = File(from).parent.path;
+    final sep = Platform.pathSeparator;
+    final budget = _renameBudget(from, parentPath);
+    final siblings = <String>{};
+    try {
+      for (final e in Directory(parentPath).listSync(followLinks: false)) {
+        siblings.add(_baseName(e.path).toLowerCase());
+      }
+    } on FileSystemException {
+      return null;
+    }
+    for (var n = 1; n <= 999; n++) {
+      final cand = binderFolderNameForTitle(title, number: n, maxUnits: budget);
+      if (cand == null) return null;
+      if (cand.toLowerCase() == name.toLowerCase()) return null;
+      final target = _normalizePath('$parentPath$sep$cand');
+      final k = _key(target);
+      if (siblings.contains(cand.toLowerCase()) ||
+          _binders.keys.any((b) => _key(b) == k) ||
+          _claims.contains(k) ||
+          _isOldFolder(target)) {
+        continue;
+      }
+      _claims.add(k);
+      claims.add(k);
+      final dir = Directory(from);
+      final walk = appleMode() ? folderWalk(from) : null;
+      final also = _alsoMovedFor(dir, walk);
+      var o = MoveOutcome.busy;
+      for (var i = 0; i < 3; i++) {
+        o = await moveExclusive(from, target, alsoMoved: also, ask: askDownload, walk: walk);
+        if (o != MoveOutcome.busy) break;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      if (o == MoveOutcome.targetExists) {
+        _claims.remove(k);
+        claims.remove(k);
+        continue;
+      }
+      if (o != MoveOutcome.moved) {
+        _dueFor(id, from);
+        return null;
+      }
+      // Apple: the bookmark of the new folder, on record before the list names it.
+      await icloud?.bookmarkCreated(target);
+      _sessionMoves[_key(from)] = target;
+      return target;
+    }
+    return null;
+  }
+
+  // Records, in memory, that binder [id]'s folder went from [from] to [to]
+  // (`folderMoves`, with the old folders it had before), and that Noted names
+  // it when [renamed]. Written with the list.
+  void _recordFolderMove(String id, String from, String to, {required bool renamed}) {
+    final old = _folderMoves[id];
+    final olds = <String>[...?old?.from];
+    if (!olds.any((p) => _key(p) == _key(from))) olds.add(from);
+    // A folder the binder is back in is no longer an old one.
+    olds.removeWhere((p) => _key(p) == _key(to));
+    _folderMoves[id] = (from: olds, to: to);
+    _movesWritten.remove(id);
+    _sessionMoves[_key(from)] = to;
+    final due = _folderRenames[id];
+    if (renamed) {
+      _namedFolders.add(id);
+      _namedFoldersKnown = true;
+      _folderRenames.remove(id);
+    } else if (due != null && _folderName(to).toLowerCase() != due.from.toLowerCase()) {
+      _folderRenames.remove(id);
+    }
+  }
+
+  // Whether [dir] still holds a page file.
+  Future<bool> _holdsCanvas(String dir) async {
+    try {
+      if (!await Directory(dir).exists()) return false;
+      await for (final f in Directory(dir).list(followLinks: false)) {
+        if (f is File && f.path.toLowerCase().endsWith('.canvas')) return true;
+      }
+    } on FileSystemException {
+      return true; // can't tell: not gone
+    }
+    return false;
+  }
+
+  // The cover state of folder [from] moves to [to] with its binder (R-6): the
+  // unwritten changes, their retry state, and the temporary files they kept
+  // (which moved with the folder, so their paths are re-based).
+  void _moveCoverState(String from, String to) {
+    final a = _key(from), b = _key(to);
+    String rebase(String p) => _key(p).startsWith('$a/') ? '$to${p.substring(from.length)}' : p;
+    final pending = _coverPending.remove(a);
+    if (pending != null) {
+      for (final c in pending) {
+        for (var i = 0; i < c.delta.temps.length; i++) {
+          final t = c.delta.temps[i];
+          c.delta.temps[i] = BinderTemp(rebase(t.path), t.bytes, t.binderId);
+        }
+      }
+      (_coverPending[b] ??= []).addAll(pending);
+    }
+    final delay = _coverDelay.remove(a);
+    if (delay != null) _coverDelay[b] = delay;
+    if (_coverHalted.remove(a)) _coverHalted.add(b);
+    _coverTimers.remove(a)?.cancel();
+    final kept = _ownKeptTemps.remove(a);
+    if (kept != null) {
+      (_ownKeptTemps[b] ??= []).addAll([for (final t in kept) BinderTemp(rebase(t.path), t.bytes, t.binderId)]);
+    }
+  }
+
+  // The folder that holds [id]'s pages now, for a recovery entry kept under an
+  // old folder of it (`folderMoves`); null when the entry's folder is not an
+  // old one, or the binder is not listed.
+  String? _movedLocOf(String folder) {
+    if (_folderMoves.isEmpty) return null;
+    final k = _key(folder);
+    for (final e in _folderMoves.entries) {
+      if (!e.value.from.any((p) => _key(p) == k)) continue;
+      final at = _pathOfId(e.key);
+      if (at != null) return at;
+    }
+    return null;
   }
 
   /// Asks for a folder with [pickFolder] and adds it as a binder (see
@@ -10788,6 +11384,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     _binders.remove(path);
+    // The folder is no longer Noted's to name: the id, its due rename and its
+    // old folders go (its recovery entries wait as an unlisted folder's do).
+    final nameId = binderId ?? section.binder?.id;
+    if (nameId != null) {
+      _namedFolders.remove(nameId);
+      _folderRenames.remove(nameId);
+      _folderMoves.remove(nameId);
+      _movesWritten.remove(nameId);
+    }
     _trackerForget(path); // its proposals are not shown any more
     _coverPending.remove(_key(path));
     _coverHalted.remove(_key(path));
@@ -10887,7 +11492,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     notifyListeners();
     await _tryCovers(s.path);
-    return !(_coverPending[key]?.contains(change) ?? false);
+    final landed = !(_coverPending[key]?.contains(change) ?? false);
+    // A title that landed asks for a folder name to match (task 6).
+    if (landed && fields.containsKey('title') && !_disposed) _titleLanded(_pathOfId(change.delta.binderId ?? shown ?? '') ?? s.path, base?.title);
+    return landed;
   }
 
   /// The cover changes of binder [path] that are not written yet, for the
@@ -11798,6 +12406,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (removed.isNotEmpty || _settings.containsKey('removedBinders')) {
         _settings = _settings.set('removedBinders', RawJson.encode(removed));
       }
+      _settings = _withFolderNames(_settings);
+      final writtenMoves = _folderMoves.keys.toList();
       final tmp = File('${f.path}.tmp');
       await tmp.writeAsString('${_settings.toRaw().text}\n', flush: true);
       // Under no registered root today, so it runs directly (N4).
@@ -11808,6 +12418,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         ]),
         () => tmp.rename(f.path),
       );
+      // The records in this write are on disk: only now can replay retire them.
+      _movesWritten.addAll(writtenMoves);
     }, what: 'settings file write').catchError((Object e) {
       debugPrint('Saving ${f.path} failed: $e');
     });
@@ -17232,6 +17844,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       return;
     }
+    // The folder moves whose record is on disk and whose list write the save
+    // chain has gone idle after: this pass may retire them (task 6, R-5).
+    final settledMoves = _folderMoves.isEmpty || !_chain.isIdle
+        ? const <String>{}
+        : {for (final id in _folderMoves.keys) if (_movesWritten.contains(id)) id};
     final RecoveryListing listing;
     try {
       listing = await rec.transaction((tx) async {
@@ -17273,6 +17890,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // re-keyed), then the rest; a second round takes what re-keying wrote.
     bool stale(RecoveryEntry e) {
       final listed = _loc[e.pageId];
+      // An entry kept under a binder's old folder is re-keyed to its folder now.
+      if (_locOfFolder(e.folder) == null && _movedLocOf(e.folder) != null) return true;
       final at = _locOfFolder(e.folder);
       // An entry of a held folder lands only there (N6).
       if (at != null && _keyedOnlyHere(at)) return false;
@@ -17293,7 +17912,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (!rec.indexEntries.any((x) => x.gen == e.gen)) continue; // retired since the listing
         final id = e.pageId;
         if (_isBusy(id) || _deleteHolds(id) || _isEditableOpen(id)) continue; // a held page replays after the hold (B10)
-        final loc = _locOfFolder(e.folder);
+        // Under an old folder of a renamed binder, its folder now (`folderMoves`).
+        final loc = _locOfFolder(e.folder) ?? _movedLocOf(e.folder);
         if (loc == null || _isLocked(loc) || (onlyLoc != null && loc != onlyLoc)) continue;
         if (_noteUnadoptable(e)) continue;
         if (_superseded.containsKey(e.gen)) {
@@ -17308,11 +17928,30 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
       }
     }
+    // A folder-move record goes only after a complete listing and a pass that
+    // leaves no entry under any of its old folders, whatever the page (R-5).
+    if (settledMoves.isNotEmpty && listing.problems.isEmpty && listing.damaged.isEmpty && !_disposed) {
+      await _retireFolderMoves(rec, settledMoves);
+    }
     // The kept files go on their own: an entry is retired as soon as its page
     // has landed, so they must not wait for it (or for an entry at all).
     await _landKeptAssets(rec, onlyLoc: onlyLoc);
     if (!_disposed) notifyListeners();
     await _refreshPreview();
+  }
+
+  Future<void> _retireFolderMoves(RecoveryStore rec, Set<String> ids) async {
+    var changed = false;
+    for (final id in ids) {
+      final m = _folderMoves[id];
+      if (m == null || !_movesWritten.contains(id)) continue;
+      final olds = {for (final p in m.from) _key(p)};
+      if (rec.indexEntries.any((e) => olds.contains(_key(e.folder)))) continue;
+      _folderMoves.remove(id);
+      _movesWritten.remove(id);
+      changed = true;
+    }
+    if (changed) await _saveSettings();
   }
 
   // Replays the kept changes of page [id], which the caller has marked busy.
@@ -17324,7 +17963,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     var all = true;
     for (final e in [...rec.entriesOfPage(id)]) {
       if (rec.isLanded(e.gen)) continue;
-      final loc = _locOfFolder(e.folder);
+      final loc = _locOfFolder(e.folder) ?? _movedLocOf(e.folder);
       if (loc == null || _isLocked(loc)) {
         all = false;
         continue;
@@ -18216,7 +18855,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // re-keyed or dropped: it lands in its own folder (N6).
     if (_keyedOnlyHere(loc)) return false;
     final listed = _loc[id];
-    if (listed == loc) return null;
+    // An entry under an old folder of a renamed binder (`folderMoves`) is never
+    // replayed in place, even when its page is listed in the folder it maps to:
+    // it is re-keyed there (task 6, item 1). A page not listed yet waits.
+    final mapped = _locOfFolder(e.folder) == null && _movedLocOf(e.folder) != null;
+    if (mapped && listed == null) return false;
+    if (listed == loc && !mapped) return null;
     if (listed == null) {
       final other = rec.entriesOfPage(id).any((o) => o.gen != e.gen && _key(o.folder) != _key(e.folder));
       return other ? false : null;
@@ -20576,6 +21220,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final section = _binders.values.where((b) => _key(b.path) == dirKey).firstOrNull;
     if (section == null) return;
     if (section.missing) return; // checkFolders brings a returned folder back
+    if (_renaming.contains(dirKey)) return; // its folder is being renamed
     final dir = Directory(section.path);
     var abandoned = false;
     // G1: what the read found holds the folder (or clears its hold) before the
@@ -23282,7 +23927,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (final path in folders) {
         if (_disposed) return;
         final k = _key(path);
-        if (listed.contains(k) || standalone.contains(k) || _claims.contains(k)) continue;
+        if (listed.contains(k) || standalone.contains(k) || _claims.contains(k) || _renaming.contains(k)) continue;
         if (!seenFolders.add(k)) continue;
         final file = '$path$sep$binderFileName';
         if (await FileSystemEntity.type(file, followLinks: false) != FileSystemEntityType.file) continue;
@@ -23315,6 +23960,24 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final to = e.value.single.path;
         if (_readOnlyRootOf(from) != _readOnlyRootOf(to)) continue;
         if (await _holdsBinderFile(from)) continue;
+        if (_disposed) return;
+        rehomes.add((id: e.key, from: from, to: to));
+        found.remove(e.key);
+      }
+    }
+    // A writable binder whose folder is gone and whose id is in exactly one
+    // unlisted sibling: another device renamed the folder (task 6). Only for a
+    // section already seen missing (0184's capture of an open page is done by
+    // then), by a pass that saw every root and read every file.
+    if (readsOk && rootsOk && capNotes.isEmpty) {
+      for (final e in found.entries.toList()) {
+        final from = listedIds[e.key];
+        if (from == null || _pullOnly(from) || e.value.length != 1) continue;
+        final s = _binders[from];
+        if (s == null || !s.missing || _renaming.contains(_key(from))) continue;
+        final to = e.value.single.path;
+        if (_key(File(to).parent.path) != _key(File(from).parent.path)) continue;
+        if (await _holdsBinderFile(from) || await _holdsCanvas(from)) continue;
         if (_disposed) return;
         rehomes.add((id: e.key, from: from, to: to));
         found.remove(e.key);
@@ -23435,7 +24098,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final r in list) {
       if (_disposed) return;
       try {
-        await _queued(() => _rehome(r.id, r.from, r.to));
+        await _queued(() => _rehome(r.id, r.from, r.to, writable: !_pullOnly(r.from)));
       } on Object catch (e) {
         debugPrint('Moving the binder from ${r.from} to ${r.to} failed: $e');
       }
@@ -23448,14 +24111,23 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // removed), [to] is opened as a binder, and the open page, if it was in the
   // binder, is opened afresh at its new place without a save: a pull-only page
   // has no edits, so its content, base and attachments are all rebuilt.
-  Future<void> _rehome(String id, String from, String to) async {
+  //
+  // [writable] (task 6): a writable binder whose folder was renamed, by this
+  // device ([renamed]: the move was just made, and `to` is claimed by it) or by
+  // another one (found by id in one unlisted sibling of its folder). Its
+  // `folderMoves` record, the cover state and the id of a named folder go with
+  // the same list write.
+  Future<void> _rehome(String id, String from, String to, {bool writable = false, bool renamed = false}) async {
     final old = _binders[from];
-    if (old == null || !identical(_binders[from], old) || !_pullOnly(from)) return;
+    if (old == null || !identical(_binders[from], old) || !(writable || _pullOnly(from))) return;
     if (_binderIds[_key(from)] != id) return;
-    if (_binders.keys.any((p) => _key(p) == _key(to)) || _claims.contains(_key(to))) return;
-    if (_readOnlyRootOf(from) != _readOnlyRootOf(to)) return;
+    if (_binders.keys.any((p) => _key(p) == _key(to)) || (!renamed && _claims.contains(_key(to)))) return;
+    if (!writable && _readOnlyRootOf(from) != _readOnlyRootOf(to)) return;
     // Checked again now, on disk (an aside of the binder file counts).
     if (await _holdsBinderFile(from)) return;
+    // A folder renamed by another device holds no page file either: a page left
+    // in the old folder means it was not a rename.
+    if (writable && !renamed && await _holdsCanvas(from)) return;
     final read = await _lockRunUngated(Directory(to), () => _binderStore(Directory(to)).read());
     if (read is! BinderFound || read.binder.id != id || _disposed) return;
     if (!identical(_binders[from], old)) return;
@@ -23532,6 +24204,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _dropLandedIn(from);
     final fromKey = _key(from);
     _pendingCopies.removeWhere((p) => _key(File(p).parent.path) == fromKey);
+    // Cover changes not written yet move with the binder (R-6): each carries
+    // the binder's id, so they land only where the binder file holds it.
+    if (writable) _moveCoverState(from, to);
     var superseded = false;
     if (openHere && currentId == openId) {
       if (_loc[openId] == to) {
@@ -23561,7 +24236,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _syncReadOnly();
     _rebuildTree();
     _syncWatchers();
+    if (writable) _recordFolderMove(id, from, to, renamed: renamed);
     await _saveSettings();
+    if (writable && !_disposed) {
+      _queueCoverTries(force: false);
+      // Entries kept under the old folder are re-keyed to the new one.
+      if (_folderMoves.containsKey(id)) unawaited(_recoverPending(onlyLoc: to));
+    }
     await _promoteReleased();
     if (openHere && _current == null && !_disposed && !superseded) {
       try {
@@ -24038,6 +24719,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final b in _binders.values.toList()) {
       if (_disposed) return;
       if (!identical(_binders[b.path], b)) continue;
+      if (_renaming.contains(_key(b.path))) continue; // its folder is being renamed
       final exists = await Directory(b.path).exists();
       if (_disposed) return;
       if (_pullOnly(b.path)) {
@@ -24685,6 +25367,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // with kept edits is replayed outside the chain (bounded), and one that
   // can't be made current is shown as a preview.
   Future<void> _openFresh(String id) async {
+    // A page of a binder whose folder is being renamed waits for the job, then
+    // is read from where the binder is now (the choke point of task 6).
+    await _waitRenamed(id);
     var otherPage = false;
     final token = ++_openToken;
     _openingId = id;
