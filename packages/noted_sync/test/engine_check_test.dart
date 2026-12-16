@@ -26,6 +26,12 @@ class _ReleasingCoordinator implements StorageCoordinator {
   }
 }
 
+/// Runs every call's body at once.
+class _PassThroughCoordinator implements StorageCoordinator {
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) => body();
+}
+
 void main() {
   late Harness h;
   setUp(() async => h = await Harness.create());
@@ -46,6 +52,26 @@ void main() {
     registerCoordinator(real, _ReleasingCoordinator(real));
     await h.round();
     expect(File(aside).existsSync(), isTrue, reason: 'the sweep lost its coordination and moved nothing');
+    expect(File(h.path('p0.canvas')).existsSync(), isFalse);
+  });
+
+  // R-8: the root is released before the sweep enters coordination (at the seam
+  // after its folder check), not in the coordinator's grant, which protects a
+  // call on its own; only the engine's earlier decision can refuse the sweep.
+  test('the start-of-round sweep: a root released before the sweep enters coordination puts nothing back', () async {
+    for (var i = 0; i < 3; i++) {
+      h.remote.addFile('Noted/p$i.canvas', Harness.b('page $i'));
+    }
+    await h.round();
+    final aside = '${h.path('p0.canvas')}.1-2-3.cas-old';
+    h.file('p0.canvas').renameSync(aside);
+    h.restart();
+    final real = h.work.resolveSymbolicLinksSync();
+    registerCoordinator(real, _PassThroughCoordinator());
+    debugSweepExists = () async => unregisterCoordinator(real);
+    addTearDown(() => debugSweepExists = null);
+    await h.round();
+    expect(File(aside).existsSync(), isTrue, reason: 'the sweep ran with no coordination');
     expect(File(h.path('p0.canvas')).existsSync(), isFalse);
   });
 

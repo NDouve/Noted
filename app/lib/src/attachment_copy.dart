@@ -45,6 +45,11 @@ class CopiedFile {
 
 /// What copying an attachments folder did (see [copyAttachmentTree]).
 class AttachmentCopy {
+  /// The coordination check the copy ran under (set by the first
+  /// [copyAttachmentTree] that fills it). A rollback ([removeCreated]) with no
+  /// check of its own runs under this one, never a fresh one (t2c).
+  CoordinationCheck? check;
+
   /// Files this copy published and folders it created, in creation order, so
   /// a rollback can remove just those (see [removeCreated]).
   final List<String> created = [];
@@ -278,7 +283,7 @@ Future<SetAside> setAsideDamaged(File file, ContentIdentity found, {Coordination
       if (await ContentIdentity.ofFile(aside) == found) return (name: asideName, leftAt: asideName);
       // Something else was at the path when it was moved: not the file that
       // was checked. Put it back where it was if that is free.
-      if (await moveExclusive(aside, file.path) == MoveOutcome.moved) leftAt = name;
+      if (await moveExclusive(aside, file.path, expect: expect) == MoveOutcome.moved) leftAt = name;
       return (name: null, leftAt: leftAt);
     }
   } on FileSystemException catch (e) {
@@ -747,7 +752,8 @@ Future<PutBackEnd> putBackEnd(Directory from, Directory to, {bool Function(Strin
 Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, {bool sweepSource = true, CoordinationCheck? expect}) async {
   // The sweep's decision, taken before the source's existence is awaited (t2c).
   // It covers the destination too, and rides every destination write below (t2c, round 2).
-  final check = expect ?? captureCoordinationCheck([from.path, to.path]);
+  final check = expect ?? r.check ?? captureCoordinationCheck([from.path, to.path]);
+  r.check ??= check;
   if (!await from.exists()) return;
   r.sourceExisted = true;
   if (sweepSource) await sweepAttachmentLeftovers(from, r, expect: check);
@@ -1013,7 +1019,8 @@ Future<void> _streamCopy(File src, File dst) async {
 /// target is created exclusively and filled from [tmp], which is then left
 /// where it is (the caller removes it). Returns false when something is at
 /// [target] already.
-Future<bool> publishAttachment(File tmp, String target) async => (await _publishDetailed(tmp, target)).published;
+Future<bool> publishAttachment(File tmp, String target, {CoordinationCheck? expect}) async =>
+    (await _publishDetailed(tmp, target, expect: expect)).published;
 
 typedef _Published = ({bool published, bool copied});
 
@@ -1074,6 +1081,11 @@ Future<bool> _createExclusive(File tmp, String target, {CoordinationCheck? expec
         return false; // not ours
       }
       await for (final chunk in tmp.openRead()) {
+        // No further write once the registration this call rests on is gone: the
+        // partial file stays where it is (t2c).
+        if (expect != null && !expect.holds()) {
+          throw StorageBusy(StorageBusyReason.coordination, [target], 'The folder\'s coordination changed');
+        }
         await o.writeFrom(chunk);
         written += chunk.length;
       }
@@ -1094,7 +1106,7 @@ Future<bool> _createExclusive(File tmp, String target, {CoordinationCheck? expec
         final prefix = written == 0
             ? ContentIdentity(0, contentHash(Uint8List(0)))
             : ContentIdentity(written, await contentHashOfStream(tmp.openRead(0, written)));
-        await deleteFileIfMatches(target, identity: prefix);
+        await deleteFileIfMatches(target, identity: prefix, expect: expect);
       } on StorageBusy {
         // Left for the caller's verification to reject.
       } on FileSystemException {
@@ -1186,6 +1198,8 @@ Future<RemoveResult> removeCreatedDetailed(
   CoordinationCheck? expect,
 }) async {
   if (copy == null) return const RemoveResult(true, []);
+  // No check of the caller's: the one the copy ran under, never a fresh one.
+  expect ??= copy.check;
   var all = true;
   copy.retained.clear();
   for (final p in copy.created.reversed) {

@@ -136,6 +136,38 @@ void main() {
     expect(File('${target.path}/$binderFileName').existsSync(), isTrue, reason: 'the binder file was deleted with no coordination');
   });
 
+  // R-8: the root is released before the page publish enters coordination (not in
+  // the coordinator's grant, which protects a call on its own), so only the
+  // caller's earlier decision can refuse it.
+  test('a binder from a template: the root released before a page publish is entered: no page is published', () async {
+    final nb = Notebook(
+      PageStore(pages),
+      buildModules(),
+      saveDelay: Duration.zero,
+      bindersFile: File('$real/app/binders.json'),
+      templatesDirectory: Directory('$real/app/templates'),
+      storeFactory: (d) => _ReleasingStore(d, real),
+    );
+    opened.add(nb);
+    await nb.load();
+    final src = await Directory('$real/src').create();
+    final section = await nb.addBinder(src.path);
+    await nb.createPage(binderPath: section.path);
+    await nb.flush();
+    final t = await nb.saveBinderAsTemplate(section.path, name: 'Tpl');
+    await nb.removeBinder(section.path);
+    final target = await Directory('$real/binders/Made').create(recursive: true);
+    registerCoordinator(real, _PassThrough());
+    _ReleasingStore.armed = true;
+    addTearDown(() => _ReleasingStore.armed = false);
+    try {
+      await nb.createBinderFromTemplate(t, target.path, openCover: false);
+    } on Object {
+      // Busy: what matters is what is on disk.
+    }
+    expect(canvasFiles(target), isEmpty, reason: 'a page was published with no coordination');
+  });
+
   test('a binder from a template whose pages have attachments: the root released after the first page\'s rollback delete keeps the copies', () async {
     final nb = make();
     await nb.load();
@@ -173,6 +205,27 @@ void main() {
     final left = [for (final e in target.listSync(recursive: true)) if (e is File && e.path.endsWith('.bin')) e.path];
     expect(left, isNotEmpty, reason: 'the copies were deleted with no coordination');
   });
+}
+
+/// A page store that releases its root just before a new page's publish call.
+class _ReleasingStore extends PageStore {
+  _ReleasingStore(super.directory, this.root);
+
+  static var armed = false;
+  final String root;
+
+  @override
+  Future<bool> saveNew(
+    NotedPage page, {
+    Future<void> Function()? beforePublish,
+    void Function(FileStamp?)? onPublishStamp,
+    String? at,
+    bool Function()? stillAllowed,
+    CoordinationCheck? expect,
+  }) {
+    if (armed) unregisterCoordinator(root);
+    return super.saveNew(page, beforePublish: beforePublish, onPublishStamp: onPublishStamp, at: at, stillAllowed: stillAllowed, expect: expect);
+  }
 }
 
 /// Runs every call's body at once.
