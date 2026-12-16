@@ -7,12 +7,10 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
-import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted_core/noted_core.dart';
 import 'support/notebook_folder.dart';
-import 'support/real_io.dart';
 
 // Binder folders take the binder's name and follow renames (task 6).
 void main() {
@@ -107,7 +105,7 @@ void main() {
       await nb.flush();
       final s = saved();
       expect((s['binders']! as List).map((p) => name(p as String)), ['Work']);
-      expect((s['binderIds']! as Map).keys.map((p) => name(p)), ['Work']);
+      expect((s['binderIds']! as Map).keys.map((p) => name(p as String)), ['Work']);
       expect((s['namedFolders']! as List), [id]);
       expect(s.containsKey('folderRenames'), isFalse);
       // No recovery entry was kept under the old folder: the record is gone at once.
@@ -276,11 +274,10 @@ void main() {
       final nb = make();
       await nb.load();
       final a = await nb.createBinder();
-      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage(binderPath: a.path);
       await nb.createPage();
       await nb.flush();
       final p = a.path;
-      final text = File('$p/$x.canvas').readAsStringSync();
       // A page of this binder that has not arrived here (another device's sync).
       final stray = NotedPage.create(PageMeta.create(id: 'ffffffffffffffff', title: 'Not here yet', order: 0));
       final rs = nb.recoveryStoreForTest!;
