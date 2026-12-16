@@ -1062,7 +1062,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0084 — Instant new pages and binders
 - **Date:** 2026-10-26
-- **Status:** Active (supersedes the prompt when creating a top-level standalone page in 0056, and "New binder asks for a folder" in 0049; extends 0038); extended by 0087 (binders from templates); amended by 0176
+- **Status:** Active (supersedes the prompt when creating a top-level standalone page in 0056, and "New binder asks for a folder" in 0049; extends 0038); extended by 0087 (binders from templates); amended by 0176; "Renaming the binder later doesn't rename its folder" (a build-team default) superseded by 0278
 - **Decision:**
   - **New page:** the + next to Pages, the "New page" menu item and Ctrl+N (a registry command that also works while a note or the title is being edited) create the page at once in the default page folder.
     - The page opens with the caret in its title, which is an inline field above the canvas. *(Amended by 0176: in the desktop shell the field is at the top of the canvas column, under the breadcrumb.)* Enter or leaving the field renames the page.
@@ -1076,7 +1076,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **New binder:** created at once in a new subfolder of the default binder folder, named after the binder.
     - A taken name gets a number: "New binder 2", "New binder 3" and so on.
     - Characters not allowed in file names are replaced.
-    - Its cover opens with the title field focused. Renaming the binder later doesn't rename its folder.
+    - Its cover opens with the title field focused. Renaming the binder later doesn't rename its folder. *(Superseded by 0278: the folder follows the title.)*
   - **Folder pickers kept:** "New binder in another folder…" keeps the picker. "Open binder…" opens an existing binder folder with the picker and refuses a folder with no binder file.
 - **Rationale:** Creating a page or binder should be one action, with the location chosen once in settings and changed per page only when needed.
 - **Alternatives considered:** asking where to store every new top-level page (0056); asking for a folder for every new binder (0049).
@@ -1123,7 +1123,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0087 — New binder from template creates at once
 - **Date:** 2026-10-26
-- **Status:** Active (extends 0057 and 0084)
+- **Status:** Active (extends 0057 and 0084); the folder keeping the template's name superseded by 0278 (it follows the binder's title)
 - **Decision:**
   - After the template is chosen, "New binder from template…" creates the binder at once, as New binder does (0084).
   - **Where:** in a new subfolder of the default binder folder named after the template ("Project", then "Project 2" and so on, with characters that aren't allowed in file names replaced). There is no folder picker.
@@ -1975,7 +1975,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0140 — Binders found by id; removed binders remembered
 - **Date:** 2026-11-05
-- **Status:** Active (amends 0050 and 0136; the two judgement calls confirmed by the maintainer)
+- **Status:** Active (amends 0050 and 0136; the two judgement calls confirmed by the maintainer); a writable binder found again by id beside its gone folder amended by 0278
 - **Decision:**
   - **Discovery.** Noted looks for binder files it doesn't list in the default binder folder, the default and chosen page folders, standalone folders and the parents of listed binders (at most 20 places and 1000 folders each, one level deep). A binder found there with a new id is added to the sidebar. The search itself only reads, and its one write is `binders.json`. Adding a found binder opens it as any binder is opened: its conflict copies are merged and its recovery entries replayed. Discovery writes nothing else.
   - **`binders.json` gains two optional fields:** `binderIds` (the id each listed folder holds) and `removedBinders` (ids this device took out of its list, at most 1000, oldest dropped). `format` stays 1, and older builds keep both fields (`docs/file-format.md` §9).
@@ -2598,7 +2598,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0184 — Held edits: a binder folder that stops holding this binder is read-only before anything is written
 - **Date:** 2026-11-16
-- **Status:** Active (the build team (PM), run 2026-11-16-01, from the reviewed note `2026-11-15-01-held-edits` revision 3.5; amends 0165); "What the user sees" amended by 0188
+- **Status:** Active (the build team (PM), run 2026-11-16-01, from the reviewed note `2026-11-15-01-held-edits` revision 3.5; amends 0165); "What the user sees" amended by 0188; re-keying after a verified folder rename amended by 0278
 - **Decision:**
   - **Rule.** When a binder folder is seen to hold another binder's file, a damaged binder file or no binder file, it is marked unwritable before anything else. Every job that writes or deletes in a binder folder checks the binder file inside the folder lock, at the start of its own turn. The open page's unsaved edits go to recovery (0070, 0137), never into that folder. Nothing in the folder is written or deleted by this change, and recovery entries are removed only by settling (0156).
   - **The hold.** `BinderSection.hold` is `otherBinder`, `damaged` or `missing`, in memory only; while it is set the binder counts as locked, so the checks made before a job waits for the lock refuse too. It is set by the watcher's read of the binder file under the folder lock (an aside of the file being replaced, with no file, sets nothing), or by a job's gate when the file holds another binder's id; a missing or unreadable file at a job's gate refuses that job only and leaves the verdict to the watcher. It is cleared by a locked read of this binder's own readable id, by Use this binder or by Remove binder. Use this binder is offered as soon as the hold is set.
@@ -3673,6 +3673,20 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Limits:** a crash before a mark write's temp file is complete, or a temp that counts as older than its slot (for example after the clock was set back, or the slot was copied or restored), loses that last change, so one redo can bring back a box deleted just before. A page with more than 64 entry files falls back to the first free slot. Rounds and parked state are not stored: 0183's three rounds and its one extra round after a file change start again after each start (a move keeps them). An older app ignores the key, replays the entry as before and drops the key on a re-key.
 - **Rationale:** the mark was kept in memory only, so after a restart the entry of a merged copy was replayed as an ordinary recovery entry, bringing back boxes deleted since the merge (run 2026-12-13-02, "Needs the maintainer" 5).
 - **Alternatives considered:** a separate marker file per entry (another file to keep in step); combining a marked entry on a move (the combined generation starts without the mark and merges again, 0227's limit); keeping the mark in memory (the gap stays).
+
+## 0278 — Binder folders take the binder's name and follow renames
+- **Date:** 2026-12-16
+- **Status:** Active (the maintainer, 2026-12-14: folders named after their binders, following renames; the rules below by the build team (PM) from the reviewed note `2026-12-15-01-t6-binder-folder-name`, run 2026-12-15-01, task 6). Supersedes 0084's "Renaming the binder later doesn't rename its folder", a build-team default never decided by the maintainer, and the matching part of 0087; amends 0140 and 0184
+- **Decision:**
+  - **Which folders.** Only a folder Noted named: a new binder's, a binder's from a template, and, on upgrade, a listed binder's whose folder is "New binder" or "New binder N" directly in the default binder folder. This device keeps the name it gave each one in `binders.json` (`namedFolders`, device-local). A folder the user picked or opened, or renamed to a name Noted didn't give, is never renamed.
+  - **Name.** The binder's title made safe for every in-scope cloud and file system: characters not allowed are replaced, reserved names and `_vti_` are changed, a trailing dot or space is removed, and the name is cut to fit (80 UTF-16 units, less on a long Windows path). A taken name gets a number ("Work 2"), counted in the same cut.
+  - **When.** When a new title lands: typed on the cover, landed on a retry, or synced from another device. A rename that can't run now (a page of the binder open, a save, a share, a move, a template operation, an AI write waiting for approval, a delete hold, a folder-access entry inside the binder) is recorded as due and runs at the next page open elsewhere, when that work ends, or at the next launch.
+  - **How.** One queued job under the parent's and the folder's locks checks every blocker again, moves the folder with an exclusive move (never a copy and delete), and points the list at the new folder in the same list write that records the move (`folderMoves`, device-local). Recovery entries under the old folder are re-keyed to the new one and never replayed in place; the record stays until a complete listing leaves no entry under the old folder. Files left in the old folder are reported and never deleted.
+  - **Another device's rename (amends 0140).** A writable binder whose folder is gone is found again by its `binderId` in a single folder beside it, only after a complete listing, and only when the old folder holds no binder or page file. An open page's edits are saved or kept before its editor moves.
+  - **Recovery (amends 0184).** After a verified rename or re-home, the binder's recovery entries are re-keyed to the new folder through the existing replay rules, only while that folder is verified to hold the binder, never for a folder held as `otherBinder`.
+  - **Limits.** There is no command to rename a folder the user named. On macOS, a folder whose name is in a different Unicode normal form from the one Noted gave can lose its place in `namedFolders`.
+- **Rationale:** a folder's name should say which binder it holds, in the file manager and in a cloud's web view.
+- **Alternatives considered:** never renaming (0084's earlier default); renaming every binder folder, including folders the user picked or named (it would rename the user's own folders).
 
 ---
 
