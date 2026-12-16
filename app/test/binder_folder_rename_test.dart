@@ -12,6 +12,7 @@ import 'package:noted/src/ai/ai_access_service.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/icloud_folders.dart';
 import 'package:noted/src/notebook.dart';
+import 'package:noted/src/recovery_store.dart' show RecoveryAiOrigin, RecoveryConsumed, RecoveryLanded;
 import 'package:noted_box_ai/noted_box_ai.dart';
 import 'package:noted_core/noted_core.dart';
 import 'package:noted_core/src/storage/folder_walk.dart' show debugAppleMode;
@@ -591,6 +592,69 @@ void main() {
       expect(readPage(File('$q/$x.canvas').readAsStringSync()).node('latebox'), isNotNull);
       expect(Directory(p).existsSync(), isFalse, reason: 'the old folder is never re-created');
       expect(rs.indexEntries.where((e) => norm(e.folder) == norm(p)), isEmpty);
+    });
+  });
+
+  // Test 6, marked entries: each is moved as an exact copy that keeps its mark.
+  group('marked recovery entries under the old folder', () {
+    // A binder with page x, and an edited copy of x kept under the old folder
+    // with the extra [write] arguments; returns what a test needs.
+    Future<({Notebook nb, String id, String p, String x, NotedPage edited, String text})> setup() async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final text = File('${a.path}/$x.canvas').readAsStringSync();
+      final box = BoxRecord.create(id: 'markedbox', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'marked', rev: 'r-marked');
+      final edited = readPage(text).let((pg) => NotedPage.fromParts(pg.top, pg.meta, [...pg.nodes, box]));
+      return (nb: nb, id: a.binder!.id, p: a.path, x: x, edited: edited, text: text);
+    }
+
+    test('an AI-origin entry is moved with its origin', () async {
+      final t = await setup();
+      const origin = RecoveryAiOrigin(code: 'code1', hash: 'hash1', box: 'aibox', mode: 'append');
+      final rs = t.nb.recoveryStoreForTest!;
+      await rs.write(folder: t.p, page: t.edited, baseText: t.text, time: DateTime.now(), ai: origin);
+      await retitle(t.nb, t.p, 'Work');
+      await until(t.nb, () => rs.indexEntries.every((e) => name(e.folder) == 'Work'));
+      expect(rs.indexEntries, hasLength(1));
+      expect(rs.indexEntries.single.ai, origin, reason: 'the origin travels with the copy');
+      expect(Directory(t.p).existsSync(), isFalse);
+      expect(t.nb.folderMovesForTest, isEmpty, reason: 'nothing is left under the old folder: the record goes, the held entry stays at the new one');
+    });
+
+    test('a settle-marked entry is moved with its mark and settles at the new folder', () async {
+      final t = await setup();
+      final rs = t.nb.recoveryStoreForTest!;
+      await rs.write(folder: t.p, page: t.edited, baseText: t.text, time: DateTime.now(), landed: RecoveryLanded.settle(out: t.text));
+      await retitle(t.nb, t.p, 'Work');
+      await until(t.nb, () => rs.indexEntries.every((e) => name(e.folder) != 'New binder'));
+      expect(rs.indexEntries.where((e) => name(e.folder) == 'New binder'), isEmpty);
+      expect(Directory(t.p).existsSync(), isFalse, reason: 'the old folder is never re-created');
+      expect(File('${pathOf(t.nb, t.id)}/${t.x}.canvas').readAsStringSync().contains('markedbox'), isFalse, reason: 'the marked edits are not applied again');
+    });
+
+    test('a merged copy is moved even where the new folder holds an entry of the page, and never waits', () async {
+      final t = await setup();
+      final rs = t.nb.recoveryStoreForTest!;
+      final q = '${binderRoot().path}/Work';
+      // An entry of the page already under the folder the binder is about to get.
+      final other = BoxRecord.create(id: 'otherbox', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(10, 10, 100, 40), data: RawJson.encode({'n': 2}), snapshotText: 'other', rev: 'r-other');
+      final theirs = readPage(t.text).let((pg) => NotedPage.fromParts(pg.top, pg.meta, [...pg.nodes, other]));
+      await rs.write(folder: q, page: theirs, baseText: t.text, time: DateTime.now());
+      await rs.write(
+        folder: t.p,
+        page: t.edited,
+        baseText: t.text,
+        time: DateTime.now(),
+        consumed: RecoveryConsumed(copyTime: DateTime.now().millisecondsSinceEpoch),
+      );
+      await retitle(t.nb, t.p, 'Work');
+      await until(t.nb, () => rs.indexEntries.every((e) => name(e.folder) != 'New binder'));
+      expect(rs.indexEntries.where((e) => name(e.folder) == 'New binder'), isEmpty, reason: 'moved at once, not waiting for the other entry');
+      expect(Directory(t.p).existsSync(), isFalse);
     });
   });
 

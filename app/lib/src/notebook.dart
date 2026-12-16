@@ -19099,6 +19099,43 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return true;
   }
 
+  // A merged copy's entry under an old folder of a renamed binder is written
+  // again under the binder's folder, exactly and with its mark, never folded
+  // into an entry there; the old entry goes once the copy reads back. True once
+  // moved, false to try again.
+  Future<bool> _rekeyConsumedCopy(RecoveryStore rec, RecoveryEntry e, PageStore st, _ConsumedCopy source) async {
+    if (_lockProblem() != null) return false;
+    final toFolder = _normalizePath(st.directory.path);
+    final RecoveryEntry fresh;
+    try {
+      fresh = await rec.transaction(
+        (tx) => tx.write(
+          folder: toFolder,
+          page: e.page,
+          baseText: e.baseText,
+          time: DateTime.now(),
+          freshSlot: true,
+          landed: _clearedMarks.contains(e.gen) ? null : (_markOf(e.gen) ?? e.landed),
+          ai: e.ai,
+          consumed: source.record,
+        ),
+      );
+    } on Object catch (ex) {
+      debugPrint('Writing the re-keyed merged copy failed: $ex');
+      return false;
+    }
+    _carryAi(e.gen, fresh.gen);
+    _carryConsumed(source, source.record, e, fresh.gen);
+    if (!await rec.transaction((tx) => tx.verify(fresh, consumed: fresh.consumed))) {
+      _consumedCopies.remove(fresh.gen);
+      await _deleteEntry(rec, fresh);
+      return false;
+    }
+    _consumedCopies.remove(e.gen);
+    await _deleteEntry(rec, e);
+    return true;
+  }
+
   // The target part of an AI-origin entry's check on [page] (the file as read,
   // or the merge): a refusal holds the entry, with its reason.
   void _aiTargetPart(RecoveryEntry e, NotedPage page, String loc) {
@@ -19164,7 +19201,14 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // A consumed conflict copy is re-checked, not replayed (it is merged again
     // only when the file no longer holds it).
     final mark = _consumedCopies[e.gen];
-    if (mark != null) return _recheckConsumedCopy(rec, e, loc, mark);
+    if (mark != null) {
+      // Under an old folder of a renamed binder it is first moved, as an exact
+      // marked copy, also into a folder that holds an entry already (R-10).
+      if (_locOfFolder(e.folder) == null && _movedLocOf(e.folder) != null) {
+        return _rekeyConsumedCopy(rec, e, st, mark);
+      }
+      return _recheckConsumedCopy(rec, e, loc, mark);
+    }
     final base = e.baseText == null
         ? NotedPage.create(mine.meta)
         : _readForReplay(e.baseText!, 'the copy kept with the edits for $label');
