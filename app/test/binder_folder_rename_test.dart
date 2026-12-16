@@ -292,7 +292,7 @@ void main() {
       expect(nb.currentId, isNot(x), reason: 'the open waits for the rename');
       expect(created, isNull, reason: 'the new page is not opened before the rename');
       expect(File('$p/$x.canvas').readAsStringSync(), before);
-      expect(Directory(p).listSync().whereType<File>().where((f) => f.path.endsWith(".canvas")), hasLength(1), reason: "the new page waits: nothing is written at the old folder");
+      expect(Directory(p).listSync().whereType<File>().where((f) => f.path.endsWith('.canvas')), hasLength(1), reason: 'the new page waits: nothing is written at the old folder');
       gate.complete();
       await held;
       await opening;
@@ -735,6 +735,7 @@ void main() {
       await until(t.nb, () => rs.indexEntries.every((e) => name(e.folder) == 'Work'));
       expect(rs.indexEntries, hasLength(1));
       expect(rs.indexEntries.single.ai, origin, reason: 'the origin travels with the copy');
+      await until(t.nb, () => t.nb.folderMovesForTest.isEmpty); // the pass after the re-key retires the record
       expect(Directory(t.p).existsSync(), isFalse);
       expect(t.nb.folderMovesForTest, isEmpty, reason: 'nothing is left under the old folder: the record goes, the held entry stays at the new one');
     });
@@ -869,7 +870,7 @@ void main() {
       seams.failMoves = 0;
       await until(nb, () => folders().contains('Work'));
       expect(folders(), ['Work'], reason: 'the retry landed the title and the folder followed');
-      await nb.flush();
+      await until(nb, () => saved()['namedFolders'] is Map && (saved()['namedFolders']! as Map)[id] == 'Work'); // the list write follows the move
       expect(saved()['namedFolders'], {id: 'Work'});
       nb.dispose();
       opened.remove(nb);
