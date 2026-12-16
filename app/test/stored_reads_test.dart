@@ -45,6 +45,8 @@ const Map<String, _Allowed> _allowed = {
   // App state in the data folder, never in a storage location.
   'app/lib/src/app_settings.dart::AppSettings._read::readAsStringSync': (count: 1, reason: _appState),
   'app/lib/src/notebook.dart::Notebook._readSettingsBytesInner::readAsBytes': (count: 1, reason: _appState),
+  'app/lib/src/notebook.dart::Notebook._writeListChecked::readAsString': (count: 1, reason: _appState),
+  'app/lib/src/notebook.dart::Notebook._binderIdSync::readAsStringSync': (count: 1, reason: _appState),
   'app/lib/src/icloud_folders.dart::IcloudFolders._readList::readAsBytes': (count: 2, reason: _appState),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService._rawLog::readAsBytesSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService.mcpLogEntries::readAsBytesSync': (count: 1, reason: _appState),
