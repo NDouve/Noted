@@ -1073,6 +1073,11 @@ void main() {
         final a = idOf(await propose(code, page, box, [_idea]));
         await nb.refreshTrackerProposals(binderPath);
         final shown = NotebookTracker.trackerOpsSignature(savedBinder().trackerProposals.firstWhere((r) => r.id == a));
+        // A read of the binder file still open (a watcher check, a refresh)
+        // makes the delete fail on Windows (errno 32): let the notebook's reads
+        // settle first.
+        await until(() => !nb.trackerBusyForTest, what: 'the readings of the proposals to end');
+        await settleNotebooks(notebooks: [nb]);
         damage(File('$binderPath/$binderFileName'));
         var committed = 0;
         await expectLater(
