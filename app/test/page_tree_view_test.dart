@@ -986,7 +986,10 @@ void main() {
       await nb.flush();
       try {
         // A file in it can be open for a moment.
-        await busyRetry(() async => folder.renameSync('${dir.path}/Away-gone'));
+        // Into another parent folder: a writable binder renamed beside itself is
+        // found again by its id (task 6), so it would not be read-only.
+        await Directory('${dir.path}/elsewhere').create();
+        await busyRetry(() async => folder.renameSync('${dir.path}/elsewhere/Away-gone'));
       } on FileSystemException catch (e) {
         fail('the folder could not be renamed: $e');
       }

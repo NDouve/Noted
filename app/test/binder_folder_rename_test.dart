@@ -280,12 +280,14 @@ void main() {
       final before = File('$p/$x.canvas').readAsStringSync();
       final gate = Completer<void>();
       final held = locks.run(binderRoot(), () => gate.future); // the parent's lock: the job waits for it
+      // no-fixed-wait: lets the lock holder take the lock before the rename is queued
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(await nb.updateBinder(p, title: 'Work'), isTrue);
       // The job is queued and waits for the lock: the binder counts as renaming.
       final opening = nb.open(x);
       Object? created;
       final making = nb.createPage(binderPath: p).then<void>((v) => created = v, onError: (Object e) => created = e);
+      // no-fixed-wait: a negative check: nothing is opened while the job waits for its lock
       await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(nb.currentId, isNot(x), reason: 'the open waits for the rename');
       expect(created, isNull, reason: 'the new page is not opened before the rename');
@@ -326,10 +328,12 @@ void main() {
       await nb.flush();
       final gate = Completer<void>();
       final held = locks.run(binderRoot(), () => gate.future);
+      // no-fixed-wait: lets the lock holder take the lock before the rename is queued
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(await nb.updateBinder(a.path, title: 'Work'), isTrue);
       var removed = false;
       final removing = nb.removeBinder(a.path).then((_) => removed = true);
+      // no-fixed-wait: a negative check: removal is still waiting for the rename job
       await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(removed, isFalse, reason: 'removal waits for the rename job');
       expect(nb.binders, hasLength(1));
@@ -577,6 +581,7 @@ void main() {
         held = locks.run(pages, () => gate.future);
         await Future<void>.delayed(const Duration(milliseconds: 20));
         nb.current!.createBoxAt(const Bounds(60, 60, 0, 0));
+        // no-fixed-wait: gives the save chain time to start its job; the lock held beside it never lets it end
         await Future<void>.delayed(const Duration(milliseconds: 100));
       };
       expect(await nb.updateBinder(p, title: 'Work'), isTrue);
@@ -687,6 +692,7 @@ void main() {
       await retitle(nb, p, 'Work');
       // The watchers' events for the move arrive and are handled.
       for (var i = 0; i < 10; i++) {
+        // no-fixed-wait: lets the watcher events arrive; the old folder must never come back
         await Future<void>.delayed(const Duration(milliseconds: 60));
         await nb.settleRenamesForTest();
       }
@@ -909,6 +915,7 @@ void main() {
       nb.binderHook = (point, path) async {
         if (point != 'renamed-moved') return;
         typed = (title: 'Work', description: 'typed while the folder moved', owner: '');
+        // no-fixed-wait: lets the job run on while the user types; no condition to wait on
         await Future<void>.delayed(const Duration(milliseconds: 30));
       };
       expect(await nb.updateBinder(a.path, title: 'Work'), isTrue); // Enter
@@ -1240,6 +1247,7 @@ void main() {
         if (point == 'move-before-rename') await gate.future;
       };
       final move = nb.moveToLocation(x, binderPath: a.path);
+      // no-fixed-wait: a negative check: the hand rename is refused while the move holds the folder
       await Future<void>.delayed(const Duration(milliseconds: 50));
       await expectLater(
         nb.renameFolderToMatchTitle(a.path),
@@ -1337,6 +1345,7 @@ void main() {
         AiLinkWriteBox(code: code, session: 's1', app: 'Claude Code', box: 'aibox', mode: AiLinkMode.replace, content: 'hello'),
       );
       for (var i = 0; i < 100 && !asking; i++) {
+        // no-fixed-wait: bounded poll for the question to be asked (it has no event to wait on)
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
       expect(asking, isTrue, reason: 'the write is waiting for the user');
