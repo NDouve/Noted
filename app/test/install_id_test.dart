@@ -51,10 +51,58 @@ void main() {
     });
   }
 
-  test('unreadable (a folder in its place): an id for this run', () {
+  test('unreadable (a folder in its place): an id for this run, the folder untouched', () {
     Directory('${root.path}/cache/install-id').createSync(recursive: true);
-    final id = InstallId(directory: Directory('${root.path}/cache'));
-    expect(id.load(), matches(_hex32));
+    final a = InstallId(directory: Directory('${root.path}/cache')).load();
+    expect(a, matches(_hex32));
+    expect(FileSystemEntity.isDirectorySync(idFile().path), isTrue);
+    final b = InstallId(directory: Directory('${root.path}/cache')).load();
+    expect(b, isNot(a), reason: 'nothing was saved, so the next run makes another');
+  });
+
+  test('a leftover install-id.tmp is overwritten, and no .tmp remains', () {
+    Directory('${root.path}/cache').createSync();
+    File('${idFile().path}.tmp').writeAsStringSync('stale');
+    final v = InstallId(directory: Directory('${root.path}/cache')).load();
+    expect(idFile().readAsStringSync(), v);
+    expect(File('${idFile().path}.tmp').existsSync(), isFalse);
+  });
+
+  test('a valid id with a trailing newline is accepted as it is (load trims)', () {
+    Directory('${root.path}/cache').createSync();
+    final id = 'ab12' * 8;
+    idFile().writeAsStringSync('$id\r\n');
+    expect(InstallId(directory: Directory('${root.path}/cache')).load(), id);
+  });
+
+  group('the call order in main.dart', () {
+    String code() => File('lib/main.dart')
+        .readAsStringSync()
+        .split(RegExp(r'\r?\n'))
+        .where((l) => !l.trimLeft().startsWith('//'))
+        .join('\n');
+
+    test('appInstallId.load() runs inside the onOwned passed to openWhenOwned', () {
+      final src = code();
+      final open = src.indexOf('await openWhenOwned(');
+      final onOwned = src.indexOf('onOwned: () {', open);
+      final load = src.indexOf('appInstallId.load()', open);
+      final start = src.indexOf('startOwned(cleaner:', onOwned);
+      expect(open, greaterThan(0));
+      expect(onOwned, greaterThan(open));
+      expect(load, greaterThan(onOwned), reason: 'the load is in the onOwned closure');
+      expect(load, lessThan(start), reason: 'before anything else that starts when owned');
+    });
+
+    test('openWhenOwned calls onOwned before the first load', () {
+      final src = code();
+      final fn = src.indexOf('Future<({AiRunningLock? lock, AiLinkServer? link})> openWhenOwned(');
+      final owned = src.indexOf('onOwned?.call()', fn);
+      final load = src.indexOf('notebook.loadChecked()', fn);
+      expect(fn, greaterThan(0));
+      expect(owned, greaterThan(fn));
+      expect(load, greaterThan(owned));
+    });
   });
 
   test('not writable: the id lives in memory for this run', () {
