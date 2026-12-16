@@ -11671,6 +11671,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
       if (!_binders.containsKey(path) && renamedId != null) path = _pathOfId(renamedId) ?? path;
     }
+    // A delayed update (a cover closed while its binder's folder was renamed) carries
+    // the binder it showed: it goes to that binder where it is now.
+    if (shownId != null && _binderIds[_key(path)] != shownId) {
+      final at = _pathOfId(shownId);
+      if (at != null) path = at;
+    }
     final s = _binders[path];
     if (s == null || _pullOnly(path)) return false;
     final key = _key(path);
