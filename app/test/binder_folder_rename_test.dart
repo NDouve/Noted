@@ -1320,6 +1320,33 @@ void main() {
     });
   });
 
+  group('the file the user chose for a page with a twin id (R-9)', () {
+    test('stays the chosen file after the folder is renamed elsewhere, also while the page is open', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final original = readPage(File('${a.path}/$x.canvas').readAsStringSync());
+      final alt = File('${a.path}/alternate.canvas');
+      final box = BoxRecord.create(id: 'fromalt', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'alt', rev: 'r-alt');
+      alt.writeAsStringSync(writePage(NotedPage.fromParts(original.top, original.meta, [...original.nodes, box])));
+      await nb.adoptUnlistedPageFile(alt.path, x);
+      await nb.open(x);
+      expect(nb.current!.page.node('fromalt'), isNotNull, reason: 'the chosen file is the one open');
+      Directory(a.path).renameSync('${binderRoot().path}/Work');
+      await nb.checkFolders();
+      await nb.discoverBinders();
+      await nb.settleRenamesForTest();
+      expect(name(pathOf(nb, id)), 'Work');
+      expect(nb.currentId, x);
+      expect(nb.current!.page.node('fromalt'), isNotNull, reason: 'the same file is open again, not <id>.canvas');
+      expect(nb.current!.readOnly, isFalse);
+    });
+  });
+
   // R-10 negatives: a writable binder is re-homed only on a clear single match.
   group('a folder renamed elsewhere is not followed when it is not clear', () {
     test('the old folder still holds a page file', () async {

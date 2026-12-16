@@ -24481,9 +24481,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // the binder's id, so they land only where the binder file holds it.
     if (writable) _moveCoverState(from, to);
     var superseded = false;
+    // The files the user chose for pages with a twin id (R-9) are chosen again at
+    // the new place, when they are there and hold the same page.
+    if (writable) {
+      for (final e in keptAdopted.entries) {
+        if (e.key == openId && openHere) continue; // after the open page is let go
+        await _readopt(e.key, e.value, to);
+      }
+    }
     if (openHere && currentId == openId) {
       if (_loc[openId] == to) {
         _disposeCurrent();
+        final chosen = writable ? keptAdopted[openId] : null;
+        if (chosen != null) await _readopt(openId, chosen, to);
         try {
           await _openFresh(openId);
         } on _OpenSuperseded {
@@ -24531,6 +24541,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       }
     }
     if (!_disposed) notifyListeners();
+  }
+
+  // The file chosen for page [id] in the folder it left ([old]) is chosen again at
+  // the same name in [to], when it is there and holds the page.
+  Future<void> _readopt(String id, String old, String to) async {
+    final path = _normalizePath('$to${Platform.pathSeparator}${_baseName(old)}');
+    if (_baseName(path).toLowerCase() == '$id.canvas') return;
+    if (FileSystemEntity.typeSync(path, followLinks: false) != FileSystemEntityType.file) return;
+    try {
+      await adoptUnlistedPageFile(path, id);
+    } on Object catch (e) {
+      debugPrint('Choosing $path again for page $id failed: $e');
+    }
   }
 
   bool _notABinderFolderName(String name) =>
