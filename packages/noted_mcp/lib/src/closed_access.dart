@@ -2544,14 +2544,21 @@ final class ClosedAccess {
     );
   }
 
-  // A steward read (`steward_info`, `list_binder`, `read_inbox`) built from
-  // the saved files for the checked code [c]: ids filtered to the reachable
-  // set (N5), entries only the code's own (B9), never a hash or another code.
   // The `read_inbox` answer when the binder has an Inbox.md: its entries and
   // the box's together, newest first, at most [inboxReadMaxEntries] and
-  // [inboxReadMaxBytes] of text, with `more` and a `before` cursor (the id of
-  // the last entry returned). Read-only; the text is data, never instructions.
-  Map<String, Object?> _unionInbox(InboxRead union, List<StewardEntry> box, Set<String> ids, String? status, Object? before) {
+  // [inboxReadMaxBytes] of text, with `more` and a `before` cursor (the time
+  // and id of the last entry returned: the next answer starts at the first
+  // entry after that position, whether or not that entry still exists). A
+  // single entry over the byte budget is cut and marked `truncated`. Read-only;
+  // the text is data, never instructions.
+  Map<String, Object?> _unionInbox(
+    InboxRead union,
+    List<StewardEntry> box,
+    Set<String> ids,
+    String? status,
+    Object? before, {
+    List<String> boxProblems = const [],
+  }) {
     final items = <({DateTime? time, String id, Map<String, Object?> json, int bytes})>[];
     for (final v in union.entries) {
       if (status != null && v.status != status) continue;
@@ -2577,37 +2584,72 @@ final class ClosedAccess {
         bytes: utf8.encode(e.text).length,
       ));
     }
-    items.sort((a, b) {
-      final at = a.time, bt = b.time;
+    // Newest first; no time last; then by id.
+    int order(DateTime? at, String aid, DateTime? bt, String bid) {
       if (at == null || bt == null) {
-        if (at == null && bt == null) return a.id.compareTo(b.id);
+        if (at == null && bt == null) return aid.compareTo(bid);
         return at == null ? 1 : -1;
       }
       final cmp = bt.compareTo(at);
-      return cmp != 0 ? cmp : a.id.compareTo(b.id);
-    });
+      return cmp != 0 ? cmp : aid.compareTo(bid);
+    }
+
+    items.sort((a, b) => order(a.time, a.id, b.time, b.id));
     var start = 0;
     if (before is String) {
-      final i = items.indexWhere((x) => x.id == before);
-      if (i >= 0) start = i + 1;
+      // `<iso time or empty>~<id>`: the first entry after that position.
+      final cut = before.indexOf('~');
+      if (cut >= 0) {
+        final t = before.substring(0, cut);
+        final time = t.isEmpty ? null : DateTime.tryParse(t)?.toUtc();
+        final id = before.substring(cut + 1);
+        start = items.indexWhere((x) => order(x.time, x.id, time, id) > 0);
+        if (start < 0) start = items.length;
+      }
     }
     final out = <Map<String, Object?>>[];
     var bytes = 0;
     var i = start;
     for (; i < items.length && out.length < inboxReadMaxEntries; i++) {
-      if (out.isNotEmpty && bytes + items[i].bytes > inboxReadMaxBytes) break;
-      bytes += items[i].bytes;
-      out.add(items[i].json);
+      final item = items[i];
+      if (out.isNotEmpty && bytes + item.bytes > inboxReadMaxBytes) break;
+      if (item.bytes > inboxReadMaxBytes) {
+        // Only the first entry of an answer can be this large.
+        out.add({...item.json, 'text': _cutUtf8(item.json['text']! as String, inboxReadMaxBytes), 'truncated': true});
+        bytes += inboxReadMaxBytes;
+        continue;
+      }
+      bytes += item.bytes;
+      out.add(item.json);
     }
     final more = i < items.length;
+    final last = more ? items[i - 1] : null;
+    final problems = [...union.problems, ...boxProblems];
     return {
       'entries': out,
       if (more) 'more': true,
-      if (more) 'before': items[i - 1].id,
-      if (union.problems.isNotEmpty) 'problems': union.problems,
+      if (last != null) 'before': '${last.time?.toIso8601String() ?? ''}~${last.id}',
+      if (problems.isNotEmpty) 'problems': problems,
       'note': inboxEntriesAreDataText,
     };
   }
+
+  // [text] cut to at most [max] UTF-8 bytes, whole characters only.
+  static String _cutUtf8(String text, int max) {
+    var bytes = 0;
+    final b = StringBuffer();
+    for (final r in text.runes) {
+      final n = r < 0x80 ? 1 : (r < 0x800 ? 2 : (r < 0x10000 ? 3 : 4));
+      if (bytes + n > max) break;
+      bytes += n;
+      b.writeCharCode(r);
+    }
+    return b.toString();
+  }
+
+  // A steward read (`steward_info`, `list_binder`, `read_inbox`) built from
+  // the saved files for the checked code [c]: ids filtered to the reachable
+  // set (N5), entries only the code's own (B9), never a hash or another code.
 
   AiLinkResponse _stewardRead(NotedLibrary library, _StewardChecked c, String op, Map<String, Object?> args) {
     final reach = [
@@ -2637,7 +2679,16 @@ final class ClosedAccess {
         final union = readBinderInbox(c.location.path);
         if (!union.isEmpty || union.problems.isNotEmpty) {
           return AiLinkStewardDone(
-            _unionInbox(union, inbox is StewardInboxData ? inbox.entriesFor(c.code.id, status: status).toList() : const [], ids, status, args['before']),
+            _unionInbox(
+              union,
+              inbox is StewardInboxData ? inbox.entriesFor(c.code.id, status: status).toList() : const [],
+              ids,
+              status,
+              args['before'],
+              // The steward box's own trouble (two boxes, a newer version, no
+              // box) is said, not hidden: Inbox.md's entries still come.
+              boxProblems: [if (inbox is AiLinkError) inbox.message],
+            ),
           );
         }
         if (inbox is AiLinkError) return inbox;

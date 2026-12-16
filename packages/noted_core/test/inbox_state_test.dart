@@ -27,13 +27,65 @@ void main() {
     expect(s.entries.keys, ['a', 'c']);
     expect(s.entries['a']!.filed, [const InboxTarget('p', 'b')]);
     expect(s.entries['a']!.n, 2);
-    expect(s.entries['c']!.status, isNull);
+    expect(s.entries['c']!.status, 'weird', reason: 'an unknown status is kept as written');
+    expect(s.entries['c']!.knownStatus, isNull);
+    expect(s.entries['c']!.held, 0, reason: 'and holds nothing: the entry reads as open');
     expect(s.pending.keys, ['a:dev']);
     final back = jsonDecode(jsonEncode(s.toJson())) as Map;
     expect(back['future'], {'x': 1});
     expect((back['entries'] as Map)['a']['extra'], true);
     expect(read(null), same(InboxState.empty));
     expect(read([1]), same(InboxState.empty));
+  });
+
+  test('a read and write back keeps every unknown key and value, nested (0050)', () {
+    final json = {
+      'format': 1,
+      'created': 'c',
+      'identified': {'at': 't', 'by': 'future-way', 'why': {'x': [1, 2]}},
+      'zzz': {'deep': {'er': [true, null]}},
+      'entries': {
+        'a': {
+          'status': 'archived',
+          'at': 't',
+          'n': 2,
+          'filed': [
+            {'page': 'p', 'box': 'b', 'note': {'k': 'v'}},
+          ],
+          'filing': {'page': 'p', 'box': 'b', 'by': 'robot', 'tries': 3},
+          'future': [1, {'a': 2}],
+        },
+        'bad': 'junk',
+      },
+      'pending': {'a:d': {'text': 't', 'n': 1, 'at': 't', 'more': {'x': 1}}, 'b:d': 7},
+    };
+    final s = read(json);
+    expect(s.identifiedBy, 'future-way');
+    expect(s.adopted, isFalse);
+    expect(s.entries['a']!.knownStatus, isNull);
+    expect(jsonDecode(jsonEncode(s.toJson())), jsonDecode(jsonEncode(json)));
+    // The merge keeps them too.
+    final merged = InboxState.union([s, read({'entries': {'z': {'status': 'dismissed', 'n': 1}}})]);
+    final out = jsonDecode(jsonEncode(merged.toJson())) as Map;
+    expect(out['zzz'], {'deep': {'er': [true, null]}});
+    expect(out['identified'], {'at': 't', 'by': 'future-way', 'why': {'x': [1, 2]}});
+    expect((out['entries'] as Map)['bad'], 'junk');
+    expect((out['pending'] as Map)['b:d'], 7);
+    expect(((out['entries'] as Map)['a'] as Map)['future'], [1, {'a': 2}]);
+    expect((((out['entries'] as Map)['a'] as Map)['filed'] as List).single, {'page': 'p', 'box': 'b', 'note': {'k': 'v'}});
+    expect(((out['entries'] as Map)['a'] as Map)['status'], 'archived');
+    expect((((out['entries'] as Map)['a'] as Map)['filing'] as Map)['tries'], 3);
+  });
+
+  test('unfiled across copies (R-1): filed, cleaned up, a copy from before still holds it: not open', () {
+    final s = read({'entries': {'h': {'status': 'filed', 'at': 't', 'n': 1, 'removed': 1}}});
+    expect(inboxUnfiledOccurrences(s, 'h', 0, [1]), 0);
+    expect(inboxUnfiledOccurrences(s, 'h', 0, [2]), 1, reason: 'one more than the removed one');
+    final kept = read({'entries': {'h': {'status': 'filed', 'at': 't', 'n': 1}}});
+    expect(inboxUnfiledOccurrences(kept, 'h', 1, [1]), 0);
+    expect(inboxUnfiledOccurrences(kept, 'h', 2, [2]), 1);
+    expect(inboxUnfiledOccurrences(kept, 'h', 1, [3]), 2, reason: 'a copy holding more than Inbox.md and removed');
+    expect(inboxUnfiledOccurrences(InboxState.empty, 'h', 0, [1]), 1);
   });
 
   test('a newer format is read-only', () {

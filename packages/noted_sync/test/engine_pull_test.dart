@@ -80,6 +80,11 @@ void _cases(RemoteKind kind) {
 
     test('a binder\'s Inbox.md and its copy-shaped names are mirrored read-only; no other .md, nothing outside a binder', () async {
       h.remote.addFile('Noted/B1/noted-binder.json', Harness.b('{}'));
+      // Enough mirrored pages that one removed file stays under the guard's 20 percent, so only the
+      // retention rule (not the question) keeps the local inbox.
+      for (var i = 1; i <= 6; i++) {
+        h.remote.addFile('Noted/B1/c$i.canvas', Harness.b('C$i'));
+      }
       h.remote.addFile('Noted/B1/Inbox.md', Harness.b('inbox'));
       h.remote.addFile('Noted/B1/Inbox-conflict-0123abcd.md', Harness.b('copy'));
       h.remote.addFile('Noted/B1/Inbox (1).md', Harness.b('copy 1'));
@@ -90,7 +95,13 @@ void _cases(RemoteKind kind) {
       h.remote.addFile('Noted/Plain/Inbox.md', Harness.b('plain'));
       final r = await h.round();
       expect(r.error, isNull);
-      expect(h.tree(), ['B1/Inbox (1).md', 'B1/Inbox-conflict-0123abcd.md', 'B1/Inbox.md', 'B1/noted-binder.json']);
+      expect(h.tree(), [
+        'B1/Inbox (1).md',
+        'B1/Inbox-conflict-0123abcd.md',
+        'B1/Inbox.md',
+        for (var i = 1; i <= 6; i++) 'B1/c$i.canvas',
+        'B1/noted-binder.json',
+      ]);
       expect(h.read('B1/Inbox.md'), 'inbox');
       // A remote change is pulled; a remote delete never removes the local file.
       h.remote.replaceFile('Noted/B1/Inbox.md', Harness.b('inbox 2'));

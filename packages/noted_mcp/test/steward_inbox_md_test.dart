@@ -156,7 +156,7 @@ void main() {
     expect(((view['entries']! as List).last as Map)['occurrences'], 2, reason: 'the larger count');
     final hash = InboxFile.parse(File('$trips/Inbox-conflict-0123abcd.md').readAsBytesSync()).entries.last.hash;
     setState({
-      'entries': {hash: {'status': 'filed', 'at': '2026-12-15T11:00:00Z', 'n': 1, 'filed': [{'page': Ids.binderPage, 'box': 'bx'}]}},
+      'entries': {hash: {'status': 'filed', 'at': '2026-12-15T11:00:00Z', 'n': 1, 'removed': 1, 'filed': [{'page': Ids.binderPage, 'box': 'bx'}]}},
     });
     view = await read();
     final filed = (view['entries']! as List).first as Map;
@@ -171,6 +171,20 @@ void main() {
     );
     view = await read();
     expect(((view['entries']! as List).last as Map)['status'], 'dismissed');
+  });
+
+  test('R-1: filed, cleaned up (removed 1), a copy made before the cleanup still holds it: not open; one more occurrence in the copy is', () async {
+    final a = entry('2026-12-15T09:00:00Z', 'A', 'gone from Inbox.md');
+    writeInbox('Inbox.md', entry('2026-12-15T08:00:00Z', 'A', 'other'));
+    writeInbox('Inbox-conflict-0123abcd.md', a);
+    final h = InboxFile.parse(File('$trips/Inbox-conflict-0123abcd.md').readAsBytesSync()).entries.single.hash;
+    setState({'entries': {h: {'status': 'filed', 'at': 't', 'n': 1, 'removed': 1}}});
+    Map<String, Object?> gone(Map<String, Object?> v) => ((v['entries']! as List).firstWhere((e) => (e as Map)['id'] == 'md-$h') as Map).cast();
+    expect(gone(await read())['status'], 'filed');
+    writeInbox('Inbox-conflict-0123abcd.md', '$a\n$a');
+    final more = gone(await read());
+    expect(more['status'], 'open');
+    expect(more.containsKey('occurrences'), isFalse, reason: 'one unfiled occurrence');
   });
 
   test('an entry beyond the filed count is still open', () async {
@@ -218,6 +232,37 @@ void main() {
     final second = await read({'before': first['before']});
     expect(texts(second), [for (var i = 19; i >= 0; i--) 'entry $i']);
     expect(second.containsKey('more'), isFalse);
+  });
+
+  test('the cursor is a position: it continues from the first older entry even when its own entry is gone', () async {
+    final big = StringBuffer();
+    for (var i = 0; i < 105; i++) {
+      big.write('${entry(DateTime.utc(2026, 12, 15, 0, 0, i).toIso8601String(), 'w', 'entry $i')}\n');
+    }
+    writeInbox('Inbox.md', big.toString());
+    final first = await read();
+    expect(texts(first).last, 'entry 5');
+    // The entry the cursor names is removed (cleanup): the next page is the same.
+    writeInbox('Inbox.md', big.toString().replaceFirst(entry(DateTime.utc(2026, 12, 15, 0, 0, 5).toIso8601String(), 'w', 'entry 5'), ''));
+    final second = await read({'before': first['before']});
+    expect(texts(second), [for (var i = 4; i >= 0; i--) 'entry $i']);
+  });
+
+  test('an entry over the text budget is cut and marked truncated', () async {
+    writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'w', 'é' * 200000));
+    final e = ((await read())['entries']! as List).single as Map;
+    expect(e['truncated'], isTrue);
+    expect(utf8.encode(e['text']! as String).length, lessThanOrEqualTo(256 * 1024));
+    expect(e['text'], startsWith('é'));
+  });
+
+  test('a problem with the steward box is said in problems when Inbox.md has entries', () async {
+    writeInbox('Inbox.md', entry('2026-12-15T09:00:00Z', 'w', 'x'));
+    final f = File('$trips/${Ids.binderPage}.canvas');
+    f.writeAsStringSync(f.readAsStringSync().replaceFirst('"type":"$stewardInboxTypeId","v":1', '"type":"$stewardInboxTypeId","v":2'));
+    final view = await read();
+    expect(texts(view), ['x']);
+    expect(view['problems'], isNotEmpty);
   });
 
   test('a file that is not UTF-8 or too large is named as a problem, never silently dropped', () async {

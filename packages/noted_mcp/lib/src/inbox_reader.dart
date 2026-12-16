@@ -82,10 +82,14 @@ final class InboxRead {
   bool get isEmpty => entries.isEmpty;
 }
 
+// The bytes of [path], or null when it isn't downloaded, can't be read or is
+// over [inboxFileMaxBytes] (the length is checked before anything is read).
 List<int>? _read(String path) {
   try {
     if (isDataless(path)) return null;
-    return File(path).readAsBytesSync();
+    final f = File(path);
+    if (f.lengthSync() > inboxFileMaxBytes) return null;
+    return f.readAsBytesSync();
   } on FileSystemException {
     return null;
   }
@@ -127,11 +131,26 @@ InboxRead readBinderInbox(String folder) {
   final state = InboxState.union(states);
 
   final problems = <String>[];
-  final counts = <String, int>{};
+  final mainCounts = <String, int>{};
+  final copyCounts = <String, List<int>>{};
   final first = <String, InboxEntry>{};
   names.sort();
   for (final name in names) {
-    final bytes = _read('$folder$sep$name');
+    final path = '$folder$sep$name';
+    try {
+      if (!isDataless(path)) {
+        final size = File(path).lengthSync();
+        if (size > inboxFileMaxBytes) {
+          // Only inbox-shaped names get here; the header can't be checked
+          // without reading, so a copy shape is named, not parsed.
+          problems.add('$name: ${inboxTooLargeText((size / (1024 * 1024)).ceil())}');
+          continue;
+        }
+      }
+    } on FileSystemException {
+      continue;
+    }
+    final bytes = _read(path);
     if (bytes == null) continue;
     final isMain = inboxNameKind(name) == InboxNameKind.inbox;
     final file = InboxFile.parse(bytes, adopted: isMain && state.adopted);
@@ -141,7 +160,11 @@ InboxRead readBinderInbox(String folder) {
       continue;
     }
     for (final e in file.counts.entries) {
-      if ((counts[e.key] ?? 0) < e.value) counts[e.key] = e.value;
+      if (isMain) {
+        mainCounts[e.key] = e.value;
+      } else {
+        (copyCounts[e.key] ??= []).add(e.value);
+      }
     }
     for (final e in file.entries) {
       first.putIfAbsent(e.hash, () => e);
@@ -151,16 +174,17 @@ InboxRead readBinderInbox(String folder) {
   final views = <InboxView>[];
   for (final h in first.keys) {
     final e = first[h]!;
-    final count = counts[h]!;
+    final count = [mainCounts[h] ?? 0, ...?copyCounts[h]].reduce((a, b) => a > b ? a : b);
     final rec = state.record(h);
-    final unfiled = state.unfiled(h, count);
+    // R-1: the same rule a copy's merge uses.
+    final unfiled = inboxUnfiledOccurrences(state, h, mainCounts[h] ?? 0, copyCounts[h] ?? const []);
     views.add(
       InboxView(
         hash: h,
         time: e.time,
         writer: e.writer,
         text: e.body.trim(),
-        status: unfiled > 0 || rec?.status == null ? 'open' : rec!.status!,
+        status: unfiled > 0 || rec?.knownStatus == null ? 'open' : rec!.knownStatus!,
         filed: rec?.filed ?? const [],
         count: count,
         unfiledCount: unfiled,

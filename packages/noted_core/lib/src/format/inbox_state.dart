@@ -49,17 +49,25 @@ String _canonical(Object? v) {
 
 /// A page and, when known, the box an entry was filed into.
 final class InboxTarget {
-  const InboxTarget(this.page, this.box);
+  const InboxTarget(this.page, this.box, {this.extra = const {}});
 
   final String page;
   final String? box;
 
+  /// Keys this build doesn't know (not part of the target's identity).
+  final Map<String, Object?> extra;
+
   static InboxTarget? tryRead(Object? v) {
     if (v is! Map || v['page'] is! String) return null;
-    return InboxTarget(v['page']! as String, _str(v['box']));
+    final m = _map(v);
+    return InboxTarget(
+      m['page']! as String,
+      _str(m['box']),
+      extra: {for (final e in m.entries) if (!const {'page', 'box'}.contains(e.key)) e.key: e.value},
+    );
   }
 
-  Map<String, Object?> toJson() => {'page': page, if (box != null) 'box': box};
+  Map<String, Object?> toJson() => {...extra, 'page': page, if (box != null) 'box': box};
 
   @override
   bool operator ==(Object other) => other is InboxTarget && other.page == page && other.box == box;
@@ -108,8 +116,12 @@ final class InboxRecord {
     this.extra = const {},
   });
 
-  /// `filed`, `dismissed` or null (a filing in progress only).
+  /// `filed`, `dismissed`, null (a filing in progress only), or a value this
+  /// build doesn't know, kept as written ([knownStatus] is then null).
   final String? status;
+
+  /// [status] when this build knows it.
+  String? get knownStatus => status == 'filed' || status == 'dismissed' ? status : null;
 
   /// When the status was set, ISO 8601 (Noted's clock).
   final String? at;
@@ -133,8 +145,7 @@ final class InboxRecord {
   static InboxRecord? tryRead(Object? v) {
     if (v is! Map) return null;
     final m = _map(v);
-    final s = m['status'];
-    final status = s == 'filed' || s == 'dismissed' ? s! as String : null;
+    final status = _str(m['status']);
     final filed = <InboxTarget>[];
     final f = m['filed'];
     if (f is List) {
@@ -168,7 +179,7 @@ final class InboxRecord {
   int get rank => status == 'filed' ? 3 : (status == 'dismissed' ? 2 : (filing != null ? 1 : 0));
 
   /// The occurrences still held filed or dismissed in Inbox.md: `n - removed`.
-  int get held => n > removed ? n - removed : 0;
+  int get held => knownStatus != null && n > removed ? n - removed : 0;
 
   /// The union of two records of one hash (as 0262): the higher rank wins
   /// (filed over dismissed over a filing alone), then the earlier `at`, then
@@ -248,8 +259,10 @@ final class InboxState {
     this.created,
     this.identifiedAt,
     this.identifiedBy,
+    this.identifiedExtra = const {},
     this.entries = const {},
     this.pending = const {},
+    this.unreadable = const {},
     this.extra = const {},
   });
 
@@ -261,24 +274,34 @@ final class InboxState {
     if (json is! Map) return empty;
     final m = _map(json);
     final id = m['identified'];
-    final by = id is Map ? id['by'] : null;
     final entries = <String, InboxRecord>{};
+    final unreadable = <String, Object?>{};
     for (final e in _map(m['entries']).entries) {
       final r = InboxRecord.tryRead(e.value);
-      if (r != null) entries[e.key] = r;
+      if (r != null) {
+        entries[e.key] = r;
+      } else {
+        unreadable['entries/${e.key}'] = e.value;
+      }
     }
     final pending = <String, InboxPending>{};
     for (final e in _map(m['pending']).entries) {
       final p = InboxPending.tryRead(e.value);
-      if (p != null) pending[e.key] = p;
+      if (p != null) {
+        pending[e.key] = p;
+      } else {
+        unreadable['pending/${e.key}'] = e.value;
+      }
     }
     return InboxState(
       format: _count(m['format'], inboxStateFormat),
       created: _str(m['created']),
       identifiedAt: id is Map ? _str(id['at']) : null,
-      identifiedBy: by == 'header' || by == 'adopted' ? by! as String : null,
+      identifiedBy: id is Map ? _str(id['by']) : null,
+      identifiedExtra: id is Map ? {for (final e in _map(id).entries) if (!const {'at', 'by'}.contains(e.key)) e.key: e.value} : const {},
       entries: entries,
       pending: pending,
+      unreadable: unreadable,
       extra: {for (final e in m.entries) if (!_known.contains(e.key)) e.key: e.value},
     );
   }
@@ -292,8 +315,14 @@ final class InboxState {
   final String? created;
 
   /// When and how the file was identified as the inbox: `header` or `adopted`.
+  /// (another value is kept as written and counts as neither).
   final String? identifiedAt;
   final String? identifiedBy;
+  final Map<String, Object?> identifiedExtra;
+
+  /// Records and pending appends that couldn't be read, by `entries/<key>` or
+  /// `pending/<key>`, written back as they were.
+  final Map<String, Object?> unreadable;
 
   final Map<String, InboxRecord> entries;
   final Map<String, InboxPending> pending;
@@ -319,9 +348,16 @@ final class InboxState {
     'format': format,
     if (created != null) 'created': created,
     if (identifiedBy != null || identifiedAt != null)
-      'identified': {if (identifiedAt != null) 'at': identifiedAt, if (identifiedBy != null) 'by': identifiedBy},
-    'entries': {for (final e in entries.entries) e.key: e.value.toJson()},
-    if (pending.isNotEmpty) 'pending': {for (final e in pending.entries) e.key: e.value.toJson()},
+      'identified': {...identifiedExtra, if (identifiedAt != null) 'at': identifiedAt, if (identifiedBy != null) 'by': identifiedBy},
+    'entries': {
+      for (final e in entries.entries) e.key: e.value.toJson(),
+      for (final e in unreadable.entries) if (e.key.startsWith('entries/')) e.key.substring(8): e.value,
+    },
+    if (pending.isNotEmpty || unreadable.keys.any((k) => k.startsWith('pending/')))
+      'pending': {
+        for (final e in pending.entries) e.key: e.value.toJson(),
+        for (final e in unreadable.entries) if (e.key.startsWith('pending/')) e.key.substring(8): e.value,
+      },
   };
 
   /// The union of two states (a binder file and a copy of it).
@@ -343,6 +379,8 @@ final class InboxState {
       created: earlier(created, o.created),
       identifiedAt: idFirst ? identifiedAt : (o.identifiedAt ?? identifiedAt),
       identifiedBy: idFirst ? identifiedBy : (o.identifiedBy ?? identifiedBy),
+      identifiedExtra: {...o.identifiedExtra, ...identifiedExtra},
+      unreadable: {...o.unreadable, ...unreadable},
       entries: entries,
       pending: pending,
       extra: {...o.extra, ...extra},
@@ -359,6 +397,22 @@ final class InboxState {
     }
     return out;
   }
+}
+
+/// The unfiled occurrences of [hash] across Inbox.md and its copies (R-1):
+/// `max(0, mainCount - held) + max(0, max over copies (copyCount - mainCount
+/// - removed))`, where `held` is `n - removed` of its filed or dismissed
+/// record. [mainCount] is its occurrences in the inbox file (0 when none) and
+/// [copyCounts] those in each identified copy. The same rule decides what D
+/// appends from a copy.
+int inboxUnfiledOccurrences(InboxState state, String hash, int mainCount, Iterable<int> copyCounts) {
+  final removed = state.record(hash)?.removed ?? 0;
+  var extra = 0;
+  for (final c in copyCounts) {
+    final e = c - mainCount - removed;
+    if (e > extra) extra = e;
+  }
+  return state.unfiled(hash, mainCount) + extra;
 }
 
 /// Which occurrences of each hash of a copy [copy] Inbox.md is missing:

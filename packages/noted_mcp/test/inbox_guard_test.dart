@@ -20,7 +20,7 @@ void main() {
   // What may write the inbox or the binder file's member, or name those files.
   const inboxWriters = ['inboxAppend', 'inboxWithout', 'inboxNewFileBytes', 'inboxEntryText', 'withInboxState', 'withoutInboxState'];
   final writeApis = RegExp(
-    r'writeAs(Bytes|String)(Sync)?\s*\(|\.open(Sync)?\s*\(|FileMode\.(write|append|writeOnly)|\.rename(Sync)?\s*\(|\.delete(Sync)?\s*\(|\.create(Sync)?\s*\(|\.copy(Sync)?\s*\(|publishExclusive|RandomAccessFile',
+    r'writeAs(Bytes|String)(Sync)?\s*\(|\.open(Sync)?\s*\(|FileMode\.(write|append|writeOnly)|\.rename(Sync)?\s*\(|\.delete(Sync)?\s*\(|\.create(Sync)?\s*\(|\.copy(Sync)?\s*\(|publishExclusive|publishIfUnchanged|\bpublish\s*\(|ClosedWriter|RandomAccessFile',
   );
 
   test('only inbox_reader.dart names Inbox.md, and it has no write API and no writing function of the core', () {
