@@ -173,12 +173,29 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.byKey(const ValueKey('conflict-keep-mine')));
       await t.pump();
+      // The app rebuilds the canvas around the open page's controller.
+      Future<void> show(CanvasController c) => t.pumpWidget(
+        MaterialApp(
+          theme: notedThemeData(Brightness.light),
+          home: Scaffold(
+            body: PageCanvas(
+              controller: c,
+              unlockToKeep: ConflictUnlock(blocker: (_) => null, unlock: (m, o, {required keepTheirs}) => gate.future),
+            ),
+          ),
+        ),
+      );
       switch (action) {
         case 'delete, then Undo':
+          late DeletedPages deleted;
+          await t.runAsync(() async => deleted = await nb.delete('alpha'));
+          await show(nb.current!); // the page closed: another page is shown
+          await t.pump();
+          gate.complete(true);
+          await t.pumpAndSettle();
+          expect(find.text('The box changed. Choose again.'), findsNothing);
+          expect(controller.hasConflicts, isTrue, reason: 'nothing settled on the closed page\'s controller');
           await t.runAsync(() async {
-            final deleted = await nb.delete('alpha');
-            gate.complete(true);
-            await Future<void>.delayed(const Duration(milliseconds: 50));
             expect(File(store.pathFor('alpha')).existsSync(), isFalse, reason: 'nothing was saved back');
             await nb.undoDelete(deleted);
             await nb.open('alpha');
@@ -190,8 +207,10 @@ void main() {
           await t.runAsync(() async {
             await nb.flush();
             nb.dispose();
-            gate.complete(true);
-            await Future<void>.delayed(const Duration(milliseconds: 50));
+          });
+          gate.complete(true);
+          await t.pumpAndSettle();
+          await t.runAsync(() async {
             expect(recorded(readAlpha()), conflict, reason: 'the file keeps both versions');
           });
         default:
@@ -199,14 +218,18 @@ void main() {
             final b = await nb.addBinder((await Directory('${root.path}/binder').create()).path);
             await nb.moveToLocation('alpha', binderPath: b.path);
           });
+          // The move reopened the page: the app shows the new controller.
+          expect(identical(nb.current, controller), isFalse, reason: 'the move reopened the page');
+          await show(nb.current!);
+          await t.pump();
           gate.complete(true);
           await t.pumpAndSettle();
+          expect(nb.current!.hasConflicts, isTrue, reason: 'nothing settled');
+          expect(controller.hasConflicts, isTrue, reason: 'nothing settled on the old controller');
+          expect(find.text('The box changed. Choose again.'), findsNothing);
           await t.runAsync(() async {
             await nb.flush();
-            expect(readAlpha().node('e'), isNotNull);
             expect(nb.current?.page.id, 'alpha');
-            // A move reopens the page: its dialog is disposed and nothing is settled.
-            expect(identical(nb.current, controller), isFalse, reason: 'the move reopened the page');
             expect(recorded(readAlpha()), conflict, reason: 'the file in the new binder keeps both versions');
           });
       }
