@@ -4,6 +4,7 @@
 
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_appauth/flutter_appauth.dart';
 import 'package:noted_auth/noted_auth.dart';
@@ -23,7 +24,7 @@ const String appRedirectUri = 'io.github.ndouve.noted://auth';
 ///   loopback listener ([signInWithLoopback]).
 Future<AuthGrant> systemBrowserSignIn(AuthConfig config) {
   if (Platform.isIOS || Platform.isAndroid || Platform.isMacOS) {
-    return _appAuthSignIn(config);
+    return appAuthSignIn(config);
   }
   return signInWithLoopback(
     config: config,
@@ -31,7 +32,9 @@ Future<AuthGrant> systemBrowserSignIn(AuthConfig config) {
   );
 }
 
-Future<AuthGrant> _appAuthSignIn(AuthConfig config) async {
+/// The sheet-based sign-in. Public so a test can drive it on any host.
+@visibleForTesting
+Future<AuthGrant> appAuthSignIn(AuthConfig config) async {
   final AuthorizationResponse res;
   try {
     res = await const FlutterAppAuth().authorize(
@@ -43,7 +46,9 @@ Future<AuthGrant> _appAuthSignIn(AuthConfig config) async {
           tokenEndpoint: config.tokenEndpoint.toString(),
         ),
         scopes: config.scopes,
-        additionalParameters: AuthConfig.promptParameters,
+        // The plugin's own field: AppAuth-Android rejects `prompt` in
+        // additionalParameters.
+        promptValues: const [Prompt.selectAccount],
       ),
     );
   } on FlutterAppAuthUserCancelledException {

@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:noted/main.dart';
 import 'package:noted/src/app_settings.dart';
 import 'package:noted/src/menu_bar.dart';
+import 'package:noted/src/microsoft_account.dart';
 import 'package:noted/src/notebook.dart';
 import 'package:noted/src/window_channel.dart';
 import 'package:noted_canvas/noted_canvas.dart';
@@ -39,6 +40,7 @@ class ShellWorld {
     bool checked = true,
     ToolbarStyle toolbar = ToolbarStyle.tabs,
     WindowChannel? window,
+    MicrosoftAccount? microsoft,
   }) async {
     t.view.physicalSize = size * dpr;
     t.view.devicePixelRatio = dpr;
@@ -70,7 +72,7 @@ class ShellWorld {
       profileMarker: File('${dir.path}/binders.json'),
     )..toolbar = toolbar;
     final world = ShellWorld._(dir, nb, settings, first, second);
-    await t.pumpWidget(NotedApp(notebook: nb, settings: settings, window: window));
+    await t.pumpWidget(NotedApp(notebook: nb, settings: settings, window: window, microsoft: microsoft));
     await world.settle(t);
     return world;
   }

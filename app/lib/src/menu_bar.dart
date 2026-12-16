@@ -336,14 +336,23 @@ class AppMenuBarState extends State<AppMenuBar> {
       );
     final ms = widget.microsoft;
     if (ms != null) {
-      r.register(
-        Command(
-          id: AppCommands.helpAbout,
-          label: 'About Noted',
-          icon: Icons.info_outline_rounded,
-          invoke: () => showAboutNoted(context),
-        ),
-      );
+      r
+        ..register(
+          Command(
+            id: AppCommands.helpAccounts,
+            label: 'Accounts…',
+            icon: Icons.account_circle_outlined,
+            invoke: () => showAccounts(context, ms),
+          ),
+        )
+        ..register(
+          Command(
+            id: AppCommands.helpAbout,
+            label: 'About Noted',
+            icon: Icons.info_outline_rounded,
+            invoke: () => showAboutNoted(context),
+          ),
+        );
     }
     _appRegistries.add(r);
     // A check mark or label that changes (theme, toolbar, panel) redraws the bar.
@@ -946,7 +955,10 @@ class AppMenuBarState extends State<AppMenuBar> {
 
   List<_Entry> _help() => [
     _appItem(AppCommands.helpShortcuts),
-    if (widget.microsoft != null) _appItem(AppCommands.helpAbout),
+    if (widget.microsoft != null) ...[
+      _appItem(AppCommands.helpAccounts),
+      _appItem(AppCommands.helpAbout),
+    ],
   ];
 
   // Choosing an item ---------------------------------------------------------
