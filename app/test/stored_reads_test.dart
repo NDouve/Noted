@@ -44,6 +44,7 @@ typedef _Allowed = ({int count, String reason});
 const Map<String, _Allowed> _allowed = {
   // App state in the data folder, never in a storage location.
   'app/lib/src/app_settings.dart::AppSettings._read::readAsStringSync': (count: 1, reason: _appState),
+  'app/lib/src/install_id.dart::InstallId.load::readAsStringSync': (count: 1, reason: _appState),
   'app/lib/src/notebook.dart::Notebook._readSettingsBytesInner::readAsBytes': (count: 1, reason: _appState),
   'app/lib/src/icloud_folders.dart::IcloudFolders._readList::readAsBytes': (count: 2, reason: _appState),
   'app/lib/src/ai/ai_access_service.dart::AiAccessService._rawLog::readAsBytesSync': (count: 1, reason: _appState),
@@ -136,6 +137,7 @@ const Map<String, _Allowed> _allowed = {
   'app/lib/src/ai/ai_access_service.dart::AiAccessService.trimMcpLog::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/ai/ai_entry_log.dart::AiEntryLog._write::openSync': (count: 1, reason: _appState),
   'app/lib/src/ai/ai_running_lock.dart::AiRunningLock._tryOnce::openSync': (count: 1, reason: _writeOnly),
+  'app/lib/src/install_id.dart::InstallId.load::openSync': (count: 1, reason: _writeOnly),
   'app/lib/src/recovery_lock.dart::RecoveryLock._tryOnce::openSync': (count: 1, reason: _writeOnly),
   'packages/noted_core/lib/src/ai/locked_file.dart::withFileLock::openSync': (count: 1, reason: _writeOnly),
   'packages/noted_mcp/lib/src/closed_writer.dart::ClosedWriter.appendLog::open': (count: 1, reason: _writeOnly),

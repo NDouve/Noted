@@ -73,7 +73,9 @@ Future<void> _loadFonts() async {
 }
 
 // One golden pair (light, dark) per state of the box. The box has no canvas
-// here, so it has no device name: a draft without an owner is this device's.
+// here; the module's owner is the install id below.
+const _owner = 'e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0';
+
 final _scenarios = <String, Future<(TextFileData, FakeStore)> Function()>{
   'ok': () async {
     final store = FakeStore();
@@ -85,7 +87,7 @@ final _scenarios = <String, Future<(TextFileData, FakeStore)> Function()>{
     final store = PageFolderFakeStore();
     final data = await textData(store, _sample, name: 'todo.md');
     store.failPut = true;
-    return (data.copyWith(draft: '$_sample\n- water the plants'), store);
+    return (data.copyWith(draft: '$_sample\n- water the plants', draftBy: _owner), store);
   },
   // Another device's draft: the notice and the Save button.
   'other_device': () async {
@@ -115,7 +117,7 @@ void main() {
         t.view.devicePixelRatio = 1;
         addTearDown(t.view.reset);
         final (data, store) = await entry.value();
-        final module = TextFileModule();
+        final module = TextFileModule(draftOwner: () => _owner);
         await t.pumpWidget(
           MaterialApp(
             debugShowCheckedModeBanner: false,

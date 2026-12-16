@@ -55,7 +55,7 @@ void main() {
     );
     final c = CanvasController(
       NotedPage.create(PageMeta.create(id: 'p', title: '', order: 0)).insertNode(box),
-      ModuleRegistry()..register(TextFileModule()),
+      ModuleRegistry()..register(TextFileModule(draftOwner: () => device)),
       deviceName: device,
     );
     await t.pumpWidget(MaterialApp(home: Scaffold(body: PageCanvas(controller: c, attachments: store))));
