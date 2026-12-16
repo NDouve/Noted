@@ -538,6 +538,144 @@ void main() {
     }
   });
 
+  // Test 17: a keep after step 6 (a closed-page write queued before the move
+  // that lands under the old folder).
+  group('a keep after the swap', () {
+    test('the record stays while the chain is busy; the late entry re-keys to the new folder', () async {
+      final locks = FolderLocks();
+      final settings = AppSettings(settingsFile);
+      openedSettings.add(settings);
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: binders,
+        settings: settings,
+        folderLocks: locks,
+        folderCheckInterval: Duration.zero,
+      );
+      opened.add(nb);
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      final text = File('$p/$x.canvas').readAsStringSync();
+      final box = BoxRecord.create(id: 'latebox', typeId: 'test.other', dataVersion: 1, bounds: const Bounds(300, 300, 100, 40), data: RawJson.encode({'n': 1}), snapshotText: 'late', rev: 'r-late');
+      final edited = readPage(text).let((pg) => NotedPage.fromParts(pg.top, pg.meta, [...pg.nodes, box]));
+      // After the swap and before the post-swap pass a save of the open page starts and
+      // waits for its folder's lock: the save chain is busy through the swap.
+      final gate = Completer<void>();
+      Future<void>? held;
+      nb.binderHook = (point, path) async {
+        if (point != 'swapped') return;
+        held = locks.run(pages, () => gate.future);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        nb.current!.createBoxAt(const Bounds(60, 60, 0, 0));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      };
+      expect(await nb.updateBinder(p, title: 'Work'), isTrue);
+      await nb.settleRenamesForTest();
+      nb.binderHook = null;
+      final rs = nb.recoveryStoreForTest!;
+      await nb.recoverNowForTest();
+      expect(nb.folderMovesForTest.keys, [id], reason: 'kept while the save chain is busy, though no entry is left');
+      // The late keep lands under the old folder.
+      await rs.write(folder: p, page: edited, baseText: text, time: DateTime.now());
+      gate.complete();
+      await held;
+      final q = pathOf(nb, id);
+      await until(nb, () => readPage(File('$q/$x.canvas').readAsStringSync()).node('latebox') != null && nb.folderMovesForTest.isEmpty);
+      expect(readPage(File('$q/$x.canvas').readAsStringSync()).node('latebox'), isNotNull);
+      expect(Directory(p).existsSync(), isFalse, reason: 'the old folder is never re-created');
+      expect(rs.indexEntries.where((e) => norm(e.folder) == norm(p)), isEmpty);
+    });
+  });
+
+  // Test 21: an entry that waits keeps the record; a later rename extends it.
+  group('a waiting entry across two renames', () {
+    test('the record lists both old folders, and the entry re-keys once its page arrives', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      // A page of this binder that has not arrived here yet.
+      final stray = NotedPage.create(PageMeta.create(id: 'eeeeeeeeeeeeeeee', title: 'Arrives later', order: 0));
+      final rs = nb.recoveryStoreForTest!;
+      await rs.write(folder: p, page: stray, baseText: null, time: DateTime.now());
+      await retitle(nb, p, 'Work');
+      await nb.recoverNowForTest();
+      expect(nb.folderMovesForTest[id]!.from.map(name), ['New binder']);
+      await retitle(nb, pathOf(nb, id), 'Home');
+      await nb.recoverNowForTest();
+      final m = nb.folderMovesForTest[id]!;
+      expect(m.from.map(name), ['New binder', 'Work'], reason: 'the later rename extends from');
+      expect(name(m.to), 'Home');
+      expect(Directory(p).existsSync(), isFalse);
+      expect(rs.indexEntries.where((e) => name(e.folder) == 'New binder'), hasLength(1));
+      // Its page arrives by sync; the entry then lands at the binder's folder.
+      final home = pathOf(nb, id);
+      File('$home/eeeeeeeeeeeeeeee.canvas').writeAsStringSync(writePage(stray));
+      for (var i = 0; i < 3; i++) {
+        await nb.checkFile('$home/eeeeeeeeeeeeeeee.canvas'); // sync's watcher reports the arrived page
+        await nb.settleRenamesForTest();
+        await nb.recoverNowForTest();
+      }
+      expect(nb.folderMovesForTest, isEmpty);
+      expect(File('$home/eeeeeeeeeeeeeeee.canvas').existsSync(), isTrue);
+      expect(Directory(p).existsSync(), isFalse);
+      expect(Directory('${binderRoot().path}/Work').existsSync(), isFalse);
+    });
+  });
+
+  // Test 20: step 5 fails after the move; the same session re-homes by id.
+  group('a failed swap', () {
+    test('the claim and the renaming mark are cleared and the folder check re-homes the binder', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      File? aside;
+      // After the move the new folder's binder file is not there for a moment:
+      // the swap finds no binder at the new folder and stops.
+      nb.binderHook = (point, path) async {
+        if (point != 'renamed-moved') return;
+        final f = File('$path/$binderFileName');
+        aside = File('$path/$binderFileName.away')..writeAsBytesSync(f.readAsBytesSync());
+        f.deleteSync();
+      };
+      expect(await nb.updateBinder(p, title: 'Work'), isTrue);
+      await nb.settleRenamesForTest();
+      nb.binderHook = null;
+      expect(Directory(p).existsSync(), isFalse);
+      final q = '${binderRoot().path}/Work';
+      expect(Directory(q).existsSync(), isTrue);
+      // The binder file comes back; the listing still names the old folder.
+      File('$q/$binderFileName').writeAsBytesSync(aside!.readAsBytesSync());
+      aside!.deleteSync();
+      await nb.checkFolders(); // P is gone: the section is missing
+      await nb.discoverBinders(); // and found by id at the new folder
+      await until(nb, () => nb.binders.any((b) => b.binder?.id == id && name(b.path) == 'Work' && b.available));
+      await nb.flush();
+      await until(nb, () => (saved()['binders']! as List).map((e) => name(e as String)).contains('Work'));
+      expect((saved()['binders']! as List).map((e) => name(e as String)), ['Work']);
+      expect(nb.binders, hasLength(1));
+      // Neither the old name nor the claim is left behind: a new binder gets the next free name.
+      final b = await nb.createBinder();
+      expect(name(b.path), 'New binder 2');
+    });
+  });
+
   // Test 12: two devices rename the same folder.
   group('two devices rename the same folder', () {
     Notebook device2() {

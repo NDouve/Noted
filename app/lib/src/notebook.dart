@@ -24366,6 +24366,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _syncWatchers();
     if (writable) _recordFolderMove(id, from, to, renamed: renamed);
     await _saveSettings();
+    if (renamed) await _binderSeam('swapped', to);
     if (writable && !_disposed) {
       _queueCoverTries(force: false);
       // Entries kept under the old folder are re-keyed to the new one.
