@@ -79,6 +79,10 @@ final class TextFileData {
 // on every keystroke would be most of the cost of a commit.
 final Expando<String> _base64Cache = Expando<String>('embedded base64');
 
+/// How many times [TextFileCodec.decode] ran (a test counts them).
+@visibleForTesting
+int debugDecodes = 0;
+
 /// How many times embedded bytes were base64-encoded (a test counts them).
 @visibleForTesting
 int debugBase64Encodes = 0;
@@ -133,6 +137,7 @@ final class TextFileCodec extends BoxCodec<TextFileData> {
 
   @override
   TextFileData decode(Object? json, int storedVersion) {
+    debugDecodes++;
     if (json is! Map) {
       throw const FormatException('A text file holds an object.');
     }

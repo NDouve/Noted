@@ -333,13 +333,14 @@ class CanvasController extends ChangeNotifier {
   }
 
   /// Saves new content for box [id] through its codec. Returns the updated
-  /// record, or null if the box is gone or sealed (nothing changes).
+  /// record, or null if the box is gone, sealed or saved at a newer data
+  /// version than its codec reads (nothing changes).
   BoxRecord? commit(String id, Object? data) {
     if (_readOnly) return null;
     final box = _page.node(id);
     if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
     final codec = modules.codecs.codecFor(box.typeId);
-    if (codec == null) return null;
+    if (codec == null || box.dataVersion > codec.dataVersion) return null;
     final next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
     _mayShrink.add(id);
     _page = _page.replaceNode(next);
@@ -605,14 +606,15 @@ class CanvasController extends ChangeNotifier {
   /// Replaces box [id]'s data through its codec, optionally with new
   /// [bounds], and redraws. When [undo] is given, page undo replays it as a
   /// diff (and restores the old bounds) instead of keeping a copy of the
-  /// content. Returns the updated record, or null if the box is gone or
-  /// sealed (nothing changes, no undo step).
+  /// content. Returns the updated record, or null if the box is gone, sealed
+  /// or saved at a newer data version than its codec reads (nothing changes,
+  /// no undo step).
   BoxRecord? editBox(String id, Object? data, {Bounds? bounds, BoxEdit? undo}) {
     if (_readOnly) return null;
     final box = _page.node(id);
     if (box is! BoxRecord || box.isSealed || _disallowed.contains(box.typeId)) return null;
     final codec = modules.codecs.codecFor(box.typeId);
-    if (codec == null) return null;
+    if (codec == null || box.dataVersion > codec.dataVersion) return null;
     var next = commitBox(box, codec, data, device: deviceName, at: _stampTime);
     _mayShrink.add(id);
     if (bounds != null) next = next.withBounds(bounds);
