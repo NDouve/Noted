@@ -98,6 +98,9 @@ class CodeEditorBox<D> extends StatefulWidget {
     this.highlighting = const NoCodeHighlighting(),
     this.headerBuilder,
     this.readOnly = false,
+    this.onSessionEnded,
+    this.onData,
+    this.extraBytes,
   });
 
   final BoxContext<D> box;
@@ -127,6 +130,19 @@ class CodeEditorBox<D> extends StatefulWidget {
   /// The editor can't be changed (for example the text is too large to edit).
   final bool readOnly;
 
+  /// Called after an editing session that changed the data has ended and its
+  /// undo step is recorded (the text file saves then).
+  final VoidCallback? onSessionEnded;
+
+  /// Called with the data the editor now holds whenever it changes it (a
+  /// keystroke, a language change) or loads an outside change.
+  final ValueChanged<D>? onData;
+
+  /// Bytes a saved file holds beyond the UTF-8 of the editor's text, for a
+  /// text with this many lines (a byte order mark, CRLF line breaks, a final
+  /// line break). Counted against [maxBytes].
+  final int Function(int lineCount)? extraBytes;
+
   @override
   State<CodeEditorBox<D>> createState() => CodeEditorBoxState<D>();
 }
@@ -141,6 +157,7 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   late D _data;
   Object? _ownJson;
   late String _lastText;
+  late int _lastLines;
   late CodeLineEditingValue _lastValue;
   bool _applying = false;
   bool _blocked = false;
@@ -167,6 +184,7 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     _ownJson = widget.codec.encode(_data);
     _ctl = CodeLineEditingController.fromText(widget.textOf(_data));
     _lastText = _ctl.text;
+    _lastLines = _ctl.lineCount;
     _lastValue = _ctl.value;
     _ctl.addListener(_onController);
     _focus.addListener(_onFocus);
@@ -208,11 +226,13 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     _dropSession();
     _data = incoming;
     _ownJson = widget.codec.encode(incoming);
+    widget.onData?.call(incoming);
     _applying = true;
     _ctl.text = widget.textOf(incoming);
     _ctl.clearHistory();
     _applying = false;
     _lastText = _ctl.text;
+    _lastLines = _ctl.lineCount;
     _lastValue = _ctl.value;
     _notice = null;
     if (mounted) setState(() {});
@@ -238,6 +258,7 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
       return;
     }
     _lastText = text;
+    _lastLines = _ctl.lineCount;
     _lastValue = _ctl.value;
     _writeText(text);
   }
@@ -245,9 +266,12 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
   // Over the cap and longer than the last accepted text: a block that is over
   // (foreign data, a larger cap before) can still be trimmed, never grown.
   bool _refusedByCap(String text) {
-    if (text.length * 3 <= widget.maxBytes) return false;
-    final bytes = utf8.encode(text).length;
-    return bytes > widget.maxBytes && bytes > utf8.encode(_lastText).length;
+    final extra = widget.extraBytes?.call(_ctl.lineCount) ?? 0;
+    if (text.length * 3 + extra <= widget.maxBytes) return false;
+    final bytes = utf8.encode(text).length + extra;
+    if (bytes <= widget.maxBytes) return false;
+    final lastExtra = widget.extraBytes?.call(_lastLines) ?? 0;
+    return bytes > utf8.encode(_lastText).length + lastExtra;
   }
 
   void _writeText(String text) {
@@ -277,6 +301,7 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     }
     _data = next;
     _ownJson = widget.codec.encode(next);
+    widget.onData?.call(next);
     return true;
   }
 
@@ -306,8 +331,17 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     if (jsonDeepEquals(startJson, _ownJson)) return;
     final canvas = _canvas;
     if (canvas == null) return;
-    if (canvas.editBox(widget.box.boxId, _data, undo: widget.undoFor(start)) == null) _refused();
+    if (canvas.editBox(widget.box.boxId, _data, undo: widget.undoFor(start)) == null) {
+      _refused();
+      return;
+    }
+    widget.onSessionEnded?.call();
   }
+
+  /// Puts [next] in the page as this editor's own change, with no undo step
+  /// and no session (the text file's save does, after it wrote the file). The
+  /// editor keeps its text and history. False: the page refused it.
+  bool commitOwn(D next) => _write(next);
 
   /// Changes the data other than by typing (the code block's language) as its
   /// own undo step, after ending the open session. [next] must carry the
@@ -327,6 +361,7 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
     }
     _data = next;
     _ownJson = widget.codec.encode(next);
+    widget.onData?.call(next);
     if (mounted) setState(() {});
   }
 
@@ -364,6 +399,9 @@ class CodeEditorBoxState<D> extends State<CodeEditorBox<D>> {
               // Escape always leaves the editor (the canvas takes it), even
               // with a selection, so Tab never traps focus.
               CodeShortcutEscIntent: _EditorAction<CodeShortcutEscIntent>(enabledWhen: () => false, onInvoke: () {}),
+              // Ctrl+S is the canvas's (the text file's Save command): the
+              // editor binds the key but does nothing with it.
+              CodeShortcutSaveIntent: _EditorAction<CodeShortcutSaveIntent>(enabledWhen: () => false, onInvoke: () {}),
             },
           ),
         ),
@@ -391,4 +429,37 @@ class _EditorAction<T extends Intent> extends Action<T> {
     onInvoke();
     return null;
   }
+}
+
+/// The code in a read-only `re_editor` surface with line numbers: the code
+/// block's view and the text file's.
+class ReadOnlyCodeText extends StatefulWidget {
+  const ReadOnlyCodeText({super.key, required this.text});
+
+  final String text;
+
+  @override
+  State<ReadOnlyCodeText> createState() => _ReadOnlyCodeTextState();
+}
+
+class _ReadOnlyCodeTextState extends State<ReadOnlyCodeText> {
+  late final CodeLineEditingController _ctl = CodeLineEditingController.fromText(widget.text);
+
+  @override
+  void didUpdateWidget(ReadOnlyCodeText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.text != _ctl.text) {
+      _ctl.text = widget.text;
+      _ctl.clearHistory();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => buildCodeSurface(context, controller: _ctl, readOnly: true);
 }

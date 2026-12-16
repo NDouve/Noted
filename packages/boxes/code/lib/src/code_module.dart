@@ -8,8 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_canvas/noted_canvas.dart';
 import 'package:noted_core/noted_core.dart';
-import 'package:re_editor/re_editor.dart' show CodeLineEditingController;
 
+import 'box_placement.dart';
 import 'code_codec.dart';
 import 'code_editor_box.dart';
 import 'code_highlighting.dart';
@@ -86,31 +86,7 @@ final class CodeModule extends BoxModule<CodeData> {
 /// selected box or the page's content, and selects it.
 void insertCodeBlock(CanvasController c, Offset? centre) {
   if (c.readOnly) return;
-  const size = newCodeBoxSize;
-  Bounds at;
-  if (centre != null) {
-    at = Bounds(centre.dx - size.width / 2, centre.dy - size.height / 2, size.width, size.height);
-  } else {
-    const gap = 16.0;
-    const margin = 40.0;
-    Bounds? sel;
-    for (final n in c.page.nodes) {
-      if (n.id == c.selectedId) sel = n.bounds;
-    }
-    var x = margin, y = margin;
-    if (sel != null) {
-      x = sel.x;
-      y = sel.bottom + gap;
-    } else {
-      final all = c.page.nodes.map((n) => n.bounds).nonNulls.toList();
-      if (all.isNotEmpty) {
-        final u = all.reduce((a, b) => a.union(b));
-        x = u.x;
-        y = u.bottom + gap;
-      }
-    }
-    at = Bounds(x, y, size.width, size.height);
-  }
+  final at = newBoxBounds(c, centre, newCodeBoxSize);
   c.insertBox(createBox(const CodeCodec(), at, device: c.deviceName), autofocus: true);
 }
 
@@ -178,43 +154,18 @@ class _CodeHeader extends StatelessWidget {
 }
 
 // The read-only code block: the same surface as the editor, read-only.
-class _CodeView extends StatefulWidget {
+class _CodeView extends StatelessWidget {
   const _CodeView({required this.data});
 
   final CodeData data;
-
-  @override
-  State<_CodeView> createState() => _CodeViewState();
-}
-
-class _CodeViewState extends State<_CodeView> {
-  late final CodeLineEditingController _ctl = CodeLineEditingController.fromText(widget.data.text);
-
-  @override
-  void didUpdateWidget(_CodeView oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.data.text != _ctl.text) {
-      _ctl.text = widget.data.text;
-      _ctl.clearHistory();
-    }
-  }
-
-  @override
-  void dispose() {
-    _ctl.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _CodeHeader(
-          language: widget.data.language,
-          onCopy: () => Clipboard.setData(ClipboardData(text: widget.data.text)),
-        ),
-        Expanded(child: buildCodeSurface(context, controller: _ctl, readOnly: true)),
+        _CodeHeader(language: data.language, onCopy: () => Clipboard.setData(ClipboardData(text: data.text))),
+        Expanded(child: ReadOnlyCodeText(text: data.text)),
       ],
     );
   }

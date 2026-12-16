@@ -110,6 +110,6 @@ void main() {
       );
       await t.pump();
       await expectLater(find.byType(RepaintBoundary).first, matchesGoldenFile('goldens/code_block_${b.name}.png'));
-    });
+    }, skip: goldenSkip);
   }
 }

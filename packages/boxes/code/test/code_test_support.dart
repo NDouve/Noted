@@ -2,6 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import 'dart:io' show Platform;
+
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -61,10 +63,13 @@ final class CodeHarness {
   }
 }
 
+/// Goldens are made on Linux; other platforms render text differently.
+final bool goldenSkip = !Platform.isLinux;
+
 /// A widget test that takes the page down at its end: the editor's cursor
 /// blinks on timers that must be gone before a test finishes.
-void codeTest(String description, Future<void> Function(WidgetTester t) body) {
-  testWidgets(description, (t) async {
+void codeTest(String description, Future<void> Function(WidgetTester t) body, {bool skip = false}) {
+  testWidgets(description, skip: skip, (t) async {
     // The desktop keyboard: on the test default (Android) the editor has no
     // shortcuts, no Tab among them.
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
