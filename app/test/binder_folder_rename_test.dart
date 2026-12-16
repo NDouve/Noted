@@ -660,6 +660,48 @@ void main() {
     });
   });
 
+  // Test 14: the rename with the real directory watchers running; the old folder
+  // is never re-created (the Windows case: a watcher handle on a folder).
+  group('with the real file watchers', () {
+    test('the rename runs, the old folder is not re-created and the page saves at the new one', () async {
+      final settings = AppSettings(settingsFile);
+      openedSettings.add(settings);
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: binders,
+        settings: settings,
+        watchFiles: true,
+        watchDebounce: const Duration(milliseconds: 50),
+        folderCheckInterval: Duration.zero,
+      );
+      opened.add(nb);
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      await retitle(nb, p, 'Work');
+      // The watchers' events for the move arrive and are handled.
+      for (var i = 0; i < 10; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await nb.settleRenamesForTest();
+      }
+      expect(Directory(p).existsSync(), isFalse, reason: 'the old folder is never re-created');
+      expect(folders(), ['Work']);
+      final q = pathOf(nb, id);
+      expect(nb.binders.single.available, isTrue);
+      await nb.open(x);
+      nb.current!.createBoxAt(const Bounds(40, 40, 0, 0));
+      await nb.flush();
+      expect(readPage(File('$q/$x.canvas').readAsStringSync()).nodes.whereType<BoxRecord>(), hasLength(1));
+      expect(Directory(p).existsSync(), isFalse);
+    });
+  });
+
   // Step 7: the old folder is reported when it holds files after the swap.
   group('files left in the old folder', () {
     test('a file that appears in the old folder is reported and left alone', () async {
