@@ -115,7 +115,7 @@ void main() {
       final s = saved();
       expect((s['binders']! as List).map((p) => name(p as String)), ['Work']);
       expect((s['binderIds']! as Map).keys.map((p) => name(p as String)), ['Work']);
-      expect((s['namedFolders']! as List), [id]);
+      expect(s['namedFolders'], {id: 'Work'}, reason: 'the id and the name Noted gave');
       expect(s.containsKey('folderRenames'), isFalse);
       // No recovery entry was kept under the old folder: the record is gone at once.
       expect(nb.folderMovesForTest, isEmpty);
@@ -705,6 +705,112 @@ void main() {
       await nb.flush();
       expect(readPage(File('$q/$x.canvas').readAsStringSync()).nodes.whereType<BoxRecord>(), hasLength(1));
       expect(Directory(p).existsSync(), isFalse);
+    });
+  });
+
+  // B2 and B3: the name Noted gave is what says the folder is still Noted's.
+  group('the name Noted gave', () {
+    test('a template binder, named after its template, follows a title that differs from it and one retyped at once', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final t = await nb.saveBinderAsTemplate(a.path, name: 'Weekly');
+      final b = await nb.createBinderFromTemplateInDefault(t);
+      expect(name(b.path), 'Weekly');
+      expect(b.binder!.title, isNot('Weekly'), reason: 'the template binder carried its own title');
+      expect(nb.namedFolderNamesForTest[b.binder!.id], 'Weekly');
+      await retitle(nb, b.path, 'Work');
+      expect(folders(), containsAll(['Work', 'New binder']));
+      expect(folders(), isNot(contains('Weekly')));
+      // Typed twice in a row: the folder follows the last title.
+      final c = await nb.createBinderFromTemplateInDefault(t);
+      expect(await nb.updateBinder(c.path, title: 'First'), isTrue);
+      expect(await nb.updateBinder(pathOf(nb, c.binder!.id), title: 'Second'), isTrue);
+      await nb.settleRenamesForTest();
+      await until(nb, () => folders().contains('Second'));
+      expect(folders(), contains('Second'));
+      expect(folders(), isNot(contains('First')));
+      expect(nb.namedFolderIdsForTest, contains(c.binder!.id));
+    });
+
+    test('a title that lands on a retry renames the folder, and the id survives a restart', () async {
+      final seams = Seams();
+      final settings = AppSettings(settingsFile);
+      openedSettings.add(settings);
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(),
+        saveDelay: Duration.zero,
+        bindersFile: binders,
+        settings: settings,
+        binderStoreFactory: (d) => SeamStore(d, seams),
+        folderCheckInterval: Duration.zero,
+        coverRetryFirst: const Duration(milliseconds: 60),
+      );
+      opened.add(nb);
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      await nb.createPage();
+      await nb.flush();
+      seams.failMoves = 100;
+      expect(await nb.updateBinder(a.path, title: 'Work'), isFalse);
+      expect(folders(), ['New binder']);
+      seams.failMoves = 0;
+      await until(nb, () => folders().contains('Work'));
+      expect(folders(), ['Work'], reason: 'the retry landed the title and the folder followed');
+      await nb.flush();
+      expect(saved()['namedFolders'], {id: 'Work'});
+      nb.dispose();
+      opened.remove(nb);
+      final again = make();
+      await again.load();
+      expect(again.namedFolderNamesForTest, {id: 'Work'}, reason: 'the id and its name survive a restart');
+      await retitle(again, pathOf(again, id), 'Home');
+      expect(folders(), ['Home']);
+    });
+
+    test('a title that arrives from another device renames the folder', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      await nb.createPage();
+      await nb.flush();
+      // Another device writes a new title into the binder file.
+      final file = File('${a.path}/$binderFileName');
+      final json = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+      json['title'] = 'From elsewhere';
+      file.writeAsStringSync(jsonEncode(json));
+      await nb.checkBinderFile(file.path, force: true);
+      await until(nb, () => folders().contains('From elsewhere'));
+      expect(folders(), ['From elsewhere']);
+      expect(name(pathOf(nb, id)), 'From elsewhere');
+    });
+
+    test('the old list form reads, and a name that is not one Noted gave drops the id', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final id = a.binder!.id;
+      await retitle(nb, a.path, 'Work');
+      await nb.flush();
+      nb.dispose();
+      opened.remove(nb);
+      final state = jsonDecode(binders.readAsStringSync()) as Map<String, Object?>;
+      state['namedFolders'] = [id]; // the first form: ids only
+      binders.writeAsStringSync(jsonEncode(state));
+      Directory('${binderRoot().path}/Work').renameSync('${binderRoot().path}/Mine');
+      final again = make();
+      await again.load();
+      await again.discoverBinders();
+      await again.settleRenamesForTest();
+      await retitle(again, pathOf(again, id), 'Other');
+      expect(folders(), ['Mine'], reason: 'the user named it: not renamed');
+      expect(again.namedFolderIdsForTest, isNot(contains(id)));
     });
   });
 

@@ -556,7 +556,7 @@ void main() {
                 // more): nothing is listed and binders.json is as it was.
                 expect(nb.binders, isEmpty);
                 // (The list now also carries the empty `namedFolders` of the folder-name step.)
-                expect(saved(), {'format': 1, 'binders': <String>[], 'binderIds': <String, Object?>{}, 'namedFolders': <String>[]});
+                expect(saved(), {'format': 1, 'binders': <String>[], 'binderIds': <String, Object?>{}, 'namedFolders': <String, Object?>{}});
                 return;
               }
               final live = nb.binders.single;

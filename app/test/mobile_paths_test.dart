@@ -174,7 +174,7 @@ void _guardTests() {
     expect(
       File('${root.path}/app/binders.json').readAsStringSync(),
       '{"format":1,"binders":[${jsonEncode(p)}],'
-      '"binderIds":{${jsonEncode(p)}:${jsonEncode(id)}},"namedFolders":[${jsonEncode(id)}],'
+      '"binderIds":{${jsonEncode(p)}:${jsonEncode(id)}},"namedFolders":{${jsonEncode(id)}:"A"},'
       '"standaloneFolders":[${jsonEncode(f)}]}\n',
     );
     expect(

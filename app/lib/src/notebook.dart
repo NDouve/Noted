@@ -2756,10 +2756,10 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // never adds them again.
   final List<String> _removedBinders = [];
   // Binder folder names (task 6), device-local like the rest of `binders.json`:
-  // the ids of binders whose folder Noted named; the due renames
+  // the binders whose folder Noted named, by id, with the folder name Noted last gave (an old list of ids reads as names not known yet); the due renames
   // (`folderRenames`, by id); and the old folders of renamed binders
   // (`folderMoves`, by id) that recovery entries may still be keyed to.
-  final Set<String> _namedFolders = {};
+  final Map<String, String> _namedFolders = {};
   // The `namedFolders` field is there (the upgrade step has run).
   bool _namedFoldersKnown = false;
   final Map<String, ({String from, String to})> _folderRenames = {};
@@ -4589,7 +4589,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         if (identical(_binders[path], s) && s.available) {
           // One synchronous step: the change leaves the queue as the saved copy
           // takes its result.
+          final oldTitle = s.saved?.title;
           s.saved = done.binder;
+          if (oldTitle != null && oldTitle != done.binder.title) _titleLanded(s.path, oldTitle);
           s.pending.remove(c);
           if (done.wrote) s.lastEdited = now();
           _recompute(s);
@@ -9430,9 +9432,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _clearFolderNames();
     final named = _settings['namedFolders']?.decode();
     if (named is List) {
+      // The old form: ids only; the name Noted gave is learned at the next look.
       _namedFoldersKnown = true;
       for (final id in named) {
-        if (id is String && id.isNotEmpty) _namedFolders.add(id);
+        if (id is String && id.isNotEmpty) _namedFolders[id] = '';
+      }
+    } else if (named is Map) {
+      _namedFoldersKnown = true;
+      for (final e in named.entries) {
+        final k = e.key, v = e.value;
+        if (k is String && k.isNotEmpty) _namedFolders[k] = v is String ? v : '';
       }
     }
     final renames = _settings['folderRenames']?.decode();
@@ -9463,7 +9472,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // upgrade step has run, the other two only while they hold something.
   RawObject _withFolderNames(RawObject f) {
     var o = f;
-    if (_namedFoldersKnown) o = o.set('namedFolders', RawJson.encode(_namedFolders.toList()));
+    if (_namedFoldersKnown) o = o.set('namedFolders', RawJson.encode(_namedFolders));
     if (_folderRenames.isEmpty) {
       o = o.remove('folderRenames');
     } else {
@@ -9488,7 +9497,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
 
   /// The ids of the binders whose folder Noted names and renames.
   @visibleForTesting
-  Set<String> get namedFolderIdsForTest => {..._namedFolders};
+  Set<String> get namedFolderIdsForTest => {..._namedFolders.keys};
+
+  /// The folder name Noted last gave each such binder (empty: not known yet).
+  @visibleForTesting
+  Map<String, String> get namedFolderNamesForTest => {..._namedFolders};
 
   /// The due renames: binder id to the folder name it had and the one it should get.
   @visibleForTesting
@@ -9539,11 +9552,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     return null;
   }
 
+  // Whether [name] is the folder name Noted last gave binder [id].
+  bool _isGivenName(String id, String name) {
+    final g = _namedFolders[id];
+    return g != null && g.isNotEmpty && g.toLowerCase() == name.toLowerCase();
+  }
+
   // Records [id] as a binder whose folder Noted names (a new binder).
   Future<void> _markNamed(BinderSection section) async {
     final id = section.binder?.id ?? _binderIds[_key(section.path)];
     if (id == null) return;
-    if (_namedFolders.add(id) || !_namedFoldersKnown) {
+    final given = _folderName(section.path);
+    if (_namedFolders[id] != given || !_namedFoldersKnown) {
+      _namedFolders[id] = given;
       _namedFoldersKnown = true;
       await _saveSettings();
     }
@@ -9560,7 +9581,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     for (final b in _binders.values) {
       final id = _binderIds[_key(b.path)];
       if (id == null || !roots.contains(_key(File(b.path).parent.path))) continue;
-      if (_isDefaultFolderName(_folderName(b.path))) _namedFolders.add(id);
+      if (_isDefaultFolderName(_folderName(b.path))) _namedFolders[id] = _folderName(b.path);
     }
     _namedFoldersKnown = true;
     if (_namedFolders.isNotEmpty && _settingsKind != _SettingsKind.fresh) await _saveSettings();
@@ -9650,7 +9671,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// the title before). A binder whose folder Noted named is renamed after it.
   void _titleLanded(String path, String? oldTitle) {
     final id = _binderIds[_key(path)];
-    if (id == null || !_namedFolders.contains(id)) return;
+    if (id == null || !_namedFolders.containsKey(id)) return;
     final name = _folderName(path);
     final s = _binders[path];
     final title = s?.saved?.title.trim() ?? '';
@@ -9659,14 +9680,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       final base = binderFolderNameForTitle(title);
       if (base != null) _setDue(id, name, base, save: false);
     }
-    unawaited(_requestRename(id));
+    // Outside the save chain and the check queue the title landed in: the job waits for both.
+    _spawnOutside(() => unawaited(_requestRename(id)));
   }
 
   /// Looks at every binder whose folder Noted named, for a default name or a
   /// due rename: at launch once the list is settled, and when a page opens.
   void _scheduleOpenRenames() {
     if (_disposed || _settingsHeld != null || _namedFolders.isEmpty) return;
-    for (final id in _namedFolders.toList()) {
+    for (final id in _namedFolders.keys.toList()) {
       unawaited(_requestRename(id));
     }
   }
@@ -9684,7 +9706,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       _renameAgain.add(id); // the title may have changed under the running job
       return null;
     }
-    if (!manual && !_namedFolders.contains(id)) return null;
+    if (!manual && !_namedFolders.containsKey(id)) return null;
     final s = _binders[path];
     final title = s?.saved?.title.trim() ?? '';
     final base = title.isEmpty ? null : binderFolderNameForTitle(title);
@@ -9703,7 +9725,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       reason?.call('The folder already has the title\'s name.');
       return null;
     }
-    final qualifies = manual || _isDefaultFolderName(name) || (due != null && (due.from.toLowerCase() == name.toLowerCase()));
+    // An old-form entry learns the name it has now when that is one Noted gave.
+    if ((_namedFolders[id] ?? 'x').isEmpty && (_isDefaultFolderName(name) || (due != null && due.from.toLowerCase() == name.toLowerCase()))) {
+      _namedFolders[id] = name;
+    }
+    final qualifies = manual || _isDefaultFolderName(name) || _isGivenName(id, name) || (due != null && (due.from.toLowerCase() == name.toLowerCase()));
     if (!qualifies) {
       // The name Noted gave it last, or a due name: left as it is, no rename here.
       final last = _folderMoves[id];
@@ -9712,7 +9738,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         return null;
       }
       // Neither a default name nor one Noted gave: the user renamed it, so it is theirs.
-      if (_namedFolders.remove(id) | (_folderRenames.remove(id) != null)) unawaited(_saveSettings());
+      if ((_namedFolders.remove(id) != null) | (_folderRenames.remove(id) != null)) unawaited(_saveSettings());
       return null;
     }
     final blocked = _renameBlocker(path);
@@ -9746,7 +9772,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (why != null) throw NotebookException(why!);
       return;
     }
-    if (_namedFolders.add(id) || !_namedFoldersKnown) {
+    if (!_namedFolders.containsKey(id) || !_namedFoldersKnown) {
+      _namedFolders[id] = _folderName(path);
       _namedFoldersKnown = true;
       await _saveSettings();
     }
@@ -9853,9 +9880,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     final name = _folderName(from);
     final title = s.saved?.title.trim() ?? '';
     final due = _folderRenames[id];
-    if (!manual && !(_isDefaultFolderName(name) || (due != null && due.from.toLowerCase() == name.toLowerCase()))) {
+    if (!manual && !(_isDefaultFolderName(name) || _isGivenName(id, name) || (due != null && due.from.toLowerCase() == name.toLowerCase()))) {
       // The user renamed the folder meanwhile.
-      if (_namedFolders.remove(id) | (_folderRenames.remove(id) != null)) unawaited(_saveSettings());
+      if ((_namedFolders.remove(id) != null) | (_folderRenames.remove(id) != null)) unawaited(_saveSettings());
       return null;
     }
     if (title.isEmpty) return null;
@@ -9928,7 +9955,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _sessionMoves[_key(from)] = to;
     final due = _folderRenames[id];
     if (renamed) {
-      _namedFolders.add(id);
+      _namedFolders[id] = _folderName(to); // the name Noted gave
       _namedFoldersKnown = true;
       _folderRenames.remove(id);
     } else if (due != null && _folderName(to).toLowerCase() != due.from.toLowerCase()) {
@@ -11647,8 +11674,6 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     notifyListeners();
     await _tryCovers(s.path);
     final landed = !(_coverPending[key]?.contains(change) ?? false);
-    // A title that landed asks for a folder name to match (task 6).
-    if (landed && fields.containsKey('title') && !_disposed) _titleLanded(_pathOfId(change.delta.binderId ?? shown ?? '') ?? s.path, base?.title);
     return landed;
   }
 
@@ -11845,7 +11870,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             list.remove(c);
             if (list.isEmpty) _coverPending.remove(key);
             if (s.available) {
+              final oldTitle = s.saved?.title;
               s.saved = r.binder;
+              if (oldTitle != null && oldTitle != r.binder.title) _titleLanded(s.path, oldTitle);
               _recompute(s);
             } else {
               reconcile = true; // the file changed under a state that can't take the result
@@ -18010,9 +18037,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
     // The folder moves whose record is on disk and whose list write the save
     // chain has gone idle after: this pass may retire them (task 6, R-5).
-    final settledMoves = _folderMoves.isEmpty || !_chain.isIdle
-        ? const <String>{}
-        : {for (final id in _folderMoves.keys) if (_movesWritten.contains(id)) id};
+    final settledMoves = <String, ({List<String> from, String to})>{
+      if (_folderMoves.isNotEmpty && _chain.isIdle)
+        for (final e in _folderMoves.entries)
+          if (_movesWritten.contains(e.key)) e.key: e.value,
+    };
     final RecoveryListing listing;
     try {
       listing = await rec.transaction((tx) async {
@@ -18104,11 +18133,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     await _refreshPreview();
   }
 
-  Future<void> _retireFolderMoves(RecoveryStore rec, Set<String> ids) async {
+  // [seen] is each record as the pass started it: one changed since (a second
+  // rename extended it) is kept, as the entries listed may predate its folder.
+  Future<void> _retireFolderMoves(RecoveryStore rec, Map<String, ({List<String> from, String to})> seen) async {
     var changed = false;
-    for (final id in ids) {
+    for (final id in seen.keys) {
       final m = _folderMoves[id];
-      if (m == null || !_movesWritten.contains(id)) continue;
+      if (m == null || !identical(m, seen[id]) || !_movesWritten.contains(id)) continue;
       final olds = {for (final p in m.from) _key(p)};
       if (rec.indexEntries.any((e) => olds.contains(_key(e.folder)))) continue;
       _folderMoves.remove(id);
@@ -21563,7 +21594,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (section.saved != null && section.saved!.id != binder.id && _coverTypingPath == section.path) {
       _takeCoverTyping();
     }
+    final oldTitle = section.saved?.title;
     section.saved = binder;
+    if (oldTitle != null && oldTitle != binder.title) _titleLanded(section.path, oldTitle);
     _recompute(section);
     section.lastEdited = now();
     notifyListeners();
