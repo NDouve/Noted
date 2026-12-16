@@ -1,0 +1,1066 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+part of 'notebook.dart';
+
+// The binder inbox in the app (design 2026-12-16-01-t4-binder-inbox, part 2):
+// the union read for the Inbox page, the append (B), cleanup (C) with its
+// durable intent and settle, the copy merge (D), File to page… (E) and
+// Dismiss (F), and the pass that runs them.
+//
+// Files written, in order: `Inbox.md` only by publish-if-unchanged
+// ([replaceIfUnchanged]) and, for a copy's Delete, [deleteFileIfMatches]; the
+// binder file's `inboxState` only through [_binderMemberUpdate] (0165); a
+// filed entry's box through the page's normal publish, never an undo step.
+// Every step re-reads what it is about to change, and a crash between two of
+// them leaves what the design's rows say: an uncertain cleanup counts as
+// removed, so it can only show an occurrence as unfiled.
+
+/// How long an entry stays in `Inbox.md` after it was filed or dismissed.
+const Duration inboxKeepFiledFor = Duration(days: 30);
+
+/// How long a `pending` append is kept before it is checked against the file.
+const Duration inboxPendingCheckAfter = Duration(minutes: 1);
+
+/// How old another device's unsettled `cleaning` record must be to be settled
+/// here.
+const Duration inboxCleaningStaleAfter = Duration(minutes: 10);
+
+/// One entry of the Inbox page, by hash.
+final class InboxItem {
+  const InboxItem({
+    required this.hash,
+    required this.entry,
+    required this.count,
+    required this.unfiled,
+    required this.status,
+    required this.filed,
+    required this.boxGone,
+    required this.removed,
+    required this.filing,
+  });
+
+  final String hash;
+  final InboxEntry entry;
+
+  /// Its occurrences in the union of `Inbox.md`, its copies and `pending`.
+  final int count;
+
+  /// The occurrences beyond the filed or dismissed ones.
+  final int unfiled;
+
+  /// `open`, `filed` or `dismissed`.
+  final String status;
+  final List<InboxTarget> filed;
+
+  /// A filed record whose marked box no listed page holds: the entry shows
+  /// open again ("Its filed box is gone") and keeps its targets.
+  final bool boxGone;
+  final int removed;
+
+  /// A user's filing is in progress (resumed by the next pass).
+  final bool filing;
+
+  String get id => inboxEntryId(hash);
+  bool get open => status == 'open';
+}
+
+/// A file of the binder folder that is an inbox copy or looks like one.
+final class InboxFileRow {
+  const InboxFileRow(this.name, {this.problem, this.identified = true, this.redundant = false});
+
+  final String name;
+
+  /// Why it isn't read ("Inbox.md isn't UTF-8"), or null.
+  final String? problem;
+
+  /// Counted as an inbox copy (the header, or Noted's own name, or an adopted
+  /// inbox). A copy that isn't is a "not identified" row.
+  final bool identified;
+
+  /// Everything in it is in `Inbox.md` (or was removed from it): its Delete
+  /// passes.
+  final bool redundant;
+}
+
+/// What the Inbox page shows for one binder.
+final class InboxPageData {
+  const InboxPageData({
+    this.items = const [],
+    this.files = const [],
+    this.problems = const [],
+    this.exists = false,
+    this.headerless = false,
+    this.newerFormat = false,
+    this.busy,
+    this.full = false,
+    this.writable = false,
+  });
+
+  /// Newest first.
+  final List<InboxItem> items;
+  final List<InboxFileRow> files;
+  final List<String> problems;
+
+  /// An `Inbox.md` is in the folder.
+  final bool exists;
+
+  /// It has no header and isn't adopted: the page offers "Use Inbox.md as the
+  /// inbox".
+  final bool headerless;
+  final bool newerFormat;
+
+  /// Why nothing can be shown or written now ("The binder file can't be read
+  /// now"), or null.
+  final String? busy;
+
+  /// The unfiled entries total over 1 MB: Noted refuses its own appends.
+  final bool full;
+
+  /// Noted may write here (not pull-only, not held, not a newer format).
+  final bool writable;
+
+  /// The entries with an occurrence still open: the sidebar's count.
+  int get unfiledCount => items.where((i) => i.unfiled > 0).length;
+}
+
+/// What an append said.
+enum InboxAppendResult { appended, alreadyThere }
+
+extension NotebookInbox on Notebook {
+  // Reading -------------------------------------------------------------------
+
+  /// The Inbox page's data for binder [binderPath] as last read (null: not read
+  /// yet).
+  InboxPageData? inboxData(String binderPath) => _inboxData[binderPath];
+
+  /// The count the sidebar shows beside "Inbox": entries with an open
+  /// occurrence (0 when not read yet).
+  int inboxCount(String binderPath) => _inboxData[binderPath]?.unfiledCount ?? 0;
+
+  /// Reads the binder's inbox now (and runs the pass first when [pass]):
+  /// `Inbox.md`, its copies, the binder file's state, and the filed-box check.
+  Future<InboxPageData> refreshInbox(String binderPath, {bool pass = true}) =>
+      _inboxSerial(binderPath, () async {
+        if (pass) await _inboxPassNow(binderPath);
+        final data = await _inboxReadNow(binderPath);
+        _inboxData[binderPath] = data;
+        notifyListeners();
+        return data;
+      });
+
+  // One inbox job of a binder at a time (the steps of B, C, D, E and F each
+  // read what they are about to change, and these never interleave on one
+  // device).
+  Future<T> _inboxSerial<T>(String binderPath, Future<T> Function() job) {
+    final prev = _inboxQueue[binderPath] ?? Future<void>.value();
+    final run = prev.then((_) => job());
+    _inboxQueue[binderPath] = run.then<void>((_) {}, onError: (Object _) {});
+    return run;
+  }
+
+  String _inboxPath(String binderPath, [String name = inboxFileName]) => '$binderPath${Platform.pathSeparator}$name';
+
+  Future<({InboxState state, Binder? main, bool ok, Map<String, Binder> copies})> _inboxBinderStates(String binderPath) async {
+    final id = _binderIds[Notebook._key(binderPath)] ?? _binders[binderPath]?.saved?.id;
+    final states = <InboxState>[];
+    Binder? main;
+    var ok = false;
+    final copies = <String, Binder>{};
+    final names = <String>[];
+    try {
+      for (final e in Directory(binderPath).listSync(followLinks: false)) {
+        if (e is File) names.add(e.path.split(RegExp(r'[\\/]')).last);
+      }
+    } on FileSystemException {
+      return (state: InboxState.empty, main: null, ok: false, copies: copies);
+    }
+    names.sort();
+    final first = [
+      binderFileName,
+      for (final n in names)
+        if (n != binderFileName && isStewardCopyName(n)) n,
+    ];
+    for (final n in first) {
+      final r = await _read(_inboxPath(binderPath, n));
+      if (r is! StoredBytes) continue;
+      try {
+        final b = Binder.parse(r.text);
+        if (id != null && b.id != id) continue;
+        states.add(b.inboxState);
+        if (n == binderFileName) {
+          main = b;
+          ok = true;
+        } else {
+          copies[n] = b;
+        }
+      } on Object {
+        // Unreadable: no state from it.
+      }
+    }
+    return (state: InboxState.union(states), main: main, ok: ok, copies: copies);
+  }
+
+  // The marked box of [hash] on page [pageId] of this binder, read from the
+  // saved page (the filed-box check).
+  Future<bool> _inboxBoxHeld(String binderPath, String pageId, String hash, {String? boxId}) async {
+    if (_loc[pageId] != binderPath) return false;
+    try {
+      final page = await _loadPage(_storeOf(binderPath), pageId);
+      return _noteHasMarked(page, hash, boxId: boxId);
+    } on Object {
+      return false;
+    }
+  }
+
+  bool _noteHasMarked(NotedPage page, String hash, {String? boxId}) {
+    if (!effectiveBoxTypeAllowed('noted.note', [page.meta, ..._metaChain(page.id).skip(1)], binder: _binderOf(page.id)).allowed) {
+      return false;
+    }
+    for (final n in page.nodes) {
+      if (n is! BoxRecord || n.typeId != 'noted.note' || n.dataVersion != 1 || isEncryptedBox(n)) continue;
+      if (boxId != null && n.id != boxId) continue;
+      try {
+        final d = n.data?.decode();
+        if (d is Map && noteDocumentHasEntry(d['document'], inboxEntryId(hash))) return true;
+      } on Object {
+        // Not a note it can read.
+      }
+    }
+    return false;
+  }
+
+  Future<InboxPageData> _inboxReadNow(String binderPath) async {
+    final s = _binders[binderPath];
+    if (s == null || !s.available) return const InboxPageData(busy: 'That binder is not available.');
+    final writable = !_isLocked(binderPath);
+    final bs = await _inboxBinderStates(binderPath);
+    if (!bs.ok) return InboxPageData(busy: "The binder file can't be read now", writable: false);
+    final state = bs.state;
+    final names = <String>[];
+    try {
+      for (final e in Directory(binderPath).listSync(followLinks: false)) {
+        if (e is File) {
+          final name = e.path.split(RegExp(r'[\\/]')).last;
+          if (inboxNameKind(name) != InboxNameKind.other) names.add(name);
+        }
+      }
+    } on FileSystemException {
+      return const InboxPageData(busy: "The folder can't be read now");
+    }
+    names.sort();
+    final problems = <String>[];
+    final files = <InboxFileRow>[];
+    final mainCounts = <String, int>{};
+    final copyCounts = <String, List<int>>{};
+    final first = <String, InboxEntry>{};
+    var exists = false;
+    var headerless = false;
+    var newer = false;
+    Uint8List? mainBytes;
+    final parsedCopies = <String, InboxFile>{};
+    for (final name in names) {
+      final path = _inboxPath(binderPath, name);
+      final isMain = name == inboxFileName;
+      if (isDataless(path)) {
+        files.add(InboxFileRow(name, problem: 'Not downloaded yet', identified: isMain));
+        if (isMain) exists = true;
+        continue;
+      }
+      try {
+        if (File(path).lengthSync() > inboxFileMaxBytes) {
+          problems.add('$name: ${inboxTooLargeText((File(path).lengthSync() / (1024 * 1024)).ceil())}');
+          if (isMain) exists = true;
+          continue;
+        }
+      } on FileSystemException {
+        continue;
+      }
+      final r = await _read(path);
+      if (r is! StoredBytes) continue;
+      final file = InboxFile.parse(r.bytes, adopted: state.adopted || (!isMain && isNotedInboxCopyName(name)));
+      if (isMain) {
+        exists = true;
+        mainBytes = r.bytes;
+      }
+      if (file.problem == InboxFileProblem.notIdentified) {
+        if (isMain) {
+          headerless = true;
+        } else {
+          files.add(InboxFileRow(name, identified: false));
+        }
+        continue;
+      }
+      if (file.problemText != null) {
+        problems.add('$name: ${file.problemText}');
+        if (!isMain) files.add(InboxFileRow(name, problem: file.problemText));
+        continue;
+      }
+      if (file.newerVersion && isMain) newer = true;
+      if (!isMain) parsedCopies[name] = file;
+      for (final e in file.counts.entries) {
+        if (isMain) {
+          mainCounts[e.key] = e.value;
+        } else {
+          (copyCounts[e.key] ??= []).add(e.value);
+        }
+      }
+      for (final e in file.entries) {
+        first.putIfAbsent(e.hash, () => e);
+      }
+    }
+    for (final e in parsedCopies.entries) {
+      final missing = inboxMissingOccurrences(e.value.counts, mainCounts, state);
+      files.add(InboxFileRow(e.key, redundant: missing.isEmpty && !e.value.entries.any((x) => x.pseudo)));
+    }
+    final pendingCount = <String, int>{};
+    final pendingText = <String, String>{};
+    for (final p in state.pending.entries) {
+      final h = p.key.split(':').first;
+      if ((pendingCount[h] ?? 0) < p.value.n) pendingCount[h] = p.value.n;
+      pendingText.putIfAbsent(h, () => p.value.text);
+    }
+    final items = <InboxItem>[];
+    var unfiledBytes = 0;
+    for (final h in {...first.keys, ...pendingCount.keys}) {
+      var e = first[h];
+      if (e == null) {
+        final parsed = parseInboxEntries(utf8.encode(pendingText[h]!));
+        if (parsed == null || parsed.length != 1 || parsed.single.hash != h) continue;
+        e = parsed.single;
+      }
+      final rec = state.record(h);
+      final mainCount = [mainCounts[h] ?? 0, pendingCount[h] ?? 0].reduce((a, b) => a > b ? a : b);
+      var boxGone = false;
+      if (rec != null && rec.knownStatus == 'filed') {
+        var held = false;
+        for (final t in rec.filed) {
+          if (await _inboxBoxHeld(binderPath, t.page, h)) {
+            held = true;
+            break;
+          }
+        }
+        boxGone = !held;
+      }
+      final copies = copyCounts[h] ?? const <int>[];
+      final unfiled = inboxUnfiledOccurrences(state, h, mainCount, copies, ignoreFiled: boxGone);
+      var extra = 0;
+      for (final c in copies) {
+        final x = c - mainCount - (rec?.removed ?? 0);
+        if (x > extra) extra = x;
+      }
+      final status = unfiled > 0 || rec?.knownStatus == null ? 'open' : rec!.knownStatus!;
+      if (unfiled > 0) unfiledBytes += unfiled * e.length;
+      items.add(
+        InboxItem(
+          hash: h,
+          entry: e,
+          count: mainCount + extra,
+          unfiled: unfiled,
+          status: status,
+          filed: rec?.filed ?? const [],
+          boxGone: boxGone,
+          removed: rec?.removed ?? 0,
+          filing: rec?.filing?.byUser ?? false,
+        ),
+      );
+    }
+    items.sort((a, b) {
+      final at = a.entry.time, bt = b.entry.time;
+      if (at == null || bt == null) {
+        if (at == null && bt == null) return a.hash.compareTo(b.hash);
+        return at == null ? 1 : -1;
+      }
+      final c = bt.compareTo(at);
+      return c != 0 ? c : a.hash.compareTo(b.hash);
+    });
+    final identified = exists && !headerless;
+    return InboxPageData(
+      items: items,
+      files: files,
+      problems: problems,
+      exists: exists,
+      headerless: headerless,
+      newerFormat: newer || state.newerFormat,
+      full: unfiledBytes > inboxUnfiledMaxBytes,
+      writable: writable && identified && mainBytes != null && !newer && !state.newerFormat,
+    );
+  }
+
+  // Writing the state ----------------------------------------------------------
+
+  Future<BinderUpdate> _inboxStateWrite(String binderPath, InboxState Function(InboxState onDisk) change) {
+    final s = _binders[binderPath];
+    if (s == null) return Future.value(const BinderRefused(BinderRefusal.inUse, "The binder file can't be written now."));
+    return _binderMemberUpdate(s, (onDisk) {
+      final st = onDisk.inboxState;
+      if (st.newerFormat) return onDisk;
+      return onDisk.withInboxState(change(st));
+    });
+  }
+
+  Future<void> _inboxStateWriteOrThrow(String binderPath, InboxState Function(InboxState onDisk) change) async {
+    final r = await _inboxStateWrite(binderPath, change);
+    if (r is BinderRefused) throw NotebookException(r.reason);
+  }
+
+  String _inboxNowIso() => now().toUtc().toIso8601String();
+
+  String get _inboxDevice => deviceName ?? 'this device';
+
+  // The pass ---------------------------------------------------------------------
+
+  /// S, settle, A, the resume of filings, pending appends, D and (when due) C
+  /// for binder [binderPath]: what a binder opening, the Inbox page opening and
+  /// the daily timer run. Safe to call at any time; does nothing in a binder
+  /// that can't be written.
+  Future<void> inboxPass(String binderPath) => _inboxSerial(binderPath, () => _inboxPassNow(binderPath));
+
+  Future<void> _inboxPassNow(String binderPath) async {
+    final s = _binders[binderPath];
+    if (s == null || !s.available || _isLocked(binderPath)) return;
+    try {
+      // S. Aside files: put back, or kept as -recovered- copies.
+      await _lockRun(Directory(binderPath), () async {
+        await sweepAsideFiles(Directory(binderPath), extension: '.md', only: (n) => inboxNameKind(n) != InboxNameKind.other);
+      });
+      await _inboxSettle(binderPath);
+      await _inboxCreateIfDue(binderPath);
+      await _inboxResumeFilings(binderPath);
+      await _inboxCheckPending(binderPath);
+      await _inboxMergeCopies(binderPath);
+      final last = _inboxCleanedAt[binderPath];
+      if (last == null || now().difference(last) >= const Duration(hours: 24)) {
+        _inboxCleanedAt[binderPath] = now();
+        await _inboxCleanup(binderPath);
+      }
+    } on NotebookException {
+      // A binder that can't be written now: the next pass tries again.
+    } on FileSystemException {
+      // A folder that vanished between two steps: nothing changed.
+    }
+  }
+
+  // Settle: this device's `cleaning` record, and another device's after
+  // [inboxCleaningStaleAfter]. `Inbox.md` still holding `from` means nothing
+  // landed and the record is dropped; anything else (landed, or uncertain)
+  // counts as removed.
+  Future<void> _inboxSettle(String binderPath) async {
+    final bs = await _inboxBinderStates(binderPath);
+    if (!bs.ok || bs.state.cleaning.isEmpty) return;
+    final r = await _read(_inboxPath(binderPath));
+    final current = r is StoredBytes ? inboxBytesHash32(r.bytes) : null;
+    final mine = _inboxDevice;
+    final nowAt = now();
+    final settle = <String, InboxCleaning>{};
+    for (final e in bs.state.cleaning.entries) {
+      final c = e.value;
+      final at = c.at == null ? null : DateTime.tryParse(c.at!);
+      final stale = at == null || nowAt.difference(at) >= inboxCleaningStaleAfter;
+      if (e.key == mine || stale) settle[e.key] = c;
+    }
+    if (settle.isEmpty) return;
+    await _inboxStateWriteOrThrow(binderPath, (st) {
+      final entries = {...st.entries};
+      final cleaning = {...st.cleaning};
+      for (final e in settle.entries) {
+        final c = cleaning[e.key];
+        if (c == null) continue;
+        // `from` still current: nothing landed. A file we can't read now is
+        // uncertain: counted as removed.
+        if (current != c.from) {
+          for (final t in c.removedTo.entries) {
+            final rec = entries[t.key];
+            if (rec == null) continue;
+            if (t.value > rec.removed) entries[t.key] = rec.copyWith(removed: t.value);
+          }
+        }
+        cleaning.remove(e.key);
+      }
+      return st.copyWith(entries: entries, cleaning: cleaning);
+    });
+  }
+
+  // A. Create `Inbox.md` with its header when there is none and `created` is
+  // unset; a header-identified file first seen gets `identified` written.
+  Future<void> _inboxCreateIfDue(String binderPath) async {
+    final bs = await _inboxBinderStates(binderPath);
+    if (!bs.ok) return;
+    final st = bs.state;
+    final path = _inboxPath(binderPath);
+    final present = File(path).existsSync() || isDataless(path);
+    if (!present) {
+      if (st.created != null) return;
+      await _inboxCreateFile(binderPath);
+      return;
+    }
+    if (st.identifiedAt != null || st.newerFormat) return;
+    final r = await _read(path);
+    if (r is! StoredBytes) return;
+    final f = InboxFile.parse(r.bytes);
+    if (f.hasHeader && f.problem == null) {
+      await _inboxStateWriteOrThrow(binderPath, (s) => s.identifiedAt == null ? s.copyWith(identifiedAt: _inboxNowIso(), identifiedBy: 'header') : s);
+    }
+  }
+
+  Future<void> _inboxCreateFile(String binderPath) async {
+    final path = _inboxPath(binderPath);
+    final tmp = File('$path.${DateTime.now().microsecondsSinceEpoch}.tmp');
+    final bytes = utf8.encode('$inboxHeaderLine\n');
+    await _lockRun(Directory(binderPath), () async {
+      await tmp.writeAsBytes(bytes, flush: true);
+      try {
+        await publishExclusive(tmp, path);
+      } finally {
+        try {
+          await deleteFileIfMatches(tmp.path, bytes: bytes);
+        } on Object {
+          // Published (gone), or kept for the user.
+        }
+      }
+    });
+    await _inboxStateWriteOrThrow(binderPath, (s) => s.copyWith(created: s.created ?? _inboxNowIso(), identifiedAt: s.identifiedAt ?? _inboxNowIso(), identifiedBy: s.identifiedBy ?? 'header'));
+  }
+
+  /// "Create Inbox.md" (the page's offer when the file is absent).
+  Future<void> inboxCreateFile(String binderPath) => _inboxSerial(binderPath, () async {
+    _stewardWritable(binderPath);
+    if (File(_inboxPath(binderPath)).existsSync()) throw const NotebookException('Inbox.md already exists.');
+    await _inboxCreateFile(binderPath);
+    await _inboxRefreshQuiet(binderPath);
+  });
+
+  /// "Use Inbox.md as the inbox": the user adopts a headerless file.
+  Future<void> inboxAdopt(String binderPath) => _inboxSerial(binderPath, () async {
+    _stewardWritable(binderPath);
+    await _inboxStateWriteOrThrow(binderPath, (s) => s.copyWith(identifiedAt: _inboxNowIso(), identifiedBy: 'adopted'));
+    await _inboxRefreshQuiet(binderPath);
+  });
+
+  Future<void> _inboxRefreshQuiet(String binderPath) async {
+    _inboxData[binderPath] = await _inboxReadNow(binderPath);
+    notifyListeners();
+  }
+
+  // B. Append -------------------------------------------------------------------
+
+  /// Appends an entry (`## <time> · <label>`, [body], [tags] as the last line)
+  /// to `Inbox.md` as the user: the intent first as `pending`, then
+  /// publish-if-unchanged against what was read, then a read-back. Throws a
+  /// [NotebookException] with the reason when it can't be done now.
+  Future<InboxAppendResult> inboxAppendEntry(String binderPath, {required String label, required String body, String tags = ''}) =>
+      _inboxSerial(binderPath, () => _inboxAppendNow(binderPath, label: label, body: body, tags: tags));
+
+  Future<InboxAppendResult> _inboxAppendNow(String binderPath, {required String label, required String body, String tags = ''}) async {
+    _stewardWritable(binderPath);
+    final entryText = inboxEntryText(time: now(), label: label, body: body, tags: tags);
+    return _inboxAppendText(binderPath, entryText);
+  }
+
+  Future<InboxAppendResult> _inboxAppendText(String binderPath, String entryText) async {
+    final bs = await _inboxBinderStates(binderPath);
+    if (!bs.ok) throw const NotebookException("The binder file can't be read now.");
+    if (bs.state.newerFormat) throw const NotebookException('Inbox.md is from a newer Noted. Update Noted.');
+    final data = await _inboxReadNow(binderPath);
+    if (data.headerless) {
+      throw const NotebookException("This binder's Inbox.md isn't a Noted inbox. Choose 'Use Inbox.md as the inbox' in Noted.");
+    }
+    if (data.newerFormat) throw const NotebookException('Inbox.md is from a newer Noted. Update Noted.');
+    if (data.problems.any((p) => p.startsWith('$inboxFileName:'))) {
+      throw NotebookException(data.problems.firstWhere((p) => p.startsWith('$inboxFileName:')).substring(inboxFileName.length + 2));
+    }
+    if (data.full) throw const NotebookException(inboxFullText);
+    if (!data.exists) throw const NotebookException("The inbox can't be written now. Try again later.");
+    final parsed = parseInboxEntries(utf8.encode(entryText));
+    if (parsed == null || parsed.length != 1 || parsed.single.pseudo) throw const NotebookException("That isn't an inbox entry.");
+    final h = parsed.single.hash;
+    final path = _inboxPath(binderPath);
+    for (var attempt = 0; attempt < 5; attempt++) {
+      final r = await _read(path);
+      if (r is! StoredBytes) throw const NotebookException("The inbox can't be written now. Try again later.");
+      final before = InboxFile.parse(r.bytes, adopted: bs.state.adopted);
+      if (before.problem != null) throw const NotebookException("The inbox can't be written now. Try again later.");
+      final have = before.counts[h] ?? 0;
+      final want = have + 1;
+      final ap = inboxAppend(r.bytes, entryText);
+      if (ap == null) throw const NotebookException("That isn't an inbox entry.");
+      // The intent first: if the file never gets it, the next pass appends it.
+      await _inboxStateWriteOrThrow(binderPath, (st) {
+        final key = '$h:$_inboxDevice';
+        final old = st.pending[key];
+        return st.copyWith(
+          pending: {
+            ...st.pending,
+            key: InboxPending(text: entryText, n: old != null && old.n > want ? old.n : want, at: old?.at ?? _inboxNowIso()),
+          },
+        );
+      });
+      _inboxSeam('pending-written');
+      final published = await _inboxPublishBytes(binderPath, r.bytes, [...r.bytes, ...ap.appended]);
+      if (published) {
+        await _inboxRefreshQuiet(binderPath);
+        return InboxAppendResult.appended;
+      }
+    }
+    throw const NotebookException('The inbox keeps changing. Try again later.');
+  }
+
+  // Publishes [next] over `Inbox.md` if it still holds [expected]: false when
+  // it changed (the target is as it was).
+  Future<bool> _inboxPublishBytes(String binderPath, List<int> expected, List<int> next) async {
+    final path = _inboxPath(binderPath);
+    final tmp = File('$path.${DateTime.now().microsecondsSinceEpoch}.tmp');
+    late ReplaceResult res;
+    await _lockRun(Directory(binderPath), () async {
+      await tmp.writeAsBytes(next, flush: true);
+      try {
+        res = await replaceIfUnchanged(tmp, path, expected);
+      } finally {
+        try {
+          await deleteFileIfMatches(tmp.path, bytes: next);
+        } on Object {
+          // Gone already (published), or kept for the user.
+        }
+      }
+    });
+    return res.outcome == ReplaceOutcome.replaced;
+  }
+
+  // Pending appends: this device's, checked a minute after they were written
+  // (or at the next launch's first pass). Seen in a file: removed. Missing:
+  // appended again.
+  Future<void> _inboxCheckPending(String binderPath) async {
+    final bs = await _inboxBinderStates(binderPath);
+    if (!bs.ok || bs.state.pending.isEmpty) return;
+    final data = await _inboxReadNow(binderPath);
+    if (data.busy != null || !data.exists || data.headerless) return;
+    final nowAt = now();
+    // The count in files only (not counting pending itself).
+    final inFiles = await _inboxFileCounts(binderPath, bs.state);
+    final done = <String>[];
+    final again = <String, InboxPending>{};
+    for (final e in bs.state.pending.entries) {
+      if (!e.key.endsWith(':$_inboxDevice')) continue;
+      final h = e.key.split(':').first;
+      final at = e.value.at == null ? null : DateTime.tryParse(e.value.at!);
+      final fresh = _inboxLaunchChecked.contains(binderPath) && at != null && nowAt.difference(at) < inboxPendingCheckAfter;
+      if (fresh) continue;
+      if ((inFiles[h] ?? 0) >= e.value.n || ((bs.state.record(h)?.removed ?? 0) > 0)) {
+        done.add(e.key);
+      } else {
+        again[e.key] = e.value;
+      }
+    }
+    _inboxLaunchChecked.add(binderPath);
+    for (final e in again.entries) {
+      try {
+        await _inboxAppendText(binderPath, e.value.text);
+      } on NotebookException {
+        // Waits for the next pass.
+      }
+    }
+    if (done.isNotEmpty) {
+      await _inboxStateWriteOrThrow(binderPath, (st) => st.copyWith(pending: {for (final e in st.pending.entries) if (!done.contains(e.key)) e.key: e.value}));
+    }
+  }
+
+
+  Future<Map<String, int>> _inboxFileCounts(String binderPath, InboxState state) async {
+    final out = <String, int>{};
+    final r = await _read(_inboxPath(binderPath));
+    if (r is StoredBytes) {
+      for (final e in InboxFile.parse(r.bytes, adopted: state.adopted).counts.entries) {
+        out[e.key] = e.value;
+      }
+    }
+    return out;
+  }
+
+  // C. Cleanup ---------------------------------------------------------------------
+
+  /// Cleanup now (C): removes whole entries filed or dismissed [inboxKeepFiledFor]
+  /// ago, never an unfiled one, never one with a `filing` or `pending` or in
+  /// another device's unsettled cleanup. Returns how many occurrences it cut.
+  Future<int> inboxCleanup(String binderPath) => _inboxSerial(binderPath, () => _inboxCleanup(binderPath));
+
+  Future<int> _inboxCleanup(String binderPath) async {
+    if (_isLocked(binderPath)) return 0;
+    await _inboxSettle(binderPath);
+    final path = _inboxPath(binderPath);
+    for (var attempt = 0; attempt < 5; attempt++) {
+      final bs = await _inboxBinderStates(binderPath);
+      if (!bs.ok || bs.state.newerFormat) return 0;
+      final st = bs.state;
+      // A cleanup of this device not settled yet: settled first.
+      if (st.cleaning.containsKey(_inboxDevice)) {
+        await _inboxSettle(binderPath);
+        return 0;
+      }
+      final r = await _read(path);
+      if (r is! StoredBytes) return 0;
+      final file = InboxFile.parse(r.bytes, adopted: st.adopted);
+      if (file.problem != null || file.newerVersion) return 0;
+      final others = <String>{
+        for (final c in st.cleaning.entries)
+          if (c.key != _inboxDevice) ...c.value.k.keys,
+      };
+      final pendingHashes = {for (final k in st.pending.keys) k.split(':').first};
+      final cut = <InboxEntry>[];
+      final k = <String, int>{};
+      final removedTo = <String, int>{};
+      final byHash = <String, List<InboxEntry>>{};
+      for (final e in file.entries) {
+        (byHash[e.hash] ??= []).add(e);
+      }
+      final limit = now().subtract(inboxKeepFiledFor);
+      for (final e in st.entries.entries) {
+        final h = e.key;
+        final rec = e.value;
+        final occ = byHash[h];
+        if (occ == null || rec.knownStatus == null || rec.filing != null) continue;
+        if (pendingHashes.contains(h) || others.contains(h)) continue;
+        final at = rec.at == null ? null : DateTime.tryParse(rec.at!);
+        if (at == null || at.isAfter(limit)) continue;
+        final held = rec.held;
+        if (held <= 0) continue;
+        if (rec.knownStatus == 'filed') {
+          var boxed = false;
+          for (final t in rec.filed) {
+            if (await _inboxBoxHeld(binderPath, t.page, h)) {
+              boxed = true;
+              break;
+            }
+          }
+          if (!boxed) continue;
+        }
+        final take = <InboxEntry>[
+          for (final x in occ)
+            if (x.removable) x,
+        ].take(held).toList();
+        if (take.isEmpty) continue;
+        cut.addAll(take);
+        k[h] = take.length;
+        removedTo[h] = rec.removed + take.length;
+      }
+      if (cut.isEmpty) return 0;
+      final next = inboxWithout(r.bytes, cut);
+      final from = inboxBytesHash32(r.bytes), to = inboxBytesHash32(next);
+      // The intent first (R-1): settled whatever happens next.
+      await _inboxStateWriteOrThrow(
+        binderPath,
+        (s) => s.copyWith(
+          cleaning: {...s.cleaning, _inboxDevice: InboxCleaning(from: from, to: to, k: k, removedTo: removedTo, at: _inboxNowIso())},
+        ),
+      );
+      _inboxSeam('cleaning-written');
+      final published = await _inboxPublishBytes(binderPath, r.bytes, next);
+      if (!published) {
+        // The target was untouched: one write drops the record, then again.
+        await _inboxStateWriteOrThrow(binderPath, (s) => s.copyWith(cleaning: {...s.cleaning}..remove(_inboxDevice)));
+        continue;
+      }
+      _inboxSeam('cleaning-published');
+      await _inboxSettle(binderPath);
+      return cut.length;
+    }
+    return 0;
+  }
+
+  // A seam tests use to stop a step between two writes.
+  void _inboxSeam(String name) => inboxSeamForTest?.call(name);
+
+  /// Settle only (what a restart runs first), for tests that stop between steps.
+  @visibleForTesting
+  Future<void> inboxSettleForTest(String binderPath) => _inboxSerial(binderPath, () => _inboxSettle(binderPath));
+
+  // D. Copy merge -------------------------------------------------------------------
+
+  Future<void> _inboxMergeCopies(String binderPath) async {
+    final path = _inboxPath(binderPath);
+    for (var attempt = 0; attempt < 5; attempt++) {
+      final bs = await _inboxBinderStates(binderPath);
+      if (!bs.ok || bs.state.newerFormat) return;
+      final st = bs.state;
+      final r = await _read(path);
+      if (r is! StoredBytes) return;
+      final main = InboxFile.parse(r.bytes, adopted: st.adopted);
+      if (main.problem != null || main.newerVersion) return;
+      final mainCounts = main.counts;
+      final append = <InboxEntry, Uint8List>{};
+      final need = <String, int>{};
+      final names = <String>[];
+      for (final e in Directory(binderPath).listSync(followLinks: false)) {
+        if (e is! File) continue;
+        final name = e.path.split(RegExp(r'[\\/]')).last;
+        if (inboxNameKind(name) == InboxNameKind.copyShaped) names.add(name);
+      }
+      names.sort();
+      // Merge: the larger of what two copies need, not their sum.
+      final bytes = BytesBuilder();
+      for (final name in names) {
+        final cr = await _read(_inboxPath(binderPath, name));
+        if (cr is! StoredBytes) continue;
+        final c = InboxFile.parse(cr.bytes, adopted: st.adopted || isNotedInboxCopyName(name));
+        if (c.problem != null) continue;
+        final unsettled = {for (final x in st.cleaning.values) ...x.k.keys};
+        final have = <String, int>{};
+        for (final x in c.entries) {
+          if (x.pseudo || unsettled.contains(x.hash)) continue;
+          final removed = st.record(x.hash)?.removed ?? 0;
+          final inMain = (mainCounts[x.hash] ?? 0) + (need[x.hash] ?? 0);
+          have[x.hash] = (have[x.hash] ?? 0) + 1;
+          if (have[x.hash]! > inMain + removed) {
+            need[x.hash] = (need[x.hash] ?? 0) + 1;
+            append[x] = Uint8List.fromList(cr.bytes.sublist(x.start, x.end));
+            final sep = bytes.length == 0 ? (r.bytes.isEmpty || r.bytes.last == 0x0A ? '\n' : '\n\n') : '\n';
+            bytes.add(utf8.encode(sep));
+            bytes.add(append[x]!);
+            if (append[x]!.isEmpty || append[x]!.last != 0x0A) bytes.add([0x0A]);
+          }
+        }
+      }
+      if (bytes.length == 0) return;
+      final added = bytes.takeBytes();
+      // What is appended must read back as exactly those entries, no more.
+      final after = InboxFile.parse([...r.bytes, ...added], adopted: st.adopted);
+      if (after.problem != null || after.entries.length != main.entries.length + append.length) return;
+      if (await _inboxPublishBytes(binderPath, r.bytes, [...r.bytes, ...added])) return;
+    }
+  }
+
+  /// Delete of the copy [name]: only while everything in it is in `Inbox.md`
+  /// (or was removed from it), re-read right before the unlink.
+  Future<void> inboxDeleteCopy(String binderPath, String name) => _inboxSerial(binderPath, () async {
+    if (inboxNameKind(name) != InboxNameKind.copyShaped) throw const NotebookException("That isn't an inbox copy.");
+    _stewardWritable(binderPath);
+    await _inboxMergeCopies(binderPath);
+    final path = _inboxPath(binderPath, name);
+    final r = await _read(path);
+    if (r is! StoredBytes) throw const NotebookException("That copy can't be read now.");
+    final probe = InboxFile.parse(r.bytes, adopted: true);
+    if (probe.problem != null) throw const NotebookException("That copy can't be read, so it is kept.");
+    final res = await deleteFileIfMatches(
+      path,
+      bytes: r.bytes,
+      stillRedundant: () => _inboxCopyRedundantSync(binderPath, r.bytes),
+    );
+    if (res.outcome != DeleteOutcome.deleted && res.outcome != DeleteOutcome.absent) {
+      throw const NotebookException('That copy holds something Inbox.md lacks, so it is kept.');
+    }
+    await _inboxRefreshQuiet(binderPath);
+  });
+
+  // The check right before a copy's unlink, read synchronously: no
+  // placeholder, no pseudo-entry, every hash of the copy at most as often as in
+  // `Inbox.md` plus what cleanup removed. Any doubt keeps it.
+  bool _inboxCopyRedundantSync(String binderPath, List<int> copyBytes) {
+    try {
+      final main = readStoredSync(_inboxPath(binderPath));
+      final binder = readStoredSync(_inboxPath(binderPath, binderFileName));
+      if (main is! StoredBytes || binder is! StoredBytes) return false;
+      final b = Binder.parse(binder.text);
+      final states = [b.inboxState];
+      for (final e in Directory(binderPath).listSync(followLinks: false)) {
+        if (e is! File) continue;
+        final n = e.path.split(RegExp(r'[\\/]')).last;
+        if (n == binderFileName || !isStewardCopyName(n)) continue;
+        final cr = readStoredSync(e.path);
+        if (cr is! StoredBytes) continue;
+        try {
+          final cb = Binder.parse(cr.text);
+          if (cb.id == b.id) states.add(cb.inboxState);
+        } on Object {
+          // No state from it.
+        }
+      }
+      final st = InboxState.union(states);
+      final c = InboxFile.parse(copyBytes, adopted: true);
+      final m = InboxFile.parse(main.bytes, adopted: st.adopted);
+      if (c.problem != null || m.problem != null) return false;
+      if (c.entries.any((e) => e.pseudo)) return false;
+      return inboxMissingOccurrences(c.counts, m.counts, st).isEmpty;
+    } on Object {
+      return false;
+    }
+  }
+
+  // E and F -------------------------------------------------------------------------
+
+  InboxItem _inboxItemOrThrow(InboxPageData data, String hash) {
+    for (final i in data.items) {
+      if (i.hash == hash) return i;
+    }
+    throw const NotebookException('That entry is no longer in the inbox.');
+  }
+
+  /// File to page…: the entry [hash] becomes a note box on page [pageId] of this
+  /// binder (E, as the user). Throws when the page can't take it.
+  Future<void> inboxFileToPage(String binderPath, String hash, String pageId) => _inboxSerial(binderPath, () async {
+    _stewardWritable(binderPath);
+    if (_loc[pageId] != binderPath) throw const NotebookException("That page isn't in this binder.");
+    if (isReadOnlyPage(pageId) || disallowedBoxTypesFor(pageId).contains('noted.note')) {
+      throw const NotebookException("That page doesn't allow note boxes.");
+    }
+    final data = await _inboxReadNow(binderPath);
+    if (!data.writable) throw const NotebookException("The inbox can't be written now.");
+    final item = _inboxItemOrThrow(data, hash);
+    final box = inboxFileBoxId(hash, pageId);
+    // The union count and removed, read when the user acts.
+    final c = item.count, r = item.removed;
+    await _inboxStateWriteOrThrow(binderPath, (st) {
+      final rec = st.entries[hash] ?? const InboxRecord(n: 0);
+      return st.copyWith(
+        entries: {
+          ...st.entries,
+          hash: rec.copyWith(filing: InboxFiling(pageId, box, by: 'user', c: c, r: r)),
+        },
+      );
+    });
+    _inboxSeam('filing-written');
+    await _inboxFinishFiling(binderPath, hash, item.entry, pageId, box, c, r);
+    await _inboxRefreshQuiet(binderPath);
+  });
+
+  // E steps 2 and 3: the box (made if absent, accepted only if it is a marked
+  // note box), then the re-read of the saved page, then `filed`.
+  Future<void> _inboxFinishFiling(String binderPath, String hash, InboxEntry entry, String pageId, String box, int c, int r) async {
+    var refused = false;
+    final published = await _stewardPublishPage(binderPath, pageId, (p) {
+      final existing = p.node(box);
+      if (existing != null) {
+        // Accepted only as a note box carrying the marker; any other box
+        // refuses and nothing is written.
+        if (existing is BoxRecord && _noteHasMarked(p, hash, boxId: box)) return null;
+        refused = true;
+        return null;
+      }
+      final codec = modules.codecs.codecFor('noted.note');
+      if (codec == null) {
+        refused = true;
+        return null;
+      }
+      var blocks = markdownToNoteBlocks(entry.body);
+      if (blocks.isEmpty) {
+        blocks = [
+          {'type': 'paragraph', 'data': {'delta': <Object?>[]}},
+        ];
+      }
+      final first = blocks.first;
+      final fd = first['data'] is Map ? Map<String, Object?>.from(first['data']! as Map) : <String, Object?>{};
+      fd[stewardEntryAttribute] = inboxEntryId(hash);
+      blocks[0] = {...first, 'data': fd};
+      final data = codec.decode({'document': {'type': 'page', 'children': blocks}}, 1);
+      var bottom = 0.0;
+      for (final b in p.nodes.whereType<BoxRecord>()) {
+        if (b.bounds.bottom > bottom) bottom = b.bounds.bottom;
+      }
+      final stamp = now().millisecondsSinceEpoch;
+      final seed = createBox(codec, Bounds(40, bottom + 24, 360, 200), device: deviceName, at: stamp);
+      // The id and rev derive from (H, page) so a second device makes the same
+      // box.
+      var record = BoxRecord.create(
+        id: box,
+        typeId: seed.typeId,
+        dataVersion: seed.dataVersion,
+        bounds: seed.bounds,
+        data: RawJson.encode(codec.encode(data)),
+        snapshotText: codec.snapshotText(data),
+        rev: inboxFileBoxId(hash, '$pageId:rev'),
+        device: deviceName,
+        at: stamp,
+      );
+      record = _stewardPlaced(p, const {}, record, noteMarkdown: entry.body, estimated: true);
+      return p.insertNode(record);
+    });
+    if (refused) {
+      await _inboxStateWriteOrThrow(binderPath, (st) => _withoutFiling(st, hash));
+      throw const NotebookException('A box with this id already exists on this page.');
+    }
+    _inboxSeam('box-written');
+    // Re-read the saved page: the box is there, or it was deleted meanwhile.
+    final there = await _inboxBoxHeld(binderPath, pageId, hash, boxId: box);
+    if (!there && published == null && !await _inboxPageReadable(binderPath, pageId)) return; // keeps `filing`
+    await _inboxStateWriteOrThrow(binderPath, (st) {
+      if (!there) return _withoutFiling(st, hash);
+      final rec = st.entries[hash] ?? const InboxRecord(n: 0);
+      final targets = InboxTarget.mergeLists(rec.filed, [InboxTarget(pageId, box)], firstWins: true);
+      return st.copyWith(
+        entries: {
+          ...st.entries,
+          hash: rec.copyWith(
+            status: 'filed',
+            at: _inboxNowIso(),
+            n: _max(rec.n, r + c),
+            filed: targets,
+            clearFiling: true,
+          ),
+        },
+      );
+    });
+  }
+
+  Future<bool> _inboxPageReadable(String binderPath, String pageId) async {
+    try {
+      await _loadPage(_storeOf(binderPath), pageId);
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  InboxState _withoutFiling(InboxState st, String hash) {
+    final rec = st.entries[hash];
+    if (rec == null) return st;
+    if (rec.status == null && rec.n == 0 && rec.filed.isEmpty) {
+      return st.copyWith(entries: {...st.entries}..remove(hash));
+    }
+    return st.copyWith(entries: {...st.entries, hash: rec.copyWith(clearFiling: true)});
+  }
+
+  int _max(int a, int b) => a > b ? a : b;
+
+  // The resume: this device's, or any device's user filing found after recovery
+  // replay; the derived id keeps it to one box.
+  Future<void> _inboxResumeFilings(String binderPath) async {
+    final bs = await _inboxBinderStates(binderPath);
+    if (!bs.ok) return;
+    for (final e in bs.state.entries.entries) {
+      final f = e.value.filing;
+      if (f == null || !f.byUser) continue;
+      if (_loc[f.page] != binderPath) {
+        // The page is gone from this binder: dropped, the entry unfiled.
+        await _inboxStateWriteOrThrow(binderPath, (st) => _withoutFiling(st, e.key));
+        continue;
+      }
+      if (_deleteHolds(f.page)) continue;
+      final data = await _inboxReadNow(binderPath);
+      final item = data.items.where((i) => i.hash == e.key).firstOrNull;
+      if (item == null) continue;
+      try {
+        await _inboxFinishFiling(binderPath, e.key, item.entry, f.page, f.box, f.c ?? item.count, f.r ?? item.removed);
+      } on NotebookException {
+        // Waits for the next pass.
+      }
+    }
+  }
+
+  /// Dismiss: the entry [hash] is handled (F). One state write.
+  Future<void> inboxDismiss(String binderPath, String hash) => _inboxSerial(binderPath, () async {
+    _stewardWritable(binderPath);
+    final data = await _inboxReadNow(binderPath);
+    if (!data.writable) throw const NotebookException("The inbox can't be written now.");
+    final item = _inboxItemOrThrow(data, hash);
+    final c = item.count, r = item.removed;
+    await _inboxStateWriteOrThrow(binderPath, (st) {
+      final rec = st.entries[hash] ?? const InboxRecord(n: 0);
+      return st.copyWith(
+        entries: {
+          ...st.entries,
+          hash: rec.copyWith(status: rec.status == 'filed' ? 'filed' : 'dismissed', at: _inboxNowIso(), n: _max(rec.n, r + c)),
+        },
+      );
+    });
+    await _inboxRefreshQuiet(binderPath);
+  });
+}

@@ -7,6 +7,7 @@ import 'dart:collection' show MapBase;
 import 'dart:convert' show jsonDecode, jsonEncode, utf8;
 import 'dart:io';
 import 'dart:math' show Random;
+import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -31,6 +32,7 @@ import 'save_trouble.dart';
 import 'search_scope.dart';
 import 'storage_check.dart';
 
+part 'notebook_inbox.dart';
 part 'notebook_steward.dart';
 part 'notebook_tracker.dart';
 
@@ -12378,6 +12380,19 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // of their coming reading.
   final Map<String, TrackerBinderState> _trackerBinders = {};
   final Map<String, Timer> _trackerRefreshTimers = {};
+
+  // The binder inbox (notebook_inbox.dart): what the Inbox page shows per binder,
+  // the one running job per binder, when cleanup last ran, and the binders whose
+  // pending appends were checked since launch.
+  final Map<String, InboxPageData> _inboxData = {};
+  final Map<String, Future<void>> _inboxQueue = {};
+  final Map<String, DateTime> _inboxCleanedAt = {};
+  final Set<String> _inboxLaunchChecked = {};
+
+  /// A seam for tests: called with a step's name between two writes of a
+  /// cleanup or a filing; it may throw to stop there.
+  @visibleForTesting
+  void Function(String step)? inboxSeamForTest;
   // The holders of each flow box's records that its view listens to, by box id.
   final Map<String, TrackerRecords> _trackerHolders = {};
   // The number each reading of a binder takes (issued), and the newest one that

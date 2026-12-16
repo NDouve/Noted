@@ -304,6 +304,25 @@ final class InboxRecord {
     if (filing != null) 'filing': filing!.toJson(),
   };
 
+  /// This record with the given parts changed; [clearFiling] drops the filing.
+  InboxRecord copyWith({
+    String? status,
+    String? at,
+    int? n,
+    int? removed,
+    List<InboxTarget>? filed,
+    InboxFiling? filing,
+    bool clearFiling = false,
+  }) => InboxRecord(
+    status: status ?? this.status,
+    at: at ?? this.at,
+    n: n ?? this.n,
+    removed: removed ?? this.removed,
+    filed: filed ?? this.filed,
+    filing: clearFiling ? null : (filing ?? this.filing),
+    extra: extra,
+  );
+
   /// filed 3, dismissed 2, a filing alone 1.
   int get rank => status == 'filed' ? 3 : (status == 'dismissed' ? 2 : (filing != null ? 1 : 0));
 
@@ -473,6 +492,27 @@ final class InboxState {
 
   /// A newer format: read, never written ("Update Noted").
   bool get newerFormat => format > inboxStateFormat;
+
+  /// This state with the given parts replaced (the maps whole).
+  InboxState copyWith({
+    String? created,
+    String? identifiedAt,
+    String? identifiedBy,
+    Map<String, InboxRecord>? entries,
+    Map<String, InboxPending>? pending,
+    Map<String, InboxCleaning>? cleaning,
+  }) => InboxState(
+    format: format,
+    created: created ?? this.created,
+    identifiedAt: identifiedAt ?? this.identifiedAt,
+    identifiedBy: identifiedBy ?? this.identifiedBy,
+    identifiedExtra: identifiedExtra,
+    entries: entries ?? this.entries,
+    pending: pending ?? this.pending,
+    cleaning: cleaning ?? this.cleaning,
+    unreadable: unreadable,
+    extra: extra,
+  );
 
   /// The inbox was adopted though line 1 has no header.
   bool get adopted => identifiedBy == 'adopted';
