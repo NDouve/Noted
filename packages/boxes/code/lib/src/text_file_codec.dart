@@ -32,6 +32,7 @@ final class TextFileData {
     this.draft,
     this.draftBy,
     this.extra = const {},
+    this.fileExtra = const {},
   });
 
   /// The file the box is saved as (a new content-hash file on every save).
@@ -51,6 +52,11 @@ final class TextFileData {
   /// Keys this version doesn't know, written back unchanged.
   final Map<String, Object?> extra;
 
+  /// Keys of [file]'s object this version doesn't know, written back
+  /// unchanged. They describe the file they came with, so a [copyWith] to a
+  /// file with another hash drops them.
+  final Map<String, Object?> fileExtra;
+
   TextFileData copyWith({
     AttachmentRef? file,
     String? preview,
@@ -63,6 +69,9 @@ final class TextFileData {
     draft: clearDraft ? null : (draft ?? this.draft),
     draftBy: clearDraft ? null : (draftBy ?? this.draftBy),
     extra: extra,
+    fileExtra: file == null || file.hash == this.file.hash
+        ? fileExtra
+        : const {},
   );
 }
 
@@ -88,6 +97,7 @@ Map<String, Object?> _refJson(AttachmentRef r) => {
 };
 
 const Set<String> _known = {'file', 'preview', 'draft', 'draftBy'};
+const Set<String> _knownFileKeys = {'name', 'size', 'hash', 'file', 'data'};
 
 /// The data side of the text file box (`noted.textfile`).
 final class TextFileCodec extends BoxCodec<TextFileData> {
@@ -139,12 +149,13 @@ final class TextFileCodec extends BoxCodec<TextFileData> {
       draft: draft is String ? draft : null,
       draftBy: draft is String && draftBy is String ? draftBy : null,
       extra: _extraKeys(json),
+      fileExtra: extraKeys(json['file']! as Map, _knownFileKeys),
     );
   }
 
   @override
   Object? encode(TextFileData data) => {
-    'file': _refJson(data.file),
+    'file': {..._refJson(data.file), ...data.fileExtra},
     'preview': data.preview,
     'draft': ?data.draft,
     'draftBy': ?data.draftBy,
@@ -183,7 +194,7 @@ final class TextFileCodec extends BoxCodec<TextFileData> {
   @override
   AiExposure aiExposure(TextFileData data) => AiText(snapshotText(data));
 
-  /// The file, preview, draft and draft owner merge as one value; unknown keys
+  /// The file (with its unknown keys), preview, draft and draft owner merge as one value; unknown keys
   /// merge one by one. A side equal to the base gives way to the other.
   @override
   MergeResult<TextFileData> merge(
@@ -193,6 +204,7 @@ final class TextFileCodec extends BoxCodec<TextFileData> {
   ) {
     bool sameUnit(TextFileData a, TextFileData b) =>
         a.file == b.file &&
+        jsonDeepEquals(a.fileExtra, b.fileExtra) &&
         a.preview == b.preview &&
         a.draft == b.draft &&
         a.draftBy == b.draftBy;
@@ -233,6 +245,7 @@ final class TextFileCodec extends BoxCodec<TextFileData> {
         draft: unit.draft,
         draftBy: unit.draftBy,
         extra: extra,
+        fileExtra: unit.fileExtra,
       ),
     );
   }
