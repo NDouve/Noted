@@ -1062,7 +1062,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0084 — Instant new pages and binders
 - **Date:** 2026-10-26
-- **Status:** Active (supersedes the prompt when creating a top-level standalone page in 0056, and "New binder asks for a folder" in 0049; extends 0038); extended by 0087 (binders from templates); amended by 0176
+- **Status:** Active (supersedes the prompt when creating a top-level standalone page in 0056, and "New binder asks for a folder" in 0049; extends 0038); extended by 0087 (binders from templates); amended by 0176; "Renaming the binder later doesn't rename its folder" superseded by 0280, as built by 0287
 - **Decision:**
   - **New page:** the + next to Pages, the "New page" menu item and Ctrl+N (a registry command that also works while a note or the title is being edited) create the page at once in the default page folder.
     - The page opens with the caret in its title, which is an inline field above the canvas. *(Amended by 0176: in the desktop shell the field is at the top of the canvas column, under the breadcrumb.)* Enter or leaving the field renames the page.
@@ -1123,7 +1123,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0087 — New binder from template creates at once
 - **Date:** 2026-10-26
-- **Status:** Active (extends 0057 and 0084)
+- **Status:** Active (extends 0057 and 0084); the folder keeping the template's name superseded by 0280, as built by 0287
 - **Decision:**
   - After the template is chosen, "New binder from template…" creates the binder at once, as New binder does (0084).
   - **Where:** in a new subfolder of the default binder folder named after the template ("Project", then "Project 2" and so on, with characters that aren't allowed in file names replaced). There is no folder picker.
@@ -3701,7 +3701,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0280 — Binder folders take the binder's name and follow renames
 - **Date:** 2026-12-14
-- **Status:** Active (the maintainer, 2026-12-14). Not in the app: the build is parked on the branch `run/t6-folder-name`, not merged, with open review findings (run 2026-12-15-01). Until it merges, 0084's "Renaming the binder later doesn't rename its folder" describes the app; the merge marks that line, and the matching part of 0087, superseded
+- **Status:** Active (the maintainer, 2026-12-14). Partly built by 0287; re-homing by id (part (b)) is not built
 - **Decision:**
   - When a binder's title is set or changed, its folder is renamed to the title, in place in the same parent, with characters not allowed in file names replaced and a number added when the name is taken.
   - This applies automatically only to folders still carrying a default name ("New binder N", a template's default name); existing binders with such folders are renamed the next time they open. A folder the user picked or named isn't renamed; Binder settings offers "Rename folder to match title" for those.
@@ -3748,6 +3748,29 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 - **Decision:** `re_highlight` 0.0.3 may be a direct dependency of `packages/boxes/code`, pinned exactly, for the code block's syntax highlighting. Licence check (run 2026-12-15-01): MIT, copyright Reqable (as `re_editor`); its language grammars come from highlight.js (BSD-3-Clause), highlightjs-GN (MIT) and highlightjs-vue (BSD-3-Clause); its own dependencies are `path` and `collection` (Dart team, BSD). It is already in the lockfile as a dependency of `re_editor` 0.10.0 (0282).
 - **Rationale:** `re_editor` highlights only with `re_highlight`'s rules and doesn't re-export them.
 - **Alternatives considered:** a highlighter of Noted's own (`re_editor` has no hook for one); no highlighting.
+
+## 0287 — Binder folder names, part (a): naming, the local rename and "Rename folder to match title"
+- **Date:** 2026-12-16
+- **Status:** Active (the build team (PM), run 2026-12-16-01, task 6a, from the reviewed note `2026-12-16-01-t6a-binder-folder-name` revision 2 and its PM rulings). Builds the part of 0280 stated below; amends 0280, 0140 and 0184 for it. The number is provisional and may be renumbered at merge
+- **Decision:**
+  - **Which binders (0280).** A new binder's folder and a binder-from-template's folder are named by Noted and recorded in `binders.json` (`namedFolders`, binder id to the name given). On the first launch of a build with this feature, a listed binder whose folder is "New binder" or "New binder N" directly in the default binder folder joins once. A folder the user picked or opened, or renamed to a name Noted did not give, is never renamed. Where `namedFolders` holds a known given name, only that name, the due `from` or a `moving` name qualifies; the default-name rule applies only to ids whose given name is unknown.
+  - **Name and fit (0280).** The title made safe (invalid characters, reserved names, `_vti_`, `.assets` endings, trailing dots and spaces), cut to 80 UTF-16 units, less on a long Windows path; a taken name gets a number. A folder fits its title only when its name equals the candidate under the budget a rename would use now, plain or with the number it ends in (2 to 999): `Work` does not fit `Workshop`.
+  - **When.** A local title change renames the folder at once when nothing blocks it; a title that arrives from a file change only records the rename as due, with an in-memory flag, and only the launch request and the command act on it.
+  - **How.** One queued job under the parent's and the folder's locks. The due record is written and read back first; then the name to move to (`moving`) is written the same way; then the folder moves once with an exclusive move (never copied, deleted or renamed back), the binder file being re-read before each attempt and just before the OS call; then the list is re-pointed and one `binders.json` write clears the record. Anything that blocks leaves the record due. Files left in the old folder are reported and never deleted.
+  - **Kept edits (amends 0184).** A renaming binder counts as locked for replay. The rename runs only when a complete recovery listing holds no entry under the folder (no problems, no damaged entry, and on a phone a finished re-key pass); it is tried again after each replay pass. A keep whose folder is the one a binder was renamed out of is written under the new folder.
+  - **Finishing an interrupted rename (amends 0140).** At launch and at a folder check, a due record with `moving` set, whose folder is gone and holds no binder file, whose section is missing and not held, and whose parent has exactly one unlisted sibling holding the id and named `moving` (a complete enumeration, no dataless binder file), is re-pointed to it, with the same swap and list write. Anything else leaves the listing as it is, with "Moved to another folder".
+  - **Reservation.** One test (listed binders and folders, default folders, claims, this session's old folders, the folder of any recovery entry or one inside it, anything on disk) applies to a new binder, a template binder, a rename's target and the folder a `.zip` open names, and again just before the move.
+  - **Stale paths.** A job that has no binder section at a folder this session renamed away from, or whose captured binder id differs from the listed one, is refused.
+  - **The command.** Binder settings, Location: "Rename folder to match title". Pressing it makes the folder follow later title changes and renames at once unless blocked; the blocker is shown and the rename stays due.
+- **Limits:**
+  - A rename can stay due indefinitely (kept edits waiting, a page of the binder open); Binder settings shows the reason.
+  - The upgrade step renames a picked folder with a default name once.
+  - Other devices show "Moved to another folder" until part (b) (re-homing by id).
+  - A recovery entry whose file is damaged does not reserve its folder.
+  - The Linux case of a name in another Unicode normal form that the approved note lists.
+  - Callers that hold a binder path across a rename are refused by the stale-path gate only where they pass the captured binder id; in this build the test seam and the rename's own jobs do.
+- **Rationale:** part (a) gives the user folders named after binders without re-keying recovery entries or following another device's rename, so no entry is ever left under a folder nobody lists.
+- **Alternatives considered:** the whole of 0280 in one build (parked as part (b): move records, re-keying, re-homing by id); automatic renames off with only new-binder naming and the command.
 
 ---
 
