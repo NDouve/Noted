@@ -395,7 +395,7 @@ String? verifyConflictCopyMerge(
   for (final byRev in [true, false]) {
     for (final c in boxes) {
       if ((c.rev != null) != byRev) continue;
-      if (!take((d) => d is BoxRecord && sameBoxVersion(d, c))) lacking.add(c);
+      if (!take((d) => d is BoxRecord && _sameHeldVersion(d, c))) lacking.add(c);
     }
   }
   for (final c in lacking) {
@@ -411,11 +411,11 @@ String? verifyConflictCopyMerge(
     final d = onDisk.node(o.id);
     if (d is! BoxRecord) return 'box ${o.id} is no longer a box';
     // A box on disk without a rev can only be matched by its content.
-    bool isVersion(BoxRecord x) => sameBoxVersion(d, x);
+    bool isVersion(BoxRecord x) => _sameHeldVersion(d, x);
     bool covered(BoxRecord x) =>
         isVersion(x) ||
         d.conflicts.any((k) => k.node == _recordedForm(x, forRecovery)) ||
-        (x.rev != null && d.baseRev == x.rev);
+        (_derivedFrom(d, x) && _sealKept(d, x));
     // A hold the copy has (held or pinned) must still be a hold in the result
     // (N5): otherwise the copy is kept.
     if ((c.layout == null || c.layout!.pinned) && d.layout != null && !d.layout!.pinned) {
@@ -467,15 +467,22 @@ String? consumedCopyHeld(
     return null;
   }
 
-  String? holds(BoxRecord c, BoxRecord d) {
-    final same = sameBoxVersion(d, c);
-    final derived = c.rev != null && d.baseRev == c.rev;
+  // [alt] is the disk box at the copy box's own id: Place both leaves the copy
+  // box's own records and landed marker on the kept box there, while the exact
+  // version may sit under the new id.
+  String? holds(BoxRecord c, BoxRecord d, {BoxRecord? alt}) {
+    final same = _sameHeldVersion(d, c);
+    final derived = _derivedFrom(d, c) && _sealKept(d, c);
     final recorded = d.conflicts.any((k) => k.node == _recordedForm(c, false) || k.node == _recordedForm(c, true));
     if (!same && !derived && !recorded) return 'box ${c.id} holds an older version';
     for (final x in c.conflicts) {
-      if (!d.conflicts.contains(x)) return 'a recorded version of box ${c.id} is missing';
+      if (!d.conflicts.contains(x) && !(alt?.conflicts.contains(x) ?? false)) {
+        return 'a recorded version of box ${c.id} is missing';
+      }
     }
-    if (c.landed != null && d.landed == null) return 'the landed marker of box ${c.id} is missing';
+    if (c.landed != null && d.landed == null && alt?.landed == null) {
+      return 'the landed marker of box ${c.id} is missing';
+    }
     return null;
   }
 
@@ -484,6 +491,11 @@ String? consumedCopyHeld(
       if (c is BoxRecord && !touched.contains(c.id)) c,
   ];
   final unmatched = <BoxRecord>[];
+  // A box whose id match doesn't hold it may still be held as the exact version
+  // under another id (Place both gives the copy's version a new id): it is
+  // looked for there, and the reason is returned if it isn't found.
+  final retry = <BoxRecord, String>{};
+  final atId = <BoxRecord, BoxRecord>{};
   for (final c in boxes) {
     final i = claim((d) => d is BoxRecord && d.id == c.id);
     if (i == null) {
@@ -491,7 +503,11 @@ String? consumedCopyHeld(
       continue;
     }
     final why = holds(c, disk[i] as BoxRecord);
-    if (why != null) return why;
+    if (why != null) {
+      used.remove(i);
+      retry[c] = why;
+      atId[c] = disk[i] as BoxRecord;
+    }
   }
   // A box that took a new id: by the same version first (revision and content),
   // then by revision alone (an edited or recording box, which holds() checks),
@@ -499,24 +515,28 @@ String? consumedCopyHeld(
   // stricter one needs.
   final claimedAt = <BoxRecord, int>{};
   for (final pass in [0, 1, 2]) {
-    for (final c in unmatched) {
+    for (final c in [...unmatched, ...retry.keys]) {
       if (claimedAt.containsKey(c) || (pass == 2) != (c.rev == null)) continue;
+      // A retry box is matched only as the exact version, never by a looser
+      // match; a sealed box only with its seal.
+      final strict = retry.containsKey(c);
+      if (strict && pass == 1) continue;
       final i = claim(
         (d) =>
             d is BoxRecord &&
             switch (pass) {
-              0 => sameBoxVersion(d, c),
+              0 => _sameHeldVersion(d, c),
               1 => d.rev == c.rev,
-              _ => sameBoxContent(d, c),
+              _ => sameBoxContent(d, c) && (!strict || _sealKept(d, c)),
             },
       );
       if (i != null) claimedAt[c] = i;
     }
   }
-  for (final c in unmatched) {
+  for (final c in [...unmatched, ...retry.keys]) {
     final i = claimedAt[c];
-    if (i == null) return 'box ${c.id} is missing';
-    final why = holds(c, disk[i] as BoxRecord);
+    if (i == null) return retry[c] ?? 'box ${c.id} is missing';
+    final why = holds(c, disk[i] as BoxRecord, alt: atId[c]);
     if (why != null) return why;
   }
   for (final c in copy.nodes) {
@@ -546,6 +566,18 @@ bool _pairedAt(CanvasNode o, Map<String, CanvasNode> copyById) {
 /// helper, not part of the Box API.
 bool sameBoxVersion(BoxRecord a, BoxRecord b) =>
     a.rev != null && b.rev != null ? a.rev == b.rev && sameBoxContent(a, b) : sameBoxContent(a, b);
+
+/// Whether [d] carries [c]'s seal as stored, or [c] carries none. A box that
+/// carries a seal (certified or not) is held only with an equal seal: an
+/// unsealed box, or one sealed otherwise, with the same revision and content is
+/// not the certified version.
+bool _sealKept(BoxRecord d, BoxRecord c) {
+  final s = c.noted['seal'];
+  return s == null || d.noted['seal']?.text == s.text;
+}
+
+/// [sameBoxVersion] and the seal rule ([_sealKept]).
+bool _sameHeldVersion(BoxRecord d, BoxRecord c) => sameBoxVersion(d, c) && _sealKept(d, c);
 
 /// Whether [x] was edited from [m]'s version. Never for a sealed [m]: a later
 /// rev on a sealed box is "changed after sealing", not a newer version that

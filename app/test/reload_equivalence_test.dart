@@ -378,6 +378,23 @@
 //     the first 30 seeds fail (seeds 1, 2, 4-7, 11, 13-15, 17, 18, 20-23, 26-28,
 //     30 among the first 20 failures seen).
 //
+// Rows 52-54 are for the recovery re-check's exact-version rules (run
+// 2026-12-16-01, task 2b; the 48 seeds, counted again with the steps in): the
+// step `conflict:placeBothRecheck` (from `_opCopy`'s plain ones, `_prng`) and
+// the steps `conflict:sealedReverted`, `sealedRevertedStripped` and
+// `sealedRevertedStrippedMoved` (from `_revertedCopyStep`, `_zrng`). Each is
+// failed by exactly the seeds that draw it.
+//
+// 52. `consumedCopyHeld` ignores other ids for a failed id match (returns at
+//     once): seeds 14, 32 and 46 fail, the ones that draw `placeBothRecheck`.
+// 53. `holds` accepts a sealed predecessor (`d.baseRev == c.rev` without
+//     `_derivedFrom`): seeds 8, 13, 14, 15, 17, 37, 39, 43 and 45 fail, the ones
+//     that draw `sealedReverted`.
+// 54. `_sealKept` always true (a box without the certified seal holds it): seeds
+//     4, 8, 10, 13, 14, 17, 18, 19, 25, 37, 39 and 42 fail, the ones that draw
+//     `sealedRevertedStripped` (8, 17, 18, 19) or `sealedRevertedStrippedMoved`
+//     (4, 10, 13, 14, 19, 25, 37, 39, 42).
+//
 // Wait for watchers: none is used. The notebook runs with `watchFiles` off,
 // and the steps call `checkFile` and `checkFolders` themselves, the way the
 // watcher would, so a step is over when its calls return. Folder renames and
@@ -3126,6 +3143,9 @@ class _Run {
     if (variant == 'plain' && _crng.nextBool()) {
       variant = _crng.nextBool() ? 'revertedAfterVerify' : 'revertedRestart';
       if (_vrng.nextInt(3) == 0) variant = variant == 'revertedRestart' ? 'revertedSameRevRestart' : 'revertedSameRev';
+    } else if (variant == 'plain' && _prng.nextInt(2) == 0) {
+      // Run 2026-12-16-01, task 2b (R-5): a generator of its own again.
+      variant = 'placeBothRecheck';
     }
     trace.add('conflict copy of ${_short(id)} in ${m.loc}: $variant');
     _kind = 'conflict:$variant';
@@ -3137,6 +3157,10 @@ class _Run {
     // save, and the re-check waits for it to close: another page is opened
     // (the first the model lists, so the main generator is not drawn from).
     if (variant.startsWith('reverted')) await nb.open(model.keys.firstWhere((i) => i != id));
+    if (variant == 'placeBothRecheck') {
+      await _placeBothRecheck(id);
+      return;
+    }
     final disk = _disk(id);
     final z = _newBox(_text('copy'));
     final path = '${dirs[m.loc]!.path}$sep$id-DESKTOP-${++_copyCounter}.canvas';
@@ -3451,6 +3475,11 @@ class _Run {
     final m = model[id]!;
     final restart = _crng.nextBool();
     final sameRev = _vrng.nextInt(3) == 0;
+    // Run 2026-12-16-01, task 2b (R-2): a sealed copy box (a generator of its own).
+    if (_zrng.nextInt(4) == 0) {
+      await _sealedRevertedStep(n, id, _zrng.nextInt(3));
+      return;
+    }
     final kind = 'conflict:${sameRev ? restart ? 'revertedSameRevRestart' : 'revertedSameRev' : restart ? 'revertedRestart' : 'revertedAfterVerify'}';
     trace.add('$kind on ${_short(id)} in ${m.loc}');
     _kind = kind;
@@ -3462,6 +3491,168 @@ class _Run {
     m.boxes[z.id] = _val(z);
     await _copyReverted(id, path, disk, z, restart: restart, sameRev: sameRev);
     trace.add('  ($kind done)');
+    await _settle();
+    await verify('step $n ($kind)');
+    kinds.add(kind);
+    _kind = null;
+  }
+
+  /// The kept entries of merged copies of page [id] (0183).
+  int _consumedEntries(String id) => [
+    for (final e in nb.recoveryStoreForTest?.indexEntries ?? const <RecoveryEntry>[])
+      if (e.pageId == id && e.consumed != null) e,
+  ].length;
+
+  /// A free note box of page [id] (no recorded conflict), or null.
+  String? _freeBox(String id, Random r) {
+    final free = [
+      for (final b in model[id]!.boxes.keys)
+        if (!model[id]!.conflicts.containsKey(b)) b,
+    ];
+    return free.isEmpty ? null : free[r.nextInt(free.length)];
+  }
+
+  /// `conflict:placeBothRecheck` (run 2026-12-16-01, task 2b, R-5): a conflict
+  /// copy of a closed page changes box t the way the original did, so the merge
+  /// records the copy's version. The user places both (the copy's exact version
+  /// takes a new id) and the page is saved; no old file is put back. The
+  /// re-check finds the copy's version under the new id: the entry is retired,
+  /// no conflict is recorded again and the page has the same boxes as before,
+  /// in the files and in a fresh notebook.
+  Future<void> _placeBothRecheck(String id) async {
+    final m = model[id]!;
+    final t = _freeBox(id, _prng);
+    if (t == null) {
+      _kind = null;
+      return;
+    }
+    final codec = modules.codecs.codecFor('noted.note')!;
+    final other = model.keys.firstWhere((i) => i != id);
+    await nb.open(other);
+    final before = _consumedEntries(id);
+    final disk = _disk(id);
+    final base = disk.node(t)! as BoxRecord;
+    final theirs = commitBox(base, codec, codec.decode(_doc(_text('theirs')), 1));
+    final mine = commitBox(base, codec, codec.decode(_doc(_text('mine')), 1));
+    final path = '${dirs[m.loc]!.path}$sep$id-DESKTOP-${++_copyCounter}.canvas';
+    File(path).writeAsStringSync(writePage(disk.replaceNode(theirs)));
+    await _externalWrite(id, disk.replaceNode(mine));
+    await nb.checkFile(_pathOf(id)); // the watcher's event
+    await nb.checkFile(path);
+    expect(File(path).existsSync(), isFalse, reason: 'seed $seed: the copy is merged and deleted');
+    expect((_disk(id).node(t)! as BoxRecord).isConflicted, isTrue, reason: 'seed $seed: the copy\'s version is recorded');
+    expect(_consumedEntries(id), before + 1, reason: 'seed $seed: the merged copy is kept');
+    await _openEditable(id);
+    nb.current!.resolveKeepBoth(t);
+    await nb.flush();
+    await nb.open(other);
+    final placed = _disk(id);
+    final y = placed.nodes.whereType<BoxRecord>().singleWhere((b) => b.rev == theirs.rev, orElse: () => fail('seed $seed: Place both put no box of the copy\'s version'));
+    m.boxes[t] = _val(mine);
+    m.conflicts.remove(t);
+    m.boxes[y.id] = _val(y);
+    await _recheckConsumed();
+    await _settle();
+    final after = _disk(id);
+    expect((after.node(t)! as BoxRecord).isConflicted, isFalse, reason: 'seed $seed: the copy\'s version is recorded again');
+    expect(after.nodes.length, placed.nodes.length, reason: 'seed $seed: the re-check merged the copy again');
+    expect(_consumedEntries(id), before, reason: 'seed $seed: the entry is retired');
+    await _verifyFresh('seed $seed: after Place both and the re-check');
+  }
+
+  /// `conflict:sealedReverted*` (run 2026-12-16-01, task 2b, R-2 and the
+  /// certified seal): a conflict copy holds box t as the certified sealed
+  /// record, the merge keeps it, and sync puts the old file back. The re-check
+  /// must find the certified record missing and merge the copy again, and must
+  /// not take as holding it
+  ///  - `sealedReverted`: an older build's edit of it (a later rev, the seal kept);
+  ///  - `sealedRevertedStripped`: the same rev, data and snapshot without the seal;
+  ///  - `sealedRevertedStrippedMoved`: the same, under another id.
+  /// The sealed box can't be edited by the other steps, so it is deleted at
+  /// the end (a user's delete), after the checks.
+  Future<void> _sealedRevertedStep(int n, String id, int mode) async {
+    final m = model[id]!;
+    final t = _freeBox(id, _zrng);
+    if (t == null) return;
+    final kind = const [
+      'conflict:sealedReverted',
+      'conflict:sealedRevertedStripped',
+      'conflict:sealedRevertedStrippedMoved',
+    ][mode];
+    trace.add('$kind on ${_short(id)} in ${m.loc}');
+    _kind = kind;
+    final codec = modules.codecs.codecFor('noted.note')!;
+    final other = model.keys.firstWhere((i) => i != id);
+    await nb.open(other);
+    final before = _consumedEntries(id);
+    final disk = _disk(id);
+    final base = disk.node(t)! as BoxRecord;
+    final seal = BoxSeal(rev: base.rev, at: 1000, by: 'steward');
+    final s1 = base.withSeal(seal);
+    var original = disk;
+    final BoxRecord? older;
+    final String? movedId;
+    switch (mode) {
+      case 0:
+        older = commitBox(base, codec, codec.decode(_doc(_text('older build')), 1)).withSeal(seal);
+        original = disk.replaceNode(older);
+        movedId = null;
+      case 1:
+        older = null;
+        movedId = null;
+      default:
+        older = null;
+        movedId = _newBox(_text('moved')).id;
+        original = disk.removeNode(t).insertNode(base.withId(movedId));
+        // The copy's box t comes back last, so t has no expected place.
+        m.order = [
+          for (final i in m.order)
+            if (i != t) i,
+        ];
+    }
+    if (original != disk) {
+      await _externalWrite(id, original);
+      await nb.checkFile(_pathOf(id)); // the watcher's event
+    }
+    final copyPage = disk.replaceNode(s1);
+    final path = '${dirs[m.loc]!.path}$sep$id-DESKTOP-${++_copyCounter}.canvas';
+    File(path).writeAsStringSync(writePage(copyPage));
+    var fired = false;
+    nb.syncHook = (point, p) async {
+      if (point != 'copy-merged' || fired) return;
+      fired = true;
+      _externalWriteSync(id, original);
+    };
+    await nb.checkFile(path);
+    nb.syncHook = null;
+    expect(fired, isTrue, reason: 'seed $seed: the old file was put back');
+    expect(File(path).existsSync(), isFalse, reason: 'seed $seed: the copy is deleted');
+    await _recheckConsumed();
+    final redone = _disk(id).node(t);
+    expect(redone, isA<BoxRecord>(), reason: 'seed $seed: the re-check merged the copy again ($kind)');
+    final box = redone! as BoxRecord;
+    expect(box.isSealed, isTrue, reason: 'seed $seed: the sealed box is in the file again ($kind)');
+    expect(box.rev, s1.rev, reason: 'seed $seed: the certified record ($kind)');
+    expect(box.noted['seal']?.text, s1.noted['seal']?.text, reason: 'seed $seed: its seal ($kind)');
+    if (older != null) {
+      expect(box.conflicts, hasLength(1), reason: 'seed $seed: the older build\'s edit is recorded ($kind)');
+      m.conflicts[t] = _textOf(older);
+    }
+    if (movedId != null) {
+      m.boxes[movedId] = _val(base.withId(movedId));
+      expect((_disk(id).node(movedId)! as BoxRecord).isSealed, isFalse, reason: 'seed $seed: the unsealed box stays');
+    }
+    await _recheckConsumed();
+    await _settle();
+    expect(_consumedEntries(id), before, reason: 'seed $seed: the entry is retired ($kind)');
+    await verify('step $n ($kind), sealed', fresh: true);
+    // The user deletes the sealed box (nothing else may edit it).
+    await _openEditable(id);
+    nb.current!.delete(t);
+    await nb.flush();
+    await nb.open(other);
+    m.boxes.remove(t);
+    m.conflicts.remove(t);
     await _settle();
     await verify('step $n ($kind)');
     kinds.add(kind);
@@ -4564,6 +4755,8 @@ expect(nb.unreadable.any((u) => _norm(u.path) == _norm(dup!.path)), isTrue, reas
   late final Random _xrng = Random(seed * 53 + 29); // the scripted move and delete kinds (_xStep)
   late final Random _wrng = Random(seed * 79 + 31); // which copies meet an original that holds another page (_swappedOriginalStep)
   late final Random _mrng = Random(seed * 67 + 43); // which merged copies are followed by a delete and the end of the app (_deletedCopyStep)
+  late final Random _prng = Random(seed * 83 + 17); // which plain conflict copies are resolved by Place both before the re-check (_opCopy, _placeBothRecheck)
+  late final Random _zrng = Random(seed * 89 + 13); // which put-back copies hold a sealed box, and how (_revertedCopyStep, _sealedRevertedStep)
   final Set<(String, String)> _extra = {}; // other names the scripted kinds leave in a place (place, name)
   int _xCounter = 0;
   int _binderStepCount = 0;
@@ -7442,6 +7635,8 @@ const _expectedKinds = {
   'conflict:plain', 'conflict:replacedMidMerge', 'conflict:originalChanged',
   'conflict:stealPublish', 'conflict:scan', 'conflict:revertedAfterVerify', 'conflict:revertedRestart',
   'conflict:revertedSameRev', 'conflict:revertedSameRevRestart', //
+  'conflict:placeBothRecheck', 'conflict:sealedReverted', 'conflict:sealedRevertedStripped', //
+  'conflict:sealedRevertedStrippedMoved', //
   'conflict:deletedHeldQuit', 'conflict:deletedCrash', //
   'merge:foreignSameRev', //
   'move:plain', 'move:pendingEdit', 'move:failDestination',

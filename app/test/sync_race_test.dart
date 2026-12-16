@@ -2671,6 +2671,75 @@ void main() {
       });
     }
 
+    // Place both gives the copy's exact version a new id: the file holds it, so
+    // the re-check retires the entry and doesn't merge the copy again.
+    test('(f) the merge\'s conflict resolved by placeBoth, no revert: no conflict comes back, the entry retires', () async {
+      await start();
+      final codec = modules.codecs.codecFor('noted.note')!;
+      late BoxRecord theirs;
+      await withCopy(
+        shape: (c) {
+          theirs = commitBox(c.node(box.id)! as BoxRecord, codec, codec.decode(doc('edited in the copy'), 1));
+          return c.replaceNode(theirs);
+        },
+      );
+      final mineEdit = commitBox(box, codec, codec.decode(doc('edited here'), 1));
+      File(pathOf(id)).writeAsStringSync(writePage(readPage(before).replaceNode(mineEdit)));
+      await nb.checkFile(pathOf(id));
+      await nb.checkFile(copy);
+      expect(diskBox(box.id).conflicts.single.node, theirs.toRaw());
+      final away = nb.currentId!;
+      await nb.open(id);
+      nb.current!.resolveKeepBoth(box.id);
+      await nb.flush();
+      await nb.open(away);
+      final count = onDisk(id).nodes.length;
+      await recheck();
+      final page = onDisk(id);
+      expect(page.nodes.whereType<BoxRecord>().where((b) => b.isConflicted), isEmpty, reason: 'no conflict is recorded again');
+      expect(page.nodes, hasLength(count));
+      expect(page.nodes.whereType<BoxRecord>().where((b) => b.rev == theirs.rev), hasLength(1));
+      expect(await entries(), isEmpty);
+    });
+
+    // A copy box holding the certified record: an older build's edit of it, put
+    // back by sync, is not the record (0183, R-2).
+    test('(x) a sealed copy box and the original put back as an older build\'s edit: the certified record is not lost', () async {
+      await start();
+      final codec = modules.codecs.codecFor('noted.note')!;
+      id = nb.currentId!;
+      final base = noteBox('sealed');
+      final seal = BoxSeal(rev: base.rev, at: 1000, by: 'steward');
+      final s1 = base.withSeal(seal);
+      final s2 = commitBox(base, codec, codec.decode(doc('edited by an older build'), 1)).withSeal(seal);
+      expect(s2.baseRev, s1.rev);
+      await other.save((await other.load(id)).insertNode(s2));
+      await nb.createPage(); // [id] is closed
+      await nb.checkFile(pathOf(id));
+      before = File(pathOf(id)).readAsStringSync();
+      copy = '${dir.path}$sep$id-DESKTOP-ABC.canvas';
+      File(copy).writeAsStringSync(writePage(readPage(before).replaceNode(s1)));
+      await nb.checkFile(copy);
+      expect(diskBox(s1.id).rev, s1.rev, reason: 'the certified record is kept');
+      expect(diskBox(s1.id).conflicts, hasLength(1), reason: 'the edit is recorded');
+      var fired = false;
+      final hook = nb.syncHook;
+      nb.syncHook = (p, path) async {
+        await hook?.call(p, path);
+        if (p != 'copy-recheck' || fired) return;
+        fired = true;
+        revert();
+      };
+      await recheck();
+      expect(fired, isTrue);
+      expect(await entries(), hasLength(1), reason: 'the certified record is not in the file: merged again');
+      expect(diskBox(s1.id).rev, s1.rev);
+      expect(diskBox(s1.id).conflicts, hasLength(1));
+      await recheck();
+      expect(await entries(), isEmpty);
+      expect(diskBox(s1.id).rev, s1.rev);
+    });
+
     test('(f) opened inside the window: editable; a box deleted there stays deleted after a revert', () async {
       await start();
       final more = noteBox('also from the copy', at: const Bounds(400, 100, 200, 40));

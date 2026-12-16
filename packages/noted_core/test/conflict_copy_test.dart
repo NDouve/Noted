@@ -645,6 +645,69 @@ void main() {
       expect(consumedCopyHeld(pageOf([raw(f, 'f')]), copy, topOfChain: false), isNull);
       expect(consumedCopyHeld(pageOf([]), copy, topOfChain: false), isNotNull);
     });
+
+    // Place both: the copy's exact version took a new id, the box at the
+    // copy's id holds the other version.
+    group('the exact version under another id', () {
+      final mine = BoxRecord.create(
+        id: 'a',
+        typeId: 'test.plain',
+        dataVersion: 1,
+        bounds: const Bounds(0, 0, 100, 50),
+        data: RawJson.encode('mine'),
+        snapshotText: 'snap:mine',
+        rev: 'r-mine',
+      );
+      final y = a.withId('y');
+
+      test('X holds mine and Y holds the exact copy version: held', () {
+        expect(consumedCopyHeld(pageOf([mine, y]), pageOf([a]), topOfChain: false), isNull);
+      });
+
+      test('two copy boxes need the single Y: not held', () {
+        final c1 = BoxRecord.create(
+          id: 'c1',
+          typeId: 'test.plain',
+          dataVersion: 1,
+          bounds: const Bounds(0, 0, 10, 10),
+          data: RawJson.encode('same'),
+          snapshotText: 'snap:same',
+          rev: 'r-same',
+        );
+        final copy = pageOf([c1, c1.withId('c2')]);
+        final disk = pageOf([mine.withId('c1'), c1.withId('y')]);
+        expect(consumedCopyHeld(disk, copy, topOfChain: false), isNotNull);
+      });
+
+      test('Y holds only a rev match with other content: not held', () {
+        final other = BoxRecord.create(
+          id: 'y',
+          typeId: 'test.plain',
+          dataVersion: 1,
+          bounds: const Bounds(0, 0, 100, 50),
+          data: RawJson.encode('changed'),
+          snapshotText: 'snap:changed',
+          rev: a.rev!,
+        );
+        expect(consumedCopyHeld(pageOf([mine, other]), pageOf([a]), topOfChain: false), contains('older'));
+      });
+
+      test('the copy box\'s own record stays on X, Y has none: held', () {
+        final k1 = BoxConflict.other(node: edit(a, 'v1').toRaw(), at: 3);
+        final copy = pageOf([a.withConflict(k1)]);
+        expect(consumedCopyHeld(pageOf([mine.withConflict(k1), y]), copy, topOfChain: false), isNull);
+        expect(consumedCopyHeld(pageOf([mine, y]), copy, topOfChain: false), contains('recorded'));
+      });
+
+      test('a copy box without a rev held under another id: held', () {
+        String text(String id) =>
+            '{"id":"$id","x":0,"y":0,"width":50,"height":50,"text":"snap:same",'
+            '"noted":{"type":"test.plain","v":1,"data":"same"}}';
+        final revless = readNode(RawJson.trusted(text('r')), fallbackId: 'r') as BoxRecord;
+        final disk = pageOf([mine.withId('r'), readNode(RawJson.trusted(text('y')), fallbackId: 'y')]);
+        expect(consumedCopyHeld(disk, pageOf([revless]), topOfChain: false), isNull);
+      });
+    });
   });
 
   // A revision match is the same version only with the same content.

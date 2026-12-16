@@ -201,6 +201,29 @@ void main() {
     });
   });
 
+  group('a sealed copy is held only by its certified record', () {
+    test('an older build\'s edit of it does not hold it (consumedCopyHeld)', () {
+      expect(consumedCopyHeld(_page([_edited()]), _page([_sealed()]), topOfChain: true), isNotNull);
+      expect(consumedCopyHeld(_page([_sealed()]), _page([_sealed()]), topOfChain: true), isNull);
+    });
+
+    test('an older build\'s edit of it does not cover it (verifyConflictCopyMerge)', () {
+      expect(
+        verifyConflictCopyMerge(_page([_edited()]), _page([_edited()]), _page([_sealed()]), topOfChain: true),
+        isNotNull,
+      );
+    });
+
+    test('the same revision, data and snapshot without the seal does not hold it', () {
+      final stripped = _node('s', rev: 's1', label: '"snapshot"');
+      final copy = _page([_sealed()]);
+      expect(consumedCopyHeld(_page([stripped]), copy, topOfChain: true), isNotNull);
+      expect(consumedCopyHeld(_page([stripped.withId('n')]), copy, topOfChain: true), isNotNull);
+      expect(consumedCopyHeld(_page([_sealed().withId('n')]), copy, topOfChain: true), isNull);
+      expect(verifyConflictCopyMerge(_page([stripped]), _page([_edited()]), copy, topOfChain: true), isNotNull);
+    });
+  });
+
   group('conflict settlement', () {
     test('Keep the other version is refused on a sealed box', () {
       final other = _edited().withoutConflicts().toRaw();
