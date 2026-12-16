@@ -262,6 +262,15 @@ class _Recorder extends IoTrace {
 
   final _Sim sim;
 
+  // A folder call of a life that has ended: a process that is gone runs nothing.
+  @override
+  void guard(String op, String path) {
+    final tag = Zone.current[#life];
+    if (tag != null && tag != sim.life) {
+      throw FileSystemException('this process is gone', path);
+    }
+  }
+
   @override
   int begin(String op, String path, {String? to}) {
     try {
@@ -279,6 +288,29 @@ class _Recorder extends IoTrace {
   @override
   void failed(int id, String op, String path, Object error, {String? to}) =>
       sim.ended(id, error);
+}
+
+/// A folder whose `exists()` answers only after [_gate]: holds a call of an old
+/// life across the end of that life.
+class _HeldDirectory implements Directory {
+  _HeldDirectory(this._d, this._gate);
+  final Directory _d;
+  final Future<void> _gate;
+
+  @override
+  String get path => _d.path;
+  @override
+  Future<bool> exists() async {
+    await _gate;
+    return _d.exists();
+  }
+
+  @override
+  Stream<FileSystemEntity> list({bool recursive = false, bool followLinks = true}) =>
+      _d.list(recursive: recursive, followLinks: followLinks);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError('${invocation.memberName}');
 }
 
 /// The harness itself failed (not the app): a snapshot that could not be taken.
@@ -3599,6 +3631,56 @@ void main() {
         }, timeout: const Timeout(Duration(minutes: 4)));
       }
     }
+
+    // Seed 28 on CI (diagnose R-1): an old life's sweep, held at its first
+    // directory call, resumed after the life ended and the coordinator was
+    // unregistered, took the uncoordinated path and moved the aside with the
+    // native move. The fake cloud's version stayed keyed to the vanished aside.
+    // A process that is gone runs nothing, so the sweep must stop at its first
+    // folder call and leave the aside and its version alone.
+    test('a sweep held across the end of its life does not move the aside', () async {
+      final gate = Completer<void>();
+      Object? sweepError;
+      Future<void>? sweep;
+      File? aside;
+      await _sequence(
+        6,
+        setUp: (s) {
+          s.afterStep = (op) async {
+            if (aside != null) return;
+            final page = s.pageFiles().first;
+            final text = s.readText(page)!;
+            final left = File('${page.path}.2b061d$asideSuffix');
+            aside = left;
+            s.daemonWrite(left, text);
+            final m = s.marker();
+            final id = s.w.channel.addVersion(
+              left.path,
+              utf8.encode(writePage(readPage(text).insertNode(s.box(m)))),
+            );
+            s.versions.add((path: left.path, id: id));
+            s.claim(m, 'a version of a leftover of ${page.path.split(RegExp(r"[\\/]")).last}');
+            s.versionOfMarker[m] = s.versions.last;
+            // The sweep of this life, held at its first directory call.
+            sweep = sweepAsideFiles(_HeldDirectory(Directory(s.drivePath), gate.future))
+                .then<void>((_) {}, onError: (Object e) => sweepError = e);
+            // The life ends; the held call goes on while nothing is registered.
+            Timer(const Duration(milliseconds: 10), gate.complete);
+            await s.quit();
+            await sweep;
+            expect(
+              left.existsSync(),
+              isTrue,
+              reason: 'the dead life moved the aside: ${s.pageFiles().map((f) => f.path.split(RegExp(r"[\\/]")).last)}',
+            );
+            await s.launch();
+          };
+        },
+        plan: const ['appEdit', 'appCheck'],
+      );
+      expect(aside, isNotNull);
+      expect(sweepError, isA<FileSystemException>());
+    }, timeout: const Timeout(Duration(minutes: 4)));
 
     // A disposal that hangs fails the seed, naming what is in flight (it used
     // to be cut off after 15 s and the seed passed).
