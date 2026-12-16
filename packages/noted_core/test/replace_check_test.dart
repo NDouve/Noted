@@ -115,6 +115,8 @@ void main() {
         error = e;
       }
       expect(error, isA<FileSystemException>());
+      expect(error, isNot(isA<StorageBusy>()), reason: 'says where the original is kept, as a refused publish does');
+      expect('$error', contains('kept as'));
       expect(names().where((n) => n.endsWith(verifiedSuffix)), isEmpty, reason: '${names()}');
       final kept = names().where((n) => n.endsWith(asideSuffix)).toList();
       expect(kept, hasLength(1), reason: '${names()}');

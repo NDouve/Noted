@@ -176,6 +176,25 @@ void main() {
     expect(Directory(w.pages.path).listSync().where((e) => e.path.contains('.deleted-')), isEmpty);
   });
 
+  test('a delete of two pages with the root released after the first page\'s folder was set aside: the second page\'s folder stays', () async {
+    final w = await withAssets();
+    final child = await w.nb.createPage(parentId: w.id);
+    await w.nb.open(w.id);
+    await w.nb.flush();
+    Directory('${w.pages.path}/$child.assets').createSync();
+    File('${w.pages.path}/$child.assets/y.txt').writeAsStringSync('child attachment');
+    final c = _ReleaseAfterFirstFolderMove(real);
+    unregisterCoordinator(real);
+    registerCoordinator(real, c);
+    try {
+      await w.nb.delete(w.id);
+    } on Object {
+      // Refused or busy: what matters is what is on disk.
+    }
+    expect(c.released, isTrue, reason: 'the first folder was moved under the coordinator');
+    expect(File('${w.pages.path}/$child.assets/y.txt').existsSync(), isTrue, reason: 'the second folder was moved with no coordination');
+  });
+
   test('a page move with the root released during the first folder rename\'s grant: no retry and no file-by-file move', () async {
     final w = await withAssets();
     final c = _ReleaseOnFolder(real, '${w.id}.assets');
@@ -207,5 +226,24 @@ class _ReleaseOnFolder implements StorageCoordinator {
       unregisterCoordinator(root);
     }
     return body();
+  }
+}
+
+/// Runs the first call that names an attachments folder, then releases its
+/// root.
+class _ReleaseAfterFirstFolderMove implements StorageCoordinator {
+  _ReleaseAfterFirstFolderMove(this.root);
+
+  final String root;
+  var released = false;
+
+  @override
+  Future<T> coordinate<T>(CoordinatedWrite write, Future<T> Function() body) async {
+    final r = await body();
+    if (!released && write.intents.any((i) => i.path.endsWith('.assets'))) {
+      released = true;
+      unregisterCoordinator(root);
+    }
+    return r;
   }
 }

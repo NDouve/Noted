@@ -5538,6 +5538,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<DeletedPages> delete(String id) async {
     final loc = _loc[id] ?? _standalone;
     _assertWritable(loc);
+    // One decision for the whole delete, taken with its gate before any await (t2c).
+    final check = captureCoordinationCheck([_storeOf(loc).directory.path, _deletedAssetsDir.path]);
     final st = _storeOf(loc);
     final ids = [id, ..._treeOf(loc).descendantsOf(id)];
     // A steward job queued or running on any of these pages: the delete
@@ -5561,7 +5563,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // Rule 4 (curator stage 1): deleting the migrated steward box's page
       // retires it first; refused when that can't be checked.
       await _stewardBeforeRemoving(loc, ids);
-      result = await _deleteGuarded(id, loc, st, ids, openId, asked);
+      result = await _deleteGuarded(id, loc, st, ids, openId, asked, check);
     } finally {
       // On every exit path: the in-flight record goes, a page no entry holds loses its
       // hold-time adoption of B, and the drain looks at what waited.
@@ -5644,6 +5646,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     List<String> ids,
     String? openId,
     bool asked,
+    CoordinationCheck check,
   ) async {
     // Closing saves the open page, so the copies read below are current.
     if (openId != null) await _closeCurrent();
@@ -5728,8 +5731,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         final to = Directory('${trash.path}${Platform.pathSeparator}${assetsFolderName(p)}');
         try {
           await _gateMove(pLoc);
-          // The decision rides every step of the move (t2c).
-          final check = captureCoordinationCheck([dir.path, to.path]);
+          // The delete's decision, taken with its gate before the loop (t2c).
           _postCopyNotices(await _moveDir(dir, to, fromTrash: false, expect: check), 'the folder of deleted pages', 'the page');
           stash[p] = to;
           record(to, inPlace: false);
@@ -5751,7 +5753,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (inPlace) {
         try {
           await _gateMove(pLoc);
-          final aside = await _setAsideInPlace(dir, captureCoordinationCheck([dir.path]));
+          final aside = await _setAsideInPlace(dir, check);
           if (aside == null) {
             notSetAside();
           } else {
@@ -5911,7 +5913,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         try {
           await _gateMove(locs[i]);
           _postCopyNotices(
-            await _moveDir(dir, _assetsDir(locs[i], ids[i]), fromTrash: true),
+            await _moveDir(dir, _assetsDir(locs[i], ids[i]), fromTrash: true, expect: captureCoordinationCheck([dir.path, _assetsDir(locs[i], ids[i]).path])),
             'the page',
             'the folder of deleted pages',
           );
@@ -5940,6 +5942,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
                 stash[id]!,
                 Directory('${rec.directory.path}${Platform.pathSeparator}${assetsFolderName(id)}'),
                 fromTrash: true,
+                expect: captureCoordinationCheck([stash[id]!.path, rec.directory.path]),
               ),
               'the recovery folder',
               'the folder of deleted pages',
@@ -6091,7 +6094,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         try {
           await _gateMove(locOf(p));
           _postCopyNotices(
-            await _moveDir(dir, _assetsDir(locOf(p), p), fromTrash: true),
+            await _moveDir(dir, _assetsDir(locOf(p), p), fromTrash: true, expect: captureCoordinationCheck([dir.path, _assetsDir(locOf(p), p).path])),
             'the page',
             'the folder of deleted pages',
           );
@@ -7251,7 +7254,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     // is where it was (a delete or move of it can't have begun).
     bool stillOurs() => (_busy[p] == _busyRestoring || !_busy.containsKey(p)) && _loc[p] == entryLoc;
     try {
-      _postCopyNotices(await _moveDir(rec.dir, to, fromTrash: true, stillOurs: stillOurs), 'the page', sourcePlace);
+      final check = captureCoordinationCheck([rec.dir.path, to.path]); // the put-back's decision, taken with its gate (t2c)
+      _postCopyNotices(await _moveDir(rec.dir, to, fromTrash: true, stillOurs: stillOurs, expect: check), 'the page', sourcePlace);
       if (!rec.inPlace) await _pruneSetAside(rec);
       _attachments?.filesChanged();
       return const _PutBackResult(_PutBack.moved);

@@ -542,7 +542,10 @@ Future<ReplaceResult> _replaceIfUnchanged(
     _requireHolds(expect, target);
     final base = aside.path.substring(0, aside.path.length - asideSuffix.length);
     aside = await aside.rename('$base$verifiedSuffix');
-  } catch (_) {
+  } catch (e) {
+    // A lapsed check says so as the refused publish does: the original is kept
+    // under its aside name and the error names it.
+    if (e is StorageBusy) await _putBackOrThrow(aside, target, beforeRestore, e);
     await _putBack(aside, target, beforeRestore);
     rethrow;
   }
