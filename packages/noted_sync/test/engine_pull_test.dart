@@ -162,6 +162,96 @@ void _cases(RemoteKind kind) {
       expect(h.has('B1/Inbox (1).md'), isTrue, reason: 'the new name is mirrored as its own file');
     });
 
+    renameTest('pre-merge R-1: a remote rename of an edited Inbox.md never copies the local edit to the new name', () async {
+      seedInboxBinder();
+      await h.round();
+      h.write('B1/Inbox.md', 'edited here');
+      h.remote.rename('Noted/B1/Inbox.md', 'Inbox (1).md');
+      for (var i = 0; i < 3; i++) {
+        h.clock.advance(const Duration(seconds: 31));
+        await h.round();
+      }
+      expect(h.read('B1/Inbox.md'), 'edited here');
+      expect(h.read('B1/Inbox (1).md'), 'inbox 1', reason: 'the new file holds the remote bytes, not the local edit');
+      h.remote.replaceFile('Noted/B1/Inbox (1).md', Harness.b('inbox 1, then a remote append'));
+      await h.round();
+      expect(h.read('B1/Inbox (1).md'), 'inbox 1, then a remote append');
+      expect(h.read('B1/Inbox.md'), 'edited here');
+    });
+
+    renameTest('pre-merge R-1: the new name already holds a different local file: the download lands as Inbox-remote-*.md', () async {
+      seedInboxBinder();
+      await h.round();
+      h.write('B1/Inbox (1).md', 'a local file with that name');
+      h.remote.rename('Noted/B1/Inbox.md', 'Inbox (1).md');
+      for (var i = 0; i < 3; i++) {
+        h.clock.advance(const Duration(seconds: 31));
+        await h.round();
+      }
+      expect(h.read('B1/Inbox (1).md'), 'a local file with that name');
+      final landed = h.tree().where((p) => RegExp(r'^B1/Inbox-remote-[0-9a-f]{8}\.md$').hasMatch(p)).toList();
+      expect(landed, hasLength(1));
+      expect(h.read(landed.single), 'inbox 1');
+    });
+
+    renameTest('pre-merge R-2: a binder renamed away, appended to remotely and renamed back moves as a whole', () async {
+      seedInboxBinder();
+      await h.round();
+      h.remote.rename('Noted/B1', 'B2');
+      for (var i = 0; i < 3; i++) {
+        h.clock.advance(const Duration(seconds: 31));
+        await h.round();
+      }
+      expect(h.read('B2/Inbox.md'), 'inbox 1');
+      expect(h.read('B1/Inbox.md'), 'inbox 1', reason: 'the retained original');
+      h.remote.replaceFile('Noted/B2/Inbox.md', Harness.b('inbox 2, a remote append'));
+      await h.round();
+      h.remote.rename('Noted/B2', 'B1');
+      for (var i = 0; i < 3; i++) {
+        h.clock.advance(const Duration(seconds: 31));
+        await h.round();
+      }
+      expect(h.read('B1/Inbox.md'), 'inbox 2, a remote append');
+      expect(h.has('B1/c1.canvas'), isTrue, reason: 'the group moved back');
+      expect(h.has('B2/c1.canvas'), isFalse);
+    });
+
+    renameTest('pre-merge R-2: the same with the retained Inbox.md edited: never replaced, the remote version lands as Inbox-remote-*.md', () async {
+      seedInboxBinder();
+      await h.round();
+      h.remote.rename('Noted/B1', 'B2');
+      for (var i = 0; i < 3; i++) {
+        h.clock.advance(const Duration(seconds: 31));
+        await h.round();
+      }
+      h.write('B1/Inbox.md', 'edited here');
+      h.remote.replaceFile('Noted/B2/Inbox.md', Harness.b('inbox 2, a remote append'));
+      await h.round();
+      h.remote.rename('Noted/B2', 'B1');
+      for (var i = 0; i < 3; i++) {
+        h.clock.advance(const Duration(seconds: 31));
+        await h.round();
+      }
+      expect(h.read('B1/Inbox.md'), 'edited here');
+      final landed = h.tree().where((p) => RegExp(r'^B1/Inbox-remote-[0-9a-f]{8}\.md$').hasMatch(p)).toList();
+      expect(landed, hasLength(1));
+      expect(h.read(landed.single), 'inbox 2, a remote append');
+      expect(h.has('B1/c1.canvas'), isTrue);
+    });
+
+    test('design R-6: inboxOwner names the remote binder folder of an inbox file\'s record, and says when it is retained', () async {
+      seedInboxBinder();
+      await h.round();
+      final abs = h.file('B1/Inbox.md').path;
+      expect(h.engine.inboxOwner(abs), (folder: 'b1', retained: false));
+      expect(h.engine.inboxOwner(h.file('B1/c1.canvas').path), isNull, reason: 'only inbox files');
+      expect(h.engine.inboxOwner(h.file('B1/Inbox-nothing.md').path), isNull);
+      h.remote.delete('Noted/B1/Inbox.md');
+      await h.round();
+      expect(h.engine.inboxOwner(abs), (folder: 'b1', retained: true));
+      expect(h.engine.remoteFolderOf(h.file('B1').path), 'b1');
+    });
+
     test('R-3: an unchanged Inbox.md renamed remotely stays', () async {
       seedInboxBinder();
       await h.round();

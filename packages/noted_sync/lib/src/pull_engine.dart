@@ -122,6 +122,37 @@ class PullEngine {
   SyncStatus get status => _status;
   GuardQuestion? get guardQuestion => _question;
   List<SyncIssue> get issues => List.unmodifiable(_issues);
+
+  /// The remote binder folder (case-folded) whose inbox file the record of the
+  /// local file at [localPath] (absolute) belongs to, and whether that record
+  /// is retained (left here: the item is gone or moved). Null when no record
+  /// holds the path or it isn't an inbox file (design R-6).
+  ({String folder, bool retained})? inboxOwner(String localPath) {
+    final j = _journal;
+    if (j == null || !localPath.startsWith(_root)) return null;
+    final rel = _relOf(localPath);
+    final fold = foldKey(rel.replaceAll(_sep, '/'));
+    for (final e in j.files.entries) {
+      if (!isInboxPath(e.key)) continue;
+      if (foldKey(e.value.path.replaceAll(_sep, '/')) != fold) continue;
+      return (folder: e.key.split('/').first, retained: e.value.retained);
+    }
+    return null;
+  }
+
+  /// The remote binder folder (case-folded) mirrored into the local folder at
+  /// [localDir] (absolute), or null.
+  String? remoteFolderOf(String localDir) {
+    final j = _journal;
+    if (j == null || !localDir.startsWith(_root)) return null;
+    final rel = foldKey(_relOf(localDir).replaceAll(_sep, '/'));
+    for (final e in j.folders.entries) {
+      if (!e.key.contains('/') && foldKey(e.value.replaceAll(_sep, '/')) == rel) return e.key;
+    }
+    // A folder that was never renamed locally keeps its remote name.
+    final seg = rel;
+    return seg.contains('/') || seg.isEmpty || j.folders.containsKey(seg) ? null : seg;
+  }
   Stream<void> get changes => _changes.stream;
 
   /// Runs one round. Never overlaps: a call during a round returns the
@@ -846,7 +877,7 @@ class PullEngine {
       var blocked = false;
       for (final (src, d) in g.value) {
         final rec = j.files[src]!;
-        if (d.isAttachment) continue;
+        if (d.isAttachment || isInboxPath(src)) continue;
         // An absent old file is no re-path at all (it is handled one by one).
         if (!_exists(_abs(rec.path))) continue;
         final target = _abs(_localPathFor(d.segs));
@@ -877,7 +908,11 @@ class PullEngine {
       if (view.desired.containsKey(key)) continue;
       final abs = _abs(rec.path);
       if (rec.retained) {
-        if (!_exists(abs) && !_asidePresent(abs)) mustDropNow.add(key);
+        if (!_exists(abs) && !_asidePresent(abs)) {
+          mustDropNow.add(key);
+        } else if (isInboxPath(key)) {
+          _issue(rec.path, 'Left here by sync; it is not on $_name any more');
+        }
         continue;
       }
       final id = rec.itemId;
@@ -893,6 +928,7 @@ class PullEngine {
         continue;
       }
       if (isAttachmentPath(key) || isInboxPath(key)) {
+        if (isInboxPath(key) && !rec.retained) _issue(rec.path, 'Left here by sync; it is not on $_name any more');
         rec.retained = true;
         continue;
       }
@@ -997,12 +1033,12 @@ class PullEngine {
     for (final k in keys) {
       final d = view.desired[k]!;
       final first = d.segs.first.toLowerCase();
-      if (heldPrefixes.contains(first) && d.segs.length >= 2) continue;
+      if (heldPrefixes.contains(first) && d.segs.length >= 2 && !isInboxPath(k)) continue;
       if (heldKeys.contains(k)) continue;
       final rec = j.files[k];
       // "3 in a row": a row that doesn't meet RemoteChanged starts over.
       _changedThisRow = false;
-      if (rec != null && rec.retained && isInboxPath(rec.path)) {
+      if (rec != null && rec.retained && isInboxPath(k)) {
         // An inbox file that returns after a round that saw it removed: while
         // the local bytes are still the last pull, the remote's version is
         // applied; a local change is never replaced.
@@ -1265,6 +1301,11 @@ class PullEngine {
         // Adopted.
       } else if (same) {
         _issue(rel, 'Changed on this device; left alone');
+      } else if (isInboxPath(d.key)) {
+        // An inbox file is never replaced; the remote version lands beside it
+        // (design R-1, R-2).
+        await _landInboxRemote(d, rel);
+        j.mismatches.remove(d.key);
       } else {
         _issue(rel, 'A different file is already here; left alone');
         j.mismatches.remove(d.key);
@@ -1272,6 +1313,30 @@ class PullEngine {
     } on FileSystemException catch (e) {
       _issue(rel, 'Can\'t read the file here: ${e.message}');
     }
+  }
+
+  /// Downloads the inbox item [d] as `Inbox-remote-<8 hex>.md` beside the
+  /// different local file at [rel], with the item's own record.
+  Future<void> _landInboxRemote(DesiredFile d, String rel) async {
+    final dir = rel.contains(_sep) ? rel.substring(0, rel.lastIndexOf(_sep) + 1) : '';
+    final name = 'Inbox-remote-${_shortHash('${d.key}\u0000${d.item.id}')}.md';
+    final alt = '$dir$name';
+    final type = FileSystemEntity.typeSync(_abs(alt), followLinks: false);
+    if (type != FileSystemEntityType.notFound) {
+      _issue(rel, 'A different file is already here; left alone');
+      return;
+    }
+    _issue(rel, 'A different file is already here; $_name\'s version is kept as $name');
+    await _publishNew(d, alt, null);
+  }
+
+  String _shortHash(String s) {
+    // Small enough to stay exact in a browser build.
+    var h = 5381;
+    for (final c in s.codeUnits) {
+      h = (h * 131 + c) % 4294967291;
+    }
+    return h.toRadixString(16).padLeft(8, '0');
   }
 
   /// An error about this one item (a 4xx other than 401 and 429), not about
@@ -1669,6 +1734,15 @@ class PullEngine {
       j.files.remove(srcKey);
       rec.itemId = d.item.id;
       j.files[d.key] = rec;
+      await _save();
+      return;
+    }
+    if (isInboxPath(srcKey)) {
+      // Never copied to the new path (design R-1): the local file may hold
+      // edits the remote item doesn't. It stays where it is, retained, and the
+      // remote item is downloaded at its new path as a fresh file with its own
+      // record by the usual row.
+      rec.retained = true;
       await _save();
       return;
     }
