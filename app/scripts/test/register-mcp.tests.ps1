@@ -225,6 +225,9 @@ foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
       $out = Invoke-Install $script:v2 '0.2'
       $script:InstallHook = $null
       Get-Said $out | Should Match 'another program put a file'
+      # The previous copy can be put back: the command is printed (R-4).
+      $aside = (Get-Mcp 'noted_mcp.old-*.exe')[0].FullName
+      Get-Said $out | Should Match ([regex]::Escape("Move-Item -LiteralPath '$aside' -Destination '$($script:stable)'"))
       # Not a copy that was checked as the server: no path comes back (R-3).
       Get-Returned $out | Should BeNullOrEmpty
       [IO.File]::ReadAllText($script:stable) | Should Be 'someone else'
@@ -551,6 +554,24 @@ foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
       Get-Returned $out | Should BeNullOrEmpty
       Test-SameFile $script:stable $script:v1 | Should Be $true
       Get-Leftover | Should BeNullOrEmpty
+    }
+
+    It 'does not delete an aside that was replaced after it was probed, and keeps the bytes found (R-3)' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $p = Start-Running $script:stable
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      Stop-ScratchExe $p
+      $script:procs = @()
+      $script:InstallHook = { param($s)
+        if ($s -eq 'probed') { [IO.File]::WriteAllText((Get-Mcp 'noted_mcp.old-*.exe')[0].FullName, 'competing bytes') }
+      }
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      $script:InstallHook = $null
+      $kept = Get-Mcp 'noted_mcp.unexpected-*.exe'
+      $kept.Count | Should Be 1
+      [IO.File]::ReadAllText($kept[0].FullName) | Should Be 'competing bytes'
+      (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 0
+      (Get-Mcp 'noted_mcp.gone-*.exe').Count | Should Be 0
     }
 
     It 'never touches names it does not own' {
@@ -898,6 +919,57 @@ Describe 'register-mcp.ps1' {
     Test-Path $aside | Should Be $true
   }
 
+  It 'refuses an explicit -Exe with -NoCopy that is not the pubspec version, and an empty version file, and a source with no version to check (R-1)' {
+    New-FakeMcpServer $script:release '0.1' 'stale'
+    $msg = ''
+    try { Run-Register @{ NoCopy = $true; Exe = $script:release; SkipCode = $false } | Out-Null } catch { $msg = $_.Exception.Message }
+    $msg | Should Match '0\.3 is expected'
+    # An empty version file does not switch the comparison off.
+    New-FakeMcpServer $script:release '0.1' 'stale'
+    [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $script:release) 'noted_mcp.version'), '  ')
+    $msg = ''
+    try { Run-Register @{ Exe = $script:release; SkipCode = $false } | Out-Null } catch { $msg = $_.Exception.Message }
+    $msg | Should Match 'is empty|not installed'
+    Test-Path (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') | Should Be $false
+    # No version file, no -Expect, no pubspec: nothing to check against.
+    Remove-Item -LiteralPath (Join-Path (Split-Path -Parent $script:release) 'noted_mcp.version')
+    Remove-Item -LiteralPath (Join-Path $script:tree 'packages\noted_mcp\pubspec.yaml')
+    $msg = ''
+    try { Run-Register @{ Exe = $script:release; SkipCode = $false } | Out-Null } catch { $msg = $_.Exception.Message }
+    $msg | Should Match 'nothing to check it against|not installed'
+    Test-Path (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') | Should Be $false
+    Test-Path (Join-Path $script:app 'fakebin\claude.log') | Should Be $false
+  }
+
+  It 'registers nothing when the version could not be looked up before the lock and another install holds it (R-1)' {
+    New-FakeMcpServer $script:release '0.3' 'new'
+    Remove-Item -LiteralPath (Join-Path $script:tree 'packages\noted_mcp\pubspec.yaml')
+    $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
+    New-FakeMcpServer $dest '0.1' 'any version'
+    $lock = New-Object IO.FileStream((Join-Path $script:local 'Noted\mcp\noted_mcp.install.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    $msg = ''
+    try { Run-Register @{ SkipCode = $false; InstallLockWait = 0 } | Out-Null } catch { $msg = $_.Exception.Message } finally { $lock.Dispose() }
+    $msg | Should Match 'nothing was registered|not installed|nothing to check'
+    Test-Path (Join-Path $script:app 'fakebin\claude.log') | Should Be $false
+  }
+
+  It 'keeps the verified copy from being replaced while the clients are registered (R-2)' {
+    New-FakeMcpServer $script:release '0.3' 'verified'
+    $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
+    $rival = Join-Path $script:app 'rival\noted_mcp.exe'
+    New-FakeMcpServer $rival '0.3' 'rival'
+    # A claude whose `mcp remove` tries to replace the installed copy.
+    $bin = Join-Path $script:app 'swapbin'
+    New-Item -ItemType Directory -Force $bin | Out-Null
+    $cmd = Join-Path $bin 'claude.cmd'
+    $lines = @('@echo off', 'if "%2"=="remove" (', "  move /y `"$dest`" `"$dest.moved`" >nul 2>&1", "  copy /y `"$rival`" `"$dest`" >nul 2>&1", ')', 'echo %CLAUDE_CONFIG_DIR%^|%*>>"%~dp0claude.log"', 'exit /b 0')
+    [IO.File]::WriteAllText($cmd, ($lines -join "`r`n") + "`r`n")
+    Run-Register @{ SkipCode = $false; ClaudeCommand = $cmd } | Out-Null
+    (Get-FileHash -LiteralPath $dest).Hash | Should Be (Get-FileHash -LiteralPath $script:release).Hash
+    Test-Path "$dest.moved" | Should Be $false
+    (Get-Content (Join-Path $bin 'claude.log') | Where-Object { $_ -match 'mcp add' }).Count | Should Be 1
+  }
+
   It 'registers nothing when another install holds the lock and the kept copy is not the version the package declares (N2)' {
     New-FakeMcpServer $script:release '0.4' 'new'
     Set-Content (Join-Path $script:tree 'packages\noted_mcp\pubspec.yaml') "name: noted_mcp`nversion: 0.4"
@@ -995,12 +1067,12 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
     $script:realCfg = Join-Path $script:realDir 'claude_desktop_config.json'
   }
   function Run-Desktop([hashtable]$More = @{}) {
-    $p = @{ Exe = $script:exe; NoCopy = $false; SkipCode = $true; AppData = $script:roam; LocalAppData = $script:local; ClaudeCommand = $script:fakeClaude; ClaudeConfigDir = $script:claudeCfg }
+    $p = @{ Exe = $script:exe; Expect = '0.3'; NoCopy = $false; SkipCode = $true; AppData = $script:roam; LocalAppData = $script:local; ClaudeCommand = $script:fakeClaude; ClaudeConfigDir = $script:claudeCfg }
     foreach ($k in $More.Keys) { $p[$k] = $More[$k] }
     (Invoke-ScratchScript $script:reg $p $script:app | Out-String -Width 4000)
   }
   function Get-DesktopParams {
-    @{ Exe = $script:exe; NoCopy = $false; SkipCode = $true; AppData = $script:roam; LocalAppData = $script:local; ClaudeCommand = $script:fakeClaude; ClaudeConfigDir = $script:claudeCfg }
+    @{ Exe = $script:exe; Expect = '0.3'; NoCopy = $false; SkipCode = $true; AppData = $script:roam; LocalAppData = $script:local; ClaudeCommand = $script:fakeClaude; ClaudeConfigDir = $script:claudeCfg }
   }
   function Claude-Calls { @(if (Test-Path $script:claudeLog) { Get-Content $script:claudeLog }) }
   function Put([string]$Path, [byte[]]$Bytes) {
@@ -1289,7 +1361,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
     New-FakeMcpServer (Join-Path $dir 'noted_mcp.exe') '0.1.0' 'x'
     [IO.File]::WriteAllText((Join-Path $dir 'noted_mcp.version'), "0.7.0`r`n")
     $failed = $false
-    try { Run-Desktop @{ NoCopy = $false; SkipCode = $false; Exe = (Join-Path $dir 'noted_mcp.exe') } | Out-Null } catch { $failed = $true }
+    try { Run-Desktop @{ NoCopy = $false; SkipCode = $false; Expect = '0.7.0'; Exe = (Join-Path $dir 'noted_mcp.exe') } | Out-Null } catch { $failed = $true }
     $failed | Should Be $true
     (Claude-Calls).Count | Should Be 0
     Read-Text $script:pkgCfg | Should BeExactly $other
@@ -1301,7 +1373,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
     $dir = Join-Path $script:app 'release'
     New-FakeMcpServer (Join-Path $dir 'noted_mcp.exe') '0.7.0' 'x'
     [IO.File]::WriteAllText((Join-Path $dir 'noted_mcp.version'), '0.7.0')
-    Run-Desktop @{ NoCopy = $false; SkipCode = $false; Exe = (Join-Path $dir 'noted_mcp.exe') } | Out-Null
+    Run-Desktop @{ NoCopy = $false; SkipCode = $false; Expect = '0.7.0'; Exe = (Join-Path $dir 'noted_mcp.exe') } | Out-Null
     (Claude-Calls).Count | Should Be 2
     Test-Path (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') | Should Be $true
   }
@@ -1315,7 +1387,7 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
     New-Item -ItemType Directory -Force $mcp | Out-Null
     $lock = New-Object IO.FileStream((Join-Path $mcp 'noted_mcp.install.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     $failed = $false; $msg = ''
-    try { Run-Desktop @{ NoCopy = $false; SkipCode = $false; Exe = $good; InstallLockWait = 0 } | Out-Null } catch { $failed = $true; $msg = $_.Exception.Message } finally { $lock.Dispose() }
+    try { Run-Desktop @{ NoCopy = $false; SkipCode = $false; Expect = '0.7.0'; Exe = $good; InstallLockWait = 0 } | Out-Null } catch { $failed = $true; $msg = $_.Exception.Message } finally { $lock.Dispose() }
     $failed | Should Be $true
     $msg | Should Match 'nothing was registered'
     (Claude-Calls).Count | Should Be 0
@@ -1376,6 +1448,32 @@ Describe 'register-mcp.ps1 writing the Claude desktop configuration' {
         $o.mcpServers.noted.command | Should Be $script:exe
       }
       @(Get-ChildItem -LiteralPath $script:pkgDir -Filter '*.tmp' -Force).Count | Should Be 0
+    }
+  }
+
+  foreach ($blank in @('', "  `r`n")) {
+    It "stops, and keeps the save, when the competing save is blank ($($blank.Length) bytes) (R-5)" {
+      Import-ScriptFunction $script:reg
+      Put $script:pkgCfg (Utf8 $other)
+      $script:calls = 0
+      $script:blank = $blank
+      function Read-ConfigBytes([string]$Path) {
+        $script:calls++
+        $fs = New-Object IO.FileStream($Path, 'Open', 'Read', ([IO.FileShare]'ReadWrite, Delete'))
+        try { $ms = New-Object IO.MemoryStream; $fs.CopyTo($ms); $got = $ms.ToArray() } finally { $fs.Dispose() }
+        if ($script:calls -eq 2) { [IO.File]::WriteAllText($Path, $script:blank) }
+        , $got
+      }
+      $msg = ''; $out = ''
+      try { $out = (Write-DesktopConfig $script:pkgCfg 'noted' $script:exe 6>&1 | Out-String) } catch { $msg = $_.Exception.Message }
+      $msg | Should Match 'empty'
+      $out | Should Not Match 'was merged'
+      $d = Get-Displaced
+      $d.Count | Should Be 1
+      (Read-Text $d[0].FullName).Length | Should Be $blank.Length
+      $o = (Read-Text $script:pkgCfg) | ConvertFrom-Json
+      $o.theme | Should Be 'dark'
+      $o.mcpServers.noted.command | Should Be $script:exe
     }
   }
 

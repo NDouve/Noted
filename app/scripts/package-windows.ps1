@@ -124,6 +124,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
   # Only these names are ever touched, by exact name.
   $reStaged = '^noted_mcp\.new-[0-9a-f]{32}\.exe$'
   $reAside = '^noted_mcp\.old-[0-9a-f]{32}\.exe$'
+  $reGone = '^noted_mcp\.gone-[0-9a-f]{32}\.exe$'
   $reLegacy = '^noted_mcp\.exe\.tmp$|^noted_mcp\.exe~RF[0-9a-f]+\.TMP$'
 
   function Step([string]$Name) { if ($hook) { & $hook $Name | Out-Null } }
@@ -204,17 +205,35 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
   # The path of a copy that was kept after a refresh failed or was skipped,
   # only if it answers as the Noted server with the expected version (the
   # same probe the new copy passed); otherwise no path.
+  # The copy is held open (see Open-Guard) before it is probed, and, when the
+  # caller asked for it ($Status.Hold), stays held in $Status.Guard for the
+  # caller to release after it registered the path.
   function Get-Checked {
     if (-not (Test-Path -LiteralPath $stable)) { return $null }
+    if ($Status -and $Status.RequireVersion -and -not $ExpectVersion) {
+      Write-Host "The existing copy at $stable is not used: no expected version is known to check it against."
+      return $null
+    }
+    $g = Open-Guard
+    if (-not $g) {
+      Write-Host "The existing copy at $stable could not be held open to check it (another program may hold it open without sharing), so it is not used."
+      return $null
+    }
     $u = Probe $stable
     if (-not ($u.Ok -and $u.Name -ceq 'noted')) {
-      Write-Host "The existing copy at $stable could not be checked as the Noted server ($($u.Error)); another program may hold it open without sharing, so it is not used."
+      $g.Dispose()
+      Write-Host "The existing copy at $stable does not answer as the Noted server ($($u.Error)); another program may hold it open without sharing, so it is not used."
       return $null
     }
     if ($ExpectVersion -and $u.Version -cne $ExpectVersion) {
+      $g.Dispose()
       Write-Host "The existing copy at $stable is version $($u.Version), not the expected $ExpectVersion, so it is not used."
       return $null
     }
+    if ($Status -and $Status.Hold) {
+      if ($Status.Guard) { $Status.Guard.Dispose() }
+      $Status.Guard = $g
+    } else { $g.Dispose() }
     $stable
   }
 
@@ -287,19 +306,15 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     }
     if ($problem) {
       if (Test-Path -LiteralPath $stable) {
-        # The existing copy is returned only if it answers as the server.
-        $e = Probe $stable
-        if ($e.Ok -and $e.Name -ceq 'noted') {
-          # The version the source was held to applies to the copy that stands
-          # in for it: a copy of another version is not a fallback.
-          if ($ExpectVersion -and $e.Version -cne $ExpectVersion) {
-            Write-Host "The MCP copy was NOT refreshed ($problem), and the existing copy at $stable is version $($e.Version), not the expected $ExpectVersion, so it is not used."
-            return $null
-          }
+        # The existing copy is returned only if it answers as the server, with
+        # the version the source was held to (a copy of another version is not
+        # a fallback).
+        $kept = Get-Checked
+        if ($kept) {
           Write-Host "The MCP copy was NOT refreshed ($problem); the existing copy is untouched: $stable"
-          return $stable
+          return $kept
         }
-        Write-Host "The MCP copy was NOT refreshed ($problem), and the existing copy at $stable does not answer as the Noted server, so it is not used."
+        Write-Host "The MCP copy was NOT refreshed ($problem), and the existing copy at $stable is not used."
         return $null
       }
       Write-Host "The MCP server was NOT installed ($problem); there is no copy at $stable."
@@ -372,7 +387,9 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
           $why = $_.Exception.Message
           if (Test-Path -LiteralPath $stable) {
             [void](Remove-Plain $staged)
-            Write-Host "The MCP copy was NOT refreshed (another program put a file at $stable first; it was kept, not checked as the server, and the old copy is beside it as $aside)."
+            Write-Host "The MCP copy was NOT refreshed (another program put a file at $stable first; it was kept, not checked as the server, and the old copy is beside it as $aside). Existing registrations point at that file. To put the old copy back, move the file at $stable away, then:"
+            Write-Host "  Move-Item -LiteralPath '$(Quote $aside)' -Destination '$(Quote $stable)'"
+            Write-Host 'or run package-windows.ps1 or register-mcp.ps1 again.'
             return $null
           }
           try {
@@ -459,10 +476,30 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       }
       # An aside is deleted only if it answers as the Noted server: a file that
       # does not was not checked, and may be bytes another program put there.
+      # What a kill left in quarantine goes back to an aside name first.
+      foreach ($f in @(Get-Entries $reGone)) { try { Move-Plain $f.FullName (NewName 'old') } catch { } }
       foreach ($f in @(Get-Entries $reAside)) {
+        $h0 = $null; try { $h0 = Get-Sha $f.FullName } catch { }
         $r = Probe $f.FullName
-        if ($r.Ok -and $r.Name -ceq 'noted') { [void](Remove-Plain $f.FullName) }
-        else { Write-Host "Kept $($f.FullName): it does not answer as the Noted server, so it is not deleted." }
+        $h1 = $null; try { $h1 = Get-Sha $f.FullName } catch { }
+        if (-not ($r.Ok -and $r.Name -ceq 'noted' -and $h0 -and $h0 -eq $h1)) {
+          Write-Host "Kept $($f.FullName): it does not answer as the Noted server, so it is not deleted."
+          continue
+        }
+        Step 'probed'
+        # The file at the name may have changed since the probe, so it is
+        # renamed to a name only this run knows, checked there, and deleted
+        # only if it still is the file that was probed; anything else is kept.
+        $gone = NewName 'gone'
+        try { Move-Plain $f.FullName $gone } catch { Write-Host "Kept $($f.FullName): it could not be renamed to be deleted."; continue }
+        $h2 = $null; try { $h2 = Get-Sha $gone } catch { }
+        if ($h2 -ne $h0) {
+          $other = NewName 'unexpected'
+          try { Move-Plain $gone $other; $where = $other } catch { $where = $gone }
+          Write-Host "Kept ${where}: the file at $($f.FullName) was changed after it was checked, so it was not deleted."
+          continue
+        }
+        if (-not (Remove-Plain $gone)) { try { Move-Plain $gone (NewName 'old') } catch { } }
       }
       Step '6'
       $after = $null
@@ -470,6 +507,12 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       if ($after -ne $verified) {
         Write-Host "The MCP copy at $stable is not the server that was checked; no path is used. Run package-windows.ps1 or register-mcp.ps1 again."
         return $null
+      }
+      # The caller registers the path, so the copy stays held until it says so.
+      if ($Status -and $Status.Hold) {
+        if ($Status.Guard) { $Status.Guard.Dispose() }
+        $Status.Guard = $guard
+        $guard = $null
       }
     } finally {
       if ($guard) { $guard.Dispose(); $guard = $null }
