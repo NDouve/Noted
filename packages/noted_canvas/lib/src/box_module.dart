@@ -124,7 +124,7 @@ abstract class BoxModule<D> {
   double aspectRatioExtraHeight(D data) => 0;
 
   /// The frame size that fits [data], for a box that comes from a template
-  /// (Box API 0.22, additive), or null to keep [current]. The host asks once
+  /// (Box API 0.23, additive), or null to keep [current]. The host asks once
   /// for each box of a page it has just made from a template, never for a
   /// box the user placed or resized, and keeps the box's position.
   Size? templateSize(D data, Size current) => null;

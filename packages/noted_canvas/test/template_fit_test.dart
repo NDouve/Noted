@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Box API 0.22 `templateSize` and the host's `fitTemplateBoxes`.
+// Box API 0.23 `templateSize` and the host's `fitTemplateBoxes`.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';

@@ -12,7 +12,7 @@ import 'module_registry.dart';
 const Size templateFitMaxSize = Size(1600, 1000);
 
 /// [page], a page just made from a template, with each box's frame sized by
-/// its module's `templateSize` (Box API 0.22): width and height only, the
+/// its module's `templateSize` (Box API 0.23): width and height only, the
 /// position kept, each side bounded by [templateFitMaxSize]. A box whose
 /// module answers null, is switched off, isn't registered or doesn't decode
 /// keeps its frame, and so does every box's data (a resize is geometry; no
