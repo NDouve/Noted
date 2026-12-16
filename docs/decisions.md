@@ -1865,7 +1865,7 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
 
 ## 0133 — Attachment names are checked before use; the MCP server runs from a copy
 - **Date:** 2026-11-04
-- **Status:** Active (the attachment name rule and the MCP copy approved by the maintainer for this run; the Box API 0.12 additions decided by the PM under delegated authority; amends 0063, 0098 and 0110)
+- **Status:** Active (the attachment name rule and the MCP copy approved by the maintainer for this run; the Box API 0.12 additions decided by the PM under delegated authority; amends 0063, 0098 and 0110); the MCP copy's refresh is amended by 0278
 - **Decision:**
   - **Attachment names (amends 0098):** a box's `file` value is used as a file name only when it is `<64 lowercase hex>` or `<64 lowercase hex>.<1–10 lowercase letters or digits>`, the only names Noted writes.
     - Every place that turns a box's `file` value into a path checks this first: reading, verifying, display copies (before the cache is looked up), opening, embedding and converting, and the recovery folder's copy.
@@ -3673,6 +3673,22 @@ A dated record of Noted's product and technical decisions. Each entry gives the 
   - **Limits:** a crash before a mark write's temp file is complete, or a temp that counts as older than its slot (for example after the clock was set back, or the slot was copied or restored), loses that last change, so one redo can bring back a box deleted just before. A page with more than 64 entry files falls back to the first free slot. Rounds and parked state are not stored: 0183's three rounds and its one extra round after a file change start again after each start (a move keeps them). An older app ignores the key, replays the entry as before and drops the key on a re-key.
 - **Rationale:** the mark was kept in memory only, so after a restart the entry of a merged copy was replayed as an ordinary recovery entry, bringing back boxes deleted since the merge (run 2026-12-13-02, "Needs the maintainer" 5).
 - **Alternatives considered:** a separate marker file per entry (another file to keep in step); combining a marked entry on a move (the combined generation starts without the mark and merges again, 0227's limit); keeping the mark in memory (the gap stays).
+
+## 0278 — The MCP server copy is replaced while sessions run it
+- **Date:** 2026-12-15
+- **Status:** Active (a refresh that never needs Claude closed, decided by the maintainer for run 2026-12-15-01; details decided by the build team (PM) from the reviewed note `2026-12-15-01-t1-server-refresh`, run 2026-12-15-01, task 1); amends 0133 ("The MCP server runs from a copy")
+- **Decision:**
+  - **Install.** `register-mcp.ps1` and `package-windows.ps1` install `noted_mcp.exe` into `%LOCALAPPDATA%\Noted\mcp` with one shared function, under an install lock (`noted_mcp.install.lock`):
+    - The new exe is staged beside the copy under a unique name and hashed, then started with every folder it reads pointing at an empty one. It must answer `initialize` as `noted` with the expected version.
+    - The copy in place is renamed aside (Windows allows renaming a running exe; running sessions keep the old one), the staged exe is moved in and its hash checked. If the move fails, the aside is moved back.
+    - Asides and staged files left by earlier installs are deleted once nothing holds them: only the installer's own names, and only behind a checked copy.
+    - A copy missing after a crash is first restored from its aside. With no copy and no aside, the script prints the command that puts a copy back and stops.
+  - **Registration** never points at an exe that failed its probe or hash check, or at a file another program put at the copy's name: the script registers nothing and exits 1. It registers the exe in place only when no install ran (no `%LOCALAPPDATA%`).
+  - **Claude desktop's config** is published over the bytes it read. Bytes a competing save put there are kept beside it as a `.displaced` file and named; that file is deleted only once read and found equal to what was written, and is otherwise reported as a conflict to merge by hand.
+  - **Check.** `register-mcp.ps1 -CheckInstalled -Expect <version>` (with `-Package <exe>` to compare hashes) says whether the installed copy is current.
+  - This replaces 0133's "refreshed only when no process holds it … a held copy is kept". The only working copy is still never deleted.
+- **Rationale:** Claude sessions keep the server running, so a held copy was never refreshed and a release needed every session closed.
+- **Alternatives considered:** versioned folders behind a stable launcher (a new executable that proxies every message); a hash-named copy per build, re-registered each time (rewrites both clients' configs on every build, and Claude desktop must restart to read them); waiting for sessions to end (the problem this solves).
 
 ---
 
