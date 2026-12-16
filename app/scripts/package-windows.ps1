@@ -188,6 +188,22 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     }
   }
   function Get-Result { if (Test-Path -LiteralPath $stable) { $stable } else { $null } }
+  # The path of a copy that was kept after a refresh failed or was skipped,
+  # only if it answers as the Noted server with the expected version (the
+  # same probe the new copy passed); otherwise no path.
+  function Get-Checked {
+    if (-not (Test-Path -LiteralPath $stable)) { return $null }
+    $u = Probe $stable
+    if (-not ($u.Ok -and $u.Name -ceq 'noted')) {
+      Write-Host "The existing copy at $stable could not be checked as the Noted server, so it is not used."
+      return $null
+    }
+    if ($ExpectVersion -and $u.Version -cne $ExpectVersion) {
+      Write-Host "The existing copy at $stable is version $($u.Version), not the expected $ExpectVersion, so it is not used."
+      return $null
+    }
+    $stable
+  }
 
   try {
     New-Item -ItemType Directory -Force $dir | Out-Null
@@ -206,7 +222,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     }
     if (-not $lock) {
       Write-Host "Another install of the MCP server is running; this one was skipped (the MCP copy was not changed): $stable"
-      return (Get-Result)
+      return (Get-Checked)
     }
     Step '0'
 
@@ -275,7 +291,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
       try { $oldHash = Get-Sha $stable } catch {
         [void](Remove-Plain $staged)
         Write-Host "The MCP copy was NOT refreshed (it cannot be read: $($_.Exception.Message)); the old copy is kept: $stable"
-        return (Get-Result)
+        return (Get-Checked)
       }
       if ($oldHash -eq $hash) {
         [void](Remove-Plain $staged)
@@ -296,7 +312,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         try { Move-Plain $staged $ready } catch {
           [void](Remove-Plain $staged)
           Write-Host "The MCP copy was NOT refreshed (the new copy cannot be moved: $($_.Exception.Message)); the old copy is kept: $stable"
-          return (Get-Result)
+          return (Get-Checked)
         }
         $staged = $ready
         Step '5a2'
@@ -305,7 +321,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
         try { Move-Plain $stable $aside } catch {
           [void](Remove-Plain $staged)
           Write-Host "The MCP copy was NOT refreshed (the old copy cannot be renamed: $($_.Exception.Message)); it is kept: $stable"
-          return (Get-Result)
+          return (Get-Checked)
         }
         # What went aside must be the copy that was compared; anything else
         # was put at the name in between. It goes back to the name (a plain
@@ -345,7 +361,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
             Write-Host "  Move-Item -LiteralPath '$(Quote $aside)' -Destination '$(Quote $stable)'"
             Write-Host 'or run package-windows.ps1 or register-mcp.ps1 again.'
           }
-          return (Get-Result)
+          return (Get-Checked)
         }
         Step '5c'
         # (d)
@@ -444,7 +460,7 @@ function Install-McpServer([string]$Source, [string]$Root = $env:LOCALAPPDATA, [
     return (Get-Result)
   } catch {
     Write-Host "The MCP server was NOT installed: $($_.Exception.Message)"
-    return (Get-Result)
+    return (Get-Checked)
   } finally {
     if ($lock) { $lock.Dispose() }
   }

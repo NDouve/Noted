@@ -136,11 +136,40 @@ foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
         Hold-File $script:stable $share | Out-Null
         $out = Invoke-Install $script:v2 '0.2'
         Release-Held
-        Get-Returned $out | Should Be $script:stable
+        # The kept copy is 0.1, not the expected 0.2 (and a copy held with no
+        # sharing cannot be started to be checked): no path (R-3).
+        Get-Returned $out | Should BeNullOrEmpty
         Get-Said $out | Should Match 'NOT refreshed'
         Test-SameFile $script:stable $script:v1 | Should Be $true
         Get-Leftover | Should BeNullOrEmpty
       }
+    }
+
+    It 'returns a kept copy only if it can be checked as the expected server: held with Read yes, with None no (R-3)' {
+      $same = Join-Path $script:root 'src\same\noted_mcp.exe'
+      New-FakeMcpServer $same '0.2' 'two, rebuilt'
+      Invoke-Install $script:v2 '0.2' | Out-Null
+      Hold-File $script:stable 'Read' | Out-Null
+      $out = Invoke-Install $same '0.2'
+      Release-Held
+      Get-Said $out | Should Match 'NOT refreshed'
+      Get-Returned $out | Should Be $script:stable
+      Hold-File $script:stable 'None' | Out-Null
+      $out = Invoke-Install $same '0.2'
+      Release-Held
+      Get-Said $out | Should Match 'NOT refreshed'
+      Get-Returned $out | Should BeNullOrEmpty
+    }
+
+    It 'returns no path when the copy kept after a failed move is not the expected version (R-3)' {
+      Invoke-Install $script:v1 '0.1' | Out-Null
+      $script:InstallHook = { param($s) if ($s -eq '5a2') { Hold-File ((Get-Mcp 'noted_mcp.new-*.exe')[0].FullName) 'Read' | Out-Null } }
+      $out = Invoke-Install $script:v2 '0.2'
+      $script:InstallHook = $null
+      Release-Held
+      Get-Said $out | Should Match 'put back'
+      Get-Returned $out | Should BeNullOrEmpty
+      Test-SameFile $script:stable $script:v1 | Should Be $true
     }
 
     It 'keeps the old copy when the staged copy cannot be moved (hold after the probe)' {
@@ -164,7 +193,8 @@ foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
       $out = Invoke-Install $script:v2 '0.2'
       $script:InstallHook = $null
       Release-Held
-      Get-Returned $out | Should Be $script:stable
+      # The old copy is back at the name, but it is 0.1, not the expected 0.2 (R-3).
+      Get-Returned $out | Should BeNullOrEmpty
       Get-Said $out | Should Match 'put back'
       Test-SameFile $script:stable $script:v1 | Should Be $true
       (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 0
@@ -348,7 +378,7 @@ foreach ($name in 'register-mcp.ps1', 'package-windows.ps1') {
       $out = Invoke-Install $script:v2 '0.2'
       $script:InstallHook = $null
       Release-Held
-      Get-Returned $out | Should Be $script:stable
+      Get-Returned $out | Should BeNullOrEmpty
       Test-SameFile $script:stable $script:v1 | Should Be $true
       (Get-Mcp 'noted_mcp.old-*.exe').Count | Should Be 0
     }
@@ -576,6 +606,7 @@ Set-Content -LiteralPath $Marker 'returned'
       @{ step = '5a'; now = '0.1'; aside = 0; staged = 1 }, @{ step = '5a2'; now = '0.1'; aside = 0; staged = 1 },
       @{ step = '5b'; now = $null; aside = 1; staged = 1 },
       @{ step = '5c'; now = '0.2'; aside = 1; staged = 0 }, @{ step = '5d'; now = '0.2'; aside = 1; staged = 0 },
+      @{ step = 'sweep'; now = '0.2'; aside = 1; staged = 0 },
       @{ step = '6'; now = '0.2'; aside = 0; staged = 0 })) {
     It "killed after step $($case.step): complete files only, no lock, and the next install ends clean" {
       Install-McpServer $script:v1 $script:local -ExpectVersion '0.1' -ProbeRoot $script:probe 6>$null | Out-Null
@@ -646,8 +677,13 @@ Describe 'the probe isolates the server from everything real (R-7)' {
 
 Describe 'register-mcp.ps1' {
   BeforeEach {
-    $script:app = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    # A fake repository: <tree>\app and <tree>\packages\noted_mcp, whose
+    # pubspec.yaml declares the version a release-build exe must report.
+    $script:tree = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $script:app = Join-Path $script:tree 'app'
     New-Item -ItemType Directory -Force (Join-Path $script:app 'scripts') | Out-Null
+    New-Item -ItemType Directory -Force (Join-Path $script:tree 'packages\noted_mcp') | Out-Null
+    Set-Content (Join-Path $script:tree 'packages\noted_mcp\pubspec.yaml') "name: noted_mcp`nversion: 0.3"
     $script:reg = Join-Path $script:app 'scripts\register-mcp.ps1'
     Copy-Item (Join-Path $scripts 'register-mcp.ps1') $script:reg
     $script:release = Join-Path $script:app 'build\windows\x64\runner\Release\noted_mcp.exe'
@@ -749,6 +785,20 @@ Describe 'register-mcp.ps1' {
     Run-RegisterInPlace | Should Not Match 'noted_mcp\.new\.exe'
   }
 
+  It 'refuses a release-build exe that reports another version than the server pubspec declares, and one with no pubspec to check against (R-2)' {
+    New-FakeMcpServer $script:release '0.1' 'stale'
+    $msg = ''
+    try { Run-Register | Out-Null } catch { $msg = $_.Exception.Message }
+    $msg | Should Match 'not installed'
+    Test-Path (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') | Should Be $false
+    Remove-Item -LiteralPath (Join-Path $script:tree 'packages\noted_mcp\pubspec.yaml')
+    New-FakeMcpServer $script:release '0.3' 'fresh'
+    $msg = ''
+    try { Run-Register | Out-Null } catch { $msg = $_.Exception.Message }
+    $msg | Should Match 'no packages.noted_mcp.pubspec.yaml|not installed'
+    Test-Path (Join-Path $script:local 'Noted\mcp\noted_mcp.exe') | Should Be $false
+  }
+
   It 'uses the fallback when there is no release exe' {
     New-FakeMcpServer $script:held '0.3' 'fallback'
     Run-RegisterInPlace | Should Match 'noted_mcp\.new\.exe'
@@ -756,6 +806,7 @@ Describe 'register-mcp.ps1' {
 
   It 'replaces the copy a running server holds, and registers the copy path' {
     New-FakeMcpServer $script:release '0.4' 'new'
+    Set-Content (Join-Path $script:tree 'packages\noted_mcp\pubspec.yaml') "name: noted_mcp`nversion: 0.4"
     $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
     New-FakeMcpServer $dest '0.3' 'old'
     $p = Start-ScratchExe $dest
@@ -765,16 +816,18 @@ Describe 'register-mcp.ps1' {
     Get-PrintedCommand $out | Should Be $dest
   }
 
-  It 'registers the copy path and keeps the old copy when a process holds it without sharing' {
+  It 'keeps the old copy, and registers nothing, when a process holds it without sharing, so it cannot be checked (R-3)' {
     New-FakeMcpServer $script:release '0.4' 'new'
+    Set-Content (Join-Path $script:tree 'packages\noted_mcp\pubspec.yaml') "name: noted_mcp`nversion: 0.4"
     $dest = Join-Path $script:local 'Noted\mcp\noted_mcp.exe'
     New-FakeMcpServer $dest '0.3' 'old'
     $before = (Get-FileHash $dest).Hash
     $h = New-Object IO.FileStream($dest, 'Open', 'Read', ([IO.FileShare]'None'))
-    try { $out = Run-Register } finally { $h.Dispose() }
-    $out | Should Match 'NOT refreshed'
+    $msg = ''
+    try { Run-Register @{ SkipCode = $false } | Out-Null } catch { $msg = $_.Exception.Message } finally { $h.Dispose() }
+    $msg | Should Match 'nothing was registered'
     (Get-FileHash $dest).Hash | Should Be $before
-    Get-PrintedCommand $out | Should Be $dest
+    Test-Path (Join-Path $script:app 'fakebin\claude.log') | Should Be $false
   }
 
   It 'puts a copy back and stops, registering nothing, when no exe to install is found' {
