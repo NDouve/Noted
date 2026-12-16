@@ -4824,7 +4824,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     Directory to, {
     AttachmentCopy? into,
     bool sweepSource = true,
-  }) => copyAttachmentTree(from, to, into ?? AttachmentCopy(), sweepSource: sweepSource);
+    CoordinationCheck? expect,
+  }) => copyAttachmentTree(from, to, into ?? AttachmentCopy(), sweepSource: sweepSource, expect: expect);
 
   /// [_copyDir] for a copy that has no rollback of its own (templates): what it
   /// kept aside or left alone is posted to [attachmentNotices], also when it
@@ -4990,7 +4991,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (!fromTrash) throw _CannotRename(from.path);
     if (stillOurs != null && !stillOurs()) throw _FolderBusy(from.path);
     try {
-      await _copyDir(from, to, into: copy);
+      await _copyDir(from, to, into: copy, expect: expect); // the move's decision rides the copy (t2c)
     } on FileSystemException catch (e) {
       // Carries what was done so far (a file set aside stays reported).
       throw _IncompleteAttachments(copy, false, to.path, cause: e);
@@ -5538,10 +5539,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<DeletedPages> delete(String id) async {
     final loc = _loc[id] ?? _standalone;
     _assertWritable(loc);
-    // One decision for the whole delete, taken with its gate before any await (t2c).
-    final check = captureCoordinationCheck([_storeOf(loc).directory.path, _deletedAssetsDir.path]);
     final st = _storeOf(loc);
     final ids = [id, ..._treeOf(loc).descendantsOf(id)];
+    // One decision for the whole delete, taken with its gate before any await (t2c): over
+    // the folder of every page of the tree (a subpage may be in another registered folder)
+    // and the trash, and handed to every page delete and folder move below.
+    final check = captureCoordinationCheck([
+      for (final p in ids) _storeOf(_loc[p] ?? loc).directory.path,
+      _deletedAssetsDir.path,
+    ]);
     // A steward job queued or running on any of these pages: the delete
     // refuses, so the job never writes into a held page (B1).
     if (_stewardJobs.any((pages) => ids.any(pages.contains))) {
@@ -5775,7 +5781,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       for (var i = 0; i < ids.length; i++) {
         final p = ids[i];
         await syncHook?.call('delete-before-unlink', stores[i].directory.path);
-        final r = await _deleteIfUnchanged(locs[i], p, texts[i], at: _deleting[p]?.path);
+        final r = await _deleteIfUnchanged(locs[i], p, texts[i], at: _deleting[p]?.path, expect: check); // the delete's own decision (t2c)
         if (!r.deleted && r.outcome != DeleteOutcome.absent) {
           keptIds.add(p);
           continue;
@@ -10653,6 +10659,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     required bool openCover,
   }) async {
     _assertTested(path);
+    // The folder's registration as it is now: the rollback below removes only
+    // what this check still covers, never under a fresh one (t2c, round 2).
+    final folderCheck = captureCoordinationCheck([path]);
     final dir = Directory(path);
     final binders = BinderStore(dir);
     final raw = template.instantiateBinder();
@@ -10753,9 +10762,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       // survives keeps its attachments.
       for (final p in written) {
         try {
-          final check = captureCoordinationCheck([pages.directory.path]);
           final r = await folderLocks.run(pages.directory, () async {
-            final r = await pages.deleteIfUnchanged(p.id, writePage(p), expect: check);
+            final r = await pages.deleteIfUnchanged(p.id, writePage(p), expect: folderCheck);
             if (r.deleted) _emitDeleted(pages.pathFor(p.id));
             return r;
           });
@@ -10772,7 +10780,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         try {
           // Under the lock, with its report (C).
           final r = await _lockRunUngated(dir, () async {
-            final r = await deleteFileIfUnchanged(binders.file.path, utf8.encode(made.binder.write()));
+            final r = await deleteFileIfUnchanged(binders.file.path, utf8.encode(made.binder.write()), expect: folderCheck);
             if (r.deleted) _emitDeleted(binders.file.path);
             return r;
           });
@@ -10782,6 +10790,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             _markRemoved(made.binder.id);
             await _saveSettings();
           }
+        } on StorageBusy catch (e2) {
+          // The folder's coordination changed since the binder was made: the file stays, so
+          // discovery must not list it as new.
+          debugPrint('Keeping the binder file: $e2');
+          _markRemoved(made.binder.id);
+          await _saveSettings();
         } on Object catch (e2) {
           debugPrint('Removing binder file failed: $e2');
         }
@@ -19237,12 +19251,13 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // [at]: the file the page was registered at (B10): the store is made to map the
   // page to it inside the turn, so a scan that listed another file first since
   // the read cannot redirect the delete to that file.
-  Future<DeleteResult> _deleteIfUnchanged(String loc, String id, String expectedText, {String? at}) async {
+  Future<DeleteResult> _deleteIfUnchanged(String loc, String id, String expectedText, {String? at, CoordinationCheck? expect}) async {
     _assertWritable(loc);
     final st = _storeOf(loc);
     final key = _key(at ?? st.pathFor(id));
-    // The coordination this delete rests on, taken with the gate above, before any await (t2c).
-    final check = captureCoordinationCheck([st.directory.path]);
+    // The coordination this delete rests on: the caller's operation-wide decision, or one
+    // taken with the gate above, before any await (t2c).
+    final check = expect ?? captureCoordinationCheck([st.directory.path]);
     // One at a time with a scan of the folder, which would put the set-aside
     // file back (see _underFolderLock). The job is the single store call.
     final ticket = _pageWriteTicket();

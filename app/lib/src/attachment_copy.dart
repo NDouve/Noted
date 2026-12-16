@@ -264,7 +264,7 @@ typedef SetAside = ({String? name, String leftAt});
 /// were kept before) leaves the damaged file where it is, and the caller does
 /// not publish the good copy under its name. [found] is what the check read. A
 /// file that changed between the check and the move is put back, not renamed.
-Future<SetAside> setAsideDamaged(File file, ContentIdentity found) async {
+Future<SetAside> setAsideDamaged(File file, ContentIdentity found, {CoordinationCheck? expect}) async {
   final sep = Platform.pathSeparator;
   final name = _baseName(file.path);
   final asideName = damagedCopyName(name, found.sha256);
@@ -272,7 +272,7 @@ Future<SetAside> setAsideDamaged(File file, ContentIdentity found) async {
   var leftAt = name;
   try {
     attachmentBeforeSetAsideHook?.call(aside);
-    if (await moveExclusive(file.path, aside) == MoveOutcome.moved) {
+    if (await moveExclusive(file.path, aside, expect: expect) == MoveOutcome.moved) {
       leftAt = asideName;
       attachmentAfterSetAsideHook?.call(aside);
       if (await ContentIdentity.ofFile(aside) == found) return (name: asideName, leftAt: asideName);
@@ -746,12 +746,13 @@ Future<PutBackEnd> putBackEnd(Directory from, Directory to, {bool Function(Strin
 /// reported: a source that is only read (a pull-only folder) is never written.
 Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, {bool sweepSource = true, CoordinationCheck? expect}) async {
   // The sweep's decision, taken before the source's existence is awaited (t2c).
-  final check = expect ?? captureCoordinationCheck([from.path]);
+  // It covers the destination too, and rides every destination write below (t2c, round 2).
+  final check = expect ?? captureCoordinationCheck([from.path, to.path]);
   if (!await from.exists()) return;
   r.sourceExisted = true;
   if (sweepSource) await sweepAttachmentLeftovers(from, r, expect: check);
   if (!await to.exists()) {
-    await createFolderCoordinated(to);
+    await createFolderCoordinated(to, expect: check);
     r.created.add(to.path);
   }
   final sep = Platform.pathSeparator;
@@ -771,7 +772,7 @@ Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, 
     }
     final name = await attachmentNameToTake(e, raw, r);
     if (name == null) continue;
-    await copyAttachmentFile(e, '${to.path}$sep$name', name, r);
+    await copyAttachmentFile(e, '${to.path}$sep$name', name, r, expect: check);
   }
 }
 
@@ -779,10 +780,17 @@ Future<void> copyAttachmentTree(Directory from, Directory to, AttachmentCopy r, 
 /// is at the target is checked (a damaged hash-named file is kept as
 /// `.damaged-<12 hex>`), the copy is published exclusively and verified. The
 /// outcome is in [r].
-Future<void> copyAttachmentFile(File src, String target, String name, AttachmentCopy r, {bool settleOnce = false}) async {
+Future<void> copyAttachmentFile(
+  File src,
+  String target,
+  String name,
+  AttachmentCopy r, {
+  bool settleOnce = false,
+  CoordinationCheck? expect,
+}) async {
   final type = FileSystemEntity.typeSync(target, followLinks: false);
   if (type != FileSystemEntityType.notFound) {
-    await _settleExisting(src, target, name, type, r, settleOnce: settleOnce);
+    await _settleExisting(src, target, name, type, r, settleOnce: settleOnce, expect: expect);
     return;
   }
   // Only a stub stands at the target: the file is there, not downloaded.
@@ -803,7 +811,7 @@ Future<void> copyAttachmentFile(File src, String target, String name, Attachment
     final written = await tmp.length();
     final writtenHash = await contentHashOfStream(tmp.openRead());
     if (attachmentBeforePublishHook != null) await attachmentBeforePublishHook!(target);
-    if (await _publish(tmp, target)) {
+    if ((await _publishDetailed(tmp, target, expect: expect)).published) {
       final published = ContentIdentity(written, writtenHash);
       r.created.add(target);
       r.createdIdentity[target] = published;
@@ -875,6 +883,7 @@ Future<void> copyAttachmentFile(File src, String target, String name, Attachment
     FileSystemEntity.typeSync(target, followLinks: false),
     r,
     settleOnce: settleOnce,
+    expect: expect,
   );
 }
 
@@ -890,6 +899,7 @@ Future<void> _settleExisting(
   FileSystemEntityType type,
   AttachmentCopy r, {
   bool settleOnce = false,
+  CoordinationCheck? expect,
 }) async {
   if (type != FileSystemEntityType.file) {
     r.differing.add(target); // a link or a folder is never trusted
@@ -965,7 +975,7 @@ Future<void> _settleExisting(
   // old bytes are kept under their own name; the good copy then takes the name.
   final incomplete = found.length < await src.length();
   final verifiedBefore = r.verified.length; // an earlier copy into this target must not count
-  final res = await setAsideDamaged(t, found);
+  final res = await setAsideDamaged(t, found, expect: expect);
   final base = _baseName(target);
   final kept = res.name ?? (res.leftAt != base ? res.leftAt : null);
   final entry = kept == null
@@ -974,11 +984,11 @@ Future<void> _settleExisting(
   if (entry != null) r.damagedKept.add(entry);
   final now = FileSystemEntity.typeSync(target, followLinks: false);
   if (now == FileSystemEntityType.notFound) {
-    await copyAttachmentFile(src, target, name, r, settleOnce: true);
+    await copyAttachmentFile(src, target, name, r, settleOnce: true, expect: expect);
   } else {
     // Nothing was set aside (the file changed and was put back, or the move was
     // refused), or something arrived since: one more look, never another set-aside.
-    await _settleExisting(src, target, name, now, r, settleOnce: true);
+    await _settleExisting(src, target, name, now, r, settleOnce: true, expect: expect);
   }
   // Only reached when nothing threw: the good copy counts as in place when the
   // target was verified.
@@ -1007,13 +1017,19 @@ Future<bool> publishAttachment(File tmp, String target) async => (await _publish
 
 typedef _Published = ({bool published, bool copied});
 
-Future<bool> _publish(File tmp, String target) => publishAttachment(tmp, target);
-
-Future<_Published> _publishDetailed(File tmp, String target) async {
+// [expect], the caller's coordination check (t2c): a no is a [StorageBusy] with
+// nothing written, on every path below, the hook's included.
+Future<_Published> _publishDetailed(File tmp, String target, {CoordinationCheck? expect}) async {
   attachmentBeforeCreateHook?.call(target);
+  if (expect != null && !expect.holds()) {
+    throw StorageBusy(StorageBusyReason.coordination, [target], 'The folder\'s coordination changed');
+  }
   try {
     final hook = attachmentPublishHook;
-    return (published: await (hook != null ? hook(tmp, target) : publishExclusive(tmp, target)), copied: false);
+    return (
+      published: await (hook != null ? hook(tmp, target) : publishExclusive(tmp, target, expect: expect)),
+      copied: false,
+    );
   } on StorageBusy {
     // The folder refused the call: nothing was written, and a refusal is not a
     // volume without hard links, so the create-and-fill below never runs on it
@@ -1026,11 +1042,11 @@ Future<_Published> _publishDetailed(File tmp, String target) async {
     // publish does not depend on hard links, so a failure there (a refused
     // name, a locked file) is the caller's.
     if (Platform.isWindows && attachmentPublishHook == null) rethrow;
-    return (published: await _createExclusive(tmp, target), copied: true);
+    return (published: await _createExclusive(tmp, target, expect: expect), copied: true);
   }
 }
 
-Future<bool> _createExclusive(File tmp, String target) async {
+Future<bool> _createExclusive(File tmp, String target, {CoordinationCheck? expect}) async {
   final f = File(target);
   // The exclusive create and the fill are one coordinated write on the file's
   // folder (N4); the rollback is a primitive's own call, so it runs outside.
@@ -1063,7 +1079,7 @@ Future<bool> _createExclusive(File tmp, String target) async {
       }
       await o.flush();
       return true;
-    });
+    }, expect: expect);
   } on StorageBusy {
     // A refusal is never a failure to fall back from (C2). Nothing ran, so
     // there is nothing to roll back.
