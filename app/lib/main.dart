@@ -37,6 +37,7 @@ import 'src/device_storage.dart';
 import 'src/encrypted_access_service.dart';
 import 'src/home.dart';
 import 'src/icloud_folders.dart';
+import 'src/install_id.dart';
 import 'src/link_log.dart';
 import 'src/microsoft_account.dart';
 import 'src/notebook.dart';
@@ -70,6 +71,7 @@ ModuleRegistry buildModules({
   EncryptedBoxAccess? encryptedAccess,
   KekDeriver? encryptedDerive,
   FlowProposals? flowProposals,
+  String? Function()? draftOwner,
 }) =>
     ModuleRegistry()
       ..register(const NoteModule(), alwaysOn: true, isDefault: true)
@@ -79,7 +81,7 @@ ModuleRegistry buildModules({
       ..register(const ImageModule())
       ..register(const FileModule())
       ..register(const CodeModule())
-      ..register(TextFileModule())
+      ..register(TextFileModule(draftOwner: draftOwner))
       ..register(AiModule(access: aiAccess))
       ..register(FlowModule(proposals: flowProposals))
       ..register(EncryptedModule(access: encryptedAccess, derive: encryptedDerive))
@@ -105,6 +107,10 @@ String? computerName() {
 /// The lock that tells `noted_mcp` Noted is running, kept for the whole
 /// process (the OS lets go of it when the app exits or dies).
 AiRunningLock? appRunningLock;
+
+/// This install's id, the owner of the drafts a text file box writes (R-8).
+/// Null until `onOwned` has loaded it, which is before the first page loads.
+final InstallId appInstallId = InstallId();
 
 /// The Windows runner's custom frame, set in [main] (null elsewhere and in
 /// tests): the app draws the title bar when it is set.
@@ -194,7 +200,11 @@ Future<void> main(List<String> args) async {
     webdav: webdav,
     args: args,
     // The clean-up can write settings.json: not before the lock.
-    onOwned: () => startOwned(cleaner: cleaner, microsoft: microsoft, settings: settings),
+    onOwned: () {
+      // The first page loads after this: its text files know their owner.
+      appInstallId.load();
+      startOwned(cleaner: cleaner, microsoft: microsoft, settings: settings);
+    },
   );
   // After the first frame, so the window can show the questions.
   WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(notebook.askPendingAiApprovals()));
@@ -434,6 +444,7 @@ Notebook buildAppNotebook({
       steward: NotebookStewardActions(() => notebook),
       encryptedAccess: encrypted,
       flowProposals: flowProposalsOf(() => notebook),
+      draftOwner: () => appInstallId.value,
     ),
     bindersFile: binders,
     recoveryDirectory: defaultRecoveryDirectory(binders),

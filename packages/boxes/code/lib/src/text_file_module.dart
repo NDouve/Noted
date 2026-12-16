@@ -42,8 +42,10 @@ const String textFileUnreadableNotice =
 const String textFileNotTextNotice =
     'This file can\'t be shown as text: it is not valid UTF-8.';
 
-/// Shown over a draft that another device left.
-const String textFileOtherDeviceNotice = 'Unsaved text from another device';
+/// Shown over a draft this install didn't write: another device's, or one
+/// from a version that named its owner differently. Only Save writes it.
+const String textFileOtherDeviceNotice =
+    'Unsaved text from another device or an earlier version';
 
 /// The name of the file Insert → New text file makes.
 const String newTextFileName = 'untitled.txt';
@@ -67,7 +69,13 @@ String _failureNotice(Object e) {
 /// change is committed to the page as a draft; a save writes a new content-hash
 /// file and points the box at it.
 final class TextFileModule extends BoxModule<TextFileData> {
-  TextFileModule();
+  /// [draftOwner] gives this install's id (null while it isn't known): the
+  /// value a draft's `draftBy` must hold for the draft to be this install's,
+  /// saved without a click. With no owner, no draft is.
+  TextFileModule({String? Function()? draftOwner}) : _draftOwner = draftOwner ?? _noOwner;
+
+  static String? _noOwner() => null;
+  final String? Function() _draftOwner;
 
   // The boxes on screen that can be edited, by id, for the Save command.
   final Map<String, _TextFileBoxState> _live = {};
@@ -333,8 +341,9 @@ class _TextFileBoxState extends State<_TextFileBox> {
   TextFileData get debugData => _data;
 
   AttachmentStore? get _store => widget.box.attachments;
-  String? get _device => _canvas?.deviceName;
-  bool get _mine => _data.draftBy == _device;
+  String? get _owner => widget.module._draftOwner();
+  bool get _mine => _isMine(_data);
+  bool _isMine(TextFileData d) => d.draftBy != null && d.draftBy == _owner;
 
   @override
   void initState() {
@@ -736,7 +745,15 @@ class _TextFileBoxState extends State<_TextFileBox> {
     box: _live,
     codec: _codec,
     textOf: (d) => d.draft ?? _loaded?.text ?? '',
-    withText: (d, text) => d.copyWith(draft: text, draftBy: _device),
+    withText: (d, text) => TextFileData(
+      file: d.file,
+      preview: d.preview,
+      draft: text,
+      // The owner, or none: another writer's value is never kept.
+      draftBy: _owner,
+      extra: d.extra,
+      fileExtra: d.fileExtra,
+    ),
     undoFor: TextFileEdit.new,
     maxBytes: textFileEditMaxBytes,
     capNotice: textFileCapNotice,
@@ -756,7 +773,7 @@ class _TextFileBoxState extends State<_TextFileBox> {
       // The header shows whose draft this is and whether there is one.
       final changed =
           (d.draft == null) != (_data.draft == null) ||
-          (d.draftBy == _device) != _mine;
+          _isMine(d) != _mine;
       _data = d;
       if (changed && mounted) setState(() {});
     },

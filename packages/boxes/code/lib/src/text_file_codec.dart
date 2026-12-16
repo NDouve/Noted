@@ -46,7 +46,7 @@ final class TextFileData {
   /// yet; null once it is.
   final String? draft;
 
-  /// The device name of the device that holds [draft].
+  /// The install that wrote [draft] (an opaque id).
   final String? draftBy;
 
   /// Keys this version doesn't know, written back unchanged.
