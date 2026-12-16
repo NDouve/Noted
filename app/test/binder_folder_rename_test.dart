@@ -559,7 +559,16 @@ void main() {
       await nb.checkFolders();
       await nb.discoverBinders();
       await nb.discoveryIdle;
-      await until(nb, () => nb.folderMovesForTest.isEmpty && nb.binders.any((b) => name(b.path) == 'Renamed elsewhere'));
+      // The binder is listed at the new folder, its kept edit has landed there, and the record is gone
+      // (the list is swapped a step before the record is made: wait for the effect, not the swap).
+      await until(
+        nb,
+        () =>
+            nb.folderMovesForTest.isEmpty &&
+            nb.binders.any((b) => name(b.path) == 'Renamed elsewhere') &&
+            File('$q/$x.canvas').existsSync() &&
+            File('$q/$x.canvas').readAsStringSync().contains('awaybox'),
+      );
       expect(nb.binders.map((b) => name(b.path)), ['Renamed elsewhere']);
       expect(nb.binderMovedTo(nb.binders.single.path), isEmpty);
       expect(nb.binders.single.available, isTrue);

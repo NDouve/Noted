@@ -75,6 +75,7 @@ void main() {
     // Home replaced the cover (its key holds the path); the old one sent its text.
     for (var i = 0; i < 100 && (nb.binders.single.binder?.description ?? '') != 'typed during the rename'; i++) {
       await tester.pump(const Duration(milliseconds: 50));
+      // no-fixed-wait: a bounded poll for the description to land, alternating the test clock and real IO
       await tester.runAsync(() => realIoPause(30));
     }
     expect(nb.binders.single.binder!.id, id);
