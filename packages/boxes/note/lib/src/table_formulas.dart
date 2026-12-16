@@ -272,7 +272,11 @@ final class TableFormulas {
 
   /// The last copy of a whole formula cell: where it came from and the text
   /// that went to the clipboard.
-  ({Node table, int row, int col, String text})? _copied;
+  ({Node table, int row, int col, String text, int seq})? _copied;
+
+  /// Numbers each copy, so a paste that waited for the clipboard can tell
+  /// that another copy was made (or this one dropped) meanwhile.
+  int _copySeq = 0;
 
   List<CommandShortcutEvent>? _commands;
 
@@ -344,7 +348,7 @@ final class TableFormulas {
           isFormulaText(text) &&
           selection.start.offset == 0 &&
           selection.end.offset == text.length) {
-        _copied = (table: at.table, row: at.row, col: at.col, text: text);
+        _copied = (table: at.table, row: at.row, col: at.col, text: text, seq: ++_copySeq);
       }
     }
     return original(state);
@@ -371,6 +375,7 @@ final class TableFormulas {
         formulas: WeakReference(this),
         state: WeakReference(state),
         para: WeakReference(target.para),
+        copy: copied.seq,
         dRow: target.row - copied.row,
         dCol: target.col - copied.col,
         start: selection.start.offset,
@@ -631,6 +636,7 @@ Future<void> _pasteShifted({
   required WeakReference<TableFormulas> formulas,
   required WeakReference<EditorState> state,
   required WeakReference<Node> para,
+  required int copy,
   required int dRow,
   required int dCol,
   required int start,
@@ -644,7 +650,8 @@ Future<void> _pasteShifted({
   if (owner == null || live == null || at == null || live.isDisposed) return;
   final shifted = text == null ? null : shiftFormula(text, dRow, dCol);
   final cell = para.target;
-  if (text != owner._copied?.text || shifted == null || start != 0 || cell == null || cell.parent == null) {
+  final copied = owner._copied;
+  if (copied == null || copied.seq != copy || text != copied.text || shifted == null || start != 0 || cell == null || cell.parent == null) {
     original(at);
     return;
   }
