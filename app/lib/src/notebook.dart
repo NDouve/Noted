@@ -10221,6 +10221,7 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
         }
         final walk = appleMode() ? folderWalk(from) : null;
         final also = _alsoMovedFor(Directory(from), walk);
+        var tripped = false;
         try {
           o = await mover(
             from,
@@ -10230,10 +10231,15 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
             walk: walk,
             beforeOsCall: () {
               renameBeforeOsCallForTest?.call(from);
-              if (_binderIdSync(from) != id || fileStamp(binderFile) != stamp) throw const _SourceReplaced();
+              if (_binderIdSync(from) != id || fileStamp(binderFile) != stamp) {
+                tripped = true;
+                throw const _SourceReplaced();
+              }
             },
           );
-        } on _SourceReplaced {
+        } on Object {
+          // The mover may wrap what the check threw: the flag says it was the check.
+          if (!tripped) rethrow;
           replaced = true;
           break;
         }
