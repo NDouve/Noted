@@ -68,7 +68,7 @@ final class InboxItem {
 
 /// A file of the binder folder that is an inbox copy or looks like one.
 final class InboxFileRow {
-  const InboxFileRow(this.name, {this.problem, this.identified = true, this.redundant = false});
+  const InboxFileRow(this.name, {this.problem, this.identified = true, this.redundant = false, this.leftBySync = false});
 
   final String name;
 
@@ -82,6 +82,10 @@ final class InboxFileRow {
   /// Everything in it is in `Inbox.md` (or was removed from it): its Delete
   /// passes.
   final bool redundant;
+
+  /// A file sync left here from another remote folder (design R-6): never read
+  /// as this binder's inbox; Delete is the user's.
+  final bool leftBySync;
 }
 
 /// What the Inbox page shows for one binder.
@@ -136,6 +140,11 @@ class InboxRefused extends NotebookException {
 
 /// What a steward is told when the inbox can't be written now.
 const String inboxBusyText = "The inbox can't be written now. Try again later.";
+
+/// A sync's answer for an inbox file at [file] in the binder folder [dir]: the
+/// remote binder folder the record belongs to, whether it is retained, and the
+/// remote folder [dir] mirrors ([here]). Null: the sync holds no record of it.
+typedef InboxOwnerOf = ({String folder, bool retained, String? here})? Function(String file, String dir);
 
 /// What an append said.
 enum InboxAppendResult { appended, alreadyThere }
@@ -243,6 +252,16 @@ extension NotebookInbox on Notebook {
     return false;
   }
 
+  // Whether the sync holds [path] as a retained inbox file of another remote
+  // folder than the one this binder's folder mirrors.
+  bool _inboxLeftBySync(String binderPath, String path) {
+    for (final hook in inboxOwnerHooks) {
+      final o = hook(path, binderPath);
+      if (o != null && o.retained && o.folder != o.here) return true;
+    }
+    return false;
+  }
+
   Future<InboxPageData> _inboxReadNow(String binderPath) async {
     final s = _binders[binderPath];
     if (s == null || !s.available) return const InboxPageData(busy: 'That binder is not available.');
@@ -275,6 +294,13 @@ extension NotebookInbox on Notebook {
     for (final name in names) {
       final path = _inboxPath(binderPath, name);
       final isMain = name == inboxFileName;
+      // A file the sync keeps for another remote folder (retained) is never this
+      // binder's inbox: its entries don't show (design R-6).
+      if (_inboxLeftBySync(binderPath, path)) {
+        files.add(InboxFileRow(name, identified: true, leftBySync: true));
+        if (isMain) exists = true;
+        continue;
+      }
       if (isDataless(path)) {
         files.add(InboxFileRow(name, problem: 'Not downloaded yet', identified: isMain));
         if (isMain) exists = true;
@@ -584,6 +610,7 @@ extension NotebookInbox on Notebook {
     }
     if (data.full) throw const InboxRefused(inboxFullText);
     if (!data.exists || data.busy != null) throw const InboxRefused.busy();
+    if (_inboxLeftBySync(binderPath, _inboxPath(binderPath))) throw const InboxRefused.busy();
     final parsed = parseInboxEntries(utf8.encode(entryText));
     if (parsed == null || parsed.length != 1 || parsed.single.pseudo) throw const NotebookException("That isn't an inbox entry.");
     final h = parsed.single.hash;
@@ -714,6 +741,7 @@ extension NotebookInbox on Notebook {
     if (_isLocked(binderPath)) return 0;
     await _inboxSettle(binderPath);
     final path = _inboxPath(binderPath);
+    if (_inboxLeftBySync(binderPath, path)) return 0;
     for (var attempt = 0; attempt < 5; attempt++) {
       final bs = await _inboxBinderStates(binderPath);
       if (!bs.ok || bs.state.newerFormat) return 0;
@@ -804,6 +832,7 @@ extension NotebookInbox on Notebook {
 
   Future<void> _inboxMergeCopies(String binderPath) async {
     final path = _inboxPath(binderPath);
+    if (_inboxLeftBySync(binderPath, path)) return;
     for (var attempt = 0; attempt < 5; attempt++) {
       final bs = await _inboxBinderStates(binderPath);
       if (!bs.ok || bs.state.newerFormat) return;
@@ -819,7 +848,7 @@ extension NotebookInbox on Notebook {
       for (final e in Directory(binderPath).listSync(followLinks: false)) {
         if (e is! File) continue;
         final name = e.path.split(RegExp(r'[\\/]')).last;
-        if (inboxNameKind(name) == InboxNameKind.copyShaped) names.add(name);
+        if (inboxNameKind(name) == InboxNameKind.copyShaped && !_inboxLeftBySync(binderPath, e.path)) names.add(name);
       }
       names.sort();
       // Merge: the larger of what two copies need, not their sum.
@@ -859,6 +888,9 @@ extension NotebookInbox on Notebook {
   /// (or was removed from it), re-read right before the unlink.
   Future<void> inboxDeleteCopy(String binderPath, String name) => _inboxSerial(binderPath, () async {
     if (inboxNameKind(name) != InboxNameKind.copyShaped) throw const NotebookException("That isn't an inbox copy.");
+    if (_inboxLeftBySync(binderPath, _inboxPath(binderPath, name))) {
+      throw const NotebookException('Sync left this file here from another folder. Noted keeps it.');
+    }
     _stewardWritable(binderPath);
     await _inboxMergeCopies(binderPath);
     final path = _inboxPath(binderPath, name);

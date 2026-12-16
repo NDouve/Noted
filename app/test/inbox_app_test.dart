@@ -360,6 +360,30 @@ void main() {
     });
   });
 
+  group('R-6: an inbox file sync keeps for another folder', () {
+    test('X\'s retained Inbox.md never shows under binder Y: its row says so, Y\'s Inbox-remote-* is read, nothing is written to it', () async {
+      final x = entry('2026-12-15T09:00:00Z', 'X', 'belongs to binder X');
+      final yText = entry('2026-12-15T10:00:00Z', 'Y', 'belongs to binder Y');
+      inboxFile().writeAsStringSync('$inboxHeaderLine\n\n$x');
+      File('$binderPath${sep}Inbox-remote-0a1b2c3d.md').writeAsStringSync('$inboxHeaderLine\n\n$yText');
+      // The sync's journal: Inbox.md is X's retained record; this folder mirrors Y.
+      nb.inboxOwnerHooks.add((file, dir) => file.endsWith('Inbox.md') && !file.contains('remote') ? (folder: 'x', retained: true, here: 'y') : null);
+      final before = inboxFile().readAsBytesSync();
+      final d = await nb.refreshInbox(binderPath, pass: false);
+      expect(d.items.map((i) => i.entry.body.trim()), ['belongs to binder Y']);
+      expect(d.files.firstWhere((f) => f.name == 'Inbox.md').leftBySync, isTrue);
+      await expectLater(nb.inboxAppendEntry(binderPath, label: 'Me', body: 'mine'), throwsA(isA<NotebookException>()));
+      await nb.inboxPass(binderPath);
+      expect(await nb.inboxCleanup(binderPath), 0);
+      expect(inboxFile().readAsBytesSync(), before, reason: 'X\'s file is never written or merged into');
+      // The owner's own record (not retained): the file is the binder's inbox.
+      nb.inboxOwnerHooks
+        ..clear()
+        ..add((file, dir) => (folder: 'y', retained: false, here: 'y'));
+      expect((await nb.refreshInbox(binderPath, pass: false)).items.map((i) => i.entry.body.trim()), containsAll(['belongs to binder X', 'belongs to binder Y']));
+    });
+  });
+
   group('D: copies', () {
     test('a copy with an extra entry is merged into Inbox.md; its Delete passes only once everything is in', () async {
       await start();

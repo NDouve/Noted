@@ -12393,6 +12393,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// cleanup or a filing; it may throw to stop there.
   @visibleForTesting
   void Function(String step)? inboxSeamForTest;
+
+  /// What each pull-only sync says about an inbox file (design R-6): the remote
+  /// binder folder its record belongs to, whether the record is retained (left
+  /// here by sync), and the remote folder the file's own folder mirrors.
+  final List<InboxOwnerOf> inboxOwnerHooks = [];
   // The holders of each flow box's records that its view listens to, by box id.
   final Map<String, TrackerRecords> _trackerHolders = {};
   // The number each reading of a binder takes (issued), and the newest one that

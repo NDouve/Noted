@@ -234,6 +234,15 @@ abstract class CloudSync extends ChangeNotifier with WidgetsBindingObserver {
     return _queue = _queue.then((_) => doEvaluate()).whenComplete(() => _evaluating--);
   }
 
+  // Tells the notebook which remote binder folder an inbox file belongs to (design R-6).
+  InboxOwnerOf? _inboxOwnerHook;
+
+  void _unregisterInboxOwner() {
+    final h = _inboxOwnerHook;
+    if (h != null) notebook.inboxOwnerHooks.remove(h);
+    _inboxOwnerHook = null;
+  }
+
   /// Stops the runner and its timer; what the choice held is the provider's to clear.
   @protected
   void teardownRunner() {
@@ -242,6 +251,7 @@ abstract class CloudSync extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(_runnerSub?.cancel());
     _runnerSub = null;
     _runner?.dispose();
+    _unregisterInboxOwner();
     _runner = null;
     _problem = null;
     _lastChecked = null;
@@ -283,6 +293,15 @@ abstract class CloudSync extends ChangeNotifier with WidgetsBindingObserver {
   @protected
   void attachRunner(SyncRunner runner) {
     _runner = runner;
+    _unregisterInboxOwner();
+    if (runner is EngineRunner) {
+      final engine = runner.engine;
+      _inboxOwnerHook = (file, dir) {
+        final o = engine.inboxOwner(file);
+        return o == null ? null : (folder: o.folder, retained: o.retained, here: engine.remoteFolderOf(dir));
+      };
+      notebook.inboxOwnerHooks.add(_inboxOwnerHook!);
+    }
     _runnerSub = runner.changes.listen((_) {
       if (!_disposed) notifyListeners();
     });

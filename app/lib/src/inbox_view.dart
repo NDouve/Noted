@@ -304,10 +304,11 @@ class _InboxPageState extends State<InboxPage> {
           children: [
             Expanded(
               child: Text(
-                [f.name, if (f.problem != null) f.problem!, if (!f.identified) 'not identified'].join(' · '),
+                [f.name, if (f.leftBySync) 'Left here by sync from another folder', if (f.problem != null) f.problem!, if (!f.identified) 'not identified'].join(' · '),
                 style: f.problem != null ? warn : muted,
               ),
             ),
+            if (!f.leftBySync)
             TextButton(
               key: ValueKey('inbox-delete-${f.name}'),
               onPressed: _busy || !data.writable ? null : () => _run(() => _nb.inboxDeleteCopy(widget.binderPath, f.name)),
