@@ -1,0 +1,342 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The text file against stale writes, late reads and untrusted writers
+// (run-diff-2 R-1, R-2, R-5; area-data-integrity R-6): the live-record guard on
+// the save, reads tied to the request, and the read-back after a save.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart' show MaterialApp, Scaffold, SizedBox, TextButton;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:noted_box_code/noted_box_code.dart';
+import 'package:noted_canvas/noted_canvas.dart';
+import 'package:noted_core/noted_core.dart';
+
+import 'code_test_support.dart';
+import 'fake_store.dart';
+import 'text_test_support.dart';
+
+/// A store whose reads of chosen files wait.
+class _SlowReadStore extends FakeStore {
+  final Map<String, Completer<void>> readGates = {};
+
+  @override
+  Future<Uint8List?> read(String fileName) async {
+    await readGates[fileName]?.future;
+    return super.read(fileName);
+  }
+}
+
+/// A store whose `put` can answer with a name it did not keep: that name reads
+/// as a file still syncing.
+class _LyingStore extends FakeStore {
+  bool lie = false;
+
+  @override
+  Future<StoredAttachment> put(Uint8List bytes, {required String extension, AttachmentStorage? storage}) async {
+    final s = await super.put(bytes, extension: extension, storage: storage);
+    if (lie) folder.remove(s.fileName);
+    return s;
+  }
+}
+
+const _readBackNotice = 'Not saved to the file yet: the saved file can\'t be read back. Your text is kept in the page.';
+
+/// The box's record with [data], as another device's version of it.
+NotedPage _withData(TextHarness h, TextFileData data) =>
+    h.c.page.replaceNode(commitBox(h.c.page.node(h.id)! as BoxRecord, textCodec, data));
+
+String _rawOf(CanvasController c, String id) => (c.page.node(id)! as BoxRecord).data!.text;
+
+/// A box that was saved on load, so it has no undo step, then typed into.
+Future<(TextHarness, FakeStore)> _typedIn(WidgetTester t, {FakeStore? store}) async {
+  final s = store ?? FakeStore();
+  final base = await textData(s, 'start');
+  final h = await TextHarness.pump(
+    t,
+    store: s,
+    data: base.copyWith(draft: 'start edited', draftBy: TextHarness.device),
+  );
+  expect(h.saved.draft, isNull, reason: 'the draft was saved on load');
+  expect(h.c.canUndo, isFalse);
+  await h.focusEditor(t);
+  await h.type(t, 'B');
+  expect(h.saved.draft, contains('B'));
+  return (h, s);
+}
+
+void main() {
+  group('R-1: an outside change the widget has not seen yet is never written over', () {
+    codeTest('commitOpenEditors; the box then shows the new file, not Loading; reload equivalence', (t) async {
+      final (h, store) = await _typedIn(t);
+      final other = await textData(store, 'other', name: 'b.txt');
+      h.c.applyExternal(_withData(h, other));
+      h.c.commitOpenEditors(); // before the host rebuilds the box
+      expect(h.saved.file, other.file);
+      expect(h.saved.draft, isNull);
+      expect(h.c.canUndo, isFalse, reason: 'no undo step for the dropped session');
+      await h.settle(t);
+      expect(find.text('Loading…'), findsNothing);
+      expect(h.controllerIn(t).text, 'other');
+      expect(h.saved.file, other.file);
+      expect(store.puts, 3, reason: 'the files of the test; nothing was saved for the dropped text');
+      // Reload equivalence: the page written and read again is the same box.
+      final raw = _rawOf(h.c, h.id);
+      final reloaded = readPage(writePage(h.c.page));
+      expect((reloaded.node(h.id)! as BoxRecord).data!.text, raw);
+      expect(writePage(reloaded), writePage(h.c.page));
+    });
+
+    codeTest('a keystroke', (t) async {
+      final (h, store) = await _typedIn(t);
+      final other = await textData(store, 'other', name: 'b.txt');
+      h.c.applyExternal(_withData(h, other));
+      h.controllerIn(t).replaceSelection('Z');
+      expect(h.saved.file, other.file);
+      expect(h.saved.draft, isNull, reason: 'the keystroke was typed over text the box no longer holds');
+      await h.settle(t);
+      expect(find.text('Loading…'), findsNothing);
+      expect(h.controllerIn(t).text, 'other');
+    });
+
+    codeTest('the save that finds the file changed does not commit (an editor is on screen)', (t) async {
+      final (h, store) = await _typedIn(t);
+      final other = await textData(store, 'other', name: 'b.txt');
+      store.putGate = Completer<void>();
+      h.c.commitOpenEditors(); // the save's put waits at the gate
+      await t.pump();
+      h.c.applyExternal(_withData(h, other));
+      store.putGate!.complete();
+      await h.settle(t);
+      expect(h.saved.file, other.file);
+      expect(h.saved.draft, isNull);
+      expect(find.text('Loading…'), findsNothing);
+      expect(h.controllerIn(t).text, 'other');
+    });
+  });
+
+  group('R-2: a record the module can\'t write is not written by a late save', () {
+    codeTest('a newer data version is kept byte for byte; saved and reloaded it is the same', (t) async {
+      final store = FakeStore();
+      final h = await TextHarness.pump(t, store: store, data: await textData(store, 'start'));
+      await h.focusEditor(t);
+      await h.type(t, 'A');
+      store.putGate = Completer<void>();
+      h.c.commitOpenEditors(); // the save's put waits at the gate
+      await t.pump();
+      final old = h.c.page.node(h.id)! as BoxRecord;
+      final v2 = BoxRecord.create(
+        id: h.id,
+        typeId: TextFileCodec.id,
+        dataVersion: 2,
+        bounds: old.bounds,
+        data: old.data!, // the same fields
+        snapshotText: old.snapshotText,
+        rev: 'v2rev',
+      );
+      h.c.applyExternal(h.c.page.replaceNode(v2));
+      store.putGate!.complete();
+      await h.settle(t); // released before the host rebuilds the box
+      expect(identical(h.c.page.node(h.id), v2), isTrue, reason: 'the save wrote nothing over v2');
+      expect((h.c.page.node(h.id)! as BoxRecord).dataVersion, 2);
+      expect(textCodec.decode(old.data!.decode(), 1).draft, contains('A'), reason: 'the draft is in the record');
+      // Reload equivalence: the page file holds v2's record byte for byte.
+      final reloaded = readPage(writePage(h.c.page));
+      expect(reloaded.node(h.id)!.toRaw().text, v2.toRaw().text);
+      expect(writePage(reloaded), writePage(h.c.page));
+    });
+
+    codeTest('a type disallowed during the write: no commit', (t) async {
+      final store = FakeStore();
+      final h = await TextHarness.pump(t, store: store, data: await textData(store, 'start'));
+      await h.focusEditor(t);
+      await h.type(t, 'A');
+      store.putGate = Completer<void>();
+      h.c.commitOpenEditors();
+      await t.pump();
+      final raw = (h.c.page.node(h.id)! as BoxRecord).data;
+      h.c.disallowedTypes = {TextFileCodec.id};
+      store.putGate!.complete();
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      expect(identical((h.c.page.node(h.id)! as BoxRecord).data, raw), isTrue, reason: 'the draft stays as it was');
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PageCanvas(controller: h.c, attachments: store, disallowedTypes: {TextFileCodec.id}),
+          ),
+        ),
+      );
+    });
+
+    codeTest('a widget that is gone never commits; the draft stays in the page and is saved on the next load', (t) async {
+      final store = FakeStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base);
+      await h.focusEditor(t);
+      await h.type(t, 'A');
+      store.putGate = Completer<void>();
+      h.c.commitOpenEditors();
+      await t.pump();
+      await t.pumpWidget(const SizedBox()); // a page switch: the widget is gone, the controller is not
+      final raw = (h.c.page.node(h.id)! as BoxRecord).data;
+      store.putGate!.complete();
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump();
+      expect(identical((h.c.page.node(h.id)! as BoxRecord).data, raw), isTrue, reason: 'no commit');
+      expect(h.saved.draft, contains('A'));
+      expect(h.saved.file, base.file);
+      // Next load: the same content-hash name, so no second file.
+      final files = store.folder.length;
+      final again = await TextHarness.pump(t, store: store, data: h.saved);
+      expect(again.saved.draft, isNull);
+      expect(store.folder.length, files, reason: 'the leftover file of the first save is the one saved to');
+      expect(utf8.decode(store.folder[again.saved.file.file!]!), contains('A'));
+    });
+  });
+
+  group('R-5: a read belongs to its request', () {
+    codeTest('back at the loaded file while another one is read: the late read is dropped', (t) async {
+      final store = _SlowReadStore();
+      final a = await textData(store, 'aye', name: 'a.txt');
+      final b = await textData(store, 'bee', name: 'b.txt');
+      final h = await TextHarness.pump(t, store: store, data: b);
+      expect(h.controllerIn(t).text, 'bee');
+      store.readGates[a.file.file!] = Completer<void>();
+      h.c.editBox(h.id, a); // undo to A: its read is held
+      await t.pump();
+      expect(find.text('Loading…'), findsOneWidget);
+      h.c.editBox(h.id, b); // redo to B
+      await t.pump();
+      store.readGates[a.file.file!]!.complete();
+      await h.settle(t);
+      expect(find.text('Loading…'), findsNothing);
+      expect(h.controllerIn(t).text, 'bee');
+    });
+
+    codeTest('the same file asked for again while its read is held reads once more, not twice shown', (t) async {
+      final store = _SlowReadStore();
+      final a = await textData(store, 'aye', name: 'a.txt');
+      final b = await textData(store, 'bee', name: 'b.txt');
+      final h = await TextHarness.pump(t, store: store, data: b);
+      store.readGates[a.file.file!] = Completer<void>();
+      h.c.editBox(h.id, a);
+      await t.pump();
+      h.c.editBox(h.id, a.copyWith(preview: 'changed preview')); // the same file again
+      await t.pump();
+      store.readGates[a.file.file!]!.complete();
+      await h.settle(t);
+      expect(h.controllerIn(t).text, 'aye');
+      expect(find.text('Loading…'), findsNothing);
+    });
+
+    codeTest('a save A to B, then undo to A with a draft: the draft saves (characterisation)', (t) async {
+      final store = PageFolderFakeStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base);
+      await h.focusEditor(t);
+      store.failPut = true;
+      await h.type(t, 'X');
+      await h.blur(t); // step 1: the save fails, the draft stays
+      expect(h.saved.draft, contains('X'));
+      store.failPut = false;
+      await h.focusEditor(t);
+      await h.type(t, 'Y');
+      await h.blur(t); // step 2 (before: A with the draft X); the save A to B
+      final saved = h.saved;
+      expect(saved.draft, isNull);
+      expect(saved.file.file, isNot(base.file.file));
+      h.c.undo(); // A with the draft that has X
+      await h.settle(t);
+      expect(h.saved.draft, isNull, reason: 'the draft of this device was saved again');
+      final text = utf8.decode(store.folder[h.saved.file.file!]!);
+      expect(text, contains('X'));
+      expect(text, isNot(contains('Y')), reason: 'the draft the step restored, not the later one');
+    });
+  });
+
+  group('R-6: a save is read back before the draft goes', () {
+    codeTest('a name the store does not hold: the draft stays, the notice and Unsaved show; Save tries again', (t) async {
+      final store = _LyingStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base);
+      await h.focusEditor(t);
+      store.lie = true;
+      await h.type(t, 'A');
+      await h.blur(t);
+      expect(h.saved.draft, contains('A'));
+      expect(h.saved.file, base.file, reason: 'the box still points at the file it had');
+      expect(find.text(_readBackNotice), findsOneWidget);
+      expect(find.text('Unsaved'), findsOneWidget);
+      store.lie = false;
+      await t.tap(find.widgetWithText(TextButton, 'Save'));
+      await h.settle(t);
+      expect(h.saved.draft, isNull);
+      expect(find.text('Unsaved'), findsNothing);
+      expect(find.text(_readBackNotice), findsNothing);
+    });
+
+    codeTest('reload equivalence: the page saved and read again holds the same box, whose draft saves on load', (t) async {
+      final store = _LyingStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base);
+      await h.focusEditor(t);
+      store.lie = true;
+      await h.type(t, 'A');
+      await h.blur(t);
+      final raw = _rawOf(h.c, h.id);
+      final reloaded = readPage(writePage(h.c.page));
+      expect((reloaded.node(h.id)! as BoxRecord).data!.text, raw);
+      expect(writePage(reloaded), writePage(h.c.page));
+      store.lie = false;
+      final again = await TextHarness.pump(
+        t,
+        store: store,
+        data: textCodec.decode((reloaded.node(h.id)! as BoxRecord).data!.decode(), 1),
+      );
+      expect(again.saved.draft, isNull, reason: 'this device\'s draft saves on load');
+      expect(utf8.decode(store.folder[again.saved.file.file!]!), contains('A'));
+    });
+
+    codeTest('a good save is read back and loaded from the bytes read', (t) async {
+      final store = FakeStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base);
+      await h.focusEditor(t);
+      await h.type(t, 'A');
+      await h.blur(t);
+      expect(h.saved.draft, isNull);
+      expect(find.text('Unsaved'), findsNothing);
+      final reads = store.folder[h.saved.file.file!];
+      expect(reads, isNotNull);
+    });
+  });
+
+  group('§3.8.3: undo of this install\'s draft while its save runs (characterisation)', () {
+    codeTest('the undo wins; the late save commits nothing; redo brings the draft back and it saves', (t) async {
+      final store = FakeStore();
+      final base = await textData(store, 'start');
+      final h = await TextHarness.pump(t, store: store, data: base);
+      await h.focusEditor(t);
+      await h.type(t, 'A');
+      store.putGate = Completer<void>();
+      h.c.commitOpenEditors(); // the step is recorded; the save's put waits
+      await t.pump();
+      h.c.undo();
+      await t.pump();
+      expect(h.saved.draft, isNull);
+      store.putGate!.complete();
+      await h.settle(t);
+      expect(h.saved.file, base.file, reason: 'the late save committed nothing');
+      expect(h.saved.draft, isNull);
+      h.c.redo();
+      await h.settle(t);
+      expect(h.saved.draft, isNull, reason: 'the draft came back and saved');
+      expect(h.saved.file.file, isNot(base.file.file));
+      expect(utf8.decode(store.folder[h.saved.file.file!]!), contains('A'));
+    });
+  });
+}

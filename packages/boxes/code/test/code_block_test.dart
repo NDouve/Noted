@@ -87,7 +87,7 @@ void main() {
     await h.focusEditor(t);
     await h.type(t, 'abc');
     expect(h.c.canUndo, isFalse);
-    h.editor(t).editData(h.editor(t).data.copyWith(language: 'dart'));
+    h.editor(t).editData((d) => d.copyWith(language: 'dart'));
     await t.pump();
     expect(h.c.canUndo, isTrue);
     h.c.undo();

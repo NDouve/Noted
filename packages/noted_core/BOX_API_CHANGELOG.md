@@ -8,6 +8,8 @@ version.
 
 Versions are listed newest first.
 
+Behaviour note, lane text-file-fixes task 1 (belongs to the 0.24 entry, whose version bump is task 4's; run-diff-2 R-2): `CanvasController.commit` and `editBox` return null, changing nothing, when the box is stored at a newer data version than its codec reads, for every module. Both documented "null: nothing changes" already; a write used to stamp the codec's older `dataVersion` over the newer record. No signature changes.
+
 ## 0.23 — 2026-12-15
 - `BoxModule.templateSize(D data, Size current)` in noted_canvas (default null: keep the frame), with the untyped `hostTemplateSize`, and `fitTemplateBoxes(page, registry, {disallowed})` with `templateFitMaxSize` (run 2026-12-15-01, task 7). The host calls `fitTemplateBoxes` once on a page it has just made from a template (`instantiatePage`, `instantiateBinder`), before the page is first saved: each box whose module answers a size gets it, larger or smaller (bounded to 1600 x 1000, position kept; content and revision unchanged). A box with a managed layout takes only the height (its `x` and width belong to its columns, so it stays in the layout and the reflow moves the boxes below it); on any other box the boxes that would be covered move down or right. It applies to every template, bundled or saved, and to no other page. The host passes in `disallowed` the box types the new page may not use (its file choices and the device's view, 0166): those boxes are neither fitted nor moved. The flow module answers for a Roadmap and a Flowchart.
 - Additive: the member has a default, so no module has to change. Under 0.x `canHost` matches the exact version, so every 0.22 module must be rebuilt for 0.23. `BoxCodec` is unchanged. Decided by the PM under delegated authority.

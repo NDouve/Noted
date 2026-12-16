@@ -5,7 +5,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, visibleForTesting;
+    show ValueListenable, listEquals, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:noted_box_attachments/noted_box_attachments.dart';
@@ -15,6 +15,7 @@ import 'package:noted_core/noted_core.dart';
 import 'box_placement.dart';
 import 'code_editor_box.dart';
 import 'json_equal.dart';
+import 'live_record_guard.dart';
 import 'text_encoding.dart';
 import 'text_file_codec.dart';
 
@@ -49,6 +50,10 @@ const String newTextFileName = 'untitled.txt';
 
 String _cantOpenInPlace(String name) =>
     '"$name" can\'t be opened in place. Use Insert → File.';
+
+/// Shown when a saved file can't be read back as it was written.
+const String textFileReadBackNotice =
+    'Not saved to the file yet: the saved file can\'t be read back. Your text is kept in the page.';
 
 String _failureNotice(Object e) {
   final reason = e.toString().replaceFirst(
@@ -292,15 +297,22 @@ class _TextFileBox extends StatefulWidget {
 class _TextFileBoxState extends State<_TextFileBox> {
   static const _codec = TextFileCodec();
 
-  final GlobalKey<CodeEditorBoxState<TextFileData>> _editorKey = GlobalKey();
+  GlobalKey<CodeEditorBoxState<TextFileData>> _editorKey = GlobalKey();
   late final _LiveBox _live = _LiveBox(widget.box, () => _data);
   CanvasController? _canvas;
 
   late TextFileData _data;
 
-  // What the file the box points at read as: [_loadedRef] is the ref it is for.
+  // What the file the box points at read as: [_loadedRef] is the ref it is for
+  // and [_loadedStatus] the status that read (or save) gave. [_status] is
+  // [_Status.loading] while a read for another ref runs. [_requestedRef] is the
+  // ref the latest read is for and [_readPending] whether it hasn't finished.
+  // Only [_load] starts a read and only [_setLoaded] ends one.
   AttachmentRef? _loadedRef;
+  AttachmentRef? _requestedRef;
+  bool _readPending = false;
   _Status _status = _Status.loading;
+  _Status _loadedStatus = _Status.loading;
   DecodedTextFile? _loaded;
   int _loadSeq = 0;
 
@@ -341,12 +353,16 @@ class _TextFileBoxState extends State<_TextFileBox> {
   @override
   void didUpdateWidget(_TextFileBox oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final fresh = widget.box.data;
+    _outsideChange(widget.box.data);
+  }
+
+  // An outside change: undo, redo, reload, a merge, a conflict choice. From the
+  // host's rebuild and, through the editor, from the live-record guard.
+  void _outsideChange(TextFileData fresh) {
     if (identical(fresh, _data) ||
         jsonDeepEquals(_codec.encode(fresh), _codec.encode(_data))) {
       return;
     }
-    // An outside change: undo, redo, reload, a merge, a conflict choice.
     _data = fresh;
     // A forced Save waiting on the file was for the text it was asked on.
     _waitForce = false;
@@ -355,11 +371,23 @@ class _TextFileBoxState extends State<_TextFileBox> {
       _againForce = false;
     }
     if (widget.editable && fresh.draft != null) _wantLoadSave = true;
-    if (fresh.file != _loadedRef) {
-      unawaited(_load());
-    } else {
+    if (fresh.file == _loadedRef) {
+      // Back at the file that was read: a read for another one is dropped.
+      _loadSeq++;
+      _requestedRef = _loadedRef;
+      _readPending = false;
+      if (_status != _loadedStatus) {
+        if (mounted) {
+          setState(() => _status = _loadedStatus);
+        } else {
+          _status = _loadedStatus;
+        }
+      }
       _afterLoad();
+    } else if (fresh.file != _requestedRef || !_readPending) {
+      unawaited(_load());
     }
+    // Else a read for this very file is on its way.
   }
 
   @override
@@ -383,6 +411,8 @@ class _TextFileBoxState extends State<_TextFileBox> {
   Future<void> _load() async {
     final ref = _data.file;
     final seq = ++_loadSeq;
+    _requestedRef = ref;
+    _readPending = true;
     if (ref != _loadedRef && _status != _Status.loading) {
       setState(() => _status = _Status.loading);
     }
@@ -396,15 +426,33 @@ class _TextFileBoxState extends State<_TextFileBox> {
     final bytes = read.bytes;
     final decoded = bytes == null ? null : decodeTextFile(bytes);
     setState(() {
-      _loadedRef = ref;
-      _loaded = decoded;
-      _status = switch (read.state) {
-        AttachmentState.ok => decoded == null ? _Status.notText : _Status.ok,
-        AttachmentState.syncing => _Status.syncing,
-        AttachmentState.damaged => _Status.damaged,
-      };
+      // An editor still on screen when another file's read finished before a
+      // frame showed Loading holds the old file's text: it starts over.
+      if (ref != _loadedRef && _data.draft == null) _editorKey = GlobalKey();
+      _setLoaded(
+        ref,
+        decoded,
+        switch (read.state) {
+          AttachmentState.ok => decoded == null ? _Status.notText : _Status.ok,
+          AttachmentState.syncing => _Status.syncing,
+          AttachmentState.damaged => _Status.damaged,
+        },
+      );
     });
     _afterLoad();
+  }
+
+  // The one place the loaded state is set (a finished read, a finished save):
+  // the ref, what it read as and its status go together, a read still in
+  // flight is dropped and none is pending.
+  void _setLoaded(AttachmentRef ref, DecodedTextFile? decoded, _Status status) {
+    _loadedRef = ref;
+    _requestedRef = ref;
+    _loadSeq++;
+    _readPending = false;
+    _loaded = decoded;
+    _status = status;
+    _loadedStatus = status;
   }
 
   // The file read as OK (or the data changed): saves the box waited to save,
@@ -424,24 +472,28 @@ class _TextFileBoxState extends State<_TextFileBox> {
     }
   }
 
-  // Whether [d] is still what the box holds: in the canvas's page when there
-  // is one (an outside change may not have reached the widget yet).
+  // Whether [d] is still what the box holds: the live-record guard passes (a
+  // record that changed under the widget is no write target) and [d] is what
+  // this widget last wrote or loaded. The mounted editor keeps the record it
+  // wrote; with no editor the widget has none (a decode on each save).
   bool _isCurrent(TextFileData d) {
     final canvas = _canvas;
     if (canvas == null) {
       return identical(d, _data) ||
           jsonDeepEquals(_codec.encode(d), _codec.encode(_data));
     }
-    final node = canvas.page.node(widget.box.boxId);
-    final raw = node is BoxRecord ? node.data : null;
-    if (node is! BoxRecord || raw == null) return false;
-    // As the codec reads it: the page may hold a form it would not write.
-    try {
-      final stored = _codec.decode(raw.decode(), node.dataVersion);
-      return jsonDeepEquals(_codec.encode(d), _codec.encode(stored));
-    } on Object {
-      return false;
-    }
+    final editor = _editorKey.currentState;
+    if (editor != null) return editor.isCurrent(d);
+    final own = _codec.encode(_data);
+    final live = liveRecordMatches<TextFileData>(
+      canvas,
+      widget.box.boxId,
+      _codec,
+      ownRaw: null,
+      ownJson: own,
+    );
+    return live is LiveMatch<TextFileData> &&
+        jsonDeepEquals(_codec.encode(d), own);
   }
 
   /// Writes the unsaved text to a new file and points the box at it. Only this
@@ -484,16 +536,36 @@ class _TextFileBoxState extends State<_TextFileBox> {
     }
     final store = _store;
     final AttachmentRef ref;
+    final Uint8List written;
     try {
       if (store == null) {
         throw StateError('This page has no place to keep files');
       }
-      ref = await storeIncoming(
-        IncomingFile(d.file.name, encodeTextFile(draft, format)),
-        store,
-      );
+      written = encodeTextFile(draft, format);
+      ref = await storeIncoming(IncomingFile(d.file.name, written), store);
     } on Object catch (e) {
       if (mounted) setState(() => _failure = _failureNotice(e));
+      return;
+    }
+    // The writer's answer is not trusted: the new ref is read back, and only
+    // the bytes that were written let the box point at it and the draft go.
+    AttachmentRead back;
+    try {
+      back = await readAttachment(ref, store);
+    } on Object {
+      back = (state: AttachmentState.syncing, bytes: null);
+    }
+    // A widget that is gone never commits: the draft stays in the page and is
+    // saved when the box next loads.
+    if (!mounted) return;
+    final backBytes = back.bytes;
+    final readBack = back.state == AttachmentState.ok &&
+            backBytes != null &&
+            listEquals(backBytes, written)
+        ? decodeTextFile(backBytes)
+        : null;
+    if (readBack == null) {
+      setState(() => _failure = textFileReadBackNotice);
       return;
     }
     // More typing, or an outside change, since the save began: the file is a
@@ -515,11 +587,10 @@ class _TextFileBoxState extends State<_TextFileBox> {
       }
       return;
     }
-    _loadedRef = ref;
-    _loaded = DecodedTextFile(draft, format);
-    _status = _Status.ok;
-    _failure = null;
-    if (mounted) setState(() {});
+    setState(() {
+      _setLoaded(ref, readBack, _Status.ok);
+      _failure = null;
+    });
   }
 
   // False: the page refused the change.
@@ -528,6 +599,8 @@ class _TextFileBoxState extends State<_TextFileBox> {
     if (editor != null) {
       if (!editor.commitOwn(next)) return false;
     } else if (_canvas != null) {
+      // [_isCurrent] has just run the live-record guard, with nothing awaited
+      // since.
       if (_canvas!.commit(widget.box.boxId, next) == null) return false;
     } else {
       widget.box.commit(next);
@@ -660,6 +733,7 @@ class _TextFileBoxState extends State<_TextFileBox> {
     },
     headerBuilder: (context, editor) => _header(context, editor),
     onSessionEnded: () => unawaited(save()),
+    onOutside: _outsideChange,
     onData: (d) {
       // The header shows whose draft this is and whether there is one.
       final changed =
