@@ -22,8 +22,8 @@ const int _finalCuts = 8;
 ///  - leading and trailing spaces and trailing dots go;
 ///  - a reserved device name (the stem before the first dot), `.lock` and
 ///    `desktop.ini` get `_` appended;
-///  - a name starting with `~$` or `.`, one containing `_vti_`, and
-///    `templates`, `recovery` and `deleted-attachments` get a `_` prefix;
+///  - a name starting with `~$` or `.` gets a `_` prefix, `_vti_` anywhere in it
+///    becomes `_vti-`, and `templates`, `recovery` and `deleted-attachments` get a `_` prefix;
 ///  - a name ending in `.assets` has that dot replaced by `_`, so that
 ///    discovery and sync never read the folder as an attachment folder.
 String? binderFolderNameForTitle(String title, {int number = 1, int? maxUnits}) {
@@ -72,7 +72,9 @@ String _sanitize(String name) {
     // The underscore goes on the stem, so the name stays reserved no longer.
     n = '${stem}_${n.substring(stemEnd)}';
   }
-  if (n.startsWith('~\$') || n.startsWith('.') || (!n.startsWith('_') && n.toLowerCase().contains('_vti_'))) n = '_$n';
+  if (n.startsWith('~\$') || n.startsWith('.')) n = '_$n';
+  // `_vti_` anywhere in a name is a SharePoint marker: it is made `_vti-`.
+  n = n.replaceAll(RegExp('_vti_', caseSensitive: false), '_vti-');
   final k = n.toLowerCase();
   if (k == 'templates' || k == 'recovery' || k == 'deleted-attachments') n = '_$n';
   if (n.toLowerCase().endsWith('.assets')) {

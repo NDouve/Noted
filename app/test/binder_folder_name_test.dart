@@ -38,7 +38,7 @@ void main() {
     test('names the app or sync use get a prefix', () {
       expect(f('~\$work'), '_~\$work');
       expect(f('.hidden'), '_.hidden');
-      expect(f('a_vti_b'), '_a_vti_b');
+      expect(f('a_vti_b'), 'a_vti-b');
       expect(f('Templates'), '_Templates');
       expect(f('recovery'), '_recovery');
       expect(f('Deleted-Attachments'), '_Deleted-Attachments');

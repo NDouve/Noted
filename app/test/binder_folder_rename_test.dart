@@ -292,7 +292,7 @@ void main() {
       expect(nb.currentId, isNot(x), reason: 'the open waits for the rename');
       expect(created, isNull, reason: 'the new page is not opened before the rename');
       expect(File('$p/$x.canvas').readAsStringSync(), before);
-      // A page made now is written before the job's turn and moves with the folder; none is open.
+      expect(Directory(p).listSync().whereType<File>().where((f) => f.path.endsWith(".canvas")), hasLength(1), reason: "the new page waits: nothing is written at the old folder");
       gate.complete();
       await held;
       await opening;
@@ -302,8 +302,115 @@ void main() {
       expect(Directory(p).existsSync(), isFalse, reason: 'nothing was written at the old folder, which is gone');
       final q = pathOf(nb, id);
       expect(name(q), 'Work');
-      expect(nb.currentId, created is String ? created : x);
-      if (created is String) expect(File('$q/$created.canvas').existsSync(), isTrue);
+      expect(created, isA<String>(), reason: 'the new page was made at the new folder');
+      expect(File('$q/$created.canvas').existsSync(), isTrue);
+      expect(nb.currentId, anyOf(x, created));
+    });
+
+    // A notebook whose parent folder lock the test can hold, with binder
+    // "New binder" holding page x, and the open page elsewhere.
+    Future<({Notebook nb, FolderLocks locks, BinderSection a, String x})> lockable({AiAccessService? service}) async {
+      final locks = FolderLocks();
+      final settings = AppSettings(settingsFile);
+      openedSettings.add(settings);
+      final nb = Notebook(
+        PageStore(pages),
+        buildModules(aiAccess: service),
+        saveDelay: Duration.zero,
+        bindersFile: binders,
+        settings: settings,
+        aiAccess: service,
+        folderLocks: locks,
+        folderCheckInterval: Duration.zero,
+      );
+      opened.add(nb);
+      await nb.load();
+      final a = await nb.createBinder();
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      return (nb: nb, locks: locks, a: a, x: x);
+    }
+
+    test('a page delete that starts during the wait stops the job: nothing moves and the rename is due', () async {
+      final t = await lockable();
+      final gate = Completer<void>();
+      final held = t.locks.run(binderRoot(), () => gate.future);
+      expect(await t.nb.updateBinder(t.a.path, title: 'Work'), isTrue);
+      await t.nb.delete(t.x); // starts while the job waits for the parent's lock
+      gate.complete();
+      await held;
+      await t.nb.settleRenamesForTest();
+      expect(folders(), ['New binder'], reason: 'the re-check at the lock turn saw the delete');
+      expect(t.nb.folderRenamesForTest[t.a.binder!.id]?.to, 'Work');
+    });
+
+    test('a move into the binder that starts during the wait waits for the rename and lands at the new folder', () async {
+      final t = await lockable();
+      final other = t.nb.currentId!; // the open page, outside the binder
+      final gate = Completer<void>();
+      final held = t.locks.run(binderRoot(), () => gate.future);
+      expect(await t.nb.updateBinder(t.a.path, title: 'Work'), isTrue);
+      var moved = false;
+      final move = t.nb.moveToLocation(other, binderPath: t.a.path).then((v) => moved = v);
+      // no-fixed-wait: a negative check: the move is still waiting for the rename job
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(moved, isFalse);
+      expect(File('${t.a.path}/$other.canvas').existsSync(), isFalse, reason: 'nothing is moved into the old folder');
+      gate.complete();
+      await held;
+      await move;
+      await t.nb.settleRenamesForTest();
+      await t.nb.flush();
+      expect(folders(), ['Work']);
+      expect(File('${pathOf(t.nb, t.a.binder!.id)}/$other.canvas').existsSync(), isTrue);
+      expect(Directory(t.a.path).existsSync(), isFalse);
+    });
+
+    test('an AI write that starts during the wait waits for the rename and lands at the new folder', () async {
+      final data = await Directory('${root.path}/data').create();
+      final service = AiAccessService(dataFolder: data);
+      addTearDown(service.dispose);
+      final t = await lockable(service: service);
+      t.nb.aiApprover = (r) async => true;
+      await t.nb.open(t.x);
+      const codec = AiCodec();
+      t.nb.current!.insertBox(
+        BoxRecord.create(
+          id: 'aibox',
+          typeId: aiBoxTypeId,
+          dataVersion: codec.dataVersion,
+          bounds: const Bounds(40, 40, 400, 120),
+          data: RawJson.encode(codec.encode(codec.create())),
+          snapshotText: '',
+          rev: 'r0',
+        ),
+      );
+      await t.nb.flush();
+      await t.nb.createPage();
+      await t.nb.flush();
+      final code = await service.issue(AiCodeTarget.box('aibox'), role: AiCodeRole.writer, label: 'Chat');
+      await service.setWriterPermission('aibox', AiWriterPermission.full);
+      final gate = Completer<void>();
+      final held = t.locks.run(binderRoot(), () => gate.future);
+      expect(await t.nb.updateBinder(t.a.path, title: 'Work'), isTrue);
+      var done = false;
+      final write = t.nb
+          .handleAiLink(AiLinkWriteBox(code: code, session: 's1', app: 'Claude Code', box: 'aibox', mode: AiLinkMode.replace, content: 'hello there'))
+          .then((r) {
+            done = true;
+            return r;
+          });
+      // no-fixed-wait: a negative check: the write is still waiting for the rename job
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(done, isFalse);
+      gate.complete();
+      await held;
+      expect((await write).ok, isTrue);
+      await t.nb.settleRenamesForTest();
+      await t.nb.flush();
+      expect(folders(), ['Work']);
+      expect(File('${pathOf(t.nb, t.a.binder!.id)}/${t.x}.canvas').readAsStringSync(), contains('hello there'));
     });
 
     test('removing the binder waits for the job and then removes it at its new folder', () async {
@@ -1148,6 +1255,63 @@ void main() {
       final b = await nb.createBinder();
       expect(name(b.path), 'New binder 2');
     });
+  });
+
+  // R-10 negatives: a writable binder is re-homed only on a clear single match.
+  group('a folder renamed elsewhere is not followed when it is not clear', () {
+    test('the old folder still holds a page file', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      final x = await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      File('$p/$x.canvas').copySync('${root.path}/keep.canvas');
+      Directory(p).renameSync('${binderRoot().path}/Work');
+      Directory(p).createSync();
+      File('${root.path}/keep.canvas').copySync('$p/$x.canvas'); // a page file is left behind
+      await nb.checkFolders();
+      await nb.discoverBinders();
+      await nb.settleRenamesForTest();
+      expect(nb.binders.map((b) => b.path), [p], reason: 'not a rename: the listing stays');
+    });
+
+    test('the new folder has an unreadable binder file', () async {
+      final nb = make();
+      await nb.load();
+      final a = await nb.createBinder();
+      await nb.createPage(binderPath: a.path);
+      await nb.createPage();
+      await nb.flush();
+      final p = a.path;
+      Directory(p).renameSync('${binderRoot().path}/Work');
+      File('${binderRoot().path}/Work/$binderFileName').writeAsStringSync('{ not json');
+      await nb.checkFolders();
+      await nb.discoverBinders();
+      await nb.settleRenamesForTest();
+      expect(nb.binders.map((b) => b.path), [p], reason: 'the folder is not known to hold this binder');
+    });
+  });
+
+  // A name that is the folder itself (a twin on this file system) is no rename.
+  test('a target that is the binder folder itself is not renamed to "Name 2"', () async {
+    final nb = make();
+    await nb.load();
+    final a = await nb.createBinder();
+    await nb.createPage(binderPath: a.path);
+    await nb.createPage();
+    await nb.flush();
+    try {
+      Link('${binderRoot().path}/Work').createSync(a.path);
+    } on FileSystemException {
+      return; // no permission for a link here: the identity check can't be set up
+    }
+    expect(await nb.updateBinder(a.path, title: 'Work'), isTrue);
+    await nb.settleRenamesForTest();
+    expect(Directory('${binderRoot().path}/Work 2').existsSync(), isFalse);
+    expect(name(pathOf(nb, a.binder!.id)), 'New binder');
+    expect(nb.folderRenamesForTest, isEmpty, reason: 'nothing is owed: the name is this folder');
   });
 
   // Test 12: two devices rename the same folder.

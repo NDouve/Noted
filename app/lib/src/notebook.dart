@@ -60,17 +60,12 @@ Directory defaultBindersDirectory() {
   return Directory('${pages.parent.path}${Platform.pathSeparator}binders');
 }
 
-/// A folder name for a binder called [name]: characters that are invalid in
-/// Windows file names become `_`, trailing dots and spaces go, and reserved
-/// device names get a `_` appended. An empty result is "New binder".
-String binderFolderName(String name) {
-  var n = name.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1f]'), '_').trim();
-  n = n.replaceAll(RegExp(r'[. ]+$'), '');
-  if (n.isEmpty) return 'New binder';
-  final stem = n.split('.').first.trim().toUpperCase();
-  if (RegExp(r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$').hasMatch(stem)) n = '${n}_';
-  return n;
-}
+/// A folder name for a binder called [name]: by the same rules as a folder
+/// renamed to its title (`binderFolderNameForTitle`): invalid characters become
+/// `_`, trailing dots and spaces go, reserved names, leading dots, `_vti_`,
+/// `templates`, `recovery`, `deleted-attachments` and a `.assets` ending are
+/// made safe, and a long name is cut. An empty result is "New binder".
+String binderFolderName(String name) => binderFolderNameForTitle(name) ?? 'New binder';
 
 /// The file listing the binder folders the app knows (0026): `binders.json`
 /// next to the default pages folder.
@@ -5467,6 +5462,17 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     String? folderPath,
     bool focusTitle,
   ) async {
+    // A binder whose folder is being renamed is waited for first, and found
+    // again by its id: nothing is written into the old folder.
+    final target = binderPath ?? (parentId == null ? null : _loc[parentId]);
+    if (target != null && target != _standalone && !_insideCheckJob && !_chain.insideJob && _renaming.contains(_key(target))) {
+      final tid = _binderIds[_key(target)];
+      while (!_disposed && _renaming.contains(_key(target))) {
+        await _renameIdle.future;
+      }
+      if (_disposed) throw const NotebookException('Noted is closing.');
+      if (binderPath != null && tid != null) binderPath = _pathOfId(tid) ?? binderPath;
+    }
     final loc = await _placeFor(parentId, binderPath, folderPath);
     final meta = PageMeta.create(
       id: newId(),
@@ -9021,11 +9027,16 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   /// renamed (never replacing a file), page by page. Where it can't be renamed
   /// (another drive or cloud) the pages are copied and the originals kept, and
   /// the message offers [deleteOriginals]. A taken name stays, reported.
-  Future<void> _moveAcross(String id, String toLoc, {String? parentId, int? index}) => _holdLocs(
-    () => [_loc[id], toLoc],
-    'moving a page',
-    () => _moveAcrossHeld(id, toLoc, parentId: parentId, index: index),
-  );
+  Future<void> _moveAcross(String id, String toLoc, {String? parentId, int? index}) {
+    // The destination binder is found again by its id after a rename's wait.
+    final toId = _binderIds[_key(toLoc)];
+    String there() => (toId == null ? null : _pathOfId(toId)) ?? toLoc;
+    return _holdLocs(
+      () => [_loc[id], there()],
+      'moving a page',
+      () => _moveAcrossHeld(id, there(), parentId: parentId, index: index),
+    );
+  }
 
   Future<void> _moveAcrossHeld(String id, String toLoc, {String? parentId, int? index}) async {
     final fromLoc = _loc[id]!;
@@ -9799,6 +9810,8 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   // Waits while the folder of page [id]'s binder is being renamed, then returns
   // (the page's folder is read again by the caller).
   Future<void> _waitRenamed(String id) async {
+    // Inside a save-chain or check job the rename job would wait for this one.
+    if (_insideCheckJob || _chain.insideJob) return;
     while (!_disposed) {
       final loc = _loc[id];
       if (loc == null || !_renaming.contains(_key(loc))) return;
@@ -9907,6 +9920,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
       if (cand.toLowerCase() == name.toLowerCase()) return null;
       final target = _normalizePath('$parentPath$sep$cand');
       final k = _key(target);
+      // A name that is this very folder (a case or normalization twin on this
+      // file system) is no new name: nothing to do.
+      try {
+        if (FileSystemEntity.typeSync(target, followLinks: false) != FileSystemEntityType.notFound &&
+            (FileSystemEntity.identicalSync(from, target) ||
+                _key(Directory(from).resolveSymbolicLinksSync()) == _key(Directory(target).resolveSymbolicLinksSync()))) {
+          if (_folderRenames.remove(id) != null) unawaited(_saveSettings());
+          return null;
+        }
+      } on FileSystemException {
+        // Not told apart: the claim and the move decide.
+      }
       if (siblings.contains(cand.toLowerCase()) ||
           _binders.keys.any((b) => _key(b) == k) ||
           _claims.contains(k) ||
@@ -19173,6 +19198,18 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
   Future<bool> _rekeyConsumedCopy(RecoveryStore rec, RecoveryEntry e, PageStore st, _ConsumedCopy source) async {
     if (_lockProblem() != null) return false;
     final toFolder = _normalizePath(st.directory.path);
+    // The copy is there already (a kill after its write, before the old entry
+    // went): the old entry is dropped, never written twice.
+    final twin = rec
+        .entriesFor(toFolder, e.pageId)
+        .where((o) => o.consumed != null && o.pageText == e.pageText && o.baseText == e.baseText && o.ai == e.ai)
+        .firstOrNull;
+    if (twin != null) {
+      _adoptMarks([twin]);
+      _consumedCopies.remove(e.gen);
+      await _deleteEntry(rec, e);
+      return true;
+    }
     final RecoveryEntry fresh;
     try {
       fresh = await rec.transaction(
@@ -24371,6 +24408,12 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     if (writable && !renamed && await _holdsCanvas(from)) return;
     final read = await _lockRunUngated(Directory(to), () => _binderStore(Directory(to)).read());
     if (read is! BinderFound || read.binder.id != id || _disposed) return;
+    // A page of the folder that is open has its pending edits written first,
+    // before its place is forgotten (a rename never runs with one open).
+    if (writable && !renamed) {
+      await flush();
+      if (_disposed) return;
+    }
     if (!identical(_binders[from], old)) return;
     final ids = [for (final e in _loc.entries) if (e.value == from) e.key];
     final openId = currentId;
@@ -24477,6 +24520,9 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _syncReadOnly();
     _rebuildTree();
     _syncWatchers();
+    // Apple: the bookmark of the new folder is on record before the list names it
+    // (a rename made it already).
+    if (writable && !renamed) await icloud?.bookmarkCreated(to);
     if (writable) _recordFolderMove(id, from, to, renamed: renamed);
     await _saveSettings();
     if (renamed) await _binderSeam('swapped', to);
