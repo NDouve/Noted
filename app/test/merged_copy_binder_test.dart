@@ -180,6 +180,26 @@ void main() {
     expect(onDisk().node(extra.id), isNotNull);
   });
 
+  test('(s) the binder renamed elsewhere, its binder file there before its page: the moved entry waits again, and retires one wait later (R-5)', () async {
+    await start();
+    final renamed = Directory('${root.path}${sep}Work2');
+    final away = File('${root.path}${sep}page-away.canvas');
+    pageFile(pageId).copySync(away.path);
+    folder.renameSync(renamed.path);
+    File('${renamed.path}$sep$pageId.canvas').deleteSync(); // the page has not arrived yet
+    clock = clock.add(const Duration(hours: 2)); // the wait is over while the binder is missing
+    await nb.checkFolders();
+    await nb.discoverBinders();
+    await nb.recoverNowForTest();
+    expect(nb.binders.single.path, renamed.path, reason: 'the renamed binder was followed');
+    expect((await entries()).where((e) => e.folder.endsWith('Work2')), hasLength(1), reason: 'the wait started again at the move: no retire on an absent page');
+    away.copySync('${renamed.path}$sep$pageId.canvas'); // the page arrives
+    await nb.checkFile('${renamed.path}$sep$pageId.canvas');
+    await due();
+    expect(await entries(), isEmpty, reason: 'retired one wait later');
+    expect(readPage(File('${renamed.path}$sep$pageId.canvas').readAsStringSync()).node(extra.id), isNotNull);
+  });
+
   group('(q) a folder that was away and is back', () {
     test('through _reopenBinder: the first re-check after it does not retire; it retires one wait later', () async {
       await start();

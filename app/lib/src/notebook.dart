@@ -2046,6 +2046,21 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     }
   }
 
+  // The wait of each merged copy whose entry is kept under [folder] (a folder the
+  // binder left) starts again.
+  void _restartConsumedKeptAt(String folder) {
+    if (_consumedCopies.isEmpty) return;
+    final rec = _recovery;
+    final k = _key(folder);
+    for (final m in _consumedCopies.values) {
+      final e = rec?.indexEntries.where((x) => x.gen == m.gen).firstOrNull;
+      if (e == null || _key(e.folder) != k) continue;
+      m.since = now();
+      m.decideNow = false;
+      _armConsumed(m);
+    }
+  }
+
   /// Test seam: how many generations are marked superseded.
   @visibleForTesting
   int get supersededCountForTest => _superseded.length;
@@ -24519,6 +24534,11 @@ class Notebook extends ChangeNotifier implements AiLinkHost, AiMergeHost, AiBoxS
     _syncReadOnly();
     _rebuildTree();
     _syncWatchers();
+    // The folder is in service again at its new place (R-5): the wait of each merged
+    // copy kept under the old folder or listed here starts again, also for a page
+    // that has not arrived yet, so no read made before this retires one.
+    _usableAgain(to);
+    _restartConsumedKeptAt(from);
     // Apple: the bookmark of the new folder is on record before the list names it
     // (a rename made it already).
     if (writable && !renamed) await icloud?.bookmarkCreated(to);
